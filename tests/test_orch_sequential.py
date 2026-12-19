@@ -35,6 +35,30 @@ class TestGoldenContractVectors(unittest.TestCase):
             f"{msg}: got {got!r} != want {want!r}",
         )
 
+    def _assert_checkpoint_matches(self, got: object, want: object, msg: str = "") -> None:
+        if isinstance(want, dict):
+            self.assertIsInstance(got, dict, msg)
+            self.assertEqual(set(got.keys()), set(want.keys()), msg)
+            for key in want:
+                self._assert_checkpoint_matches(got[key], want[key], f"{msg}.{key}")
+        elif isinstance(want, list):
+            self.assertIsInstance(got, list, msg)
+            self.assertEqual(len(got), len(want), msg)
+            for idx, (g_item, w_item) in enumerate(zip(got, want)):
+                self._assert_checkpoint_matches(g_item, w_item, f"{msg}[{idx}]")
+        elif isinstance(want, bool) or want is None or isinstance(want, str):
+            self.assertIs(type(got), type(want), msg)
+            self.assertEqual(got, want, msg)
+        elif isinstance(want, int):
+            self.assertIs(type(got), int, msg)
+            self.assertEqual(got, want, msg)
+        elif isinstance(want, float):
+            self.assertIsInstance(got, (int, float), msg)
+            self.assertNotIsInstance(got, bool, msg)
+            self._assert_close(float(got), want, msg)
+        else:
+            self.assertEqual(got, want, msg)
+
     def test_prpl_eb_cs_vectors(self) -> None:
         for case in self.contract["prpl_eb_cs"]["cases"]:
             alpha = case["input"]["alpha"]
@@ -45,8 +69,7 @@ class TestGoldenContractVectors(unittest.TestCase):
             self.assertEqual(cs.n, exp["n"], case["id"])
             self._assert_close(cs.lower, exp["lower"], f"{case['id']}.lower")
             self._assert_close(cs.upper, exp["upper"], f"{case['id']}.upper")
-            batch_lo, batch_hi = seq.prpl_eb_cs(values, alpha=alpha)
-            self.assertEqual((batch_lo, batch_hi), cs.bounds, case["id"])
+            self.assertEqual(seq.prpl_eb_cs(values, alpha=alpha), cs.bounds, case["id"])
             if exp["raw_mean"] is None:
                 self.assertIsNone(cs.raw_mean, case["id"])
             else:
@@ -59,8 +82,12 @@ class TestGoldenContractVectors(unittest.TestCase):
                     if idx > 0:
                         self.assertGreaterEqual(got_b[0], step_bounds[idx - 1][0])
                         self.assertLessEqual(got_b[1], step_bounds[idx - 1][1])
-            restored = seq.ConfidenceSequence.from_dict(exp["checkpoint"])
-            self.assertEqual(restored.to_dict(), exp["checkpoint"], case["id"])
+            self._assert_checkpoint_matches(cs.to_dict(), exp["checkpoint"], case["id"])
+            resumed = seq.ConfidenceSequence.from_dict(json.loads(json.dumps(exp["checkpoint"], allow_nan=False)))
+            for extra in (0.5, 1.0):
+                cs.update(extra)
+                resumed.update(extra)
+            self._assert_checkpoint_matches(resumed.to_dict(), cs.to_dict(), f"{case['id']}.resume")
 
     def test_paired_loss_eprocess_vectors(self) -> None:
         for case in self.contract["paired_loss_eprocess"]["cases"]:
@@ -77,8 +104,12 @@ class TestGoldenContractVectors(unittest.TestCase):
                 self.assertEqual(proc.r_drop, exp["after_restart"]["r_drop"])
                 self.assertEqual(proc.rollback_cycles, exp["after_restart"]["rollback_cycles"])
                 self.assertEqual(proc.n_since_rollback, exp["after_restart"]["n_since_rollback"])
+                mid_ckpt = json.loads(json.dumps(proc.to_dict(), allow_nan=False))
+                resumed_mid = seq.PairedLossEProcess.from_dict(mid_ckpt)
                 for row in inp["post_rollback"]:
                     proc.update(*row)
+                    resumed_mid.update(*row)
+                self.assertEqual(resumed_mid.to_dict(), proc.to_dict())
                 self._assert_close(proc.e_value, exp["post_rollback_e_value"], case["id"])
                 self._assert_close(proc.r_drop, exp["post_rollback_r_drop"], case["id"])
                 self.assertEqual(proc.rollback_cycles, exp["rollback_cycles"])
@@ -93,8 +124,11 @@ class TestGoldenContractVectors(unittest.TestCase):
                 self._assert_close(proc.r_drop, exp["r_drop"], f"{case['id']}.r_drop")
                 self.assertEqual(proc.rollback_triggered, exp["rollback_triggered"], case["id"])
                 self.assertEqual(proc.rollback_cycles, exp["rollback_cycles"], case["id"])
-            restored = seq.PairedLossEProcess.from_dict(exp["checkpoint"])
-            self.assertEqual(restored.to_dict(), exp["checkpoint"], case["id"])
+            self._assert_checkpoint_matches(proc.to_dict(), exp["checkpoint"], case["id"])
+            resumed = seq.PairedLossEProcess.from_dict(json.loads(json.dumps(exp["checkpoint"], allow_nan=False)))
+            proc.update(1.0, 0.5, 0.8)
+            resumed.update(1.0, 0.5, 0.8)
+            self._assert_checkpoint_matches(resumed.to_dict(), proc.to_dict(), f"{case['id']}.resume")
 
     def test_global_e_value_and_page_cusum_vectors(self) -> None:
         for case in self.contract["global_e_value"]["cases"]:
@@ -108,16 +142,25 @@ class TestGoldenContractVectors(unittest.TestCase):
             self.assertEqual(pc.change_point(), exp["change_point"], case["id"])
             self._assert_close(pc.max_cusum, exp["max_cusum"], case["id"])
             if "checkpoint" in exp:
-                self.assertEqual(seq.PageCUSUM.from_dict(exp["checkpoint"]).to_dict(), exp["checkpoint"])
+                self._assert_checkpoint_matches(pc.to_dict(), exp["checkpoint"], case["id"])
+                resumed = seq.PageCUSUM.from_dict(json.loads(json.dumps(exp["checkpoint"], allow_nan=False)))
+                extra = [0.2] * pc.arms
+                pc.update(extra, "2026-01-06T00:00:00Z")
+                resumed.update(extra, "2026-01-06T00:00:00Z")
+                self._assert_checkpoint_matches(resumed.to_dict(), pc.to_dict(), f"{case['id']}.resume")
 
     def test_shared_downstream_primitive_vectors(self) -> None:
         for case in self.contract["paired_diff_eprocess"]["cases"]:
             proc = seq.paired_diff_eprocess(case["input"]["pairs"], etas=case["input"]["etas"])
             exp = case["expected"]
-            self.assertEqual(proc.n, exp["n"])
-            self.assertEqual(proc.n_used, exp["n_used"])
+            self.assertEqual(proc.n, exp["n"], case["id"])
+            self.assertEqual(proc.n_used, exp["n_used"], case["id"])
             self._assert_close(proc.e_value, exp["e_value"], case["id"])
-            self.assertEqual(seq.PairedDiffEProcess.from_dict(exp["checkpoint"]).to_dict(), exp["checkpoint"])
+            self._assert_checkpoint_matches(proc.to_dict(), exp["checkpoint"], case["id"])
+            resumed = seq.PairedDiffEProcess.from_dict(json.loads(json.dumps(exp["checkpoint"], allow_nan=False)))
+            proc.update(1.0, 0.5, 0.5, 0.5)
+            resumed.update(1.0, 0.5, 0.5, 0.5)
+            self._assert_checkpoint_matches(resumed.to_dict(), proc.to_dict(), f"{case['id']}.resume")
         for case in self.contract["betting_sr_edetector"]["cases"]:
             inp, exp = case["input"], case["expected"]
             det = seq.BettingSREDetector(
@@ -125,11 +168,15 @@ class TestGoldenContractVectors(unittest.TestCase):
             )
             for z, ts in inp["steps"]:
                 det.update(z, ts)
-            self.assertEqual(det.n, exp["n"])
+            self.assertEqual(det.n, exp["n"], case["id"])
             self._assert_close(det.stat, exp["stat"], case["id"])
-            self.assertEqual(det.triggered, exp["triggered"])
-            self.assertEqual(det.change_point, exp["change_point"])
-            self.assertEqual(seq.BettingSREDetector.from_dict(exp["checkpoint"]).to_dict(), exp["checkpoint"])
+            self.assertEqual(det.triggered, exp["triggered"], case["id"])
+            self.assertEqual(det.change_point, exp["change_point"], case["id"])
+            self._assert_checkpoint_matches(det.to_dict(), exp["checkpoint"], case["id"])
+            resumed = seq.BettingSREDetector.from_dict(json.loads(json.dumps(exp["checkpoint"], allow_nan=False)))
+            det.update(1.0, "post")
+            resumed.update(1.0, "post")
+            self._assert_checkpoint_matches(resumed.to_dict(), det.to_dict(), f"{case['id']}.resume")
         for case in self.contract["fixed_n_betting_lcb"]["cases"]:
             inp = case["input"]
             got = seq.fixed_n_betting_lcb(inp["values"], alpha=inp["alpha"], steps=inp["steps"])
@@ -150,16 +197,11 @@ class TestCheckpointsAndHysteresis(unittest.TestCase):
         sr_rows = [(rng.choice([0.0, 0.5, 1.0]), f"s-{i}") for i in range(100)]
 
         for split in (1, 10, 100):
-            cs_full = seq.ConfidenceSequence()
-            cs_inc = seq.ConfidenceSequence()
-            ple_full = seq.PairedLossEProcess()
-            ple_inc = seq.PairedLossEProcess()
-            cusum_full = seq.PageCUSUM(arms=3)
-            cusum_inc = seq.PageCUSUM(arms=3)
-            pd_full = seq.PairedDiffEProcess()
-            pd_inc = seq.PairedDiffEProcess()
-            sr_full = seq.BettingSREDetector(theta0=0.25)
-            sr_inc = seq.BettingSREDetector(theta0=0.25)
+            cs_full, cs_inc = seq.ConfidenceSequence(), seq.ConfidenceSequence()
+            ple_full, ple_inc = seq.PairedLossEProcess(), seq.PairedLossEProcess()
+            cusum_full, cusum_inc = seq.PageCUSUM(arms=3), seq.PageCUSUM(arms=3)
+            pd_full, pd_inc = seq.PairedDiffEProcess(), seq.PairedDiffEProcess()
+            sr_full, sr_inc = seq.BettingSREDetector(theta0=0.25), seq.BettingSREDetector(theta0=0.25)
 
             for i in range(100):
                 cs_full.update(ys[i])
@@ -169,11 +211,11 @@ class TestCheckpointsAndHysteresis(unittest.TestCase):
                 sr_full.update(*sr_rows[i])
 
                 if i == split:
-                    cs_inc = seq.ConfidenceSequence.from_dict(json.loads(json.dumps(cs_inc.to_dict())))
-                    ple_inc = seq.PairedLossEProcess.from_dict(json.loads(json.dumps(ple_inc.to_dict())))
-                    cusum_inc = seq.PageCUSUM.from_dict(json.loads(json.dumps(cusum_inc.to_dict())))
-                    pd_inc = seq.PairedDiffEProcess.from_dict(json.loads(json.dumps(pd_inc.to_dict())))
-                    sr_inc = seq.BettingSREDetector.from_dict(json.loads(json.dumps(sr_inc.to_dict())))
+                    cs_inc = seq.ConfidenceSequence.from_dict(json.loads(json.dumps(cs_inc.to_dict(), allow_nan=False)))
+                    ple_inc = seq.PairedLossEProcess.from_dict(json.loads(json.dumps(ple_inc.to_dict(), allow_nan=False)))
+                    cusum_inc = seq.PageCUSUM.from_dict(json.loads(json.dumps(cusum_inc.to_dict(), allow_nan=False)))
+                    pd_inc = seq.PairedDiffEProcess.from_dict(json.loads(json.dumps(pd_inc.to_dict(), allow_nan=False)))
+                    sr_inc = seq.BettingSREDetector.from_dict(json.loads(json.dumps(sr_inc.to_dict(), allow_nan=False)))
 
                 cs_inc.update(ys[i])
                 ple_inc.update(*loss_rows[i])
@@ -182,11 +224,11 @@ class TestCheckpointsAndHysteresis(unittest.TestCase):
                 sr_inc.update(*sr_rows[i])
 
             if split == 100:
-                cs_inc = seq.ConfidenceSequence.from_dict(json.loads(json.dumps(cs_inc.to_dict())))
-                ple_inc = seq.PairedLossEProcess.from_dict(json.loads(json.dumps(ple_inc.to_dict())))
-                cusum_inc = seq.PageCUSUM.from_dict(json.loads(json.dumps(cusum_inc.to_dict())))
-                pd_inc = seq.PairedDiffEProcess.from_dict(json.loads(json.dumps(pd_inc.to_dict())))
-                sr_inc = seq.BettingSREDetector.from_dict(json.loads(json.dumps(sr_inc.to_dict())))
+                cs_inc = seq.ConfidenceSequence.from_dict(json.loads(json.dumps(cs_inc.to_dict(), allow_nan=False)))
+                ple_inc = seq.PairedLossEProcess.from_dict(json.loads(json.dumps(ple_inc.to_dict(), allow_nan=False)))
+                cusum_inc = seq.PageCUSUM.from_dict(json.loads(json.dumps(cusum_inc.to_dict(), allow_nan=False)))
+                pd_inc = seq.PairedDiffEProcess.from_dict(json.loads(json.dumps(pd_inc.to_dict(), allow_nan=False)))
+                sr_inc = seq.BettingSREDetector.from_dict(json.loads(json.dumps(sr_inc.to_dict(), allow_nan=False)))
 
             self.assertEqual(cs_inc.to_dict(), cs_full.to_dict())
             self.assertEqual(cs_inc.bounds, cs_full.bounds)
@@ -247,8 +289,36 @@ class TestCheckpointsAndHysteresis(unittest.TestCase):
         json.dumps(win.to_dict(), allow_nan=False)
         json.dumps(lose.to_dict(), allow_nan=False)
 
+    def test_sr_detector_profile_mle_over_dip_and_reset(self) -> None:
+        zs = [1.0] * 17 + [0.0] * 7 + [1.0] * 12
+        det = seq.BettingSREDetector(theta0=0.5, threshold=200.0)
+        logs_by_arm = [[] for _ in det.etas]
+        for idx, z in enumerate(zs, start=1):
+            det.update(z, idx)
+            for j, eta in enumerate(det.etas):
+                logs_by_arm[j].append(math.log1p(eta * (z - 0.5)))
+        self.assertTrue(det.triggered)
+        self.assertAlmostEqual(det.stat, 2607.9119747387113, places=9)
+        best_sum, best_k = -math.inf, None
+        for arm_logs in logs_by_arm:
+            for k in range(1, len(zs) + 1):
+                s = sum(arm_logs[k - 1 :])
+                if s > best_sum:
+                    best_sum, best_k = s, k
+        self.assertEqual(best_k, 1)
+        self.assertEqual(det.change_point, best_k)
+        det.reset()
+        self.assertEqual((det.n, det.stat, det.triggered, det.change_point), (0, 0.0, False, None))
+
 
 class TestMonteCarloSequentialGuarantees(unittest.TestCase):
+    @staticmethod
+    def _sample_three_point(rng: random.Random, strong: bool) -> float:
+        r = rng.random()
+        if strong:
+            return 1.0 if r < 0.75 else (0.5 if r < 0.95 else 0.0)
+        return 1.0 if r < 0.30 else (0.5 if r < 0.80 else 0.0)
+
     def test_null_cs_anytime_valid_non_coverage(self) -> None:
         rng = random.Random(53301)
         trials, horizon = 300, 150
@@ -263,33 +333,76 @@ class TestMonteCarloSequentialGuarantees(unittest.TestCase):
                     break
         self.assertLessEqual(miscovered / trials, 0.10)
 
-    def test_null_eprocess_false_crossing_at_e20(self) -> None:
-        rng = random.Random(53302)
-        trials, horizon = 300, 150
+    def test_null_eprocess_false_crossing_at_e10(self) -> None:
+        rng = random.Random(53310)
+        trials, horizon = 350, 200
         crossed = 0
         for _ in range(trials):
             proc = seq.PairedLossEProcess()
+            base_n, base_y = 5.0, 2.5
+            m_n, m_y = [0.0, 0.0], [0.0, 0.0]
             for _ in range(horizon):
-                e_val, _ = proc.update(1.0 if rng.random() < 0.60 else 0.0, 0.50, 0.70)
-                if e_val >= 20.0:
+                m = rng.randrange(2)
+                qb = base_y / base_n
+                qc = (m_y[m] + 10.0 * qb) / (m_n[m] + 10.0)
+                y = 1.0 if rng.random() < 0.65 else 0.0
+                e_val, _ = proc.update(y, qb, qc)
+                base_n, base_y = base_n + 1.0, base_y + y
+                m_n[m], m_y[m] = m_n[m] + 1.0, m_y[m] + y
+                if e_val >= 10.0:
                     crossed += 1
                     break
         self.assertLessEqual(crossed / trials, 0.05)
 
-    def test_post_graduation_20pp_reversal_trips_r_drop_quickly(self) -> None:
-        rng = random.Random(53303)
-        trials = 150
-        detection_steps = []
+    def test_opening_power_30pp_separation(self) -> None:
+        rng = random.Random(53311)
+        trials, horizon = 160, 200
+        open_steps = []
         for _ in range(trials):
             proc = seq.PairedLossEProcess()
-            for _ in range(50):
-                proc.update(1.0 if rng.random() < 0.70 else 0.0, 0.50, 0.70)
+            base_n, base_y = 5.0, 2.5
+            m_n, m_y = [0.0, 0.0], [0.0, 0.0]
+            for step in range(1, horizon + 1):
+                m = step & 1
+                qb = base_y / base_n
+                qc = (m_y[m] + 10.0 * qb) / (m_n[m] + 10.0)
+                y = self._sample_three_point(rng, bool(m))
+                e_val, _ = proc.update(y, qb, qc)
+                base_n, base_y = base_n + 1.0, base_y + y
+                m_n[m], m_y[m] = m_n[m] + 1.0, m_y[m] + y
+                if e_val >= 10.0:
+                    open_steps.append(step)
+                    break
+        self.assertGreaterEqual(len(open_steps) / trials, 0.80)
+        self.assertLessEqual(statistics.median(open_steps), 95)
+
+    def test_post_graduation_20pp_reversal_trips_r_drop_quickly(self) -> None:
+        rng = random.Random(53312)
+        target_graduated = 80
+        graduated = 0
+        detection_steps = []
+        while graduated < target_graduated:
+            proc = seq.PairedLossEProcess()
+            opened = False
+            for _ in range(120):
+                e_val, r_val = proc.update(1.0 if rng.random() < 0.70 else 0.0, 0.50, 0.70)
+                if r_val >= 50.0:
+                    break
+                if e_val >= 10.0:
+                    opened = True
+                    break
+            if not opened:
+                continue
+            self.assertGreaterEqual(proc.e_value, 10.0)
+            self.assertLess(proc.r_drop, 50.0)
+            graduated += 1
             for step in range(1, 151):
                 _, r_val = proc.update(1.0 if rng.random() < 0.50 else 0.0, 0.50, 0.70)
                 if r_val >= 50.0:
                     detection_steps.append(step)
                     break
-        self.assertGreaterEqual(len(detection_steps) / trials, 0.95)
+        self.assertEqual(graduated, target_graduated)
+        self.assertGreaterEqual(len(detection_steps) / graduated, 0.95)
         self.assertLessEqual(statistics.median(detection_steps), 45)
 
     def test_fixed_n_lcb_coverage_and_page_cusum_exact_argmax(self) -> None:
@@ -323,32 +436,77 @@ class TestEdgeCasesAndPurity(unittest.TestCase):
         self.assertEqual(seq.prpl_eb_cs([]), (0.0, 1.0))
         self.assertIsNone(seq.ConfidenceSequence().raw_mean)
         proc = seq.PairedLossEProcess()
-        self.assertEqual(proc.e_value, 1.0)
-        self.assertEqual(proc.log_e_value, 0.0)
-        self.assertEqual(proc.r_drop, 0.0)
-        self.assertFalse(proc.rollback_triggered)
+        self.assertEqual((proc.e_value, proc.log_e_value, proc.r_drop, proc.rollback_triggered), (1.0, 0.0, 0.0, False))
         self.assertEqual(seq.global_e_value([]), 1.0)
         self.assertIsNone(seq.PageCUSUM().change_point())
         self.assertEqual(seq.PageCUSUM().max_cusum, 0.0)
         self.assertEqual(seq.PairedDiffEProcess().e_value, 1.0)
         det = seq.BettingSREDetector(theta0=0.10)
-        self.assertEqual(det.stat, 0.0)
-        self.assertFalse(det.triggered)
-        self.assertIsNone(det.change_point)
+        self.assertEqual((det.stat, det.triggered, det.change_point), (0.0, False, None))
         self.assertEqual(seq.fixed_n_betting_lcb([]), 0.0)
         self.assertEqual(seq.fixed_n_betting_lcb([0.0, 0.0, 0.0]), 0.0)
         self.assertEqual(seq.kaplan_meier_median([]), (None, False))
-        self.assertEqual(seq.kaplan_meier_median([(5.0, 1, 0.0)]), (None, False))
+        self.assertEqual(seq.kaplan_meier_median([(5.0, True, 0.0)]), (None, False))
 
-    def test_tiny_scale_steps_skipped_cleanly(self) -> None:
+    def test_paired_loss_skip_and_paired_diff_zero_scale_boundary(self) -> None:
         proc = seq.PairedLossEProcess()
         e_val, r_val = proc.update(1.0, 0.5, 0.5)
         self.assertEqual((e_val, r_val, proc.n, proc.n_used), (1.0, 0.0, 1, 0))
         e_val, r_val = proc.update(0.0, 0.5, 0.5 + 1e-12)
         self.assertEqual((e_val, r_val, proc.n, proc.n_used), (1.0, 0.0, 2, 0))
+
         diff = seq.PairedDiffEProcess()
-        self.assertEqual(diff.update(0.5, 0.0, 0.5, 1.0), 1.0)
-        self.assertEqual((diff.n, diff.n_used), (1, 0))
+        e_gain = diff.update(1.0, 0.0, 0.0, 1.0)
+        expected_e = sum(1.0 + eta * (2.0 / 1e-9) for eta in seq.DEFAULT_ETAS) / len(seq.DEFAULT_ETAS)
+        self.assertTrue(math.isclose(e_gain, expected_e, rel_tol=1e-12))
+        self.assertEqual((diff.n, diff.n_used), (1, 1))
+
+        diff_zero = seq.PairedDiffEProcess()
+        self.assertEqual(diff_zero.update(0.0, 0.0, 1.0, 1.0), 1.0)
+        self.assertEqual((diff_zero.n, diff_zero.n_used), (1, 1))
+
+    def test_global_e_value_overflow_and_subnormal_safety(self) -> None:
+        self.assertEqual(seq.global_e_value([1e308, 1e308]), 1e308)
+        self.assertEqual(seq.global_e_value([5e-324, 5e-324]), 5e-324)
+        self.assertEqual(seq.global_e_value([0.0, 0.0]), 0.0)
+        self.assertTrue(math.isinf(seq.global_e_value([float("inf"), 1.0])))
+
+    def test_page_cusum_ties_reset_and_timestamp_validation(self) -> None:
+        pc = seq.PageCUSUM(arms=2)
+        pc.update([0.5, 0.2], "t1")
+        pc.update([-0.5, 0.3], "t2")
+        pc.update([0.4, -0.1], "t3")
+        self.assertEqual(pc.start_ts, ["t3", "t1"])
+        self.assertEqual(pc.change_point(), "t3")
+        pc.reset()
+        self.assertEqual((pc.cusum_logs, pc.start_ts, pc.change_point(), pc.max_cusum), ([0.0, 0.0], [None, None], None, 0.0))
+
+        pc.update([0.4, 0.4], "a")
+        self.assertEqual(pc.change_point(), "a")
+        snapshot = pc.to_dict()
+        for bad_ts in (("t", 1), ["t", 1], {"t": 1}, True, False, float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                pc.update([0.1, 0.1], bad_ts)
+            self.assertEqual(pc.to_dict(), snapshot)
+            bad_ckpt = {"arms": 2, "cusum_logs": [0.1, 0.1], "start_ts": [bad_ts, None]}
+            with self.assertRaises(ValueError):
+                seq.PageCUSUM.from_dict(bad_ckpt)
+
+        det = seq.BettingSREDetector(theta0=0.2)
+        det.update(0.5, "ok")
+        det_snap = det.to_dict()
+        with self.assertRaises(ValueError):
+            det.update(0.5, ("bad", 1))
+        self.assertEqual(det.to_dict(), det_snap)
+
+    def test_kaplan_meier_cancellation_precision_ties_and_bool_validation(self) -> None:
+        self.assertEqual(seq.kaplan_meier_median([(1.0, False, 1e16), (2.0, True, 1.0)]), (2.0, False))
+        self.assertEqual(seq.kaplan_meier_median([(1.0, True, 0.5 - 1e-13), (2.0, False, 0.5 + 1e-13)]), (2.0, True))
+        self.assertEqual(seq.kaplan_meier_median([(5.0, False, 1.0), (12.0, False, 2.0)]), (12.0, True))
+        self.assertEqual(seq.kaplan_meier_median([(10.0, True, 1.0), (10.0, False, 1.0), (20.0, True, 1.0)]), (20.0, False))
+        for bad_obs in (1, 0, float("nan"), "yes", None):
+            with self.assertRaises(ValueError):
+                seq.kaplan_meier_median([(1.0, bad_obs, 1.0)])
 
     def test_invalid_inputs_rejected_loudly(self) -> None:
         cs = seq.ConfidenceSequence()
@@ -376,9 +534,9 @@ class TestEdgeCasesAndPurity(unittest.TestCase):
         with self.assertRaises(ValueError):
             seq.BettingSREDetector(theta0=0.2).update(1.5)
         with self.assertRaises(ValueError):
-            seq.kaplan_meier_median([(-1.0, 1, 1.0)])
+            seq.kaplan_meier_median([(-1.0, True, 1.0)])
         with self.assertRaises(ValueError):
-            seq.kaplan_meier_median([(1.0, 1, -1.0)])
+            seq.kaplan_meier_median([(1.0, True, -1.0)])
 
     def test_module_has_no_io_imports_and_respects_loc_budget(self) -> None:
         source = MODULE_PATH.read_text(encoding="utf-8")
