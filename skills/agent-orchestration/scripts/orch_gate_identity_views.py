@@ -7,11 +7,13 @@ from types import MappingProxyType
 
 
 _UNSAFE_SUMMARY = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|@|\?|[A-Za-z]:[/\\]|(?:^|[\s'\"(])(?:\.\.?/|~/|/home/|/Users/|/tmp/|/var/|/etc/|/private/))",
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|@|\?|#|[A-Za-z]:[/\\]|"
+    r"(?:^|[\s'\"(=:,;])(?:\.\.?/|~/|/(?:home|Users|tmp|var|etc|private|root|opt|srv|mnt|Volumes)/))",
     re.I | re.ASCII,
 )
 _CRED_TOKEN = re.compile(
-    r"(?:access_token|private_token|x-amz-signature|x-amz-credential|x-amz-security-token|token)\s*=",
+    r"(?:access_token|private_token|x-amz-signature|x-amz-credential|x-amz-security-token|"
+    r"token|password|passwd|secret|api_key|cookie|session|auth)\s*=",
     re.I | re.ASCII,
 )
 
@@ -160,17 +162,19 @@ def collect_mismatches(classifications: Sequence, *, reader: str) -> tuple[Shado
         current = item.entry.current_decision
         if current is None:
             continue
+        shadow_label = _shadow_decision_label(item)
         shadow_rel = item.identity.relation.value
-        if current != shadow_rel:
-            summary = f"{item.outcome.value}: {item.reason_detail}" if item.reason_detail else item.outcome.value
-            mismatches.append(record_mismatch(
-                reader=reader,
-                digest=item.entry.digest,
-                failed_component=item.failed_component,
-                current_decision=current,
-                shadow_decision=_shadow_decision_label(item),
-                summary=summary,
-            ))
+        if current == shadow_label or (shadow_label in ("no_candidate", "outside_no_locality") and current == shadow_rel):
+            continue
+        summary = f"{item.outcome.value}: {item.reason_detail}" if item.reason_detail else item.outcome.value
+        mismatches.append(record_mismatch(
+            reader=reader,
+            digest=item.entry.digest,
+            failed_component=item.failed_component,
+            current_decision=current,
+            shadow_decision=shadow_label,
+            summary=summary,
+        ))
     return tuple(mismatches)
 
 
@@ -190,6 +194,7 @@ class CountView:
     legacy_scoped_unresolved_digests: tuple[str, ...]
     possible_unresolved_digests: tuple[str, ...]
     deduped_round_digests: tuple[str, ...]
+    unresolved_slot_digests: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,7 +214,7 @@ class PermissionView:
         return bool(self.eligible_same) and not self.has_controlling_hold
 
 
-def _dedup_ledger_rounds(c, classifications: Sequence, *, runs_mod=None) -> tuple[tuple[object, bool, bool, bool, str | None, str | None], ...]:
+def _dedup_ledger_rounds(c, classifications: Sequence, *, runs_mod=None) -> tuple:
     """Deduplicate candidate review-rounds in ledger order preserving amendment ancestry and run_id."""
     ordered = sorted(
         (item for item in classifications if item.is_candidate and item.outcome.value != "distinct"),
@@ -246,24 +251,36 @@ def _dedup_ledger_rounds(c, classifications: Sequence, *, runs_mod=None) -> tupl
                 "legacy_hit": bool(entry.legacy_scoped_hit),
                 "patch_id": entry.patch_id if _views_valid_text(entry.patch_id) else None,
                 "preserved_from": entry.preserved_from if _views_valid_text(entry.preserved_from) else None,
+                "unresolved_digests": [entry.digest] if is_unres else [],
+                "all_digests": [entry.digest],
             })
         else:
             slot = slots[slot_idx]
-            # Amendment preserves original position; never auto-upgrade an unresolved original to same.
+            was_unres = slot["unresolved"]
+            # Amendment preserves original position; never auto-upgrade an unresolved slot to same.
             slot["same"] = slot["same"] and is_same
-            slot["unresolved"] = slot["unresolved"] or is_unres
+            slot["unresolved"] = was_unres or is_unres
             slot["legacy_hit"] = slot["legacy_hit"] or bool(entry.legacy_scoped_hit)
             if _views_valid_text(entry.patch_id):
                 slot["patch_id"] = entry.patch_id
             if _views_valid_text(entry.preserved_from):
                 slot["preserved_from"] = entry.preserved_from
-            slot["item"] = item
+            if entry.digest not in slot["all_digests"]:
+                slot["all_digests"].append(entry.digest)
+            if is_unres and entry.digest not in slot["unresolved_digests"]:
+                slot["unresolved_digests"].append(entry.digest)
+            if not was_unres or is_unres:
+                slot["item"] = item
 
         index_by_digest[entry.digest] = slot_idx
         if turn_key is not None:
             index_by_turn[turn_key] = slot_idx
 
-    return tuple((s["item"], s["same"], s["unresolved"], s["legacy_hit"], s["patch_id"], s["preserved_from"]) for s in slots)
+    return tuple(
+        (s["item"], s["same"], s["unresolved"], s["legacy_hit"], s["patch_id"], s["preserved_from"],
+         tuple(s["unresolved_digests"]), tuple(s["all_digests"]))
+        for s in slots
+    )
 
 
 def _count_patch_rule(rows: Sequence[tuple[str | None, str | None]], round_counting: str) -> int:
@@ -277,49 +294,13 @@ def _count_patch_rule(rows: Sequence[tuple[str | None, str | None]], round_count
     return count
 
 
-def build_count_view(
-    c,
-    classifications: Sequence,
-    *,
-    spend_limit: int = 2,
-    round_counting: str = "patch",
-    options=None,
-    runs_mod=None,
-) -> CountView:
-    """Compute lower display count, legacy scoped count, conservative possible spend, and controlling flags."""
-    deduped = _dedup_ledger_rounds(c, classifications, runs_mod=runs_mod)
-    same_patches: list[tuple[str | None, str | None]] = []
-    legacy_patches: list[tuple[str | None, str | None]] = []
-    same_digests: list[str] = []
-    legacy_unres_digests: list[str] = []
-    possible_unres_digests: list[str] = []
-    deduped_digests: list[str] = []
+def _extend_unique(target: list[str], values: Sequence[str]) -> None:
+    for value in values:
+        if value not in target:
+            target.append(value)
 
-    # Conservative possible spend: charge each uncertain ordinary report once and break patch adjacency.
-    possible_spend = 0
-    prev_patch: str | None = None
-    for item, is_same, is_unres, legacy_hit, patch, preserved_from in deduped:
-        digest = item.entry.digest
-        deduped_digests.append(digest)
-        if is_same and not is_unres:
-            same_patches.append((patch, preserved_from))
-            legacy_patches.append((patch, preserved_from))
-            same_digests.append(digest)
-            if (round_counting == "review" or not prev_patch or not patch
-                    or (patch != prev_patch and preserved_from != prev_patch)):
-                possible_spend += 1
-            prev_patch = patch
-        elif is_unres:
-            possible_unres_digests.append(digest)
-            if legacy_hit:
-                legacy_patches.append((patch, preserved_from))
-                legacy_unres_digests.append(digest)
-            possible_spend += 1
-            prev_patch = None
 
-    lower_display = _count_patch_rule(same_patches, round_counting)
-    legacy_count = _count_patch_rule(legacy_patches, round_counting)
-
+def _controlling_reasons(classifications: Sequence, *, possible_spend: int, spend_limit: int, options) -> tuple[str, ...]:
     reasons: list[str] = []
     active = [item for item in classifications if item.is_candidate and item.outcome.value != "distinct"]
     if any(item.entry.event == "review-cap" or item.entry.cap_decision for item in active):
@@ -342,6 +323,54 @@ def build_count_view(
         reasons.append("missing_project")
     if any(item.outcome.value == "unresolved_move" for item in active):
         reasons.append("move_hold")
+    return tuple(reasons)
+
+
+def build_count_view(
+    c,
+    classifications: Sequence,
+    *,
+    spend_limit: int = 2,
+    round_counting: str = "patch",
+    options=None,
+    runs_mod=None,
+) -> CountView:
+    """Compute lower display count, legacy scoped count, conservative possible spend, and controlling flags."""
+    deduped = _dedup_ledger_rounds(c, classifications, runs_mod=runs_mod)
+    same_patches: list[tuple[str | None, str | None]] = []
+    legacy_patches: list[tuple[str | None, str | None]] = []
+    same_digests: list[str] = []
+    legacy_unres_digests: list[str] = []
+    possible_unres_digests: list[str] = []
+    unresolved_slot_digests: list[str] = []
+    deduped_digests: list[str] = []
+
+    # Conservative possible spend: charge each uncertain ordinary report once and break patch adjacency.
+    possible_spend = 0
+    prev_patch: str | None = None
+    for item, is_same, is_unres, legacy_hit, patch, preserved_from, unres_digests, slot_digests in deduped:
+        digest = item.entry.digest
+        deduped_digests.append(digest)
+        if is_same and not is_unres:
+            same_patches.append((patch, preserved_from))
+            legacy_patches.append((patch, preserved_from))
+            same_digests.append(digest)
+            if (round_counting == "review" or not prev_patch or not patch
+                    or (patch != prev_patch and preserved_from != prev_patch)):
+                possible_spend += 1
+            prev_patch = patch
+        elif is_unres:
+            _extend_unique(possible_unres_digests, unres_digests)
+            _extend_unique(unresolved_slot_digests, slot_digests)
+            if legacy_hit:
+                legacy_patches.append((patch, preserved_from))
+                _extend_unique(legacy_unres_digests, unres_digests)
+            possible_spend += 1
+            prev_patch = None
+
+    lower_display = _count_patch_rule(same_patches, round_counting)
+    legacy_count = _count_patch_rule(legacy_patches, round_counting)
+    reasons = _controlling_reasons(classifications, possible_spend=possible_spend, spend_limit=spend_limit, options=options)
 
     return CountView(
         lower_display_count=lower_display,
@@ -350,12 +379,13 @@ def build_count_view(
         spend_limit=spend_limit,
         round_counting=round_counting,
         controlling=bool(reasons),
-        controlling_reasons=tuple(reasons),
+        controlling_reasons=reasons,
         established_at_limit=lower_display >= spend_limit,
         same_ordinary_digests=tuple(same_digests),
         legacy_scoped_unresolved_digests=tuple(legacy_unres_digests),
         possible_unresolved_digests=tuple(possible_unres_digests),
         deduped_round_digests=tuple(deduped_digests),
+        unresolved_slot_digests=tuple(unresolved_slot_digests),
     )
 
 
@@ -365,6 +395,7 @@ def build_permission_view(c, classifications: Sequence, count_view: CountView) -
     eligible, blocking_unres, denial_only = [], [], []
     controlling_ambig, advisory_unres, controlling_ids = [], [], []
     spend_controlled = count_view.possible_spend >= count_view.spend_limit
+    unres_slot_set = frozenset(count_view.unresolved_slot_digests)
     hold_outcomes = ("unresolved_missing_project", "unresolved_label_conflict", "unresolved_move")
 
     ordered = sorted(classifications, key=lambda item: (item.entry.position, item.entry.digest))
@@ -375,6 +406,7 @@ def build_permission_view(c, classifications: Sequence, count_view: CountView) -
             denial_only.append(item)
         if (item.outcome.value == "same"
                 and item.identity.relation is S.SAME
+                and item.entry.digest not in unres_slot_set
                 and not item.denial_only
                 and not item.entry.is_foreign_clean
                 and not item.is_move_hold

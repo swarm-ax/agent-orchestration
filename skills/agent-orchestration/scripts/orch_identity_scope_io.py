@@ -82,7 +82,7 @@ def project_ledger_scope(
     if raw_rows is None:
         if not ledger_path:
             raise ValueError("provide ledger_path or raw_rows")
-        stream = list(core._ledger.backend(ledger_path).iter_entries(strict=True))
+        stream = list(core._ledger.backend(ledger_path).iter_entries(strict=True, validate=True))
     else:
         stream = [(idx, row) for idx, row in enumerate(raw_rows)]
 
@@ -91,7 +91,7 @@ def project_ledger_scope(
     rows_only = [row for _, row in stream]
 
     locality_ev = None
-    fetch_remotes: tuple[str, ...] = ()
+    fetch_remotes: tuple[str, ...] | None = None
     if repo_dir and os.path.isdir(repo_dir):
         locality_ev = loc_io.gather_locality_evidence(
             core, repo_dir, raw_assets=raw_assets, rows=rows_only, base_tip=base_tip,
@@ -114,14 +114,14 @@ def project_ledger_scope(
         repo_dir=repo_dir,
         explicit_checkout=explicit_checkout,
         position=req_pos,
-        remotes=set(fetch_remotes) if fetch_remotes else None,
+        remotes=set(fetch_remotes) if fetch_remotes is not None else None,
     )
     scope_request = scope_mod.ScopeRequest(
         row=req_row,
         raw_ref=raw_ref,
         position=req_pos,
         operation=operation,
-        effective_fetch_remotes=fetch_remotes,
+        effective_fetch_remotes=fetch_remotes or (),
         authoritative_projects=locality_ev.authoritative_projects if locality_ev else (),
     )
 

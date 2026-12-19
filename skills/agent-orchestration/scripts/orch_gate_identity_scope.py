@@ -147,12 +147,13 @@ class ScopeBoundary:
     def __init__(self, c, request_row, classifications: Sequence[RowClassification]):
         self._c = c
         self._request_key = (request_row.project, request_row.keys, request_row.derivation)
-        by_row: dict[tuple, object] = {}
-        by_digest: dict[str, object] = {}
+        unresolved = c.Identity(c.SameItem.UNRESOLVED, c.Reason.MISSING_PROOF)
+        by_row, by_digest = {}, {}
         for item in classifications:
-            by_digest[item.entry.digest] = item.identity
+            d = item.entry.digest
+            by_digest[d] = unresolved if (d in by_digest and by_digest[d] != item.identity) else item.identity
             rkey = (item.entry.row.project, item.entry.row.keys, item.entry.row.derivation)
-            by_row.setdefault(rkey, item.identity)
+            by_row[rkey] = unresolved if (rkey in by_row and by_row[rkey] != item.identity) else item.identity
         self._by_row_key = MappingProxyType(by_row)
         self._by_digest = MappingProxyType(by_digest)
 
@@ -298,11 +299,8 @@ def _row_authority_path(c, row) -> tuple[str | None, str | None, bool]:
     d = row.derivation
     auth = str(d.authority.value) if isinstance(d.authority, c.Valid) else None
     path = str(d.path.value) if isinstance(d.path, c.Valid) else None
-    proven = (
-        isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid)
-        and str(d.authority.source.shape) in _PROVEN_REPO_SOURCES
-        and str(d.path.source.shape) in _PROVEN_REPO_SOURCES
-    )
+    proven = (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid)
+              and str(d.authority.source.shape) in _PROVEN_REPO_SOURCES and str(d.path.source.shape) in _PROVEN_REPO_SOURCES)
     return auth, path, proven
 
 
@@ -409,8 +407,8 @@ def _evaluate_locality_batch(c, request, req_canon, entries, discovered, prefix_
         authority=req_auth, repo_path=req_path, path_verified=req_proven,
         checkout_identity=request.checkout_identity, subject_id=request.subject_id,
     )
-    cand_inputs, cand_order = [], []
-    for entry in entries:
+    cand_inputs, cand_indices = [], []
+    for idx, entry in enumerate(entries):
         if entry.digest not in discovered:
             continue
         auth, path, proven = _row_authority_path(c, entry.row)
@@ -422,8 +420,8 @@ def _evaluate_locality_batch(c, request, req_canon, entries, discovered, prefix_
             commits=entry.commits, lineage_verified=entry.lineage_verified, attempt_key=entry.attempt_key,
             parent_row_id=entry.parent_digest, parent_conflict=entry.parent_conflict, subject_id=entry.subject_id,
         ))
-        cand_order.append(entry.digest)
-    return MappingProxyType(dict(zip(cand_order, locality_mod.aggregate_locality(req_input, tuple(cand_inputs), ev))))
+        cand_indices.append(idx)
+    return MappingProxyType(dict(zip(cand_indices, locality_mod.aggregate_locality(req_input, tuple(cand_inputs), ev))))
 
 
 def _has_common_commits(entry: ScopeEntry, options: ScopeOptions) -> bool:
@@ -439,9 +437,7 @@ def _has_common_commits(entry: ScopeEntry, options: ScopeOptions) -> bool:
 
 
 def _is_forge_comparable(kind_mod, fact) -> bool:
-    return fact.kind_class in (
-        kind_mod.KindClass.PR, kind_mod.KindClass.ISSUE, kind_mod.KindClass.SHARED, kind_mod.KindClass.SHORTHAND,
-    )
+    return fact.kind_class in (kind_mod.KindClass.PR, kind_mod.KindClass.ISSUE, kind_mod.KindClass.SHARED, kind_mod.KindClass.SHORTHAND)
 
 
 def _evaluate_row_move(c, request, req_fact, entry, cand_fact, options, moves_mod, kind_mod):
@@ -531,7 +527,7 @@ def _classify_distinct_complete(c, req_fact, cand_fact, req_canon, cand_canon, e
             mo = moves_mod.MoveOutcome
             if move_decision.outcome is mo.R25_TWO_REMOTE_EXCEPTION:
                 return mk("r25_two_remote_exception", r25=True, md=move_decision)
-            if move_decision.outcome is mo.UNRELATED_PROJECTS:
+            if move_decision.outcome is mo.UNRELATED_PROJECTS and not (loc_result is not None and loc_result.local):
                 return mk("independent_repositories", md=move_decision)
         domain = kind_mod.numbering_domain(req_fact.authority, proven_domain=options.proven_domain)
         same_or_moved = req_fact.path == cand_fact.path or (
@@ -654,24 +650,24 @@ def project_scope(
     req_row = _with_effective_project(c, request.row, req_canon) if resolved_by_h4 else request.row
 
     discovered, prefix_only = _discover_entries(request, entries, opts, alias_map)
-    locality_by_digest = _evaluate_locality_batch(c, request, req_canon, entries, discovered, prefix_only, opts, locality_mod)
+    locality_by_idx = _evaluate_locality_batch(c, request, req_canon, entries, discovered, prefix_only, opts, locality_mod)
 
     req_fact = kind_mod.classify_row(
         c, req_row, aliases=alias_map, proven_domain=opts.proven_domain,
         native_issue_syntax=request.native_issue_syntax,
     )
     cand_facts, move_decisions, cohort_rows = {}, {}, []
-    for entry in entries:
+    for idx, entry in enumerate(entries):
         if entry.digest not in discovered:
             continue
         cf = kind_mod.classify_row(
             c, entry.row, aliases=alias_map, proven_domain=opts.proven_domain,
             native_issue_syntax=entry.native_issue_syntax,
         )
-        cand_facts[entry.digest] = cf
+        cand_facts[idx] = cf
         if md := _evaluate_row_move(c, request, req_fact, entry, cf, opts, moves_mod, kind_mod):
-            move_decisions[entry.digest] = md
-        loc = locality_by_digest.get(entry.digest)
+            move_decisions[idx] = md
+        loc = locality_by_idx.get(idx)
         cand_canon = _canon_project(entry.row.project, alias_map)
         if req_canon is not None and cand_canon is not None and req_canon != cand_canon and (loc is None or not loc.local):
             continue
@@ -685,20 +681,27 @@ def project_scope(
         cohort_rows.append(cohort_row)
 
     classifications, by_digest = [], {}
-    for entry in entries:
+    for idx, entry in enumerate(entries):
         if entry.digest not in discovered:
             item = RowClassification(entry, ScopeOutcome.NO_CANDIDATE, c.Identity(c.SameItem.DISTINCT, c.Reason.DIFFERENT),
                                      False, reason_detail="no_shared_witness")
         else:
             item = _classify_candidate(
-                c, request, req_row, req_fact, req_canon, entry, cand_facts[entry.digest],
+                c, request, req_row, req_fact, req_canon, entry, cand_facts[idx],
                 _canon_project(entry.row.project, alias_map), prefix_only=entry.digest in prefix_only,
-                loc_result=locality_by_digest.get(entry.digest), move_decision=move_decisions.get(entry.digest),
+                loc_result=locality_by_idx.get(idx), move_decision=move_decisions.get(idx),
                 cohort_rows=cohort_rows, options=opts, alias_map=alias_map,
                 kind_mod=kind_mod, locality_mod=locality_mod, moves_mod=moves_mod, views_mod=views_mod,
             )
         classifications.append(item)
-        by_digest[entry.digest] = item
+        prev = by_digest.get(entry.digest)
+        if prev is None:
+            by_digest[entry.digest] = item
+        elif prev.identity != item.identity or prev.outcome != item.outcome:
+            by_digest[entry.digest] = RowClassification(
+                prev.entry, ScopeOutcome.UNRESOLVED_MISSING_PROOF, c.Identity(c.SameItem.UNRESOLVED, c.Reason.MISSING_PROOF),
+                True, failed_component="unknown", reason_detail="duplicate_digest_conflict",
+            )
 
     frozen = tuple(classifications)
     count_view = views_mod.build_count_view(

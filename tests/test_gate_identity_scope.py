@@ -333,6 +333,95 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
         self.assertEqual(snap_hit.count_view.possible_spend, 3)
         self.assertEqual(snap_hit.count_view.legacy_scoped_unresolved_digests, ("d-unc",))
 
+    def test_b1_unresolved_slot_not_hidden_by_same_amendment_or_shared_run_id(self):
+        req = make_req(f"{REPO}#41", project="checkout", remotes={REPO}, position=10)
+        for mode, amend_of in (("amendment_of", "d-1"), ("shared_run_id", None)):
+            with self.subTest(mode=mode):
+                r1 = make_entry("#41", project="checkout", position=1, digest="d-1", run_id="run-1", patch_id="P1")
+                r1_same = make_entry(
+                    f"{REPO}#41", project="checkout", remotes={REPO}, position=2, digest="d-1a",
+                    run_id="run-1", amendment_of=amend_of, patch_id="P1", result="clean", eligible_review=True,
+                )
+                r2 = make_entry(
+                    f"{REPO}#41", project="checkout", remotes={REPO}, position=3, digest="d-2",
+                    run_id="run-2", patch_id="P2", result="clean", eligible_review=True,
+                )
+                snap = run_scope(req, [r1, r1_same, r2], scope_mod.ScopeOptions(spend_limit=2, round_counting="patch"))
+                self.assertEqual(snap.count_view.possible_spend, 2)
+                self.assertTrue(snap.count_view.controlling)
+                self.assertEqual(snap.count_view.possible_unresolved_digests, ("d-1",))
+                self.assertEqual([x.entry.digest for x in snap.permission_view.eligible_same], ["d-2"])
+                self.assertEqual([x.entry.digest for x in snap.permission_view.blocking_unresolved], ["d-1"])
+                self.assertEqual(snap.permission_view.advisory_unresolved, ())
+                self.assertTrue(snap.permission_view.has_controlling_hold)
+                self.assertFalse(snap.permission_view.can_grant)
+
+    def test_b4_r24_repo_name_history_blocks_unrelated_projects_short_circuit(self):
+        req = make_req("forge.example/team/beta#41", project="beta",
+                       remotes={"forge.example/team/beta"}, position=10)
+        cand = make_entry("forge.example/team/alpha#41", project="alpha",
+                          remotes={"forge.example/team/alpha"}, position=1, digest="d-a")
+        # With R2-4 Repo-name history locality -> UNRESOLVED_LABEL_CONFLICT (not DISTINCT).
+        ev_hist = loc_mod.LocalityEvidence(declared_repo_history=frozenset({"alpha"}))
+        snap_hist = run_scope(req, [cand], scope_mod.ScopeOptions(locality_evidence=ev_hist))
+        res_hist = snap_hist.by_digest["d-a"]
+        self.assertEqual(res_hist.outcome, scope_mod.ScopeOutcome.UNRESOLVED_LABEL_CONFLICT)
+        self.assertTrue(res_hist.denial_only)
+        self.assertEqual(res_hist.failed_component, "locality")
+        self.assertTrue(snap_hist.permission_view.has_controlling_hold)
+        self.assertFalse(snap_hist.permission_view.can_grant)
+
+        # Control without declared_repo_history -> OUTSIDE_NO_LOCALITY (independent budgets).
+        snap_indep = run_scope(req, [cand], scope_mod.ScopeOptions(locality_evidence=loc_mod.LocalityEvidence()))
+        self.assertEqual(snap_indep.by_digest["d-a"].outcome, scope_mod.ScopeOutcome.OUTSIDE_NO_LOCALITY)
+        self.assertFalse(snap_indep.by_digest["d-a"].is_candidate)
+
+    def test_nits_mismatch_no_candidate_and_boundary_and_duplicate_digest_fail_closed(self):
+        # Nit 1: current_decision="no_candidate" on NO_CANDIDATE must not emit a bogus mismatch.
+        req = make_req(f"{REPO}#41", project="checkout", remotes={REPO}, position=10)
+        nc = make_entry(f"{REPO}#99", project="checkout", remotes={REPO}, position=1, digest="d-nc",
+                        current_decision="no_candidate")
+        nc_dist = make_entry(f"{REPO}#98", project="checkout", remotes={REPO}, position=2, digest="d-nc2",
+                             current_decision="distinct")
+        snap_nc = run_scope(req, [nc, nc_dist])
+        self.assertEqual(snap_nc.mismatches, ())
+
+        # Nit 2: ScopeBoundary._by_row_key fails closed to UNRESOLVED on conflicting duplicate Row keys.
+        shared_row = derive_row(f"{REPO}#41", project="checkout", remotes={REPO}, position=1, digest=None)
+        row_no_digest = c.Row(shared_row.project, shared_row.keys, derivation=c.Derivation(
+            c.Valid("checkout", c.Source("stored", 1, None)),
+            shared_row.derivation.namespace, shared_row.derivation.authority, shared_row.derivation.path,
+            c.Valid("41", c.Source("stored", 1, None)),
+            c.Valid("pr", c.Source("fetch", 1, None)),
+            c.Failed(c.DerivationFailure.MISSING, c.Source("stored", 1, None)),
+            shared_row.derivation.witnesses,
+        ))
+        c1 = scope_mod.RowClassification(
+            scope_mod.ScopeEntry(row=row_no_digest, position=1, digest="d-7a"),
+            scope_mod.ScopeOutcome.SAME, c.Identity(c.SameItem.SAME, c.Reason.VERIFIED), True,
+        )
+        c2 = scope_mod.RowClassification(
+            scope_mod.ScopeEntry(row=row_no_digest, position=2, digest="d-7b"),
+            scope_mod.ScopeOutcome.UNRESOLVED_LABEL_CONFLICT,
+            c.Identity(c.SameItem.UNRESOLVED, c.LabelConflict("checkout", "other")), True,
+        )
+        boundary = scope_mod.ScopeBoundary(c, req.row, (c1, c2))
+        self.assertEqual(
+            c.Comparison(c.Request(req.row), c.Candidate(row_no_digest)).resolve(boundary),
+            c.Identity(c.SameItem.UNRESOLVED, c.Reason.MISSING_PROOF),
+        )
+
+        # Nit 3: duplicate identical digest with conflicting classifications fails closed in by_digest & boundary.
+        dup_same = make_entry(f"{REPO}#41", project="checkout", remotes={REPO}, position=1, digest="dup-d")
+        dup_unres = make_entry("#41", project="checkout", position=2, digest="dup-d")
+        snap_dup = run_scope(req, [dup_same, dup_unres])
+        self.assertEqual(len(snap_dup.classifications), 2)
+        self.assertEqual(snap_dup.by_digest["dup-d"].identity.relation, c.SameItem.UNRESOLVED)
+        self.assertEqual(
+            c.Comparison(c.Request(req.row), c.Candidate(dup_same.row)).resolve(snap_dup.boundary).relation,
+            c.SameItem.UNRESOLVED,
+        )
+
     def test_permission_view_foreign_clean_never_clears_blocker_and_integrates_with_gate_core(self):
         req = make_req(f"{REPO}#41", project="checkout", remotes={REPO}, position=10)
         unres_blocker = make_entry("#41", project="checkout", position=1, digest="d-blk", is_blocking=True)
@@ -369,6 +458,14 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
             "query ?access_token=abc123",
             "private_token=xyz",
             "line1\nline2",
+            "path=/home/alice/private/repo/file.py",
+            "dir=/tmp/secret-worktree",
+            "failed at /root/.ssh/config",
+            "failed at /opt/internal/repo",
+            "password=supersecret",
+            "api_key=sk_live_123",
+            "file:../secret/ledger.jsonl",
+            "url=pull/41#discussion_r999",
         )
         for bad in unsafe_inputs:
             with self.subTest(bad=bad):

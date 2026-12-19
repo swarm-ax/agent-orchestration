@@ -277,6 +277,64 @@ class CliWrittenOwnRepositoryHistoryCITests(unittest.TestCase):
             self.assertEqual(snap.classifications[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF)
             self.assertEqual(snap.permission_view.eligible_same, ())
 
+    def test_b2_corrupt_json_and_non_dict_ledger_lines_raise_value_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, repo, _, _, ledger, _, _ = _setup_workspace(tmp)
+            clean_row = {
+                "event": "review-round", "repo": "checkout", "ref": GH_SLASH_REF,
+                "run_id": "ok-1", "result": "clean", "dirty": False,
+                "ref_identity": _proven_gh_fact("958"),
+            }
+            for case, bad_line in (
+                ("truncated-json", '{"event":"review-round","result":"findings",TRUNCATED'),
+                ("json-list", "[]"),
+                ("json-str", '"str"'),
+            ):
+                with self.subTest(case=case):
+                    ledger.write_text(bad_line + "\n" + json.dumps(clean_row) + "\n", encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        scope_io.project_ledger_scope(
+                            orch, ledger_path=str(ledger), raw_ref=GH_SLASH_REF,
+                            project="checkout", repo_dir=str(repo),
+                        )
+
+            if os.geteuid() != 0:
+                ledger.write_text(json.dumps(clean_row) + "\n", encoding="utf-8")
+                ledger.chmod(0)
+                try:
+                    with self.assertRaises(PermissionError):
+                        scope_io.project_ledger_scope(
+                            orch, ledger_path=str(ledger), raw_ref=GH_SLASH_REF,
+                            project="checkout", repo_dir=str(repo),
+                        )
+                finally:
+                    ledger.chmod(0o600)
+
+    def test_nit_7b_no_remotes_checkout_does_not_reinvoke_fetch_repositories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "no-remote"
+            repo.mkdir()
+            _git(repo, "init", "-q", "-b", "main")
+            (repo / "README.md").write_text("base\n", encoding="utf-8")
+            _git(repo, "add", "README.md")
+            _git(repo, "commit", "-q", "-m", "base")
+            calls = []
+            orig = orch._forge.fetch_repositories
+
+            def spy(core, repo_dir):
+                calls.append(repo_dir)
+                return orig(core, repo_dir)
+
+            orch._forge.fetch_repositories = spy
+            try:
+                scope_io.project_ledger_scope(
+                    orch, raw_rows=[], raw_ref="EX-7", project="checkout", repo_dir=str(repo),
+                )
+            finally:
+                orch._forge.fetch_repositories = orig
+            self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
