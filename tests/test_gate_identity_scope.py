@@ -517,6 +517,7 @@ class SanitizationAndMismatchTests(unittest.TestCase):
             "path: mismatch", "route: mismatch", "kind: unknown", "project: missing",
             "author: conflict", "authoritative: yes", "auth_check: failed", "oauth_flow: pending",
             "unauthenticated: denied", "missing_token", "token_mismatch",
+            "forge.example/team/alpha", "current=same shadow=unresolved component=authority",
         )
         self.assertGreaterEqual(len(legitimate), 40)
         for sample in legitimate:
@@ -564,12 +565,10 @@ class SanitizationAndMismatchTests(unittest.TestCase):
 
     def test_h1_private_paths_cli_flags_and_wrappers_blocked_across_all_8_fields(self):
         leaks = (
-            "/data/private/ledger.jsonl",
-            "`/home/alice/ledger.jsonl`",
-            "/run/user/1000/secret",
-            "**(token)**: abc",
-            "--token abc",
-            "<token>: abc",
+            "/data/private/ledger.jsonl", "`/home/alice/ledger.jsonl`", "/run/user/1000/secret",
+            "**(token)**: abc", "--token abc", "<token>: abc",
+            "//home/alice/ledger.jsonl", "/My Drive/private/ledger.jsonl", "/secrets.json",
+            "--github-token abc", "--auth-token abc", '"--token", "abc"',
         )
         base = dict(
             reader="scope", digest="d1", failed_component="item", current="same",
@@ -585,9 +584,22 @@ class SanitizationAndMismatchTests(unittest.TestCase):
                     self.assertNotEqual(rec.to_dict()[field], sample)
                     with self.assertRaises(ValueError):
                         views_mod.ShadowMismatch(**{**base, field: sample})
+        # Structured fields enforce strict single-token allowlist (no spaces, slashes, or --; no = in reader/digest)
+        for field in ("reader", "digest", "failed_component", "current", "shadow", "outcome", "reason"):
+            bad_toks = ("has space", "a/b", "--flag", "a=b") if field in ("reader", "digest") else ("has space", "a/b", "--flag")
+            for bad_tok in bad_toks:
+                with self.subTest(structured_field=field, bad_tok=bad_tok):
+                    rec = views_mod.record_mismatch(**{**base, field: bad_tok})
+                    self.assertNotEqual(getattr(rec, field), bad_tok)
+                    with self.assertRaises(ValueError):
+                        views_mod.ShadowMismatch(**{**base, field: bad_tok})
 
     def test_h1_50kb_linear_time_probes_for_wrappers_paths_and_cli_flags(self):
-        probes = ("**(token-" * 4000 + " !:", "<token>" * 5000 + " !:", "`/home/" * 5000, "--token " * 5000, "a" * 25000 + ")" * 25000 + " !:", "/" + "a" * 50000)
+        probes = (
+            "**(token-" * 4000 + " !:", "<token>" * 5000 + " !:", "`/home/" * 5000, "--token " * 5000,
+            "--a " * 12500, "-" * 50000, "a--" * 16000, "a/b" * 16000,
+            "a" * 25000 + ")" * 25000 + " !:", "/" + "a" * 50000,
+        )
         start = time.perf_counter()
         for payload in probes:
             views_mod.is_safe_summary(payload)

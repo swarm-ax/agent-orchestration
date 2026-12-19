@@ -5,28 +5,35 @@ from dataclasses import dataclass
 import re
 
 
-_CRED_BEARER = re.compile(r"\bbearer\s+\S+", re.I | re.ASCII)
-_CRED_BASIC = re.compile(r"\bbasic\s+[A-Za-z0-9+/=]{6,}", re.I | re.ASCII)
+_SAFE_SUMMARY_CHARS = re.compile(r"^[A-Za-z0-9 _.,:;=/+-]+$", re.ASCII)
+_STRUCTURED_ID = re.compile(r"^[A-Za-z0-9_.:-]+$", re.ASCII)
+_STRUCTURED_TOKEN = re.compile(r"^[A-Za-z0-9_.:=-]+$", re.ASCII)
+_PATH_START = re.compile(r"(?:^|[^A-Za-z0-9])/", re.ASCII)
+_DOTDOT_END = re.compile(r"/\.\.(?:$|[^A-Za-z0-9])", re.ASCII)
+_FILE_SCHEME = re.compile(r"(?:^|[^A-Za-z0-9])file:", re.I | re.ASCII)
+_DRIVE_PATH = re.compile(r"(?:^|[^A-Za-z0-9])[A-Za-z]:/", re.ASCII)
+_CRED_BEARER = re.compile(r"\bbearer\s+\S", re.I | re.ASCII)
+_CRED_BASIC = re.compile(r"\bbasic\s+[A-Za-z0-9+/=]{6}", re.I | re.ASCII)
 _SECRET_PREFIX = re.compile(
-    r"\b(?:gh[pousr]_|github_pat_|glpat-|xapp-|sk-|xox[abpr]-|AKIA|AIza)[A-Za-z0-9_-]{6,}",
+    r"\b(?:gh[pousr]_|github_pat_|glpat-|xapp-|sk-|xox[abpr]-|AKIA|AIza)[A-Za-z0-9_-]{6}",
     re.ASCII,
 )
-_CRED_CLI_FLAG = re.compile(
-    r"(?:^|[\s'\"(=,;\[{`<*])--?(?:access[-_]token|private[-_]token|x-amz-signature|x-amz-credential"
-    r"|x-amz-security-token|token|password|passwd|pwd|secret|api[-_]?key|credential|cookie|session"
-    r"|authorization|auth)(?:\s+|=)\S+",
+_CLI_FLAG = re.compile(r"(?:(?<![A-Za-z0-9_.-])-|--)([A-Za-z0-9_.-]+)", re.ASCII)
+_CRED_FLAG_PART = re.compile(
+    r"(?:access[_-]?token|private[_-]?token|x-amz-signature|x-amz-credential"
+    r"|x-amz-security-token|token|password|passwd|passphrase|pwd|secret"
+    r"|(?:api|private|secret|access|signing|ssh)[_-]?key"
+    r"|credential|(?:^|[._-])creds?(?:$|[._-])|cookie|session|authorization|bearer"
+    r"|(?:^|[._-])auth(?:$|[._-]))",
     re.I | re.ASCII,
 )
-_KV_KEY = re.compile(r"(?<![\w.-])([\w.-]+)[\"'`*)\]}>~]*\s*[:=]", re.ASCII)
+_KV_KEY = re.compile(r"(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]+) *[:=]", re.ASCII)
 _CRED_KEY_PART = re.compile(
-    r"(?:access_token|private_token|x-amz-signature|x-amz-credential|x-amz-security-token"
-    r"|token|password|passwd|pwd|secret|api[_-]?key|credential|cookie|session|authorization"
+    r"(?:access[_-]?token|private[_-]?token|x-amz-signature|x-amz-credential"
+    r"|x-amz-security-token|token|password|passwd|passphrase|pwd|secret"
+    r"|(?:api|private|secret|access|signing|ssh)[_-]?key"
+    r"|credential|(?:^|[._-])creds?(?:$|[._-])|cookie|session|authorization|bearer"
     r"|(?:^|[._-])auth$)",
-    re.I | re.ASCII,
-)
-_PATH_PREFIX = re.compile(
-    r"(?:^|[\s'\"(=:,;\[{`<*])(?:/[A-Za-z0-9._~-]+/"
-    r"|\.\.?[/\\]|~[/\\]|file:|\\\\[^\s\\]+\\[^\s\\]|[A-Za-z]:[/\\])",
     re.I | re.ASCII,
 )
 _UNRESOLVED_OUTCOME_VALUES = frozenset((
@@ -40,27 +47,38 @@ _DISTINCT_EQUIV_OUTCOMES = frozenset(("distinct", "no_candidate", "outside_no_lo
 
 
 def is_safe_summary(text: object) -> bool:
-    """Strictly O(N) check rejecting raw transports, credentials, queries, fragments, private paths, and controls."""
+    """Strictly O(N) allowlist + structural check rejecting paths, transports, credentials, and unsafe chars."""
     if not isinstance(text, str) or not text.strip():
         return False
-    if any(ord(ch) < 32 or 127 <= ord(ch) <= 159 or not ch.isprintable() for ch in text):
+    if _SAFE_SUMMARY_CHARS.fullmatch(text) is None:
         return False
-    if "://" in text or "?" in text or "#" in text or "@" in text:
+    if "://" in text or "//" in text:
         return False
-    lowered = text.lower()
-    if "%2f" in lowered or "%5c" in lowered:
+    if _PATH_START.search(text) is not None or _DOTDOT_END.search(text) is not None:
         return False
-    if _PATH_PREFIX.search(text) is not None:
+    if _FILE_SCHEME.search(text) is not None or _DRIVE_PATH.search(text) is not None:
         return False
     if _CRED_BEARER.search(text) is not None or _CRED_BASIC.search(text) is not None:
         return False
-    if _CRED_CLI_FLAG.search(text) is not None or _SECRET_PREFIX.search(text) is not None:
+    if _SECRET_PREFIX.search(text) is not None:
         return False
+    if "-" in text:
+        for match in _CLI_FLAG.finditer(text):
+            flag = match.group(1).lstrip("-")
+            if flag and _CRED_FLAG_PART.search(flag) is not None:
+                return False
     if ":" in text or "=" in text:
         for match in _KV_KEY.finditer(text):
             if _CRED_KEY_PART.search(match.group(1)) is not None:
                 return False
     return True
+
+
+def _is_safe_structured(text: object, *, allow_equals: bool = False) -> bool:
+    if not isinstance(text, str) or not text or "--" in text:
+        return False
+    pat = _STRUCTURED_TOKEN if allow_equals else _STRUCTURED_ID
+    return pat.fullmatch(text) is not None and is_safe_summary(text)
 
 
 def sanitize_summary(text: object, *, fallback: str = "redacted", max_len: int = 160) -> str:
@@ -70,15 +88,24 @@ def sanitize_summary(text: object, *, fallback: str = "redacted", max_len: int =
     stripped = text.strip()
     if not stripped or not is_safe_summary(stripped):
         return fallback
-    return stripped[:max_len]
+    out = stripped[:max_len].strip()
+    return out if out and is_safe_summary(out) else fallback
 
 
-def _safe_optional_token(text: object, *, fallback: str | None = None) -> str | None:
-    if text is None:
-        return None
-    if isinstance(text, str) and is_safe_summary(text.strip()):
-        return text.strip()[:160]
-    return fallback
+def _sanitize_structured(
+    text: object,
+    *,
+    fallback: str,
+    allow_equals: bool = False,
+    max_len: int = 160,
+) -> str:
+    if not isinstance(text, str):
+        return fallback
+    stripped = text.strip()
+    if not _is_safe_structured(stripped, allow_equals=allow_equals):
+        return fallback
+    out = stripped[:max_len]
+    return out if _is_safe_structured(out, allow_equals=allow_equals) else fallback
 
 
 def _outcome_value(item) -> str:
@@ -163,15 +190,20 @@ class ShadowMismatch:
     summary: str
 
     def __post_init__(self):
+        if not _is_safe_structured(self.reader):
+            raise ValueError("unsafe reader in ShadowMismatch")
+        if self.digest is not None and not _is_safe_structured(self.digest):
+            raise ValueError("unsafe digest in ShadowMismatch")
+        if self.failed_component is not None and not _is_safe_structured(self.failed_component, allow_equals=True):
+            raise ValueError("unsafe failed_component in ShadowMismatch")
         for name, value in (
-            ("reader", self.reader), ("current", self.current), ("shadow", self.shadow),
-            ("outcome", self.outcome), ("reason", self.reason), ("summary", self.summary),
+            ("current", self.current), ("shadow", self.shadow),
+            ("outcome", self.outcome), ("reason", self.reason),
         ):
-            if not is_safe_summary(value):
+            if not _is_safe_structured(value, allow_equals=True):
                 raise ValueError(f"unsafe {name} in ShadowMismatch")
-        for name, value in (("digest", self.digest), ("failed_component", self.failed_component)):
-            if value is not None and not is_safe_summary(value):
-                raise ValueError(f"unsafe {name} in ShadowMismatch")
+        if not is_safe_summary(self.summary):
+            raise ValueError("unsafe summary in ShadowMismatch")
 
     def to_dict(self) -> dict[str, str | None]:
         return {
@@ -505,18 +537,24 @@ def record_mismatch(
     summary: str = "",
 ) -> ShadowMismatch:
     """Create a sanitized ShadowMismatch record and optionally append it to mismatches."""
-    safe_reader = sanitize_summary(reader, fallback="scope")
-    safe_digest = None if digest in (None, "") else _safe_optional_token(digest, fallback="redacted")
-    safe_comp = _safe_optional_token(failed_component, fallback="redacted")
-    safe_reason = sanitize_summary(reason or outcome or "mismatch", fallback="mismatch")
+    safe_reader = _sanitize_structured(reader, fallback="scope")
+    safe_digest = None if digest in (None, "") else _sanitize_structured(digest, fallback="redacted")
+    safe_comp = (
+        None
+        if failed_component is None
+        else _sanitize_structured(failed_component, fallback="redacted", allow_equals=True)
+    )
+    safe_current = _sanitize_structured(current, fallback="unknown", allow_equals=True)
+    safe_shadow = _sanitize_structured(shadow, fallback="unresolved", allow_equals=True)
+    safe_outcome = _sanitize_structured(outcome or shadow, fallback="unresolved", allow_equals=True)
+    safe_reason = _sanitize_structured(reason or outcome or "mismatch", fallback="mismatch", allow_equals=True)
     safe_summary = sanitize_summary(summary or reason or outcome or "mismatch", fallback="redacted")
-    safe_outcome = sanitize_summary(outcome or shadow, fallback="unresolved")
     record = ShadowMismatch(
         reader=safe_reader,
         digest=safe_digest,
         failed_component=safe_comp,
-        current=sanitize_summary(current, fallback="unknown"),
-        shadow=sanitize_summary(shadow, fallback="unresolved"),
+        current=safe_current,
+        shadow=safe_shadow,
         outcome=safe_outcome,
         reason=safe_reason,
         summary=safe_summary,
