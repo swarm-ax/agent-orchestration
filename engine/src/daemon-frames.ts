@@ -197,7 +197,7 @@ export async function dispatchBatch(
   let hasSpecial = false;
   let mixed = false;
   for (const item of items) {
-    if (!record(item)) {
+    if (!record(item) || isInvalidRequestHeader(item)) {
       hasSpecial = true;
       cwds.push(undefined);
       continue;
@@ -217,7 +217,7 @@ export async function dispatchBatch(
     return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
   const replies = await Promise.all(
     items.map(async (item, i) => {
-      if (!record(item)) return invalidRequestReply;
+      if (!record(item) || isInvalidRequestHeader(item)) return invalidRequestReply;
       if (item.cwd !== undefined && !validCwd(item.cwd)) return invalidCwdReply(item, rawItems[i]);
       return dispatch(withCwd(context, cwds[i]) + "\t" + (rawItems[i] ?? ""), item);
     }),

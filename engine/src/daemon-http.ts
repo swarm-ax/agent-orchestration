@@ -50,6 +50,16 @@ async function body(req: IncomingMessage): Promise<Buffer | undefined> {
   return Buffer.concat(chunks, bytes);
 }
 
+function validReplyObject(res: unknown): boolean {
+  if (!record(res) || res.jsonrpc !== "2.0") return false;
+  if ("result" in res && "error" in res) return false;
+  if ("error" in res)
+    return (
+      record(res.error) && Number.isInteger(res.error.code) && typeof res.error.message === "string"
+    );
+  return true;
+}
+
 function isInvalidRpcErrorReply(res: unknown): boolean {
   return (
     record(res) &&
@@ -63,9 +73,12 @@ function isInvalidRpcErrorReply(res: unknown): boolean {
 }
 
 function validHttpReply(raw: string, reply: string): boolean {
+  if (reply === "") return validReply(raw, reply);
+  const res: unknown = JSON.parse(reply);
+  const items = Array.isArray(res) ? res : [res];
+  if (!items.every(validReplyObject)) return false;
   if (validReply(raw, reply)) return true;
-  if (reply === "") return false;
-  return isInvalidRpcErrorReply(JSON.parse(reply));
+  return isInvalidRpcErrorReply(res);
 }
 
 async function answer(

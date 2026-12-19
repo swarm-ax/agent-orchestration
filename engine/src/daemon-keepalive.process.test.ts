@@ -336,13 +336,33 @@ await test("HTTP cwd validation rejects surrogates and malformed RPC without 502
   assert.equal(batchBigId.status, 200);
   assert.ok(batchBigId.body.includes('"id":9007199254740993'), batchBigId.body);
   assert.ok(batchBigId.body.includes('"code":-32602'), batchBigId.body);
+
+  // Empty method inside a batch returns -32600 with id: null identically to single requests.
+  const emptyMethodBatch = await post(
+    '[{"jsonrpc":"2.0","id":7,"method":""},{"jsonrpc":"2.0","id":8,"method":"query","params":{"command":"severity"}}]',
+  );
+  assert.equal(emptyMethodBatch.status, 200);
+  const emptyBatchReplies = JSON.parse(emptyMethodBatch.body) as {
+    id: unknown;
+    error?: { code: number; message: string };
+    result?: { status: number };
+  }[];
+  const [eb0, eb1] = emptyBatchReplies;
+  assert.ok(eb1 !== undefined);
+  assert.deepEqual(eb0, {
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32600, message: "Invalid Request" },
+  });
+  assert.equal(eb1.id, 8);
+  assert.equal(eb1.result?.status, 0);
 });
 
 await test("HTTP rejects malformed reply containing both result and error missing message with 502", async (t) => {
   const { dir, start } = isolate(t);
   writeFileSync(
     dir + "/engine/bridge.py",
-    'import sys\nfor line in sys.stdin: print(\'{"jsonrpc":"2.0","id":null,"result":{"status":0,"stdout":"","stderr":""},"error":{"code":-32600}}\',flush=True)\n',
+    'import sys\nfor line in sys.stdin: print(\'{"jsonrpc":"2.0","id":1,"result":{"pid":1,"engine_version":"x"},"error":{"code":-32600}}\',flush=True)\n',
   );
   const child = start("60", "0");
   const data = await ready(child);
@@ -364,7 +384,7 @@ await test("HTTP rejects malformed reply containing both result and error missin
       },
     );
     req.once("error", reject);
-    req.end('{"jsonrpc":"2.0","id":true,"method":"query","params":{"command":"severity"}}');
+    req.end('{"jsonrpc":"2.0","id":1,"method":"query","params":{"command":"severity"}}');
   });
   assert.equal(status, 502);
 });
