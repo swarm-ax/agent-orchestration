@@ -34,6 +34,198 @@ export async function* frames(input: Readable, limit = Infinity): AsyncGenerator
   }
 }
 
+export const invalidRequestReply =
+  '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}';
+
+export function validCwd(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.startsWith("/") &&
+    !value.includes("\0") &&
+    value.isWellFormed()
+  );
+}
+
+function validRpcId(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+function advanceValue(line: string, start: number): number {
+  const ch = line[start];
+  if (ch === '"') return advanceString(line, start);
+  if (ch !== "{" && ch !== "[") {
+    let i = start;
+    while (i < line.length && line[i] !== "," && line[i] !== "}" && line[i] !== "]") i++;
+    return i;
+  }
+  let i = start + 1;
+  let depth = 1;
+  while (i < line.length && depth > 0) {
+    const cur = line[i];
+    if (cur === '"') {
+      i = advanceString(line, i);
+      continue;
+    }
+    if (cur === "{" || cur === "[") depth++;
+    else if (cur === "}" || cur === "]") depth--;
+    i++;
+  }
+  return i;
+}
+
+// Extract the raw JSON token for top-level "id" (last-key-wins) without JS integer rounding.
+function extractRawId(raw: string): string | undefined {
+  let i = skipWs(raw, 0);
+  if (raw[i] !== "{") return undefined;
+  i = skipWs(raw, i + 1);
+  let lastId: string | undefined;
+  while (i < raw.length && raw[i] !== "}") {
+    if (raw[i] !== '"') return undefined;
+    const keyEnd = advanceString(raw, i);
+    const key: unknown = JSON.parse(raw.slice(i, keyEnd));
+    i = skipWs(raw, keyEnd);
+    if (raw[i] !== ":") return undefined;
+    const valStart = skipWs(raw, i + 1);
+    const valEnd = advanceValue(raw, valStart);
+    if (key === "id") lastId = raw.slice(valStart, valEnd).trim();
+    i = skipWs(raw, valEnd);
+    if (raw[i] === ",") i = skipWs(raw, i + 1);
+  }
+  return lastId;
+}
+
+export function invalidCwdReply(item: unknown, rawItem?: string): string {
+  if (!record(item)) return invalidRequestReply;
+  if (item.jsonrpc !== "2.0" || typeof item.method !== "string" || item.method === "")
+    return invalidRequestReply;
+  if ("id" in item && !validRpcId(item.id)) return invalidRequestReply;
+  if (!("id" in item)) return "";
+  const rawId = rawItem !== undefined ? extractRawId(rawItem) : undefined;
+  if (rawId !== undefined)
+    return '{"jsonrpc":"2.0","id":' + rawId + ',"error":{"code":-32602,"message":"Invalid cwd"}}';
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: item.id,
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+}
+
+export function isInvalidRequestHeader(request: Record<string, unknown>): boolean {
+  if (request.jsonrpc !== "2.0") return false;
+  if (request.method === "") return true;
+  return (
+    (request.method === "daemon.events" ||
+      request.method === "daemon.hello" ||
+      request.method === "daemon.health") &&
+    "id" in request &&
+    !validRpcId(request.id)
+  );
+}
+
+export function withCwd(context: string, cwd: string | undefined): string {
+  if (cwd === undefined) return context;
+  if (context === "null") return JSON.stringify({ cwd });
+  return context.slice(0, -1) + ',"cwd":' + JSON.stringify(cwd) + "}";
+}
+
+function skipWs(line: string, start: number): number {
+  let i = start;
+  while (i < line.length) {
+    const c = line.charCodeAt(i);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+    i++;
+  }
+  return i;
+}
+
+function advanceString(line: string, start: number): number {
+  let i = start + 1;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === "\\") i += 2;
+    else if (ch === '"') return i + 1;
+    else i++;
+  }
+  return i;
+}
+
+// Slice top-level elements of a valid JSON array without re-serializing large integer IDs.
+function splitJsonArray(line: string): string[] | undefined {
+  let i = skipWs(line, 0);
+  if (line[i] !== "[") return undefined;
+  i = skipWs(line, i + 1);
+  if (line[i] === "]") return [];
+  const items: string[] = [];
+  let start = i;
+  let depth = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '"') {
+      i = advanceString(line, i);
+      continue;
+    }
+    if (ch === "[" || ch === "{") depth++;
+    else if (ch === "}" || ch === "]") {
+      if (depth === 0) {
+        if (ch !== "]") return undefined;
+        items.push(line.slice(start, i).trim());
+        return items;
+      }
+      depth--;
+    } else if (ch === "," && depth === 0) {
+      items.push(line.slice(start, i).trim());
+      start = i + 1;
+    }
+    i++;
+  }
+  return undefined;
+}
+
+export async function dispatchBatch(
+  line: string,
+  items: unknown[],
+  context: string,
+  socketCwd: string | undefined,
+  dispatch: (line: string, batch: unknown) => Promise<string>,
+): Promise<string> {
+  const cwds: (string | undefined)[] = [];
+  let hasSpecial = false;
+  let mixed = false;
+  for (const item of items) {
+    if (!record(item) || isInvalidRequestHeader(item)) {
+      hasSpecial = true;
+      cwds.push(undefined);
+      continue;
+    }
+    if (item.cwd !== undefined && !validCwd(item.cwd)) {
+      hasSpecial = true;
+      cwds.push(undefined);
+      continue;
+    }
+    const itemCwd = validCwd(item.cwd) ? item.cwd : socketCwd;
+    if (cwds.length > 0 && itemCwd !== cwds[0]) mixed = true;
+    cwds.push(itemCwd);
+  }
+  if (!hasSpecial && !mixed) return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  const rawItems = splitJsonArray(line);
+  if (rawItems === undefined || rawItems.length !== items.length)
+    return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  const replies = await Promise.all(
+    items.map(async (item, i) => {
+      if (!record(item) || isInvalidRequestHeader(item)) return invalidRequestReply;
+      if (item.cwd !== undefined && !validCwd(item.cwd)) return invalidCwdReply(item, rawItems[i]);
+      return dispatch(withCwd(context, cwds[i]) + "\t" + (rawItems[i] ?? ""), item);
+    }),
+  );
+  const out = replies.filter((reply) => reply !== "");
+  return out.length === 0 ? "" : "[" + out.join(",") + "]";
+}
+
 export function validContext(
   value: unknown,
 ): value is { env: Record<string, unknown>; umask: number } {

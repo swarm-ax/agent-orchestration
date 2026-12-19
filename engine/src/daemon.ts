@@ -15,7 +15,7 @@ import {
   engineRoot,
   engineVersion,
 } from "./daemon-checkout.ts";
-import { frames, FrameOverflow, maxRequest, oversizeReply, validContext } from "./daemon-frames.ts";
+import * as df from "./daemon-frames.ts";
 import { assets, settings } from "./daemon-rpc.ts";
 import { workerProcess } from "./daemon-worker.ts";
 import { sqliteCode } from "./projection/sqlite.ts";
@@ -48,7 +48,9 @@ function frame(line: string): Frame {
 // Python and the loader read these only at startup.
 const startupOnly = ["LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONTZPATH"];
 function sameStartup(context: unknown): boolean {
-  return validContext(context) && startupOnly.every((key) => context.env[key] === process.env[key]);
+  return (
+    df.validContext(context) && startupOnly.every((key) => context.env[key] === process.env[key])
+  );
 }
 
 function matchesCaller(request: Frame, python: string | undefined): boolean {
@@ -58,12 +60,11 @@ function matchesCaller(request: Frame, python: string | undefined): boolean {
     request.scripts_id === scriptsId &&
     request.engine_root === engineRoot &&
     (request.context === undefined ||
-      (request.cwd !== undefined &&
-        request.assets !== undefined &&
+      (request.assets !== undefined &&
         python !== undefined &&
         request.python === python &&
         sameStartup(request.context))) &&
-    (request.cwd === undefined || request.cwd === process.cwd()) &&
+    (request.cwd === undefined || df.validCwd(request.cwd)) &&
     (request.assets === undefined || request.assets === assets())
   );
 }
@@ -82,6 +83,7 @@ type Respond = (
   request?: Frame,
   signal?: AbortSignal,
   budget?: number,
+  socketCwd?: string,
 ) => Promise<string>;
 function responder(
   path: string,
@@ -90,10 +92,19 @@ function responder(
   events: EventBus,
   dispatch: (line: string, batch: unknown) => Promise<string>,
 ): Respond {
-  return async (line, context, skew = false, request = frame(line), signal, budget) => {
+  return async (line, context, skew = false, request = frame(line), signal, budget, socketCwd) => {
     const header = { jsonrpc: "2.0", id: request.id ?? null };
     if (skew)
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
+    if (Array.isArray(request) && request.length > 0) {
+      timer.refresh();
+      const reply = await df.dispatchBatch(line, request, context, socketCwd, dispatch);
+      events.committed(request, reply);
+      return reply;
+    }
+    if (request.cwd !== undefined && !df.validCwd(request.cwd))
+      return df.invalidCwdReply(request, line);
+    if (df.isInvalidRequestHeader(request)) return df.invalidRequestReply;
     if (request.jsonrpc === "2.0" && request.method === "daemon.events") {
       return "id" in request
         ? JSON.stringify({
@@ -122,7 +133,8 @@ function responder(
       };
       return "id" in request ? JSON.stringify({ ...header, result }) : "";
     }
-    const reply = await dispatch(context + "\t" + line, request);
+    const callerCwd = df.validCwd(request.cwd) ? request.cwd : socketCwd;
+    const reply = await dispatch(df.withCwd(context, callerCwd) + "\t" + line, request);
     events.committed(request, reply);
     return reply;
   };
@@ -135,10 +147,11 @@ async function serve(
   respond: Respond,
 ) {
   let context: string | undefined;
+  let socketCwd: string | undefined;
   let acknowledge = false;
   const closed = new AbortController();
   socket.once("close", () => closed.abort());
-  for await (const line of frames(socket, maxRequest)) {
+  for await (const line of df.frames(socket, df.maxRequest)) {
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;
@@ -147,10 +160,11 @@ async function serve(
         return;
       }
       context = JSON.stringify(request.context ?? null);
+      socketCwd = df.validCwd(request.cwd) ? request.cwd : undefined;
     }
     const control = controlFrame(request);
     if (control) acknowledge = request.cwd !== undefined;
-    const reply = await respond(line, context, false, request, closed.signal);
+    const reply = await respond(line, context, false, request, closed.signal, undefined, socketCwd);
     if (reply || (acknowledge && !control)) socket.write(reply + "\n");
   }
 }
@@ -173,8 +187,8 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     throw new Error(
       "Invalid idle seconds; action: set --idle-seconds or preferences.daemon.idle_exit_seconds to an integer from 1 to 2147483",
     );
-  const { EventBus } = await import("./daemon-events.ts");
-  const events = new EventBus(config.capacity);
+  const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
+  const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
   const path = socketPath();
   const lock = new DatabaseSync(path + ".lock.sqlite");
   try {
@@ -199,7 +213,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     // Only the socket lock holder may retire a crashed instance's discovery file.
     for (const file of [runtime, runtime + ".tmp"])
       if (lstatSync(file, { throwIfNoEntry: false })) unlinkSync(file);
-    return await listen(path, idle, runtime, events, config, port);
+    return await listen({ path, idle, runtime, events, config, port });
   } finally {
     lock.close();
   }
@@ -262,19 +276,21 @@ function watchSources(signal: AbortSignal, stop: () => void) {
   }
 }
 
-async function listen(
-  path: string,
-  idle: number,
-  runtime: string,
-  events: EventBus,
-  config: { delay: number; durable: boolean },
-  port?: number,
-): Promise<number> {
+type ListenArgs = {
+  path: string;
+  idle: number;
+  runtime: string;
+  events: EventBus;
+  config: { delay: number; durable: boolean };
+  port?: number | undefined;
+};
+async function listen(args: ListenArgs): Promise<number> {
+  const { config } = args;
   const clients = new Set<Socket>();
   const server = createServer();
   const sources = new AbortController();
   const stop = () => {
-    events.close();
+    args.events.close();
     sources.abort();
     if (!server.listening) return;
     server.close();
@@ -306,18 +322,7 @@ async function listen(
     watchSources(sources.signal, stop);
     const dispatcher = workerProcess(stop, config);
     try {
-      await runServer(
-        server,
-        path,
-        idle,
-        dispatcher,
-        clients,
-        stop,
-        sources.signal,
-        runtime,
-        events,
-        port,
-      );
+      await runServer(server, dispatcher, clients, stop, sources.signal, args);
     } finally {
       dispatcher.close();
       if (dispatcher.alive()) await once(dispatcher.child, "exit");
@@ -334,15 +339,11 @@ async function listen(
 
 async function runServer(
   server: ReturnType<typeof createServer>,
-  path: string,
-  idle: number,
   dispatcher: ReturnType<typeof workerProcess>,
   clients: Set<Socket>,
   stop: () => void,
   signal: AbortSignal,
-  runtime: string,
-  events: EventBus,
-  port?: number,
+  { path, idle, runtime, events, port }: ListenArgs,
 ) {
   let pending = 0;
   const timer = setTimeout(() => {
@@ -372,8 +373,8 @@ async function runServer(
     socket.once("close", () => clients.delete(socket));
 
     void serve(socket, dispatcher.python, currentEngine, respond).catch((error: unknown) => {
-      if (error instanceof FrameOverflow) {
-        socket.end(oversizeReply);
+      if (error instanceof df.FrameOverflow) {
+        socket.end(df.oversizeReply);
       } else socket.destroy();
     });
   });

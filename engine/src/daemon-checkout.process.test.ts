@@ -421,7 +421,7 @@ await test("reject malformed or mismatched callers without exposing their enviro
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(lstatSync(socketPath() + ".fallbacks").size, 2);
+  assert.equal(lstatSync(socketPath() + ".fallbacks").size, 1);
   assert.equal(await copy.remote(query(1)), direct(query(1)));
   assert.ok(!child.errors.includes(env.PRIVATE));
 });

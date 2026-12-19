@@ -366,8 +366,8 @@ function observeWaiters(dir: string) {
   writeFileSync(
     source,
     readFileSync(source, "utf8").replace(
-      "this.waiters.add(wake);",
-      'this.waiters.add(wake); console.log("waiting");',
+      "this.waiters.add(waiter);",
+      'this.waiters.add(waiter); console.log("waiting");',
     ),
   );
 }
@@ -435,6 +435,7 @@ for (const exit of ["SIGTERM", "idle", "crash"]) {
 
 await test("excess long polls receive an error while existing readers drain", async (t) => {
   const { start } = isolate(t);
+  process.env.AO_EVENT_MAX_WAITERS = "64";
   const child = start("60", "0");
   const data = await ready(child);
   const calls = Array.from({ length: 65 }, () => send(data, {}, events({ wait_ms: 4000 })));
