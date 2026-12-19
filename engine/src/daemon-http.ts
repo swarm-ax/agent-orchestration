@@ -6,6 +6,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { Socket } from "node:net";
 import process from "node:process";
 
+import { record } from "./contracts.ts";
 import {
   deadlineMs,
   singleLine,
@@ -13,7 +14,7 @@ import {
   engineRoot,
   engineVersion,
 } from "./daemon-checkout.ts";
-import { maxRequest, oversizeReply } from "./daemon-frames.ts";
+import { maxRequest, oversizeReply, validRpcId } from "./daemon-frames.ts";
 
 type Handle = (
   line: string,
@@ -47,6 +48,23 @@ async function body(req: IncomingMessage): Promise<Buffer | undefined> {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks, bytes);
+}
+
+function validHttpReply(raw: string, reply: string): boolean {
+  if (validReply(raw, reply)) return true;
+  if (reply === "") return false;
+  const req: unknown = JSON.parse(raw);
+  const res: unknown = JSON.parse(reply);
+  return (
+    record(req) &&
+    "id" in req &&
+    !validRpcId(req.id) &&
+    record(res) &&
+    res.jsonrpc === "2.0" &&
+    res.id === null &&
+    record(res.error) &&
+    res.error.code === -32600
+  );
 }
 
 async function answer(
@@ -92,7 +110,7 @@ async function answer(
     closed.signal,
     deadline - performance.now(),
   );
-  if (!skew && !validReply(raw, reply)) throw new Error("Invalid dispatcher reply");
+  if (!skew && !validHttpReply(raw, reply)) throw new Error("Invalid dispatcher reply");
   if (isClosing()) res.setHeader("Connection", "close");
   if (reply === "") res.writeHead(202).end();
   else res.writeHead(200, { "Content-Type": "application/json" }).end(reply + "\n");

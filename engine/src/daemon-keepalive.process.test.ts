@@ -216,3 +216,91 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
   assert.equal(child.exitCode, 0, child.errors);
   assert.ok(!existsSync(runtimePath(socketPath())));
 });
+
+await test("HTTP cwd validation rejects surrogates and malformed RPC without 502 and preserves large batch IDs", async (t) => {
+  const { dir, start } = isolate(t);
+  const wtB = dir + "/wt-b";
+  mkdirSync(wtB);
+  const child = start("60", "0");
+  const data = await ready(child);
+  const post = (raw: string) =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const req = request(
+        data.http_url,
+        {
+          method: "POST",
+          agent: false,
+          headers: {
+            Authorization: "Bearer " + data.token,
+            "X-Orch-Client-Version": data.engine_version,
+          },
+          signal: AbortSignal.timeout(10000),
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8").on("data", (chunk: string) => {
+            body += chunk;
+          });
+          res.once("end", () => resolve({ status: res.statusCode, body }));
+          res.once("error", reject);
+        },
+      );
+      req.once("error", reject);
+      req.end(raw);
+    });
+
+  const surrogate = await post(
+    '{"jsonrpc":"2.0","id":20,"method":"query","cwd":"/tmp/\\ud800","params":{"command":"severity"}}',
+  );
+  assert.equal(surrogate.status, 200);
+  assert.deepEqual(JSON.parse(surrogate.body), {
+    jsonrpc: "2.0",
+    id: 20,
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+  const badIdObj = await post(
+    '{"jsonrpc":"2.0","id":{"x":1},"method":"query","cwd":"rel","params":{"command":"severity"}}',
+  );
+  assert.equal(badIdObj.status, 200);
+  assert.deepEqual(JSON.parse(badIdObj.body), {
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32600, message: "Invalid Request" },
+  });
+  const badNoId = await post('{"cwd":"rel"}');
+  assert.equal(badNoId.status, 200);
+  assert.deepEqual(JSON.parse(badNoId.body), {
+    jsonrpc: "2.0",
+    id: null,
+    error: { code: -32600, message: "Invalid Request" },
+  });
+  const badNotif = await post(
+    '{"jsonrpc":"2.0","method":"query","cwd":"rel","params":{"command":"severity"}}',
+  );
+  assert.equal(badNotif.status, 202);
+  assert.equal(badNotif.body, "");
+  const trickyBatch = await post(
+    '[{"jsonrpc":"2.0","id":9007199254740993,"method":"query","cwd":' +
+      JSON.stringify(wtB) +
+      ',"params":{"command":"severity"}},' +
+      '[{"jsonrpc":"2.0","id":99,"method":"query","params":{"command":"severity"}}],' +
+      '{"cwd":"rel"},' +
+      '{"jsonrpc":"2.0","id":[1],"method":"query","cwd":"rel","params":{"command":"severity"}}]',
+  );
+  assert.equal(trickyBatch.status, 200);
+  assert.ok(trickyBatch.body.includes('"id":9007199254740993'), trickyBatch.body);
+  const trickyReplies = JSON.parse(trickyBatch.body) as {
+    id: unknown;
+    error?: { code: number; message: string };
+    result?: { status: number };
+  }[];
+  assert.equal(trickyReplies.length, 4);
+  assert.equal(trickyReplies[0]?.result?.status, 0);
+  for (const idx of [1, 2, 3] as const) {
+    assert.deepEqual(trickyReplies[idx], {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+  }
+});

@@ -34,16 +34,36 @@ export async function* frames(input: Readable, limit = Infinity): AsyncGenerator
   }
 }
 
+const invalidRequestReply =
+  '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}';
+
 export function validCwd(value: unknown): value is string {
   return (
-    typeof value === "string" && value.length > 0 && value.startsWith("/") && !value.includes("\0")
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.startsWith("/") &&
+    !value.includes("\0") &&
+    value.isWellFormed()
   );
 }
 
-export function invalidCwdReply(id: unknown): string {
+export function validRpcId(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
+export function invalidCwdReply(item: unknown): string {
+  if (!record(item)) return invalidRequestReply;
+  if (item.jsonrpc !== "2.0" || typeof item.method !== "string" || item.method === "")
+    return invalidRequestReply;
+  if ("id" in item && !validRpcId(item.id)) return invalidRequestReply;
+  if (!("id" in item)) return "";
   return JSON.stringify({
     jsonrpc: "2.0",
-    id: id ?? null,
+    id: item.id,
     error: { code: -32602, message: "Invalid cwd" },
   });
 }
@@ -54,6 +74,59 @@ export function withCwd(context: string, cwd: string | undefined): string {
   return context.slice(0, -1) + ',"cwd":' + JSON.stringify(cwd) + "}";
 }
 
+function skipWs(line: string, start: number): number {
+  let i = start;
+  while (i < line.length) {
+    const c = line.charCodeAt(i);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) break;
+    i++;
+  }
+  return i;
+}
+
+function advanceString(line: string, start: number): number {
+  let i = start + 1;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === "\\") i += 2;
+    else if (ch === '"') return i + 1;
+    else i++;
+  }
+  return i;
+}
+
+// Slice top-level elements of a valid JSON array without re-serializing large integer IDs.
+function splitJsonArray(line: string): string[] | undefined {
+  let i = skipWs(line, 0);
+  if (line[i] !== "[") return undefined;
+  i = skipWs(line, i + 1);
+  if (line[i] === "]") return [];
+  const items: string[] = [];
+  let start = i;
+  let depth = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === '"') {
+      i = advanceString(line, i);
+      continue;
+    }
+    if (ch === "[" || ch === "{") depth++;
+    else if (ch === "}" || ch === "]") {
+      if (depth === 0) {
+        if (ch !== "]") return undefined;
+        items.push(line.slice(start, i).trim());
+        return items;
+      }
+      depth--;
+    } else if (ch === "," && depth === 0) {
+      items.push(line.slice(start, i).trim());
+      start = i + 1;
+    }
+    i++;
+  }
+  return undefined;
+}
+
 export async function dispatchBatch(
   line: string,
   items: unknown[],
@@ -62,26 +135,32 @@ export async function dispatchBatch(
   dispatch: (line: string, batch: unknown) => Promise<string>,
 ): Promise<string> {
   const cwds: (string | undefined)[] = [];
-  let hasInvalid = false;
+  let hasSpecial = false;
   let mixed = false;
   for (const item of items) {
-    const rec = record(item) ? item : undefined;
-    if (rec?.cwd !== undefined && !validCwd(rec.cwd)) {
-      hasInvalid = true;
+    if (!record(item)) {
+      hasSpecial = true;
       cwds.push(undefined);
       continue;
     }
-    const itemCwd = rec && validCwd(rec.cwd) ? rec.cwd : socketCwd;
+    if (item.cwd !== undefined && !validCwd(item.cwd)) {
+      hasSpecial = true;
+      cwds.push(undefined);
+      continue;
+    }
+    const itemCwd = validCwd(item.cwd) ? item.cwd : socketCwd;
     if (cwds.length > 0 && itemCwd !== cwds[0]) mixed = true;
     cwds.push(itemCwd);
   }
-  if (!hasInvalid && !mixed) return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  if (!hasSpecial && !mixed) return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  const rawItems = splitJsonArray(line);
+  if (rawItems === undefined || rawItems.length !== items.length)
+    return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
   const replies = await Promise.all(
     items.map(async (item, i) => {
-      const rec = record(item) ? item : undefined;
-      if (rec?.cwd !== undefined && !validCwd(rec.cwd))
-        return "id" in rec ? invalidCwdReply(rec.id) : "";
-      return dispatch(withCwd(context, cwds[i]) + "\t" + JSON.stringify(item), item);
+      if (!record(item)) return invalidRequestReply;
+      if (item.cwd !== undefined && !validCwd(item.cwd)) return invalidCwdReply(item);
+      return dispatch(withCwd(context, cwds[i]) + "\t" + (rawItems[i] ?? ""), item);
     }),
   );
   const out = replies.filter((reply) => reply !== "");

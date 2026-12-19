@@ -36,7 +36,7 @@ def _run_in_cwd(cwd, fn):
             saved_path = os.getcwd()
         try:
             os.chdir(cwd)
-        except OSError as exc:
+        except (OSError, ValueError, TypeError) as exc:
             raise _CwdError() from exc
         return fn()
     finally:
@@ -50,20 +50,34 @@ def _run_in_cwd(cwd, fn):
                 os.close(saved_fd)
 
 
+def _valid_rpc_id(value):
+    if value is None or isinstance(value, str):
+        return True
+    if type(value) is int:
+        return True
+    return type(value) is float and math.isfinite(value)
+
+
 def _cwd_error(request):
-    def error(req_id):
-        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid cwd"}}
+    invalid_request = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+
+    def item_error(item):
+        if (
+            not isinstance(item, dict)
+            or item.get("jsonrpc") != "2.0"
+            or not isinstance(item.get("method"), str)
+            or item.get("method") == ""
+            or ("id" in item and not _valid_rpc_id(item["id"]))
+        ):
+            return invalid_request
+        if "id" not in item:
+            return None
+        return {"jsonrpc": "2.0", "id": item["id"], "error": {"code": -32602, "message": "Invalid cwd"}}
 
     if isinstance(request, list) and request:
-        responses = [
-            error(item.get("id") if isinstance(item, dict) else None)
-            for item in request
-            if not isinstance(item, dict) or "id" in item
-        ]
+        responses = [reply for item in request if (reply := item_error(item)) is not None]
         return responses or None
-    if isinstance(request, dict) and "id" not in request:
-        return None
-    return error(request.get("id") if isinstance(request, dict) else None)
+    return item_error(request)
 
 
 def finite_number(raw):

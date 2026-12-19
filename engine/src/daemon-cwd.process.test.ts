@@ -190,16 +190,43 @@ await test("requests from distinct directories share one daemon with exact os.ge
   const badCwdReply = await readLine();
   assert.ok(badCwdReply.includes('"code":-32602'), badCwdReply);
   assert.ok(badCwdReply.includes('"id":14'), badCwdReply);
-  socket.write(
+  // Follow up on a fresh socket with NO handshake cwd and NO request cwd to prove base os.getcwd() was restored.
+  const freshSocket = createConnection(socketPath());
+  t.after(() => {
+    freshSocket.destroy();
+  });
+  const freshLines: string[] = [];
+  let freshBuf = "";
+  const readFresh = async () => {
+    while (!freshLines.length) {
+      freshBuf += String((await once(freshSocket, "data"))[0]);
+      const parts = freshBuf.split("\n");
+      freshBuf = parts.pop() ?? "";
+      freshLines.push(...parts);
+    }
+    return freshLines.shift() ?? "";
+  };
+  freshSocket.write(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "daemon.hello",
+      engine_id: copy.engineId,
+      scripts_id: copy.scriptsId,
+      engine_root: copy.engineRoot,
+      engine_version: copy.engineVersion,
+    }) + "\n",
+  );
+  assert.ok((await readFresh()).includes('"result":'));
+  freshSocket.write(
     JSON.stringify({
       jsonrpc: "2.0",
       id: 15,
       method: "query",
-      cwd: daemonDir,
       params: { command: "scope", argv: ["--base", "HEAD"] },
     }) + "\n",
   );
-  assert.ok((await readLine()).includes('"status":0'));
+  assert.ok((await readFresh()).includes('"status":0'));
 
   // Version skew still rejects handshake with -32001.
   const skewSocket = createConnection(socketPath());
@@ -220,4 +247,114 @@ await test("requests from distinct directories share one daemon with exact os.ge
   );
   const skew: unknown = (await once(skewSocket, "data"))[0];
   assert.ok(String(skew).includes('"code":-32001'));
+});
+
+await test("durable worker isolates per-request cwd and handles surrogate cwd without crashing", async (t) => {
+  const { dir, start, cli } = isolate(t);
+  const daemonDir = dir + "/daemon-durable";
+  const wtA = dir + "/dur-a";
+  const wtB = dir + "/dur-b";
+  for (const d of [daemonDir, wtA, wtB]) mkdirSync(d);
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    durability: on\n",
+  );
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: "t",
+    GIT_AUTHOR_EMAIL: "t@t",
+    GIT_COMMITTER_NAME: "t",
+    GIT_COMMITTER_EMAIL: "t@t",
+  };
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: daemonDir, env: gitEnv }).status, 0);
+  assert.equal(
+    spawnSync("git", ["commit", "--allow-empty", "-q", "-m", "init"], {
+      cwd: daemonDir,
+      env: gitEnv,
+    }).status,
+    0,
+  );
+  const prevCwd = process.cwd();
+  process.chdir(daemonDir);
+  t.after(() => process.chdir(prevCwd));
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+
+  const rpc = (cwd: string, payload: object) => {
+    const res = spawnSync(process.execPath, [cli, "--rpc"], {
+      cwd,
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout;
+  };
+  const logReq = (repo: string, ref: string, key: string) => ({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: {
+      command: "log",
+      argv: [
+        "--ledger",
+        "dur.jsonl",
+        "--repo",
+        repo,
+        "--ref",
+        ref,
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--provider",
+        "codex",
+        "--model",
+        "gpt-6.2-sol",
+        "--effort",
+        "low",
+        "--idempotency-key",
+        key,
+      ],
+    },
+  });
+  assert.ok(rpc(wtA, logReq("ra", "dur-ref-a", "dk-a")).includes('"status":0'));
+  assert.ok(rpc(wtB, logReq("rb", "dur-ref-b", "dk-b")).includes('"status":0'));
+  assert.ok(readFileSync(wtA + "/dur.jsonl", "utf8").includes("dur-ref-a"));
+  assert.ok(!readFileSync(wtA + "/dur.jsonl", "utf8").includes("dur-ref-b"));
+  assert.ok(readFileSync(wtB + "/dur.jsonl", "utf8").includes("dur-ref-b"));
+  assert.equal(existsSync(daemonDir + "/dur.jsonl"), false);
+  assert.equal(existsSync(socketPath() + ".fallbacks"), false);
+
+  // Direct bridge.py --serve --durable check: unpaired surrogate cwd returns -32602 and restores cwd.
+  const bridgePath = dir + "/engine/bridge.py";
+  const bridgeLines = [
+    '1\t{"cwd":"/tmp/\\ud800"}\t{"jsonrpc":"2.0","id":7,"method":"query","params":{"command":"severity"}}',
+    '1\tnull\t{"jsonrpc":"2.0","id":8,"method":"query","params":{"command":"scope","argv":["--base","HEAD"]}}',
+    '1\t{"cwd":"/tmp/\\ud800"}\t{"bad":true}',
+    '1\t{"cwd":"/tmp/\\ud800"}\t{"jsonrpc":"2.0","id":true,"method":"query"}',
+  ].join("\n");
+  const direct = spawnSync("python3", ["-I", bridgePath, "--serve", "--durable"], {
+    cwd: daemonDir,
+    input: bridgeLines + "\n",
+    encoding: "utf8",
+  });
+  assert.equal(direct.status, 0, direct.stderr);
+  const replies = direct.stdout
+    .trim()
+    .split("\n")
+    .map(
+      (line) =>
+        JSON.parse(line) as { id: unknown; error?: { code: number }; result?: { status: number } },
+    );
+  const [r0, r1, r2, r3] = replies;
+  assert.ok(r0 !== undefined && r1 !== undefined && r2 !== undefined && r3 !== undefined);
+  assert.equal(replies.length, 4);
+  assert.equal(r0.id, 7);
+  assert.equal(r0.error?.code, -32602);
+  assert.equal(r1.id, 8);
+  assert.equal(r1.result?.status, 0);
+  assert.equal(r2.id, null);
+  assert.equal(r2.error?.code, -32600);
+  assert.equal(r3.id, null);
+  assert.equal(r3.error?.code, -32600);
 });
