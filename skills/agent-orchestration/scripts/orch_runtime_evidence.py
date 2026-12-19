@@ -1,7 +1,6 @@
 """Record and report offline runtime observations; never alter runtime policy."""
 from datetime import datetime
 import math
-import shlex
 
 KINDS = ('compiler-gap', 'upgrade-failed', 'upgrade-success', 'target-missing',
          'native-build', 'slice-missed', 'slice-success', 'primary-outage', 'npm-need')
@@ -12,26 +11,41 @@ def runtime_evidence_cmd(core, args):
     core._begin(args)
     path = args.ledger or core.def_ledger(args.assets)
     now = core.get_now(args.now)
+    signals_mod = core._sibling_module("orch_runtime_signals")
     if args.kind:
         row = dict(event='runtime-evidence', ts=now.isoformat(), kind=args.kind, id=args.event_id,
                    version=args.version, target=args.target, evidence=args.evidence,
-                   since=args.since, seconds=args.seconds)
+                   since=args.since if args.kind in ('compiler-gap', 'primary-outage') else None,
+                   seconds=args.seconds if args.kind == 'native-build' else None)
         if any(not isinstance(row[k], str) or not row[k].strip() or not row[k].isprintable() or len(row[k]) > MAX_FIELD_LEN
                for k in ('id', 'version', 'target', 'evidence')):
             core._action('supply printable --event-id, --version, --target and --evidence (max 200 chars); run orch.py runtime-evidence --help')
             return 1
+        if any(signals_mod._has_sensitive_runtime_value(core, row[k]) for k in ('id', 'version', 'target')):
+            core._action('remove paths, secrets, and prompt text from --event-id, --version and --target; run orch.py runtime-evidence --help')
+            return 1
         if args.kind in ('compiler-gap', 'primary-outage'):
             try:
-                date = datetime.fromisoformat((args.since or '').replace('Z', '+00:00'))
+                if (not isinstance(args.since, str) or not args.since.isprintable() or len(args.since) > MAX_FIELD_LEN
+                        or signals_mod._has_sensitive_runtime_value(core, args.since)):
+                    raise ValueError()
+                date = datetime.fromisoformat(args.since.replace('Z', '+00:00'))
                 if date.tzinfo is None or date > now:
                     raise ValueError()
             except ValueError:
                 core._action('supply --since as a past ISO timestamp with timezone; run orch.py runtime-evidence --help')
                 return 1
-        if args.kind == 'native-build' and (args.seconds is None or not math.isfinite(args.seconds) or args.seconds < 0):
-            core._action('supply a non-negative finite --seconds; run orch.py runtime-evidence --help')
+        elif args.since is not None:
+            core._action('omit --since unless --kind is compiler-gap or primary-outage; run orch.py runtime-evidence --help')
             return 1
-        row['evidence'], changed = core._ledger._clean_note(row['evidence'])
+        if args.kind == 'native-build':
+            if args.seconds is None or not math.isfinite(args.seconds) or args.seconds < 0:
+                core._action('supply a non-negative finite --seconds; run orch.py runtime-evidence --help')
+                return 1
+        elif args.seconds is not None:
+            core._action('omit --seconds unless --kind is native-build; run orch.py runtime-evidence --help')
+            return 1
+        row['evidence'], changed = signals_mod._clean_runtime_evidence(core, row['evidence'])
         if changed:
             print('note: --evidence redacted to one line without paths, secrets, or prompt text')
         try:
@@ -45,8 +59,9 @@ def runtime_evidence_cmd(core, args):
     except (OSError, ValueError):
         core._action('restore ledger access and rerun orch.py runtime-evidence')
         return 1
-    signals_mod = core._sibling_module("orch_runtime_signals")
-    for row in signals_mod.signals(rows, now):
-        print('advisory: ' + ' | '.join(core._shown(signals_mod._printable_text(row[k]), 200) for k in ('kind', 'version', 'target', 'evidence')))
-    core._action('review runtime evidence with ' + shlex.join(['orch.py', 'runtime-evidence', '--ledger', path]))
+    for line in signals_mod._format_runtime_lines(
+        core, signals_mod.signals(rows, now), ('kind', 'version', 'target', 'evidence'), (20, 60, 60, 160)
+    ):
+        print(line)
+    core._action('review runtime evidence with ' + signals_mod._review_runtime_command(core, args, path))
     return 0

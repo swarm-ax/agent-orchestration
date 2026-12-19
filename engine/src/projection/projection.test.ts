@@ -122,6 +122,28 @@ void test("preserves canonical byte ranges, physical positions and raw JSON acro
     () => index.decisionCandidates({ kind: "event", event: "quota-sample" }),
     ScannerRequired,
   );
+  assert.throws(
+    () => index.decisionCandidates({ kind: "event", event: "runtime-evidence" }),
+    ScannerRequired,
+  );
+});
+
+void test("runtime-evidence is ignored as telemetry in single and split streams", (t) => {
+  const db = database(t);
+  const row =
+    '{"event":"runtime-evidence","kind":"npm-need","id":"re-1","idempotency_key":"re-key"}\n';
+  for (const stream of ["decision", "usage"] as const) {
+    const snap = fixture(row, stream === "decision" ? "1" : "2");
+    for (const source of snap.sources) source.stream = stream;
+    const index = refresh(db, snap);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM decisions").get()?.n, 0);
+    assert.equal(index.usageKeys([], ["re-key"]).total, 0);
+    assert.deepEqual(index.usageKeys([], ["re-key"]).identities, ["re-key"]);
+    assert.throws(
+      () => index.decisionCandidates({ kind: "event", event: "runtime-evidence" }),
+      ScannerRequired,
+    );
+  }
 });
 
 void test("usage collisions and duplicates retain positions without telemetry payloads", (t) => {

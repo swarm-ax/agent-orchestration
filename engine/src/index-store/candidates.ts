@@ -42,7 +42,7 @@ function secondary(query: unknown): [string, (string | null)[]] {
     fields(query, "kind event") &&
     query.kind === "event" &&
     valid(query.event) &&
-    !["usage", "quota-sample"].includes(query.event)
+    !["usage", "quota-sample", "runtime-evidence"].includes(query.event)
   )
     return [points.event, [query.event]];
   throw new ScannerRequired("Unsupported predicate");
