@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from fractions import Fraction
 import math
 from typing import Any
 
@@ -16,10 +17,13 @@ _MAX_EXP_ARG = 709.0
 
 
 def _num(value: Any, name: str, lo: float | None = None, hi: float | None = None, *, strict: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be finite real, got {value!r}")
-    out = float(value)
-    if (lo is not None and (out <= lo if strict else out < lo)) or (hi is not None and (out >= hi if strict else out > hi)):
+    try:
+        out = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} out of float range: {value!r}") from exc
+    if not math.isfinite(out) or (lo is not None and (out <= lo if strict else out < lo)) or (hi is not None and (out >= hi if strict else out > hi)):
         raise ValueError(f"{name} out of bounds: {value!r}")
     return out
 
@@ -31,13 +35,16 @@ def _int(value: Any, name: str, minimum: int = 0) -> int:
 
 
 def _ts(value: Any) -> Any:
-    if value is None or isinstance(value, str) or (not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)):
+    if value is None or isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool)):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
         return value
     raise ValueError(f"ts must be None, str, int, or finite float, got {value!r}")
 
 
 def _open_tuple(values: Sequence[float], name: str) -> tuple[float, ...]:
-    if not (out := tuple(_num(v, name, 0.0, 1.0, strict=True) for v in values)):
+    out = tuple(_num(v, name, 0.0, 1.0, strict=True) for v in values)
+    if not out:
         raise ValueError(f"{name} must be non-empty")
     return out
 
@@ -63,8 +70,8 @@ def _safe_exp(log_val: float | None, *, default: float) -> float:
 
 def _advance_sr(sr_log_r: list[float | None], log_factors: Sequence[float]) -> None:
     for i, lf in enumerate(log_factors):
-        p = sr_log_r[i]
-        sr_log_r[i] = lf if p is None else (p + math.log1p(math.exp(-p)) if p >= 0.0 else math.log1p(math.exp(p))) + lf
+        prev = sr_log_r[i]
+        sr_log_r[i] = lf if prev is None else (prev + math.log1p(math.exp(-prev)) if prev >= 0.0 else math.log1p(math.exp(prev))) + lf
 
 
 def _bet(log_wealth: list[float], etas: Sequence[float], unit_gain: float) -> None:
@@ -82,7 +89,9 @@ class ConfidenceSequence:
 
     def update(self, y: float) -> tuple[float, float]:
         val = _num(y, "y", 0.0, 1.0)
-        mu_prev, var_prev, t = (0.5 + self.sum_y) / (self.n + 1), (0.25 + self.sum_sq_dev) / (self.n + 1), self.n + 1
+        mu_prev = (0.5 + self.sum_y) / (self.n + 1)
+        var_prev = (0.25 + self.sum_sq_dev) / (self.n + 1)
+        t = self.n + 1
         log_term = math.log(2.0 / self.alpha)
         lam = min(0.5, math.sqrt(2.0 * log_term / (var_prev * t * math.log(t + 1.0))))
         self.n, self.sum_y = t, self.sum_y + val
@@ -129,7 +138,8 @@ class PairedLossEProcess:
 
     def update(self, y: float, q_base: float, q_cand: float) -> tuple[float, float]:
         yv, qb, qc = _num(y, "y", 0.0, 1.0), _num(q_base, "q_base", 0.0, 1.0), _num(q_cand, "q_cand", 0.0, 1.0)
-        d_obs, d0, d1 = (yv - qb) ** 2 - (yv - qc) ** 2, qb * qb - qc * qc, (1.0 - qb) ** 2 - (1.0 - qc) ** 2
+        d_obs = (yv - qb) ** 2 - (yv - qc) ** 2
+        d0, d1 = qb * qb - qc * qc, (1.0 - qb) ** 2 - (1.0 - qc) ** 2
         m_pos, m_neg = max(0.0, -d0, -d1), max(0.0, d0, d1)
         self.n, self.n_since_rollback = self.n + 1, self.n_since_rollback + 1
         if m_pos > MIN_SCALE:
@@ -150,7 +160,11 @@ class PairedLossEProcess:
         self.rollback_cycles, self.n_since_rollback = self.rollback_cycles + 1, 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {"etas": list(self.etas), "rollback_threshold": self.rollback_threshold, "n": self.n, "n_used": self.n_used, "n_since_rollback": self.n_since_rollback, "rollback_cycles": self.rollback_cycles, "log_wealth": list(self.log_wealth), "sr_log_r": list(self.sr_log_r)}
+        return {
+            "etas": list(self.etas), "rollback_threshold": self.rollback_threshold, "n": self.n, "n_used": self.n_used,
+            "n_since_rollback": self.n_since_rollback, "rollback_cycles": self.rollback_cycles,
+            "log_wealth": list(self.log_wealth), "sr_log_r": list(self.sr_log_r),
+        }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PairedLossEProcess:
@@ -171,13 +185,20 @@ def paired_loss_eprocess(observations: Iterable[tuple[float, float, float]], *, 
 def global_e_value(e_values: Iterable[float]) -> float:
     vals: list[float] = []
     for val in e_values:
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or math.isnan(val) or val < 0.0:
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or (isinstance(val, float) and math.isnan(val)) or val < 0.0:
             raise ValueError(f"e_value must be non-negative real, got {val!r}")
-        vals.append(float(val))
+        try:
+            vals.append(float(val))
+        except OverflowError as exc:
+            raise ValueError(f"e_value out of float range: {val!r}") from exc
     if not vals:
         return 1.0
-    peak = max(vals)
-    return float("inf") if math.isinf(peak) else (0.0 if peak == 0.0 else peak * (math.fsum(v / peak for v in vals) / len(vals)))
+    if any(math.isinf(v) for v in vals):
+        return float("inf")
+    try:
+        return math.fsum(vals) / len(vals)
+    except OverflowError:
+        return float(sum((Fraction(v) for v in vals), Fraction(0)) / len(vals))
 
 
 class PageCUSUM:
@@ -195,11 +216,11 @@ class PageCUSUM:
             else:
                 self.cusum_logs[i] += val
 
-    def change_point(self, arm_scores: Sequence[float | None] | None = None) -> Any:
+    def change_point(self, arm_scores: Sequence[float | None] | None = None, *, require_positive: bool = True) -> Any:
         scores = self.cusum_logs if arm_scores is None else arm_scores
         if len(scores) != self.arms:
             raise ValueError(f"expected {self.arms} arm scores, got {len(scores)}")
-        best = max(((s, i) for i, s in enumerate(scores) if s is not None and self.cusum_logs[i] > 0.0), default=None, key=lambda p: p[0])
+        best = max(((s, i) for i, s in enumerate(scores) if s is not None and (not require_positive or self.cusum_logs[i] > 0.0)), default=None, key=lambda p: p[0])
         return None if best is None else self.start_ts[best[1]]
 
     max_cusum = property(lambda self: max(0.0, max(self.cusum_logs)))
@@ -213,7 +234,8 @@ class PageCUSUM:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PageCUSUM:
         obj = cls(arms=data["arms"])
-        obj.cusum_logs, obj.start_ts = _arms(data["cusum_logs"], obj.arms, "cusum_logs"), [_ts(v) for v in data["start_ts"]]
+        obj.cusum_logs = _arms(data["cusum_logs"], obj.arms, "cusum_logs")
+        obj.start_ts = [_ts(v) for v in data["start_ts"]]
         if len(obj.start_ts) != obj.arms:
             raise ValueError("start_ts arm count mismatch")
         return obj
@@ -227,7 +249,8 @@ class PairedDiffEProcess:
         self.log_wealth: list[float] = [0.0] * len(self.etas)
 
     def update(self, y_high: float, b_high: float, y_base: float, b_base: float) -> float:
-        yh, bh, yb, bb = _num(y_high, "y_high", 0.0, 1.0), _num(b_high, "b_high", 0.0, 1.0), _num(y_base, "y_base", 0.0, 1.0), _num(b_base, "b_base", 0.0, 1.0)
+        yh, bh = _num(y_high, "y_high", 0.0, 1.0), _num(b_high, "b_high", 0.0, 1.0)
+        yb, bb = _num(y_base, "y_base", 0.0, 1.0), _num(b_base, "b_base", 0.0, 1.0)
         scale = max(1.0 + bh - bb, MIN_SCALE)
         self.n, self.n_used = self.n + 1, self.n_used + 1
         _bet(self.log_wealth, self.etas, max(-1.0, ((yh - bh) - (yb - bb)) / scale))
@@ -241,7 +264,8 @@ class PairedDiffEProcess:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PairedDiffEProcess:
         obj = cls(etas=data["etas"])
-        obj.n, obj.n_used, obj.log_wealth = _int(data["n"], "n"), _int(data["n_used"], "n_used"), _arms(data["log_wealth"], len(obj.etas), "log_wealth")
+        obj.n, obj.n_used = _int(data["n"], "n"), _int(data["n_used"], "n_used")
+        obj.log_wealth = _arms(data["log_wealth"], len(obj.etas), "log_wealth")
         return obj
 
 
@@ -253,25 +277,27 @@ def paired_diff_eprocess(pairs: Iterable[tuple[float, float, float, float]], *, 
 
 
 class BettingSREDetector:
-    """Kelly-grid SR e-detector; change_point is profile-MLE k* = argmax_{k<=t} max_j prod_{s=k}^t e_s^(j)."""
+    """Kelly-grid SR e-detector; change_point is profile-MLE k* = argmax_{1<=k<=t} max_j prod_{s=k}^t e_s^(j)."""
 
     def __init__(self, theta0: float, fractions: Sequence[float] = DEFAULT_KELLY_FRACTIONS, threshold: float = DEFAULT_SR_THRESHOLD) -> None:
-        self.theta0, self.fractions = _num(theta0, "theta0", 0.0, 1.0, strict=True), _open_tuple(fractions, "fractions")
+        self.theta0 = _num(theta0, "theta0", 0.0, 1.0, strict=True)
+        self.fractions = _open_tuple(fractions, "fractions")
         self.threshold = _num(threshold, "threshold", 0.0, strict=True)
         self.etas = tuple(min(0.8 / self.theta0, f / max(self.theta0, 0.25)) for f in self.fractions)
         self.n, self.sr_log_r, self.cusum = 0, [None] * len(self.etas), PageCUSUM(arms=len(self.etas))
 
     def update(self, z: float, ts: Any = None) -> float:
-        zv, step_ts = _num(z, "z", 0.0, 1.0), self.n + 1 if ts is None else _ts(ts)
-        self.n += 1
+        zv = _num(z, "z", 0.0, 1.0)
+        step_ts = _ts(self.n + 1 if ts is None else ts)
         log_factors = [math.log1p(eta * (zv - self.theta0)) for eta in self.etas]
-        _advance_sr(self.sr_log_r, log_factors)
         self.cusum.update(log_factors, step_ts)
+        _advance_sr(self.sr_log_r, log_factors)
+        self.n += 1
         return self.stat
 
     stat = property(lambda self: _safe_exp(_log_mean_exp(self.sr_log_r), default=0.0))
     triggered = property(lambda self: self.stat >= self.threshold)
-    change_point = property(lambda self: self.cusum.change_point())
+    change_point = property(lambda self: None if self.n == 0 else self.cusum.change_point(require_positive=False))
 
     def reset(self) -> None:
         self.n, self.sr_log_r = 0, [None] * len(self.etas)
@@ -283,7 +309,8 @@ class BettingSREDetector:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> BettingSREDetector:
         obj = cls(theta0=data["theta0"], fractions=data["fractions"], threshold=data["threshold"])
-        obj.n, obj.sr_log_r, obj.cusum = _int(data["n"], "n"), _arms(data["sr_log_r"], len(obj.etas), "sr_log_r", allow_none=True), PageCUSUM.from_dict(data["cusum"])
+        obj.n, obj.sr_log_r = _int(data["n"], "n"), _arms(data["sr_log_r"], len(obj.etas), "sr_log_r", allow_none=True)
+        obj.cusum = PageCUSUM.from_dict(data["cusum"])
         if obj.cusum.arms != len(obj.etas):
             raise ValueError("cusum arm count mismatch")
         return obj
@@ -319,6 +346,21 @@ def fixed_n_betting_lcb(values: Sequence[float], alpha: float = 0.05, steps: int
     return lo
 
 
+def _kaplan_meier_exact(times: list[float], grouped: dict[float, tuple[list[float], list[float]]]) -> tuple[float, bool]:
+    events = [sum((Fraction(w) for w in grouped[t][0]), Fraction(0)) for t in times]
+    at_risk, running = [Fraction(0)] * len(times), Fraction(0)
+    for i in range(len(times) - 1, -1, -1):
+        running += events[i] + sum((Fraction(w) for w in grouped[times[i]][1]), Fraction(0))
+        at_risk[i] = running
+    surv, half = Fraction(1), Fraction(1, 2)
+    for i, t in enumerate(times):
+        if events[i] > 0 and at_risk[i] > 0:
+            surv *= (at_risk[i] - events[i]) / at_risk[i]
+        if surv <= half:
+            return (t, False)
+    return (times[-1], True)
+
+
 def kaplan_meier_median(observations: Iterable[tuple[float, bool, float]]) -> tuple[float | None, bool]:
     """Weighted Kaplan-Meier censored median returning (median, is_censored)."""
     grouped: dict[float, tuple[list[float], list[float]]] = {}
@@ -331,18 +373,24 @@ def kaplan_meier_median(observations: Iterable[tuple[float, bool, float]]) -> tu
     if not grouped:
         return (None, False)
     times = sorted(grouped)
-    events = [math.fsum(grouped[t][0]) for t in times]
-    acc = comp = 0.0
-    at_risk = [0.0] * len(times)
-    for i in range(len(times) - 1, -1, -1):
-        w = math.fsum(grouped[times[i]][0] + grouped[times[i]][1])
-        s = acc + w
-        comp += (acc - s) + w if abs(acc) >= abs(w) else (w - s) + acc
-        acc, at_risk[i] = s, s + comp
+    try:
+        events = [math.fsum(grouped[t][0]) for t in times]
+        acc, comp, at_risk = 0.0, 0.0, [0.0] * len(times)
+        for i in range(len(times) - 1, -1, -1):
+            w = math.fsum(grouped[times[i]][0] + grouped[times[i]][1])
+            s = acc + w
+            if not math.isfinite(s):
+                return _kaplan_meier_exact(times, grouped)
+            comp += (acc - s) + w if abs(acc) >= abs(w) else (w - s) + acc
+            acc, at_risk[i] = s, s + comp
+    except OverflowError:
+        return _kaplan_meier_exact(times, grouped)
     surv = 1.0
     for i, t in enumerate(times):
         if events[i] > 0.0 and at_risk[i] > 0.0:
             surv *= max(0.0, 1.0 - events[i] / at_risk[i])
-        if surv <= 0.5:
+        if abs(surv - 0.5) <= 1e-9:
+            return _kaplan_meier_exact(times, grouped)
+        if surv < 0.5:
             return (t, False)
     return (times[-1], True)
