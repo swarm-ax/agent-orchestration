@@ -167,13 +167,22 @@ def calibration_history_report(core, a, assets_path):
 SIBLING_SCORE_MARGIN = 10.0
 
 
-def _sibling_score_pair(model, sibling):
-    scores_m = model.get("scores") if isinstance(model.get("scores"), dict) else {}
+def _sorted_score_items(scores, effort_order):
+    if not isinstance(scores, dict):
+        return []
+    order = effort_order or {}
+    return sorted(
+        ((e, v) for e, v in scores.items() if not isinstance(v, bool) and isinstance(v, (int, float))),
+        key=lambda item: (order.get(item[0], 99), str(item[0])),
+    )
+
+
+def _sibling_score_pair(model, sibling, effort_order=None):
     scores_s = sibling.get("scores") if isinstance(sibling.get("scores"), dict) else {}
+    vals_m = _sorted_score_items(model.get("scores"), effort_order)
+    vals_s = _sorted_score_items(scores_s, effort_order)
     best = None
-    for effort, value in scores_m.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            continue
+    for effort, value in vals_m:
         other = scores_s.get(effort)
         if isinstance(other, bool) or not isinstance(other, (int, float)):
             continue
@@ -182,8 +191,6 @@ def _sibling_score_pair(model, sibling):
             best = (gap, effort, value, other)
     if best is not None:
         return best
-    vals_m = [(e, v) for e, v in scores_m.items() if not isinstance(v, bool) and isinstance(v, (int, float))]
-    vals_s = [(e, v) for e, v in scores_s.items() if not isinstance(v, bool) and isinstance(v, (int, float))]
     for em, vm in vals_m:
         for es, vs in vals_s:
             gap = abs(vm - vs)
@@ -251,7 +258,7 @@ def models_history_report(core, a, assets_path):
             sid = sibling["id"]
             if sid == mid or sid not in residuals or core.review_family(sibling) != family:
                 continue
-            pair = _sibling_score_pair(model, sibling)
+            pair = _sibling_score_pair(model, sibling, core.EFFORT_ORDER)
             if pair is None:
                 continue
             gap, effort, score_m, score_s = pair

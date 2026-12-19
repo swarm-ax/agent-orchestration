@@ -197,7 +197,7 @@ def _active_catalog_models(core, catalog, loaded_assets, avail_str):
         if m.get("pay_per_use") is True and "usage_usd_per_million" not in m:
             ppu_missing.add(m["id"])
     for p in (loaded_assets.get("providers") or []):
-        if not isinstance(p, dict) or p.get("pay_per_use") is not True:
+        if not isinstance(p, dict) or p.get("pay_per_use") is not True or p.get("policy") == "avoid":
             continue
         raw_models = [raw for g in (p.get("groups") or []) if isinstance(g, dict) and g.get("policy") != "avoid"
                       for raw in core._assets.group_model_names(g)]
@@ -253,7 +253,8 @@ def _catalog_hygiene(core, catalog, loaded_assets, now, avail_str):
     )
     lineage = [
         ("catalog lineage", f"{m['id']} replaces {m['replaces']}", f"[note] catalog lineage: {m['id']} replaces {m['replaces']}")
-        for m in models if isinstance(m.get("replaces"), str) and m["replaces"].strip()
+        for m in sorted(models, key=lambda entry: entry["id"])
+        if isinstance(m.get("replaces"), str) and m["replaces"].strip()
     ]
     return lineage, warnings
 

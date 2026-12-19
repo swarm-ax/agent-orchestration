@@ -85,10 +85,17 @@ class CatalogHygieneAndLineageTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertNotIn("catalog index source idx-main", out)
 
-        self._write_basic(prefs="  catalog:\n    stale_days: -1\n")
-        rc, out = self.cli("check")
-        self.assertEqual(rc, 1, out)
-        self.assertIn("preferences.catalog.stale_days", out)
+        for bad in ("-1", "true", "90.5", '"90"'):
+            self._write_basic(prefs=f"  catalog:\n    stale_days: {bad}\n")
+            rc, out = self.cli("check")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("preferences.catalog.stale_days", out)
+
+        for bad_date in ("not-a-date", ""):
+            self._write_basic(index_date=bad_date)
+            rc, out = self.cli("check")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("warning: catalog index source idx-main lacks a valid retrieved YYYY-MM-DD date", out)
 
     def test_missing_usage_usd_per_million_warning(self):
         self._write_basic(
@@ -131,6 +138,20 @@ class CatalogHygieneAndLineageTest(unittest.TestCase):
         rc, out = self.cli("check")
         self.assertEqual(rc, 0, out)
         self.assertIn("warning: pay_per_use model model-beta lacks usage_usd_per_million;", out)
+
+        self._write_basic(
+            providers=(
+                "  - id: metered-avoid\n"
+                "    pay_per_use: true\n"
+                "    policy: avoid\n"
+                "    groups:\n"
+                "      - name: Active\n"
+                "        models: [model-beta]\n"
+            ),
+        )
+        rc, out = self.cli("check")
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("pay_per_use model model-beta lacks usage_usd_per_million", out)
 
     def test_replaces_and_prior_epoch_validation(self):
         # Valid replaces: passes and prints declared lineage.
@@ -209,6 +230,55 @@ class CatalogHygieneAndLineageTest(unittest.TestCase):
         rc, out = self.cli("check")
         self.assertEqual(rc, 1, out)
         self.assertIn("replaces cycle (cycle-a -> cycle-b -> cycle-a)", out)
+
+        # Cross-file cycle between catalog.yaml and catalog.local.yaml.
+        self.catalog.write_text(_catalog_text(
+            "  - id: base-a\n"
+            "    name: Base A\n"
+            "    family: alpha\n"
+            "    cost: cheap\n"
+            "    rating: unrated\n"
+            "    replaces: local-b\n"
+        ), encoding="utf-8")
+        local_catalog = self.root / "catalog.local.yaml"
+        local_catalog.write_text(
+            "models:\n"
+            "  - id: local-b\n"
+            "    name: Local B\n"
+            "    family: alpha\n"
+            "    cost: cheap\n"
+            "    rating: unrated\n"
+            "    replaces: base-a\n",
+            encoding="utf-8",
+        )
+        rc, out = self.cli("check")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("replaces cycle (base-a -> local-b -> base-a)", out)
+        local_catalog.unlink()
+
+        # Declared lineage notes are sorted by model ID regardless of catalog order.
+        self.catalog.write_text(_catalog_text(
+            "  - id: base-root\n"
+            "    name: Base Root\n"
+            "    family: alpha\n"
+            "    cost: cheap\n"
+            "    rating: unrated\n"
+            "  - id: model-z\n"
+            "    name: Model Z\n"
+            "    family: alpha\n"
+            "    cost: cheap\n"
+            "    rating: unrated\n"
+            "    replaces: base-root\n"
+            "  - id: model-a\n"
+            "    name: Model A\n"
+            "    family: alpha\n"
+            "    cost: cheap\n"
+            "    rating: unrated\n"
+            "    replaces: base-root\n"
+        ), encoding="utf-8")
+        rc, out = self.cli("check")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("note: catalog lineage: model-a replaces base-root, model-z replaces base-root", out)
 
     def test_uncataloged_available_model_flagged(self):
         self._write_basic()
@@ -329,6 +399,22 @@ class CatalogHygieneAndLineageTest(unittest.TestCase):
         self.assertNotIn("sibling hint: model-next", out)
         self.assertNotIn("sibling hint: model-other-family", out)
 
+        rc, out = self.cli("history", "--models", "--check", "--ledger", str(self.ledger))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("pass --calibration with --check", out)
+
+        report = orch._sibling_module("orch_calibration_report")
+        sibling = {"scores": {"medium": 42, "high": 52}}
+        self.assertEqual(
+            report._sibling_score_pair({"scores": {"medium": 40, "high": 50}}, sibling, orch.EFFORT_ORDER),
+            report._sibling_score_pair({"scores": {"high": 50, "medium": 40}}, sibling, orch.EFFORT_ORDER),
+        )
+        cross_sibling = {"scores": {"low": 30, "xhigh": 50}}
+        self.assertEqual(
+            report._sibling_score_pair({"scores": {"medium": 32, "high": 48}}, cross_sibling, orch.EFFORT_ORDER),
+            report._sibling_score_pair({"scores": {"high": 48, "medium": 32}}, cross_sibling, orch.EFFORT_ORDER),
+        )
+
     def test_superseded_tie_breaker_prefers_active_successor_safely(self):
         self._write_basic(
             extra_models=(
@@ -355,13 +441,37 @@ class CatalogHygieneAndLineageTest(unittest.TestCase):
                 "    rating: rated\n"
                 "    source: idx-main\n"
                 "    replaces: model-beta\n"
-                "    scores: {high: 51}\n"
+                "    scores: {medium: 45, high: 51}\n"
+                "  - id: model-beta-high-only\n"
+                "    name: Model Beta High Only\n"
+                "    family: alpha\n"
+                "    cost: cheap\n"
+                "    rating: rated\n"
+                "    source: idx-main\n"
+                "    replaces: model-beta\n"
+                "    scores: {high: 50}\n"
+                "  - id: model-third-med\n"
+                "    name: Model Third Med\n"
+                "    family: alpha\n"
+                "    cost: cheap\n"
+                "    rating: rated\n"
+                "    source: idx-main\n"
+                "    scores: {medium: 44, high: 48}\n"
+                "  - id: model-third-high\n"
+                "    name: Model Third High\n"
+                "    family: alpha\n"
+                "    cost: cheap\n"
+                "    rating: rated\n"
+                "    source: idx-main\n"
+                "    scores: {high: 48}\n"
             ),
             providers=(
                 "  - id: pool-a\n"
                 "    resets_at: 2026-12-20T00:00:00Z\n"
                 "  - id: pool-b\n"
                 "    resets_at: 2026-12-20T00:00:00Z\n"
+                "  - id: pool-later\n"
+                "    resets_at: 2026-12-21T00:00:00Z\n"
                 "  - id: pool-preserve\n"
                 "    policy: preserve\n"
                 "    resets_at: 2026-12-20T00:00:00Z\n"
@@ -392,17 +502,58 @@ class CatalogHygieneAndLineageTest(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("dispatch pool-a/model-alpha @ high", out)
 
-        # Cost class precedence still wins: expensive successor does NOT beat cheap predecessor.
+        # Cost class precedence still wins (both qualify at medium; only cost differs).
         rc, out = self.cli("select", "--complexity", "standard", "--risk", "low",
                            "--available", "pool-a:model-beta,pool-b:model-expensive-next")
         self.assertEqual(rc, 0, out)
         self.assertIn("dispatch pool-a/model-beta @ medium", out)
 
-        # Lower effort precedence still wins: successor lacking medium does NOT override predecessor @ medium.
+        # Lower effort precedence still wins and high-only successor does not let a 3rd model beat predecessor.
         rc, out = self.cli("select", "--complexity", "standard", "--risk", "low",
-                           "--available", "pool-a:model-beta,pool-b:model-next")
+                           "--available", "pool-a:model-beta,pool-a:model-third-med,pool-b:model-beta-high-only")
         self.assertEqual(rc, 0, out)
         self.assertIn("dispatch pool-a/model-beta @ medium", out)
+
+        # Successor in a worse policy bucket (preserve) does not let a 3rd model beat predecessor.
+        rc, out = self.cli("select", "--complexity", "standard", "--risk", "low",
+                           "--available", "pool-a:model-alpha,pool-a:model-third-high,pool-preserve:model-next")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("dispatch pool-a/model-alpha @ high", out)
+
+        # Successor in a later reset bucket does not let a 3rd model beat predecessor.
+        rc, out = self.cli("select", "--complexity", "standard", "--risk", "low",
+                           "--available", "pool-a:model-alpha,pool-a:model-third-high,pool-later:model-next")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("dispatch pool-a/model-alpha @ high", out)
+
+        # Handback-demoted successor does not let a 3rd model beat healthy predecessor.
+        handbacks = [
+            {"ts": (self.now - timedelta(hours=i + 1)).isoformat(), "repo": "demo", "ref": f"hb-{i}",
+             "run_id": f"hb-run-{i}", "event": "complete", "role": "implementer",
+             "outcome": "incomplete", "effective": "pool-b:model-next@high"}
+            for i in range(2)
+        ]
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in handbacks), encoding="utf-8")
+        rc, out = self.cli("select", "--complexity", "standard", "--risk", "low",
+                           "--ledger", str(self.ledger),
+                           "--available", "pool-a:model-alpha,pool-a:model-third-high,pool-b:model-next")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("dispatch pool-a/model-alpha @ high", out)
+
+        # Malformed catalog cycle terminates safely in rank_candidates without raising.
+        cyclic_catalog = {
+            "version": 1,
+            "models": [
+                {"id": "cyc-a", "name": "Cyc A", "family": "alpha", "cost": "cheap",
+                 "rating": "rated", "scores": {"high": 45}, "replaces": "cyc-b"},
+                {"id": "cyc-b", "name": "Cyc B", "family": "alpha", "cost": "cheap",
+                 "rating": "rated", "scores": {"high": 46}, "replaces": "cyc-a"},
+            ],
+        }
+        ctx = orch.RankingContext(cyclic_catalog, orch.load_file(self.assets), self.now,
+                                  role="implementer", complexity="standard", risk="low")
+        ranked, _, _ = orch.rank_candidates(["pool-a:cyc-a", "pool-a:cyc-b"], ctx, floor=40, floors=orch.FLOORS)
+        self.assertEqual([r["model"]["id"] for r in ranked], ["cyc-a", "cyc-b"])
 
         # Exhausted successor does NOT hold predecessor.
         self.assets.write_text(
