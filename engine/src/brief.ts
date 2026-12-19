@@ -248,13 +248,7 @@ function publication(req: BriefRequest): string[] {
 
 function constraints(req: BriefRequest): string[] {
   const guide = req.role === "reviewer" ? req.policy.Review : req.policy.Implement;
-  const docs =
-    req.docs ??
-    (req.paths.length === 0 ||
-      req.paths.some((path) => docPath.test(path)) ||
-      ["doc-review", "doc review", "writing-for-agents"].some(
-        (term) => guide?.toLowerCase().includes(term) === true,
-      ));
+  const docs = req.docs ?? (req.paths.length === 0 || req.paths.some((path) => docPath.test(path)));
   const docTrigger =
     req.docs !== true && req.paths.length === 0
       ? "If editing or reviewing agent-facing docs, apply"
@@ -262,15 +256,8 @@ function constraints(req: BriefRequest): string[] {
   return [
     "CONSTRAINTS: Read target repo AGENTS.md / CLAUDE.md. Follow the brief scope and size budget. File unrelated findings separately and link them from the PR. Use the repo's rules and obtain approval for new tooling dependencies unless the task allows them.",
     ...(guide !== undefined ? [`REPOSITORY GUIDE: ${guide}`] : []),
-    ...(req.paths.length ? [`PATHS: ${JSON.stringify(req.paths)}`] : []),
     ...(req.policy.Evidence !== undefined ? [`EVIDENCE: ${req.policy.Evidence}`] : []),
     ...(req.policy.Checkpoints !== undefined ? [`CHECKPOINTS: ${req.policy.Checkpoints}`] : []),
-    ...(req.phase === "prepare"
-      ? ["PHASE: Preparation only. Read, plan, and write failing tests. Confirm red and hand back."]
-      : []),
-    ...(req.phase === "implement"
-      ? ["PHASE: Implementation and verification using the Phase 1 evidence."]
-      : []),
     ...(docs
       ? [
           `DOC REVIEW: ${docTrigger} the repository writing guide (or writing-for-agents) in a review → fix → re-review loop of at most three passes. Report each pass.`,
@@ -279,55 +266,98 @@ function constraints(req: BriefRequest): string[] {
   ];
 }
 
-function selfReview(req: BriefRequest): string[] {
-  if (req.role !== "implementer") return [];
+function selfReview(req: BriefRequest): { worker: string[]; cap: string[] } {
+  if (req.role !== "implementer") return { worker: [], cap: [] };
   const top = `WORKER_SELF_REVIEW: ${req.selfReview ?? "cheap"}`;
   const hold =
     "The coordinator owns independent review. If a repository requires reviewer delegation before publishing and you cannot delegate, publish with a hold and record the skipped step.";
-  if (req.selfReview === "none") return [`${top}. Follow VERIFICATION. ${hold}`];
+  if (req.selfReview === "none")
+    return { worker: [`${top}. Follow VERIFICATION. ${hold}`], cap: [] };
   const depth =
     req.selfReview === "full"
       ? "Run full self-review in-session if reviewer delegation is unavailable."
       : "Run tests and read the diff yourself.";
-  return [
-    `${top}. ${depth} ${hold}`,
-    `SELF_REVIEW_CAP: Record each pass with orch.py review-round --self --ref ${req.ref} --run-id <pass-id> and follow its action.`,
-  ];
+  return {
+    worker: [`${top}. ${depth} ${hold}`],
+    cap: [
+      `SELF_REVIEW_CAP: Record each pass with orch.py review-round --self --ref ${req.ref} --run-id <pass-id> and follow its action.`,
+    ],
+  };
+}
+
+const zoneAHeaderPrefixes: readonly string[] = [
+  "OWNER_LANGUAGE:",
+  "SERVICE_TIER:",
+  "supervision:",
+  "verify:",
+  "escalate on (",
+  "escalation cap:",
+  "ORCHESTRATOR —",
+];
+
+function partitionHeader(header: readonly string[], role: Role) {
+  const zoneA: string[] = [];
+  const zoneB: string[] = [];
+  const zoneC: string[] = [];
+  for (const raw of header) {
+    if (
+      raw.startsWith("model: ") ||
+      (role !== "orchestrator" && raw.startsWith(role.toUpperCase() + " —"))
+    ) {
+      continue;
+    }
+    const line = raw.startsWith("OWNER_LANGUAGE:")
+      ? raw +
+        ". Use this language for all owner-facing updates, questions, and reports, including after compaction and handoff."
+      : raw;
+    if (zoneAHeaderPrefixes.some((prefix) => raw.startsWith(prefix))) zoneA.push(line);
+    else if (raw.startsWith("workspace:")) zoneB.push(line);
+    else zoneC.push(line);
+  }
+  return { zoneA, zoneB, zoneC };
 }
 
 function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const verification = req.policy.Verification?.trim() ?? "";
   const inputs = authoredSections(req, verification || undefined);
+  const workspace = inputs.filter(({ name }) => name === "WORKSPACE");
+  const dynamicInputs = inputs.filter(({ name }) => name !== "WORKSPACE");
+  const headers = partitionHeader(req.header, req.role);
+  const review = selfReview(req);
+  const phase =
+    req.phase === "prepare"
+      ? ["PHASE: Preparation only. Read, plan, and write failing tests. Confirm red and hand back."]
+      : req.phase === "implement"
+        ? ["PHASE: Implementation and verification using the Phase 1 evidence."]
+        : [];
   const brief =
     [
       ...(req.textPayload === true ? ["<!-- orch.py launch payload -->"] : []),
-      ...inputs.map(({ name, text }) => `${name}: ${text.trim()}`),
-      ...req.header
-        .filter(
-          (line) =>
-            !line.startsWith("model: ") &&
-            (req.role === "orchestrator" || !line.startsWith(req.role.toUpperCase() + " —")),
-        )
-        .map((line) =>
-          line.startsWith("OWNER_LANGUAGE:")
-            ? line +
-              ". Use this language for all owner-facing updates, questions, and reports, including after compaction and handoff."
-            : line,
-        ),
-      `SELECTION: ${req.selection}`,
+      // Zone A: static per (repo, role, harness, policy_hash)
+      ...headers.zoneA,
       `ACKS: ${req.acks ? "Report acknowledgments when appropriate." : "Omit routine acknowledgments."} Handle "no reply needed" silently.`,
       ...publication(req),
-      ...selfReview(req),
+      ...review.worker,
       ...constraints(req),
       `WAITING: Follow the child harness guidance for waits over a minute.
 ${waiting(req.waitTable, req.harness)}
 Read the output when the wait completes. Every poll is a full model turn that carries the whole conversation and spends quota. If a recheck is necessary, sleep at least 30 s between checks.`,
-      ...(req.parent !== undefined && req.parent !== null ? [`COORDINATOR: ${req.parent}`] : []),
       req.role === "reviewer"
         ? "REPORT: Start with VERDICT. Report the reviewed head, findings, verification evidence, and review passes when applicable."
         : `REPORT: Put STATUS: DONE | BLOCKED | INCOMPLETE | ESCALATE on the first line. Report changes, exact verification evidence, doc-review passes when applicable, and commit/PR. Include ## Obstacles / not verified. ${receiptInstructions} Link the originating conversation when launched as a new conversation. On non-notifying surfaces, use the harness continuation tool to update the coordinator at PR open, landing or ejection, block, and completion when its conversation ID is available.`,
-      ...(req.review ? reviewSections(req.review) : []),
       "IF BLOCKED: Stop before irreversible work with STATUS: BLOCKED. For a quota-blocked peer, tell the coordinator BLOCKED-ON-PEER <thread> <reset time or unknown> with the error and remaining work. If scope or risk exceeds the brief, stop with STATUS: ESCALATE and report ASSESSMENT (rubric rescore), Goal, Findings, and Attempts.",
+      // Zone B: semi-static per item/batch
+      ...workspace.map(({ name, text }) => `${name}: ${text.trim()}`),
+      ...headers.zoneB,
+      ...(req.paths.length ? [`PATHS: ${JSON.stringify(req.paths)}`] : []),
+      ...review.cap,
+      ...(req.parent !== undefined && req.parent !== null ? [`COORDINATOR: ${req.parent}`] : []),
+      // Zone C: dynamic per turn
+      ...headers.zoneC,
+      ...dynamicInputs.map(({ name, text }) => `${name}: ${text.trim()}`),
+      `SELECTION: ${req.selection}`,
+      ...phase,
+      ...(req.review ? reviewSections(req.review) : []),
     ].join("\n\n") + "\n";
   return { brief, brief_sha: createHash("sha256").update(brief).digest("hex") };
 }
