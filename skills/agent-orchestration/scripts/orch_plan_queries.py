@@ -107,7 +107,8 @@ def resolve_item_by_ref(core, rows, ref, *, repo=None, default_repo=None, option
 def critical_path_order(ready_rows, *, all_rows=None, options=None, state_kind_fn=None):
     """Order ready items deterministically by (unblocks_downstream_count DESC, phase_remaining ASC, position).
 
-    Uses iterative Kahn topological DP (O(V+E), zero recursion) with explicit cycle handling.
+    Depth DP uses iterative Kahn topological sort in O(V+E); downstream reachability runs
+    iteratively per ready item in O(R*(V+E)) (zero recursion), with explicit cycle handling.
     """
     rows = list(all_rows) if all_rows is not None else list(ready_rows)
     by_id = {r["id"]: r for r in rows if r.get("id")}
@@ -263,3 +264,38 @@ def detect_path_overlaps(
 
 def format_overlap_note(overlap):
     return f"note: overlap: active run {overlap['item']} in {overlap['plan']}/{overlap['item']} targets {overlap['glob']}"
+
+
+def plan_check_issues(core, ps, path, plain, span, layout, items, plans_state):
+    """Return (warnings, fixes) for marker bounds, duplicate IDs, divergence, and state.json parity."""
+    warns, fixes = [], []
+    marker_status, marker_detail = ps.validate_markers(plain, span=span, layout=layout, check_bounds=True)
+    if marker_status == "invalid":
+        warns.append(f"invalid item markers: {marker_detail}")
+        fixes.append("repair the orch:items:start / orch:items:end markers so exactly one valid pair wraps the Items table")
+    if plans_state != "json":
+        return warns, fixes
+    if items:
+        seen, dups = set(), []
+        for row in items:
+            rid = row["id"]
+            if rid in seen and rid not in dups:
+                dups.append(rid)
+            seen.add(rid)
+        if dups:
+            warns.append("duplicate item ID(s): " + ", ".join(core._capped(dups)))
+            fixes.append("give every Items row a unique ID before updating")
+    state = ps.read_state(path)
+    if state is None:
+        return warns, fixes
+    if marker_status == "missing":
+        warns.append("missing orch:items:start / orch:items:end markers in json mode")
+        fixes.append("run orch.py item sync to re-render the marked Items block from state.json")
+    if state.get("markdown_diverged"):
+        warns.append("plan was modified in markdown rollback mode; state.json is diverged")
+        fixes.append("reconcile or re-import state.json before resuming json mode")
+    parity = ps.check_render_parity(core, {"path": path, "layout": layout, "plain": plain, "span": span}, state)
+    if parity:
+        warns.append("render parity mismatch with state.json: " + "; ".join(core._capped(parity)))
+        fixes.append("re-render the marked Items block from state.json using orch.py item sync")
+    return warns, fixes

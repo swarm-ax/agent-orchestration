@@ -358,6 +358,9 @@ def _sync_items(core, a, plan, options, ap, now):
                 print(warning)
             if not rec["render_deferred"]:
                 plan = core._read_plan(plan["path"], strict=True, options=options)
+            if plan["closed"]:
+                core._action("none; plan closed")
+                return
     wanted = _collect_plan_refs(core, [plan], options)
     states = _forge_states(core, wanted, options, ap, now)
     lagging, incomplete = _lagging_rows(core, plan, states)

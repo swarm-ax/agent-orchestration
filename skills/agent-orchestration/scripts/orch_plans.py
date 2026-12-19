@@ -609,12 +609,19 @@ def plan_cmd(core, a):
                     markers = set(plan["closure_markers"])
                     core._atomic_text(path, "".join(line for index, line in enumerate(plan["lines"]) if index not in markers),
                                  mode=plan["mode"])
+                    if ps.read_state(path) is not None:
+                        ps.mark_markdown_diverged(core, path)
                 core._action("none; plan open")
                 return 0
             rows = _item_rows(plan)
             if not plan["layout"] or any(not row["wide"] for row in rows):
                 raise ValueError("repair the Items table before closing this plan")
-            if not plan["closed"]:
+            if plan["closed"] and options["plans_state"] == "json" and ps.read_state(path) is not None:
+                raw_plan = _read_plan(core, path, strict=True)
+                if not raw_plan["closed"]:
+                    rec = ps.render_state_to_markdown(core, raw_plan, options=options)
+                    closed_text = rec["text"]
+            elif not plan["closed"]:
                 for row in rows:
                     if _state_kind(row["state"], options) != "done" or row["owner"] != "no":
                         row["changes"] = {"owner": "no", "note": " | ".join(filter(None, [row["note"], note]))}
@@ -699,21 +706,9 @@ def _plan_check(core, path, root, *, multi_item=False, max_lines=PLAN_MAX_LINES,
                          + ", ".join(core._capped(core._shown(b, 40) for b in bad)))
             fixes.append('write each Needs owner cell as "no" or "yes: <decision>"')
     ps = core._sibling_module("orch_plan_state")
-    marker_status, marker_detail = ps.validate_markers(plain)
-    if marker_status == "invalid":
-        warns.append(f"invalid item markers: {marker_detail}")
-        fixes.append("repair the orch:items:start / orch:items:end markers so exactly one valid pair exists")
-    if plans_state == "json" and (state := ps.read_state(path)) is not None:
-        if marker_status == "missing":
-            warns.append("missing orch:items:start / orch:items:end markers in json mode")
-            fixes.append("run orch.py item sync to re-render the marked Items block from state.json")
-        if state.get("markdown_diverged"):
-            warns.append("plan was modified in markdown rollback mode; state.json is diverged")
-            fixes.append("reconcile or re-import state.json before resuming json mode")
-        parity = ps.check_render_parity(core, {"path": path, "layout": layout, "plain": plain, "span": span}, state)
-        if parity:
-            warns.append("render parity mismatch with state.json: " + "; ".join(core._capped(parity)))
-            fixes.append("re-render the marked Items block from state.json using orch.py item sync")
+    extra_warns, extra_fixes = ps._queries.plan_check_issues(core, ps, path, plain, span, layout, items, plans_state)
+    warns.extend(extra_warns)
+    fixes.extend(extra_fixes)
     for w in warns:
         output.append(f"warn: {w}")
     reference = _ITEMS_TABLE_REF if items is not None and (shifted or bad) else 'references/supervision.md "Durable orchestration state"'

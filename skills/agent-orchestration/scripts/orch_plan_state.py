@@ -211,8 +211,8 @@ def _atomic_replace_checked(core, path, text, *, mode=None, expected_bytes=None,
                 os.unlink(tmp)
 
 
-def validate_markers(plain):
-    """Validate marker structure: ('ok', (start, end)) | ('missing', None) | ('invalid', reason)."""
+def validate_markers(plain, *, span=None, layout=None, check_bounds=False):
+    """Validate marker presence, uniqueness, order, and (when requested) Current state + table bounds."""
     starts = [i for i, line in enumerate(plain) if line.strip() == ITEMS_START_MARKER]
     ends = [i for i, line in enumerate(plain) if line.strip() == ITEMS_END_MARKER]
     if not starts and not ends:
@@ -225,9 +225,15 @@ def validate_markers(plain):
         return "invalid", "missing orch:items:end marker"
     if ends and not starts:
         return "invalid", "missing orch:items:start marker"
-    if ends[0] <= starts[0]:
+    start, end = starts[0], ends[0]
+    if end <= start:
         return "invalid", "orch:items:end appears before orch:items:start"
-    return "ok", (starts[0], ends[0])
+    if check_bounds or span is not None or layout is not None:
+        if not span or not (span[0] < start < end < span[1]):
+            return "invalid", "orch:items markers must be inside the Current state section"
+        if not layout or not (start < layout["start"] < layout["end"] <= end):
+            return "invalid", "orch:items markers must wrap the Items table"
+    return "ok", (start, end)
 
 
 def marker_span(plain):
@@ -235,8 +241,21 @@ def marker_span(plain):
     return span if status == "ok" else None
 
 
+def _check_duplicate_ids(items):
+    seen, dups = set(), []
+    for it in items:
+        rid = str(it.get("id") or "")
+        if not rid:
+            continue
+        if rid in seen and rid not in dups:
+            dups.append(rid)
+        seen.add(rid)
+    if dups:
+        raise ValueError(f"duplicate item ID(s) {', '.join(dups)}; give every row a unique ID before updating")
+
+
 def _table_region(plan):
-    status, mspan = validate_markers(plan["plain"])
+    status, mspan = validate_markers(plan["plain"], span=plan.get("span"), layout=plan.get("layout"), check_bounds=True)
     if status == "invalid":
         raise ValueError(f"invalid item markers in {os.path.basename(plan['path'])}: {mspan}; repair the markers and retry")
     if status == "ok":
@@ -244,10 +263,7 @@ def _table_region(plan):
     layout = plan.get("layout")
     if layout:
         return layout["start"], layout["end"], False
-    if plan.get("span"):
-        end = plan["span"][1]
-        return end, end, False
-    end = len(plan["lines"])
+    end = plan["span"][1] if plan.get("span") else len(plan["lines"])
     return end, end, False
 
 
@@ -361,6 +377,7 @@ def _build_state_from_plan(core, plan, *, now=None, owner_host=None, options=Non
     return {
         "schema": STATE_SCHEMA,
         "rev": 1,
+        "rendered_rev": 1,
         "repo": _extract_repo(core, plan, options),
         "owner_host": owner_host,
         "owner_seen_at": stamp,
@@ -542,15 +559,17 @@ def check_render_parity(core, plan, state):
 
 def ensure_state(core, plan, *, now=None, owner_host=None, options=None):
     """Lazily and idempotently import `<slug>.md` into `<slug>.state.json` with a `.md.bak` backup."""
+    status, mspan = validate_markers(plan["plain"], span=plan.get("span"), layout=plan.get("layout"), check_bounds=True)
+    if status == "invalid":
+        raise ValueError(f"invalid item markers in {os.path.basename(plan['path'])}: {mspan}; repair the markers and retry")
     with plan_lock(core, plan["path"]):
         existing = read_state(plan["path"])
         if existing is not None:
             return existing, False, []
-
+        _check_duplicate_ids((plan.get("layout") or {}).get("rows") or [])
         bak = backup_path(plan["path"])
         if not os.path.exists(bak):
             core._atomic_text(bak, "".join(plan["lines"]), mode=plan.get("mode"))
-
         state = _build_state_from_plan(core, plan, now=now, owner_host=owner_host, options=options)
         warnings = []
         parity = check_render_parity(core, plan, state)
@@ -580,32 +599,47 @@ def _update_unblock_marker(lines, span, unblocked_map, eol):
 def _apply_closure_markers(lines, span, closed, close_note, stamp, eol):
     if not span:
         return lines
-    out = [ln for i, ln in enumerate(lines) if not (span[0] < i < span[1] and re.fullmatch(r"<!-- orch:closed [^ ]+ -->", ln.rstrip("\r\n")))]
+    out, i = [], 0
+    while i < len(lines):
+        if span[0] < i < span[1] and re.fullmatch(r"<!-- orch:closed [^ ]+ -->", lines[i].rstrip("\r\n")):
+            i += 1
+            if i < span[1] and lines[i].startswith("- Closure note: "):
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
     if closed and close_note is not None:
         at = span[0] + 1
         out[at:at] = [f"<!-- orch:closed {stamp} -->{eol}", f"- Closure note: {close_note}{eol}"]
     return out
 
 
-def _check_inside_marker_edit(plan_obj, prev_table_sha, warnings):
+def _table_diverged(plan_obj, prev_table_sha):
     if prev_table_sha is None:
-        return
-    status, mspan = validate_markers(plan_obj["plain"])
+        return False
+    status, mspan = validate_markers(plan_obj["plain"], span=plan_obj.get("span"), layout=plan_obj.get("layout"), check_bounds=True)
     if status == "invalid":
-        return
+        return False
     if status == "ok":
-        actual_table_lines = plan_obj["lines"][mspan[0] + 1 : mspan[1]]
+        actual = plan_obj["lines"][mspan[0] + 1 : mspan[1]]
     elif plan_obj.get("layout"):
-        actual_table_lines = plan_obj["lines"][plan_obj["layout"]["start"] : plan_obj["layout"]["end"]]
+        actual = plan_obj["lines"][plan_obj["layout"]["start"] : plan_obj["layout"]["end"]]
     else:
-        return
-    if table_digest(actual_table_lines) != prev_table_sha:
-        msg = (
-            f"warn: manual edit detected inside orch:items markers in {os.path.basename(plan_obj['path'])}; "
-            "overwritten from state.json; use orch.py item to update items"
+        return False
+    return table_digest(actual) != prev_table_sha
+
+
+def _require_reconciled(plan_obj, state):
+    if state.get("markdown_diverged"):
+        raise ValueError(
+            f"plan {os.path.basename(plan_obj['path'])} was modified in markdown rollback mode; "
+            "reconcile or re-import state.json before resuming json mode"
         )
-        if msg not in warnings:
-            warnings.append(msg)
+    if _table_diverged(plan_obj, state.get("last_rendered_table_sha256")):
+        raise ValueError(
+            f"manual or rollback edit detected inside orch:items markers in {os.path.basename(plan_obj['path'])}; "
+            "reconcile Markdown changes with state.json (use orch.py item to update items) before resuming json mode"
+        )
 
 
 def _render_loop(
@@ -641,153 +675,116 @@ def _render_loop(
             expected_stat = _stat_sig(current["path"])
         except OSError:
             expected_stat = None
-
         if _pre_render_hook is not None:
             _pre_render_hook(attempt)
-
-        if attempt > 0:
-            # Re-evaluate inside-marker manual edit warning on every retry snapshot.
-            _check_inside_marker_edit(current, prev_table_sha, warnings)
-
+        if attempt > 0 and _table_diverged(current, prev_table_sha):
+            msg = (
+                f"warn: manual edit detected inside orch:items markers in {os.path.basename(current['path'])}; "
+                "deferred overwrite to preserve changes; use orch.py item to update items and reconcile"
+            )
+            if msg not in warnings:
+                warnings.append(msg)
+            return True, None
         replace_hook = (lambda att=attempt: _before_replace_hook(att)) if _before_replace_hook is not None else None
         if _atomic_replace_checked(
-            core,
-            current["path"],
-            "".join(result),
-            mode=current.get("mode"),
-            expected_bytes=expected_bytes,
-            expected_stat=expected_stat,
-            _before_replace_hook=replace_hook,
+            core, current["path"], "".join(result), mode=current.get("mode"),
+            expected_bytes=expected_bytes, expected_stat=expected_stat, _before_replace_hook=replace_hook,
         ):
             plan["items_written"] = True
             return False, "".join(result)
-
         if attempt >= max_retries:
             return True, None
         current = plans_mod._read_plan(core, plan["path"], strict=True)
     return True, None
 
 
+def _record_rendered_digest(core, plan_path, state, eol="\n"):
+    updated = dict(state)
+    updated["last_rendered_table_sha256"] = table_digest(_render_table_lines(updated, eol=eol))
+    updated["rendered_rev"] = updated.get("rev", 1)
+    save_state(core, plan_path, updated, expected_rev=state.get("rev"))
+    return updated
+
+
 def write_state_and_render(
-    core,
-    plan,
-    rows,
-    now,
-    *,
-    options=None,
-    close_note=None,
-    reopen=False,
-    expected_rev=None,
-    owner_host=None,
-    max_retries=1,
-    _pre_render_hook=None,
-    _before_replace_hook=None,
+    core, plan, rows, now, *, options=None, close_note=None, reopen=False,
+    expected_rev=None, owner_host=None, max_retries=1, _pre_render_hook=None, _before_replace_hook=None,
 ):
     """Commit `<slug>.state.json` with CAS on `rev` under plan_lock, then CAS-render ONLY the marked Items block."""
     plans_mod = core._sibling_module("orch_plans")
-    status, mspan = validate_markers(plan["plain"])
+    status, mspan = validate_markers(plan["plain"], span=plan.get("span"), layout=plan.get("layout"), check_bounds=True)
     if status == "invalid":
         raise ValueError(f"invalid item markers in {os.path.basename(plan['path'])}: {mspan}; repair the markers and retry")
-
     with plan_lock(core, plan["path"]):
         state, imported, warnings = ensure_state(core, plan, now=now, owner_host=owner_host, options=options)
-        if state.get("markdown_diverged"):
-            raise ValueError(
-                f"plan {os.path.basename(plan['path'])} was modified in markdown rollback mode; "
-                "reconcile or re-import state.json before resuming json mode"
-            )
+        _require_reconciled(plan, state)
+        _check_duplicate_ids(state.get("items") or [])
+        _check_duplicate_ids(rows)
         base_rev = state.get("rev", 1) if expected_rev is None else expected_rev
         stamp = now.astimezone(timezone.utc).isoformat(timespec="seconds")
-
         unblocked = dict(state.get("unblocked") or {})
         by_id = {it["id"]: dict(it) for it in state.get("items") or []}
         ordered_ids = [it["id"] for it in state.get("items") or []]
         for row in rows:
-            rid = row.get("id", "")
-            changes = row.get("changes")
+            rid, changes = row.get("id", ""), row.get("changes")
             if rid not in by_id:
                 by_id[rid] = _row_to_item(row, plan.get("layout"))
                 ordered_ids.append(rid)
             if changes is not None:
                 if options and options.get("warn_blocked_without_friction"):
-                    old_state = by_id[rid].get("state", "")
-                    old_owner = by_id[rid].get("owner", "no")
-                    new_state = changes.get("state", old_state)
-                    new_owner = changes.get("owner", old_owner)
-                    if plans_mod._item_blocked(old_state, old_owner, options) and not plans_mod._item_blocked(new_state, new_owner, options):
+                    old_state, old_owner = by_id[rid].get("state", ""), by_id[rid].get("owner", "no")
+                    if (plans_mod._item_blocked(old_state, old_owner, options)
+                            and not plans_mod._item_blocked(changes.get("state", old_state), changes.get("owner", old_owner), options)):
                         unblocked[rid] = stamp
                 by_id[rid] = _apply_changes_to_item(by_id[rid], changes, stamp)
-
-        next_state = dict(state)
-        next_state["rev"] = base_rev + 1
-        next_state["owner_seen_at"] = stamp
-        next_state["unblocked"] = unblocked
-        next_state["markdown_diverged"] = False
+        next_state = dict(state, rev=base_rev + 1, owner_seen_at=stamp, unblocked=unblocked, markdown_diverged=False,
+                          items=[by_id[rid] for rid in ordered_ids])
         if owner_host is not None:
             next_state["owner_host"] = owner_host
         if reopen:
             next_state["closed"] = False
             next_state.pop("close_note", None)
+            next_state.pop("closed_at", None)
         elif close_note is not None:
-            next_state["closed"] = True
-            next_state["close_note"] = close_note
-        next_state["items"] = [by_id[rid] for rid in ordered_ids]
-
+            next_state.update(closed=True, close_note=close_note, closed_at=stamp)
         prev_table_sha = state.get("last_rendered_table_sha256")
-        _check_inside_marker_edit(plan, prev_table_sha, warnings)
-
-        eol = next((chars for ln in plan["lines"] if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
-        rendered_table = _render_table_lines(next_state, eol=eol)
-        next_state["last_rendered_table_sha256"] = table_digest(rendered_table)
-
-        # Always enforce expected_rev under lock (including the first update after lazy import).
         save_state(core, plan["path"], next_state, expected_rev=base_rev)
-
         render_deferred, rendered_text = _render_loop(
-            core,
-            plan,
-            next_state,
-            warnings,
-            prev_table_sha=prev_table_sha,
-            close_note=close_note,
-            update_closed=(reopen or close_note is not None),
-            stamp=stamp,
-            max_retries=max_retries,
-            _pre_render_hook=_pre_render_hook,
-            _before_replace_hook=_before_replace_hook,
+            core, plan, next_state, warnings, prev_table_sha=prev_table_sha, close_note=close_note,
+            update_closed=(reopen or close_note is not None), stamp=stamp, max_retries=max_retries,
+            _pre_render_hook=_pre_render_hook, _before_replace_hook=_before_replace_hook,
         )
-
-    if render_deferred:
+        if not render_deferred:
+            eol = next((chars for ln in plan["lines"] if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
+            next_state = _record_rendered_digest(core, plan["path"], next_state, eol=eol)
+    if render_deferred and not any("orch:items markers" in w for w in warnings):
         warnings.append(
             f"note: Markdown re-render deferred for {os.path.basename(plan['path'])} because prose changed concurrently; "
             f"state committed in {os.path.basename(state_path(plan['path']))} (rev {next_state['rev']}); "
             "run orch.py item sync to retry render"
         )
-    return {
-        "state": next_state,
-        "imported": imported,
-        "render_deferred": render_deferred,
-        "warnings": warnings,
-        "text": rendered_text,
-    }
+    return {"state": next_state, "imported": imported, "render_deferred": render_deferred,
+            "warnings": warnings, "text": rendered_text}
 
 
 def render_state_to_markdown(core, plan, *, options=None, max_retries=1):
     """Recover deferred `<slug>.md` projection directly from `<slug>.state.json` without advancing `rev`."""
-    status, mspan = validate_markers(plan["plain"])
+    status, mspan = validate_markers(plan["plain"], span=plan.get("span"), layout=plan.get("layout"), check_bounds=True)
     if status == "invalid":
         raise ValueError(f"invalid item markers in {os.path.basename(plan['path'])}: {mspan}; repair the markers and retry")
     with plan_lock(core, plan["path"]):
         state = read_state(plan["path"])
         if state is None:
             return {"render_deferred": False, "warnings": [], "text": None}
+        _require_reconciled(plan, state)
+        _check_duplicate_ids(state.get("items") or [])
         warnings = []
         render_deferred, rendered_text = _render_loop(
-            core,
-            plan,
-            state,
-            warnings,
-            prev_table_sha=state.get("last_rendered_table_sha256"),
-            max_retries=max_retries,
+            core, plan, state, warnings, prev_table_sha=state.get("last_rendered_table_sha256"),
+            close_note=state.get("close_note"), update_closed=True,
+            stamp=state.get("closed_at") or "", max_retries=max_retries,
         )
+        if not render_deferred:
+            eol = next((chars for ln in plan["lines"] if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
+            _record_rendered_digest(core, plan["path"], state, eol=eol)
         return {"render_deferred": render_deferred, "warnings": warnings, "text": rendered_text}

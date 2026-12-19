@@ -61,7 +61,9 @@ def _run_item_mode(core, a, mode, *, path, options, assets, policy, ap, now):
     if mode == "handoff" and (a.multi_item or a.check_plan) and not core._check_managed_plan(a, path, ap, a.multi_item):
         return 1
     plan = core._read_plan(path, options=options)
-    if not plan["span"] or plan["closed"]:
+    ps = core._sibling_module("orch_plan_state")
+    closed_json_sync = (mode == "sync" and options.get("plans_state") == "json" and ps.read_state(path) is not None)
+    if not plan["span"] or (plan["closed"] and not closed_json_sync):
         raise ValueError("use an open plan with a Current state section")
     if mode == "sync":
         core._sync_items(a, plan, options, ap, now)

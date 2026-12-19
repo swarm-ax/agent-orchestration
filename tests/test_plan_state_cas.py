@@ -47,6 +47,7 @@ def _options(state_mode="json", overlap_advisory="on", warn_blocked=False):
         },
         "warn_blocked_without_friction": warn_blocked,
         "default_repo": "acme/widget",
+        "forge_batch_size": 25,
         "plans_state": state_mode,
         "overlap_advisory": overlap_advisory,
         "owner_stale_hours": 24,
@@ -224,7 +225,8 @@ class TestPlanStateCas(unittest.TestCase):
         self.assertEqual(a1["state"], "in-progress")
         self.assertEqual(a1["note"], "durable-in-state")
 
-    def test_manual_edit_inside_markers_warns_and_overwrites(self):
+    def test_manual_edit_inside_markers_refuses_silent_overwrite(self):
+        # Finding r2 #1: any table digest mismatch vs last rendered JSON state refuses silent overwrite.
         ps = self._state_mod()
         plan = orch_plans._read_plan(core, str(self.plan_path), strict=True)
         rows = orch_plans._item_rows(plan)
@@ -238,16 +240,22 @@ class TestPlanStateCas(unittest.TestCase):
         plan2 = orch_plans._read_plan(core, str(self.plan_path), strict=True)
         rows2 = orch_plans._item_rows(plan2)
         rows2[1]["changes"] = {"note": "second update"}
-        result = ps.write_state_and_render(core, plan2, rows2, _now(), options=_options("json"))
-        self.assertTrue(any("orch.py item" in w for w in result["warnings"]))
+        with self.assertRaises(ValueError) as ctx:
+            ps.write_state_and_render(core, plan2, rows2, _now(), options=_options("json"))
+        self.assertIn("reconcile", str(ctx.exception).lower())
+        self.assertIn("orch.py item", str(ctx.exception))
+        # Neither the manual edit nor state.json is clobbered.
+        self.assertIn("hand-edited", self.plan_path.read_text(encoding="utf-8"))
+        st = ps.read_state(str(self.plan_path))
+        self.assertEqual(next(i for i in st["items"] if i["id"] == "A-2")["note"], "")
 
-        repaired_md = self.plan_path.read_text(encoding="utf-8")
-        self.assertNotIn("hand-edited", repaired_md)
-        self.assertIn("| A-1 | Build API | in-progress |", repaired_md)
-        self.assertIn("second update", repaired_md)
+        # item sync must also refuse to silently clobber manual/rollback edits.
+        sync_res = _run_orch(self.env, "item", "sync", str(self.plan_path))
+        self.assertNotEqual(sync_res.returncode, 0)
+        self.assertIn("hand-edited", self.plan_path.read_text(encoding="utf-8"))
 
-    def test_manual_edit_between_retries_warns(self):
-        # Finding #6: edit inside markers inserted between attempt 0 and retry attempt 1 must still warn.
+    def test_manual_edit_between_retries_warns_and_preserves_edit(self):
+        # Finding r1 #6 / r2 #1: edit inside markers inserted between attempt 0 and retry attempt 1 warns and is NOT overwritten.
         ps = self._state_mod()
         plan = orch_plans._read_plan(core, str(self.plan_path), strict=True)
         rows = orch_plans._item_rows(plan)
@@ -272,9 +280,9 @@ class TestPlanStateCas(unittest.TestCase):
             options=_options("json"),
             _pre_render_hook=tamper_inside_on_attempt_0,
         )
-        self.assertFalse(result["render_deferred"])
+        self.assertTrue(result["render_deferred"])
         self.assertTrue(any("orch.py item" in w for w in result["warnings"]))
-        self.assertNotIn("sneaky-edit", self.plan_path.read_text(encoding="utf-8"))
+        self.assertIn("sneaky-edit", self.plan_path.read_text(encoding="utf-8"))
 
     def test_invalid_markers_rejected_by_render_and_plan_check(self):
         # Finding #6: duplicate, reversed, or unclosed markers must fail explicitly.
@@ -414,12 +422,17 @@ Repo: acme/widget
         self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
         self.assertNotIn("state.json", chk.stdout)
 
-        # Re-enabling json mode must refuse to clobber rollback-change silently.
+        # Re-enabling json mode must refuse to clobber rollback-change silently via BOTH item and item sync.
         _write_assets(self.assets_path, "json")
         res3 = _run_orch(self.env, "item", str(self.plan_path), "A-2", "--note", "after-reenable")
         self.assertNotEqual(res3.returncode, 0)
         self.assertIn("rollback-change", self.plan_path.read_text(encoding="utf-8"))
         self.assertIn("reconcile", (res3.stdout + res3.stderr).lower())
+
+        res4 = _run_orch(self.env, "item", "sync", str(self.plan_path))
+        self.assertNotEqual(res4.returncode, 0)
+        self.assertIn("rollback-change", self.plan_path.read_text(encoding="utf-8"))
+        self.assertIn("reconcile", (res4.stdout + res4.stderr).lower())
 
     def test_decide_and_next_item_update_preserve_answer_in_json_mode(self):
         # Finding #5: decide must write through JSON backend so next item update keeps the decision.
@@ -497,20 +510,191 @@ Repo: acme/widget
         self.assertIn("orch:unblocked", self.plan_path.read_text(encoding="utf-8"))
 
     def test_item_json_envelope_preserves_data_when_render_warns(self):
-        # Finding #12: manual edit inside markers must keep item data in envelope["data"] and warning in envelope["warnings"].
-        res1 = _run_orch(self.env, "item", str(self.plan_path), "A-1", "--state", "in-progress")
-        self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
-        md = self.plan_path.read_text(encoding="utf-8").replace(
-            "| A-1 | Build API | in-progress |", "| A-1 | Build API | hand-edit |"
+        # Finding r1 #12: render warnings must appear in envelope["warnings"] with updated item in envelope["data"].
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+        item_mod = core._sibling_module("orch_item")
+        plan = orch_plans._read_plan(core, str(self.plan_path), strict=True)
+        plan["render_warnings"] = ["note: Markdown re-render deferred; use orch.py item sync"]
+        row = {"id": "A-1", "title": "Build API", "state": "in-progress", "threads": [], "changes": {"note": "changed"}}
+        args = argparse.Namespace(
+            json=True, fields=None, limit=None, cmd="item", repo=None,
+            assets=str(self.assets_path), plans_dir=str(self.plans_dir), source=None,
+            owner_thread=None,
         )
-        self.plan_path.write_text(md, encoding="utf-8")
-
-        res2 = _run_orch(self.env, "item", str(self.plan_path), "A-1", "--note", "changed", "--json")
-        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
-        envelope = json.loads(res2.stdout)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = item_mod._print_item_update(
+                core, args, str(self.plan_path), row=row, changes={"note": "changed"},
+                options=_options("json"), plan=plan, ap=str(self.assets_path),
+                report=None, decisions=[], retired=0, advisory=None,
+            )
+        self.assertEqual(rc, 0)
+        envelope = json.loads(buf.getvalue())
         self.assertEqual(envelope.get("schema"), 1)
         self.assertEqual(envelope["data"].get("id"), "A-1")
-        self.assertTrue(any("orch.py item" in w for w in envelope.get("warnings", [])))
+        self.assertTrue(any("orch.py item sync" in w for w in envelope.get("warnings", [])))
+
+    def test_markers_outside_current_state_rejected(self):
+        # Finding r2 #2: well-ordered markers in ## History or not wrapping the table must fail explicitly.
+        ps = self._state_mod()
+        bad_md = SAMPLE_PLAN + f"\n## History\n{ps.ITEMS_START_MARKER}\nHistorical prose\n{ps.ITEMS_END_MARKER}\n"
+        self.plan_path.write_text(bad_md, encoding="utf-8")
+
+        res = _run_orch(self.env, "item", str(self.plan_path), "A-1", "--note", "changed")
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Historical prose", self.plan_path.read_text(encoding="utf-8"))
+        self.assertFalse(os.path.exists(ps.state_path(str(self.plan_path))))
+
+        lines, action, rc = orch_plans._plan_check(core, str(self.plan_path), str(self.plans_dir), plans_state="json")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("marker" in line.lower() for line in lines))
+        self.assertIn("marker", action.lower())
+
+        # Markers inside Current state wrapping prose above the actual table must also be rejected.
+        misplaced_in_state = SAMPLE_PLAN.replace(
+            "Prose note before table.",
+            f"{ps.ITEMS_START_MARKER}\nProse note before table.\n{ps.ITEMS_END_MARKER}",
+        )
+        self.plan_path.write_text(misplaced_in_state, encoding="utf-8")
+        res2 = _run_orch(self.env, "item", str(self.plan_path), "A-1", "--note", "changed")
+        self.assertNotEqual(res2.returncode, 0)
+        self.assertIn("Prose note before table.", self.plan_path.read_text(encoding="utf-8"))
+
+    def test_duplicate_item_ids_rejected_without_overwriting_first_row(self):
+        # Finding r2 #3: duplicate A-2 must be rejected before migrating/writing/rendering.
+        ps = self._state_mod()
+        dup_md = SAMPLE_PLAN.replace("| A-3 | Write docs |", "| A-2 | Write docs |")
+        self.plan_path.write_text(dup_md, encoding="utf-8")
+
+        res = _run_orch(self.env, "item", str(self.plan_path), "A-1", "--note", "changed")
+        self.assertNotEqual(res.returncode, 0)
+        md_after = self.plan_path.read_text(encoding="utf-8")
+        self.assertIn("Build UI", md_after)
+        self.assertIn("Write docs", md_after)
+        self.assertFalse(os.path.exists(ps.state_path(str(self.plan_path))))
+
+        lines, action, rc = orch_plans._plan_check(core, str(self.plan_path), str(self.plans_dir), plans_state="json")
+        self.assertNotEqual(rc, 0)
+        self.assertTrue(any("duplicate" in line.lower() for line in lines))
+        self.assertIn("unique", action.lower())
+
+    def test_deferred_plan_close_recovered_and_rollback_reopen_marks_diverged(self):
+        # Finding r2 #4: deferred close must be recoverable via item sync and plan close;
+        # rollback reopen in markdown mode must mark markdown_diverged=True.
+        ps = self._state_mod()
+        plan = orch_plans._read_plan(core, str(self.plan_path), strict=True)
+        rows = orch_plans._item_rows(plan)
+        for r in rows:
+            r["changes"] = {"state": "done", "owner": "no"}
+
+        def keep_editing(attempt):
+            self.plan_path.write_text(self.plan_path.read_text(encoding="utf-8") + f"\nclose-edit {attempt}\n", encoding="utf-8")
+
+        result = ps.write_state_and_render(
+            core, plan, rows, _now(), options=_options("json"), close_note="shipped", _pre_render_hook=keep_editing
+        )
+        self.assertTrue(result["render_deferred"])
+        self.assertTrue(ps.read_state(str(self.plan_path))["closed"])
+        self.assertNotIn("orch:closed", self.plan_path.read_text(encoding="utf-8"))
+
+        # item sync must recover the deferred close marker and closure note even though state is closed.
+        sync_res = _run_orch(self.env, "item", "sync", str(self.plan_path))
+        self.assertEqual(sync_res.returncode, 0, sync_res.stdout + sync_res.stderr)
+        synced_md = self.plan_path.read_text(encoding="utf-8")
+        self.assertIn("<!-- orch:closed ", synced_md)
+        self.assertIn("- Closure note: shipped", synced_md)
+
+        # Rollback reopen in markdown mode must set markdown_diverged=True on sidecar.
+        _write_assets(self.assets_path, "markdown")
+        reopen_res = _run_orch(self.env, "plan", "reopen", str(self.plan_path))
+        self.assertEqual(reopen_res.returncode, 0, reopen_res.stdout + reopen_res.stderr)
+        self.assertNotIn("orch:closed", self.plan_path.read_text(encoding="utf-8"))
+        self.assertTrue(ps.read_state(str(self.plan_path)).get("markdown_diverged"))
+
+        # Re-enabling json must NOT silently re-close the plan.
+        _write_assets(self.assets_path, "json")
+        close_again = _run_orch(self.env, "plan", "close", str(self.plan_path), "--note", "again")
+        self.assertNotEqual(close_again.returncode, 0)
+        self.assertNotIn("orch:closed", self.plan_path.read_text(encoding="utf-8"))
+
+    def test_decide_reject_sees_deferred_json_answer_in_other_plan(self):
+        # Finding r2 #5: decide --reject must hydrate other plans from state.json and invalidate negative cache.
+        ps = self._state_mod()
+        asker_path = self.plans_dir / "asker.md"
+        answerer_path = self.plans_dir / "answerer.md"
+        asker_md = """# Asker
+
+## Current state
+Owner thread: thread-asker
+Repo: acme/widget
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Q-1 | Ask question | blocked | #55 | yes: Use cache? | | | |
+"""
+        answerer_md = """# Answerer
+
+## Current state
+Owner thread: thread-answerer
+Repo: acme/widget
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| R-1 | Answered elsewhere | pending | #55 | no | | | |
+"""
+        asker_path.write_text(asker_md, encoding="utf-8")
+        answerer_path.write_text(answerer_md, encoding="utf-8")
+
+        # Warm the negative cache before the deferred JSON answer exists.
+        decisions_mod = core._sibling_module("orch_decisions")
+        decisions_mod._decision_rows(core, str(self.plans_dir), _options("json"))
+
+        # Write a decision ONLY to answerer.state.json via a deferred render.
+        ans_plan = orch_plans._read_plan(core, str(answerer_path), strict=True)
+        ans_rows = orch_plans._item_rows(ans_plan)
+        ans_rows[0]["changes"] = {
+            "decisions": json.dumps([{"at": "2026-12-19T18:00:00+00:00", "text": "Yes, cache it", "source": "thread-answerer"}]),
+        }
+
+        def keep_editing(attempt):
+            answerer_path.write_text(answerer_path.read_text(encoding="utf-8") + f"\ndiff {attempt}\n", encoding="utf-8")
+
+        res = ps.write_state_and_render(core, ans_plan, ans_rows, _now(), options=_options("json"), _pre_render_hook=keep_editing)
+        self.assertTrue(res["render_deferred"])
+        self.assertNotIn("Yes, cache it", answerer_path.read_text(encoding="utf-8"))
+
+        # decide --reject on asker must see answerer's deferred JSON decision and record rejected_decisions.
+        rej = _run_orch(self.env, "decide", str(asker_path), "Q-1", "--reject")
+        self.assertEqual(rej.returncode, 0, rej.stdout + rej.stderr)
+        asker_state = ps.read_state(str(asker_path))
+        self.assertTrue(asker_state["items"][0].get("rejected_decisions"))
+
+    def test_item_ready_preserves_markdown_order_in_default_mode(self):
+        # Finding r2 #6: default markdown mode must keep original Markdown table order (leaf, root).
+        order_md = """# Order Plan
+
+## Current state
+Owner thread: thread-owner-1
+Repo: acme/widget
+
+| ID | Item | State | PR / issue | Needs owner | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| leaf | Leaf item | pending | | no | | | |
+| root | Root item | pending | | no | | | |
+| child | Child item | pending | | no | | root | |
+"""
+        self.plan_path.write_text(order_md, encoding="utf-8")
+        _write_assets(self.assets_path, "markdown")
+        md_res = _run_orch(self.env, "item", "ready", str(self.plan_path))
+        self.assertEqual(md_res.returncode, 0, md_res.stdout + md_res.stderr)
+        self.assertLess(md_res.stdout.index("ready: leaf"), md_res.stdout.index("ready: root"))
+
+        _write_assets(self.assets_path, "json")
+        json_res = _run_orch(self.env, "item", "ready", str(self.plan_path))
+        self.assertEqual(json_res.returncode, 0, json_res.stdout + json_res.stderr)
+        self.assertLess(json_res.stdout.index("ready: root"), json_res.stdout.index("ready: leaf"))
 
     def test_plan_check_reports_parity_mismatch(self):
         ps = self._state_mod()

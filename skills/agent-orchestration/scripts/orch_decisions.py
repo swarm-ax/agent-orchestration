@@ -100,14 +100,24 @@ _DECISION_PLAN_CACHE_MAX = 4096
 _DECISION_PLAN_CACHE = {}
 
 
-def _decision_plan_stat(path):
+def _decision_plan_stat(path, *, include_state=False):
     st = os.stat(path)
-    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    fp = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    if not include_state:
+        return fp
+    sp = path[:-3] + ".state.json" if path.endswith(".md") else path + ".state.json"
+    try:
+        sst = os.stat(sp)
+        sfp = (sst.st_dev, sst.st_ino, sst.st_size, sst.st_mtime_ns)
+    except OSError:
+        sfp = None
+    return (fp, sfp)
 
 
 def _decision_rows(core, pdir, options, *extra_plans):
     paths = {os.path.realpath(plan["path"]): plan for plan in extra_plans}
     seen_non_plans = set()
+    use_json = options.get("plans_state") == "json"
     with suppress(OSError):
         for _, path, _ in core._board_paths(pdir, os.listdir(pdir)):
             if not path:
@@ -116,12 +126,12 @@ def _decision_rows(core, pdir, options, *extra_plans):
             if real in paths or real in seen_non_plans:
                 continue
             with suppress(OSError):
-                fp = _decision_plan_stat(path)
+                fp = _decision_plan_stat(path, include_state=use_json)
                 cached = _DECISION_PLAN_CACHE.get(real)
                 if cached is not None and cached[0] == fp and not cached[1]:
                     seen_non_plans.add(real)
                     continue
-                plan = core._read_plan(path)
+                plan = core._read_plan(path, options=options)
                 has_rows = bool(core._item_rows(plan))
                 if len(_DECISION_PLAN_CACHE) >= _DECISION_PLAN_CACHE_MAX and real not in _DECISION_PLAN_CACHE:
                     _DECISION_PLAN_CACHE.pop(next(iter(_DECISION_PLAN_CACHE)))
@@ -214,7 +224,9 @@ def _selection_owner_answer(core, a, plan):
     pdir = core._plans_dir(a, ap)
     if not plan and not os.path.isdir(pdir):
         return False
-    options = core._board_options(core._assets_at(ap), core._project_options(None))
+    assets = core._assets_at(ap)
+    options = core._board_options(assets, core._project_options(None))
+    options["plans_state"] = core._sibling_module("orch_plan_state").plans_state_mode(core, assets)
     if plan:
         row = core._item_target(plan, ref)
         if not core._needs_decision(row, options):

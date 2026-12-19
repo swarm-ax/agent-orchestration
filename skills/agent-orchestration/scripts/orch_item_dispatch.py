@@ -343,6 +343,8 @@ def _ready_items(core, plan, options, receipts, skip=()):
     reserved = {record["item"] for _, record in _pending_dispatch(core, receipts, plan, options)}
     ready = [row for row in rows if row["readiness"] == "ready" and row["id"] not in reserved and row["id"] not in skip
              and not core.plan_hold(plan, ref=row["id"])]
+    if options.get("plans_state") != "json":
+        return ready
     return core._sibling_module("orch_plan_state").critical_path_order(
         ready, all_rows=rows, options=options, state_kind_fn=core._state_kind
     )
