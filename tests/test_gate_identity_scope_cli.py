@@ -324,6 +324,71 @@ class CliWrittenOwnRepoAndNegativeControlTests(unittest.TestCase):
                 self.assertEqual(b_nocorr.snapshot.items[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF)
                 self.assertEqual(b_nocorr.permission_view.eligible_same, ())
 
+    def test_h2_unverified_row_without_original_repo_proof_cannot_upgrade_via_correction(self):
+        corr_mod = orch._sibling_module("orch_identity_corrections")
+        for target_repo, target_path in ((FORGE_A, "team/alpha"), (FORGE_B, "team/beta")):
+            with self.subTest(target_repo=target_repo), tempfile.TemporaryDirectory() as tmp:
+                ledger = Path(tmp) / "ledger.jsonl"
+                orig = {
+                    "event": "review-round", "repo": "alpha", "ref": "#41",
+                    "result": "clean", "dirty": False,
+                    "ref_identity": {"version": 1, "kind": "unverified", "item_id": "41"},
+                }
+                corr_ev = {
+                    "event": "identity-correction", "repo": "alpha", "row_digest": corr_mod.digest(orig),
+                    "identity": {
+                        "version": 1, "kind": "pr", "authority": "forge.example",
+                        "repo_path": target_path, "item_id": "41",
+                        "proof": {"fetch": target_repo, "route": "merge_requests"},
+                    },
+                }
+                _write_jsonl(ledger, [json.dumps(orig), json.dumps(corr_ev)])
+                bundle = scope_io.project_ledger_scope(
+                    orch, raw_ref=f"https://{target_repo}/-/merge_requests/41", repo_name="alpha",
+                    ledger_path=str(ledger), fetch_remotes=(target_repo,),
+                )
+                self.assertNotEqual(bundle.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+                self.assertEqual(bundle.permission_view.eligible_same, ())
+
+    def test_h3_corrections_validated_against_exact_projected_stream(self):
+        corr_mod = orch._sibling_module("orch_identity_corrections")
+
+        def mk_fact(kind, route=None):
+            proof = {"fetch": FORGE_A}
+            if route:
+                proof["route"] = route
+            return {
+                "version": 1, "kind": kind, "authority": "forge.example",
+                "repo_path": "team/alpha", "item_id": "41", "proof": proof,
+            }
+
+        orig = {
+            "event": "review-round", "repo": "alpha", "ref": f"{FORGE_A}#41",
+            "result": "clean", "dirty": False, "ref_identity": mk_fact("unknown"),
+        }
+        corr_pr = {
+            "event": "identity-correction", "repo": "alpha",
+            "row_digest": corr_mod.digest(orig), "identity": mk_fact("pr", "merge_requests"),
+        }
+        corr_issue = dict(corr_pr, identity=mk_fact("issue", "issues"))
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            _write_jsonl(ledger, [json.dumps(orig), json.dumps(corr_pr)])
+            modes = {
+                "disk": (None, ["same"], 1),
+                "conflict": ([orig, corr_pr, corr_issue], ["unresolved_missing_proof"], 0),
+                "duplicate": ([orig, corr_pr, orig], ["unresolved_missing_proof", "unresolved_missing_proof"], 0),
+                "early": ([corr_pr, orig], ["unresolved_missing_proof"], 0),
+            }
+            for mode, (raw_rows, want_outcomes, want_eligible) in modes.items():
+                with self.subTest(mode=mode):
+                    bundle = scope_io.project_ledger_scope(
+                        orch, raw_ref=f"https://{FORGE_A}/-/merge_requests/41", repo_name="alpha",
+                        ledger_path=str(ledger), raw_rows=raw_rows, fetch_remotes=(FORGE_A,),
+                    )
+                    self.assertEqual([it.outcome.value for it in bundle.snapshot.items], want_outcomes)
+                    self.assertEqual(len(bundle.permission_view.eligible_same), want_eligible)
+
 
 if __name__ == "__main__":
     unittest.main()

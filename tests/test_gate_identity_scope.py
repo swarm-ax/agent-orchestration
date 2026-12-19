@@ -525,20 +525,11 @@ class SanitizationAndMismatchTests(unittest.TestCase):
                 self.assertEqual(views_mod.sanitize_summary(sample), sample)
 
     def test_r31_50kb_linear_time_redos_regression(self):
-        adversarial = (
-            "token-" * 8333,
-            "a-" * 25000,
-            "a." * 25000,
-            "token_" * 8333,
-            "a" * 50000,
-            "a-" * 12000 + ": ok " + "a." * 12000,
-            "token-" * 4000 + ": secret " + "a-" * 4000,
-        )
+        adversarial = ("token-" * 8333, "a-" * 25000, "a." * 25000, "token_" * 8333, "a" * 50000, "a-" * 12000 + ": ok " + "a." * 12000, "token-" * 4000 + ": secret " + "a-" * 4000)
         start = time.perf_counter()
         for payload in adversarial:
             views_mod.is_safe_summary(payload)
-        elapsed = time.perf_counter() - start
-        self.assertLess(elapsed, 0.5, f"50KB sanitization took {elapsed:.3f}s (expected < 0.5s)")
+        self.assertLess(time.perf_counter() - start, 0.5)
 
     def test_f2_record_mismatch_sanitizes_digest_and_shadow_mismatch_validates_all_fields(self):
         rec = views_mod.record_mismatch(
@@ -570,6 +561,37 @@ class SanitizationAndMismatchTests(unittest.TestCase):
                 params.update(bad)
                 with self.assertRaises(ValueError):
                     views_mod.ShadowMismatch(**params)
+
+    def test_h1_private_paths_cli_flags_and_wrappers_blocked_across_all_8_fields(self):
+        leaks = (
+            "/data/private/ledger.jsonl",
+            "`/home/alice/ledger.jsonl`",
+            "/run/user/1000/secret",
+            "**(token)**: abc",
+            "--token abc",
+            "<token>: abc",
+        )
+        base = dict(
+            reader="scope", digest="d1", failed_component="item", current="same",
+            shadow="distinct", outcome="distinct", reason="ok", summary="ok",
+        )
+        for sample in leaks:
+            self.assertFalse(views_mod.is_safe_summary(sample), sample)
+            self.assertEqual(views_mod.sanitize_summary(sample), "redacted", sample)
+            for field in base:
+                with self.subTest(sample=sample, field=field):
+                    rec = views_mod.record_mismatch(**{**base, field: sample})
+                    self.assertNotEqual(getattr(rec, field), sample)
+                    self.assertNotEqual(rec.to_dict()[field], sample)
+                    with self.assertRaises(ValueError):
+                        views_mod.ShadowMismatch(**{**base, field: sample})
+
+    def test_h1_50kb_linear_time_probes_for_wrappers_paths_and_cli_flags(self):
+        probes = ("**(token-" * 4000 + " !:", "<token>" * 5000 + " !:", "`/home/" * 5000, "--token " * 5000, "a" * 25000 + ")" * 25000 + " !:", "/" + "a" * 50000)
+        start = time.perf_counter()
+        for payload in probes:
+            views_mod.is_safe_summary(payload)
+        self.assertLess(time.perf_counter() - start, 0.5)
 
     def test_nit1_collect_mismatches_accepts_distinct_for_no_candidate_and_outside(self):
         req = scope_mod.ScopeRequest(derive_row(f"{REPO_B}#41", project="beta", stored="input", remotes={REPO_B}), f"{REPO_B}#41", project="beta")

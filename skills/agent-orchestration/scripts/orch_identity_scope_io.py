@@ -106,6 +106,28 @@ def _is_eligible_review_row(row: dict) -> bool:
     return row.get("dirty") is not True and not _is_blocking_row(row)
 
 
+def _has_original_repo_proof(core, row: dict, decoded_raw, corrected_key) -> bool:
+    """Require original independent repository proof before applying a correction (a1b3c-spec.md:161)."""
+    if not (isinstance(decoded_raw, tuple) and len(decoded_raw) == 3 and decoded_raw[0] == "unknown"):
+        return False
+    if not (isinstance(corrected_key, tuple) and len(corrected_key) == 3 and corrected_key[0] in ("pr", "issue")):
+        return False
+    fact = row.get("ref_identity")
+    if not isinstance(fact, dict) or type(fact.get("version")) is not int or fact["version"] != 1:
+        return False
+    if fact.get("kind") == "unverified":
+        return False
+    auth, repo_path, proof = fact.get("authority"), fact.get("repo_path"), fact.get("proof")
+    if not (isinstance(auth, str) and auth and isinstance(repo_path, str) and repo_path and isinstance(proof, dict)):
+        return False
+    orig_repo = f"{auth}/{repo_path}"
+    fetch_val = proof.get("fetch")
+    if not isinstance(fetch_val, str) or not fetch_val or fetch_val != orig_repo or decoded_raw[1] != orig_repo:
+        return False
+    fold = str.lower if orig_repo.startswith("github.com/") else str
+    return fold(corrected_key[1]) == fold(orig_repo) and corrected_key[2] == decoded_raw[2]
+
+
 def _apply_corrected_kind(c, derived, corrected_key, *, position: int, digest: str):
     """Propagate validated correction kind onto derivation when source stayed Failed(UNVERIFIED)."""
     d = getattr(derived, "derivation", None)
@@ -138,14 +160,18 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
 
     digest = corr_mod.digest(row)
     decoded_raw = core._refs._decode(core, row)
-    corrected_key = (
-        corr_mod.corrected(row, decoded_raw, corrections)
-        if (corrections and core._refs.uncertain_key(decoded_raw))
-        else decoded_raw
-    )
-    derived = core._refs.source_row(core, row, position=position, digest=digest, decode=lambda: corrected_key)
-    if corrected_key != decoded_raw:
-        derived = _apply_corrected_kind(c, derived, corrected_key, position=position, digest=digest)
+    effective_key = decoded_raw
+    upgraded_by_correction = False
+    if corrections and core._refs.uncertain_key(decoded_raw):
+        corrected_key = corr_mod.corrected(row, decoded_raw, corrections)
+        if corrected_key is None:
+            effective_key = None
+        elif corrected_key != decoded_raw and _has_original_repo_proof(core, row, decoded_raw, corrected_key):
+            effective_key = corrected_key
+            upgraded_by_correction = True
+    derived = core._refs.source_row(core, row, position=position, digest=digest, decode=lambda: effective_key)
+    if upgraded_by_correction:
+        derived = _apply_corrected_kind(c, derived, effective_key, position=position, digest=digest)
     commits = loc_io.extract_row_commits(row)
     raw_ref = row.get("ref") if isinstance(row.get("ref"), str) else None
     project = row.get("repo") if isinstance(row.get("repo"), str) and row.get("repo").strip() else None
@@ -304,9 +330,10 @@ def project_ledger_scope(
         indexed_rows = tuple(parsed_rows)
 
     corrections = {}
-    if load_corrections and ledger_path and os.path.exists(ledger_path):
-        corrections = core._sibling_module("orch_identity_corrections").load_bindings(
-            core, ledger_path, aliases=aliases,
+    if load_corrections and indexed_rows:
+        stream_for_bindings = tuple((idx, row) for idx, (_, row) in enumerate(indexed_rows))
+        corrections = core._sibling_module("orch_identity_corrections").bindings(
+            core, stream_for_bindings, aliases=aliases,
         )
 
     eff_remotes = _normalize_fetch_remotes(core, repo_dir, fetch_remotes)

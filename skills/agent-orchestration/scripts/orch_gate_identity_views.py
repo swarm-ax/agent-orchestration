@@ -11,7 +11,13 @@ _SECRET_PREFIX = re.compile(
     r"\b(?:gh[pousr]_|github_pat_|glpat-|xapp-|sk-|xox[abpr]-|AKIA|AIza)[A-Za-z0-9_-]{6,}",
     re.ASCII,
 )
-_KV_KEY = re.compile(r"(?<![\w.-])([\w.-]+)[\"'`*)\]}]{0,2}\s*[:=]", re.ASCII)
+_CRED_CLI_FLAG = re.compile(
+    r"(?:^|[\s'\"(=,;\[{`<*])--?(?:access[-_]token|private[-_]token|x-amz-signature|x-amz-credential"
+    r"|x-amz-security-token|token|password|passwd|pwd|secret|api[-_]?key|credential|cookie|session"
+    r"|authorization|auth)(?:\s+|=)\S+",
+    re.I | re.ASCII,
+)
+_KV_KEY = re.compile(r"(?<![\w.-])([\w.-]+)[\"'`*)\]}>~]*\s*[:=]", re.ASCII)
 _CRED_KEY_PART = re.compile(
     r"(?:access_token|private_token|x-amz-signature|x-amz-credential|x-amz-security-token"
     r"|token|password|passwd|pwd|secret|api[_-]?key|credential|cookie|session|authorization"
@@ -19,7 +25,7 @@ _CRED_KEY_PART = re.compile(
     re.I | re.ASCII,
 )
 _PATH_PREFIX = re.compile(
-    r"(?:^|[\s'\"(=:,;\[{])(?:/(?:home|Users|private|tmp|root|opt|srv|mnt|Volumes|usr|etc|var)/"
+    r"(?:^|[\s'\"(=:,;\[{`<*])(?:/[A-Za-z0-9._~-]+/"
     r"|\.\.?[/\\]|~[/\\]|file:|\\\\[^\s\\]+\\[^\s\\]|[A-Za-z]:[/\\])",
     re.I | re.ASCII,
 )
@@ -48,7 +54,7 @@ def is_safe_summary(text: object) -> bool:
         return False
     if _CRED_BEARER.search(text) is not None or _CRED_BASIC.search(text) is not None:
         return False
-    if _SECRET_PREFIX.search(text) is not None:
+    if _CRED_CLI_FLAG.search(text) is not None or _SECRET_PREFIX.search(text) is not None:
         return False
     if ":" in text or "=" in text:
         for match in _KV_KEY.finditer(text):
