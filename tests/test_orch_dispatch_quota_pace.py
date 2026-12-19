@@ -444,6 +444,19 @@ class TestQuotaPace(unittest.TestCase):
         self.assertIn(f"advisory: quota pacing preferred provider-b:{self.MODEL}@high over over-pace provider-a:{self.MODEL}@high", out)
         self.assertNotIn("@xhigh", out)
 
+    def test_reviewer_family_independence_drops_contradictory_preferred_advisory(self):
+        reset_7d = "2026-11-22T21:00:00Z"
+        over = {"id": "provider-a", "policy": "normal", "status": "ok",
+                "window": "7d", "used_percent": 87, "resets_at": reset_7d, "observed_at": self.NOW}
+        same_fam = {"id": "provider-b", "policy": "preserve", "status": "ok",
+                    "window": "7d", "used_percent": 40, "resets_at": reset_7d, "observed_at": self.NOW}
+        rc, out = self.select(over, same_fam, reviewer=True,
+                              pairs=[f"provider-a:{self.MODEL}", "provider-b:gpt-6-2-sol"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: dispatch reviewer provider-a/claude-opus-5-5 @ high", out)
+        self.assertNotIn("advisory: quota pacing preferred ", out)
+        self.assertNotIn("provider-b", out)
+
 
 class TestAuditBlocking(unittest.TestCase):
     """Red→green repros for the cross-family scenario audit of v0.5.0 (blocking items 1-7)."""

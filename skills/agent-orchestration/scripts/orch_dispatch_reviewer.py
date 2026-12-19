@@ -118,9 +118,16 @@ def choose_reviewer(core, catalog, assets, avail, floors, rt, now, impl_model, f
     pacing_prefix = core._sibling_module("orch_quota_pacing").ADVISORY_PREFIX
 
     def _pick_notes(pick):
-        if pick and pick[0] in (1, 2, 3):
-            return [n for n in ranked_notes if n.startswith(pacing_prefix)] + [n for n in notes if not n.startswith(pacing_prefix)]
-        return notes
+        if not pick:
+            return notes
+        rows, src_notes = (ranked, ranked_notes) if pick[0] in (1, 2, 3) else (anyc, notes)
+        is_top = bool(rows) and pick[1] is rows[0]
+        pacing = [
+            n for n in src_notes if n.startswith(pacing_prefix) and (
+                is_top or not n.startswith((pacing_prefix + "preferred ", pacing_prefix + "downshifted "))
+            )
+        ]
+        return pacing + [n for n in notes if not n.startswith(pacing_prefix)]
 
     if risk == "high" and (below_tier_mode == "stage" or (below_tier_mode == "proceed" and impl_below_tier)):
         pick = _pick_reviewer(
