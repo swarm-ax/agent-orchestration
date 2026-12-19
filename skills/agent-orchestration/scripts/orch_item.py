@@ -249,6 +249,7 @@ def item_cmd(core, a):
     ap = core._opt_str(a, "assets") or core.def_assets()
     assets, policy = core._assets_at(ap), core._project_options(a.repo)
     options = core._board_options(assets, policy)
+    options["plans_state"] = core._sibling_module("orch_plan_state").plans_state_mode(core, assets)
     now = core.get_now(a.now)
     path = core._item_path(a, a.item if mode else a.plan, ap)
     advisory = None

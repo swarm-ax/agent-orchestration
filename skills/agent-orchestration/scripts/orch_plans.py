@@ -435,6 +435,15 @@ def _record_unblocks(core, plan, rows, options, result, stamp, eol):
 
 
 def _write_items(core, plan, rows, now, *, options=None, close_note=None):
+    if options and options.get("plans_state") == "json":
+        ps = core._sibling_module("orch_plan_state")
+        result = ps.write_state_and_render(
+            core, plan, rows, now, options=options, close_note=close_note
+        )
+        for warning in result["warnings"]:
+            print(warning)
+        plan["render_deferred"] = result["render_deferred"]
+        return result["text"] or ""
     current = plan
     for attempt in range(2):
         text = _render_items(core, current, rows, now, options, close_note)
@@ -569,6 +578,7 @@ def plan_cmd(core, a):
     ap = core._opt_str(a, "assets") or core.def_assets()
     assets = core._assets_at(ap)
     options = core._board_options(assets, core._project_options(a.repo))
+    options["plans_state"] = core._sibling_module("orch_plan_state").plans_state_mode(core, assets)
     path = _item_path(core, a, a.plan, ap)
     note = (a.note or "").strip()
     if a.operation == "reopen" and (a.note is not None or a.outcome is not None):
@@ -678,6 +688,12 @@ def _plan_check(core, path, root, *, multi_item=False, max_lines=PLAN_MAX_LINES,
             warns.append(f'{len(bad)} Items row(s) without "no" or "yes: <decision>" in Needs owner: '
                          + ", ".join(core._capped(core._shown(b, 40) for b in bad)))
             fixes.append('write each Needs owner cell as "no" or "yes: <decision>"')
+    ps = core._sibling_module("orch_plan_state")
+    if (state := ps.read_state(path)) is not None:
+        parity = ps.check_render_parity(core, {"path": path, "layout": layout, "plain": plain, "span": span}, state)
+        if parity:
+            warns.append("render parity mismatch with state.json: " + "; ".join(core._capped(parity)))
+            fixes.append("re-render the marked Items block from state.json using orch.py item")
     for w in warns:
         output.append(f"warn: {w}")
     reference = _ITEMS_TABLE_REF if items is not None and (shifted or bad) else 'references/supervision.md "Durable orchestration state"'
