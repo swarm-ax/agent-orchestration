@@ -7,14 +7,16 @@ from types import MappingProxyType
 
 
 _UNSAFE_SUMMARY = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|@|\?|#|%2f|[A-Za-z]:[/\\]|\\\\[^\\\s]+\\|"
+    r"(?:://|@|\?|#|%2f|[A-Za-z]:[/\\]|\\\\[^\\\s]+\\|"
     r"(?:^|[\s'\"(=:,;\[{])(?:\.\.?/|~/|/(?:home|Users|tmp|var|etc|private|root|opt|srv|mnt|usr|Volumes)/))",
     re.I | re.ASCII,
 )
-_CRED_TOKEN = re.compile(
-    r"(?:\bbearer\s+\S+|\b(?:[\w.-]*(?:access_token|private_token|x-amz-signature|x-amz-credential|"
-    r"x-amz-security-token|token|password|passwd|pwd|secret|api[_-]?key|credential|cookie|session|"
-    r"authorization)[\w.-]*|(?:[\w.-]+[._-])?auth)\s*[:=])",
+_CRED_BEARER = re.compile(r"\bbearer\s+\S+", re.I | re.ASCII)
+_KV_KEY = re.compile(r"(?<![\w.-])([\w.-]+)\s*[:=]", re.ASCII)
+_CRED_KEY_PART = re.compile(
+    r"(?:access_token|private_token|x-amz-signature|x-amz-credential|"
+    r"x-amz-security-token|token|password|passwd|pwd|secret|api[_-]?key|"
+    r"credential|cookie|session|authorization|(?:^|[._-])auth$)",
     re.I | re.ASCII,
 )
 
@@ -68,13 +70,19 @@ def normalize_failed_component(component: str | None) -> str | None:
     return _COMPONENT_ALIASES.get(component.strip().lower(), "unknown")
 
 
+def _has_cred_token(text: str) -> bool:
+    return bool(_CRED_BEARER.search(text)) or any(
+        _CRED_KEY_PART.search(m.group(1)) for m in _KV_KEY.finditer(text)
+    )
+
+
 def is_safe_summary(text: str) -> bool:
     """Reject raw transport URLs, credentials, queries, filesystem paths, and control chars."""
     if not isinstance(text, str) or not text.strip() or not text.isprintable():
         return False
     if "\n" in text or "\r" in text or "\t" in text:
         return False
-    return not (_UNSAFE_SUMMARY.search(text) or _CRED_TOKEN.search(text))
+    return not (_UNSAFE_SUMMARY.search(text) or _has_cred_token(text))
 
 
 def sanitize_summary(text: str | None, *, fallback: str = "shadow mismatch") -> str:

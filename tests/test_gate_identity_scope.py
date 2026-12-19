@@ -4,6 +4,7 @@ import ast
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 import random
+import time
 from types import MappingProxyType
 import unittest
 
@@ -479,6 +480,8 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
             "{/home/alice/repo}",
             "foo=/usr/local/secret",
             r"\\server\share\file",
+            "auth: abc",
+            "my-auth: abc",
         )
         for bad in unsafe_inputs:
             with self.subTest(bad=bad):
@@ -497,6 +500,9 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
             "shadow mismatch",
             "current=same shadow=unresolved component=authority",
             "authority: unverified",
+            "authority: mismatch",
+            "auth_mismatch",
+            "preauth: ok",
             "unresolved_missing_proof: unverified",
             "unresolved_label_conflict: label_conflict_with_locality",
             "same: verified_same",
@@ -509,6 +515,23 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
                     current_decision="same", shadow_decision="unresolved", summary=good,
                 )
                 self.assertEqual(rec.safe_summary, good)
+
+    def test_r3_1_summary_sanitization_is_linear_time_on_adversarial_inputs(self):
+        # Put 2,400-byte token- first so quadratic/cubic backtracking fails fast before 10KB+ inputs.
+        payloads = (
+            ("token-*400", "token-" * 400),
+            ("token-*2000", "token-" * 2000),
+            ("a-*5000", "a-" * 5000),
+            ("a.*5000", "a." * 5000),
+            ("token_*2000", "token_" * 2000),
+            ("a*20000", "a" * 20000),
+        )
+        for label, payload in payloads:
+            t0 = time.perf_counter()
+            out = views_mod.sanitize_summary(payload)
+            elapsed = time.perf_counter() - t0
+            self.assertLess(elapsed, 0.5, f"{label} took {elapsed:.3f}s")
+            self.assertTrue(views_mod.is_safe_summary(out))
 
 
 class SeededScopePropertyTests(unittest.TestCase):
