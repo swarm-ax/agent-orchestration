@@ -3,13 +3,17 @@ from datetime import datetime, timedelta
 import math
 
 
+def _printable_text(text):
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 def signals(rows, now):
     seen, counts, found = set(), {}, []
     for row in rows:
         if any(not isinstance(row.get(k), str) or not row[k].strip()
                for k in ('id', 'kind', 'version', 'target', 'evidence')):
             continue
-        identity = row['id']
+        identity = (row['kind'], row['id'])
         if identity in seen:
             continue
         seen.add(identity)
@@ -39,10 +43,11 @@ def signals(rows, now):
     return found
 
 
-
 def report_runtime_signals(core, args, ledger, rows):
     active = signals(rows, core.get_now(core._opt_str(args, "now")))
     if active:
-        for signal in core._capped(active):
-            print("advisory: " + " | ".join(core._shown(signal[k], 100) for k in ("kind", "version", "target")))
+        lines = ["advisory: " + " | ".join(core._shown(_printable_text(signal[k]), 100) for k in ("kind", "version", "target"))
+                 for signal in active]
+        for line in core._capped(lines):
+            print(line)
         print("advisory: runtime evidence needs review; run " + core._orch_command(args, "runtime-evidence", "--ledger", ledger))

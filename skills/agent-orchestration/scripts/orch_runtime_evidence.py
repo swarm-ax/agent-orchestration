@@ -5,6 +5,7 @@ import shlex
 
 KINDS = ('compiler-gap', 'upgrade-failed', 'upgrade-success', 'target-missing',
          'native-build', 'slice-missed', 'slice-success', 'primary-outage', 'npm-need')
+MAX_FIELD_LEN = 200
 
 
 def runtime_evidence_cmd(core, args):
@@ -15,8 +16,9 @@ def runtime_evidence_cmd(core, args):
         row = dict(event='runtime-evidence', ts=now.isoformat(), kind=args.kind, id=args.event_id,
                    version=args.version, target=args.target, evidence=args.evidence,
                    since=args.since, seconds=args.seconds)
-        if any(not isinstance(row[k], str) or not row[k].strip() for k in ('id', 'version', 'target', 'evidence')):
-            core._action('supply --event-id, --version, --target and --evidence; run orch.py runtime-evidence --help')
+        if any(not isinstance(row[k], str) or not row[k].strip() or not row[k].isprintable() or len(row[k]) > MAX_FIELD_LEN
+               for k in ('id', 'version', 'target', 'evidence')):
+            core._action('supply printable --event-id, --version, --target and --evidence (max 200 chars); run orch.py runtime-evidence --help')
             return 1
         if args.kind in ('compiler-gap', 'primary-outage'):
             try:
@@ -29,8 +31,12 @@ def runtime_evidence_cmd(core, args):
         if args.kind == 'native-build' and (args.seconds is None or not math.isfinite(args.seconds) or args.seconds < 0):
             core._action('supply a non-negative finite --seconds; run orch.py runtime-evidence --help')
             return 1
+        row['evidence'], changed = core._ledger._clean_note(row['evidence'])
+        if changed:
+            print('note: --evidence redacted to one line without paths, secrets, or prompt text')
         try:
-            core._append_ledger(path, row, ('event', 'id'))
+            if not core._append_ledger(path, row, ('event', 'kind', 'id')):
+                print('note: duplicate runtime evidence kind/id ignored')
         except (OSError, ValueError):
             core._action('restore ledger access and rerun orch.py runtime-evidence')
             return 1
@@ -39,7 +45,8 @@ def runtime_evidence_cmd(core, args):
     except (OSError, ValueError):
         core._action('restore ledger access and rerun orch.py runtime-evidence')
         return 1
-    for row in core._sibling_module("orch_runtime_signals").signals(rows, now):
-        print('advisory: ' + ' | '.join(core._shown(str(row[k]), 200) for k in ('kind', 'version', 'target', 'evidence')))
+    signals_mod = core._sibling_module("orch_runtime_signals")
+    for row in signals_mod.signals(rows, now):
+        print('advisory: ' + ' | '.join(core._shown(signals_mod._printable_text(row[k]), 200) for k in ('kind', 'version', 'target', 'evidence')))
     core._action('review runtime evidence with ' + shlex.join(['orch.py', 'runtime-evidence', '--ledger', path]))
     return 0
