@@ -11,10 +11,28 @@ from urllib.parse import urlsplit
 
 
 _SHA = re.compile(r"[0-9a-f]{40}", re.I)
+_UUID_CYCLE = re.compile(
+    r"(?:[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", re.I
+)
 
 
 def _sha(value):
     return value.lower() if isinstance(value, str) and _SHA.fullmatch(value) else None
+
+
+def _uuid_cycle(row):
+    val = row.get("cycle")
+    return val.lower() if isinstance(val, str) and _UUID_CYCLE.fullmatch(val) else None
+
+
+def _bulk_run_key(core, row, field):
+    val = row.get(field)
+    return core._runs.key(val) if isinstance(val, str) else None
+
+
+def _roles_compatible(left, right):
+    lr, rr = left.get("role"), right.get("role")
+    return not (lr and rr and lr != rr)
 
 
 def _safe_target_url(key, route, raw):
@@ -60,6 +78,8 @@ def compute_set_digest(project, aliases, key, route, proof, ordered_digests):
 
 
 def _is_ancestor(root, ancestor, descendant, cache):
+    if not isinstance(root, (str, os.PathLike)) or not root or not os.path.isdir(root):
+        return False
     if ancestor == descendant:
         return True
     pair = (ancestor, descendant)
@@ -76,42 +96,68 @@ def _is_ancestor(root, ancestor, descendant, cache):
     return cache[pair]
 
 
-def _row_runs(core, row):
-    runs = set()
-    for field in ("run_id", "worker_run", "selection"):
-        if isinstance(val := row.get(field), str) and (key := core._runs.key(val)):
-            runs.add(key)
-    resolves = row.get("resolves")
-    if isinstance(resolves, list):
-        for val in resolves:
-            if isinstance(val, str) and (key := core._runs.key(val)):
-                runs.add(key)
-    return runs
+def _selection_linked(core, left, right):
+    for a, b in ((left, right), (right, left)):
+        ea, eb = a.get("event"), b.get("event")
+        if ea == "select-receipt" and eb == "select" and b.get("exact_run") is True and _bulk_run_key(core, b, "worker_run"):
+            if _bulk_run_key(core, a, "run_id") and _bulk_run_key(core, a, "run_id") == _bulk_run_key(core, b, "run_id") and _roles_compatible(a, b):
+                return True
+        if ea == "dispatch-check" and eb in ("select-receipt", "select"):
+            sel = _bulk_run_key(core, a, "selection")
+            if sel and sel == _bulk_run_key(core, b, "run_id") and _roles_compatible(a, b):
+                return True
+        if ea == "select" and a.get("exact_run") is True and eb == "review-round":
+            w = _bulk_run_key(core, a, "worker_run")
+            if w and w == _bulk_run_key(core, b, "run_id") and a.get("role") == "reviewer" and b.get("role") == "reviewer":
+                ab, ah = _sha(a.get("base")), _sha(a.get("head"))
+                bb, bh = _sha(b.get("base")), _sha(b.get("head"))
+                if not (ab and ah and bb and bh and (ab, ah) != (bb, bh)):
+                    return True
+    return False
 
 
-def _rows_linked(core, root, left, right, cache):
-    if _row_runs(core, left) & _row_runs(core, right):
+def _resolves_linked(core, root, left_pos, left, right_pos, right, cache):
+    for fixer_pos, fixer, prior_pos, prior in ((left_pos, left, right_pos, right), (right_pos, right, left_pos, left)):
+        if fixer.get("event") != "review-round" or prior.get("event") != "review-round":
+            continue
+        if prior_pos is None or fixer_pos is None or prior_pos >= fixer_pos or prior.get("result") != "findings":
+            continue
+        prior_run = _bulk_run_key(core, prior, "run_id")
+        resolves = fixer.get("resolves")
+        if not prior_run or not isinstance(resolves, list):
+            continue
+        if not any(isinstance(v, str) and core._runs.key(v) == prior_run for v in resolves):
+            continue
+        fb, fh = _sha(fixer.get("base")), _sha(fixer.get("head"))
+        pb, ph = _sha(prior.get("base")), _sha(prior.get("head"))
+        if fb and pb and fb == pb and fh and ph and ph != pb:
+            if fh == ph or _sha(fixer.get("delta_from")) == ph:
+                return True
+            if _is_ancestor(root, pb, ph, cache) and _is_ancestor(root, ph, fh, cache):
+                return True
+        if (fob := _sha(fixer.get("old_base"))) and (foh := _sha(fixer.get("old_head"))) and fob != foh and (fob, foh) == (pb, ph):
+            return True
+    return False
+
+
+def _rows_linked(core, root, left_pos, left, right_pos, right, cache):
+    if (lc := _uuid_cycle(left)) and lc == _uuid_cycle(right):
         return True
-    if isinstance(c := left.get("cycle"), str) and c and c == right.get("cycle"):
+    if _selection_linked(core, left, right):
         return True
     lb, lh = _sha(left.get("base")), _sha(left.get("head"))
     rb, rh = _sha(right.get("base")), _sha(right.get("head"))
     if lb and lh and lb != lh and (lb, lh) == (rb, rh):
         return True
-    if lb and (ld := _sha(left.get("delta_from"))) and (lb, ld) == (rb, rh):
+    if lb and (ld := _sha(left.get("delta_from"))) and ld != lb and (lb, ld) == (rb, rh):
         return True
-    if rb and (rd := _sha(right.get("delta_from"))) and (rb, rd) == (lb, lh):
+    if rb and (rd := _sha(right.get("delta_from"))) and rd != rb and (rb, rd) == (lb, lh):
         return True
-    if (lob := _sha(left.get("old_base"))) and (loh := _sha(left.get("old_head"))) and (lob, loh) == (rb, rh):
+    if (lob := _sha(left.get("old_base"))) and (loh := _sha(left.get("old_head"))) and lob != loh and (lob, loh) == (rb, rh):
         return True
-    if (rob := _sha(right.get("old_base"))) and (roh := _sha(right.get("old_head"))) and (rob, roh) == (lb, lh):
+    if (rob := _sha(right.get("old_base"))) and (roh := _sha(right.get("old_head"))) and rob != roh and (rob, roh) == (lb, lh):
         return True
-    if lb and lb == rb and lh and rh and lh != lb and rh != rb:
-        if _is_ancestor(root, lb, lh, cache) and _is_ancestor(root, lh, rh, cache):
-            return True
-        if _is_ancestor(root, rb, rh, cache) and _is_ancestor(root, rh, lh, cache):
-            return True
-    return False
+    return _resolves_linked(core, root, left_pos, left, right_pos, right, cache)
 
 
 def _touches_unverified(core, corr, row, info, target_repo, target_item, fold):
@@ -149,7 +195,11 @@ def _describe(core, corr, row):
     return " ".join([*fields, "repo=" + corr._printable(row.get("repo")), "ref=" + corr._printable(corr.shown_ref(core, row))])
 
 
-def _classify_uncertain(core, corr, pos, row, key, scope, fold, prior, counts, state):
+def _skip_cmd(command, row_digest, safe_ref):
+    return f"{command} --digest {row_digest} --ref {shlex.quote(safe_ref)} --dry-run"
+
+
+def _classify_uncertain(core, corr, pos, row, key, scope, fold, prior, counts, state, command, safe_ref):
     target_kind, target_repo, target_item = key
     info = corr._inspect_row(core, row)
     d = corr.digest(row)
@@ -181,28 +231,37 @@ def _classify_uncertain(core, corr, pos, row, key, scope, fold, prior, counts, s
     elif explicit_repo and d in prior and prior[d] != key:
         state["contradictions"].append(f"prior conflicting correction for digest {d[:12]}")
     elif ok:
-        state["skipped"].append((row, corr._missing_fact(core, row)))
+        state["skipped"].append((row, f"{corr._missing_fact(core, row)}; inspect with {_skip_cmd(command, d, safe_ref)}"))
 
 
-def _expand_traced(core, root, candidates, proven_anchors):
-    included_set, queue, cache = set(), [], {}
+def _expand_traced(core, root, candidates, proven_anchors, cache):
+    included_set, queue = set(), []
     for item in candidates:
         if item["has_route"] or item["already_bound"]:
             included_set.add(item["digest"])
-            queue.append(item["row"])
+            queue.append((item["pos"], item["row"]))
     queue.extend(proven_anchors)
     pending = [item for item in candidates if item["digest"] not in included_set]
     while queue and pending:
-        anchor = queue.pop(0)
+        anchor_pos, anchor = queue.pop(0)
         next_pending = []
         for item in pending:
-            if _rows_linked(core, root, anchor, item["row"], cache):
+            if _rows_linked(core, root, anchor_pos, anchor, item["pos"], item["row"], cache):
                 included_set.add(item["digest"])
-                queue.append(item["row"])
+                queue.append((item["pos"], item["row"]))
             else:
                 next_pending.append(item)
         pending = next_pending
     return included_set, pending
+
+
+def _check_opposing_proven(core, root, target_repo, target_item, opposing, selected_members, cache, command):
+    shared = core._refs.shared_numbers(target_repo)
+    for opp_pos, opp_row, opp_kind in opposing:
+        if shared or any(_rows_linked(core, root, opp_pos, opp_row, sel_pos, sel_row, cache)
+                         for sel_pos, sel_row in selected_members):
+            raise ValueError(f"conflicting opposing {opp_kind} row linked to cohort for {target_repo}#{target_item}; "
+                             f"review or bind individual digests with {command} --dry-run")
 
 
 def analyze_cohort(core, corr, entries, change, key, route, proof, safe_ref, scope, command):
@@ -211,28 +270,33 @@ def analyze_cohort(core, corr, entries, change, key, route, proof, safe_ref, sco
     fold = str.lower if target_repo.startswith("github.com/") else str
     prior = corr.bindings(core, entries, aliases=aliases)
     counts = Counter(corr.digest(row) for _, row in entries if corr.uncertain(core, row))
-    state = dict(contradictions=[], proven_anchors=[], candidates=[], skipped=[])
+    state = dict(contradictions=[], proven_anchors=[], opposing_proven=[], candidates=[], skipped=[])
     for pos, row in entries:
         if not row.get("ref") or row.get("event") in (corr.EVENT, "gate", *corr._TELEMETRY):
             continue
         if row.get("component") == core._ledger.SKILL_COMPONENT or core._alias_repo(row.get("repo"), aliases) != project:
             continue
         if corr.uncertain(core, row):
-            _classify_uncertain(core, corr, pos, row, key, scope, fold, prior, counts, state)
+            _classify_uncertain(core, corr, pos, row, key, scope, fold, prior, counts, state, command, safe_ref)
             continue
         stored = core._refs._decode(core, row)
         if stored and stored[0] in ("pr", "issue", "github") and fold(stored[1]) == fold(target_repo) and stored[2] == target_item:
             row_kind = "pr" if stored[0] == "github" else stored[0]
             if row_kind != target_kind:
-                state["contradictions"].append(f"conflicting opposing {row_kind} row in cohort for {target_repo}#{target_item}")
+                state["opposing_proven"].append((pos, row, row_kind))
             else:
-                state["proven_anchors"].append(row)
+                state["proven_anchors"].append((pos, row))
     if state["contradictions"]:
         raise ValueError(f"{state['contradictions'][0]}; inspect with {command} --dry-run")
-    included_set, pending = _expand_traced(core, change.root, state["candidates"], state["proven_anchors"])
-    for item in pending:
-        state["skipped"].append((item["row"], f"shorthand row lacks independent common change evidence; inspect with --digest {item['digest']}"))
+    cache = {}
+    included_set, pending = _expand_traced(core, change.root, state["candidates"], state["proven_anchors"], cache)
     included = [item for item in state["candidates"] if item["digest"] in included_set]
+    selected_members = [*state["proven_anchors"], *((item["pos"], item["row"]) for item in included)]
+    _check_opposing_proven(core, change.root, target_repo, target_item, state["opposing_proven"],
+                           selected_members, cache, command)
+    for item in pending:
+        state["skipped"].append((item["row"], "shorthand row lacks independent common change evidence; inspect with "
+                                 + _skip_cmd(command, item["digest"], safe_ref)))
     if not included:
         if pending:
             raise ValueError(f"shorthand-only cohort lacks independent common change evidence ({len(pending)} skipped); "

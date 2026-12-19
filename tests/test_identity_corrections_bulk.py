@@ -136,9 +136,10 @@ class BulkIdentityCorrections(ReceiptFixture, unittest.TestCase):
     def test_shorthand_only_cohort_refused_without_independent_evidence(self):
         self.run_cmd("scope", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator",
                      "--base", self.base, "--head", self.head, "--ref", SHORTHAND)
-        self.record("r1", self.head, result="findings")
+        h1 = self.head
+        self.record("r1", h1, result="findings")
         h2 = self.advance("fix one")
-        self.record("r2", h2, result="findings")
+        self.record("r2", h2, "--delta-from", h1, result="findings")
         before = self.ledger.read_bytes()
         out = self.correct("--ref", MR_URL, "--bulk", "--dry-run", rc=1)
         self.assertIn("shorthand-only", out.lower())
@@ -178,7 +179,9 @@ class BulkIdentityCorrections(ReceiptFixture, unittest.TestCase):
         good = self._proven_row("https:-gitlab.example-g-r---merge_requests-7", run_id="r1")
         cases = [
             ("opposing_flat_proven", self._proven_row("https:-gitlab.example-g-r---issues-7", run_id="r2")),
-            ("opposing_unverified_url", dict(event="review-round", repo="example", run_id="r2", ref=ISSUE_URL)),
+            ("opposing_unverified_url", dict(event="review-round", repo="example", run_id="r2", ref=ISSUE_URL,
+                                             ref_identity=dict(version=1, kind="unverified", claim=GITLAB,
+                                                               item_id="7", item_kind="issue"))),
             ("opposing_unverified_flat", dict(event="review-round", repo="example", run_id="r2",
                                               ref="https:-gitlab.example-g-r---issues-7")),
             ("malformed_fact", dict(event="review-round", repo="example", run_id="r2", ref=SHORTHAND,
@@ -239,13 +242,14 @@ class BulkIdentityCorrections(ReceiptFixture, unittest.TestCase):
         self.run_cmd("scope", "--assets", str(split_assets), "--author", "pool-a:engine-a@high",
                      "--author-role", "orchestrator", "--base", self.base, "--head", self.head, "--ref", MR_URL,
                      ledger=split_ledger)
+        h1 = self.head
         self.run_cmd("review-round", "--assets", str(split_assets), "--ref", SHORTHAND, "--run-id", "sp1",
-                     "--base", self.base, "--head", self.head, "--reviewer", "pool-b:engine-b@high",
+                     "--base", self.base, "--head", h1, "--reviewer", "pool-b:engine-b@high",
                      "--implementer", "engine-a", "--evidence", "checks:green", "--result", "findings",
                      ledger=split_ledger)
         h2 = self.advance("split fix")
         self.run_cmd("review-round", "--assets", str(split_assets), "--ref", SHORTHAND, "--run-id", "sp2",
-                     "--base", self.base, "--head", h2, "--reviewer", "pool-b:engine-b@high",
+                     "--base", self.base, "--head", h2, "--delta-from", h1, "--reviewer", "pool-b:engine-b@high",
                      "--implementer", "engine-a", "--evidence", "checks:green", "--result", "findings",
                      ledger=split_ledger)
         preview = self.correct("--ref", MR_URL, "--bulk", "--dry-run", ledger=split_ledger, assets=split_assets)
@@ -277,13 +281,14 @@ class BulkIdentityCorrections(ReceiptFixture, unittest.TestCase):
             self.assertEqual(refs.classify_refs(orch, row, issue_target, corrections=resolved), "distinct")
 
     def test_route_drift_selection_linkage_and_unrelated_duplicate_ignored(self):
+        cycle = "a" * 32
         self.run_cmd("scope", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator",
                      "--base", self.base, "--head", self.head, "--ref", MR_URL)
         cap_row = self._proven_row(SHORTHAND, run_id="cap1", extra=dict(
-            event="review-cap", base=self.base, head=self.head, cycle="cyc-1"))
+            event="review-cap", base=self.base, head=self.head, cycle=cycle))
         sel_row = self._proven_row(SHORTHAND, run_id="sel-1", extra=dict(
-            event="select", worker_run="w-1", cycle="cyc-1"))
-        rev_row = self._proven_row(SHORTHAND, run_id="w-1")
+            event="select", role="reviewer", worker_run="w-1", exact_run=True, cycle=cycle))
+        rev_row = self._proven_row(SHORTHAND, run_id="w-1", extra=dict(role="reviewer"))
         unrelated_dup = self._proven_row(GITLAB + "#99", run_id="other99", item="99")
         with self.ledger.open("a", encoding="utf-8") as stream:
             for r in (cap_row, sel_row, rev_row, unrelated_dup, unrelated_dup):
@@ -301,4 +306,114 @@ class BulkIdentityCorrections(ReceiptFixture, unittest.TestCase):
         for r in (cap_row, sel_row, rev_row):
             self.assertEqual(resolved.get(correction.digest(r)), ("pr", GITLAB, "7"))
         self.assertNotIn(correction.digest(unrelated_dup), resolved)
+
+    def test_shared_run_id_does_not_sweep_issue_row(self):
+        self.run_cmd("log", "--event", "select", "--role", "implementer", "--complexity", "standard",
+                     "--risk", "low", "--provider", "pool-a", "--model", "engine-a", "--effort", "high",
+                     "--ref", SHORTHAND, "--run-id", "W1")
+        self.run_cmd("log", "--event", "complete", "--role", "implementer", "--outcome", "incomplete",
+                     "--effective", "pool-a:engine-a@high", "--ref", MR_URL, "--run-id", "W1")
+        before = self.ledger.read_bytes()
+        out = self.correct("--ref", MR_URL, "--bulk", "--dry-run", rc=1)
+        self.assertIn("shorthand-only", out.lower())
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+        mr_flat = "https:-gitlab.example-g-r---merge_requests-7"
+        probes = [
+            ("run_id_only", [
+                self._proven_row(mr_flat, run_id="W1", extra=dict(event="log", role="implementer")),
+                self._proven_row(SHORTHAND, run_id="W1", extra=dict(event="select", role="implementer")),
+            ]),
+            ("selection_vs_run_id", [
+                self._proven_row(mr_flat, run_id="a1", extra=dict(selection="X42")),
+                self._proven_row(SHORTHAND, run_id="X42"),
+            ]),
+            ("rangeless_resolves", [
+                self._proven_row(mr_flat, run_id="a1", extra=dict(resolves=["r-old"])),
+                self._proven_row(SHORTHAND, run_id="r-old"),
+            ]),
+            ("transitive_via_run_id", [
+                self._proven_row(mr_flat, run_id="W", extra=dict(event="log")),
+                self._proven_row(SHORTHAND, run_id="W", extra=dict(event="select", base=self.base, head=self.head)),
+                self._proven_row(SHORTHAND, run_id="Z", extra=dict(event="review-round", base=self.base, head=self.head)),
+            ]),
+        ]
+        for name, probe_rows in probes:
+            with self.subTest(probe=name):
+                self.ledger.write_text("".join(json.dumps(r) + "\n" for r in probe_rows), encoding="utf-8")
+                preview = self.correct("--ref", MR_URL, "--bulk", "--dry-run")
+                self.assertIn(f"included: {correction.digest(probe_rows[0])}", preview)
+                for other in probe_rows[1:]:
+                    self.assertNotIn(f"included: {correction.digest(other)}", preview)
+                    self.assertIn(f"--digest {correction.digest(other)} --ref {MR_URL} --dry-run", preview)
+
+    def test_timestamp_cycle_and_bare_ancestry_do_not_link(self):
+        mr_flat = "https:-gitlab.example-g-r---merge_requests-7"
+        ts = "2026-12-01T10:00:00+00:00"
+        cap_mr = self._proven_row(mr_flat, run_id="a1", extra=dict(event="review-cap", cycle=ts))
+        cap_other = self._proven_row(SHORTHAND, run_id="b1", extra=dict(event="review-cap", cycle=ts))
+        self.ledger.write_text(json.dumps(cap_mr) + "\n" + json.dumps(cap_other) + "\n", encoding="utf-8")
+        out = self.correct("--ref", MR_URL, "--bulk", "--dry-run")
+        self.assertIn("included=1 (missing=1, already_bound=0), skipped=1", out)
+        self.assertNotIn(f"included: {correction.digest(cap_other)}", out)
+
+        h1 = self.head
+        h2 = self.advance("later unrelated commit")
+        mr_h1 = self._proven_row(mr_flat, run_id="a1", extra=dict(base=self.base, head=h1))
+        other_h2 = self._proven_row(SHORTHAND, run_id="b1", extra=dict(base=self.base, head=h2))
+        self.ledger.write_text(json.dumps(mr_h1) + "\n" + json.dumps(other_h2) + "\n", encoding="utf-8")
+        out = self.correct("--ref", MR_URL, "--bulk", "--dry-run")
+        self.assertIn("included=1 (missing=1, already_bound=0), skipped=1", out)
+        self.assertNotIn(f"included: {correction.digest(other_h2)}", out)
+
+        resolved_h2 = self._proven_row(SHORTHAND, run_id="b2", extra=dict(
+            base=self.base, head=h2, result="clean", resolves=["a1"]))
+        self.ledger.write_text(json.dumps(mr_h1) + "\n" + json.dumps(resolved_h2) + "\n", encoding="utf-8")
+        out = self.correct("--ref", MR_URL, "--bulk", "--dry-run")
+        self.assertIn("included=2 (missing=2, already_bound=0), skipped=0", out)
+        self.assertIn(f"included: {correction.digest(resolved_h2)}", out)
+
+    def test_unrelated_proven_issue_ignored_while_linked_issue_rejects(self):
+        mr_flat = "https:-gitlab.example-g-r---merge_requests-7"
+        host, path = GITLAB.split("/", 1)
+        issue_fact = dict(version=1, authority=host, repo_path=path, kind="issue", item_id="7",
+                          proof={"fetch": GITLAB, "route": "issues"})
+        mr = self._proven_row(mr_flat, run_id="a1", extra=dict(base=self.base, head=self.head))
+        unrelated_issue = dict(event="review-round", repo="example", run_id="iss-other",
+                               ref=ISSUE_URL, ref_identity=issue_fact)
+        self.ledger.write_text(json.dumps(mr) + "\n" + json.dumps(unrelated_issue) + "\n", encoding="utf-8")
+        preview = self.correct("--ref", MR_URL, "--bulk", "--dry-run")
+        self.assertIn("included=1 (missing=1, already_bound=0), skipped=0", preview)
+        self.assertIn(f"included: {correction.digest(mr)}", preview)
+        status, write_out = run_orch(orch, ORCH, _second_argv(preview), self.root, self.env)
+        self.assertEqual(status, 0, write_out)
+        self.assertEqual(correction.load_bindings(orch, str(self.ledger)).get(correction.digest(mr)), ("pr", GITLAB, "7"))
+
+        linked_issue = dict(unrelated_issue, run_id="iss-linked", base=self.base, head=self.head)
+        self.ledger.write_text(json.dumps(mr) + "\n" + json.dumps(linked_issue) + "\n", encoding="utf-8")
+        before = self.ledger.read_bytes()
+        out = self.correct("--ref", MR_URL, "--bulk", "--dry-run", rc=1)
+        self.assertIn("individual", out.lower())
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_skipped_rows_print_full_command_and_is_ancestor_guards_root(self):
+        mr_flat = "https:-gitlab.example-g-r---merge_requests-7"
+        mr = self._proven_row(mr_flat, run_id="r1")
+        orphan = self._proven_row(SHORTHAND, run_id="orphan-1")
+        unv = dict(event="review-round", role="reviewer", repo="example", run_id="unv-1", result="findings", ref="PR-7")
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in (mr, orphan, unv)), encoding="utf-8")
+        preview = self.correct("--ref", MR_URL, "--bulk", "--dry-run")
+        for skipped in (orphan, unv):
+            self.assertIn(
+                f"orch.py correct-identity --repo-dir {self.checkout} --ledger {self.ledger} "
+                f"--digest {correction.digest(skipped)} --ref {MR_URL} --dry-run",
+                preview,
+            )
+        bulk_mod = orch._sibling_module("orch_identity_corrections_bulk")
+        regular_file = self.root / "not-a-dir"
+        regular_file.write_text("x", encoding="utf-8")
+        with patch.object(bulk_mod.subprocess, "run", side_effect=AssertionError("git must not run")):
+            for bad_root in (None, "", str(self.root / "missing-dir"), str(regular_file)):
+                self.assertFalse(bulk_mod._is_ancestor(bad_root, self.base, self.head, {}))
+                self.assertFalse(bulk_mod._is_ancestor(bad_root, self.head, self.head, {}))
 

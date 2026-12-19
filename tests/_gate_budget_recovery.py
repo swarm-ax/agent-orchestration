@@ -248,7 +248,7 @@ def verify_bulk_stories(case):
         r.call(shorthand, f"review-round --repo-dir checkout --base {r.base} --head {r.head} --run-id r1 --result findings {E}")
         r.call(shorthand, f"review-round --repo-dir checkout --base {r.base} --head {r.head} --run-id r1 --result findings --finding-class security {E}")
         r.second = r.commit("H2", "fix one")
-        r.call(shorthand, f"review-round --repo-dir checkout --base {r.base} --head {r.second} --run-id r2 --result findings {E}")
+        r.call(shorthand, f"review-round --repo-dir checkout --base {r.base} --head {r.second} --delta-from {r.head} --run-id r2 --result findings {E}")
         prefix = r.ledger.read_bytes()
         digests = [corr.digest(row) for row in map(json.loads, prefix.splitlines()) if corr.uncertain(orch, row)]
         case.assertEqual(len(digests), 3)
