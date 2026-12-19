@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import events from "../contracts/events-v1.json" with { type: "json" };
+import selectionMath from "../contracts/selection-math-v1.json" with { type: "json" };
 import wire from "../contracts/wire-v1.json" with { type: "json" };
 import { decodeEnvelopeV1 } from "../tooling/decode-envelope.ts";
 import { pythonJson, type Json } from "../tooling/parity/json.ts";
@@ -70,7 +71,7 @@ void test("dispatcher fixtures cover plain, structured, error, batch and notific
   );
 });
 
-void test("eight domain events round-trip the Python ledger line encoding", () => {
+void test("domain events round-trip the Python ledger line encoding", () => {
   const kinds = new Set<string>();
   for (const line of events) {
     const event: unknown = JSON.parse(line);
@@ -80,6 +81,158 @@ void test("eight domain events round-trip the Python ledger line encoding", () =
     assert.equal(isEventV1({ ...event, schema: 2 }), false);
     assert.equal(isEventV1({ ...event, data: {} }), false);
   }
+  assert.equal(events.length, 9);
   assert.equal(kinds.size, 8);
   assert.equal(isEventV1({ schema: 1, event: "__proto__", data: {} }), false);
+
+  const ninth = events[8];
+  assert.ok(ninth !== undefined);
+  const enriched = JSON.parse(ninth) as {
+    event: string;
+    data: { task_shape: Record<string, unknown>; quota_reason_mask: Record<string, unknown> };
+  };
+  assert.equal(enriched.event, "SelectClaimed");
+  const numericShapeKeys = ["files_log2", "loc_log2", "prior_rounds", "hotspot_rework_rate", "test_ratio"];
+  const boolShapeKeys = ["is_fix_round", "lang_ts", "lang_py", "touches_high_risk"];
+  for (const key of numericShapeKeys) assert.equal(typeof enriched.data.task_shape[key], "number");
+  for (const key of boolShapeKeys) assert.equal(typeof enriched.data.task_shape[key], "boolean");
+  for (const key of ["exhausted", "capacity", "capped", "over_pace"]) {
+    assert.equal(typeof enriched.data.quota_reason_mask[key], "number");
+  }
+});
+
+function assertNear(actual: number, expected: number, label: string): void {
+  assert.ok(Math.abs(actual - expected) <= 1e-9, `${label}: ${actual} vs ${expected}`);
+}
+
+void test("selection-math-v1 golden oracle is self-consistent", () => {
+  assert.equal(selectionMath.schema, 1);
+  const excludedPools = new Set(["emergency", "metered", "fast"]);
+
+  assert.ok(selectionMath.primal_dual_shadow_price.cases.length >= 4);
+  for (const c of selectionMath.primal_dual_shadow_price.cases) {
+    const i = c.input;
+    const surplusEligible = !excludedPools.has(i.pool_class);
+    const shadowPrice =
+      !surplusEligible || i.sole_capable || i.usage_ratio <= i.safe_pace_ratio
+        ? 0
+        : i.base_lambda * (i.usage_ratio - i.safe_pace_ratio) * i.effort_multiplier;
+    assert.equal(surplusEligible, c.expected.surplus_eligible, c.id);
+    assertNear(shadowPrice, c.expected.shadow_price, c.id);
+  }
+
+  assert.ok(selectionMath.mnar_interval_censored.cases.length >= 3);
+  for (const c of selectionMath.mnar_interval_censored.cases) {
+    const i = c.input;
+    let included: boolean;
+    let weight: number;
+    let pseudoY: number | null;
+    if (i.risk === "high" && i.outcome === "ok" && !i.reviewed) {
+      included = false;
+      weight = 0;
+      pseudoY = null;
+    } else if (i.outcome === "ok" && !i.reviewed) {
+      if (i.unreviewed_weight <= 0) {
+        included = false;
+        weight = 0;
+        pseudoY = null;
+      } else {
+        included = true;
+        weight = i.unreviewed_weight;
+        pseudoY = 0.5 + 0.5 * i.p_clean_given_nonsevere;
+      }
+    } else {
+      included = true;
+      weight = 1;
+      pseudoY = 1;
+    }
+    assert.equal(included, c.expected.included, c.id);
+    assertNear(weight, c.expected.weight, `${c.id}.weight`);
+    if (c.expected.pseudo_y === null) {
+      assert.equal(pseudoY, null, `${c.id}.pseudo_y`);
+    } else {
+      assert.ok(pseudoY !== null);
+      assertNear(pseudoY, c.expected.pseudo_y, `${c.id}.pseudo_y`);
+    }
+  }
+});
+
+void test("selection-math-v1 complementarity and surplus oracle cases are self-consistent", () => {
+  const excludedPools = new Set(["emergency", "metered", "fast"]);
+
+  assert.ok(selectionMath.reviewer_defect_complementarity.cases.length >= 3);
+  for (const c of selectionMath.reviewer_defect_complementarity.cases) {
+    if (c.mode === "pairwise") {
+      const i = c.input as {
+        hits: number;
+        total: number;
+        alpha: number;
+        beta: number;
+        noise_penalty: number;
+      };
+      const expected = c.expected as { score: number };
+      const score = (i.hits + i.alpha) / (i.total + i.alpha + i.beta) - i.noise_penalty;
+      assertNear(score, expected.score, c.id);
+    } else if (c.mode === "submodular") {
+      const { weights, r1_selected: r1, candidates } = c.input as {
+        weights: Record<string, number>;
+        r1_selected: Record<string, number>;
+        candidates: Array<{ id: string; probs: Record<string, number> }>;
+      };
+      const expected = c.expected as {
+        marginals: Record<string, number>;
+        best_id: string;
+        best_marginal: number;
+      };
+      const weightEntries = Object.entries(weights);
+      const baseCoverage = weightEntries.reduce((sum, [d, w]) => sum + w * (r1[d] ?? 0), 0);
+      let bestId = "";
+      let bestMarginal = -Infinity;
+      for (const cand of candidates) {
+        const nextCoverage = weightEntries.reduce((sum, [d, w]) => {
+          const p1 = r1[d] ?? 0;
+          const p2 = cand.probs[d] ?? 0;
+          return sum + w * (1 - (1 - p1) * (1 - p2));
+        }, 0);
+        const marginal = nextCoverage - baseCoverage;
+        const expMarginal = expected.marginals[cand.id];
+        assert.ok(expMarginal !== undefined, `${c.id}.${cand.id}`);
+        assertNear(marginal, expMarginal, `${c.id}.${cand.id}`);
+        if (marginal > bestMarginal) {
+          bestMarginal = marginal;
+          bestId = cand.id;
+        }
+      }
+      assert.equal(bestId, expected.best_id, c.id);
+      assertNear(bestMarginal, expected.best_marginal, `${c.id}.best_marginal`);
+    } else if (c.mode === "single_model") {
+      const i = c.input as { available: string[] };
+      const expected = c.expected as { best_id: string; noop: boolean };
+      assert.equal(i.available[0], expected.best_id, c.id);
+      assert.equal(expected.noop, true, c.id);
+    } else {
+      assert.fail(`unexpected mode in ${c.id}`);
+    }
+  }
+
+  assert.ok(selectionMath.expiring_surplus_tie_break.cases.length >= 3);
+  for (const c of selectionMath.expiring_surplus_tie_break.cases) {
+    const { expiring_window_hours: windowHours, candidates } = c.input;
+    const eligible = candidates
+      .filter(
+        (cand) =>
+          !excludedPools.has(cand.pool_class) &&
+          cand.remaining_fraction > 0 &&
+          cand.hours_to_reset <= windowHours &&
+          cand.surplus_score > 0,
+      )
+      .sort((a, b) => b.surplus_score - a.surplus_score);
+    const winner =
+      eligible.length > 0
+        ? eligible[0]
+        : [...candidates].sort((a, b) => a.cost_rank - b.cost_rank)[0];
+    assert.ok(winner !== undefined, c.id);
+    assert.equal(winner.id, c.expected.winner_id, c.id);
+    assert.equal(eligible.length > 0, c.expected.promoted, `${c.id}.promoted`);
+  }
 });

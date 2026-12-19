@@ -1,0 +1,291 @@
+{
+  "schema": 1,
+  "description": "Language-neutral golden math oracle for selection scoring, shadow pricing, MNAR censoring, reviewer defect complementarity, and expiring surplus tie-breaking.",
+  "primal_dual_shadow_price": {
+    "formula": "excluded pool classes (emergency, metered, fast) => { shadow_price: 0, surplus_eligible: false }; else if sole_capable or usage_ratio <= safe_pace_ratio => { shadow_price: 0, surplus_eligible: true }; else => { shadow_price: base_lambda * (usage_ratio - safe_pace_ratio) * effort_multiplier, surplus_eligible: true }",
+    "cases": [
+      {
+        "id": "under_safe_pace_zero",
+        "input": {
+          "pool_class": "shared",
+          "sole_capable": false,
+          "usage_ratio": 0.4,
+          "safe_pace_ratio": 0.6,
+          "base_lambda": 10,
+          "effort_multiplier": 1.0
+        },
+        "expected": {
+          "shadow_price": 0,
+          "surplus_eligible": true
+        }
+      },
+      {
+        "id": "over_pace_medium",
+        "input": {
+          "pool_class": "shared",
+          "sole_capable": false,
+          "usage_ratio": 0.85,
+          "safe_pace_ratio": 0.6,
+          "base_lambda": 10,
+          "effort_multiplier": 1.0
+        },
+        "expected": {
+          "shadow_price": 2.5,
+          "surplus_eligible": true
+        }
+      },
+      {
+        "id": "over_pace_xhigh_gt_medium",
+        "input": {
+          "pool_class": "shared",
+          "sole_capable": false,
+          "usage_ratio": 0.85,
+          "safe_pace_ratio": 0.6,
+          "base_lambda": 10,
+          "effort_multiplier": 1.8
+        },
+        "expected": {
+          "shadow_price": 4.5,
+          "surplus_eligible": true
+        }
+      },
+      {
+        "id": "sole_capable_t4_exempt",
+        "input": {
+          "pool_class": "shared",
+          "sole_capable": true,
+          "usage_ratio": 0.9,
+          "safe_pace_ratio": 0.6,
+          "base_lambda": 10,
+          "effort_multiplier": 1.8
+        },
+        "expected": {
+          "shadow_price": 0,
+          "surplus_eligible": true
+        }
+      },
+      {
+        "id": "emergency_excluded_from_surplus",
+        "input": {
+          "pool_class": "emergency",
+          "sole_capable": false,
+          "usage_ratio": 0.2,
+          "safe_pace_ratio": 0.6,
+          "base_lambda": 10,
+          "effort_multiplier": 1.0
+        },
+        "expected": {
+          "shadow_price": 0,
+          "surplus_eligible": false
+        }
+      }
+    ]
+  },
+  "mnar_interval_censored": {
+    "formula": "if risk == 'high' and outcome == 'ok' and not reviewed => { included: false, weight: 0, pseudo_y: null }; else if outcome == 'ok' and not reviewed => (unreviewed_weight <= 0 ? { included: false, weight: 0, pseudo_y: null } : { included: true, weight: unreviewed_weight, pseudo_y: 0.5 + 0.5 * p_clean_given_nonsevere }); else => { included: true, weight: 1, pseudo_y: reviewed_clean ? 1 : 0 }",
+    "cases": [
+      {
+        "id": "weight_zero_excludes_unreviewed_ok",
+        "input": {
+          "risk": "normal",
+          "outcome": "ok",
+          "reviewed": false,
+          "unreviewed_weight": 0.0,
+          "p_clean_given_nonsevere": 0.8
+        },
+        "expected": {
+          "included": false,
+          "weight": 0,
+          "pseudo_y": null
+        }
+      },
+      {
+        "id": "weight_half_conservative_pseudo_obs",
+        "input": {
+          "risk": "normal",
+          "outcome": "ok",
+          "reviewed": false,
+          "unreviewed_weight": 0.5,
+          "p_clean_given_nonsevere": 0.8
+        },
+        "expected": {
+          "included": true,
+          "weight": 0.5,
+          "pseudo_y": 0.9
+        }
+      },
+      {
+        "id": "high_risk_unreviewed_ok_excluded",
+        "input": {
+          "risk": "high",
+          "outcome": "ok",
+          "reviewed": false,
+          "unreviewed_weight": 0.5,
+          "p_clean_given_nonsevere": 0.8
+        },
+        "expected": {
+          "included": false,
+          "weight": 0,
+          "pseudo_y": null
+        }
+      }
+    ]
+  },
+  "reviewer_defect_complementarity": {
+    "formula": "pairwise: score = (hits + alpha) / (total + alpha + beta) - noise_penalty; submodular: coverage(S) = sum_d w_d * (1 - prod_{m in S} (1 - p_{m,d})), marginal(m | S) = coverage(S U {m}) - coverage(S); single_model: noop = true, best_id = available[0]",
+    "cases": [
+      {
+        "id": "single_round_pairwise_dirichlet",
+        "mode": "pairwise",
+        "input": {
+          "hits": 6,
+          "total": 10,
+          "alpha": 1,
+          "beta": 1,
+          "noise_penalty": 0.05
+        },
+        "expected": {
+          "score": 0.5333333333333333
+        }
+      },
+      {
+        "id": "submodular_marginal_complementary_r2",
+        "mode": "submodular",
+        "input": {
+          "weights": {
+            "logic": 1.0,
+            "security": 1.0
+          },
+          "r1_selected": {
+            "logic": 0.9,
+            "security": 0.1
+          },
+          "candidates": [
+            {
+              "id": "same",
+              "probs": {
+                "logic": 0.9,
+                "security": 0.1
+              }
+            },
+            {
+              "id": "complement",
+              "probs": {
+                "logic": 0.2,
+                "security": 0.8
+              }
+            }
+          ]
+        },
+        "expected": {
+          "marginals": {
+            "same": 0.18,
+            "complement": 0.74
+          },
+          "best_id": "complement",
+          "best_marginal": 0.74
+        }
+      },
+      {
+        "id": "single_model_stage_noop",
+        "mode": "single_model",
+        "input": {
+          "available": ["model-a"]
+        },
+        "expected": {
+          "best_id": "model-a",
+          "noop": true
+        }
+      }
+    ]
+  },
+  "expiring_surplus_tie_break": {
+    "formula": "eligible iff pool_class not in {emergency, metered, fast} and remaining_fraction > 0 and hours_to_reset <= expiring_window_hours and surplus_score > 0; pick eligible expiring surplus with highest surplus_score, else lowest cost_rank",
+    "cases": [
+      {
+        "id": "expensive_short_without_expiring_surplus_loses",
+        "input": {
+          "expiring_window_hours": 4,
+          "candidates": [
+            {
+              "id": "A",
+              "cost_rank": 2,
+              "hours_to_reset": 12,
+              "remaining_fraction": 0.5,
+              "pool_class": "shared",
+              "surplus_score": 0
+            },
+            {
+              "id": "B",
+              "cost_rank": 1,
+              "hours_to_reset": 100,
+              "remaining_fraction": 0.5,
+              "pool_class": "shared",
+              "surplus_score": 0
+            }
+          ]
+        },
+        "expected": {
+          "winner_id": "B",
+          "promoted": false
+        }
+      },
+      {
+        "id": "genuine_expiring_surplus_wins",
+        "input": {
+          "expiring_window_hours": 4,
+          "candidates": [
+            {
+              "id": "A",
+              "cost_rank": 2,
+              "hours_to_reset": 2,
+              "remaining_fraction": 0.6,
+              "pool_class": "shared",
+              "surplus_score": 0.6
+            },
+            {
+              "id": "B",
+              "cost_rank": 1,
+              "hours_to_reset": 100,
+              "remaining_fraction": 0.5,
+              "pool_class": "shared",
+              "surplus_score": 0
+            }
+          ]
+        },
+        "expected": {
+          "winner_id": "A",
+          "promoted": true
+        }
+      },
+      {
+        "id": "emergency_metered_fast_never_promoted",
+        "input": {
+          "expiring_window_hours": 4,
+          "candidates": [
+            {
+              "id": "A",
+              "cost_rank": 2,
+              "hours_to_reset": 1,
+              "remaining_fraction": 0.9,
+              "pool_class": "metered",
+              "surplus_score": 0.9
+            },
+            {
+              "id": "B",
+              "cost_rank": 1,
+              "hours_to_reset": 100,
+              "remaining_fraction": 0.5,
+              "pool_class": "shared",
+              "surplus_score": 0
+            }
+          ]
+        },
+        "expected": {
+          "winner_id": "B",
+          "promoted": false
+        }
+      }
+    ]
+  }
+}
