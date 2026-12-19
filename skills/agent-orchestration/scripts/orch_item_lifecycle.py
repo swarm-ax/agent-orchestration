@@ -142,8 +142,9 @@ def _apply_lifecycle(core, a, path, options, assets, policy, now):
     os.stat(path)
     reports, completed, conflicts = {}, set(), []
     retro_transition = None
-    with core._file_lock(path + ".items.lock"):
-        plan = core._read_plan(path, strict=True)
+    ps = core._sibling_module("orch_plan_state")
+    with ps.plan_lock(core, path):
+        plan = core._read_plan(path, strict=True, options=options)
         if not plan["span"]:
             raise ValueError("use a plan with a Current state section")
         if plan["closed"]:
@@ -177,7 +178,7 @@ def _apply_lifecycle(core, a, path, options, assets, policy, now):
             gate.passed()
             if plan.get("items_written"):
                 written = True
-                plan = core._read_plan(path, strict=True)
+                plan = core._read_plan(path, strict=True, options=options)
             reports[key] = report
         plan["items_written"] = written
     if retro_transition:

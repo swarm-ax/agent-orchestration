@@ -60,7 +60,7 @@ def _run_item_mode(core, a, mode, *, path, options, assets, policy, ap, now):
         return core._apply_lifecycle(a, path, options, assets, policy, now)
     if mode == "handoff" and (a.multi_item or a.check_plan) and not core._check_managed_plan(a, path, ap, a.multi_item):
         return 1
-    plan = core._read_plan(path)
+    plan = core._read_plan(path, options=options)
     if not plan["span"] or plan["closed"]:
         raise ValueError("use an open plan with a Current state section")
     if mode == "sync":
@@ -104,8 +104,9 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
     elif a.expected is not None:
         check = core._check_dispatch(a=a, ap=ap, assets=assets, now=now, harness=harness, worker=a.thread[0], run=a.worker_run)
     os.stat(path)
-    with core._file_lock(path + ".items.lock"):
-        plan = core._read_plan(path, strict=True)
+    ps = core._sibling_module("orch_plan_state")
+    with ps.plan_lock(core, path):
+        plan = core._read_plan(path, strict=True, options=options)
         if plan["closed"]:
             raise ValueError("use an open plan to dispatch an item")
         row = core._item_target(plan, a.item.strip())
@@ -145,7 +146,7 @@ def _blocked_item_advisory(core, a, plan, row, options, assets, ap, now):
         return None
     if a.needs_owner is None and core._state_kind(changes.get("state", ""), options) not in ("blocked", "needs-owner"):
         return None
-    _, unblocks = core._plans_module._unblock_times(core, plan)
+    unblocks = dict(plan.get("unblocked_state") or {}) if plan.get("state_loaded") else core._plans_module._unblock_times(core, plan)[1]
     aliases = core._repo_aliases(assets)
     forge_repo = core._plan_repo(plan, options)
     repo = core._log_repo(None, aliases, core._default_repo_dir(a.repo))
@@ -212,11 +213,18 @@ def _print_item_update(core, a, path, *, row, changes, options, plan, ap, report
     if a.json:
         harnesses = (json.loads(written["thread_harnesses"] or "{}") if "thread_harnesses" in written
                      else row.get("thread_harnesses", {}))
-        print(json.dumps({"id": row["id"], "title": row["title"], "state": state, "threads": threads,
-                          **({"thread_harnesses": harnesses} if harnesses else {}),
-                          **({"decisions": decisions} if decisions else {}),
-                          **({"advisory": advisory} if advisory else {}),
-                          "decision": "action: " + decision}, ensure_ascii=False))
+        render_warnings = list(plan.get("render_warnings") or ())
+        payload = {"id": row["id"], "title": row["title"], "state": state, "threads": threads,
+                   **({"thread_harnesses": harnesses} if harnesses else {}),
+                   **({"decisions": decisions} if decisions else {}),
+                   **({"advisory": advisory} if advisory else {})}
+        if render_warnings:
+            json_mod = core._sibling_module("orch_json")
+            data = json_mod._project(payload, a, render_warnings)
+            print(json_mod.encode(json_mod.envelope(data, status=0, line="action: " + decision, warnings=render_warnings)), end="")
+        else:
+            payload["decision"] = "action: " + decision
+            print(json.dumps(payload, ensure_ascii=False))
         return 0
     if retired:
         print(f"note: retired {retired} pending dispatch receipt(s) for the closed item")
@@ -266,8 +274,9 @@ def item_cmd(core, a):
                     or len(a.thread) != 1 or not changes["threads"] or not core._state_kind(changes["state"], options)):
                 raise ValueError("use --complete-event RUN with one assigned --thread and a valid --state")
             os.stat(path)
-            with core._file_lock(path + ".items.lock"):
-                plan = core._read_plan(path, strict=True)
+            ps = core._sibling_module("orch_plan_state")
+            with ps.plan_lock(core, path):
+                plan = core._read_plan(path, strict=True, options=options)
                 if plan["closed"]:
                     core._action("none; plan closed")
                     return 0
@@ -288,15 +297,16 @@ def item_cmd(core, a):
         if a.dispatch is not None:
             return _dispatch_item_update(core, a, path, changes=changes, options=options, now=now, assets=assets, ap=ap)
         if a.json and not (changes or a.new):
-            plan = core._read_plan(path)
+            plan = core._read_plan(path, options=options)
             row = core._item_target(plan, a.item.strip())
             if row is None or not row["wide"]:
                 raise ValueError("use a readable item row or pass --new to create it")
             decisions = core._item_decisions(row)
         else:
             os.stat(path)
-            with core._file_lock(path + ".items.lock"):
-                plan = core._read_plan(path, strict=True)
+            ps = core._sibling_module("orch_plan_state")
+            with ps.plan_lock(core, path):
+                plan = core._read_plan(path, strict=True, options=options)
                 if not plan["span"] or plan["closed"]:
                     raise ValueError("use an open plan with a Current state section")
                 row = core._apply_item(plan, a.item.strip(), changes, options, new=a.new, replace_thread=a.replace_thread,
@@ -318,7 +328,7 @@ def item_cmd(core, a):
                     rows = [row]
                 if a.relayed_from is None or row["line"] is None or any(
                         value != row.get(key, "") for key, value in row["changes"].items()):
-                    core._write_items(plan, rows, now, options=options)
+                    core._write_items(plan, rows, now, options=options, emit_warnings=not a.json)
                 if "state" in changes and core._state_kind(changes["state"], options) == "done":
                     retired = core._retire_item_dispatches(path, {row["id"]})
     except (OSError, UnicodeError):

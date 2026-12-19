@@ -271,7 +271,7 @@ def _reject_advice(core, a, ap, plan, row, options):
     if keys:
         keys.update(_rejected_decisions(row))
         row["changes"] = {"rejected_decisions": json.dumps(sorted(keys))}
-        core._write_items(plan, core._item_rows(plan), core.get_now(a.now))
+        core._write_items(plan, core._item_rows(plan), core.get_now(a.now), options=options)
     core._action("continue with the open owner question")
     return 0
 
@@ -281,6 +281,8 @@ def decide_cmd(core, a):
     ap = core._opt_str(a, "assets") or core.def_assets()
     assets = core._assets_at(ap)
     options = core._board_options(assets, core._project_options(a.repo))
+    ps = core._sibling_module("orch_plan_state")
+    options["plans_state"] = ps.plans_state_mode(core, assets)
     limit = options["thread_id_max_chars"]
     path = core._item_path(a, a.plan, ap)
     text, source = (a.decision or "").strip(), a.source
@@ -304,8 +306,8 @@ def decide_cmd(core, a):
     gate = core._plan_gate(a, "decide", path, a.item, assets=assets)
     try:
         os.stat(path)
-        with core._file_lock(path + ".items.lock"):
-            plan = core._read_plan(path, strict=True)
+        with ps.plan_lock(core, path):
+            plan = core._read_plan(path, strict=True, options=options)
             if not plan["span"]:
                 name = core._shown(os.path.basename(path))
                 print(f"error: plan {name} has no Current state section")

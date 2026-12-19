@@ -349,6 +349,15 @@ def _print_plan_receipt(core, plan, wanted, states, incomplete):
 
 
 def _sync_items(core, a, plan, options, ap, now):
+    ps = core._sibling_module("orch_plan_state")
+    if options.get("plans_state") == "json" and ps.read_state(plan["path"]) is not None:
+        with ps.plan_lock(core, plan["path"]):
+            raw_plan = core._read_plan(plan["path"], strict=True)
+            rec = ps.render_state_to_markdown(core, raw_plan, options=options)
+            for warning in rec["warnings"]:
+                print(warning)
+            if not rec["render_deferred"]:
+                plan = core._read_plan(plan["path"], strict=True, options=options)
     wanted = _collect_plan_refs(core, [plan], options)
     states = _forge_states(core, wanted, options, ap, now)
     lagging, incomplete = _lagging_rows(core, plan, states)
@@ -357,8 +366,8 @@ def _sync_items(core, a, plan, options, ap, now):
     if (a.apply and lagging) or a.receipt:
         observed = {(r["id"], r["state"], r["ref"], frozenset(r["forge_refs"])) for r in lagging}
         # Reconcile again under the Items lock and apply only the observations still current.
-        with core._file_lock(plan["path"] + ".items.lock"):
-            current = core._read_plan(plan["path"], strict=True)
+        with ps.plan_lock(core, plan["path"]):
+            current = core._read_plan(plan["path"], strict=True, options=options)
             if current["closed"]:
                 core._action("none; plan closed")
                 return
@@ -376,7 +385,7 @@ def _sync_items(core, a, plan, options, ap, now):
                 core._write_items(plan, core._item_rows(plan), now, options=options)
                 core._retire_item_dispatches(plan["path"], {row["id"] for row in lagging})
                 if a.receipt:
-                    plan = core._read_plan(plan["path"], strict=True)
+                    plan = core._read_plan(plan["path"], strict=True, options=options)
                     plan["items_written"] = True
             if a.receipt:
                 _print_plan_receipt(core, plan, wanted, states, incomplete)

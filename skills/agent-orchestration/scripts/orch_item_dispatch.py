@@ -325,7 +325,7 @@ def _item_completion(core, a, plan, row, state, options, now, *, emit=True):
         if row["state"] == record["state"] and row["state"] != state and core._state_kind(row["state"], options) != "done":
             core._apply_item(plan, item, {"state": state}, options, new=False)
             core._write_items(plan, core._item_rows(plan), now, options=options)
-            plan = core._read_plan(path, strict=True)
+            plan = core._read_plan(path, strict=True, options=options)
             plan["items_written"] = True
         record["applied"] = True
         _write_dispatch_receipts(core, path, receipts)

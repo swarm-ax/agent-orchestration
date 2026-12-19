@@ -151,7 +151,7 @@ def _assign_legacy_ids(rows, explicit):
         used.add(row["id"])
 
 
-def _read_plan(core, path, *, strict=False):
+def _read_plan(core, path, *, strict=False, options=None):
     with open(path, encoding="utf-8", errors="strict" if strict else "replace", newline="") as fh:
         lines = fh.readlines()
         info = os.fstat(fh.fileno())
@@ -160,9 +160,12 @@ def _read_plan(core, path, *, strict=False):
     span = _state_span(plain)
     closure_markers = [index for index in range(span[0] + 1, span[1])
                        if re.fullmatch(r"<!-- orch:closed [^ ]+ -->", plain[index])] if span else []
-    return {"path": path, "lines": lines, "plain": plain, "span": span,
+    plan = {"path": path, "lines": lines, "plain": plain, "span": span,
             "closed": bool(closure_markers), "closure_markers": closure_markers,
             "layout": _items_layout(core, plain, *span) if span else None, "updated": updated, "mode": stat.S_IMODE(info.st_mode)}
+    if options and options.get("plans_state") == "json":
+        core._sibling_module("orch_plan_state").hydrate_plan_from_state(core, plan, options)
+    return plan
 
 
 def _item_rows(plan):
@@ -434,14 +437,16 @@ def _record_unblocks(core, plan, rows, options, result, stamp, eol):
         result[at] = marker
 
 
-def _write_items(core, plan, rows, now, *, options=None, close_note=None):
+def _write_items(core, plan, rows, now, *, options=None, close_note=None, reopen=False, emit_warnings=True):
+    ps = core._sibling_module("orch_plan_state")
     if options and options.get("plans_state") == "json":
-        ps = core._sibling_module("orch_plan_state")
         result = ps.write_state_and_render(
-            core, plan, rows, now, options=options, close_note=close_note
+            core, plan, rows, now, options=options, close_note=close_note, reopen=reopen
         )
-        for warning in result["warnings"]:
-            print(warning)
+        plan["render_warnings"] = list(result["warnings"])
+        if emit_warnings:
+            for warning in result["warnings"]:
+                print(warning)
         plan["render_deferred"] = result["render_deferred"]
         return result["text"] or ""
     current = plan
@@ -450,6 +455,8 @@ def _write_items(core, plan, rows, now, *, options=None, close_note=None):
         expected = "".join(current["lines"]).encode("utf-8")
         if core._atomic_text(current["path"], text, mode=current["mode"], expected=expected):
             plan["items_written"] = True
+            if ps.read_state(current["path"]) is not None:
+                ps.mark_markdown_diverged(core, current["path"])
             return text
         if attempt:
             break
@@ -588,14 +595,17 @@ def plan_cmd(core, a):
         core._action("give --note a single-line closing reason")
         return 1
     closed_text = None
+    ps = core._sibling_module("orch_plan_state")
     try:
         os.stat(path)
-        with core._file_lock(path + ".items.lock"):
-            plan = _read_plan(core, path, strict=True)
+        with ps.plan_lock(core, path):
+            plan = _read_plan(core, path, strict=True, options=options)
             if a.operation == "reopen":
                 if not plan["span"]:
                     raise ValueError("use a plan with a Current state section")
-                if plan["closed"]:
+                if options["plans_state"] == "json" and ps.read_state(path) is not None:
+                    _write_items(core, plan, _item_rows(plan), core.get_now(a.now), options=options, reopen=True)
+                elif plan["closed"]:
                     markers = set(plan["closure_markers"])
                     core._atomic_text(path, "".join(line for index, line in enumerate(plan["lines"]) if index not in markers),
                                  mode=plan["mode"])
@@ -628,7 +638,7 @@ def plan_cmd(core, a):
     return 0
 
 
-def _plan_check(core, path, root, *, multi_item=False, max_lines=PLAN_MAX_LINES, max_kb=PLAN_MAX_KB):
+def _plan_check(core, path, root, *, multi_item=False, max_lines=PLAN_MAX_LINES, max_kb=PLAN_MAX_KB, plans_state=None):
     output = []
     try:
         with open(path, "rb") as fh:
@@ -689,11 +699,21 @@ def _plan_check(core, path, root, *, multi_item=False, max_lines=PLAN_MAX_LINES,
                          + ", ".join(core._capped(core._shown(b, 40) for b in bad)))
             fixes.append('write each Needs owner cell as "no" or "yes: <decision>"')
     ps = core._sibling_module("orch_plan_state")
-    if (state := ps.read_state(path)) is not None:
+    marker_status, marker_detail = ps.validate_markers(plain)
+    if marker_status == "invalid":
+        warns.append(f"invalid item markers: {marker_detail}")
+        fixes.append("repair the orch:items:start / orch:items:end markers so exactly one valid pair exists")
+    if plans_state == "json" and (state := ps.read_state(path)) is not None:
+        if marker_status == "missing":
+            warns.append("missing orch:items:start / orch:items:end markers in json mode")
+            fixes.append("run orch.py item sync to re-render the marked Items block from state.json")
+        if state.get("markdown_diverged"):
+            warns.append("plan was modified in markdown rollback mode; state.json is diverged")
+            fixes.append("reconcile or re-import state.json before resuming json mode")
         parity = ps.check_render_parity(core, {"path": path, "layout": layout, "plain": plain, "span": span}, state)
         if parity:
             warns.append("render parity mismatch with state.json: " + "; ".join(core._capped(parity)))
-            fixes.append("re-render the marked Items block from state.json using orch.py item")
+            fixes.append("re-render the marked Items block from state.json using orch.py item sync")
     for w in warns:
         output.append(f"warn: {w}")
     reference = _ITEMS_TABLE_REF if items is not None and (shifted or bad) else 'references/supervision.md "Durable orchestration state"'
@@ -719,7 +739,10 @@ def _plan_check(core, path, root, *, multi_item=False, max_lines=PLAN_MAX_LINES,
 
 
 def _check_managed_plan(core, a, path, ap, multi_item, *, stale_payload=None, error_summary=None):
-    lines, decision, result = _plan_check(core, path, _plans_dir(core, a, ap), multi_item=multi_item)
+    plans_state = "markdown"
+    with suppress(OSError, ValueError):
+        plans_state = core._sibling_module("orch_plan_state").plans_state_mode(core, core._assets_at(ap))
+    lines, decision, result = _plan_check(core, path, _plans_dir(core, a, ap), multi_item=multi_item, plans_state=plans_state)
     if result:
         core._cleanup_stale_payload(stale_payload)
         if error_summary and not any(line.startswith("error:") for line in lines):
@@ -735,9 +758,13 @@ def plan_check_cmd(core, a):
     path = os.path.expanduser(a.plan)
     ap = core._opt_str(a, "assets") or core.def_assets()
     multi = core._opt_bool(a, "multi_item")
+    plans_state = "markdown"
+    with suppress(OSError, ValueError):
+        plans_state = core._sibling_module("orch_plan_state").plans_state_mode(core, core._assets_at(ap))
     lines, decision, result = _plan_check(core, path, _plans_dir(core, a, ap), multi_item=multi,
                                          max_lines=core._opt_int(a, "max_lines", PLAN_MAX_LINES),
-                                         max_kb=core._opt_int(a, "max_kb", PLAN_MAX_KB))
+                                         max_kb=core._opt_int(a, "max_kb", PLAN_MAX_KB),
+                                         plans_state=plans_state)
     for line in lines:
         print(line)
     core._action(decision)
