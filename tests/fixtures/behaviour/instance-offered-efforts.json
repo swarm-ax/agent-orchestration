@@ -10,8 +10,8 @@
   "passages": [
     [
       "references/assets-updates.md",
-      "Set X\u2019s `providers[].efforts` to its offered effort names (default: all catalog-rated efforts).",
-      "8d3b5aabeb0e5eb453cd708c3e941b7559c992bb109695f2bdc0859066732659"
+      "Set X\u2019s `providers[].model_efforts[<model>]` (or `providers[].efforts` on a single-model instance",
+      "0ce0c9dda8d9502a128477aaf378fe9fe321aeae8f37e88d49640b15a97f506f"
     ]
   ],
   "replay": [

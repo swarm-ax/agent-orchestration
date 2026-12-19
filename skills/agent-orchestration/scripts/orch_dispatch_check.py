@@ -40,7 +40,7 @@ def _dispatch_expected(core, a, receipt=None):
         if supplied is not None and recorded is not None and supplied != recorded:
             raise ValueError(f"match --{field} {supplied!r} to the receipt {field} {recorded!r} or omit --{field}")
         context[field] = recorded if recorded is not None else supplied
-    return dict(zip(_DISPATCH_FIELDS, (*parsed, tier))), context
+    return dict(zip(_DISPATCH_FIELDS, (*parsed, tier))), context, receipt
 
 
 def _dispatch_flags(a):
@@ -163,15 +163,51 @@ def _dispatch_off(core, a, assets, harness, receipt, worker, run):
     return "off", [], [], None, inputs
 
 
-def _effort_edit(core, *, assets, ap, resolve, expected, reported, mismatches):
+def _is_single_model_instance(core, assets, pool, resolve, provider_id, model, expected_model, receipt):
+    model_efforts = pool.get("model_efforts")
+    if isinstance(model_efforts, dict) and model_efforts:
+        return False
+    models_seen = set()
+
+    def _add(raw):
+        if isinstance(raw, str) and raw.strip():
+            resolved, _ = resolve(raw)
+            models_seen.add(("id", resolved["id"]) if resolved else ("norm", core.norm(raw)))
+
+    for group in pool.get("groups") or []:
+        if isinstance(group, dict) and isinstance(group.get("models"), list):
+            for gm in group["models"]:
+                _add(gm)
+    if not models_seen:
+        return False
+    _add(model["id"] if model else expected_model)
+    if len(models_seen) != 1:
+        return False
+    if isinstance(receipt, dict) and isinstance(receipt.get("candidates"), list):
+        for cand in receipt["candidates"]:
+            parsed = core._parse_pme(cand, allow_slash=True)
+            if parsed and core._pool_id(assets, parsed[0]).casefold() == provider_id.casefold():
+                resolved, _ = resolve(parsed[1])
+                models_seen.add(("id", resolved["id"]) if resolved else ("norm", core.norm(parsed[1])))
+                if len(models_seen) != 1:
+                    return False
+    return True
+
+
+def _effort_edit(core, *, assets, ap, catalog, resolve, expected, reported, mismatches, receipt=None):
     observed_effort = reported["effort"]
     expected_effort = expected["effort"]
     if (mismatches == ["effort"] and observed_effort in core.EFFORT_ORDER
             and expected_effort in core.EFFORT_ORDER
             and core.EFFORT_ORDER[observed_effort] < core.EFFORT_ORDER[expected_effort]):
         pool = core._provider_config(assets, expected["provider"])
-        model, _, _ = core._resolve_offer_model(resolve, expected["model"], pool)
-        offered = pool.get("efforts")
+        select_resolve = core._catalog_model_resolver(catalog)
+        model = (core._resolve_offer_model(select_resolve, expected["model"], pool)[0]
+                 or core._resolve_offer_model(resolve, expected["model"], pool)[0])
+        existing_key, per_model = core._assets.model_efforts_entry(
+            pool, mid=expected["model"], model_obj=model, resolve=select_resolve,
+        )
+        offered = per_model if existing_key is not None else pool.get("efforts")
         available = {e.casefold() for e in offered if isinstance(e, str)} if isinstance(offered, list) else None
         scores = (model or {}).get("scores") or {}
         efforts = [e for e in core.EFFORT_ORDER if core.EFFORT_ORDER[e] <= core.EFFORT_ORDER[observed_effort]
@@ -180,8 +216,19 @@ def _effort_edit(core, *, assets, ap, resolve, expected, reported, mismatches):
         if observed_effort not in efforts:
             efforts.append(observed_effort)
         value = "[" + ", ".join(efforts) + "]"
-        return (f"set providers[{expected['provider']}].efforts: {value} in {ap}; "
-                                      "adjust the list to what the harness accepts, then rerun select")
+        canon_id = model["id"] if model else expected["model"]
+        if _is_single_model_instance(core, assets, pool, select_resolve, expected["provider"], model, expected["model"], receipt):
+            target = f"providers[{expected['provider']}].efforts"
+        else:
+            model_key = existing_key or canon_id
+            target = f"providers[{expected['provider']}].model_efforts[{model_key}]"
+            if (existing_key is not None and isinstance(per_model, list)
+                    and {e.casefold() for e in per_model if isinstance(e, str)} == set(efforts)):
+                if existing_key != canon_id:
+                    return (f"rename {target} to providers[{expected['provider']}].model_efforts[{canon_id}]: {value} "
+                            f"in {ap}, then rerun select")
+                return f"{target} is already {value} in {ap}; rerun select so the offered efforts apply"
+        return f"set {target}: {value} in {ap}; adjust the list to what the harness accepts, then rerun select"
     return None
 
 
@@ -194,7 +241,7 @@ def _check_dispatch(core, *, a, ap, assets, now, harness, worker=None, run=None,
         return _dispatch_off(core, a, assets, harness, receipt, worker, run)
     if mode not in _DISPATCH_VERIFY:
         raise ValueError("set preferences.dispatch.verify to check or off")
-    expected, context = _dispatch_expected(core, a, receipt)
+    expected, context, expected_receipt = _dispatch_expected(core, a, receipt)
     assets = core._approval_context(assets, **context)
     try:
         catalog = core.load_catalog_with_local(a.catalog or core.DEF_CATALOG, ap)
@@ -265,8 +312,8 @@ def _check_dispatch(core, *, a, ap, assets, now, harness, worker=None, run=None,
             f"if the owner lifts the restriction, remove {', '.join(map(repr, avoid_entries))} "
             f"from preferences.models.avoid in {ap}; rerun select"
         )
-    if edit := _effort_edit(core, assets=assets, ap=ap, resolve=resolve, expected=expected,
-                            reported=reported, mismatches=mismatches):
+    if edit := _effort_edit(core, assets=assets, ap=ap, catalog=catalog, resolve=resolve, expected=expected,
+                            reported=reported, mismatches=mismatches, receipt=receipt or expected_receipt):
         gate_inputs["effort_edit"] = edit
     if core._opt_bool(a, "resumed") and mismatches:
         recovery = _dispatch_reconfigure(

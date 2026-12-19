@@ -353,7 +353,7 @@ def find_usable_in_available(core, *, catalog, assets, now, need, available, fai
         g = core.model_group(p, mid, m)
         real_g = g if isinstance(g, dict) and not core._is_lock_carrier(g) else None
         gname = real_g.get("name") if real_g is not None else None
-        if not core._model_matches_need(m, core._pool_need(assets, need), floors=floors, emerg=core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, p, emerg),
+        if not core._model_matches_need(m, core._pool_need(assets, need), floors=floors, emerg=core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, p, emerg, model=m, mid=mid, resolve=resolve),
                                    provider_id=core._pool_id(assets, prov), group_name=gname):
             continue
         if g is not None:
@@ -410,7 +410,7 @@ def find_usable_in_assets(core, catalog, assets, now, need, fail_on_low=False):
                         and m.get("rating") != "unrated"
                         and not core._locked(g, mid, m, now)
                         and core._model_matches_need(
-                            m, need, floors=floors, emerg=core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, p, emerg), provider_id=pid, group_name=g.get("name")
+                            m, need, floors=floors, emerg=core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, p, emerg, model=m, mid=mid, resolve=resolve), provider_id=pid, group_name=g.get("name")
                         )
                     ):
                         _add(f"{pid} ({g.get('name') or 'group'})")
@@ -433,7 +433,7 @@ def find_usable_in_assets(core, catalog, assets, now, need, fail_on_low=False):
                             m,
                             need,
                             floors=floors,
-                            emerg=core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, p, emerg),
+                            emerg=core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, p, emerg, model=m, mid=m["id"], resolve=resolve),
                             provider_id=pid,
                             group_name=cap.get("name") if cap is not None and not core._is_lock_carrier(cap) else None,
                         )

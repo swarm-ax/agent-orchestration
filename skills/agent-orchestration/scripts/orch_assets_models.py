@@ -136,6 +136,42 @@ def model_group(p, mid, model_obj=None):
     return None
 
 
+def model_efforts_entry(pool, mid=None, model_obj=None, resolve=None, catalog=None):
+    """Return `(matched_key, offered)` from `pool['model_efforts']`, or `(None, None)`.
+
+    Exact catalog ID wins over raw spelling and aliases; ambiguous catalog aliases are skipped.
+    """
+    overrides = (pool or {}).get("model_efforts")
+    if not isinstance(overrides, dict) or not overrides:
+        return None, None
+    cat_id = model_obj.get("id") if isinstance(model_obj, dict) else None
+    raw_mid = mid.strip() if isinstance(mid, str) else None
+    if cat_id and cat_id in overrides:
+        return cat_id, overrides[cat_id]
+    if resolve is None and catalog is not None and isinstance(model_obj, dict):
+        resolve = _catalog_model_resolver(catalog)
+    if raw_mid and raw_mid in overrides:
+        if resolve is not None and isinstance(model_obj, dict):
+            matched, ambiguous = resolve(raw_mid)
+            if not ambiguous and matched == model_obj:
+                return raw_mid, overrides[raw_mid]
+        else:
+            return raw_mid, overrides[raw_mid]
+    keys = _model_keys(raw_mid or cat_id or "", model_obj) if (raw_mid or cat_id or model_obj) else set()
+    for k, v in overrides.items():
+        if not isinstance(k, str):
+            continue
+        if resolve is not None and isinstance(model_obj, dict):
+            matched, ambiguous = resolve(k)
+            if ambiguous:
+                continue
+            if matched == model_obj:
+                return k, v
+        elif keys and norm(k) in keys:
+            return k, v
+    return None, None
+
+
 def group_model_names(group):
     models = group.get("models") or [group.get("name")]
     return [model for model in models if isinstance(model, str) and model] if isinstance(models, list) else []

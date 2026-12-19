@@ -111,7 +111,10 @@ def _emergency_higher(core, catalog, assets, now, current, m_cur, cur_sc, avail,
         rated = core._rated_efforts(m, offer.blocked_efforts, max_effort=max_effort)
         hit = next((e for e, score in rated if (not allowed or e in emerg) and score > cur_sc and score >= floor
                     and (m["id"] != m_cur["id"] or core.EFFORT_ORDER[e] > core.EFFORT_ORDER[current[2]])), None)
-        if not allowed and not m.get("scores") and m["id"] != m_cur["id"] and "efforts" not in offer.pool and max_effort is None:
+        if (not allowed and not m.get("scores") and m["id"] != m_cur["id"]
+                and not core._sibling_module("orch_dispatch_candidates")._has_effort_override(
+                    core, offer.pool, model=m, mid=mid, resolve=resolve,
+                ) and max_effort is None):
             hit = "<effort>"
         if hit:
             return f"{prov}:{mid.strip()}@{hit}", f"{m['id']}@{hit}" if allowed else m["id"]
