@@ -78,18 +78,121 @@ function expectsReply(item: unknown) {
   return !record(item) || "id" in item || item.jsonrpc !== "2.0" || typeof item.method !== "string";
 }
 
+export const defaultMaxWaiters = 1024;
+const maxWaitersLimit = 65536;
+
+export function parseMaxWaiters(raw: string | undefined): number {
+  if (raw === undefined) return defaultMaxWaiters;
+  if (raw === "") return Number.NaN;
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 48 || code > 57) return Number.NaN;
+  }
+  return Number(raw);
+}
+
+type Waiter = {
+  wake: (event?: Event) => void;
+  buckets: Set<Waiter>[];
+};
+
+type KindBuckets = {
+  any: Set<Waiter>;
+  byKind: Map<string, Set<Waiter>>;
+};
+
+function emptyKindBuckets(): KindBuckets {
+  return { any: new Set(), byKind: new Map() };
+}
+
+function addToBucket(repoBuckets: KindBuckets, kind: string | undefined, waiter: Waiter): void {
+  let bucket: Set<Waiter>;
+  if (kind === undefined) bucket = repoBuckets.any;
+  else {
+    const existing = repoBuckets.byKind.get(kind);
+    if (existing) bucket = existing;
+    else {
+      bucket = new Set();
+      repoBuckets.byKind.set(kind, bucket);
+    }
+  }
+  bucket.add(waiter);
+  waiter.buckets.push(bucket);
+}
+
+function pruneKindBuckets(buckets: KindBuckets): boolean {
+  for (const [kind, set] of buckets.byKind) {
+    if (set.size === 0) buckets.byKind.delete(kind);
+  }
+  return buckets.any.size === 0 && buckets.byKind.size === 0;
+}
+
 export class EventBus {
   readonly epoch = randomUUID();
   readonly capacity: number;
+  readonly maxWaiters: number;
   private readonly ring: Event[] = [];
   private seq = 0;
-  private readonly waiters = new Set<(event?: Event) => void>();
-  constructor(capacity: number) {
+  private readonly waiters = new Set<Waiter>();
+  private readonly anyRepo = emptyKindBuckets();
+  private readonly nullRepo = emptyKindBuckets();
+  private readonly byRepo = new Map<string, KindBuckets>();
+  constructor(capacity: number, maxWaiters = defaultMaxWaiters) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536)
       throw new Error(
         "Invalid event capacity; action: set preferences.daemon.event_capacity to an integer from 1 to 65536",
       );
+    if (!Number.isInteger(maxWaiters) || maxWaiters < 1 || maxWaiters > maxWaitersLimit)
+      throw new Error(
+        `Invalid event waiter cap; action: set AO_EVENT_MAX_WAITERS to an integer from 1 to ${maxWaitersLimit}`,
+      );
     this.capacity = capacity;
+    this.maxWaiters = maxWaiters;
+  }
+
+  get waiterCount(): number {
+    return this.waiters.size;
+  }
+
+  // Exposed for unit tests inspecting bucket hygiene after wake/cancel.
+  get repoBucketCount(): number {
+    return this.byRepo.size;
+  }
+
+  private repoBuckets(repo: string | null | undefined, create: boolean): KindBuckets | undefined {
+    if (repo === undefined) return this.anyRepo;
+    if (repo === null) return this.nullRepo;
+    const existing = this.byRepo.get(repo);
+    if (existing || !create) return existing;
+    const created = emptyKindBuckets();
+    this.byRepo.set(repo, created);
+    return created;
+  }
+
+  private addWaiter(cursor: Cursor, kinds: Set<string> | undefined, waiter: Waiter): void {
+    this.waiters.add(waiter);
+    const bucket = this.repoBuckets(cursor.repo, true);
+    if (!bucket) return;
+    if (kinds === undefined) addToBucket(bucket, undefined, waiter);
+    else for (const kind of kinds) addToBucket(bucket, kind, waiter);
+  }
+
+  private removeWaiter(repo: string | null | undefined, waiter: Waiter): void {
+    this.waiters.delete(waiter);
+    for (const bucket of waiter.buckets) bucket.delete(waiter);
+    waiter.buckets.length = 0;
+    if (typeof repo === "string") {
+      const bucket = this.byRepo.get(repo);
+      if (bucket && pruneKindBuckets(bucket)) this.byRepo.delete(repo);
+    } else if (repo === null) pruneKindBuckets(this.nullRepo);
+    else pruneKindBuckets(this.anyRepo);
+  }
+
+  private notifyBuckets(buckets: KindBuckets | undefined, event: Event): void {
+    if (!buckets) return;
+    for (const waiter of buckets.any) waiter.wake(event);
+    const kindSet = buckets.byKind.get(event.kind);
+    if (kindSet) for (const waiter of kindSet) waiter.wake(event);
   }
 
   // The worker replies in input order, omitting notifications. IDs can repeat.
@@ -116,11 +219,12 @@ export class EventBus {
   publish(labels: Invalidation): void {
     const event = { ...labels, seq: ++this.seq, at: new Date().toISOString() };
     this.ring[(event.seq - 1) % this.capacity] = event;
-    for (const wake of this.waiters) wake(event);
+    this.notifyBuckets(this.anyRepo, event);
+    this.notifyBuckets(event.repo === null ? this.nullRepo : this.byRepo.get(event.repo), event);
   }
 
   close(): void {
-    for (const wake of this.waiters) wake();
+    for (const waiter of this.waiters) waiter.wake();
   }
 
   async read(
@@ -149,19 +253,22 @@ export class EventBus {
     const wait = Math.min(cursor.wait_ms ?? 0, 4000);
     if (signal?.aborted === true || !wait || initial.truncated || initial.events.length)
       return initial;
-    if (this.waiters.size >= 64) return undefined;
+    if (this.waiters.size >= this.maxWaiters) return undefined;
     await new Promise<void>((resolve) => {
-      const wake = (event?: Event) => {
-        if (event && !matches(event)) return;
-        clearTimeout(timer);
-        signal?.removeEventListener("abort", cancel);
-        this.waiters.delete(wake);
-        resolve();
+      const waiter: Waiter = {
+        buckets: [],
+        wake: (event?: Event) => {
+          if (event && !matches(event)) return;
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+          this.removeWaiter(cursor.repo, waiter);
+          resolve();
+        },
       };
-      const cancel = () => wake();
+      const cancel = () => waiter.wake();
       signal?.addEventListener("abort", cancel, { once: true });
-      const timer = setTimeout(wake, wait);
-      this.waiters.add(wake);
+      const timer = setTimeout(cancel, wait);
+      this.addWaiter(cursor, kinds, waiter);
     });
     return snapshot();
   }

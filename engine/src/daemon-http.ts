@@ -3,6 +3,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import process from "node:process";
 
 import {
@@ -54,16 +55,18 @@ async function answer(
   expected: Buffer,
   current: () => boolean,
   respond: Handle,
+  isClosing: () => boolean,
 ) {
   const deadline = performance.now() + deadlineMs;
-  res.setHeader("Connection", "close");
   if (req.method !== "POST" || req.url !== "/mcp" || !authorized(req, expected)) {
-    res.writeHead(403).end();
+    res.writeHead(403, { Connection: "close" }).end();
     return;
   }
   const bytes = await body(req);
   if (bytes === undefined) {
-    res.writeHead(413, { "Content-Type": "application/json" }).end(oversizeReply);
+    res
+      .writeHead(413, { "Content-Type": "application/json", Connection: "close" })
+      .end(oversizeReply);
     return;
   }
   if (res.destroyed || !current()) return;
@@ -75,7 +78,7 @@ async function answer(
     JSON.parse(raw);
   } catch {
     res
-      .writeHead(400, { "Content-Type": "application/json" })
+      .writeHead(400, { "Content-Type": "application/json", Connection: "close" })
       .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
     return;
   }
@@ -90,6 +93,7 @@ async function answer(
     deadline - performance.now(),
   );
   if (!skew && !validReply(raw, reply)) throw new Error("Invalid dispatcher reply");
+  if (isClosing()) res.setHeader("Connection", "close");
   if (reply === "") res.writeHead(202).end();
   else res.writeHead(200, { "Content-Type": "application/json" }).end(reply + "\n");
 }
@@ -104,16 +108,23 @@ export async function startHttp(
 ): Promise<void> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from("Bearer " + token);
+  const sockets = new Set<Socket>();
+  let closing = false;
   const server = createServer(
     { headersTimeout: deadlineMs, requestTimeout: deadlineMs, connectionsCheckingInterval: 250 },
     (req, res) => {
       const deadline = setTimeout(() => res.destroy(), deadlineMs);
       res.once("close", () => clearTimeout(deadline));
-      void answer(req, res, expected, current, respond).catch(() => {
-        if (!res.destroyed) res.writeHead(502).end();
+      void answer(req, res, expected, current, respond, () => closing).catch(() => {
+        if (!res.destroyed) res.writeHead(502, { Connection: "close" }).end();
       });
     },
   );
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  server.keepAliveTimeout = deadlineMs;
   server.setTimeout(deadlineMs);
   server.listen(port, "127.0.0.1");
   try {
@@ -142,14 +153,21 @@ export async function startHttp(
     signal.addEventListener(
       "abort",
       () => {
+        closing = true;
         server.close();
-        setImmediate(() => server.closeAllConnections());
+        server.closeIdleConnections();
+        setImmediate(() => {
+          for (const socket of sockets) socket.destroy();
+          server.closeAllConnections();
+        });
         rmSync(runtime, { force: true });
       },
       { once: true },
     );
   } catch (error) {
+    closing = true;
     server.close();
+    for (const socket of sockets) socket.destroy();
     server.closeAllConnections();
     throw error;
   } finally {

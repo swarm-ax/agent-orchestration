@@ -173,13 +173,14 @@ await test("queued writes survive HTTP disconnect and late UDS delivery", async 
 
 for (const transport of ["UDS", "HTTP"]) {
   await test(transport + " disconnects release all 64 waiting slots", async (t) => {
-    const { remote, post, data } = await launch(t, (dir) =>
+    const { remote, post, data } = await launch(t, (dir) => {
+      process.env.AO_EVENT_MAX_WAITERS = "64";
       patch(
         dir + "/engine/src/daemon-events.ts",
-        "this.waiters.add(wake);",
-        'this.waiters.add(wake); if(this.waiters.size===64)console.log("full");',
-      ),
-    );
+        "this.waiters.add(waiter);",
+        'this.waiters.add(waiter); if(this.waiters.size===64)console.log("full");',
+      );
+    });
     const full = data();
     const sockets: Socket[] = [];
     const abort = new AbortController();

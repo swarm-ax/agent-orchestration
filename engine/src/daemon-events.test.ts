@@ -204,3 +204,95 @@ await test("reads drop their abort listener and answer an aborted signal at once
   assert.equal(answered, true);
   await aborted;
 });
+
+await test("default waiter cap allows 1024 waiters, rejects 1025th, and cleans up buckets", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bus = new EventBus(16);
+  assert.equal(bus.maxWaiters, 1024);
+  const pending = Array.from({ length: 1024 }, (_, i) =>
+    bus.read({ since_seq: 0, repo: `r-${i % 8}`, kinds: ["log"], wait_ms: 4000 }),
+  );
+  assert.equal(bus.waiterCount, 1024);
+  assert.equal(bus.repoBucketCount, 8);
+  assert.deepEqual(await bus.reply({ since_seq: 0, repo: "r-0", wait_ms: 4000 }), {
+    error: { code: -32002, message: "Too many event waiters" },
+  });
+  for (let i = 0; i < 8; i++) bus.publish({ repo: `r-${i}`, kind: "log" });
+  const results = await Promise.all(pending);
+  assert.ok(results.every((page) => page !== undefined && page.events.length === 1));
+  assert.equal(bus.waiterCount, 0);
+  assert.equal(bus.repoBucketCount, 0);
+});
+
+await test("configured waiter cap validates bounds and rejects overflow", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const bad of [0, -1, 1.5, 65537, Number.NaN]) {
+    assert.throws(
+      () => new EventBus(8, bad),
+      (error: unknown) =>
+        error instanceof Error && error.message.includes("action: set AO_EVENT_MAX_WAITERS"),
+    );
+  }
+  const bus = new EventBus(8, 3);
+  const waiters = [
+    bus.read({ since_seq: 0, repo: "a", wait_ms: 4000 }),
+    bus.read({ since_seq: 0, repo: "b", wait_ms: 4000 }),
+    bus.read({ since_seq: 0, repo: "c", wait_ms: 4000 }),
+  ];
+  assert.deepEqual(await bus.reply({ since_seq: 0, wait_ms: 4000 }), {
+    error: { code: -32002, message: "Too many event waiters" },
+  });
+  bus.close();
+  await Promise.all(waiters);
+  assert.equal(bus.waiterCount, 0);
+  assert.equal(bus.repoBucketCount, 0);
+});
+
+await test("repo and kind buckets wake only matching subscribers and preserve wildcards", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bus = new EventBus(16);
+  const woken: string[] = [];
+  const sub = (label: string, filter: { repo?: string | null; kinds?: string[] }) =>
+    bus.read({ since_seq: 0, ...filter, wait_ms: 4000 }).then((page) => {
+      woken.push(label);
+      return page;
+    });
+  const tasks = [
+    sub("a:log", { repo: "a", kinds: ["log"] }),
+    sub("a:any", { repo: "a" }),
+    sub("any:log", { kinds: ["log"] }),
+    sub("any:any", {}),
+    sub("a:item", { repo: "a", kinds: ["item"] }),
+    sub("b:log", { repo: "b", kinds: ["log"] }),
+    sub("null:item", { repo: null, kinds: ["item"] }),
+    sub("star:log", { repo: "*", kinds: ["log"] }),
+    sub("empty", { kinds: [] }),
+    sub("multi", { repo: "b", kinds: ["log", "item"] }),
+  ];
+  const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+  bus.publish({ repo: "a", kind: "log" });
+  await flush();
+  assert.deepEqual(woken.sort(), ["a:any", "a:log", "any:any", "any:log"]);
+  woken.length = 0;
+
+  bus.publish({ repo: "*", kind: "log" });
+  await flush();
+  assert.deepEqual(woken, ["star:log"]);
+  woken.length = 0;
+
+  bus.publish({ repo: null, kind: "item" });
+  await flush();
+  assert.deepEqual(woken, ["null:item"]);
+  woken.length = 0;
+
+  bus.publish({ repo: "b", kind: "item" });
+  await flush();
+  assert.deepEqual(woken, ["multi"]);
+  woken.length = 0;
+
+  bus.close();
+  await Promise.all(tasks);
+  assert.deepEqual(woken.sort(), ["a:item", "b:log", "empty"]);
+  assert.equal(bus.waiterCount, 0);
+  assert.equal(bus.repoBucketCount, 0);
+});
