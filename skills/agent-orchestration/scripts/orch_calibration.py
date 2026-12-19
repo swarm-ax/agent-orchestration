@@ -42,6 +42,7 @@ class CalibrationSettings:
     surcharge: float
     exclude: tuple
     min_items: int
+    unreviewed_ok_weight: float = .5
 
     @property
     def emergency_margin(self):
@@ -73,6 +74,9 @@ def _calibration_settings_fields(core, assets):
          2, _number(0, 5), "number from 0 to 5"),
         ("exclude", "selection.calibration_exclude", core._preference(assets, "selection.calibration_exclude"),
          (), _calibration_selectors, "list of model or provider:model selectors"),
+        ("unreviewed_ok_weight", "selection.calibration_unreviewed_ok_weight",
+         core._preference(assets, "selection.calibration_unreviewed_ok_weight"),
+         .5, _number(0, 1), "ratio from 0 to 1"),
     )
 
 
@@ -126,6 +130,8 @@ class Sample:
     rounds: int | None
     escalated: bool
     version_at: datetime | None = None
+    weight_factor: float = 1.0
+    soft_value: float | None = None
 
     @property
     def stratum(self):
@@ -136,7 +142,20 @@ class Sample:
         return bool(self.model and self.effort and self.complexity and self.risk)
 
 
-def _classification(outcomes, core, attempt, rounds, result, away):
+def _is_unreviewed_ok(attempt, rounds, result, away):
+    completed = attempt.complete[1] if attempt.complete else {}
+    return (
+        not rounds
+        and result == "ok"
+        and not away
+        and not attempt.rework
+        and attempt.close_reason != "stall"
+        and completed.get("failure_class") not in ("regression", "design-gap", "context-cap")
+        and attempt.risk in ("low", "medium")
+    )
+
+
+def _classification(outcomes, core, attempt, rounds, result, away, *, unreviewed_ok_weight=0.0):
     completed = attempt.complete[1] if attempt.complete else {}
     if result in ("failed", "stall", "incomplete", "rework") or attempt.rework or away or attempt.close_reason == "stall":
         return SEVERE
@@ -149,10 +168,12 @@ def _classification(outcomes, core, attempt, rounds, result, away):
             return FIXED if any(row.get("red_ci") is True for row in rounds[0]) else CLEAN
         if first_clean == 0:
             return FIXED
+    if unreviewed_ok_weight > 0 and _is_unreviewed_ok(attempt, rounds, result, away):
+        return FIXED
     return None
 
 
-def _samples(core, outcomes, attempts):
+def _samples(core, outcomes, attempts, unreviewed_ok_weight=0.0):
     for attempt in attempts:
         result = attempt.complete[1].get("outcome") if attempt.complete else None
         if result in ("blocked-design", "quota"):
@@ -160,12 +181,18 @@ def _samples(core, outcomes, attempts):
         reviews = sorted(attempt.reviews.values(), key=lambda review: review[0])
         rounds = outcomes._implementation_rounds(reviews)
         away = any(target[1] is not None and target != attempt.rung() for target in attempt.escalations)
-        state = _classification(outcomes, core, attempt, rounds, result, away)
+        state = _classification(outcomes, core, attempt, rounds, result, away,
+                                unreviewed_ok_weight=unreviewed_ok_weight)
         if not attempt.complete and attempt.close_reason not in ("review", "stall") and not away:
             continue
         finished = attempt.outcome_time() or (attempt.activity if state == SEVERE else None)
         if finished is None:
             continue
+        unreviewed_ok = (
+            state == FIXED
+            and unreviewed_ok_weight > 0
+            and _is_unreviewed_ok(attempt, rounds, result, away)
+        )
         observed = max(finished, attempt.evidence_at or finished,
                        attempt.complete[0] if attempt.complete else finished,
                        reviews[-1][0] if reviews else finished)
@@ -173,8 +200,56 @@ def _samples(core, outcomes, attempts):
                         attempt.provider, attempt.model, attempt.effort,
                         attempt.complexity if attempt.complexity in core.TIER else None,
                         attempt.risk if attempt.risk in RISKS else None, state,
-                        max(0, len(rounds) - 1) if rounds else None, bool(attempt.escalations), attempt.version_at)
+                        max(0, len(rounds) - 1) if rounds else None, bool(attempt.escalations), attempt.version_at,
+                        weight_factor=unreviewed_ok_weight if unreviewed_ok else 1.0,
+                        soft_value=0.75 if unreviewed_ok else None)
         yield attempt.item, finished, sample
+
+
+def _assign_causal_soft_values(samples, revisions):
+    """Assign causal pseudo-scores to unreviewed ok samples from prior reviewed non-severe attempts."""
+    if not any(sample.soft_value is not None for _, _, sample in samples):
+        return [(sample, revisions.get(i)) for i, (_, _, sample) in enumerate(samples)]
+    result = [None] * len(samples)
+    by_time = defaultdict(list)
+    for i, (_, _, sample) in enumerate(samples):
+        by_time[sample.observed].append(i)
+    clean_counts = defaultdict(int)
+    nonsevere_counts = defaultdict(int)
+    pending_reverts = []
+    for stamp in sorted(by_time):
+        if pending_reverts:
+            remaining = []
+            for rev_ts, stratum, is_clean in pending_reverts:
+                if rev_ts < stamp:
+                    nonsevere_counts[stratum] -= 1
+                    clean_counts[stratum] -= is_clean
+                else:
+                    remaining.append((rev_ts, stratum, is_clean))
+            pending_reverts = remaining
+        batch = by_time[stamp]
+        for i in batch:
+            sample = samples[i][2]
+            rev = revisions.get(i)
+            if sample.soft_value is not None:
+                if sample.complexity and sample.risk and nonsevere_counts[sample.stratum]:
+                    p_clean = clean_counts[sample.stratum] / nonsevere_counts[sample.stratum]
+                else:
+                    p_clean = 0.5
+                sample = replace(sample, soft_value=0.5 + 0.5 * p_clean)
+            result[i] = (sample, rev)
+        for i in batch:
+            sample = samples[i][2]
+            rev = revisions.get(i)
+            if sample.soft_value is None and sample.state in (CLEAN, FIXED) and sample.complexity and sample.risk:
+                is_clean = int(sample.state == CLEAN)
+                if rev is not None and rev < stamp:
+                    continue
+                nonsevere_counts[sample.stratum] += 1
+                clean_counts[sample.stratum] += is_clean
+                if rev is not None:
+                    pending_reverts.append((rev, sample.stratum, is_clean))
+    return result
 
 
 def _snapshot_boundaries(core, outcomes, canonical, rows):
@@ -204,7 +279,8 @@ class Dataset:
         canonical = outcomes._outcome_resolver(core, catalog)
         aliases = core._repo_aliases(assets)
         evidence = outcomes.Evidence(core, aliases, canonical, rows, now, outcomes._continuation_hours(core, assets))
-        samples = list(_samples(core, outcomes, evidence.attempts))
+        samples = list(_samples(core, outcomes, evidence.attempts,
+                                unreviewed_ok_weight=self.options.unreviewed_ok_weight))
         reverts = defaultdict(list)
         for _, row in rows:
             if row["event"] == "revert" and (stamp := core._ts(row)) and stamp <= now:
@@ -218,7 +294,7 @@ class Dataset:
                 if timedelta(0) <= stamp - finish <= timedelta(days=14):
                     revisions[index] = min(revisions.get(index, stamp), stamp)
                     reverts[item].remove(stamp)
-        self.samples = [(sample, revisions.get(i)) for i, (_, _, sample) in enumerate(samples)]
+        self.samples = _assign_causal_soft_values(samples, revisions)
         self.snapshots = _snapshot_boundaries(core, outcomes, canonical, rows)
 
     def fit(self, now, *, strict=False):
@@ -232,7 +308,7 @@ class Dataset:
                 continue
             reverted = rev is not None and (rev < now or (rev == now and not strict))
             if reverted:
-                sample = replace(sample, state=SEVERE)
+                sample = replace(sample, state=SEVERE, weight_factor=1.0, soft_value=None)
             fit.add(sample)
         return fit
 
@@ -248,12 +324,17 @@ class Counts:
     escalated: int = 0
 
     def add(self, sample, weight):
-        self.weight += weight
-        self.clean += weight * (sample.state == CLEAN)
-        self.severe += weight * (sample.state == SEVERE)
+        effective = weight * sample.weight_factor
+        self.weight += effective
+        if sample.soft_value is not None:
+            p_clean = max(0., min(1., 2. * (sample.soft_value - .5)))
+            self.clean += effective * p_clean
+        else:
+            self.clean += effective * (sample.state == CLEAN)
+            self.severe += effective * (sample.state == SEVERE)
         if sample.rounds is not None:
-            self.round_weight += weight
-            self.rounds += weight * sample.rounds
+            self.round_weight += effective
+            self.rounds += effective * sample.rounds
         self.n += 1
         self.escalated += sample.escalated
 

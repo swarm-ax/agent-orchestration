@@ -153,6 +153,7 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --complexity standard --risk high --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts)
 note: no non-emergency effort reaches 50: claudeAgent:claude-sonnet-5-5, codex:gpt-6-luna
 note: group Claude and GPT models exhausted: antigravity:claude-opus-5-5
 followup due: [ui-review] via claudeAgent: PR-4
@@ -165,6 +166,7 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --complexity standard --risk high --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts); evidence: -0.2 for codex:gpt-6-2-sol@medium on standard (n=0, clean 10%/severe 80% -> score 14% vs stratum 15%); scale 0.2 points per quality percentage point
 tier T3 (>= 50)
 implementer: codex / gpt-6-2-sol @ medium (score 52.68, policy ending)
 reviewer (T4, different family): antigravity / gemini-4-neon @ high (score 60, policy spend-first)
@@ -184,6 +186,7 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --complexity hard --risk low --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts)
 note: no non-emergency effort reaches 50: claudeAgent:claude-sonnet-5-5, codex:gpt-6-luna
 note: group Claude and GPT models exhausted: antigravity:claude-opus-5-5
 followup due: [ui-review] via claudeAgent: PR-4
@@ -196,6 +199,7 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --complexity hard --risk low --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts); evidence: -0.2 for codex:gpt-6-2-sol@medium on hard (n=1, clean 0%/severe 100% -> score 14% vs stratum 15%); scale 0.2 points per quality percentage point
 tier T3 (>= 50)
 implementer: codex / gpt-6-2-sol @ medium (score 52.68, policy ending)
 reviewer (T3, different family): antigravity / gemini-4-neon @ medium (score 55, policy spend-first)
@@ -215,6 +219,7 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --complexity hard --risk medium --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts)
 note: no non-emergency effort reaches 50: claudeAgent:claude-sonnet-5-5, codex:gpt-6-luna
 note: group Claude and GPT models exhausted: antigravity:claude-opus-5-5
 followup due: [ui-review] via claudeAgent: PR-4
@@ -227,6 +232,7 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --complexity hard --risk medium --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts); evidence: -0.2 for codex:gpt-6-2-sol@medium on hard (n=1, clean 0%/severe 100% -> score 11% vs stratum 12%); scale 0.2 points per quality percentage point
 tier T3 (>= 50)
 implementer: codex / gpt-6-2-sol @ medium (score 52.68, policy ending)
 reviewer (T3, different family): antigravity / gemini-4-neon @ medium (score 55, policy spend-first)
@@ -3362,9 +3368,11 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role implementer --complexity hard --risk medium --available codex:gpt-6-2-sol,claudeAgent:claude-opus-5-5 --assets <TMP>/quota-manual-reset.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts)
 action: dispatch codex/gpt-6-2-sol @ medium (service_tier=default) now; choose the reviewer when its step starts
 === select --role implementer --complexity hard --risk medium --available codex:gpt-6-2-sol,claudeAgent:claude-opus-5-5 --assets <TMP>/quota-manual-reset.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+note: calibration would keep codex:gpt-6-2-sol@medium (-0.2 pts); evidence: -0.2 for codex:gpt-6-2-sol@medium on hard (n=1, clean 0%/severe 100% -> score 11% vs stratum 12%); scale 0.2 points per quality percentage point
 tier T3 (>= 50)
 implementer: codex / gpt-6-2-sol @ medium (score 52.68, policy normal, status low)
 reviewer (T3, different family): claudeAgent / claude-opus-5-5 @ high (score 51.84, policy preserve)

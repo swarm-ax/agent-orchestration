@@ -145,7 +145,8 @@ providers:
         self.assets_text("advisory")
         for i in range(5):
             if i == 2:
-                self.assets.write_text(self.assets.read_text().replace("13:00:00Z", "17:00:00Z"))
+                text = self.assets.read_text()
+                self.assets.write_text(text.replace("  - id: second\n", "  - id: second\n    policy: spend-first\n"))
             rc, output = self.select("--run-id", f"selection-{i}", "--ref", f"selection-{i}")
             self.assertEqual(rc, 0, output)
             self.assertIn(f"dispatch {'first' if i < 2 else 'second'}/", output)
@@ -286,3 +287,112 @@ providers:
                                          "complexity": "standard", "risk": "low"}) + "\n")
             self.assertEqual(fit_at(self.now).total_items, original.total_items + 1)
             self.assertEqual(dataset.call_count, 3)
+
+    def test_unreviewed_ok_mnar_weighting_and_causal_prior(self):
+        t0 = self.now - timedelta(hours=10)
+
+        def item(idx, hours, *, risk="low", outcome="ok", review=None, failure_class=None):
+            stamp = (t0 + timedelta(hours=hours)).isoformat()
+            base = {"ts": stamp, "repo": "example", "ref": f"mnar-{idx}", "complexity": "standard", "risk": risk}
+            out = [dict(base, event="select", provider="first", model=MODELS[0], effort="low")]
+            if review is not None:
+                out.append(dict(base, event="review-round", run_id=f"rev-{idx}", implementer=MODELS[0], result=review))
+            complete = dict(base, event="complete", provider="first", model=MODELS[0], effort="low", outcome=outcome)
+            if failure_class is not None:
+                complete["failure_class"] = failure_class
+            out.append(complete)
+            return out
+
+        rows = [
+            *item(0, 0, risk="low", outcome="ok"),                                   # no prior -> 0.75
+            *item(1, 1, risk="low", outcome="ok", review="clean"),                   # reviewed CLEAN
+            *item(2, 2, risk="low", outcome="ok"),                                   # prior [CLEAN] -> 1.0
+            *item(3, 3, risk="low", outcome="ok", review="findings"),                # reviewed FIXED
+            *item(4, 4, risk="low", outcome="ok"),                                   # prior [CLEAN, FIXED] -> 0.75
+            *item(5, 5, risk="medium", outcome="ok"),                                # medium stratum, no prior -> 0.75
+            *item(6, 6, risk="high", outcome="ok"),                                  # high risk -> excluded (None)
+            *item(7, 7, risk="low", outcome="ok", failure_class="regression"),       # severe failure_class
+            *item(8, 8, risk="low", outcome="ok"),                                   # later reverted -> SEVERE w=1.0
+            {"ts": (t0 + timedelta(hours=9)).isoformat(), "repo": "example", "ref": "mnar-8", "event": "revert"},
+        ]
+        # Default weight (0.5): low/medium unreviewed ok included with weight_factor=0.5.
+        dataset = self.dataset(rows)
+        by_ref = {}
+        for sample, rev in dataset.samples:
+            by_ref[sample.observed] = (sample, rev)
+        s0 = by_ref[t0 + timedelta(hours=0)][0]
+        s2 = by_ref[t0 + timedelta(hours=2)][0]
+        s4 = by_ref[t0 + timedelta(hours=4)][0]
+        s5 = by_ref[t0 + timedelta(hours=5)][0]
+        s6 = by_ref[t0 + timedelta(hours=6)][0]
+        s7 = by_ref[t0 + timedelta(hours=7)][0]
+        s8, rev8 = by_ref[t0 + timedelta(hours=8)]
+        self.assertEqual(s0.state, self.calibration.FIXED)
+        self.assertEqual(s0.weight_factor, 0.5)
+        self.assertAlmostEqual(s0.soft_value, 0.75)
+        self.assertAlmostEqual(s2.soft_value, 1.0)
+        self.assertAlmostEqual(s4.soft_value, 0.75)
+        self.assertEqual(s5.state, self.calibration.FIXED)
+        self.assertEqual(s5.weight_factor, 0.5)
+        self.assertAlmostEqual(s5.soft_value, 0.75)
+        self.assertIsNone(s6.state)
+        self.assertEqual(s7.state, self.calibration.SEVERE)
+        self.assertEqual(s7.weight_factor, 1.0)
+        self.assertIsNone(s7.soft_value)
+        self.assertIsNotNone(rev8)
+
+        # Future reviewed attempts do not leak into earlier unreviewed ok pseudo-scores.
+        reversed_fit_samples = self.dataset(list(reversed(rows))).samples
+        s0_rev = next(s for s, _ in reversed_fit_samples if s.observed == t0)
+        self.assertAlmostEqual(s0_rev.soft_value, 0.75)
+
+        # Reverted unreviewed ok becomes SEVERE at full weight (1.0) after its revert time.
+        before_revert = dataset.fit(t0 + timedelta(hours=8, minutes=30))
+        after_revert = dataset.fit(self.now)
+        self.assertAlmostEqual(before_revert.total.severe, 2 ** (-1.5 / 24 / 30), places=5)
+        self.assertAlmostEqual(after_revert.total.severe,
+                               2 ** (-3.0 / 24 / 30) + 2 ** (-2.0 / 24 / 30), places=5)
+        self.assertGreater(after_revert.total.weight, before_revert.total.weight * (2 ** (-3.5 / 24 / 30)))
+
+        # Revert of a reviewed CLEAN attempt removes it only from strictly later unreviewed ok priors.
+        revert_prior_rows = [
+            *item(0, 0, risk="low", outcome="ok", review="clean"),
+            *item(1, 1, risk="low", outcome="ok"),  # before revert at h=2 -> prior [CLEAN] => 1.0
+            {"ts": (t0 + timedelta(hours=2)).isoformat(), "repo": "example", "ref": "mnar-0", "event": "revert"},
+            *item(2, 3, risk="low", outcome="ok"),  # after revert at h=2 -> prior [] => 0.75
+        ]
+        rp_samples = {s.observed: s for s, _ in self.dataset(revert_prior_rows).samples}
+        self.assertAlmostEqual(rp_samples[t0 + timedelta(hours=1)].soft_value, 1.0)
+        self.assertAlmostEqual(rp_samples[t0 + timedelta(hours=3)].soft_value, 0.75)
+
+        # Weight 0.0 restores legacy exclusion (state=None) for unreviewed ok attempts.
+        zero_assets = {"preferences": {"selection": {"calibration_unreviewed_ok_weight": 0.0}}}
+        zero_samples = {s.observed: s for s, _ in self.dataset(rows, assets=zero_assets).samples}
+        self.assertIsNone(zero_samples[t0].state)
+        self.assertIsNone(zero_samples[t0 + timedelta(hours=2)].state)
+        self.assertIsNone(zero_samples[t0 + timedelta(hours=5)].state)
+
+        # Walk-forward handles weighted soft_value samples cleanly with zero violations.
+        self.write(rows)
+        self.assets_text("advisory")
+        rc, out = self.cli("history", "--calibration", "--role", "implementer", "--check")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("invariant violations: 0", out)
+
+        # Validation rejects out-of-range and boolean values.
+        for bad in ("-0.1", "1.1", "true"):
+            with self.subTest(bad=bad):
+                self.assets_text("advisory", f", calibration_unreviewed_ok_weight: {bad}")
+                rc, out = self.cli("check")
+                self.assertEqual(rc, 1, out)
+                self.assertIn("calibration_unreviewed_ok_weight", out)
+
+        # Selection fit cache keys on unreviewed_ok_weight.
+        events = orch._sibling_module("orch_selection_history")
+        cache = orch._sibling_module("orch_calibration_cache")
+        ledger_rows = events.ranking_rows(orch, str(self.ledger))
+        fit_default = cache.selection_fit(orch, self.calibration, str(self.ledger), ledger_rows,
+                                          self.catalog, {"preferences": {"selection": {"calibration_unreviewed_ok_weight": 0.5}}}, self.now)
+        fit_zero = cache.selection_fit(orch, self.calibration, str(self.ledger), ledger_rows,
+                                       self.catalog, zero_assets, self.now)
+        self.assertGreater(fit_default.total.n, fit_zero.total.n)

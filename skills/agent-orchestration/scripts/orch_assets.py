@@ -58,6 +58,7 @@ PREFERENCE_KEYS = (
     "selection.calibration_scale_per_pct", "selection.calibration_max_points", "selection.tie_margin",
     "selection.total_max_points", "selection.min_coverage", "selection.calibration_cross_cost",
     "selection.calibration_emergency_surcharge", "selection.calibration_exclude",
+    "selection.calibration_unreviewed_ok_weight",
     "select.measured_cost.enabled", "select.measured_cost.min_items", "select.measured_cost.window_days",
     "rebalance", "refusal.retries", "refusal.reword_first", "refusal.max_families", "review.attest", "review.signal", "review.stop_on_regression", "worker_self_review",
     "landing.github_check_evidence",
