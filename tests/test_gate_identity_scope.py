@@ -466,6 +466,19 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
             "api_key=sk_live_123",
             "file:../secret/ledger.jsonl",
             "url=pull/41#discussion_r999",
+            "bearer eyJhbGciOiJIUzI1NiJ9",
+            "Authorization: Bearer secret123",
+            "api-key=sk_live_123",
+            "x-api-key=abc",
+            "secret: mysecret",
+            "password: mypass",
+            "token: abc",
+            "foo%2Fbar",
+            "foo%2fbar",
+            "[/home/alice/repo]",
+            "{/home/alice/repo}",
+            "foo=/usr/local/secret",
+            r"\\server\share\file",
         )
         for bad in unsafe_inputs:
             with self.subTest(bad=bad):
@@ -479,6 +492,23 @@ class CountPermissionAndMismatchTests(unittest.TestCase):
                 self.assertEqual(rec.failed_component, "kind")
                 self.assertTrue(views_mod.is_safe_summary(rec.safe_summary))
                 self.assertEqual(rec.to_dict()["digest"], "d-1")
+
+        safe_summaries = (
+            "shadow mismatch",
+            "current=same shadow=unresolved component=authority",
+            "authority: unverified",
+            "unresolved_missing_proof: unverified",
+            "unresolved_label_conflict: label_conflict_with_locality",
+            "same: verified_same",
+        )
+        for good in safe_summaries:
+            with self.subTest(good=good):
+                self.assertTrue(views_mod.is_safe_summary(good))
+                rec = views_mod.record_mismatch(
+                    reader="cap", digest="d-1", failed_component="authority",
+                    current_decision="same", shadow_decision="unresolved", summary=good,
+                )
+                self.assertEqual(rec.safe_summary, good)
 
 
 class SeededScopePropertyTests(unittest.TestCase):

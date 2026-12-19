@@ -7,13 +7,14 @@ from types import MappingProxyType
 
 
 _UNSAFE_SUMMARY = re.compile(
-    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|@|\?|#|[A-Za-z]:[/\\]|"
-    r"(?:^|[\s'\"(=:,;])(?:\.\.?/|~/|/(?:home|Users|tmp|var|etc|private|root|opt|srv|mnt|Volumes)/))",
+    r"(?:[A-Za-z][A-Za-z0-9+.-]*://|@|\?|#|%2f|[A-Za-z]:[/\\]|\\\\[^\\\s]+\\|"
+    r"(?:^|[\s'\"(=:,;\[{])(?:\.\.?/|~/|/(?:home|Users|tmp|var|etc|private|root|opt|srv|mnt|usr|Volumes)/))",
     re.I | re.ASCII,
 )
 _CRED_TOKEN = re.compile(
-    r"(?:access_token|private_token|x-amz-signature|x-amz-credential|x-amz-security-token|"
-    r"token|password|passwd|secret|api_key|cookie|session|auth)\s*=",
+    r"(?:\bbearer\s+\S+|\b(?:[\w.-]*(?:access_token|private_token|x-amz-signature|x-amz-credential|"
+    r"x-amz-security-token|token|password|passwd|pwd|secret|api[_-]?key|credential|cookie|session|"
+    r"authorization)[\w.-]*|(?:[\w.-]+[._-])?auth)\s*[:=])",
     re.I | re.ASCII,
 )
 
