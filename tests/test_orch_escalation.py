@@ -545,6 +545,9 @@ class TestEscalationCli(_OrchCliFixture):
             ("codex:gpt-6-2-sol", f"  - id: codex\n    status: ok\n    window: 7d\n    used_percent: 90\n    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"),
             ("codex:gpt-6-luna", f"  - id: codex\n    status: ok\n    window: 7d\n    used_percent: 20\n    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"),
             ("codex:gpt-6-2-sol", "  - id: codex\n    pay_per_use: true\n"),
+            ("codex:gpt-6-2-sol", "  - id: codex\n    status: ok\n    unprobed: true\n"),
+            ("codex:gpt-6-2-sol", "  - id: codex\n    status: ok\n"),
+            ("codex:gpt-6-2-sol", "  - id: codex\n    status: ok\n    window: 7d\n    used_percent: 20\n    resets_at: 2026-11-20T20:00:00Z\n    observed_at: 2026-11-20T19:00:00Z\n"),
         )
         for other_offer, other_pool in cases:
             with self.subTest(other_offer=other_offer, other_pool=other_pool.strip().splitlines()[1]):
@@ -558,3 +561,14 @@ class TestEscalationCli(_OrchCliFixture):
                 out = self.esc("claude:claude-opus-5-5@xhigh", f"claude:claude-opus-5-5,{other_offer}",
                                complexity="hard", risk="medium", want=3)
                 self.assertIn("ask the user once (only emergency models or efforts are higher: claude:claude-opus-5-5@max)", out)
+
+        providers = (
+            "providers:\n"
+            "  - id: claude\n    status: ok\n    window: 7d\n    used_percent: 96\n"
+            f"    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"
+            "  - id: codex\n    status: ok\n    manual_reset: true\n"
+        )
+        self.write_assets("  low_threshold: 98\n", providers=providers)
+        out = self.esc("claude:claude-opus-5-5@xhigh", "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+                       complexity="hard", risk="medium", want=2)
+        self.assertIn("skipped emergency proposal on over-pace pool claude", out)

@@ -118,7 +118,8 @@ def _in_pace_floor_exists(core, catalog, assets, now, avail, *, floor, floors=No
         if pool.get("pay_per_use"):
             continue
         group = core.model_group(pool, cand["pair"].partition(":")[2], cand["model"])
-        if quota.window_over_pace(core, pool, group, now, margin_pct=margin_pct) is None:
+        over, valid_pace = quota.window_pace_state(core, pool, group, now, margin_pct=margin_pct)
+        if over is None and (valid_pace or pool.get("manual_reset") is True):
             return True
     return False
 

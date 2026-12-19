@@ -426,6 +426,24 @@ class TestQuotaPace(unittest.TestCase):
                 else:
                     self.assertNotIn("advisory: quota pacing ", out)
 
+    def test_reviewer_t3_advisory_matches_ranked_pick_without_false_downshift(self):
+        reset_7d = "2026-11-22T21:00:00Z"
+        over = {"id": "provider-a", "policy": "normal", "status": "ok",
+                "window": "7d", "used_percent": 87, "resets_at": reset_7d, "observed_at": self.NOW}
+        in_pace = {"id": "provider-b", "policy": "normal", "status": "ok",
+                   "window": "7d", "used_percent": 40, "resets_at": reset_7d, "observed_at": self.NOW}
+        rc, out = self.select(over, reviewer=True, pairs=[f"provider-a:{self.MODEL}"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: dispatch reviewer provider-a/claude-opus-5-5 @ high", out)
+        self.assertNotIn("downshifted", out)
+
+        rc, out = self.select(over, in_pace, reviewer=True,
+                              pairs=[f"provider-a:{self.MODEL}", f"provider-b:{self.MODEL}"])
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: dispatch reviewer provider-b/claude-opus-5-5 @ high", out)
+        self.assertIn(f"advisory: quota pacing preferred provider-b:{self.MODEL}@high over over-pace provider-a:{self.MODEL}@high", out)
+        self.assertNotIn("@xhigh", out)
+
 
 class TestAuditBlocking(unittest.TestCase):
     """Red→green repros for the cross-family scenario audit of v0.5.0 (blocking items 1-7)."""

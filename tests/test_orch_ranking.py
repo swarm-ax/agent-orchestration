@@ -205,3 +205,82 @@ class RankingTest(unittest.TestCase):
                                                       pick_top=True, order="score")
                 self.assertEqual((rows[0]["effort"], rows[0]["score"]), ("xhigh", 61))
                 self.assertFalse(any("downshifted" in n for n in notes), notes)
+
+        rows, notes, _ = orch.rank_candidates(["pool-a:multi-m"], ctx, floor=0, floors=orch.FLOORS,
+                                              pick_top=True, task_floor=50, order="score")
+        self.assertEqual((rows[0]["effort"], rows[0]["score"]), ("xhigh", 61))
+        self.assertFalse(any("downshifted" in n for n in notes), notes)
+
+    def test_pace_aware_advisory_skips_false_preferred_on_routes_measured_cost_and_bands(self):
+        catalog = {
+            "version": 1,
+            "models": [
+                {"id": "multi-m", "name": "Multi", "family": "alpha", "cost": "normal",
+                 "rating": "rated", "scores": {"medium": 51, "high": 58}},
+            ],
+        }
+        now = orch.get_now("2026-11-20T21:00:00Z")
+        reset_7d = "2026-11-22T21:00:00Z"
+        over_a = {"id": "pool-a", "policy": "normal", "status": "ok",
+                  "window": "7d", "used_percent": 87, "resets_at": reset_7d, "observed_at": "2026-11-20T21:00:00Z"}
+        over_b = {**over_a, "id": "pool-b"}
+        ctx_route = orch.RankingContext(catalog, {"providers": [over_a]}, now,
+                                        role="implementer", complexity="hard", risk="medium")
+        rows, notes, _ = orch.rank_candidates(["pool-a:vendor/multi-m", "pool-a:multi-m"], ctx_route,
+                                              floor=50, floors=orch.FLOORS)
+        self.assertEqual(rows[0]["pair"], "pool-a:multi-m")
+        self.assertFalse(any("preferred " in n for n in notes), notes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            entries = []
+            for prefix, pool, rounds, outcome in (("r", "pool-b", 0, "ok"), ("a", "pool-a", 2, "rework")):
+                for i in range(5):
+                    ref = f"{prefix}-{i}"
+                    entries.append({"event": "select", "ts": "2026-11-20T11:00:00Z", "repo": "demo", "ref": ref,
+                                    "role": "implementer", "complexity": "hard", "risk": "medium",
+                                    "effective": f"{pool}:multi-m@medium"})
+                    for r in range(rounds):
+                        entries.append({"event": "review-round", "ts": "2026-11-20T11:30:00Z", "repo": "demo", "ref": ref,
+                                        "run_id": f"{ref}-rev-{r}", "result": "findings"})
+                    entries.append({"event": "complete", "ts": "2026-11-20T12:00:00Z", "repo": "demo", "ref": ref,
+                                    "role": "implementer", "outcome": outcome, "complexity": "hard", "risk": "medium",
+                                    "effective": f"{pool}:multi-m@medium"})
+            ledger.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
+            ctx_mc = orch.RankingContext(catalog, {"providers": [over_a, over_b]}, now,
+                                         role="implementer", complexity="hard", risk="medium")
+            history = (str(ledger), lambda: [(i, e) for i, e in enumerate(entries)])
+            rows, notes, _ = orch.rank_candidates(["pool-a:multi-m", "pool-b:multi-m"], ctx_mc,
+                                                  floor=50, floors=orch.FLOORS, history=history, lines=[],
+                                                  measured_cost=True, detail=lambda _: None)
+            self.assertEqual(rows[0]["provider"], "pool-b")
+            self.assertFalse(any("preferred " in n for n in notes), notes)
+
+        adjustment = orch._sibling_module("orch_ranking").Adjustment
+        over_low = {**over_b, "status": "ok", "window": "7d", "used_percent": 90}
+        ctx_band = orch.RankingContext(
+            catalog,
+            {"preferences": {"quota": {"pacing": "on"}}, "providers": [over_a, over_low]},
+            now, role="implementer", complexity="hard", risk="medium",
+        )
+        scores = {"pool-a": 1.0, "pool-b": 0.2}
+        def adjust(row, *_args, **_kwargs):
+            return adjustment(calibration=0.0, pacing=scores[row["provider"]])
+        with patch.object(orch, "bounded_adjustment", side_effect=adjust):
+            rows, notes, _ = orch.rank_candidates(["pool-a:multi-m", "pool-b:multi-m"], ctx_band,
+                                                  floor=50, floors=orch.FLOORS)
+        self.assertEqual(rows[0]["provider"], "pool-a")
+        self.assertFalse(any("preferred " in n for n in notes), notes)
+
+        in_pace_b = {"id": "pool-b", "policy": "normal", "status": "ok",
+                     "window": "7d", "used_percent": 20, "resets_at": reset_7d, "observed_at": "2026-11-20T21:00:00Z"}
+        ctx_collision = orch.RankingContext(catalog, {"providers": [over_a, in_pace_b]}, now,
+                                            role="implementer", complexity="hard", risk="medium")
+        collision_scores = {"pool-a": 0.0, "pool-b": 1.0}
+        def collision_adjust(row, *_args, **_kwargs):
+            return adjustment(calibration=0.0, pacing=collision_scores[row["provider"]])
+        with patch.object(orch, "bounded_adjustment", side_effect=collision_adjust):
+            rows, notes, _ = orch.rank_candidates(["pool-a:multi-m", "pool-b:multi-m"], ctx_collision,
+                                                  floor=50, floors=orch.FLOORS)
+        self.assertEqual(rows[0]["provider"], "pool-b")
+        self.assertFalse(any("preferred " in n for n in notes), notes)

@@ -108,27 +108,35 @@ def choose_reviewer(core, catalog, assets, avail, floors, rt, now, impl_model, f
     floor = floors[rt]
     ctx = core.RankingContext(catalog, assets, now, role="reviewer", complexity=complexity, risk=risk)
     meet = []
-    ranked, _, _ = core.rank_candidates(
+    ranked, ranked_notes, _ = core.rank_candidates(
         avail, ctx, floor=floor, floors=floors, task_tier=rt, fail_on_low=fail_on_low, discovery=meet, review_author=impl_model,
     )
     anyc, notes, reasons = core.rank_candidates(
         avail, ctx, floor=0, floors=floors, fail_on_low=fail_on_low,
         pick_top=True, task_floor=floor, task_tier=rt, order="score", review_author=impl_model,
     )
+    pacing_prefix = core._sibling_module("orch_quota_pacing").ADVISORY_PREFIX
+
+    def _pick_notes(pick):
+        if pick and pick[0] in (1, 2, 3):
+            return [n for n in ranked_notes if n.startswith(pacing_prefix)] + [n for n in notes if not n.startswith(pacing_prefix)]
+        return notes
+
     if risk == "high" and (below_tier_mode == "stage" or (below_tier_mode == "proceed" and impl_below_tier)):
         pick = _pick_reviewer(
             core=core, meet=ranked, anyc=(), impl_model=impl_model, floor=floor,
         )
         if pick:
-            return pick, None, meet, notes, reasons
+            return pick, None, meet, _pick_notes(pick), reasons
         saw, earliest_dt, needs, _ = core.exhausted_tier_candidates(
             catalog=catalog, assets=assets, available=avail, tier=rt, floor=floor, now=now, review_author=impl_model,
         )
         if saw:
             return None, (earliest_dt, needs), meet, notes, reasons
-    return _pick_reviewer(
+    pick = _pick_reviewer(
         core=core, meet=ranked, anyc=anyc, impl_model=impl_model, floor=floor,
-    ), None, meet, notes, reasons
+    )
+    return pick, None, meet, _pick_notes(pick), reasons
 
 
 def _review_discovery(core, a):
