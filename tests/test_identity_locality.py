@@ -221,6 +221,37 @@ class AttemptAggregationAndAntiBridgeTests(unittest.TestCase):
         cycle = loc.resolve_project_aliases({"zeta": "alpha", "alpha": "zeta"})
         self.assertEqual(cycle, {"zeta": "alpha", "alpha": "alpha"})
 
+    def test_parent_conflict_vetoes_parent_inheritance_and_sibling_seeding(self):
+        req = loc.RowLocalityInput("req", "other", ("41",))
+        ev = loc.LocalityEvidence(present_commits=frozenset({SHA_A}))
+
+        conflicting_parent = loc.RowLocalityInput(
+            "p1", "checkout", ("41",), commits=(SHA_A,), parent_conflict=True,
+        )
+        child = loc.RowLocalityInput(
+            "c1", "checkout", ("41",), commits=(), parent_row_id="p1", parent_conflict=False,
+        )
+        parent_res = {res.row_id: res for res in loc.aggregate_locality(req, (conflicting_parent, child), ev)}
+        self.assertTrue(parent_res["p1"].local)
+        self.assertFalse(parent_res["c1"].local)
+
+        conflicting_sibling = loc.RowLocalityInput(
+            "s1", "checkout", ("41",), commits=(SHA_A,), attempt_key="att-1", parent_conflict=True,
+        )
+        clean_sibling_attempt = loc.RowLocalityInput(
+            "s2", "checkout", ("41",), commits=(), attempt_key="att-1", parent_conflict=False,
+        )
+        clean_sibling_project = loc.RowLocalityInput(
+            "s3", "checkout", ("41",), commits=(), attempt_key=None, parent_conflict=False,
+        )
+        sib_res = {
+            res.row_id: res
+            for res in loc.aggregate_locality(req, (conflicting_sibling, clean_sibling_attempt, clean_sibling_project), ev)
+        }
+        self.assertTrue(sib_res["s1"].local)
+        self.assertFalse(sib_res["s2"].local)
+        self.assertFalse(sib_res["s3"].local)
+
     def test_anti_bridge_never_propagates_transitively_through_another_project_or_item(self):
         req = loc.RowLocalityInput("req", "gamma", ("41",))
         candidates = (
@@ -319,6 +350,7 @@ class H4OrdinaryManualControlsTests(unittest.TestCase):
             ("blocker", dict(candidates=(good, blocked))),
             ("off-lineage", dict(candidates=(loc.ManualControlCandidate("checkout", SHA_A, SHA_B, False, True, True),))),
             ("missing-impl", dict(candidates=(loc.ManualControlCandidate("checkout", SHA_A, SHA_B, True, True, False),))),
+            ("blank-project-candidate", dict(candidates=(good, loc.ManualControlCandidate("   ", SHA_A, SHA_B, True, True, True)))),
         ):
             with self.subTest(case=label):
                 kwargs = dict(
@@ -385,6 +417,29 @@ class GitLocalityAdapterTests(unittest.TestCase):
             history = io_mod.read_committed_repo_name_history(orch, str(root))
             self.assertEqual(history.current_authoritative, "alpha-now")
             self.assertEqual(history.historical_only_names, frozenset({"alpha-legacy"}))
+
+            aliased_history = io_mod.read_committed_repo_name_history(
+                orch, str(root), aliases={"alpha-legacy": "alpha-now"},
+            )
+            self.assertEqual(aliased_history.current_authoritative, "alpha-now")
+            self.assertEqual(aliased_history.historical_only_names, frozenset())
+
+            option_tip_history = io_mod.read_committed_repo_name_history(
+                orch, str(root), base_tip="--all",
+            )
+            self.assertEqual(option_tip_history.current_authoritative, "alpha-now")
+            self.assertEqual(option_tip_history.historical_only_names, frozenset({"alpha-legacy"}))
+            self.assertIsNone(io_mod._safe_base_tip("--all"))
+            self.assertIsNone(io_mod._safe_base_tip("not-a-sha"))
+            self.assertEqual(io_mod._safe_base_tip(SHA_A), SHA_A)
+            self.assertEqual(io_mod.extract_row_commits({"base": "a" * 50}), ())
+            self.assertFalse(
+                loc.evaluate_direct_locality(
+                    loc.RowLocalityInput("r", "other", ("41",)),
+                    loc.RowLocalityInput("c", "checkout", ("41",), commits=("a" * 50,)),
+                    loc.LocalityEvidence(present_commits=frozenset({"a" * 50})),
+                ).local
+            )
 
 
 class LocalityPropertyTests(unittest.TestCase):

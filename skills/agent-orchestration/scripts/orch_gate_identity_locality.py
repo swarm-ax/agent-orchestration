@@ -7,7 +7,7 @@ import re
 _SHELL_UNSAFE = re.compile(r"[^\w@%+=:,./-]", re.ASCII)
 _HOST_AUTH = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?")
 _REPO_SEGMENTS = re.compile(r"[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+")
-_FULL_COMMIT = re.compile(r"[0-9a-fA-F]{40,64}")
+_FULL_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 COMMIT_WITNESS_FIELDS = ("base", "head", "old_base", "old_head", "delta_from", "checkout_head")
 
 
@@ -295,7 +295,12 @@ def aggregate_locality(
         same_orig_project = (res.canonical_candidate_project is not None
                              and res.canonical_candidate_project == parent_res.canonical_candidate_project)
         shared_with_parent = bool(set(res.shared_tokens) & set(parent_res.shared_tokens))
-        if parent_res.local and same_orig_project and (shared_with_parent or not parent_cand.parent_conflict and parent_res.witnesses == (LocalityWitnessKind.SCOPED_RELATION,)):
+        if (
+            parent_res.local
+            and same_orig_project
+            and not parent_cand.parent_conflict
+            and (shared_with_parent or parent_res.witnesses == (LocalityWitnessKind.SCOPED_RELATION,))
+        ):
             parent_resolved.append(LocalityResult(
                 row_id=res.row_id, local=True, same_project=parent_res.same_project,
                 deny_only=parent_res.deny_only, witnesses=parent_res.witnesses,
@@ -318,7 +323,7 @@ def aggregate_locality(
             table[key] = (same_p or res.same_project, prev_deny and res.deny_only, _merge_witnesses(prev_w, res.witnesses))
 
     for cand, res in zip(candidates, parent_resolved):
-        if not res.local or res.canonical_candidate_project is None:
+        if not res.local or cand.parent_conflict or res.canonical_candidate_project is None:
             continue
         for tok in res.shared_tokens:
             record_group(project_witnesses, (tok, res.canonical_candidate_project), res)
@@ -591,7 +596,10 @@ def resolve_ordinary_manual_project(
             reason="controlling history, spend at limit, or obligation disables H4",
         )
 
-    if len(candidate_projects) != 1:
+    has_blank_project = any(
+        canonical_project_label(cand.project, alias_map) is None for cand in facts.candidates
+    )
+    if has_blank_project or len(candidate_projects) != 1:
         return ManualProjectResolution(
             status=ManualResolutionStatus.MISSING_PROJECT, resolved_project=None,
             applicable_projects=candidate_projects,

@@ -295,22 +295,22 @@ def evaluate_move(
             reason="contradictory identity evidence blocks transfer and R2-5 exception",
         )
 
-    if request.proven_endpoint and candidate.proven_endpoint and context.transfers.connects(cand_ep, req_ep):
-        rep = context.transfers.canonical_endpoint(req_ep)
-        return MoveDecision(
-            outcome=MoveOutcome.VERIFIED_TRANSFER,
-            relation="same",
-            old_endpoint=cand_ep, new_endpoint=req_ep, representative=rep,
-            used_r25_exception=False,
-            reason="confirmed base preferences.review.repo_transfers continuity",
-        )
-
     if context.ambiguous_endpoints:
         return MoveDecision(
             outcome=MoveOutcome.AMBIGUOUS_MOVE_HOLD,
             relation="unresolved",
             old_endpoint=cand_ep, new_endpoint=req_ep,
             reason="ambiguous endpoints; do not guess a transfer mapping",
+        )
+
+    if request.proven_endpoint and candidate.proven_endpoint and context.transfers.connects(cand_ep, req_ep):
+        rep = context.transfers.canonical_endpoint(req_ep)
+        return MoveDecision(
+            outcome=MoveOutcome.VERIFIED_TRANSFER,
+            relation="same" if (both_complete and same_project) else "unresolved",
+            old_endpoint=cand_ep, new_endpoint=req_ep, representative=rep,
+            used_r25_exception=False,
+            reason="confirmed base preferences.review.repo_transfers continuity",
         )
 
     remotes = frozenset(
@@ -381,6 +381,7 @@ def format_move_hold(
     """Render Move recovery hold (S1 exact entry in action line, S2 replace old step, S5 landing verb)."""
     verb = "landing" if operation == "landing" else "review"
     location = "preferences.review.repo_transfers"
+    existing_valid = not (isinstance(existing_transfers, TransferMapResult) and not existing_transfers.valid)
 
     old_parsed = parse_repo_endpoint(old_endpoint) if not ambiguous_endpoints else None
     new_parsed = parse_repo_endpoint(new_endpoint) if not ambiguous_endpoints else None
@@ -398,7 +399,7 @@ def format_move_hold(
         return MoveHold(
             rc=3, verb=verb, assets_path=assets_path, location=location,
             yaml_entry=None, replaced_entries=(), data_lines=data_lines,
-            action_line=action_line, resulting_map_valid=True,
+            action_line=action_line, resulting_map_valid=existing_valid,
         )
 
     old_ep = old_parsed[0]
@@ -434,7 +435,7 @@ def format_move_hold(
         rc=3, verb=verb, assets_path=assets_path, location=location,
         yaml_entry=yaml_entry, replaced_entries=replaced,
         data_lines=tuple(data), action_line=action_line,
-        resulting_map_valid=simulated_check.valid,
+        resulting_map_valid=existing_valid and simulated_check.valid,
     )
 
 

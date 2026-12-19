@@ -5,8 +5,14 @@ import re
 import subprocess
 from typing import NamedTuple
 
-_COMMIT_SHA = re.compile(r"[0-9a-fA-F]{40,64}")
+_COMMIT_SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
 _COMMIT_FIELDS = ("base", "head", "old_base", "old_head", "delta_from", "checkout_head")
+
+
+def _safe_base_tip(base_tip: str | None) -> str | None:
+    if isinstance(base_tip, str) and not base_tip.startswith("-") and _COMMIT_SHA.fullmatch(base_tip):
+        return base_tip
+    return None
 
 
 class CommittedRepoHistory(NamedTuple):
@@ -67,9 +73,10 @@ def read_committed_repo_name_history(core, repo_dir: str, *, base_tip: str | Non
         current_authoritative = None
 
     committed: set[str] = set()
-    revisions = ["HEAD"] + ([base_tip] if base_tip else [])
+    safe_tip = _safe_base_tip(base_tip)
+    revisions = ["HEAD"] + ([safe_tip] if safe_tip else [])
     proc = None
-    for rev_args in (revisions, ["HEAD"]) if base_tip else (revisions,):
+    for rev_args in (revisions, ["HEAD"]) if safe_tip else (revisions,):
         try:
             proc = subprocess.run(
                 ["git", "--no-replace-objects", "log", "-G", "Repo-name", "--format=%H %P",
@@ -102,6 +109,10 @@ def read_committed_repo_name_history(core, repo_dir: str, *, base_tip: str | Non
             committed.add(core._alias_repo(key, alias_map))
 
     authoritative_set = {current_authoritative} if current_authoritative else set()
+    if current_authoritative:
+        for alias, target in alias_map.items():
+            if isinstance(alias, str) and core._alias_repo(target, alias_map) == current_authoritative:
+                authoritative_set.add(alias)
     historical_only = frozenset(name for name in committed if name not in authoritative_set)
     return CommittedRepoHistory(
         current_authoritative=current_authoritative,

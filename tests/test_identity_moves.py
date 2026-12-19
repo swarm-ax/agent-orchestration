@@ -187,6 +187,37 @@ class MoveDetectionAndRecoveryTests(unittest.TestCase):
         )
         self.assertEqual(common_commits_move.outcome, moves.MoveOutcome.MOVE_HOLD)
 
+    def test_verified_transfer_gates_same_on_both_complete_and_same_project_and_ambiguity(self):
+        old_ep = "forge.example/team/alpha"
+        new_ep = "forge.example/team/alpha-core"
+        confirmed = moves.validate_repo_transfers({old_ep: new_ep})
+
+        incomplete = moves.evaluate_move(
+            _ep(new_ep, project="checkout", complete=False, proven=True),
+            _ep(old_ep, project="checkout", complete=True, proven=True),
+            moves.MoveContext(transfers=confirmed),
+        )
+        self.assertEqual(incomplete.outcome, moves.MoveOutcome.VERIFIED_TRANSFER)
+        self.assertEqual(incomplete.relation, "unresolved")
+        self.assertEqual(incomplete.representative, new_ep)
+
+        diff_project = moves.evaluate_move(
+            _ep(new_ep, project="beta", complete=True, proven=True),
+            _ep(old_ep, project="alpha", complete=True, proven=True),
+            moves.MoveContext(transfers=confirmed, common_commits=True),
+        )
+        self.assertEqual(diff_project.outcome, moves.MoveOutcome.VERIFIED_TRANSFER)
+        self.assertEqual(diff_project.relation, "unresolved")
+        self.assertEqual(diff_project.representative, new_ep)
+
+        ambiguous = moves.evaluate_move(
+            _ep(new_ep, project="checkout", complete=True, proven=True),
+            _ep(old_ep, project="checkout", complete=True, proven=True),
+            moves.MoveContext(transfers=confirmed, ambiguous_endpoints=True),
+        )
+        self.assertEqual(ambiguous.outcome, moves.MoveOutcome.AMBIGUOUS_MOVE_HOLD)
+        self.assertEqual(ambiguous.relation, "unresolved")
+
     def test_s1_s2_s5_move_hold_rendering_and_second_rename_no_chain(self):
         first = moves.format_move_hold(
             "forge.example/team/alpha",
@@ -240,6 +271,20 @@ class MoveDetectionAndRecoveryTests(unittest.TestCase):
         self.assertIsNone(ambiguous.yaml_entry)
         self.assertIn("orch.py correct-identity --repo-dir checkout --ledger ledger.jsonl --dry-run", ambiguous.action_line)
         self.assertTrue(ambiguous.action_line.startswith("action: hold landing;"))
+
+        invalid_existing = moves.validate_repo_transfers({"forge.example/t/a": "other.example/t/a"})
+        self.assertFalse(invalid_existing.valid)
+        invalid_hold = moves.format_move_hold(
+            "forge.example/team/alpha", "forge.example/team/alpha-core",
+            assets_path="/tmp/assets.yaml", operation="review", existing_transfers=invalid_existing,
+        )
+        self.assertFalse(invalid_hold.resulting_map_valid)
+        invalid_ambiguous_hold = moves.format_move_hold(
+            "forge.example/team/alpha", "forge.example/team/alpha-core",
+            assets_path="/tmp/assets.yaml", operation="landing",
+            existing_transfers=invalid_existing, ambiguous_endpoints=True,
+        )
+        self.assertFalse(invalid_ambiguous_hold.resulting_map_valid)
 
 
 class R25AcceptedRiskTests(unittest.TestCase):
@@ -479,7 +524,14 @@ class MovePropertyTests(unittest.TestCase):
             if not transfers.valid:
                 return None if dec.outcome == moves.MoveOutcome.INVALID_TRANSFER_CONFIG else ("invalid-map", dec)
             if map_mode == "valid" and complete:
-                return None if (dec.outcome == moves.MoveOutcome.VERIFIED_TRANSFER and not dec.used_r25_exception) else ("transfer", dec)
+                expected_rel = "same" if proj_mode == "same-proj" else "unresolved"
+                return (
+                    None
+                    if (dec.outcome == moves.MoveOutcome.VERIFIED_TRANSFER
+                        and dec.relation == expected_rel
+                        and not dec.used_r25_exception)
+                    else ("transfer", expected_rel, dec)
+                )
             if remote_mode == "both" and complete and map_mode == "none":
                 return None if (dec.outcome == moves.MoveOutcome.R25_TWO_REMOTE_EXCEPTION and dec.used_r25_exception) else ("r25", dec)
             return None if dec.outcome == moves.MoveOutcome.MOVE_HOLD else ("hold", dec)
