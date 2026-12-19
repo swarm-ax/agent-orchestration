@@ -34,7 +34,7 @@ export async function* frames(input: Readable, limit = Infinity): AsyncGenerator
   }
 }
 
-const invalidRequestReply =
+export const invalidRequestReply =
   '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}';
 
 export function validCwd(value: unknown): value is string {
@@ -47,7 +47,7 @@ export function validCwd(value: unknown): value is string {
   );
 }
 
-export function validRpcId(value: unknown): boolean {
+function validRpcId(value: unknown): boolean {
   return (
     value === null ||
     typeof value === "string" ||
@@ -55,17 +55,76 @@ export function validRpcId(value: unknown): boolean {
   );
 }
 
-export function invalidCwdReply(item: unknown): string {
+function advanceValue(line: string, start: number): number {
+  const ch = line[start];
+  if (ch === '"') return advanceString(line, start);
+  if (ch !== "{" && ch !== "[") {
+    let i = start;
+    while (i < line.length && line[i] !== "," && line[i] !== "}" && line[i] !== "]") i++;
+    return i;
+  }
+  let i = start + 1;
+  let depth = 1;
+  while (i < line.length && depth > 0) {
+    const cur = line[i];
+    if (cur === '"') {
+      i = advanceString(line, i);
+      continue;
+    }
+    if (cur === "{" || cur === "[") depth++;
+    else if (cur === "}" || cur === "]") depth--;
+    i++;
+  }
+  return i;
+}
+
+// Extract the raw JSON token for top-level "id" (last-key-wins) without JS integer rounding.
+function extractRawId(raw: string): string | undefined {
+  let i = skipWs(raw, 0);
+  if (raw[i] !== "{") return undefined;
+  i = skipWs(raw, i + 1);
+  let lastId: string | undefined;
+  while (i < raw.length && raw[i] !== "}") {
+    if (raw[i] !== '"') return undefined;
+    const keyEnd = advanceString(raw, i);
+    const key: unknown = JSON.parse(raw.slice(i, keyEnd));
+    i = skipWs(raw, keyEnd);
+    if (raw[i] !== ":") return undefined;
+    const valStart = skipWs(raw, i + 1);
+    const valEnd = advanceValue(raw, valStart);
+    if (key === "id") lastId = raw.slice(valStart, valEnd).trim();
+    i = skipWs(raw, valEnd);
+    if (raw[i] === ",") i = skipWs(raw, i + 1);
+  }
+  return lastId;
+}
+
+export function invalidCwdReply(item: unknown, rawItem?: string): string {
   if (!record(item)) return invalidRequestReply;
   if (item.jsonrpc !== "2.0" || typeof item.method !== "string" || item.method === "")
     return invalidRequestReply;
   if ("id" in item && !validRpcId(item.id)) return invalidRequestReply;
   if (!("id" in item)) return "";
+  const rawId = rawItem !== undefined ? extractRawId(rawItem) : undefined;
+  if (rawId !== undefined)
+    return '{"jsonrpc":"2.0","id":' + rawId + ',"error":{"code":-32602,"message":"Invalid cwd"}}';
   return JSON.stringify({
     jsonrpc: "2.0",
     id: item.id,
     error: { code: -32602, message: "Invalid cwd" },
   });
+}
+
+export function isInvalidRequestHeader(request: Record<string, unknown>): boolean {
+  if (request.jsonrpc !== "2.0") return false;
+  if (request.method === "") return true;
+  return (
+    (request.method === "daemon.events" ||
+      request.method === "daemon.hello" ||
+      request.method === "daemon.health") &&
+    "id" in request &&
+    !validRpcId(request.id)
+  );
 }
 
 export function withCwd(context: string, cwd: string | undefined): string {
@@ -159,7 +218,7 @@ export async function dispatchBatch(
   const replies = await Promise.all(
     items.map(async (item, i) => {
       if (!record(item)) return invalidRequestReply;
-      if (item.cwd !== undefined && !validCwd(item.cwd)) return invalidCwdReply(item);
+      if (item.cwd !== undefined && !validCwd(item.cwd)) return invalidCwdReply(item, rawItems[i]);
       return dispatch(withCwd(context, cwds[i]) + "\t" + (rawItems[i] ?? ""), item);
     }),
   );

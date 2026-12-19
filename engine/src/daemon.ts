@@ -102,7 +102,9 @@ function responder(
       events.committed(request, reply);
       return reply;
     }
-    if (request.cwd !== undefined && !df.validCwd(request.cwd)) return df.invalidCwdReply(request);
+    if (request.cwd !== undefined && !df.validCwd(request.cwd))
+      return df.invalidCwdReply(request, line);
+    if (df.isInvalidRequestHeader(request)) return df.invalidRequestReply;
     if (request.jsonrpc === "2.0" && request.method === "daemon.events") {
       return "id" in request
         ? JSON.stringify({

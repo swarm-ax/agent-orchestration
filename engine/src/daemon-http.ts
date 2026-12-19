@@ -14,7 +14,7 @@ import {
   engineRoot,
   engineVersion,
 } from "./daemon-checkout.ts";
-import { maxRequest, oversizeReply, validRpcId } from "./daemon-frames.ts";
+import { maxRequest, oversizeReply } from "./daemon-frames.ts";
 
 type Handle = (
   line: string,
@@ -50,21 +50,22 @@ async function body(req: IncomingMessage): Promise<Buffer | undefined> {
   return Buffer.concat(chunks, bytes);
 }
 
-function validHttpReply(raw: string, reply: string): boolean {
-  if (validReply(raw, reply)) return true;
-  if (reply === "") return false;
-  const req: unknown = JSON.parse(raw);
-  const res: unknown = JSON.parse(reply);
+function isInvalidRpcErrorReply(res: unknown): boolean {
   return (
-    record(req) &&
-    "id" in req &&
-    !validRpcId(req.id) &&
     record(res) &&
     res.jsonrpc === "2.0" &&
     res.id === null &&
+    !("result" in res) &&
     record(res.error) &&
-    res.error.code === -32600
+    (res.error.code === -32600 || res.error.code === -32700) &&
+    typeof res.error.message === "string"
   );
+}
+
+function validHttpReply(raw: string, reply: string): boolean {
+  if (validReply(raw, reply)) return true;
+  if (reply === "") return false;
+  return isInvalidRpcErrorReply(JSON.parse(reply));
 }
 
 async function answer(

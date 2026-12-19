@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Agent, request } from "node:http";
 import process from "node:process";
 import test from "node:test";
@@ -303,4 +303,68 @@ await test("HTTP cwd validation rejects surrogates and malformed RPC without 502
       error: { code: -32600, message: "Invalid Request" },
     });
   }
+
+  // Valid id with bad jsonrpc / missing method / empty method and bad cwd -> HTTP 200, -32600, id: null.
+  for (const raw of [
+    '{"jsonrpc":"1.0","id":7,"method":"query","cwd":"rel","params":{"command":"severity"}}',
+    '{"jsonrpc":"2.0","id":7,"cwd":"rel"}',
+    '{"jsonrpc":"2.0","id":7,"method":"","cwd":"rel"}',
+    '{"jsonrpc":"2.0","id":true,"method":"daemon.health"}',
+    '{"jsonrpc":"2.0","id":7,"method":"","params":{"command":"severity"}}',
+  ]) {
+    const res = await post(raw);
+    assert.equal(res.status, 200, raw + " -> " + res.body);
+    assert.deepEqual(JSON.parse(res.body), {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid Request" },
+    });
+  }
+
+  // Local -32602 Invalid cwd preserves large integer id verbatim (single and mixed batch).
+  const singleBigId = await post(
+    '{"jsonrpc":"2.0","id":9007199254740993,"method":"query","cwd":"rel","params":{"command":"severity"}}',
+  );
+  assert.equal(singleBigId.status, 200);
+  assert.ok(singleBigId.body.includes('"id":9007199254740993'), singleBigId.body);
+  assert.ok(singleBigId.body.includes('"code":-32602'), singleBigId.body);
+
+  const batchBigId = await post(
+    '[{"jsonrpc":"2.0","id":9007199254740993,"method":"query","cwd":"rel","params":{"command":"severity"}},' +
+      '{"jsonrpc":"2.0","id":1,"method":"query","params":{"command":"severity"}}]',
+  );
+  assert.equal(batchBigId.status, 200);
+  assert.ok(batchBigId.body.includes('"id":9007199254740993'), batchBigId.body);
+  assert.ok(batchBigId.body.includes('"code":-32602'), batchBigId.body);
+});
+
+await test("HTTP rejects malformed reply containing both result and error missing message with 502", async (t) => {
+  const { dir, start } = isolate(t);
+  writeFileSync(
+    dir + "/engine/bridge.py",
+    'import sys\nfor line in sys.stdin: print(\'{"jsonrpc":"2.0","id":null,"result":{"status":0,"stdout":"","stderr":""},"error":{"code":-32600}}\',flush=True)\n',
+  );
+  const child = start("60", "0");
+  const data = await ready(child);
+  const status = await new Promise<number | undefined>((resolve, reject) => {
+    const req = request(
+      data.http_url,
+      {
+        method: "POST",
+        agent: false,
+        headers: {
+          Authorization: "Bearer " + data.token,
+          "X-Orch-Client-Version": data.engine_version,
+        },
+        signal: AbortSignal.timeout(10000),
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode));
+      },
+    );
+    req.once("error", reject);
+    req.end('{"jsonrpc":"2.0","id":true,"method":"query","params":{"command":"severity"}}');
+  });
+  assert.equal(status, 502);
 });
