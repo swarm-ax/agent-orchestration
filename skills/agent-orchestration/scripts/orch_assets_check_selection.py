@@ -3,8 +3,10 @@
 
 def selection_preference_fields(core, assets):
     calibration = core._sibling_module("orch_calibration")
+    quota = core._sibling_module("orch_dispatch_quota")
     return (
         *calibration.calibration_preference_fields(core, assets),
+        *quota.pace_preference_fields(core, assets),
         ("dispatch.verify", core._preference(assets, "dispatch.verify"), core._DISPATCH_VERIFY.__contains__, "check or off"),
         ("context.refresh_tokens", core._preference(assets, "context.refresh_tokens"),
          lambda v: v == "auto" or core._POSITIVE_INT(v), "positive integer, auto, or null"),

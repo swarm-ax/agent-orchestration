@@ -95,11 +95,43 @@ def _escalation_offer(core, catalog, assets, now, pair, resolve, avoid, notes, *
     )
 
 
+def _in_pace_floor_exists(core, catalog, assets, now, avail, *, floor, floors=None, ctx=None,
+                          exclude_model=None, exclude_coordinator=False, max_effort=None, margin_pct=10):
+    if not avail:
+        return False
+    quota = core._sibling_module("orch_dispatch_quota")
+    floors = floors if floors is not None else {**core.FLOORS, **(core._preference(assets, "tier_floors") or {})}
+    if ctx is None:
+        role = "reviewer" if exclude_model else ("orchestrator" if exclude_coordinator else "implementer")
+        ctx = core.RankingContext(catalog, assets, now, role=role)
+    ranked, _, _ = core.rank_candidates(
+        avail, ctx, floor=floor, floors=floors, emergency="exclude",
+        exclude_coordinator=exclude_coordinator, max_effort=max_effort,
+    )
+    independent = core._sibling_module("orch_review_policy").independent if exclude_model else None
+    for cand in ranked:
+        if independent and not independent(exclude_model, cand["model"]):
+            continue
+        if cand["status"] != "ok":
+            continue
+        pool = core._provider_config(assets, cand["provider"])
+        if pool.get("pay_per_use"):
+            continue
+        group = core.model_group(pool, cand["pair"].partition(":")[2], cand["model"])
+        if quota.window_over_pace(core, pool, group, now, margin_pct=margin_pct) is None:
+            return True
+    return False
+
+
 def _emergency_higher(core, catalog, assets, now, current, m_cur, cur_sc, avail, *, exclude_model=None,
-                      exclude_coordinator=False, max_effort=None, floor=0):
+                      exclude_coordinator=False, max_effort=None, floor=0, floors=None, ctx=None,
+                      in_pace_avail=None, skipped_notes=None):
     """Find a stronger, offered emergency rung and the grant target it requires."""
     resolve = core._catalog_model_resolver(catalog)
     avoid = core._assets.model_avoid_match(assets, resolve)
+    quota = core._sibling_module("orch_dispatch_quota")
+    pace_aware, margin_pct = quota.pace_aware_settings(core, assets)
+    in_pace_exists = None
     for pair in avail:
         prov, _, mid = pair.partition(":")
         offer = _escalation_offer(core, catalog, assets, now, pair, resolve, avoid, [],
@@ -117,17 +149,36 @@ def _emergency_higher(core, catalog, assets, now, current, m_cur, cur_sc, avail,
                 ) and max_effort is None):
             hit = "<effort>"
         if hit:
+            if pace_aware and (over := quota.window_over_pace(core, offer.pool, offer.group, now, margin_pct=margin_pct)):
+                if in_pace_exists is None:
+                    in_pace_exists = _in_pace_floor_exists(
+                        core, catalog, assets, now, in_pace_avail or avail,
+                        floor=floor, floors=floors, ctx=ctx, exclude_model=exclude_model,
+                        exclude_coordinator=exclude_coordinator, max_effort=max_effort, margin_pct=margin_pct,
+                    )
+                if in_pace_exists:
+                    if skipped_notes is not None:
+                        skipped_notes.append(
+                            f"skipped emergency proposal on over-pace pool {prov} "
+                            f"({core._fmt_pct(over['used_percent'])}% used, {over['elapsed_pct']:.0f}% of {over['window']} elapsed; "
+                            f"in-pace candidate meets floor {floor})"
+                        )
+                    continue
             return f"{prov}:{mid.strip()}@{hit}", f"{m['id']}@{hit}" if allowed else m["id"]
     return None
 
 
-def _orchestrator_emergency(core, ctx, floors, inputs, avail):
+def _orchestrator_emergency(core, ctx, floors, inputs, avail, *, in_pace_avail=None, skipped_notes=None):
     catalog, assets, now = ctx.catalog, ctx.assets, ctx.now
     oprefs, _ = core._orchestrator_prefs(assets)
     tier, max_effort = oprefs["tiers"][inputs.coord], oprefs["max_effort"]
     if oprefs["ladder"] == "auto":
         return _emergency_higher(core, catalog, assets, now, inputs.cur, inputs.m_cur, inputs.cur_sc, avail,
-                                 exclude_coordinator=True, max_effort=max_effort, floor=floors[tier])
+                                 exclude_coordinator=True, max_effort=max_effort, floor=floors[tier],
+                                 floors=floors, ctx=ctx, in_pace_avail=in_pace_avail, skipped_notes=skipped_notes)
+    quota = core._sibling_module("orch_dispatch_quota")
+    pace_aware, margin_pct = quota.pace_aware_settings(core, assets)
+    in_pace_exists = None
     rungs, _ = core._eval_explicit_ladder(
         ladder_items=oprefs["ladder"], catalog=catalog, assets=assets, avail=avail, tier=tier, floor=floors[tier],
         floors=floors, max_effort=max_effort, now=now, ctx=ctx, emergency="include",
@@ -139,6 +190,24 @@ def _orchestrator_emergency(core, ctx, floors, inputs, avail):
             continue
         allowed, gated = core._emergency_access(catalog, assets, model, rung["provider"], now, allow_approved=False)
         if not allowed or effort in gated:
+            if pace_aware:
+                pool = core._provider_config(assets, rung["provider"])
+                group = core.model_group(pool, rung["pair"].partition(":")[2], model)
+                if over := quota.window_over_pace(core, pool, group, now, margin_pct=margin_pct):
+                    if in_pace_exists is None:
+                        in_pace_exists = _in_pace_floor_exists(
+                            core, catalog, assets, now, in_pace_avail or avail,
+                            floor=floors[tier], floors=floors, ctx=ctx,
+                            exclude_coordinator=True, max_effort=max_effort, margin_pct=margin_pct,
+                        )
+                    if in_pace_exists:
+                        if skipped_notes is not None:
+                            skipped_notes.append(
+                                f"skipped emergency proposal on over-pace pool {rung['provider']} "
+                                f"({core._fmt_pct(over['used_percent'])}% used, {over['elapsed_pct']:.0f}% of {over['window']} elapsed; "
+                                f"in-pace candidate meets floor {floors[tier]})"
+                            )
+                        continue
             target = f"{rung['provider']}:{core._harness_mid(rung)}@{effort}"
             return target, f"{model['id']}@{effort}" if allowed else model["id"]
     return None
@@ -302,7 +371,7 @@ def _record_switch(core, a, assets, now, repo, path, entry, target):
                               preserve=("assets", "catalog", "ledger"))
 
 
-def _no_target(core, catalog, assets, avail, now, cur_sc, here, notes, action, emergency_target, target):
+def _no_target(core, catalog, assets, avail, now, cur_sc, here, notes, action, emergency_target, target, skipped_notes=()):
     core._print_notes([note for note in notes if "capacity backoff (" not in note])
     capacity = core._sibling_module("orch_capacity")
     ends = [end for pair in avail if (end := capacity.remaining(core, assets, catalog, pair, now))]
@@ -316,6 +385,7 @@ def _no_target(core, catalog, assets, avail, now, cur_sc, here, notes, action, e
     elif ask := emergency_target(avail):
         action(_emergency_route(*ask, target=target))
     else:
+        core._print_notes(skipped_notes)
         action(f"no non-emergency escalation; keep {here}")
         return 2
     return 3
@@ -339,6 +409,7 @@ def _finish_escalation(*, core, a, inputs, catalog, assets, floors, now, role, c
     here = inputs.here
     cur_sc = inputs.cur_sc
     rerun = "; once approved, rerun this escalate with --approved --to "
+    skipped_notes = []
     if approved_offer:
         target = approved_offer
         cross = role == "orchestrator" and target["provider"].casefold() != cur[0].casefold()
@@ -347,12 +418,14 @@ def _finish_escalation(*, core, a, inputs, catalog, assets, floors, now, role, c
                                   complexity=core._opt_str(a, "complexity"), risk=core._opt_str(a, "risk"))
         if role == "orchestrator":
             target, cross, notes = _orchestrator_escalation(core, catalog, assets, avail, floors, coord, now, cur, m_cur, cur_sc, ctx=ctx)
-            emergency_target = partial(_orchestrator_emergency, core, ctx, floors, inputs)
+            emergency_target = partial(_orchestrator_emergency, core, ctx, floors, inputs,
+                                       in_pace_avail=avail, skipped_notes=skipped_notes)
             if cause == "findings" and cur_sc is not None and (target is None or cross):
                 own = [pair for pair in avail if core.norm(pair.partition(":")[0]) == core.norm(cur[0])]
                 if ask := emergency_target(own):
                     action(_emergency_route(*ask, target=coordinator))
                     return 3
+                core._print_notes(skipped_notes)
                 action(f"no same-provider rung above {here}: continue on it "
                         "(the findings trigger asks for a provider switch only when the user requests one)")
                 return 0
@@ -361,7 +434,9 @@ def _finish_escalation(*, core, a, inputs, catalog, assets, floors, now, role, c
             notes = [] if target else core.rank_candidates(
                 avail, ctx, floor=floors[tier], floors=floors, emergency="exclude",
             )[1]
-            emergency_target = partial(_emergency_higher, core, catalog, assets, now, cur, m_cur, cur_sc, exclude_model=impl)
+            emergency_target = partial(_emergency_higher, core, catalog, assets, now, cur, m_cur, cur_sc,
+                                       exclude_model=impl, floor=floors[tier], floors=floors, ctx=ctx,
+                                       in_pace_avail=avail, skipped_notes=skipped_notes)
         if target:
             to_sc = _rung_score(target["model"], target["effort"])
             assert to_sc is not None and (to_sc > cur_sc if cur_sc is not None else target["model"]["id"] == m_cur["id"]
@@ -372,7 +447,8 @@ def _finish_escalation(*, core, a, inputs, catalog, assets, floors, now, role, c
                 action(routing.approval(coordinator, f"approve provider switch to {core._cand_ref(target)}", "stay on the current provider") + f"; after approval rerun escalate --approved --to {target_canon}" if coordinator else original)
                 return 3
         else:
-            return _no_target(core, catalog, assets, avail, now, cur_sc, here, notes, action, emergency_target, coordinator)
+            return _no_target(core, catalog, assets, avail, now, cur_sc, here, notes, action, emergency_target, coordinator,
+                              skipped_notes=skipped_notes)
     target_ref = core._cand_ref(target)
     target_canon = core._canon_pme(f"{target['pair']}@{target['effort']}", catalog)
     if target["service_tier"] != "default" or core._has_conditional_fast_grant(assets, target["provider"]):

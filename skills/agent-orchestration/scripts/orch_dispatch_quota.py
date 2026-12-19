@@ -10,6 +10,12 @@ PACE_MIN_USED = 25
 PACE_MARGIN = 1.5
 
 
+DEFAULT_PACE_AWARE = True
+
+
+DEFAULT_PACE_MARGIN_PCT = 10
+
+
 SHORT_RESET_WAIT = timedelta(minutes=90)
 
 
@@ -198,6 +204,64 @@ def _pacing_windows(core, p, g):
         for window in _sampled_windows(scope) or [scope]:
             if not window.get("informational"):
                 yield scope, window
+
+
+def pace_aware_settings(core, assets):
+    enabled = core._preference(assets, "select.pace_aware", DEFAULT_PACE_AWARE)
+    margin = core._preference(assets, "select.pace_margin_pct", DEFAULT_PACE_MARGIN_PCT)
+    nonnegative_number = core._sibling_module("orch_quota_pacing").nonnegative_number
+    return (
+        enabled if isinstance(enabled, bool) else DEFAULT_PACE_AWARE,
+        margin if nonnegative_number(margin, 100) else DEFAULT_PACE_MARGIN_PCT,
+    )
+
+
+def pace_preference_fields(core, assets):
+    nonnegative_number = core._sibling_module("orch_quota_pacing").nonnegative_number
+    return (
+        ("select.pace_aware", core._preference(assets, "select.pace_aware"), core._BOOL, "boolean"),
+        ("select.pace_margin_pct", core._preference(assets, "select.pace_margin_pct"),
+         lambda value: nonnegative_number(value, 100), "number from 0 to 100"),
+    )
+
+
+def window_pace_state(core, p, g, now, *, margin_pct=DEFAULT_PACE_MARGIN_PCT):
+    """Return `(over_pace_info, has_valid_reading)` using additive `used_percent - elapsed_pct > margin_pct`."""
+    if not p or p.get("manual_reset") is True or p.get("pay_per_use"):
+        return None, False
+    worst = None
+    valid = False
+    for scope, w in _pacing_windows(core, p, g):
+        if scope.get("unprobed"):
+            continue
+        used = _window_usage(w)
+        label = w.get("window")
+        reset = core.parse_time(w.get("resets_at"), now)
+        duration = _window_seconds(label, reset)
+        observed = core.parse_time(w.get("observed_at", scope.get("observed_at")), now)
+        if not duration or not reset or not observed or used is None:
+            continue
+        remaining = reset.timestamp() - now.timestamp()
+        window_start = reset.timestamp() - duration
+        if remaining <= 0 or not window_start <= observed.timestamp() <= now.timestamp():
+            continue
+        valid = True
+        elapsed_pct = 100 * (duration - remaining) / duration
+        excess = used - elapsed_pct
+        if excess > margin_pct and (worst is None or excess > worst["excess"]):
+            worst = {
+                "window": label,
+                "used_percent": used,
+                "elapsed_pct": elapsed_pct,
+                "excess": excess,
+                "margin_pct": margin_pct,
+            }
+    return worst, valid
+
+
+def window_over_pace(core, p, g, now, *, margin_pct=DEFAULT_PACE_MARGIN_PCT):
+    """Return the worst active window exceeding elapsed share by more than `margin_pct`, or None."""
+    return window_pace_state(core, p, g, now, margin_pct=margin_pct)[0]
 
 
 def _quota_pace(core, p, g, now):

@@ -371,6 +371,61 @@ class TestQuotaPace(unittest.TestCase):
         self.assertIn("action: queue only this step until 2026-11-20T21:32:00+00:00 (short quota reset for provider-c)", out)
         self.assertEqual(orch.load_file(self.assets)["providers"][2]["groups"], [group])
 
+    def test_pace_aware_preferences_validated_by_check(self):
+        for prefs, want_rc in (
+            ({"select": {"pace_aware": True, "pace_margin_pct": 0}}, 0),
+            ({"select": {"pace_aware": False, "pace_margin_pct": 100}}, 0),
+            ({"select": {"pace_aware": True, "pace_margin_pct": 10.5}}, 0),
+            ({"select": {"pace_aware": "yes"}}, 1),
+            ({"select": {"pace_margin_pct": -1}}, 1),
+            ({"select": {"pace_margin_pct": 101}}, 1),
+            ({"select": {"pace_margin_pct": True}}, 1),
+        ):
+            with self.subTest(prefs=prefs):
+                _write(self.assets, f"version: 1\npreferences: {json.dumps(prefs)}\nproviders: []\n")
+                a = orch.build_parser().parse_args(["check", "--assets", self.assets, "--now", self.NOW])
+                rc, out = _run(orch.check, a)
+                self.assertEqual(rc, want_rc, out)
+
+    def test_over_pace_87_96_weekly_prefers_in_pace_pool_and_respects_pace_aware_flag(self):
+        reset_7d = "2026-11-22T21:00:00Z"
+        for used in (87, 96):
+            over = {"id": "provider-a", "policy": "normal", "status": "ok",
+                    "window": "7d", "used_percent": used, "resets_at": reset_7d, "observed_at": self.NOW}
+            in_pace = {"id": "provider-b", "policy": "normal", "status": "ok",
+                       "window": "7d", "used_percent": 40, "resets_at": reset_7d, "observed_at": self.NOW}
+            with self.subTest(used=used, pace_aware=True):
+                rc, out = self.select(over, in_pace, pairs=[f"provider-a:{self.MODEL}", f"provider-b:{self.MODEL}"],
+                                      preferences={"select": {"pace_aware": True, "pace_margin_pct": 10},
+                                                   "low_threshold": 98})
+                self.assertEqual(rc, 0, out)
+                self.assertIn("advisory: quota pacing preferred provider-b:", out)
+                self.assertIn("action: dispatch provider-b/", out)
+            with self.subTest(used=used, pace_aware=False):
+                rc, out = self.select(over, in_pace, pairs=[f"provider-a:{self.MODEL}", f"provider-b:{self.MODEL}"],
+                                      preferences={"select": {"pace_aware": False, "pace_margin_pct": 10},
+                                                   "low_threshold": 98})
+                self.assertEqual(rc, 0, out)
+                self.assertNotIn("advisory: quota pacing ", out)
+                self.assertIn("action: dispatch provider-a/", out)
+
+    def test_pace_margin_pct_boundary_at_vs_above_margin(self):
+        reset_10d = "2026-11-25T21:00:00Z"
+        in_pace = {"id": "provider-b", "policy": "normal", "status": "ok",
+                   "window": "10d", "used_percent": 40, "resets_at": reset_10d, "observed_at": self.NOW}
+        for used, expect_provider in ((60, "provider-a"), (60.1, "provider-b")):
+            with self.subTest(used=used):
+                cand_a = {"id": "provider-a", "policy": "normal", "status": "ok",
+                          "window": "10d", "used_percent": used, "resets_at": reset_10d, "observed_at": self.NOW}
+                rc, out = self.select(cand_a, in_pace, pairs=[f"provider-a:{self.MODEL}", f"provider-b:{self.MODEL}"],
+                                      preferences={"select": {"pace_aware": True, "pace_margin_pct": 10}})
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"action: dispatch {expect_provider}/", out)
+                if expect_provider == "provider-b":
+                    self.assertIn("advisory: quota pacing preferred provider-b:", out)
+                else:
+                    self.assertNotIn("advisory: quota pacing ", out)
+
 
 class TestAuditBlocking(unittest.TestCase):
     """Red→green repros for the cross-family scenario audit of v0.5.0 (blocking items 1-7)."""

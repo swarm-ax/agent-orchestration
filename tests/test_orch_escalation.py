@@ -517,3 +517,44 @@ class TestEscalationCli(_OrchCliFixture):
         out = self.esc("antigravity:gemini-3-8-flash@none", "antigravity:gemini-3-8-flash", "--implementer",
                        "claude:claude-opus-5-5", role="reviewer", complexity="hard", risk="high")
         self.assertIn("-> antigravity/gemini-3-8-flash @ low", out)
+
+    def test_emergency_proposal_blocked_on_over_pace_pool_when_in_pace_meets_floor(self):
+        reset_7d = "2026-11-22T21:00:00Z"
+        providers = (
+            "providers:\n"
+            "  - id: claude\n    status: ok\n    window: 7d\n    used_percent: 96\n"
+            f"    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"
+            "  - id: codex\n    status: ok\n    window: 7d\n    used_percent: 30\n"
+            f"    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"
+        )
+        self.write_assets("  low_threshold: 98\n", providers=providers)
+        out = self.esc("claude:claude-opus-5-5@xhigh", "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+                       complexity="hard", risk="medium", want=2)
+        self.assertIn("skipped emergency proposal on over-pace pool claude", out)
+        self.assertIn("no non-emergency escalation; keep claude/claude-opus-5-5 @ xhigh", out)
+
+        self.write_assets("  low_threshold: 98\n  select: {pace_aware: false}\n", providers=providers)
+        out = self.esc("claude:claude-opus-5-5@xhigh", "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+                       complexity="hard", risk="medium", want=3)
+        self.assertIn("ask the user once (only emergency models or efforts are higher: claude:claude-opus-5-5@max)", out)
+
+    def test_emergency_proposal_falls_back_when_no_in_pace_candidate_meets_floor(self):
+        reset_7d = "2026-11-22T21:00:00Z"
+        cases = (
+            ("codex:gpt-6-2-sol", "  - id: codex\n    status: exhausted\n    exhausted_until: 2026-11-28T00:00:00+00:00\n"),
+            ("codex:gpt-6-2-sol", f"  - id: codex\n    status: ok\n    window: 7d\n    used_percent: 90\n    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"),
+            ("codex:gpt-6-luna", f"  - id: codex\n    status: ok\n    window: 7d\n    used_percent: 20\n    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"),
+            ("codex:gpt-6-2-sol", "  - id: codex\n    pay_per_use: true\n"),
+        )
+        for other_offer, other_pool in cases:
+            with self.subTest(other_offer=other_offer, other_pool=other_pool.strip().splitlines()[1]):
+                providers = (
+                    "providers:\n"
+                    "  - id: claude\n    status: ok\n    window: 7d\n    used_percent: 96\n"
+                    f"    resets_at: {reset_7d}\n    observed_at: 2026-11-20T21:00:00Z\n"
+                    + other_pool
+                )
+                self.write_assets("  low_threshold: 98\n", providers=providers)
+                out = self.esc("claude:claude-opus-5-5@xhigh", f"claude:claude-opus-5-5,{other_offer}",
+                               complexity="hard", risk="medium", want=3)
+                self.assertIn("ask the user once (only emergency models or efforts are higher: claude:claude-opus-5-5@max)", out)
