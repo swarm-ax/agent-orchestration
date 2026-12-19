@@ -7,7 +7,7 @@ Automatic probes (`scripts/orch.py probe`) maintain usage percentages and reset 
 | "I cancelled X" / "X ends on `<date>`" | `policy: ending`, `renews: <date>` |
 | "X is use-it-or-lose-it" | `policy: spend-first` |
 | "I added provider Y" | add entry with discovery `id` and optional `probe:` config |
-| "the harness rejects an effort on X" | Set X’s `providers[].efforts` (or `providers[].model_efforts[<model>]` on a multi-model instance; default: catalog-rated efforts, precedence: per-model > instance > catalog). Selection skips an offer when its offered set alone prevents reaching the tier. |
+| "the harness rejects an effort on X" | Set X’s `providers[].model_efforts[<model>]` (or `providers[].efforts` on a single-model instance; default: catalog-rated efforts, precedence: per-model > instance > catalog; exact catalog ID wins and ambiguous aliases are skipped). Selection skips an offer when its offered set alone prevents reaching the tier. |
 | "stop using provider Z" | Set the provider's `policy: avoid` or remove its entry. |
 | "stop using model Z everywhere" | Add its catalog ID or alias to base `preferences.models.avoid` (default `[]`). |
 | "keep pay-per-use off" (default) | mark billed-per-token entries `pay_per_use: true`, `policy: avoid` |

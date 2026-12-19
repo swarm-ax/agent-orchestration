@@ -1,7 +1,6 @@
 providers:
   - id: pool-m
     policy: normal
-    efforts: [low, medium, high]
     model_efforts:
       model-alpha: [low, medium, high]
       model-beta: [low, medium, high, xhigh]

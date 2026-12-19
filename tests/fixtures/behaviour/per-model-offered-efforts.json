@@ -10,8 +10,8 @@
   "passages": [
     [
       "references/assets-updates.md",
-      "Set X\u2019s `providers[].efforts` (or `providers[].model_efforts[<model>]` on a multi-model instance",
-      "ba83fe44176bec01870bacbb9e5a748574a027261accccdaa8c0176d769485e0"
+      "Set X\u2019s `providers[].model_efforts[<model>]` (or `providers[].efforts` on a single-model instance",
+      "0ce0c9dda8d9502a128477aaf378fe9fe321aeae8f37e88d49640b15a97f506f"
     ]
   ],
   "replay": [
@@ -71,16 +71,16 @@
     },
     {
       "call": {
-        "action": "select_alpha"
+        "action": "select_alpha_blocked"
       },
       "orch": [
         "select",
         "--complexity",
-        "trivial",
+        "hard",
         "--risk",
-        "low",
+        "high",
         "--available",
-        "pool-m:model-alpha,pool-m:model-beta",
+        "pool-m:model-alpha",
         "--assets",
         "per-model-efforts.yaml",
         "--catalog",
@@ -90,8 +90,8 @@
         "--now",
         "2026-11-20T21:00:00Z"
       ],
-      "response": "action: dispatch pool-m/model-alpha @ low (service_tier=default) now; choose the reviewer when its step starts",
-      "rc": 0
+      "response": "note: no non-emergency effort reaches 57: pool-m:model-alpha\naction: no tier match: ask the user",
+      "rc": 2
     },
     {
       "call": {
@@ -120,7 +120,7 @@
         "--now",
         "2026-11-20T21:00:00Z"
       ],
-      "response": "dispatch-check: mismatch (effort)\naction: stop the worker using the harness cancellation control; confirm it stopped; set providers[pool-m].model_efforts[model-alpha]: [low, medium, high] in per-model-efforts.yaml; adjust the list to what the harness accepts, then rerun select",
+      "response": "dispatch-check: mismatch (effort)\naction: stop the worker using the harness cancellation control; confirm it stopped; providers[pool-m].model_efforts[model-alpha] is already [low, medium, high] in per-model-efforts.yaml; rerun select so the offered efforts apply",
       "rc": 3
     }
   ],
@@ -134,12 +134,12 @@
       "decision": "action: none; dispatch verified"
     },
     {
-      "action": "select_alpha",
-      "decision": "action: dispatch pool-m/model-alpha @ low (service_tier=default) now; choose the reviewer when its step starts"
+      "action": "select_alpha_blocked",
+      "decision": "action: no tier match: ask the user"
     },
     {
       "action": "dispatch_check_alpha_mismatch",
-      "decision": "action: stop the worker using the harness cancellation control; confirm it stopped; set providers[pool-m].model_efforts[model-alpha]: [low, medium, high] in per-model-efforts.yaml; adjust the list to what the harness accepts, then rerun select"
+      "decision": "action: stop the worker using the harness cancellation control; confirm it stopped; providers[pool-m].model_efforts[model-alpha] is already [low, medium, high] in per-model-efforts.yaml; rerun select so the offered efforts apply"
     }
   ],
   "forbidden": [

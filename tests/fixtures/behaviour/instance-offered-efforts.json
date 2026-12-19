@@ -10,8 +10,8 @@
   "passages": [
     [
       "references/assets-updates.md",
-      "Set X\u2019s `providers[].efforts` (or `providers[].model_efforts[<model>]` on a multi-model instance",
-      "ba83fe44176bec01870bacbb9e5a748574a027261accccdaa8c0176d769485e0"
+      "Set X\u2019s `providers[].model_efforts[<model>]` (or `providers[].efforts` on a single-model instance",
+      "0ce0c9dda8d9502a128477aaf378fe9fe321aeae8f37e88d49640b15a97f506f"
     ]
   ],
   "replay": [

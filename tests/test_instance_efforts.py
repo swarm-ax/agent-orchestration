@@ -60,12 +60,16 @@ class InstanceEffortsTests(unittest.TestCase):
         for declaration in ('', ', efforts: [low, medium, high, xhigh]'):
             self.assets.write_text('providers: [{id: pool-a' + declaration + '}]\n')
             result = self.cli(*args, '--expected', 'pool-a:engine-a@xhigh', '--effort', 'high')
-            self.assertIn('efforts: [low, medium, high]', result.stdout)
+            self.assertIn('providers[pool-a].model_efforts[engine-a]: [low, medium, high]', result.stdout)
             self.assertIn('adjust the list to what the harness accepts', result.stdout)
             self.assertNotIn('redispatch', result.stdout)
             reverse = self.cli(*args, '--expected', 'pool-a:engine-a@high', '--effort', 'xhigh')
             self.assertIn('redispatch', reverse.stdout)
             self.assertNotIn('adjust the list', reverse.stdout)
+        self.assets.write_text('providers: [{id: pool-a, efforts: [low, medium, high, xhigh], groups: [{name: g, models: [engine-a]}]}]\n')
+        single = self.cli(*args, '--expected', 'pool-a:engine-a@xhigh', '--effort', 'high')
+        self.assertIn('providers[pool-a].efforts: [low, medium, high]', single.stdout)
+        self.assertIn('adjust the list to what the harness accepts', single.stdout)
 
     def test_reviewer_implementer_baseline_respects_instance(self):
         self.catalog.write_text(self.catalog.read_text().replace('high: 45', 'high: 65'))
@@ -94,7 +98,7 @@ class InstanceEffortsTests(unittest.TestCase):
         self.assertIn("medium", result.stdout)
 
     def test_mismatch_names_edit_and_validation(self):
-        self.assets.write_text('providers: [{id: pool-a, efforts: [low, medium, high]}]\n')
+        self.assets.write_text('providers: [{id: pool-a, efforts: [low, medium, high], groups: [{name: g, models: [engine-a]}]}]\n')
         result = self.cli('dispatch-check', '--ref', 'item', '--expected', 'pool-a:engine-a@xhigh', '--provider', 'pool-a', '--model', 'engine-a', '--effort', 'high', '--service-tier', 'default')
         self.assertEqual(result.returncode, 3, result.stdout)
         self.assertIn('providers[pool-a].efforts', result.stdout)
@@ -313,3 +317,246 @@ class PerModelEffortsTests(unittest.TestCase):
         warn_dup = self.cli('check')
         self.assertEqual(warn_dup.returncode, 0, warn_dup.stdout)
         self.assertIn('multiple entries', warn_dup.stdout)
+
+    def test_dispatch_check_defaults_to_model_efforts_and_single_candidate_receipt(self):
+        self.assets.write_text('providers: [{id: pool-m, policy: spend-first}]\n')
+        plain = self.cli('dispatch-check', '--ref', 'item', '--expected', 'pool-m:engine-a@xhigh',
+                         '--provider', 'pool-m', '--model', 'engine-a', '--effort', 'high', '--service-tier', 'default')
+        self.assertEqual(plain.returncode, 3, plain.stdout)
+        self.assertIn('providers[pool-m].model_efforts[engine-a]: [low, medium, high]', plain.stdout)
+        self.assertNotIn('providers[pool-m].efforts', plain.stdout)
+
+        sel = self.cli('select', '--role', 'reviewer', '--implementer', 'pool-m:engine-b',
+                       '--complexity', 'hard', '--risk', 'high', '--ref', 'r1', '--run-id', 'rr1',
+                       '--repo', 'example/repo', '--available', 'pool-m:engine-a,pool-m:engine-c')
+        self.assertEqual(sel.returncode, 0, sel.stdout + sel.stderr)
+        res = self.cli('dispatch-check', '--ref', 'r1', '--selection', 'rr1',
+                       '--provider', 'pool-m', '--model', 'engine-a', '--effort', 'high', '--service-tier', 'default')
+        self.assertEqual(res.returncode, 3, res.stdout)
+        self.assertIn('providers[pool-m].model_efforts[engine-a]: [low, medium, high]', res.stdout)
+        self.assertNotIn('providers[pool-m].efforts', res.stdout)
+
+    def test_dispatch_check_intersects_per_model_list_and_avoids_snapshot_loop(self):
+        self.assets.write_text(
+            'providers:\n'
+            '  - id: pool-m\n'
+            '    model_efforts:\n'
+            '      engine-a: [low, high, xhigh]\n'
+            '      engine-b: [low]\n'
+        )
+        res = self.cli('dispatch-check', '--ref', 'm14', '--expected', 'pool-m:engine-a@xhigh',
+                       '--provider', 'pool-m', '--model', 'engine-a', '--effort', 'high', '--service-tier', 'default')
+        self.assertEqual(res.returncode, 3, res.stdout)
+        self.assertIn('providers[pool-m].model_efforts[engine-a]: [low, high]', res.stdout)
+
+        self.assets.write_text(
+            'providers:\n'
+            '  - id: pool-m\n'
+            '    model_efforts:\n'
+            '      engine-a-20261101: [low, medium, high]\n'
+        )
+        sel = self.cli('select', '--complexity', 'hard', '--risk', 'high', '--available', 'pool-m:engine-a')
+        self.assertIn('pool-m/engine-a @ xhigh', sel.stdout)
+        dc = self.cli('dispatch-check', '--ref', 'snap', '--expected', 'pool-m:engine-a@xhigh',
+                      '--provider', 'pool-m', '--model', 'engine-a', '--effort', 'high', '--service-tier', 'default')
+        self.assertEqual(dc.returncode, 3, dc.stdout)
+        self.assertIn('set providers[pool-m].model_efforts[engine-a]: [low, medium, high]', dc.stdout)
+        self.assertNotIn('engine-a-20261101', dc.stdout)
+
+        self.assets.write_text(
+            'providers:\n'
+            '  - id: pool-m\n'
+            '    model_efforts:\n'
+            '      engine-a: [low, medium, high]\n'
+        )
+        already = self.cli('dispatch-check', '--ref', 'same', '--expected', 'pool-m:engine-a@xhigh',
+                           '--provider', 'pool-m', '--model', 'engine-a', '--effort', 'high', '--service-tier', 'default')
+        self.assertEqual(already.returncode, 3, already.stdout)
+        self.assertIn('is already [low, medium, high]', already.stdout)
+
+    def test_exact_catalog_id_wins_and_ambiguous_aliases_are_skipped(self):
+        assets_mod = orch._assets
+        catalog = {
+            'models': [
+                {'id': 'engine-a', 'name': 'Engine A', 'aliases': ['engine.alpha', 'shared-alias'],
+                 'family': 'family-a', 'rating': 'rated', 'cost': 'cheap', 'scores': {'low': 25, 'high': 60}},
+                {'id': 'engine-b', 'name': 'Engine B', 'aliases': ['shared-alias'],
+                 'family': 'family-b', 'rating': 'rated', 'cost': 'normal', 'scores': {'low': 25, 'high': 60}},
+            ]
+        }
+        resolve = orch._catalog_model_resolver(catalog)
+        pool_dup = {'id': 'pool-m', 'model_efforts': {'engine.alpha': ['low', 'medium'], 'engine-a': ['low']}}
+        m_a = catalog['models'][0]
+        m_b = catalog['models'][1]
+        self.assertEqual(assets_mod.model_efforts_entry(pool_dup, mid='engine.alpha', model_obj=m_a, resolve=resolve), ('engine-a', ['low']))
+        self.assertEqual(assets_mod.model_efforts_entry(pool_dup, mid=None, model_obj=m_a, resolve=resolve), ('engine-a', ['low']))
+
+        pool_amb = {'id': 'pool-m', 'model_efforts': {'shared-alias': ['low']}}
+        self.assertEqual(assets_mod.model_efforts_entry(pool_amb, mid='shared-alias', model_obj=m_a, resolve=resolve), (None, None))
+        self.assertEqual(assets_mod.model_efforts_entry(pool_amb, mid='engine-a', model_obj=m_a, resolve=resolve), (None, None))
+        self.assertEqual(assets_mod.model_efforts_entry(pool_amb, mid='engine-b', model_obj=m_b, resolve=resolve), (None, None))
+
+        pool_pfx = {'id': 'pool-m', 'model_efforts': {'pool-m:engine-a': ['low']}}
+        self.assertEqual(assets_mod.model_efforts_entry(pool_pfx, mid=None, model_obj=m_a, catalog=catalog), ('pool-m:engine-a', ['low']))
+
+    def test_reviewer_launch_orchestrator_escalate_exhaust_and_quota_call_sites(self):
+        cat_text = (
+            'index_versions:\n'
+            '  aa-v5: {name: AA, url: https://example.invalid, retrieved: 2026-11-20}\n'
+            'models:\n'
+            '  - id: engine-a\n'
+            '    name: Engine A\n'
+            '    family: family-a\n'
+            '    rating: rated\n'
+            '    source: aa-v5\n'
+            '    cost: normal\n'
+            '    scores: {low: 25, medium: 35, high: 55, xhigh: 85}\n'
+            '  - id: engine-b\n'
+            '    name: Engine B\n'
+            '    family: family-b\n'
+            '    rating: rated\n'
+            '    source: aa-v5\n'
+            '    cost: normal\n'
+            '    scores: {low: 25, medium: 40, high: 55, xhigh: 85}\n'
+            '  - id: unscored-e\n'
+            '    name: Unscored E\n'
+            '    family: family-c\n'
+            '    rating: unrated\n'
+            '    cost: emergency\n'
+        )
+        self.catalog.write_text(cat_text)
+        brief = self.root / 'brief.md'
+        brief.write_text('Review the change.\n')
+        spec = self.root / 'rev.launch.yaml'
+        spec.write_text(
+            'role: reviewer\n'
+            'brief: brief.md\n'
+            'implementer: pool-m:engine-a\n'
+            'rubric: {size: 2, uncertainty: 1, deps: 1, consequences: 2, verification: 0, coordination: 0}\n'
+            'available: [pool-b:engine-b, pool-ex:engine-b]\n'
+        )
+        self.assets.write_text(
+            'preferences: {below_tier: proceed}\n'
+            'providers:\n'
+            '  - id: pool-m\n'
+            '    model_efforts:\n'
+            '      unprefixed-other: [low]\n'
+            '      custom/engine-a: [low, medium]\n'
+            '  - id: pool-b\n'
+            '    effort_key: effort\n'
+            '  - id: pool-ex\n'
+            '    status: exhausted\n'
+            '    exhausted_until: 2026-11-21T21:00:00Z\n'
+        )
+        rev_capped = self.cli('select', '--role', 'reviewer', '--implementer', 'pool-m:engine-a',
+                              '--complexity', 'hard', '--risk', 'high', '--available', 'pool-b:engine-b,pool-ex:engine-b')
+        self.assertEqual(rev_capped.returncode, 0, rev_capped.stdout + rev_capped.stderr)
+        launch_capped = self.cli('launch', str(spec), '--no-probe')
+        self.assertEqual(launch_capped.returncode, 0, launch_capped.stdout + launch_capped.stderr)
+
+        cat_low = cat_text.replace(
+            '    scores: {low: 25, medium: 40, high: 55, xhigh: 85}\n',
+            '    scores: {low: 25, medium: 40, high: 45, xhigh: 45}\n'
+            '  - id: engine-r\n'
+            '    name: Engine R\n'
+            '    family: family-r\n'
+            '    rating: rated\n'
+            '    source: aa-v5\n'
+            '    cost: normal\n'
+            '    scores: {high: 70}\n',
+        )
+        self.catalog.write_text(cat_low)
+        spec.write_text(
+            'role: reviewer\n'
+            'brief: brief.md\n'
+            'implementer: pool-m:engine-a\n'
+            'rubric: {size: 2, uncertainty: 1, deps: 1, consequences: 2, verification: 0, coordination: 0}\n'
+            'available: [pool-b:engine-b, pool-ex:engine-r]\n'
+        )
+        self.assets.write_text(
+            'preferences: {below_tier: proceed}\n'
+            'providers:\n'
+            '  - id: pool-m\n'
+            '    model_efforts:\n'
+            '      custom/engine-a: [low, medium]\n'
+            '  - id: pool-b\n'
+            '    effort_key: effort\n'
+            '  - id: pool-ex\n'
+            '    status: exhausted\n'
+            '    exhausted_until: 2026-11-21T21:00:00Z\n'
+        )
+        rev_below = self.cli('select', '--role', 'reviewer', '--implementer', 'pool-m:engine-a',
+                             '--complexity', 'hard', '--risk', 'high', '--available', 'pool-b:engine-b,pool-ex:engine-r')
+        self.assertEqual(rev_below.returncode, 4, rev_below.stdout)
+        self.assertIn('hold the review until', rev_below.stdout)
+        launch_below = self.cli('launch', str(spec), '--no-probe')
+        self.assertEqual(launch_below.returncode, 3, launch_below.stdout)
+        self.assertIn('launch only resolves a dispatchable model', launch_below.stdout)
+
+        self.assets.write_text(
+            'preferences: {below_tier: proceed}\n'
+            'providers: [{id: pool-m}, {id: pool-b, effort_key: effort}, {id: pool-ex, status: exhausted, exhausted_until: 2026-11-21T21:00:00Z}]\n'
+        )
+        rev_not_below = self.cli('select', '--role', 'reviewer', '--implementer', 'pool-m:engine-a',
+                                 '--complexity', 'hard', '--risk', 'high', '--available', 'pool-b:engine-b,pool-ex:engine-r')
+        self.assertEqual(rev_not_below.returncode, 0, rev_not_below.stdout)
+        self.assertIn('dispatch reviewer pool-b/engine-b', rev_not_below.stdout)
+        launch_not_below = self.cli('launch', str(spec), '--no-probe')
+        self.assertEqual(launch_not_below.returncode, 0, launch_not_below.stdout)
+        self.assertIn('pool-b:engine-b@high', launch_not_below.stdout)
+
+        self.catalog.write_text(cat_text)
+        self.assets.write_text(
+            'preferences: {orchestrator: {phase_effort: on}}\n'
+            'providers:\n'
+            '  - id: pool-m\n'
+            '    model_efforts:\n'
+            '      custom/engine-a: [low, medium]\n'
+        )
+        orch_capped = self.cli('select', '--role', 'orchestrator', '--coordination', '0',
+                               '--phase', 'review', '--current', 'pool-m:engine-a@medium',
+                               '--available', 'pool-m:engine-a')
+        self.assertEqual(orch_capped.returncode, 0, orch_capped.stdout + orch_capped.stderr)
+        self.assertIn('phase effort: review -> pool-m/engine-a @ medium', orch_capped.stdout)
+
+        now = datetime(2026, 11, 20, tzinfo=timezone.utc)
+        catalog = orch.load_catalog_with_local(str(self.catalog), str(self.assets))
+        unscored = catalog['models'][2]
+        m_a = catalog['models'][0]
+        self.assertIsNone(orch_escalation._emergency_higher(
+            orch, catalog, {'providers': [{'id': 'pool-m', 'model_efforts': {'unscored-e': ['low', 'medium']}}]},
+            now, ('pool-m', 'engine-a', 'medium'), m_a, 35, ['pool-m:unscored-e'],
+        ))
+        self.assertEqual(
+            orch_escalation._emergency_higher(
+                orch, catalog, {'providers': [{'id': 'pool-m', 'model_efforts': {'engine-a': ['low']}}]},
+                now, ('pool-m', 'engine-a', 'low'), m_a, 25, ['pool-m:unscored-e'],
+            ),
+            ('pool-m:unscored-e@<effort>', unscored['id']),
+        )
+
+        grouped = {
+            'providers': [{
+                'id': 'pool-m',
+                'model_efforts': {'engine-a': ['low', 'medium', 'high'], 'engine-b': ['low', 'medium', 'high', 'xhigh']},
+                'groups': [{'name': 'Group A', 'models': ['engine-a'], 'window': '7d'},
+                           {'name': 'Group B', 'models': ['engine-b'], 'window': '7d'}],
+            }]
+        }
+        self.assertEqual(orch.find_usable_in_assets(catalog, grouped, now, 'provider:pool-m/Group A/T4'), [])
+        self.assertEqual(orch.find_usable_in_assets(catalog, grouped, now, 'provider:pool-m/Group B/T4'), ['pool-m (Group B)'])
+
+        exhausted = {
+            'providers': [{
+                'id': 'pool-m',
+                'status': 'exhausted',
+                'exhausted_until': '2026-11-21T21:00:00Z',
+                'model_efforts': {'engine-a': ['low', 'medium', 'high'], 'engine-b': ['low', 'medium', 'high', 'xhigh']},
+            }]
+        }
+        self.assertEqual(orch._earliest_need_reset(catalog, exhausted, now, 'T4', ['pool-m:engine-a']), (False, None))
+        self.assertTrue(orch._earliest_need_reset(catalog, exhausted, now, 'T4', ['pool-m:engine-b'])[0])
+        self.assertEqual(orch.classify_unmet_preference(catalog, exhausted, ['pool-m:engine-a'], 'T4', 57, now)[0], 'not-offered')
+        self.assertEqual(orch.classify_unmet_preference(catalog, exhausted, ['pool-m:engine-b'], 'T4', 57, now)[0], 'exhausted')
+        self.assertFalse(orch.exhausted_tier_candidates(catalog, exhausted, ['pool-m:engine-a'], 'T4', 57, now)[0])
+        self.assertTrue(orch.exhausted_tier_candidates(catalog, exhausted, ['pool-m:engine-b'], 'T4', 57, now)[0])
