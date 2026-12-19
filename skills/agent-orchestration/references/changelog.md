@@ -1,5 +1,21 @@
 # Orchestrator changelog
 
+## 0.115.0
+
+- Remove discouraged TypeScript lint rules (`import/first`, `import/no-namespace`, `eslint/max-nested-callbacks`, `eslint/max-classes-per-file`) from `engine/.oxlintrc.json` and `swarmready/no-policy-suppression`, relax `import/max-dependencies` from `error` to `warn`, and record the reviewed `.swarmready/config-ratchet/` fragments.
+- Remove Python complexity/statement-count rules (`C901`, `PLR0915`) and their unused `per-file-ignores` entries from `ruff.toml`, keeping `B023` on `tests/test_golden.py` and all bug-catching and file-size rules intact.
+- Reorder compiled launch briefs into cache-aligned Zones A (static per repo/role/harness/policy), B (semi-static per item/batch), and C (dynamic per turn), and suppress `DOC REVIEW` when explicit non-doc `paths` are provided.
+- Add additive `SelectClaimed` v1 telemetry fields (`task_shape` and `quota_reason_mask`) to `engine/contracts/events-v1.json` without changing existing event lines; live Python emission awaits `#1064`.
+- Add language-neutral golden math oracle `engine/contracts/selection-math-v1.json` covering `primal_dual_shadow_price`, `mnar_interval_censored`, `reviewer_defect_complementarity`, and `expiring_surplus_tie_break`, with self-consistency checks in `engine/src/contracts.test.ts`.
+- Normalize short Antigravity `/usage` labels (`Gemini Neon`, `Gemini Hydrogen`, `Gemini Argon`) to their catalog model IDs, and keep `_keep_unprobed_policies()` idempotent so repeated probes never stack ` (unprobed)` suffixes.
+- Calibration: include unreviewed non-high-risk `ok` attempts as interval-censored observations with causal stratum priors via `selection.calibration_unreviewed_ok_weight` (default `0.5`; `0.0` restores exclusion), and reset reverted attempts to `SEVERE` at full weight.
+- Selection history: preserve `model` on compacted `review-round` entries and bump `_SUMMARY_FORMAT` to refresh cached summaries.
+- Ranking: replace raw `reset.timestamp()` ahead of cost class and effort with an expiring-surplus guard, keeping reset timestamps as a tie-break after cost class and effort.
+- Fetch CI run logs from the zip archive endpoint in `tools/ci_weights.py` so `--record-weights-from-ci` works past 30 jobs, and refresh `tools/suite-weights.json` from `validate` run `50539871804`.
+- Selection history: avoid rewriting `.selection-cache.json`, `.backlog-cache.json`, and `.compare-cache.json` on pure read hits (same file identity, offset, and no newly completed lines within `_VERIFY_MAX_AGE_NS`) by returning the cached active summary by identity instead of allocating a copy to bump `read_at_ns` or `reads_since_verification`.
+- Speed up Codex quota probing with reverse-mtime tail-seeking reads, release the forge state cache lock during network lookups with per-repo merge on write, and cache non-plan file stat fingerprints in decision routing.
+- Make `history --calibration --check` walk-forward evaluation incremental (`IncrementalFold`) instead of rebuilding a prefix `Dataset` per timestamp, preserving exact strict cutoff, half-life decay, snapshot/catalog epoch discounting, revert handling, and MNAR unreviewed-`ok` weighting semantics.
+
 ## 0.114.0
 
 - Document brief handoff, target-tool scoping, single-scout, peer-handoff, and unchanged-stall alert rules in `references/brief-template.md` and `references/supervision.md`.
