@@ -136,6 +136,35 @@ def model_group(p, mid, model_obj=None):
     return None
 
 
+def model_efforts_entry(pool, mid=None, model_obj=None, resolve=None, catalog=None):
+    """Return `(matched_key, offered)` from `pool['model_efforts']`, or `(None, None)`."""
+    overrides = (pool or {}).get("model_efforts")
+    if not isinstance(overrides, dict) or not overrides:
+        return None, None
+    raw_mid = mid.strip() if isinstance(mid, str) else None
+    cat_id = model_obj.get("id") if isinstance(model_obj, dict) else None
+    for candidate in (raw_mid, cat_id):
+        if candidate and candidate in overrides:
+            return candidate, overrides[candidate]
+    keys = _model_keys(raw_mid or cat_id or "", model_obj) if (raw_mid or cat_id or model_obj) else set()
+    if keys:
+        for k, v in overrides.items():
+            if isinstance(k, str) and norm(k) in keys:
+                return k, v
+    if resolve is None and catalog is not None and isinstance(model_obj, dict):
+        if any(isinstance(k, str) and (":" in k or "/" in k) for k in overrides):
+            resolve = _catalog_model_resolver(catalog)
+    if resolve is not None and isinstance(model_obj, dict):
+        for k, v in overrides.items():
+            if isinstance(k, str) and resolve(k)[0] == model_obj:
+                return k, v
+    elif keys and catalog is None:
+        for k, v in overrides.items():
+            if isinstance(k, str) and any(norm(sp) in keys for sp in model_spellings(k, "/")):
+                return k, v
+    return None, None
+
+
 def group_model_names(group):
     models = group.get("models") or [group.get("name")]
     return [model for model in models if isinstance(model, str) and model] if isinstance(models, list) else []

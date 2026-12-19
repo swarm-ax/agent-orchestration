@@ -11,11 +11,36 @@ TIER = {
 }
 
 
-def _instance_blocked(core, pool, emerg):
-    offered = pool.get("efforts")
-    if offered is None:
+_NO_OVERRIDE = object()
+_INVALID_EFFORTS = object()
+
+
+def _offered_efforts(core, pool, *, model=None, mid=None, resolve=None, catalog=None):
+    pool = pool or {}
+    if "model_efforts" in pool:
+        overrides = pool["model_efforts"]
+        if not isinstance(overrides, dict):
+            return _INVALID_EFFORTS
+        matched_key, offered = core._assets.model_efforts_entry(
+            pool, mid=mid, model_obj=model, resolve=resolve, catalog=catalog,
+        )
+        if matched_key is not None:
+            return offered
+    if "efforts" in pool:
+        return pool.get("efforts")
+    return _NO_OVERRIDE
+
+
+def _has_effort_override(core, pool, *, model=None, mid=None, resolve=None, catalog=None):
+    return _offered_efforts(core, pool, model=model, mid=mid, resolve=resolve, catalog=catalog) is not _NO_OVERRIDE
+
+
+def _instance_blocked(core, pool, emerg, *, model=None, mid=None, resolve=None, catalog=None):
+    offered = _offered_efforts(core, pool, model=model, mid=mid, resolve=resolve, catalog=catalog)
+    if offered is _NO_OVERRIDE:
         return emerg
-    if (not isinstance(offered, list) or not offered
+    if (offered is _INVALID_EFFORTS
+            or not isinstance(offered, list) or not offered
             or any(not isinstance(e, str) or e.casefold() not in core.EFFORT_ORDER for e in offered)):
         return set(core.EFFORT_ORDER) | emerg
     return (set(core.EFFORT_ORDER) - {e.casefold() for e in offered}) | emerg
@@ -126,9 +151,9 @@ def classify_unmet_preference(core, catalog, assets, available, need, floor, now
         allowed, emerg = core._emergency_access(catalog, assets, m, prov, now)
         if not allowed or m.get("rating") == "unrated":
             continue
-        if not _model_matches_need(core=core, m=m, need=need, emerg=_instance_blocked(core, p, {"max", "ultra"})):
+        if not _model_matches_need(core=core, m=m, need=need, emerg=_instance_blocked(core, p, {"max", "ultra"}, model=m, mid=mid, resolve=resolve)):
             continue
-        if best_effort(core, m, floor, _instance_blocked(core, p, emerg)) is None:
+        if best_effort(core, m, floor, _instance_blocked(core, p, emerg, model=m, mid=mid, resolve=resolve)) is None:
             continue
         if p.get("pay_per_use") or core.model_policy(p, mid, m, avoid=avoid) == "avoid":
             continue
@@ -183,7 +208,7 @@ def exhausted_tier_candidates(
         allowed, emerg = core._emergency_access(catalog, assets, m, prov, now)
         if not allowed or (exclude_coordinator and m.get("coordinator") is True) or m.get("rating") == "unrated":
             continue
-        be = best_effort(core, m, floor, _instance_blocked(core, p, emerg), max_effort=max_effort)
+        be = best_effort(core, m, floor, _instance_blocked(core, p, emerg, model=m, mid=mid, resolve=resolve), max_effort=max_effort)
         if be is None:
             continue
         if p.get("pay_per_use") or core.model_policy(p, mid, m, avoid=avoid) == "avoid":
@@ -200,7 +225,7 @@ def exhausted_tier_candidates(
         policy = core.model_policy(p, mid, m, avoid=avoid)
         pol_rank = core.POLICY.get(policy, 2)
         ui_rank = (0 if "ui-ux-review" in (m.get("strengths") or []) else 1) if ui_primary else 0
-        fam_rank = (0 if _model_matches_need(core=core, m=m, need=pref_fam, emerg=_instance_blocked(core, p, {"max", "ultra"})) else 1) if pref_fam else 0
+        fam_rank = (0 if _model_matches_need(core=core, m=m, need=pref_fam, emerg=_instance_blocked(core, p, {"max", "ultra"}, model=m, mid=mid, resolve=resolve)) else 1) if pref_fam else 0
         key = (
             reset_ts,
             ui_rank,
@@ -349,7 +374,8 @@ def _eligible_offer(core, assets, catalog, resolve, avoid, now, pair, prov, mid,
         return None
     if exclude_family and core.review_family(m) == exclude_family:
         return None
-    return _EligibleOffer(pool=p, group=g, model=m, status=st, suffix_match=suffix_match, blocked_efforts=_instance_blocked(core, p, emerg))
+    return _EligibleOffer(pool=p, group=g, model=m, status=st, suffix_match=suffix_match,
+                          blocked_efforts=_instance_blocked(core, p, emerg, model=m, mid=mid, resolve=resolve))
 
 
 def _candidate_offers(
@@ -390,7 +416,8 @@ def _candidate_offers(
         if offer is None:
             continue
         m = offer.model
-        if (fixed_effort is None and "efforts" in offer.pool and task_floor is not None and floor < task_floor
+        if (fixed_effort is None and _has_effort_override(core, offer.pool, model=m, mid=mid, resolve=resolve)
+                and task_floor is not None and floor < task_floor
                 and best_effort(core, m, task_floor, offer.blocked_efforts, max_effort=max_effort) is None
                 and best_effort(core, m, task_floor,
                                 core._emergency_access(catalog, assets, m, prov, now,

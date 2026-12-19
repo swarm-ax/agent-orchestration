@@ -559,7 +559,10 @@ def _select_launch_offer(core, a, catalog, assets, avail, now, parsed, role, out
         native_review = len(core._review_families(exposed)) == 1
         impl_provider = core._implementer_provider(catalog, parsed["implementer"], avail, rev_impl)
         _, emerg = core._emergency_access(catalog, assets, rev_impl, impl_provider, now)
-        emerg = core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, core._provider_config(assets, impl_provider), emerg)
+        emerg = core._sibling_module("orch_dispatch_candidates")._instance_blocked(
+            core, core._provider_config(assets, impl_provider), emerg,
+            model=rev_impl, catalog=catalog,
+        )
         impl_baseline = core.best_effort(rev_impl, floors[tier], emerg)
         rev_pick, _, meet, notes, _ = core.choose_reviewer(
             catalog=catalog, assets=assets, avail=avail, floors=floors, rt=rev_rt, now=now, impl_model=rev_impl,

@@ -254,6 +254,30 @@ def _print_assets_choice_errors(path, errors):
         print(f"error: {len(errors)} problem(s); action: {action}")
 
 
+def _invalid_efforts(efforts):
+    return (
+        not isinstance(efforts, list)
+        or not efforts
+        or any(not isinstance(e, str) or e.casefold() not in EFFORT_ORDER for e in efforts)
+        or len({e.casefold() for e in efforts}) != len(efforts)
+    )
+
+
+def _provider_efforts_errors(path, key, provider):
+    if "efforts" in provider and _invalid_efforts(provider["efforts"]):
+        yield f"{path}: providers[{key}].efforts: {provider['efforts']!r}; set efforts to a non-empty list of distinct values from {'|'.join(EFFORT_ORDER)}"
+    if "model_efforts" in provider:
+        model_efforts = provider["model_efforts"]
+        if not isinstance(model_efforts, dict):
+            yield f"{path}: providers[{key}].model_efforts: {model_efforts!r}; expected a map of model IDs to non-empty lists of distinct values from {'|'.join(EFFORT_ORDER)}"
+            return
+        for mid, efforts in model_efforts.items():
+            if not isinstance(mid, str) or not mid.strip():
+                yield f"{path}: providers[{key}].model_efforts[{mid!r}]: expected a non-empty model id"
+            elif _invalid_efforts(efforts):
+                yield f"{path}: providers[{key}].model_efforts[{mid}]: {efforts!r}; set efforts to a non-empty list of distinct values from {'|'.join(EFFORT_ORDER)}"
+
+
 def _provider_choice_errors(path, assets, *, tolerate_unreadable_policy=False):
     providers = _map(assets).get("providers")
     if not isinstance(providers, list):
@@ -273,12 +297,7 @@ def _provider_choice_errors(path, assets, *, tolerate_unreadable_policy=False):
                 continue
             if value not in choices:
                 yield f"{path}: providers[{key}].{field}: {value!r} not in {'|'.join(choices)}"
-        if "efforts" in provider:
-            efforts = provider["efforts"]
-            if (not isinstance(efforts, list) or not efforts
-                    or any(not isinstance(e, str) or e.casefold() not in EFFORT_ORDER for e in efforts)
-                    or len({e.casefold() for e in efforts}) != len(efforts)):
-                yield f"{path}: providers[{key}].efforts: {efforts!r}; set efforts to a non-empty list of distinct values from {'|'.join(EFFORT_ORDER)}"
+        yield from _provider_efforts_errors(path, key, provider)
         probe = provider.get("probe")
         if isinstance(probe, dict) and "home" in probe:
             home = probe["home"]
@@ -421,6 +440,7 @@ _resolve_offer_model = _models._resolve_offer_model
 _catalog_family = _models._catalog_family
 _match_catalog_offer = _models._match_catalog_offer
 model_group = _models.model_group
+model_efforts_entry = _models.model_efforts_entry
 group_model_names = _models.group_model_names
 policy_only_group = _models.policy_only_group
 unreadable_groups = _models.unreadable_groups

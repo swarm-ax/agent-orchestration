@@ -280,6 +280,7 @@ providers:
     resets: weekly
   - id: antigravity
     plan: Antigravity subscription
+    # model_efforts: {claude-opus-5-5: [low, medium, high]}  # per-model override > efforts > catalog
     policy: spend-first
     status: ok
     probe: {kind: antigravity}  # home: ~/other-account overrides HOME; default inherits the process HOME

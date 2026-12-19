@@ -428,6 +428,23 @@ def model_policy_notes(core, catalog, assets, path):
                     yield (f"{provider['id']}: policy-only group {group.get('name')!r} overlaps probed group "
                            f"{quota.get('name')!r} by model name or alias; move a global avoid to "
                            f"preferences.models.avoid or remove the overlapping spellings from the policy-only group in {path}")
+        model_efforts = provider.get("model_efforts")
+        if isinstance(model_efforts, dict):
+            seen_models = {}
+            for entry in model_efforts:
+                if not isinstance(entry, str) or not entry.strip():
+                    continue
+                model, ambiguous = resolve(entry)
+                if not model:
+                    reason = "matches multiple catalog models" if ambiguous else "matches no catalog model"
+                    yield (f"providers[{provider.get('id', '?')}].model_efforts entry {entry!r} {reason}; "
+                           f"correct it to a catalog id or alias in {path} if unintended")
+                elif model["id"] in seen_models:
+                    yield (f"providers[{provider.get('id', '?')}].model_efforts has multiple entries "
+                           f"({seen_models[model['id']]!r}, {entry!r}) for catalog model {model['id']!r}; "
+                           f"keep one entry in {path}")
+                else:
+                    seen_models[model["id"]] = entry
 
 
 def _process_preference_errors(core, assets):

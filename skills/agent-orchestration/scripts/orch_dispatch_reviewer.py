@@ -263,7 +263,10 @@ def _eval_select_reviewer(
     ref = core._resume_ref(core._opt_str(a, "ref"), assets_exists)
     impl_provider = core._implementer_provider(catalog, impl_id, avail, m)
     _, emerg = core._emergency_access(catalog, assets, m, impl_provider, now)
-    emerg = core._sibling_module("orch_dispatch_candidates")._instance_blocked(core, core._provider_config(assets, impl_provider), emerg)
+    emerg = core._sibling_module("orch_dispatch_candidates")._instance_blocked(
+        core, core._provider_config(assets, impl_provider), emerg,
+        model=m, catalog=catalog,
+    )
     impl_baseline = core.best_effort(m, floors[tier], emerg)
     detail(f"tier {tier} (>= {floors[tier]}); reviewer tier {rt} (>= {floors[rt]})")
     detail(f"implementer (given): {core.review_family(m)} / {m['id']}" if exposed is None or m in exposed
