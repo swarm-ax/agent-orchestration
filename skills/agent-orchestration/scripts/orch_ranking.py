@@ -69,11 +69,11 @@ def _has_expiring_surplus(row):
     )
 
 
-def _precedence_key(core, row, adjustment, manual_reset, pace_penalty, top_score, reset, *, ui_primary, prefer_family, tier_pacing):
+def _precedence_key(core, row, adjustment, manual_reset, pace_penalty, top_score, reset, *, ui_primary, prefer_family, tier_pacing, pace_aware_pen=False):
     model = row["model"]
     ui_rank = int(ui_primary and "ui-ux-review" not in (model.get("strengths") or []))
     fam_rank = int(bool(prefer_family) and not core._model_matches_need(model, prefer_family, emerg=row.get("blocked_efforts")))
-    low_pen = int((row["status"] == "low" or pace_penalty) and tier_pacing is not None and not manual_reset)
+    low_pen = int((((row["status"] == "low" or pace_penalty) and tier_pacing is not None) or pace_aware_pen) and not manual_reset)
     if row.get("apply_quota_pacing"):
         low_pen = max(low_pen, row["quota_penalty"])
     weak = int(tier_pacing is not None and (model.get("confidence") == "low" or top_score < tier_pacing + 3))
@@ -327,6 +327,42 @@ def _finish_ranking(core, ctx, history, rows, lines, key, order, measured_cost, 
         if not calibrated:
             trial = [next(row for row in trial if (row["pair"], row["effort"]) == (rows[0]["pair"], rows[0]["effort"]))]
         _calibration_note(core, ctx, trial, rows[0], fit, lines)
+    return fit, applied
+
+
+def _pace_aware_advisory(core, advisory_prefix, rows, prior_rows, prior_over, downshifted_map, key, order,
+                         demote_handbacks, ctx, history, measured_cost, fit, applied, *, margin_pct):
+    if not rows or not prior_rows:
+        return None
+    winner = rows[0]
+    if downshifted := downshifted_map.get((winner["pair"], winner["model"]["id"], winner["effort"])):
+        old_e, new_e, over = downshifted
+        return (f"{advisory_prefix}downshifted {winner['pair']} from {old_e} to {new_e} "
+                f"({core._fmt_pct(over['used_percent'])}% used, {over['elapsed_pct']:.0f}% of {over['window']} elapsed, "
+                f"margin {margin_pct:g}%)")
+    if len(rows) < 2 or key is None:
+        return None
+    _apply_superseded_tie_break(ctx.catalog, prior_rows)
+    _ranking_routes(prior_rows)
+    if demote_handbacks:
+        prior_rows.sort(key=lambda row: (row["handback_demoted"], key(row)))
+    else:
+        prior_rows.sort(key=key)
+    if any(sum(row["adjustment"]) != 0 for row in prior_rows):
+        _rank_evidence_bands(prior_rows, key, order, _pacing_tie_margin(core, ctx.assets))
+    if applied:
+        prior_rows, _ = _calibrated_rows(core, ctx, prior_rows, fit, fit.dataset.options, key, order, winner_only=False)
+    elif measured_cost:
+        path, ledger_rows = history
+        _apply_measured_cost(core, ctx.catalog, ctx.assets, ctx.now, ctx.complexity, prior_rows, [], lambda _: None, path, ledger_rows)
+    prior = prior_rows[0]
+    over = prior_over.get((prior["pair"], prior["model"]["id"], prior["effort"], prior["suffix_match"]))
+    if over is not None and (prior["pair"], prior["effort"]) != (winner["pair"], winner["effort"]):
+        return (f"{advisory_prefix}preferred {winner['pair']}@{winner['effort']} over over-pace "
+                f"{prior['pair']}@{prior['effort']} "
+                f"({core._fmt_pct(over['used_percent'])}% used, {over['elapsed_pct']:.0f}% of {over['window']} elapsed, "
+                f"margin {margin_pct:g}%)")
+    return None
 
 
 def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_primary=False, prefer_family=None,
@@ -346,7 +382,11 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
     tier_pacing = effective_floor if effective_floor >= floors.get("T3", core.FLOORS["T3"]) else None
     preferred = prefer_family.strip().lower() if prefer_family else None
     quota_pacing = core._sibling_module("orch_quota_pacing")
+    quota = core._sibling_module("orch_dispatch_quota")
     options = quota_pacing.settings(core, assets)
+    pace_aware, pace_margin_pct = quota.pace_aware_settings(core, assets) if order != "discovery" else (False, quota.DEFAULT_PACE_MARGIN_PCT)
+    fixed_effort = eligibility.get("fixed_effort")
+    max_effort = eligibility.get("max_effort")
     if task_tier is None:
         task_tier = core.TIER.get(ctx.complexity, {}).get(ctx.risk)
         if ctx.role == "reviewer" and task_tier is not None:
@@ -357,15 +397,47 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
     config = (core._sibling_module("orch_calibration").calibration_settings(core, assets)
               if options.mode == "on" and core._preference(assets, "selection.total_max_points") is not None else None)
     emergency_efforts = core._emergency_efforts(catalog)
-    rows = []
+    enriched = []
     for row, manual_reset, pace_penalty, top_score, reset in offers:
-        row["emergency"] = row["model"]["cost"] == "emergency" or row["effort"] in emergency_efforts
+        pool = core._provider_config(assets, row["provider"]) if (pace_aware or options.mode != "legacy") else None
+        group = core.model_group(pool, row["pair"].partition(":")[2], row["model"]) if pool is not None else None
+        is_metered = bool(pool.get("pay_per_use")) if pool is not None else False
+        is_emerg = row["model"]["cost"] == "emergency" or row["effort"] in emergency_efforts
+        over, valid_pace = (
+            quota.window_pace_state(core, pool, group, now, margin_pct=pace_margin_pct)
+            if pace_aware else (None, False)
+        )
+        enriched.append((row, manual_reset, pace_penalty, top_score, reset, pool, group, is_metered, is_emerg, over, valid_pace))
+    has_over_pace = pace_aware and any(
+        over is not None and row["policy"] in ("normal", "preserve") and not manual_reset
+        for row, manual_reset, *_, over, _ in enriched
+    )
+    has_in_pace_peer = has_over_pace and any(
+        not is_emerg and not is_metered and over is None and valid_pace and row["status"] == "ok"
+        for row, *_, is_metered, is_emerg, over, valid_pace in enriched
+    )
+    prior_rows = []
+    prior_over = {}
+    downshifted_map = {}
+    rows = []
+    for row, manual_reset, pace_penalty, top_score, reset, pool, group, is_metered, is_emerg, over, _ in enriched:
+        orig_effort, orig_score, orig_emerg, downshifted = row["effort"], row["score"], is_emerg, None
+        pace_aware_pen = False
+        windows = None
+        if has_over_pace and over is not None and row["policy"] in ("normal", "preserve") and not manual_reset:
+            if fixed_effort is None and floor > 0:
+                lower = core.best_effort(row["model"], effective_floor, row["blocked_efforts"], max_effort=max_effort)
+                if lower and core.EFFORT_ORDER.get(lower[0], 99) < core.EFFORT_ORDER.get(row["effort"], 99):
+                    row["effort"], row["score"] = lower
+                    downshifted = (orig_effort, lower[0], over)
+                    downshifted_map[(row["pair"], row["model"]["id"], row["effort"])] = downshifted
+                    is_emerg = row["model"]["cost"] == "emergency" or row["effort"] in emergency_efforts
+            pace_aware_pen = tier_pacing is not None or has_in_pace_peer
+        row["emergency"] = is_emerg
         if config:
             row["calibration_options"] = config
         if options.mode != "legacy":
-            pool = core._provider_config(assets, row["provider"])
-            row["metered"] = bool(pool.get("pay_per_use"))
-            group = core.model_group(pool, row["pair"].partition(":")[2], row["model"])
+            row["metered"] = is_metered
             windows = quota_pacing.projections(core, pool, group, now, options)
             row["apply_quota_pacing"] = options.mode == "on"
             row["quota_penalty"] = max(quota_pacing.reserve_penalty(options, windows, row["policy"], high_risk=high_risk),
@@ -380,13 +452,34 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
         row["key"] = _precedence_key(
             core, row, row["adjustment"], manual_reset, pace_penalty, top_score, reset,
             ui_primary=ui_primary, prefer_family=preferred, tier_pacing=tier_pacing,
+            pace_aware_pen=pace_aware_pen,
         )
+        if has_over_pace:
+            prior_row = row.copy()
+            if downshifted is not None:
+                prior_row["effort"], prior_row["score"], prior_row["emergency"] = orig_effort, orig_score, orig_emerg
+                if options.mode != "legacy":
+                    prior_row["quota_surplus"] = quota_pacing.surplus(
+                        windows, cost_class=prior_row["model"]["cost"], effort=orig_effort,
+                        emergency_efforts=emergency_efforts, service_tier=prior_row["service_tier"], pool=pool,
+                    )
+                prior_row["adjustment"] = _adjustment(core, prior_row, ctx)
+            prior_row["key"] = _precedence_key(
+                core, prior_row, prior_row["adjustment"], manual_reset, pace_penalty, top_score, reset,
+                ui_primary=ui_primary, prefer_family=preferred, tier_pacing=tier_pacing,
+                pace_aware_pen=False,
+            )
+            prior_rows.append(prior_row)
+            if over is not None and row["policy"] in ("normal", "preserve") and not manual_reset:
+                prior_over[(prior_row["pair"], prior_row["model"]["id"], prior_row["effort"], prior_row["suffix_match"])] = over
         rows.append(row)
     if options.mode != "legacy" and order != "discovery":
         if advisory := quota_pacing.advisory(core, rows):
             notes.append(advisory)
     if demote_handbacks:
         lines.extend(_mark_handbacks(core, catalog, assets, now, history[1], rows))
+        for row, prior_row in zip(rows, prior_rows):
+            prior_row["handback_demoted"] = row["handback_demoted"]
     _apply_superseded_tie_break(catalog, rows)
     _ranking_routes(rows)
     if discovery is not None:
@@ -403,7 +496,14 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
         rows.sort(key=key)
     if key is not None and any(sum(row["adjustment"]) != 0 for row in rows):
         _rank_evidence_bands(rows, key, order, _pacing_tie_margin(core, assets))
-    _finish_ranking(core, ctx, history, rows, lines, key, order, measured_cost, detail)
+    fit, applied = _finish_ranking(core, ctx, history, rows, lines, key, order, measured_cost, detail)
+    if prior_rows and order != "discovery":
+        if pace_advisory := _pace_aware_advisory(
+            core, quota_pacing.ADVISORY_PREFIX, rows, prior_rows, prior_over, downshifted_map, key, order,
+            demote_handbacks, ctx, history, measured_cost, fit, applied, margin_pct=pace_margin_pct,
+        ):
+            idx = next((i for i, n in enumerate(notes) if n.startswith(quota_pacing.ADVISORY_PREFIX)), len(notes))
+            notes.insert(idx, pace_advisory)
     return rows, notes, reasons
 
 

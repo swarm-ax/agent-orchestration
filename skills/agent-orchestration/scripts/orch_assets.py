@@ -54,6 +54,7 @@ PREFERENCE_KEYS = (
     "history.continuation_hours", "history.quality_window_minutes", "history.quality_min_turns", "history.quality_events",
     "handback.auto_classify", "handback.summary_bytes", "select.count_design_blocks", "select.early_handback_limit", "select.early_handback_window_hours",
     "quota.pacing", "quota.reading_max_age_minutes", "quota.high_risk_reserve_percent", "select.tie_margin",
+    "select.pace_aware", "select.pace_margin_pct",
     "selection.calibration", "selection.calibration_prior_weight", "selection.calibration_half_life_days",
     "selection.calibration_scale_per_pct", "selection.calibration_max_points", "selection.tie_margin",
     "selection.total_max_points", "selection.min_coverage", "selection.calibration_cross_cost",

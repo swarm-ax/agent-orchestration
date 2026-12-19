@@ -86,6 +86,8 @@ preferences:
     summary_bytes: 1280  # UTF-8 bytes including the newline, 256–65536
   select:
     tie_margin: 0.5  # evidence scores within this many points share a ranking band
+    pace_aware: true  # prefer lower floor-meeting effort or in-pace pools when over pace
+    pace_margin_pct: 10  # over pace when used_percent - elapsed_pct exceeds this margin (0-100)
     early_handback_limit: 2  # 0 disables implementer demotion
     early_handback_window_hours: 24  # lookback for distinct early handbacks
     count_design_blocks: false  # include confirmed design blocks in the threshold
