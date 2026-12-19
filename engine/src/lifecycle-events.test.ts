@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  DEFAULT_SNAPSHOT_PATH,
+  isHooksEnabled,
+  lifecycleSignature,
+  MAX_PAYLOAD_BYTES,
+  receiveLifecycleHook,
+  resolveSnapshotPath,
+} from "./lifecycle-events.ts";
+import { handleLifecycleCliInput } from "./lifecycle-hook-cli.ts";
+import { pythonRegex } from "./parity/regex.ts";
+
+const signaturePattern = pythonRegex(String.raw`\Alf1:tool\.failure:[0-9a-f]{16}\Z`);
+
+void test("normalizes Claude hook payloads and tolerates unknown fields", () => {
+  const cases = [
+    {
+      raw: { hook_event_name: "SessionStart", session_id: "s-1", extra_a: 1, extra_b: { x: 2 } },
+      kind: "session.start",
+      ignored: 2,
+    },
+    {
+      raw: { hook_event_name: "PreCompact", session_id: "s-1", trigger: "auto" },
+      kind: "context.compact",
+      ignored: 0,
+    },
+    {
+      raw: {
+        hook_event_name: "PostToolUseFailure",
+        session_id: "s-1",
+        tool_name: "Bash",
+        error: "exit code 1",
+        cwd: "/home/alice/repo",
+      },
+      kind: "tool.failure",
+      ignored: 1,
+    },
+    {
+      raw: { hook_event_name: "Stop", session_id: "s-1", stop_hook_active: false },
+      kind: "session.stop",
+      ignored: 1,
+    },
+  ];
+
+  for (const item of cases) {
+    const result = receiveLifecycleHook(item.raw, {});
+    assert.equal(result.ok, true);
+    assert.equal(result.status, "emitted");
+    assert.equal(result.fallback, false);
+    assert.equal(result.fallback_mode, null);
+    assert.equal(result.event.harness, "claude");
+    assert.equal(result.event.kind, item.kind);
+    assert.equal(result.event.session_id, "s-1");
+    assert.equal(result.event.ignored_fields, item.ignored);
+    assert.equal("extra_a" in result.event, false);
+    assert.equal("cwd" in result.event, false);
+  }
+});
+
+void test("normalizes Codex hook payloads and tolerates unknown fields", () => {
+  const result = receiveLifecycleHook(
+    {
+      type: "tool_call_failed",
+      thread_id: "thr-42",
+      call_name: "shell",
+      message: "command timed out",
+      ts: "2026-12-19T12:00:00Z",
+      provider_meta: { tokens: 123 },
+    },
+    {},
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.event.harness, "codex");
+  assert.equal(result.event.kind, "tool.failure");
+  assert.equal(result.event.session_id, "thr-42");
+  assert.equal(result.event.tool, "shell");
+  assert.equal(result.event.reason, "command timed out");
+  assert.equal(result.event.ts, "2026-12-19T12:00:00Z");
+  assert.equal(result.event.ignored_fields, 1);
+});
+
+void test("normalizes generic JSON payloads including friction events", () => {
+  const result = receiveLifecycleHook(
+    JSON.stringify({
+      event: "friction.observed",
+      run_id: "run-9",
+      tool: "git",
+      reason: "lock contention on index",
+      custom_flag: true,
+    }),
+    {},
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.event.harness, "generic");
+  assert.equal(result.event.kind, "friction.observed");
+  assert.equal(result.event.session_id, "run-9");
+  assert.equal(result.event.tool, "git");
+  assert.equal(result.event.ignored_fields, 1);
+});
+
+void test("produces identical deterministic signatures across harnesses", () => {
+  const claude = receiveLifecycleHook(
+    {
+      hook_event_name: "PostToolUseFailure",
+      session_id: "claude-1",
+      tool_name: "Bash",
+      error: "Permission   denied  on  port 8080",
+    },
+    {},
+  );
+  const codex = receiveLifecycleHook(
+    {
+      type: "tool_call_failed",
+      thread_id: "codex-99",
+      call_name: "bash",
+      message: "permission denied on port 9090",
+    },
+    {},
+  );
+  const generic = receiveLifecycleHook(
+    {
+      event: "tool.failure",
+      session_id: "gen-7",
+      tool: "BASH",
+      reason: "permission denied on port 1234",
+    },
+    {},
+  );
+
+  assert.equal(claude.ok, true);
+  assert.equal(codex.ok, true);
+  assert.equal(generic.ok, true);
+  assert.equal(claude.event.signature, codex.event.signature);
+  assert.equal(codex.event.signature, generic.event.signature);
+  assert.equal(
+    claude.event.signature,
+    lifecycleSignature("tool.failure", "bash", "permission denied on port 42"),
+  );
+  assert.match(claude.event.signature, signaturePattern);
+});
+
+void test("redacts secrets, URL credentials, and home paths and strips control chars in reason", () => {
+  const result = receiveLifecycleHook(
+    {
+      event: "tool.failure",
+      session_id: "s-sec",
+      tool: "curl",
+      reason:
+        "bad\u0007token Bearer eyJhbGciOiJIUzI1NiJ9.abc sk-1234567890abcdefghij ghp_1234567890abcdefghijklmnop https://user:pass@example.com/api?key=secret#frag /home/alice/work/app /Users/bob/proj",
+    },
+    {},
+  );
+  assert.equal(result.ok, true);
+  const reason = result.event.reason ?? "";
+  assert.equal(reason.includes("\u0007"), false);
+  assert.equal(reason.includes("eyJhbGciOiJIUzI1NiJ9"), false);
+  assert.equal(reason.includes("sk-1234567890"), false);
+  assert.equal(reason.includes("ghp_1234567890"), false);
+  assert.equal(reason.includes("user:pass"), false);
+  assert.equal(reason.includes("key=secret"), false);
+  assert.equal(reason.includes("/home/alice"), false);
+  assert.equal(reason.includes("/Users/bob"), false);
+  assert.equal(reason.includes("[redacted]"), true);
+  assert.equal(reason.includes("<home>/work/app"), true);
+  assert.equal(reason.includes("<home>/proj"), true);
+});
+
+void test("rejects control-character injection in identifier fields with fail-open fallback", () => {
+  const injected = [
+    { event: "session.start", session_id: "bad\nid" },
+    { event: "session.start\u0000", session_id: "ok-id" },
+    { event: "tool.failure", session_id: "ok-id", tool: "bash\r\nrm" },
+    { hook_event_name: "Stop", session_id: "ok\u001b[31m" },
+  ];
+  for (const raw of injected) {
+    const result = receiveLifecycleHook(raw, {});
+    assert.equal(result.ok, false);
+    assert.equal(result.status, "fallback");
+    assert.equal(result.fallback, true);
+    assert.equal(result.fallback_mode, "snapshot");
+    assert.equal(result.fallback_path, DEFAULT_SNAPSHOT_PATH);
+  }
+});
+
+void test("fails open with visible fallback on malformed inputs", () => {
+  const malformed: unknown[] = [
+    "{not json",
+    "[]",
+    "null",
+    42,
+    null,
+    undefined,
+    {},
+    { event: "unknown.event", session_id: "s-1" },
+    { event: 123, session_id: "s-1" },
+    "x".repeat(70_000),
+  ];
+  for (const raw of malformed) {
+    const result = receiveLifecycleHook(raw, {});
+    assert.equal(result.ok, false);
+    assert.equal(result.status, "fallback");
+    assert.equal(result.fallback, true);
+    assert.equal(result.fallback_mode, "snapshot");
+    assert.equal(result.reason.length > 0, true);
+  }
+});
+
+void test("respects AO_HOOKS=0 kill switch and custom snapshot path override", () => {
+  const result = receiveLifecycleHook(
+    { hook_event_name: "SessionStart", session_id: "s-1" },
+    { AO_HOOKS: "0", AO_LIFECYCLE_SNAPSHOT_PATH: "state/custom-snapshot.json" },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.status, "disabled");
+  assert.equal(result.fallback, true);
+  assert.equal(result.fallback_mode, "snapshot");
+  assert.equal(result.fallback_path, "state/custom-snapshot.json");
+});
+
+void test("parses CLI flags and respects payload limits and hook helpers", () => {
+  assert.equal(isHooksEnabled({}), true);
+  assert.equal(isHooksEnabled({ AO_HOOKS: "0" }), false);
+  assert.equal(resolveSnapshotPath({}), DEFAULT_SNAPSHOT_PATH);
+  assert.equal(
+    resolveSnapshotPath({ AO_LIFECYCLE_SNAPSHOT_PATH: "env.json" }, "flag.json"),
+    "flag.json",
+  );
+
+  const forced = handleLifecycleCliInput(
+    JSON.stringify({ event: "session.start", session_id: "c-1" }),
+    ["--harness", "generic", "--snapshot-path", "alt.json"],
+    {},
+  );
+  assert.equal(forced.ok, true);
+  assert.equal(forced.event.harness, "generic");
+
+  const oversized = handleLifecycleCliInput(
+    "x".repeat(MAX_PAYLOAD_BYTES + 1),
+    ["--snapshot-path", "alt.json"],
+    {},
+  );
+  assert.equal(oversized.ok, false);
+  assert.equal(oversized.fallback_path, "alt.json");
+});
