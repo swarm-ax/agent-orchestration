@@ -248,8 +248,7 @@ function publication(req: BriefRequest): string[] {
 
 function constraints(req: BriefRequest): string[] {
   const guide = req.role === "reviewer" ? req.policy.Review : req.policy.Implement;
-  const docs =
-    req.docs ?? (req.paths.length === 0 || req.paths.some((path) => docPath.test(path)));
+  const docs = req.docs ?? (req.paths.length === 0 || req.paths.some((path) => docPath.test(path)));
   const docTrigger =
     req.docs !== true && req.paths.length === 0
       ? "If editing or reviewing agent-facing docs, apply"
@@ -272,7 +271,8 @@ function selfReview(req: BriefRequest): { worker: string[]; cap: string[] } {
   const top = `WORKER_SELF_REVIEW: ${req.selfReview ?? "cheap"}`;
   const hold =
     "The coordinator owns independent review. If a repository requires reviewer delegation before publishing and you cannot delegate, publish with a hold and record the skipped step.";
-  if (req.selfReview === "none") return { worker: [`${top}. Follow VERIFICATION. ${hold}`], cap: [] };
+  if (req.selfReview === "none")
+    return { worker: [`${top}. Follow VERIFICATION. ${hold}`], cap: [] };
   const depth =
     req.selfReview === "full"
       ? "Run full self-review in-session if reviewer delegation is unavailable."
@@ -285,11 +285,44 @@ function selfReview(req: BriefRequest): { worker: string[]; cap: string[] } {
   };
 }
 
+const zoneAHeaderPrefixes: readonly string[] = [
+  "OWNER_LANGUAGE:",
+  "SERVICE_TIER:",
+  "supervision:",
+  "verify:",
+  "escalate on (",
+  "escalation cap:",
+  "ORCHESTRATOR —",
+];
+
+function partitionHeader(header: readonly string[], role: Role) {
+  const zoneA: string[] = [];
+  const zoneB: string[] = [];
+  const zoneC: string[] = [];
+  for (const raw of header) {
+    if (
+      raw.startsWith("model: ") ||
+      (role !== "orchestrator" && raw.startsWith(role.toUpperCase() + " —"))
+    ) {
+      continue;
+    }
+    const line = raw.startsWith("OWNER_LANGUAGE:")
+      ? raw +
+        ". Use this language for all owner-facing updates, questions, and reports, including after compaction and handoff."
+      : raw;
+    if (zoneAHeaderPrefixes.some((prefix) => raw.startsWith(prefix))) zoneA.push(line);
+    else if (raw.startsWith("workspace:")) zoneB.push(line);
+    else zoneC.push(line);
+  }
+  return { zoneA, zoneB, zoneC };
+}
+
 function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const verification = req.policy.Verification?.trim() ?? "";
   const inputs = authoredSections(req, verification || undefined);
   const workspace = inputs.filter(({ name }) => name === "WORKSPACE");
   const dynamicInputs = inputs.filter(({ name }) => name !== "WORKSPACE");
+  const headers = partitionHeader(req.header, req.role);
   const review = selfReview(req);
   const phase =
     req.phase === "prepare"
@@ -301,18 +334,7 @@ function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
     [
       ...(req.textPayload === true ? ["<!-- orch.py launch payload -->"] : []),
       // Zone A: static per (repo, role, harness, policy_hash)
-      ...req.header
-        .filter(
-          (line) =>
-            !line.startsWith("model: ") &&
-            (req.role === "orchestrator" || !line.startsWith(req.role.toUpperCase() + " —")),
-        )
-        .map((line) =>
-          line.startsWith("OWNER_LANGUAGE:")
-            ? line +
-              ". Use this language for all owner-facing updates, questions, and reports, including after compaction and handoff."
-            : line,
-        ),
+      ...headers.zoneA,
       `ACKS: ${req.acks ? "Report acknowledgments when appropriate." : "Omit routine acknowledgments."} Handle "no reply needed" silently.`,
       ...publication(req),
       ...review.worker,
@@ -326,10 +348,12 @@ Read the output when the wait completes. Every poll is a full model turn that ca
       "IF BLOCKED: Stop before irreversible work with STATUS: BLOCKED. For a quota-blocked peer, tell the coordinator BLOCKED-ON-PEER <thread> <reset time or unknown> with the error and remaining work. If scope or risk exceeds the brief, stop with STATUS: ESCALATE and report ASSESSMENT (rubric rescore), Goal, Findings, and Attempts.",
       // Zone B: semi-static per item/batch
       ...workspace.map(({ name, text }) => `${name}: ${text.trim()}`),
+      ...headers.zoneB,
       ...(req.paths.length ? [`PATHS: ${JSON.stringify(req.paths)}`] : []),
       ...review.cap,
       ...(req.parent !== undefined && req.parent !== null ? [`COORDINATOR: ${req.parent}`] : []),
       // Zone C: dynamic per turn
+      ...headers.zoneC,
       ...dynamicInputs.map(({ name, text }) => `${name}: ${text.trim()}`),
       `SELECTION: ${req.selection}`,
       ...phase,

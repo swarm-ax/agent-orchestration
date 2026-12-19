@@ -284,14 +284,38 @@ void test("Zone A prefix is byte-identical across different tasks sharing repo p
     policy: { Implement: "Follow repo guide", Land: "Use landing queue" },
     paths: ["src/**"],
   };
+  const staticHeaders = [
+    "SERVICE_TIER: default",
+    "OWNER_LANGUAGE: es",
+    "supervision: standard",
+    "verify: run unit suite",
+    "escalate on (scope change)",
+    "escalation cap: 2",
+  ];
   const first = compileBrief({
     ...shared,
+    header: [
+      ...staticHeaders,
+      "workspace: /tmp/ws-1",
+      "rubric: 1/1/1",
+      "resume: turn-1",
+      "phase close or handback: stop after PR",
+      "deg_line: degraded=false",
+    ],
     text: "WORKSPACE: /tmp/ws-1\nGOAL: Fix parser.\nCONTEXT / KNOWN FACTS: Quotes fail.\nVERIFICATION: Run parser tests.",
     selection: "pool-a:engine-a@high",
     paths: ["src/parser.ts"],
   }).brief;
   const second = compileBrief({
     ...shared,
+    header: [
+      ...staticHeaders,
+      "workspace: /tmp/ws-2",
+      "rubric: 2/1/2",
+      "resume: turn-4",
+      "phase close or handback: stop after tests",
+      "deg_line: degraded=true",
+    ],
     text: "WORKSPACE: /tmp/ws-2\nGOAL: Fix lexer.\nCONTEXT / KNOWN FACTS: Escapes fail.\nVERIFICATION: Run lexer tests.",
     selection: "pool-b:engine-b@medium",
     paths: ["src/lexer.ts"],
@@ -304,9 +328,11 @@ void test("Zone A prefix is byte-identical across different tasks sharing repo p
   };
   assert.equal(zoneA(first), zoneA(second));
   assert.ok(first.indexOf("IF BLOCKED:") < first.indexOf("WORKSPACE:"));
-  assert.ok(first.indexOf("WORKSPACE:") < first.indexOf("PATHS:"));
+  assert.ok(first.indexOf("WORKSPACE:") < first.indexOf("workspace: /tmp/ws-1"));
+  assert.ok(first.indexOf("workspace: /tmp/ws-1") < first.indexOf("PATHS:"));
   assert.ok(first.indexOf("PATHS:") < first.indexOf("SELF_REVIEW_CAP:"));
-  assert.ok(first.indexOf("SELF_REVIEW_CAP:") < first.indexOf("GOAL:"));
+  assert.ok(first.indexOf("SELF_REVIEW_CAP:") < first.indexOf("rubric: 1/1/1"));
+  assert.ok(first.indexOf("rubric: 1/1/1") < first.indexOf("GOAL:"));
   assert.ok(first.indexOf("GOAL:") < first.indexOf("SELECTION:"));
 });
 
