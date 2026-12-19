@@ -61,6 +61,28 @@ class TestAntigravityGroupQuota(unittest.TestCase):
         # All fixture model names (including "Orchestrator (Neon)") map cleanly to catalog ids.
         self.assertEqual(result["unmatched"], [])
 
+    def test_parse_short_antigravity_gemini_labels(self):
+        data = {
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "models": ["Gemini Neon", "Gemini Hydrogen", "Gemini Argon"],
+                            "buckets": [{"remaining_fraction": 0.8, "window": "5h"}],
+                        }
+                    ]
+                }
+            }
+        }
+        result, err = orch.parse_antigravity_usage(data, self.now, catalog=self.catalog)
+        self.assertIsNone(err)
+        self.assertEqual(result["unmatched"], [])
+        self.assertEqual(
+            result["groups"][0]["models"],
+            ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon"],
+        )
+
     def test_disabled_5h_bucket_ignored_even_when_higher_usage(self):
         data = copy.deepcopy(self.fixture)
         # Set weekly to 60% remaining (40% used), keep 5h disabled with 0.01 remaining (99% used).

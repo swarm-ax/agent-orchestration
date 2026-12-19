@@ -1,6 +1,6 @@
 """Merge provider quota observations and report recoveries."""
 
-import os, shutil, tempfile
+import os, re, shutil, tempfile
 from functools import partial
 
 
@@ -393,7 +393,8 @@ def _keep_unprobed_policies(core, existing_groups, persisted_groups, notice):
             continue
         name = eg.get("name") or models[0]
         if core.norm(name) in names:
-            base = name + " (unprobed)"
+            root = re.sub(r"(?: \(unprobed\)(?: \d+)?)+$", "", name)
+            base = root + " (unprobed)"
             name = base
             suffix = 2
             while core.norm(name) in names:
