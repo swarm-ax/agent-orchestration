@@ -2,7 +2,7 @@
 
 ## Compile and dispatch
 
-Give each child one outcome. Set `brief_inputs` to a file relative to the launch spec.
+Give each child one outcome. Set `brief_inputs` to a file relative to the launch spec. Cite prior reports by path/ID/ref plus a one-line mandate. Name only tools the worker's role and harness expose. Pair investigation with implementation; scout separately only when findings decide the split.
 
 ```text
 GOAL: <one outcome and its scope>
@@ -47,7 +47,7 @@ Use the child's [Wait entry](harnesses.md#harness-matrix) or one blocking comman
 
 ## Milestones and handback
 
-For a worker on a non-notifying surface, use `--parent THREAD` to override the conversation ID inferred from the caller's harness. If the harness exposes no ID, supply it explicitly. For a hand-written brief, put the ID in `COORDINATOR:`. Have the child use the harness continuation tool at PR opening, landing or ejection, blockage, and completion.
+For a worker on a non-notifying surface, use `--parent THREAD` to override the conversation ID inferred from the caller's harness. If the harness exposes no ID, supply it explicitly. For a hand-written brief, put the ID in `COORDINATOR:`. Have the child use the harness continuation tool at PR opening, landing or ejection, blockage, and completion. Peer handoffs ping only the next actor; keep coordinator pings for PR opening/readiness, landings, blockers, escalations, and owner decisions.
 
 Start the report with `STATUS: DONE|BLOCKED|INCOMPLETE|ESCALATE`. Include changes, verification evidence, PR or commit, and `## Obstacles / not verified`. End with the fenced [handback receipt](escalation.md#receipt-format). On `ESCALATE`, stop and report ASSESSMENT (rubric rescore), Goal, Findings, and Attempts. Follow [escalation](escalation.md) for the coordinator's response. File out-of-scope findings separately and link them from the PR.
 
