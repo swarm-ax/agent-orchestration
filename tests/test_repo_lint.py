@@ -88,8 +88,14 @@ class RepoLintTests(unittest.TestCase):
     @requires_ruff
     def test_new_module_must_comply_with_ruff_function_limits(self):
         body = "".join(f"    print({number})\n" for number in range(76))
-        self.set_ruff_exceptions({"src/legacy.py": ["PLR0915"]})
+        config = (self.root / "ruff.toml").read_text(encoding="utf-8")
+        config = config.replace(
+            'select = ["F", "E9", "B006", "B012", "B023", "B904"]',
+            'select = ["F", "E9", "B006", "B012", "B023", "B904", "PLR0915"]',
+        ) + "\n[lint.pylint]\nmax-statements = 75\n"
+        self.write("ruff.toml", config)
         self.write("src/legacy.py", "def existing():\n" + body)
+        self.write("ruff.toml", config.replace("[lint.per-file-ignores]\n", '[lint.per-file-ignores]\n"./src/legacy.py" = ["PLR0915"]\n'))
         self.lint(0)
         self.write("fresh.py", "def new():\n" + body)
         errors = self.lint(1)["findings"]
@@ -275,7 +281,11 @@ class RepoLintTests(unittest.TestCase):
     def test_ruff_settings_ratchet_rejects_relaxations(self):
         self.git("init", "-q")
         path = "ruff.toml"
-        original = (self.root / path).read_text()
+        original = (self.root / path).read_text() + (
+            "\n[lint.mccabe]\nmax-complexity = 20\n"
+            "\n[lint.pylint]\nmax-statements = 75\n"
+        )
+        self.write(path, original)
         base = self.commit()
         for before, after, action in (
             ('"B006", ', "", "re-enable B006"),
