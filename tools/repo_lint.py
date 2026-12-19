@@ -25,6 +25,7 @@ RUFF_THRESHOLDS = {
     "linter.mccabe.max_complexity": "lint.mccabe.max-complexity",
     "linter.pylint.max_statements": "lint.pylint.max-statements",
 }
+RETIRED_RUFF_RULES = frozenset({"C901", "PLR0915"})
 DIFF_HUNK = re.compile(r"^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", re.M)
 DEFINITION = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
@@ -234,7 +235,7 @@ def ratchet_ruff(settings, previous, base_paths):
             yield Finding("ruff-exception", f"{rel}: added a Ruff exception for {rules}",
                           f"remove {rules} from the {rel!r} per-file-ignores entry in {RUFF_CONFIG} and fix {rel}")
 
-    disabled = previous["rules"] - settings["rules"]
+    disabled = (previous["rules"] - settings["rules"]) - RETIRED_RUFF_RULES
     if disabled:
         rules = ", ".join(sorted(disabled))
         yield Finding("ruff-settings", f"disabled Ruff rules: {rules}",

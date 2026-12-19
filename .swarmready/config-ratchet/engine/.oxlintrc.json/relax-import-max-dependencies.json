@@ -1,0 +1,8 @@
+{
+  "change": [
+    "rule",
+    "import/max-dependencies",
+    "warn"
+  ],
+  "reason": "Owner-approved lint cleanup (2026-12-19): relax import/max-dependencies from error to warn."
+}

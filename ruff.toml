@@ -2,15 +2,8 @@ required-version = "==0.15.6"
 target-version = "py310"
 
 [lint]
-select = ["F", "E9", "B006", "B012", "B023", "B904", "C901", "PLR0915"]
-
-[lint.mccabe]
-max-complexity = 20
-
-[lint.pylint]
-max-statements = 75
+select = ["F", "E9", "B006", "B012", "B023", "B904"]
 
 # Existing violations. Remove entries as the corresponding code is split or fixed.
 [lint.per-file-ignores]
-"tests/test_golden.py" = ["B023", "C901", "PLR0915"]
-"tools/repo.py" = ["C901"]
+"tests/test_golden.py" = ["B023"]

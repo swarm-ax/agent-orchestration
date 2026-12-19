@@ -1,0 +1,8 @@
+{
+  "change": [
+    "rule",
+    "import/no-namespace",
+    "unset"
+  ],
+  "reason": "Owner-approved lint cleanup (2026-12-19): remove discouraged style/structural rule."
+}
