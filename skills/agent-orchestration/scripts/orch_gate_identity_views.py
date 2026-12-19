@@ -11,7 +11,7 @@ _SECRET_PREFIX = re.compile(
     r"\b(?:gh[pousr]_|github_pat_|glpat-|xapp-|sk-|xox[abpr]-|AKIA|AIza)[A-Za-z0-9_-]{6,}",
     re.ASCII,
 )
-_KV_KEY = re.compile(r"(?<![\w.-])([\w.-]+)[\"'`*]?\s*[:=]", re.ASCII)
+_KV_KEY = re.compile(r"(?<![\w.-])([\w.-]+)[\"'`*)\]}]{0,2}\s*[:=]", re.ASCII)
 _CRED_KEY_PART = re.compile(
     r"(?:access_token|private_token|x-amz-signature|x-amz-credential|x-amz-security-token"
     r"|token|password|passwd|pwd|secret|api[_-]?key|credential|cookie|session|authorization"
@@ -19,8 +19,8 @@ _CRED_KEY_PART = re.compile(
     re.I | re.ASCII,
 )
 _PATH_PREFIX = re.compile(
-    r"(?:^|[\s'\"(=:,;\[{])(?:/(?:home|Users|private|tmp|root|opt|srv|mnt|Volumes|usr)/"
-    r"|\.\.[/\\]|~[/\\]|file:|\\\\[^\s\\]+\\[^\s\\]|[A-Za-z]:[/\\])",
+    r"(?:^|[\s'\"(=:,;\[{])(?:/(?:home|Users|private|tmp|root|opt|srv|mnt|Volumes|usr|etc|var)/"
+    r"|\.\.?[/\\]|~[/\\]|file:|\\\\[^\s\\]+\\[^\s\\]|[A-Za-z]:[/\\])",
     re.I | re.ASCII,
 )
 _UNRESOLVED_OUTCOME_VALUES = frozenset((
@@ -157,12 +157,15 @@ class ShadowMismatch:
     summary: str
 
     def __post_init__(self):
-        if not is_safe_summary(self.reader):
-            raise ValueError("unsafe reader label in ShadowMismatch")
-        if not is_safe_summary(self.summary):
-            raise ValueError("unsafe summary in ShadowMismatch")
-        if self.failed_component is not None and not is_safe_summary(self.failed_component):
-            raise ValueError("unsafe failed_component in ShadowMismatch")
+        for name, value in (
+            ("reader", self.reader), ("current", self.current), ("shadow", self.shadow),
+            ("outcome", self.outcome), ("reason", self.reason), ("summary", self.summary),
+        ):
+            if not is_safe_summary(value):
+                raise ValueError(f"unsafe {name} in ShadowMismatch")
+        for name, value in (("digest", self.digest), ("failed_component", self.failed_component)):
+            if value is not None and not is_safe_summary(value):
+                raise ValueError(f"unsafe {name} in ShadowMismatch")
 
     def to_dict(self) -> dict[str, str | None]:
         return {
@@ -497,13 +500,14 @@ def record_mismatch(
 ) -> ShadowMismatch:
     """Create a sanitized ShadowMismatch record and optionally append it to mismatches."""
     safe_reader = sanitize_summary(reader, fallback="scope")
+    safe_digest = None if digest in (None, "") else _safe_optional_token(digest, fallback="redacted")
     safe_comp = _safe_optional_token(failed_component, fallback="redacted")
     safe_reason = sanitize_summary(reason or outcome or "mismatch", fallback="mismatch")
     safe_summary = sanitize_summary(summary or reason or outcome or "mismatch", fallback="redacted")
     safe_outcome = sanitize_summary(outcome or shadow, fallback="unresolved")
     record = ShadowMismatch(
         reader=safe_reader,
-        digest=digest if isinstance(digest, str) and digest else None,
+        digest=safe_digest,
         failed_component=safe_comp,
         current=sanitize_summary(current, fallback="unknown"),
         shadow=sanitize_summary(shadow, fallback="unresolved"),

@@ -457,6 +457,9 @@ class SanitizationAndMismatchTests(unittest.TestCase):
             "proxy.auth=xyz",
             "user_auth: xyz",
             '"token": "abc"',
+            "(token): abc",
+            "[token]: abc",
+            "{token}: abc",
             "https://forge.example/team/alpha/pull/41",
             "ssh://git@forge.example/team/alpha",
             "git@forge.example:team/alpha",
@@ -472,6 +475,13 @@ class SanitizationAndMismatchTests(unittest.TestCase):
             "/mnt/data/x",
             "/Volumes/Work/x",
             "/usr/local/bin/x",
+            "path=/var/folders/ab/cd/T/ledger.jsonl",
+            "/var/log/secret",
+            "a,/var/x",
+            "/etc/passwd",
+            "a;/etc/x",
+            "read ./secret.yaml",
+            "a=./x",
             "../secret.yaml",
             "file:///etc/passwd",
             "file:/etc/passwd",
@@ -530,6 +540,37 @@ class SanitizationAndMismatchTests(unittest.TestCase):
         elapsed = time.perf_counter() - start
         self.assertLess(elapsed, 0.5, f"50KB sanitization took {elapsed:.3f}s (expected < 0.5s)")
 
+    def test_f2_record_mismatch_sanitizes_digest_and_shadow_mismatch_validates_all_fields(self):
+        rec = views_mod.record_mismatch(
+            reader="scope", digest="Bearer supersecret", failed_component="authority",
+            current="same", shadow="unresolved", reason="missing_proof",
+        )
+        self.assertEqual(rec.digest, "redacted")
+        self.assertEqual(rec.to_dict()["digest"], "redacted")
+        # Valid hex digest passes unchanged
+        ok_rec = views_mod.record_mismatch(
+            reader="scope", digest="a10b91b7a5910daf0bcdc4ea19b0b44eb9ee01c3", failed_component="kind",
+            current="same", shadow="unresolved", reason="missing_proof",
+        )
+        self.assertEqual(ok_rec.digest, "a10b91b7a5910daf0bcdc4ea19b0b44eb9ee01c3")
+        # Direct ShadowMismatch construction rejects unsafe values on every field
+        bad_kwargs = (
+            {"digest": "Bearer supersecret"},
+            {"current": "Bearer secret"},
+            {"shadow": "/etc/passwd"},
+            {"outcome": "https://forge.example/a/b/pull/1"},
+            {"reason": "token=abc123"},
+        )
+        for bad in bad_kwargs:
+            with self.subTest(bad=bad):
+                params = dict(
+                    reader="scope", digest="d1", failed_component="authority",
+                    current="same", shadow="unresolved", outcome="unresolved", reason="missing_proof", summary="ok",
+                )
+                params.update(bad)
+                with self.assertRaises(ValueError):
+                    views_mod.ShadowMismatch(**params)
+
     def test_nit1_collect_mismatches_accepts_distinct_for_no_candidate_and_outside(self):
         req = scope_mod.ScopeRequest(derive_row(f"{REPO_B}#41", project="beta", stored="input", remotes={REPO_B}), f"{REPO_B}#41", project="beta")
         e_nc = make_entry(f"{REPO_B}#5", digest="d-nc", pos=0, project="beta", remotes={REPO_B})
@@ -555,6 +596,7 @@ class DuplicateKeyAndDigestConflictTests(unittest.TestCase):
         e2 = scope_mod.ScopeEntry(row=r_unr, position=1, digest="d-dup", project="alpha", raw_ref="#41")
         snap = scope_mod.project_scope(MODULES, req, (e1, e2))
         self.assertIn("d-dup", snap.duplicate_digest_conflicts)
+        self.assertEqual(snap.same_items, ())
         self.assertEqual(snap.by_digest["d-dup"].outcome, scope_mod.ScopeOutcome.UNRESOLVED_CONTRADICTORY)
         boundary = scope_mod.ScopeBoundary(snap, MODULES)
         self.assertEqual(

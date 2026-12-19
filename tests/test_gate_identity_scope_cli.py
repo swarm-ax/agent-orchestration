@@ -77,7 +77,7 @@ class StrictLedgerReadAndNoRemoteTests(unittest.TestCase):
                     valid = json.dumps({"event": "review-round", "repo": "alpha", "ref": f"{FORGE_A}#41"})
                     _write_jsonl(ledger, [valid, raw_line])
                     with self.assertRaises(ValueError):
-                        scope_io.read_ledger_entries(orch, str(ledger))
+                        scope_io.read_scope_rows(orch, str(ledger))
                     with self.assertRaises(ValueError):
                         scope_io.project_ledger_scope(
                             orch, raw_ref=f"{FORGE_A}#41", repo_name="alpha",
@@ -93,7 +93,7 @@ class StrictLedgerReadAndNoRemoteTests(unittest.TestCase):
             ledger.chmod(0)
             try:
                 with self.assertRaises(PermissionError):
-                    scope_io.read_ledger_entries(orch, str(ledger))
+                    scope_io.read_scope_rows(orch, str(ledger))
                 with self.assertRaises(PermissionError):
                     scope_io.project_ledger_scope(
                         orch, raw_ref=f"{FORGE_A}#41", repo_name="alpha",
@@ -246,7 +246,7 @@ class CliWrittenOwnRepoAndNegativeControlTests(unittest.TestCase):
                 cwd=str(repo_dir), capture_output=True, text=True,
             )
             self.assertEqual(proc_f1.returncode, 0, proc_f1.stdout + proc_f1.stderr)
-            written = scope_io.read_ledger_entries(orch, str(ledger_f1))
+            written = scope_io.read_scope_rows(orch, str(ledger_f1))
             self.assertEqual(len(written), 1)
             self.assertEqual(written[0][1]["ref_identity"]["kind"], "unverified")
 
@@ -278,6 +278,51 @@ class CliWrittenOwnRepoAndNegativeControlTests(unittest.TestCase):
             self.assertEqual(bundle.snapshot.items[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_LABEL_CONFLICT)
             self.assertTrue(bundle.snapshot.items[0].denial_only)
             self.assertEqual(bundle.permission_view.eligible_same, ())
+
+    def test_f3_load_corrections_propagates_pr_and_issue_kind_on_shorthand_rows(self):
+        corr_mod = orch._sibling_module("orch_identity_corrections")
+        for kind_val, route_seg, req_url in (
+            ("pr", "merge_requests", f"https://{FORGE_A}/-/merge_requests/41"),
+            ("issue", "issues", f"https://{FORGE_A}/issues/41"),
+        ):
+            with self.subTest(kind=kind_val), tempfile.TemporaryDirectory() as tmp:
+                ledger = Path(tmp) / "ledger.jsonl"
+                orig = {
+                    "event": "review-round", "repo": "alpha", "ref": f"{FORGE_A}#41",
+                    "result": "clean", "dirty": False, "run_id": f"r-{kind_val}",
+                    "ref_identity": {
+                        "version": 1, "kind": "unknown", "authority": "forge.example",
+                        "repo_path": "team/alpha", "item_id": "41", "proof": {"fetch": FORGE_A},
+                    },
+                }
+                orig_digest = corr_mod.digest(orig)
+                corr_ev = {
+                    "event": "identity-correction", "repo": "alpha", "row_digest": orig_digest,
+                    "identity": {
+                        "version": 1, "kind": kind_val, "authority": "forge.example",
+                        "repo_path": "team/alpha", "item_id": "41",
+                        "proof": {"fetch": FORGE_A, "route": route_seg},
+                    },
+                    "ts": "2026-12-19T12:00:00+00:00",
+                }
+                _write_jsonl(ledger, [json.dumps(orig), json.dumps(corr_ev)])
+
+                b_corr = scope_io.project_ledger_scope(
+                    orch, raw_ref=req_url, repo_name="alpha",
+                    ledger_path=str(ledger), fetch_remotes=(FORGE_A,), load_corrections=True,
+                )
+                self.assertEqual(len(b_corr.snapshot.items), 1)
+                self.assertEqual(b_corr.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+                self.assertEqual(b_corr.snapshot.items[0].entry.digest, orig_digest)
+                self.assertEqual(b_corr.snapshot.items[0].entry.position, 0)
+                self.assertEqual(len(b_corr.permission_view.eligible_same), 1)
+
+                b_nocorr = scope_io.project_ledger_scope(
+                    orch, raw_ref=req_url, repo_name="alpha",
+                    ledger_path=str(ledger), fetch_remotes=(FORGE_A,), load_corrections=False,
+                )
+                self.assertEqual(b_nocorr.snapshot.items[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF)
+                self.assertEqual(b_nocorr.permission_view.eligible_same, ())
 
 
 if __name__ == "__main__":

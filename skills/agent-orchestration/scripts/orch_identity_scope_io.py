@@ -1,7 +1,7 @@
 """I/O adapter for shadow scope projection, strict ledger reading, and view assembly."""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 
 
@@ -35,7 +35,7 @@ def load_scope_modules(core):
     )
 
 
-def read_ledger_entries(core, ledger_path: str) -> tuple[tuple[int, dict], ...]:
+def read_scope_rows(core, ledger_path: str) -> tuple[tuple[int, dict], ...]:
     """Read every ledger row strictly; corrupt/non-dict JSON raises ValueError, unreadable raises PermissionError."""
     if not isinstance(ledger_path, str) or not ledger_path:
         raise ValueError("ledger_path must be a non-empty string")
@@ -106,21 +106,46 @@ def _is_eligible_review_row(row: dict) -> bool:
     return row.get("dirty") is not True and not _is_blocking_row(row)
 
 
+def _apply_corrected_kind(c, derived, corrected_key, *, position: int, digest: str):
+    """Propagate validated correction kind onto derivation when source stayed Failed(UNVERIFIED)."""
+    d = getattr(derived, "derivation", None)
+    if (d is None or not isinstance(corrected_key, tuple) or len(corrected_key) != 3
+            or not (isinstance(d.kind, c.Failed) and d.kind.code is c.DerivationFailure.UNVERIFIED)):
+        return derived
+    domain, location, item_id = corrected_key
+    if not (isinstance(d.item, c.Valid) and str(d.item.value) == item_id):
+        return derived
+    if domain in ("pr", "issue"):
+        if not (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid)
+                and f"{d.authority.value}/{d.path.value}" == location):
+            return derived
+        corr_src = c.Source("correction", position, digest)
+        return replace(derived, derivation=replace(d, kind=c.Valid(domain, corr_src)))
+    if domain == "local":
+        if not (isinstance(d.namespace, c.Valid) and str(d.namespace.value) == location):
+            return derived
+        corr_src = c.Source("correction", position, digest)
+        return replace(derived, derivation=replace(d, kind=c.Valid("local", corr_src)))
+    return derived
+
+
 def build_scope_entry(core, position: int, row: dict, *, corrections=None):
     """Convert one raw ledger dict into an immutable ScopeEntry with its original digest."""
+    c = core._sibling_module("orch_gate_contract")
     scope_mod = core._sibling_module("orch_gate_identity_scope")
     loc_io = core._sibling_module("orch_identity_locality_io")
     corr_mod = core._sibling_module("orch_identity_corrections")
 
     digest = corr_mod.digest(row)
-
-    def decode():
-        decoded = core._refs._decode(core, row)
-        if corrections and core._refs.uncertain_key(decoded):
-            return corr_mod.corrected(row, decoded, corrections)
-        return decoded
-
-    derived = core._refs.source_row(core, row, position=position, digest=digest, decode=decode)
+    decoded_raw = core._refs._decode(core, row)
+    corrected_key = (
+        corr_mod.corrected(row, decoded_raw, corrections)
+        if (corrections and core._refs.uncertain_key(decoded_raw))
+        else decoded_raw
+    )
+    derived = core._refs.source_row(core, row, position=position, digest=digest, decode=lambda: corrected_key)
+    if corrected_key != decoded_raw:
+        derived = _apply_corrected_kind(c, derived, corrected_key, position=position, digest=digest)
     commits = loc_io.extract_row_commits(row)
     raw_ref = row.get("ref") if isinstance(row.get("ref"), str) else None
     project = row.get("repo") if isinstance(row.get("repo"), str) and row.get("repo").strip() else None
@@ -266,7 +291,7 @@ def project_ledger_scope(
         if ledger_path is None:
             indexed_rows: tuple[tuple[int, dict], ...] = ()
         else:
-            indexed_rows = read_ledger_entries(core, ledger_path)
+            indexed_rows = read_scope_rows(core, ledger_path)
     else:
         parsed_rows: list[tuple[int, dict]] = []
         for idx, item in enumerate(raw_rows):

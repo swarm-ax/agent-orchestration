@@ -488,7 +488,7 @@ def _finalize_snapshot(modules: ScopeModules, request: ScopeRequest, resolved_pr
     cands = tuple(it for it in items if it.candidate)
     unres = tuple(it for it in cands if it.outcome in UNRESOLVED_OUTCOMES)
     ctrl = tuple(dict.fromkeys([*(it.identity for it in unres), *((fail_id,) if conflicts else ())]))
-    return ScopeSnapshot(request, resolved_project, manual_res, tuple(items), cands, tuple(it for it in cands if it.outcome is ScopeOutcome.SAME), tuple(it for it in cands if it.outcome is ScopeOutcome.DISTINCT), unres, ctrl, MappingProxyType(by_digest), frozenset(conflicts), plan_refsw, linked_issue, owner_match, verified_cands, reader)
+    return ScopeSnapshot(request, resolved_project, manual_res, tuple(items), cands, tuple(it for it in cands if it.outcome is ScopeOutcome.SAME and it.entry.digest not in conflicts), tuple(it for it in cands if it.outcome is ScopeOutcome.DISTINCT), unres, ctrl, MappingProxyType(by_digest), frozenset(conflicts), plan_refsw, linked_issue, owner_match, verified_cands, reader)
 
 
 def _eval_move_for_entry(modules: ScopeModules, request, entry, req_kind, cand_kind, resolved_project, cand_canon, req_auth, req_path, req_ver, loc_res, transfers, eff_remotes, opts):
