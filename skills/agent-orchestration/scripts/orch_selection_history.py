@@ -13,7 +13,7 @@ _FIELDS = {
     "capacity": ("provider", "model", "step", "until", "run_id"),
     "select": ("provider", "model", "effort", "effective", "complexity", "risk", "run_id", "worker_run", "executed_model", "verified"),
     "review-round": ("run_id", "patch_id", "preserved_from", "delta_from", "implementer", "implementer_run", "implementer_effort",
-                     "complexity", "risk", "result", "finding_classes", "scope", "base", "head", "red_ci", "cap_decision", "full_rebase"),
+                     "model", "complexity", "risk", "result", "finding_classes", "scope", "base", "head", "red_ci", "cap_decision", "full_rebase"),
     "review-cap": ("decision", "base", "head", "worker_run", "selection", "cycle"),
     "escalate": ("from", "to", "run_id", "cause"),
     "complete": ("outcome", "effective", "run_id", "provider", "model", "effort",
@@ -27,7 +27,7 @@ _FIELDS = {
     "quota-sample": None,
 }
 # Bump when parsing, summarization, or the cached entry layout changes.
-_SUMMARY_FORMAT = 16
+_SUMMARY_FORMAT = 17
 BACKLOG_EVENTS = ("friction", "failure", "complete", "select", "filing", "retro-upstream", "review-round", "review-cap",
                   "escalate", "gate", "dispatch", "dispatch-exempt", "dispatch-hold")
 _BACKLOG_BYTES = tuple(f'"{event}"'.encode("ascii") for event in BACKLOG_EVENTS)

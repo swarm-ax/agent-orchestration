@@ -56,6 +56,7 @@ preferences:
     calibration_cross_cost: surcharge  # surcharge | never | free
     calibration_emergency_surcharge: 2
     calibration_exclude: []
+    calibration_unreviewed_ok_weight: 0.5  # weight in [0, 1] for unreviewed non-high-risk ok attempts (0 excludes)
   dispatch:
     verify: check  # check | off
   usage:

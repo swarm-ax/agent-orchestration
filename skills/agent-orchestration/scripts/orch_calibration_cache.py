@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 
 # Bump when fitted aggregates, evidence semantics, or the serialized shape change.
-_FIT_FORMAT = 1
+_FIT_FORMAT = 2
 # The first five Counts fields are decaying sums. The final two are event counts.
 _WEIGHTED_FIELDS = 5
 
@@ -17,7 +17,7 @@ _WEIGHTED_FIELDS = 5
 def _fit_key(core, fingerprint, catalog, assets, options):
     outcomes = core._sibling_module("orch_outcomes")
     inputs = (_FIT_FORMAT, fingerprint, catalog, core._repo_aliases(assets),
-              outcomes._continuation_hours(core, assets), options.half_life)
+              outcomes._continuation_hours(core, assets), options.half_life, options.unreviewed_ok_weight)
     return sha256(json.dumps(inputs, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 

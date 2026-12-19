@@ -83,6 +83,7 @@ def walk_forward(core, dataset, rows, assets, catalog, now):
 
     losses = [0., 0., 0., 0.]
     predicted = violations = 0
+    total_weight = 0.
     rungs = set()
     for sample, revert in sorted(dataset.samples, key=lambda pair: pair[0].started):
         if not sample.qualified or (sample.state is None and revert is None):
@@ -91,19 +92,26 @@ def walk_forward(core, dataset, rows, assets, catalog, now):
         estimate = current.estimate(sample.model, sample.effort, sample.stratum)
         baseline = calibration.quality(estimate.baseline)
         score = estimate.score if current.covered else baseline
-        state = calibration.SEVERE if revert is not None else sample.state
-        actual = (1., .5, 0.)[state]
+        reverted = revert is not None
+        sample_weight = 1. if reverted else sample.weight_factor
+        if reverted:
+            actual = 0.
+        elif sample.soft_value is not None:
+            actual = sample.soft_value
+        else:
+            actual = (1., .5, 0.)[sample.state]
         predicted += 1
+        total_weight += sample_weight
         rungs.add((sample.model, sample.effort))
         violations += not all(isfinite(p) and 0 <= p <= 1 for p in (baseline, score))
         values = ((actual - score) ** 2, (actual - baseline) ** 2,
                   _log_loss(actual, score), _log_loss(actual, baseline))
         for i, value in enumerate(values):
-            losses[i] += value
+            losses[i] += sample_weight * value
     flips, decisions, skipped, replay_violations = _flip_check(core, dataset, rows, assets, catalog, now, fit_at)
     violations += replay_violations
-    if predicted:
-        brier, base_brier, loss, base_loss = (value / predicted for value in losses)
+    if predicted and total_weight:
+        brier, base_brier, loss, base_loss = (value / total_weight for value in losses)
         print(f"walk-forward: {predicted} predictions; Brier {brier:.4f} vs {base_brier:.4f}; "
               f"log-loss {loss:.4f} vs {base_loss:.4f}")
     else:

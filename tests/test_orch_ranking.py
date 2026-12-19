@@ -1,3 +1,6 @@
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -49,3 +52,105 @@ class RankingTest(unittest.TestCase):
         with patch.object(orch, "bounded_adjustment", side_effect=adjust):
             rows, _, _ = orch.rank_candidates(available, ctx, floor=0, floors=orch.FLOORS)
         self.assertEqual([row["provider"] for row in rows], ["priority", "within", "strong", "outside"])
+
+    def test_short_window_reset_without_surplus_does_not_beat_cheaper_or_lower_effort(self):
+        catalog = {
+            "version": 1,
+            "models": [
+                {"id": "cheap-m", "name": "Cheap", "family": "alpha", "cost": "cheap",
+                 "rating": "rated", "scores": {"low": 42}},
+                {"id": "exp-m", "name": "Expensive", "family": "alpha", "cost": "expensive",
+                 "rating": "rated", "scores": {"low": 42}},
+                {"id": "norm-high", "name": "Normal High", "family": "beta", "cost": "normal",
+                 "rating": "rated", "scores": {"high": 42}},
+                {"id": "norm-low", "name": "Normal Low", "family": "beta", "cost": "normal",
+                 "rating": "rated", "scores": {"low": 42}},
+            ],
+        }
+        now = orch.get_now("2026-11-20T12:00:00Z")
+        for mode in ("legacy", "advisory", "on"):
+            with self.subTest(mode=mode):
+                assets = {
+                    "preferences": {"quota": {"pacing": mode}},
+                    "providers": [
+                        {"id": "short5h", "window": "5h", "used_percent": 40,
+                         "resets_at": "2026-11-20T15:00:00Z", "observed_at": "2026-11-20T12:00:00Z"},
+                        {"id": "long7d", "window": "7d", "used_percent": 40,
+                         "resets_at": "2026-11-25T12:00:00Z", "observed_at": "2026-11-20T12:00:00Z"},
+                    ],
+                }
+                ctx = orch.RankingContext(catalog, assets, now, role="implementer", complexity="standard", risk="low")
+                rows, _, _ = orch.rank_candidates(["short5h:exp-m", "long7d:cheap-m"], ctx, floor=40, floors=orch.FLOORS)
+                self.assertEqual([r["provider"] for r in rows], ["long7d", "short5h"])
+                rows, _, _ = orch.rank_candidates(["short5h:norm-high", "long7d:norm-low"], ctx, floor=40, floors=orch.FLOORS)
+                self.assertEqual([r["provider"] for r in rows], ["long7d", "short5h"])
+                # Same cost and effort still breaks ties by earlier reset timestamp.
+                rows, _, _ = orch.rank_candidates(["long7d:cheap-m", "short5h:cheap-m"], ctx, floor=40, floors=orch.FLOORS)
+                self.assertEqual([r["provider"] for r in rows], ["short5h", "long7d"])
+
+    def test_expiring_surplus_promotes_only_eligible_pools(self):
+        catalog = {
+            "version": 1,
+            "models": [
+                {"id": "cheap-m", "name": "Cheap", "family": "alpha", "cost": "cheap",
+                 "rating": "rated", "scores": {"low": 42}},
+                {"id": "exp-m", "name": "Expensive", "family": "alpha", "cost": "expensive",
+                 "rating": "rated", "scores": {"low": 42}},
+                {"id": "emerg-m", "name": "Emergency", "family": "gamma", "cost": "emergency",
+                 "rating": "rated", "scores": {"low": 42}},
+            ],
+        }
+        now = orch.get_now("2026-11-20T12:00:00Z")
+        assets = {
+            "preferences": {"quota": {"pacing": "on"}, "approved_emergency": ["emerg-m"]},
+            "providers": [
+                {"id": "surplus-pool", "window": "5h", "used_percent": 10,
+                 "resets_at": "2026-11-20T12:20:00Z", "observed_at": "2026-11-20T12:00:00Z"},
+                {"id": "long7d", "window": "7d", "used_percent": 40,
+                 "resets_at": "2026-11-25T12:00:00Z", "observed_at": "2026-11-20T12:00:00Z"},
+            ],
+        }
+        ctx = orch.RankingContext(catalog, assets, now, role="implementer", complexity="standard", risk="low")
+        rows, _, _ = orch.rank_candidates(["long7d:cheap-m", "surplus-pool:exp-m"], ctx, floor=40, floors=orch.FLOORS)
+        self.assertEqual([r["provider"] for r in rows], ["surplus-pool", "long7d"])
+
+        # Direct _precedence_key guard check: even small surplus promotes eligible pool,
+        # never emergency, metered, or non-default service_tier.
+        ranking = orch._sibling_module("orch_ranking")
+        base_row = {"status": "ok", "policy": "normal", "effort": "low", "score": 42,
+                    "apply_quota_pacing": True, "quota_penalty": 0.0}
+        cheap_no_surplus = {**base_row, "model": catalog["models"][0], "quota_surplus": 0.0}
+        exp_small_surplus = {**base_row, "model": catalog["models"][1], "quota_surplus": 0.2}
+        reset_soon = orch.get_now("2026-11-20T12:20:00Z")
+        reset_later = orch.get_now("2026-11-25T12:00:00Z")
+        kw = {"ui_primary": False, "prefer_family": None, "tier_pacing": None}
+        k_cheap = ranking._precedence_key(orch, cheap_no_surplus, (0., 0.), False, False, 42, reset_later, **kw)
+        k_exp = ranking._precedence_key(orch, exp_small_surplus, (0., 0.2), False, False, 42, reset_soon, **kw)
+        self.assertLess(k_exp, k_cheap)
+        for guarded in (
+            {"model": catalog["models"][2]},
+            {"emergency": True},
+            {"metered": True},
+            {"service_tier": "fast"},
+        ):
+            with self.subTest(guarded=guarded):
+                row = {**exp_small_surplus, **guarded}
+                self.assertFalse(ranking._has_expiring_surplus(row))
+                k_guarded = ranking._precedence_key(orch, row, (0., 0.), False, False, 42, reset_soon, **kw)
+                self.assertLess(k_cheap, k_guarded)
+
+    def test_ranking_rows_preserves_review_round_model(self):
+        history = orch._sibling_module("orch_selection_history")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "ledger.jsonl"
+            entry = {
+                "event": "review-round", "ts": "2026-11-20T12:00:00Z", "repo": "example", "ref": "item-1",
+                "run_id": "rev-1", "implementer": "gpt-6-2-sol", "model": "claude-sonnet-5-5",
+                "result": "clean", "complexity": "standard", "risk": "low",
+            }
+            ledger.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+            cold = history.ranking_rows(orch, str(ledger))
+            warm = history.ranking_rows(orch, str(ledger))
+            self.assertEqual(cold[0][1]["model"], "claude-sonnet-5-5")
+            self.assertEqual(warm[0][1]["model"], "claude-sonnet-5-5")
+            self.assertGreaterEqual(history._SUMMARY_FORMAT, 17)

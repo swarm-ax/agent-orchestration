@@ -57,6 +57,18 @@ def _ranking_context(core, catalog, assets, now, *, role, complexity, risk, note
     return replace(ctx, assets=scoped)
 
 
+def _has_expiring_surplus(row):
+    surplus = row.get("quota_surplus", 0.)
+    return (
+        bool(row.get("apply_quota_pacing"))
+        and isfinite(surplus) and surplus > 0.
+        and row["model"]["cost"] != "emergency"
+        and not row.get("emergency")
+        and not row.get("metered")
+        and row.get("service_tier", "default") == "default"
+    )
+
+
 def _precedence_key(core, row, adjustment, manual_reset, pace_penalty, top_score, reset, *, ui_primary, prefer_family, tier_pacing):
     model = row["model"]
     ui_rank = int(ui_primary and "ui-ux-review" not in (model.get("strengths") or []))
@@ -65,10 +77,12 @@ def _precedence_key(core, row, adjustment, manual_reset, pace_penalty, top_score
     if row.get("apply_quota_pacing"):
         low_pen = max(low_pen, row["quota_penalty"])
     weak = int(tier_pacing is not None and (model.get("confidence") == "low" or top_score < tier_pacing + 3))
+    expiring = int(not _has_expiring_surplus(row))
+    reset_ts = reset.timestamp() if reset else float("inf")
     return (
         ui_rank, fam_rank, low_pen, weak, core.POLICY.get(row["policy"], 2), -sum(adjustment),
-        reset.timestamp() if reset else float("inf"), core.COST[model["cost"]],
-        core.EFFORT_ORDER.get(row["effort"], 99), 0, row["score"],
+        expiring, core.COST[model["cost"]],
+        core.EFFORT_ORDER.get(row["effort"], 99), reset_ts, 0, row["score"],
     )
 
 
