@@ -18,6 +18,7 @@ from tests._orch_test_support import _write, orch
 import orch_decisions
 import orch_item_refs
 import orch_quota_probes
+import orch_selection_history
 
 setUpModule = isolate_module
 
@@ -237,6 +238,101 @@ class TestBridge4DecisionRowsStatCache(unittest.TestCase):
                 index = orch_decisions._decision_rows(orch, pdir, options)
                 self.assertEqual(calls, ["notes.md"])
                 self.assertIn(("org/repo", 42), index)
+
+
+class TestBridge3CacheReadHitNoRewrite(unittest.TestCase):
+    def _row(self, ref, event="select"):
+        return json.dumps({
+            "event": event,
+            "repo": "org/repo",
+            "ref": ref,
+            "role": "implementer",
+            "provider": "codex",
+            "model": "gpt-6-2-sol",
+            "effort": "low",
+            "ts": "2026-06-15T12:00:00Z",
+        }) + "\n"
+
+    def test_pure_read_hits_do_not_rewrite_selection_or_backlog_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = os.path.join(tmp, "ledger.jsonl")
+            _write(ledger, self._row("item-1"))
+
+            for backlog, suffix in ((False, ".selection-cache.json"), (True, ".backlog-cache.json")):
+                with self.subTest(backlog=backlog):
+                    cache_path = ledger + suffix
+                    rows_first = orch_selection_history.ranking_rows(orch, ledger, backlog=backlog)
+                    self.assertEqual(len(rows_first), 1)
+                    stat_before = os.stat(cache_path)
+
+                    with mock.patch.object(orch, "_atomic_text", side_effect=AssertionError("unexpected cache rewrite")):
+                        for _ in range(5):
+                            rows_hit = orch_selection_history.ranking_rows(orch, ledger, backlog=backlog)
+                            self.assertEqual(len(rows_hit), 1)
+
+                    stat_after = os.stat(cache_path)
+                    self.assertEqual(stat_after.st_ino, stat_before.st_ino)
+                    self.assertEqual(stat_after.st_mtime_ns, stat_before.st_mtime_ns)
+
+    def test_trailing_partial_line_read_hit_does_not_rewrite_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = os.path.join(tmp, "ledger.jsonl")
+            partial = json.dumps({"event": "select", "repo": "org/repo", "ref": "item-2", "role": "implementer"})
+            _write(ledger, self._row("item-1") + partial)
+            cache_path = ledger + ".selection-cache.json"
+
+            rows_first = orch_selection_history.ranking_rows(orch, ledger)
+            self.assertEqual(len(rows_first), 2)
+            stat_before = os.stat(cache_path)
+
+            with mock.patch.object(orch, "_atomic_text", side_effect=AssertionError("unexpected cache rewrite")):
+                rows_hit = orch_selection_history.ranking_rows(orch, ledger)
+                self.assertEqual(len(rows_hit), 2)
+
+            stat_after = os.stat(cache_path)
+            self.assertEqual(stat_after.st_ino, stat_before.st_ino)
+            self.assertEqual(stat_after.st_mtime_ns, stat_before.st_mtime_ns)
+
+    def test_append_and_verify_max_age_update_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = os.path.join(tmp, "ledger.jsonl")
+            _write(ledger, self._row("item-1"))
+            cache_path = ledger + ".selection-cache.json"
+
+            orch_selection_history.ranking_rows(orch, ledger)
+            initial_mtime = os.stat(cache_path).st_mtime_ns
+
+            with open(ledger, "a", encoding="utf-8") as fh:
+                fh.write(self._row("item-2"))
+            rows_appended = orch_selection_history.ranking_rows(orch, ledger)
+            self.assertEqual(len(rows_appended), 2)
+            appended_stat = os.stat(cache_path)
+            self.assertGreaterEqual(appended_stat.st_mtime_ns, initial_mtime)
+
+            with open(cache_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            verified_at = saved["active"]["verified_at_ns"]
+
+            expired_now = verified_at + orch_selection_history._VERIFY_MAX_AGE_NS + 1
+            real_atomic = orch._atomic_text
+            writes = []
+
+            def track_write(*args, **kwargs):
+                writes.append(args[0])
+                return real_atomic(*args, **kwargs)
+
+            with (
+                mock.patch.object(orch_selection_history, "time_ns", return_value=expired_now),
+                mock.patch.object(orch, "_atomic_text", side_effect=track_write),
+            ):
+                rows_reverified = orch_selection_history.ranking_rows(orch, ledger)
+                self.assertEqual(len(rows_reverified), 2)
+                self.assertEqual(writes, [cache_path])
+
+                writes.clear()
+                rows_hit = orch_selection_history.ranking_rows(orch, ledger)
+                self.assertEqual(len(rows_hit), 2)
+                self.assertEqual(writes, [])
 
 
 if __name__ == "__main__":

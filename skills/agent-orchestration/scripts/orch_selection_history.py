@@ -314,29 +314,36 @@ def _active_summary(core, stream, previous, summary):
     now = time_ns()
     valid = _valid_cached_entry(previous, summary.usage is not None, summary.backlog)
     offset = _resume_offset(stream, previous, identity, now) if valid else None
+    if offset == identity[0]:
+        summary.extend(previous)
+        return previous
+
     verification = {"verified_at_ns": now, "read_at_ns": now, "reads_since_verification": 0}
     if offset is not None:
         verification.update(verified_at_ns=previous["verified_at_ns"],
-                            reads_since_verification=previous["reads_since_verification"] + 1)
+                            reads_since_verification=previous["reads_since_verification"])
 
     pending = []
-    if offset == identity[0]:
-        entry = {**previous, **verification}
-    else:
-        segment = _LedgerSummary(summary.usage_until, summary.backlog)
-        if offset is not None:
-            segment.extend(previous)
-        stream.seek(offset or 0)
-        _summarize(core, stream, segment, pending=pending)
-        next_offset = stream.tell() - sum(map(len, pending))
-        unchanged = offset is not None and len(segment.rows) == len(previous["rows"])
-        entry = {
-            "identity": identity,
-            "offset": next_offset,
-            "anchor": _anchor(stream, next_offset),
-            **segment.payload(previous.get("evidence_digest") if unchanged else None),
-            **verification,
-        }
+    segment = _LedgerSummary(summary.usage_until, summary.backlog)
+    if offset is not None:
+        segment.extend(previous)
+    stream.seek(offset or 0)
+    _summarize(core, stream, segment, pending=pending)
+    next_offset = stream.tell() - sum(map(len, pending))
+    if offset is not None and next_offset == offset and identity == previous.get("identity"):
+        summary.extend(previous)
+        if pending:
+            _summarize(core, pending, summary)
+        return previous
+
+    unchanged = offset is not None and len(segment.rows) == len(previous["rows"])
+    entry = {
+        "identity": identity,
+        "offset": next_offset,
+        "anchor": _anchor(stream, next_offset),
+        **segment.payload(previous.get("evidence_digest") if unchanged else None),
+        **verification,
+    }
     summary.extend(entry)
     if pending:
         _summarize(core, pending, summary)
