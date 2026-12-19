@@ -291,6 +291,74 @@ class PlanRefSwEvaluationTests(unittest.TestCase):
         self.assertEqual(amb.diagnostic.reason, "ambiguous_plan_transfer")
         self.assertEqual(amb.identity, c.Identity(c.SameItem.UNRESOLVED, c.LabelConflict("checkout", "checkout")))
 
+    def test_r1_b1_b2_and_nits_3_9a_in_plan_refsw(self):
+        entries = ex7_history()
+        req = derive_row(C, project="checkout", stored="input", remotes={REPO}, position=5)
+
+        # B1: validate_plan_change_binding must preserve non-github.com path case.
+        ps = plan_mod.index_plan_scopes(c, entries, lineage=LINEAGE_MAIN)[0]
+        ok_case, err_case = plan_mod.validate_plan_change_binding(
+            plan_mod.PlanChangeBinding("d-ex7-scope", "checkout", SHA_B, SHA_F, "forge.example/Test/Checkout#41", "EX-7", True),
+            plan_scope=ps, request_target=C, request_project="checkout", request_base=SHA_B, request_head=SHA_F,
+            lineage=LINEAGE_MAIN,
+        )
+        self.assertFalse(ok_case)
+        self.assertEqual(err_case, "target_mismatch")
+
+        # B2: unverified, cross-project, or unrelated-repo rows must NEVER suppress refSw as already_identified_forge.
+        for raw, stored in (
+            ("#41", "stored"),
+            ("forge.example/other/repo#41", "legacy"),
+            ("forge.example/other/repo#41", "stored"),
+            ("other/repo#41", "stored"),
+            ("https://evil.example/a/b/pull/41", "input"),
+        ):
+            with self.subTest(bypass=raw, stored=stored):
+                other = plan_mod.PlanLedgerRow(
+                    derive_row(raw, project="other", stored=stored, position=0, digest="d-x"),
+                    event="implementation", base=SHA_B, head=SHA_H, digest="d-x", position=0, raw_ref=raw,
+                )
+                shifted_ex7 = (
+                    plan_row("EX-7", event="implementation", base=SHA_B, head=SHA_H, digest="d-s", position=1),
+                    plan_row("EX-7", event="review-round", base=SHA_B, head=SHA_H, digest="d-r1", position=2),
+                    plan_row("EX-7", event="review-round", base=SHA_B, head=SHA_H2, digest="d-r2", position=3),
+                )
+                res = plan_mod.evaluate_plan_refsw(
+                    c, req, (other, *shifted_ex7), request_raw_ref=C, supplied_base=SHA_B, supplied_head=SHA_F,
+                    lineage=LINEAGE_MAIN,
+                )
+                self.assertTrue(res.matched, (raw, res))
+                self.assertTrue(res.denial_only)
+                self.assertIsNotNone(res.hold_command)
+
+        # Nit 3: explicit issue URL on non-github.com cannot be verified by a PR PlanChangeBinding.
+        issue_url = f"https://{REPO}/issues/41"
+        issue_req = derive_row(issue_url, project="checkout", stored="input", remotes={REPO}, position=5)
+        binding = plan_mod.PlanChangeBinding("d-ex7-scope", "checkout", SHA_B, SHA_F, C, "EX-7", True)
+        issue_res = plan_mod.evaluate_plan_refsw(
+            c, issue_req, entries, request_raw_ref=issue_url, supplied_base=SHA_B, supplied_head=SHA_F,
+            lineage=LINEAGE_MAIN, binding=binding,
+        )
+        self.assertTrue(issue_res.matched)
+        self.assertFalse(issue_res.binding_verified)
+        self.assertTrue(issue_res.denial_only)
+
+        # Nit 9a: later row with position=None must NOT be treated as earlier than plan with position=10.
+        late_entries = (
+            plan_row("EX-7", event="implementation", base=SHA_B, head=SHA_H, digest="d-ex7-scope", position=10),
+            plan_row("EX-7", event="review-round", base=SHA_B, head=SHA_H2, digest="d-ex7-r1", position=11),
+            plan_mod.PlanLedgerRow(
+                derive_row(C, project="checkout", stored="stored", remotes={REPO}, position=None, digest="d-late"),
+                event="implementation", base=SHA_B, head=SHA_F, digest="d-late", position=None, raw_ref=C,
+            ),
+        )
+        late_res = plan_mod.evaluate_plan_refsw(
+            c, req, late_entries, request_raw_ref=C, supplied_base=SHA_B, supplied_head=SHA_F,
+            lineage=LINEAGE_MAIN,
+        )
+        self.assertTrue(late_res.matched, late_res)
+        self.assertTrue(late_res.denial_only)
+
 
 class PlanRefSwPropertyTests(unittest.TestCase):
     def test_seeded_91008_plan_refsw_dag_and_binding_invariants(self):

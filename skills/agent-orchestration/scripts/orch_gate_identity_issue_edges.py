@@ -15,6 +15,7 @@ _ISSUE_WEB_URL = re.compile(
     r"(?:/(?:files|commits(?:/[a-fA-F0-9]+)?|changes|diffs|checks|overview|conversation))?/?(?:\?[^#\s]*)?(?:#[^\s]*)?$",
     re.I | re.ASCII,
 )
+_ISSUE_ROUTE_SEG = re.compile(r"/(?:pull-requests|pulls?|merge_requests|issues)/", re.I | re.ASCII)
 _ISSUE_PR_ROUTES = frozenset(("pull", "pulls", "pull-requests", "merge_requests"))
 _ISSUE_LIVE_SOURCES = frozenset(("adapter", "github"))
 _ISSUE_PROVEN_REPO_SOURCES = frozenset(("fetch", "live"))
@@ -192,7 +193,7 @@ def _issue_parse_web_url(raw: str) -> tuple[str, str, str, str] | None:
     if not match:
         return None
     scheme, netloc, raw_path, route_seg, item = match.groups()
-    if not _ISSUE_NUMERIC.fullmatch(item):
+    if not _ISSUE_NUMERIC.fullmatch(item) or _ISSUE_ROUTE_SEG.search(f"/{raw_path}/"):
         return None
     default_port = "443" if scheme.lower() == "https" else "80"
     authority = _issue_authority(netloc, strip_default_port=default_port)
@@ -205,7 +206,7 @@ def _issue_parse_web_url(raw: str) -> tuple[str, str, str, str] | None:
 
 
 def _issue_same_policy_key(left: tuple[str, str], right: tuple[str, str]) -> bool:
-    return tuple(part.casefold() for part in left) == tuple(part.casefold() for part in right)
+    return left == right
 
 
 def _issue_flattened_spellings(authority: str, path: str, item: str) -> frozenset[str]:
@@ -232,32 +233,46 @@ def _issue_row_matches(
     aliases: Mapping[str, str] | None,
 ) -> bool:
     """True if row matches this exact issue in this repo (proven target or exact legacy flattened issue URL)."""
-    authority, path, item, _, _ = issue_parsed
+    authority, path, item, _, issue_pkey = issue_parsed
+    norm_auth = _issue_authority(authority, strip_default_port="443") or authority
     d = getattr(entry.row, "derivation", None)
     if d is None or not isinstance(d.project, c.Valid):
         return False
     if _issue_canon_project(str(d.project.value), aliases) != canonical_project:
         return False
 
-    if (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid) and isinstance(d.item, c.Valid)
-            and str(d.authority.source.shape) in _ISSUE_PROVEN_REPO_SOURCES
-            and str(d.path.source.shape) in _ISSUE_PROVEN_REPO_SOURCES):
-        if (str(d.authority.value), str(d.path.value), str(d.item.value)) == (authority, path, item):
-            if isinstance(d.route, c.Valid) and str(d.route.value).lower() in _ISSUE_PR_ROUTES and authority != "github.com":
-                return False
-            return True
+    fail = c.DerivationFailure
+    if isinstance(d.kind, c.Failed) and d.kind.code is fail.CONTRADICTORY:
+        return False
+    if isinstance(d.route, c.Failed) and d.route.code in (fail.AMBIGUOUS, fail.CONTRADICTORY, fail.MALFORMED):
+        return False
+    if isinstance(d.route, c.Valid) and str(d.route.value).lower() in _ISSUE_PR_ROUTES and norm_auth != "github.com":
+        return False
+    if isinstance(d.kind, c.Valid) and str(d.kind.value) == "local":
+        return False
 
-    expected_flat = _issue_flattened_spellings(authority, path, item)
+    proven_auth = isinstance(d.authority, c.Valid) and str(d.authority.source.shape) in _ISSUE_PROVEN_REPO_SOURCES
+    proven_path = isinstance(d.path, c.Valid) and str(d.path.source.shape) in _ISSUE_PROVEN_REPO_SOURCES
+    if proven_auth or proven_path:
+        if not (proven_auth and proven_path and isinstance(d.item, c.Valid)):
+            return False
+        d_auth = _issue_authority(str(d.authority.value), strip_default_port="443")
+        d_path = _issue_path(str(d.path.value), d_auth) if d_auth else None
+        return (f"{d_auth}/{d_path}", str(d.item.value)) == issue_pkey
+
+    if not (isinstance(d.route, c.Valid) and str(d.route.value).lower() == "issues"):
+        return False
+    expected_flat = _issue_flattened_spellings(norm_auth, path, item)
     if expected_flat:
-        candidates = [key[9:] for key in entry.row.keys if key.startswith("spelling:")]
-        if isinstance(entry.raw_ref, str) and entry.raw_ref.strip():
-            candidates.append(entry.raw_ref.strip())
-        for text in candidates:
-            folded = text.lower() if authority == "github.com" else text
+        for key in entry.row.keys:
+            if not key.startswith("spelling:"):
+                continue
+            text = key[9:]
+            folded = text.lower() if norm_auth == "github.com" else text
             if folded in expected_flat:
                 return True
             if parsed_url := _issue_parse_web_url(text):
-                if (parsed_url[0], parsed_url[1], parsed_url[3], parsed_url[2]) == (authority, path, item, "issues"):
+                if (f"{parsed_url[0]}/{parsed_url[1]}", parsed_url[3]) == issue_pkey and parsed_url[2] == "issues":
                     return True
     return False
 
@@ -276,7 +291,7 @@ def _issue_collect_blockers(
         if not entry.blocking:
             continue
         if any(_issue_row_matches(c, entry, issue, canonical_project, aliases) for issue in plausible_issues):
-            tag = entry.digest or f"pos:{entry.position if entry.position is not None else idx}"
+            tag = entry.digest or f"idx:{idx}"
             if tag not in seen:
                 seen.add(tag)
                 blockers.append(tag)
@@ -299,17 +314,18 @@ def _issue_parse_live_links(
 ) -> tuple[bool, list[tuple[str, str, str, str, tuple[str, str]]]]:
     if live_links is None:
         return True, []
+    ok = True
     parsed_list: list[tuple[str, str, str, str, tuple[str, str]]] = []
     seen: set[tuple[str, str]] = set()
     for raw in live_links:
         parsed = _issue_canonical_target(raw)
         if parsed is None:
-            return False, []
-        folded = (parsed[4][0].casefold(), parsed[4][1].casefold())
-        if folded not in seen:
-            seen.add(folded)
+            ok = False
+            continue
+        if parsed[4] not in seen:
+            seen.add(parsed[4])
             parsed_list.append(parsed)
-    return True, parsed_list
+    return ok, parsed_list
 
 
 def evaluate_linked_issue_edge(
@@ -330,7 +346,7 @@ def evaluate_linked_issue_edge(
     pr_parsed = _issue_canonical_target(pr_target)
     if pr_parsed is None:
         return _issue_deny(c, reader=reader, reason_code="invalid_pr_target", failed_component="pr_target", unresolved=True, current=current)
-    pr_auth, pr_path, _, pr_norm, pr_pkey = pr_parsed
+    _, _, _, pr_norm, pr_pkey = pr_parsed
     canon_proj = _issue_canon_project(pr_project, aliases)
     if canon_proj is None:
         diag = LinkedIssueDiagnostic(reader, None, "project", c.SameItem.UNRESOLVED.value, "missing_project", current=current)
@@ -340,7 +356,7 @@ def evaluate_linked_issue_edge(
         return _issue_deny(c, reader=reader, reason_code="invalid_range", failed_component="range", unresolved=True, current=current)
 
     ok_links, parsed_links = _issue_parse_live_links(live_links)
-    same_repo_links = [item for item in parsed_links if (item[0], item[1]) == (pr_auth, pr_path) and not _issue_same_policy_key(item[4], pr_pkey)]
+    same_repo_links = [item for item in parsed_links if item[4][0] == pr_pkey[0] and not _issue_same_policy_key(item[4], pr_pkey)]
     blockers = _issue_collect_blockers(c, rows, same_repo_links, canon_proj, aliases)
 
     if live_source not in _ISSUE_LIVE_SOURCES:
@@ -355,7 +371,7 @@ def evaluate_linked_issue_edge(
     issue = parsed_links[0]
     if _issue_same_policy_key(issue[4], pr_pkey):
         return _issue_deny(c, reader=reader, reason_code="self_link", failed_component="live_links", blockers=blockers, unresolved=True, current=current)
-    if (issue[0], issue[1]) != (pr_auth, pr_path):
+    if issue[4][0] != pr_pkey[0]:
         return _issue_deny(c, reader=reader, reason_code="repo_mismatch", failed_component="repository", blockers=blockers, current=current)
 
     impls, reviews = [], []
@@ -364,7 +380,7 @@ def evaluate_linked_issue_edge(
             continue
         if (_issue_sha(entry.base), _issue_sha(entry.head)) != (base, head):
             continue
-        tag = entry.digest or f"pos:{entry.position if entry.position is not None else idx}"
+        tag = entry.digest or f"idx:{idx}"
         if entry.event == "implementation":
             impls.append(tag)
         elif entry.event == "review-round" and entry.eligible_review and not entry.blocking:
@@ -442,19 +458,20 @@ def recheck_linked_issue_edge(
             blockers=initial.possible_blockers, unresolved=initial.has_possible_blockers, current=current,
         )
     edge = initial.edge
+    initial_pr = _issue_canonical_target(edge.pr_target)
     initial_issue = _issue_canonical_target(edge.issue_target)
+    edge_repo_pkey = initial_pr[4][0] if initial_pr else f"{edge.authority}/{edge.path}"
     ok_links, parsed_links = _issue_parse_live_links(execution_live_links)
-    plausible = [item for item in parsed_links if (item[0], item[1]) == (edge.authority, edge.path)]
-    if initial_issue and all(item[3] != initial_issue[3] for item in plausible):
+    plausible = [item for item in parsed_links if item[4][0] == edge_repo_pkey]
+    if initial_issue and all(item[4] != initial_issue[4] for item in plausible):
         plausible.append(initial_issue)
     blockers = _issue_collect_blockers(c, rows, plausible, edge.canonical_project, aliases)
 
     if execution_source not in _ISSUE_LIVE_SOURCES:
         return _issue_deny(c, reader=reader, reason_code="not_live", failed_component="live_links", blockers=blockers, unresolved=True, current=current)
-    if execution_target is not None:
-        parsed_exec = _issue_canonical_target(execution_target)
-        if parsed_exec is None or parsed_exec[3] != edge.pr_target:
-            return _issue_deny(c, reader=reader, reason_code="target_drift", failed_component="pr_target", blockers=blockers, unresolved=True, current=current)
+    parsed_exec = _issue_canonical_target(execution_target) if execution_target is not None else None
+    if parsed_exec is None or initial_pr is None or parsed_exec[4] != initial_pr[4]:
+        return _issue_deny(c, reader=reader, reason_code="target_drift", failed_component="pr_target", blockers=blockers, unresolved=True, current=current)
     if (_issue_sha(execution_base), _issue_sha(execution_head)) != (edge.base, edge.head):
         return _issue_deny(c, reader=reader, reason_code="range_drift", failed_component="range", blockers=blockers, unresolved=True, current=current)
     if not ok_links:
@@ -463,7 +480,7 @@ def recheck_linked_issue_edge(
         return _issue_deny(c, reader=reader, reason_code="link_removed", failed_component="live_links", blockers=blockers, unresolved=True, current=current)
     if len(parsed_links) > 1:
         return _issue_deny(c, reader=reader, reason_code="multiple_links", failed_component="live_links", blockers=blockers, unresolved=True, current=current)
-    if parsed_links[0][3] != edge.issue_target:
+    if initial_issue is None or parsed_links[0][4] != initial_issue[4]:
         return _issue_deny(c, reader=reader, reason_code="link_changed", failed_component="live_links", blockers=blockers, unresolved=True, current=current)
     return evaluate_linked_issue_edge(
         c, pr_target=edge.pr_target, pr_project=edge.canonical_project, verified_base=edge.base, verified_head=edge.head,

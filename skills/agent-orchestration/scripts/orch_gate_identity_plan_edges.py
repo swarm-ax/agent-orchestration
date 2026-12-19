@@ -13,6 +13,8 @@ _PLAN_SHELL_UNSAFE = re.compile(r"[^\w@%+=:,./-]", re.ASCII)
 _PLAN_BASE_VAR = '"$REVIEW_BASE"'
 _PLAN_HEAD_VAR = '"$REVIEW_HEAD"'
 _PLAN_PROJECT_VAR = '"$CANONICAL_PROJECT"'
+_PLAN_PROVEN_REPO_SOURCES = frozenset(("fetch", "live"))
+_PLAN_SHORT_SPELLING = re.compile(r"(?:pr[-_ #]+|#)?[0-9]+", re.I | re.ASCII)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,7 @@ class PlanScope:
     chain_tip: str
     reviewed_heads: tuple[str, ...]
     position: int | None = None
+    stream_index: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,26 +269,48 @@ def _plan_is_forge_shaped(c, row) -> bool:
     )
 
 
-def _plan_forge_coords(c, row) -> tuple[str | None, str | None, str | None]:
+def _plan_proven_forge_coords(c, row) -> tuple[str | None, str | None, str | None]:
     d = getattr(row, "derivation", None)
     if d is None:
         return None, None, None
-    auth = str(d.authority.value) if isinstance(d.authority, c.Valid) else None
-    path = str(d.path.value) if isinstance(d.path, c.Valid) else None
-    item = str(d.item.value) if isinstance(d.item, c.Valid) else None
-    return auth, path, item
+    if not (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid) and isinstance(d.item, c.Valid)):
+        return None, None, None
+    if str(d.authority.source.shape) not in _PLAN_PROVEN_REPO_SOURCES or str(d.path.source.shape) not in _PLAN_PROVEN_REPO_SOURCES:
+        return None, None, None
+    auth = _plan_authority(str(d.authority.value), strip_default_port="443")
+    if auth is None:
+        return None, None, None
+    raw_path = str(d.path.value)
+    path = raw_path.lower() if auth == "github.com" else raw_path
+    return auth, path, str(d.item.value)
 
 
-def _plan_same_forge_request(c, request_row, entry_row) -> bool:
-    ra, rp, ri = _plan_forge_coords(c, request_row)
-    ea, ep, ei = _plan_forge_coords(c, entry_row)
+def _plan_exact_spellings(row) -> set[str]:
+    return {
+        key[9:] for key in row.keys
+        if key.startswith("spelling:") and not _PLAN_SHORT_SPELLING.fullmatch(key[9:])
+    }
+
+
+def _plan_same_forge_request(c, request_row, entry_row, aliases: Mapping[str, str] | None) -> bool:
+    rd, ed = getattr(request_row, "derivation", None), getattr(entry_row, "derivation", None)
+    if rd is None or ed is None or not (isinstance(rd.project, c.Valid) and isinstance(ed.project, c.Valid)):
+        return False
+    req_proj = _plan_canon_project(str(rd.project.value), aliases)
+    ent_proj = _plan_canon_project(str(ed.project.value), aliases)
+    if not req_proj or req_proj != ent_proj:
+        return False
+    req_proven = _plan_proven_forge_coords(c, request_row)
+    ent_proven = _plan_proven_forge_coords(c, entry_row)
+    if all(req_proven) and all(ent_proven):
+        return req_proven == ent_proven
+    if all(req_proven) or all(ent_proven):
+        return False
+    ri = str(rd.item.value) if isinstance(rd.item, c.Valid) else None
+    ei = str(ed.item.value) if isinstance(ed.item, c.Valid) else None
     if ri is None or ei is None or ri != ei:
         return False
-    if ra and ea and ra != ea:
-        return False
-    if rp and ep and rp != ep:
-        return False
-    return bool(ra and rp and ea and ep) or bool(set(request_row.keys) & set(entry_row.keys))
+    return bool(_plan_exact_spellings(request_row) & _plan_exact_spellings(entry_row))
 
 
 def index_plan_scopes(
@@ -297,14 +322,14 @@ def index_plan_scopes(
 ) -> tuple[PlanScope, ...]:
     """Index local implementation scopes with complete reviewed chains on the same base."""
     scopes: list[PlanScope] = []
-    reviews_by_plan: dict[tuple[str, str, str], list[tuple[int, str]]] = {}
+    reviews_by_plan: dict[tuple[str, str, str], list[tuple[int, int | None, str]]] = {}
     for idx, entry in enumerate(entries):
         if entry.event != "review-round":
             continue
         ident = _plan_local_identity(c, entry.row, aliases)
         base, head = _plan_sha(entry.base), _plan_sha(entry.head)
         if ident and base and head and base != head:
-            reviews_by_plan.setdefault((ident[0], ident[1], base), []).append((idx, head))
+            reviews_by_plan.setdefault((ident[0], ident[1], base), []).append((idx, entry.position, head))
 
     for idx, entry in enumerate(entries):
         if entry.event != "implementation":
@@ -314,7 +339,10 @@ def index_plan_scopes(
         if not ident or not base or not head or base == head or not _plan_safe_str(entry.digest):
             continue
         project, local_id = ident
-        chain = [r_head for r_idx, r_head in reviews_by_plan.get((project, local_id, base), ()) if r_idx > idx]
+        chain = [
+            r_head for r_idx, r_pos, r_head in reviews_by_plan.get((project, local_id, base), ())
+            if (r_pos > entry.position if (r_pos is not None and entry.position is not None) else r_idx > idx)
+        ]
         if not chain:
             continue
         cursor = head
@@ -328,7 +356,7 @@ def index_plan_scopes(
             continue
         scopes.append(PlanScope(
             local_id, project, entry.digest, base, head, cursor, tuple(chain),
-            position=entry.position if entry.position is not None else idx,
+            position=entry.position, stream_index=idx,
         ))
     return tuple(scopes)
 
@@ -365,7 +393,7 @@ def validate_plan_change_binding(
     parsed_req = _plan_canonical_target(request_target)
     if parsed_bind is None or parsed_req is None:
         return False, "target_mismatch"
-    if tuple(p.casefold() for p in parsed_bind[3]) != tuple(p.casefold() for p in parsed_req[3]):
+    if parsed_bind[3] != parsed_req[3]:
         return False, "target_mismatch"
     return True, None
 
@@ -379,14 +407,17 @@ def _plan_has_independent_boundary(
             continue
         if _plan_local_identity(c, entry.row, aliases) is not None:
             continue
-        if not _plan_same_forge_request(c, request_row, entry.row):
+        if not _plan_same_forge_request(c, request_row, entry.row, aliases):
             continue
         e_base, e_head = _plan_sha(entry.base), _plan_sha(entry.head)
         if not (e_base and e_head):
             continue
-        entry_pos = entry.position if entry.position is not None else idx
-        if ((plan.position is not None and entry_pos < plan.position)
-                or e_base != plan.base or not _plan_is_ancestor(plan.head, e_head, lineage)):
+        precedes = (
+            entry.position < plan.position
+            if (entry.position is not None and plan.position is not None)
+            else idx < plan.stream_index
+        )
+        if precedes or e_base != plan.base or not _plan_is_ancestor(plan.head, e_head, lineage):
             return True
     return False
 
@@ -482,11 +513,20 @@ def evaluate_plan_refsw(
     )
     if not rangeless and binding is not None:
         req_target = request_raw_ref
-        if _plan_canonical_target(req_target) is None and all(
+        fail = c.DerivationFailure
+        contradictory_route = (
+            (isinstance(d.kind, c.Failed) and d.kind.code in (fail.CONTRADICTORY, fail.MALFORMED))
+            or (isinstance(d.route, c.Failed) and d.route.code in (fail.AMBIGUOUS, fail.CONTRADICTORY))
+            or (isinstance(d.authority, c.Valid) and str(d.authority.value).lower() != "github.com" and (
+                (isinstance(d.route, c.Valid) and str(d.route.value).lower() == "issues")
+                or (isinstance(d.kind, c.Valid) and str(d.kind.value) == "issue")
+            ))
+        )
+        if not contradictory_route and _plan_canonical_target(req_target) is None and all(
             isinstance(field, c.Valid) for field in (d.authority, d.path, d.item)
         ):
             req_target = f"{d.authority.value}/{d.path.value}#{d.item.value}"
-        ok, bind_err = validate_plan_change_binding(
+        ok, bind_err = (False, "contradictory_route") if contradictory_route else validate_plan_change_binding(
             binding, plan_scope=plan, request_target=req_target, request_project=req_proj,
             request_base=eff_base, request_head=eff_head, lineage=lineage, aliases=aliases,
         )

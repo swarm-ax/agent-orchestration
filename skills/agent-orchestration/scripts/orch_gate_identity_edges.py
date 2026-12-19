@@ -22,8 +22,10 @@ _EDGE_WEB_URL = re.compile(
     r"(?:/(?:files|commits(?:/[a-fA-F0-9]+)?|changes|diffs|checks|overview|conversation))?/?(?:\?[^#\s]*)?(?:#[^\s]*)?$",
     re.I | re.ASCII,
 )
+_EDGE_ROUTE_SEG = re.compile(r"/(?:pull-requests|pulls?|merge_requests|issues)/", re.I | re.ASCII)
 _EDGE_FLAT_ROUTE = re.compile(
-    r"-(pull-requests|pulls?|merge_requests|issues)-([0-9]+)(?:-(?:files|commits|changes|diffs|checks|overview))?$",
+    r"-(pull-requests|pulls?|merge_requests|issues)-([0-9]+)"
+    r"(?:-(?:files|commits(?:-[a-fA-F0-9]+)?|changes|diffs|checks|overview|conversation))?$",
     re.I | re.ASCII,
 )
 _EDGE_OWNER_CONSUMERS = frozenset(("approval_ref", "followup"))
@@ -167,7 +169,7 @@ def _edge_parse_web_url(raw: str) -> tuple[str, str, str, str, tuple[str, str]] 
     if not match:
         return None
     scheme, netloc, raw_path, route_seg, item = match.groups()
-    if not _EDGE_NUMERIC.fullmatch(item):
+    if not _EDGE_NUMERIC.fullmatch(item) or _EDGE_ROUTE_SEG.search(f"/{raw_path}/"):
         return None
     default_port = "443" if scheme.lower() == "https" else "80"
     authority = _edge_authority(netloc, strip_default_port=default_port)
@@ -179,13 +181,15 @@ def _edge_parse_web_url(raw: str) -> tuple[str, str, str, str, tuple[str, str]] 
     return authority, path, route_seg.lower(), item, (f"{authority}/{path}", item)
 
 
-def _edge_policy_key(ref: str) -> str | tuple[str, str]:
+def _edge_policy_key(ref: str, *, target_authority: str | None = None) -> str | tuple[str, str]:
     if parsed_url := _edge_parse_web_url(ref):
         return parsed_url[4]
     if parsed_target := _edge_canonical_target(ref, allow_opaque=True):
-        return f"{parsed_target[0]}/{parsed_target[1]}#{parsed_target[2]}"
+        return parsed_target[4]
     if hostless := _EDGE_HOSTLESS.fullmatch(ref):
-        return f"{hostless[1]}#{hostless[2]}"
+        raw_path, item = hostless[1], hostless[2]
+        path = raw_path.lower() if target_authority == "github.com" else raw_path
+        return f"{path}#{item}"
     return _edge_land_key(ref)
 
 
@@ -202,7 +206,7 @@ def _edge_valid_policy_ref(ref: str) -> bool:
 
 
 def _edge_same_policy_key(left: tuple[str, str], right: tuple[str, str]) -> bool:
-    return tuple(part.casefold() for part in left) == tuple(part.casefold() for part in right)
+    return left == right
 
 
 def _edge_owner_scope_flattened(authority: str, path: str, target_item: str, normalized_target: str, ref: str) -> str:
@@ -214,13 +218,13 @@ def _edge_owner_scope_flattened(authority: str, path: str, target_item: str, nor
             return "unrelated"
         if route == "issues" and authority != "github.com":
             return "unrelated"
-        if ref.lower().startswith(("https:-", "http:-")):
-            expected = {
-                _edge_clean_ref(f"{scheme}://{authority}/{path}{mid}/{route}/{target_item}")
-                for scheme in ("https", "http") for mid in ("", "/-")
-            }
-            if (ref.lower() not in {x.lower() for x in expected}) if authority == "github.com" else (ref not in expected):
-                return "unrelated"
+        base_part = ref[:flat.end(2)]
+        expected = {
+            _edge_clean_ref(f"{scheme}://{authority}/{path}{mid}/{route}/{target_item}")
+            for scheme in ("https", "http") for mid in ("", "/-")
+        }
+        if (base_part.lower() not in {x.lower() for x in expected}) if authority == "github.com" else (base_part not in expected):
+            return "unrelated"
         return "possible"
     if "#" in ref:
         prefix, _, suffix = ref.rpartition("#")
@@ -298,8 +302,10 @@ class LegacyOwnerValidation:
     def edge_for_ref(self, ref: str) -> LegacyOwnerEdge | None:
         if not _edge_safe_str(ref):
             return None
-        key = _edge_policy_key(ref)
-        return next((edge for edge in self.edges if edge.label_key == key), None)
+        return next(
+            (edge for edge in self.edges if edge.label_key == _edge_policy_key(ref, target_authority=edge.authority)),
+            None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,8 +362,7 @@ def validate_legacy_item_refs_map(
         if parsed is None:
             return _edge_owner_fail(reader, "invalid_target", current=current)
         authority, path, item, norm_target, policy_key = parsed
-        folded_target = (policy_key[0].casefold(), policy_key[1].casefold())
-        if folded_target in seen_targets:
+        if policy_key in seen_targets:
             return _edge_owner_fail(reader, "duplicate_target", current=current)
         if not isinstance(raw_entry, Mapping) or set(raw_entry) != {"repo", "ref"}:
             return _edge_owner_fail(reader, "malformed_entry", current=current)
@@ -369,16 +374,13 @@ def validate_legacy_item_refs_map(
         scope_kind = _edge_owner_scope(parsed, ref)
         if scope_kind not in ("possible", "unscoped"):
             return _edge_owner_fail(reader, "conflicting_identity", current=current)
-        label_key = _edge_policy_key(ref)
+        label_key = _edge_policy_key(ref, target_authority=authority)
         if not label_key or label_key == "current-task":
             return _edge_owner_fail(reader, "invalid_ref", current=current)
-        folded_label = (
-            (label_key[0].casefold(), label_key[1].casefold()) if isinstance(label_key, tuple) else label_key.casefold()
-        )
-        if folded_label in seen_labels:
+        if label_key in seen_labels:
             return _edge_owner_fail(reader, "duplicate_label", current=current)
-        seen_targets.add(folded_target)
-        seen_labels.add(folded_label)
+        seen_targets.add(policy_key)
+        seen_labels.add(label_key)
         canon_repo = _edge_canon_project(repo, aliases) or repo
         edges.append(LegacyOwnerEdge(
             norm_target, authority, path, item, policy_key, repo, canon_repo, ref, label_key, scope_kind,
@@ -465,7 +467,7 @@ def match_legacy_owner_edge(
     if _edge_canon_project(candidate_repo, aliases) != edge.canonical_repo:
         diag = EdgeDiagnostic(reader, EdgeKind.OWNER_LEGACY_REF, digest, "project", S.DISTINCT.value, "wrong_project", current=current)
         return LegacyOwnerMatch(False, c.Identity(S.DISTINCT, R.DIFFERENT), edge, diag, "wrong_project")
-    if not _edge_safe_str(candidate_ref) or _edge_policy_key(candidate_ref) != edge.label_key:
+    if not _edge_safe_str(candidate_ref) or _edge_policy_key(candidate_ref, target_authority=edge.authority) != edge.label_key:
         diag = EdgeDiagnostic(reader, EdgeKind.OWNER_LEGACY_REF, digest, None, S.DISTINCT.value, "different_ref", current=current)
         return LegacyOwnerMatch(False, c.Identity(S.DISTINCT, R.DIFFERENT), edge, diag, "different_ref")
     if consumer == "approval_ref":

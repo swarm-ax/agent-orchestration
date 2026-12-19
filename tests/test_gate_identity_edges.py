@@ -241,6 +241,73 @@ class LegacyItemRefsValidatorTests(unittest.TestCase):
             self.assertFalse(denied.global_alias)
             self.assertFalse(denied.unrestricted_transfer)
 
+    def test_r1_b1_case_sensitivity_and_nits_1_2_in_legacy_item_refs(self):
+        # B1: non-github.com path case and opaque item IDs are distinct, never folded.
+        distinct_cases = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+            "gitlab.example/Team/Alpha#41": {"repo": "a", "ref": "r1"},
+            "gitlab.example/team/alpha#41": {"repo": "b", "ref": "r2"},
+            f"{REPO}#EX-7": {"repo": "checkout", "ref": "plan-upper"},
+            f"{REPO}#ex-7": {"repo": "checkout", "ref": "plan-lower"},
+        }}}})
+        self.assertTrue(distinct_cases.valid, distinct_cases)
+        self.assertEqual(len(distinct_cases.edges), 4)
+        self.assertEqual(distinct_cases.edge_for_target("gitlab.example/Team/Alpha#41").repo, "a")
+        self.assertEqual(distinct_cases.edge_for_target("gitlab.example/team/alpha#41").repo, "b")
+        self.assertEqual(distinct_cases.edge_for_target(f"{REPO}#EX-7").ref, "plan-upper")
+        self.assertEqual(distinct_cases.edge_for_target(f"{REPO}#ex-7").ref, "plan-lower")
+
+        # B1: non-github.com mismatched path/opaque case refs must be rejected as conflicting_identity.
+        for bad_target, bad_ref in (
+            (f"{REPO}#EX-7", f"{REPO}#ex-7"),
+            ("forge.example/Team/Repo#41", "https://forge.example/team/repo/pull/41"),
+            ("forge.example/Team/Repo#41", "team/repo#41"),
+        ):
+            res = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+                bad_target: {"repo": "checkout", "ref": bad_ref},
+            }}}})
+            self.assertFalse(res.valid, (bad_target, bad_ref))
+            self.assertEqual(res.reason_code, "conflicting_identity")
+
+        # B1: github.com hostless refs fold symmetrically at validation and consumption; non-github.com stay distinct.
+        gh_val = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+            f"{GITHUB}#41": {"repo": "checkout", "ref": "Team/Example#41"},
+        }}}})
+        self.assertTrue(gh_val.valid)
+        gh_match = owner_mod.match_legacy_owner_edge(
+            c, gh_val.edges[0], consumer="followup", candidate_repo="checkout", candidate_ref="team/example#41",
+        )
+        self.assertTrue(gh_match.matched)
+
+        non_gh_hostless = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+            "forge.example/Team/Repo#41": {"repo": "a", "ref": "Team/Repo#41"},
+            "forge.example/team/repo#41": {"repo": "b", "ref": "team/repo#41"},
+        }}}})
+        self.assertTrue(non_gh_hostless.valid, non_gh_hostless)
+
+        # Nit 1: multi-route web URLs must be rejected.
+        multi_url = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+            "forge.example/a/b/pull/1#2": {"repo": "checkout", "ref": "https://forge.example/a/b/pull/1/pull/2"},
+        }}}})
+        self.assertFalse(multi_url.valid)
+
+        # Nit 2: flattened legacy route nav tails (-conversation, -commits-<sha>, -files) and non-http prefixes.
+        for bad_flat in (
+            "https:-forge.example-other-repo-pull-42-conversation",
+            "https:-forge.example-other-repo-pull-42-commits-deadbeef",
+            "ssh:-git-forge.example-other-repo-pull-41",
+            "foo-pull-41",
+        ):
+            res = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+                f"{REPO}#41": {"repo": "checkout", "ref": bad_flat},
+            }}}})
+            self.assertFalse(res.valid, bad_flat)
+            self.assertEqual(res.reason_code, "conflicting_identity", bad_flat)
+
+        good_nav = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
+            f"{REPO}#41": {"repo": "checkout", "ref": "https:-forge.example-test-checkout-pull-41-files"},
+        }}}})
+        self.assertTrue(good_nav.valid, good_nav)
+
 
 class LinkedIssueScopedEdgeTests(unittest.TestCase):
     def test_unique_live_link_and_matching_typed_impl_and_review_grants_within_edge(self):
@@ -460,6 +527,101 @@ class LinkedIssueScopedEdgeTests(unittest.TestCase):
                 self.assertEqual(rechecked.reason_code, expected)
                 if blocker_17 in kwargs["rows"]:
                     self.assertIn("d-new-blk", rechecked.possible_blockers)
+
+        # Nit 4: execution_target=None must fail closed as target_drift.
+        missing_target = issue_mod.recheck_linked_issue_edge(
+            c, initial, execution_target=None, execution_base=BASE_SHA, execution_head=HEAD_SHA,
+            execution_live_links=[i17], execution_source="adapter", rows=rows,
+        )
+        self.assertFalse(missing_target.granted)
+        self.assertEqual(missing_target.reason_code, "target_drift")
+
+    def test_r1_b1_b3_b4_and_nits_in_linked_issue_edges(self):
+        # B1: case-sensitive non-github.com links must not collapse or report false self_link.
+        iu, il = "forge.example/Team/Repo#17", "forge.example/team/repo#17"
+        case_rows = (
+            make_issue_row(iu, event="implementation", remotes={"forge.example/Team/Repo"}, digest="d-iu"),
+            make_issue_row(iu, event="review-round", remotes={"forge.example/Team/Repo"}, digest="d-ru"),
+            make_issue_row(il, event="review-round", remotes={"forge.example/team/repo"}, digest="d-blk-il", blocking=True, eligible_review=False),
+        )
+        multi = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target="forge.example/Team/Repo#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=[iu, il], live_source="adapter", rows=case_rows,
+        )
+        self.assertFalse(multi.granted)
+        self.assertEqual(multi.reason_code, "multiple_links")
+
+        diff_case_repo = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target="forge.example/Team/Checkout#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=["forge.example/test/checkout#41"], live_source="adapter", rows=(),
+        )
+        self.assertFalse(diff_case_repo.granted)
+        self.assertEqual(diff_case_repo.reason_code, "repo_mismatch")
+
+        # B3: proven different repo / MR route or contradictory derivation must NEVER fall through to raw_ref/spelling.
+        spoof_derived = derive_row(f"https://{OTHER_REPO}/merge_requests/17", remotes={OTHER_REPO}, digest="d-other")
+        spoof_rows = (
+            issue_mod.LinkedIssueRow(spoof_derived, "implementation", BASE_SHA, HEAD_SHA, "d-si", 0, f"https://{REPO}/issues/17", True, False),
+            issue_mod.LinkedIssueRow(spoof_derived, "review-round", BASE_SHA, HEAD_SHA, "d-sr", 1, f"https://{REPO}/issues/17", True, False),
+        )
+        spoof_res = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target=f"{REPO}#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=[f"{REPO}#17"], live_source="adapter", rows=spoof_rows,
+        )
+        self.assertFalse(spoof_res.granted)
+
+        flat_gl = orch._clean_ref(f"https://{GITLAB}/-/issues/17")
+        contra_row = orch._refs.source_row(
+            orch, {"repo": "checkout", "ref": flat_gl, "ref_identity": orch._refs.resolve_ref(orch, f"https://{GITLAB}/-/merge_requests/17", "checkout", {GITLAB})},
+            position=0, digest="d-contra",
+        )
+        contra_res = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target=f"{GITLAB}#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=[f"{GITLAB}#17"], live_source="adapter",
+            rows=(
+                issue_mod.LinkedIssueRow(contra_row, "implementation", BASE_SHA, HEAD_SHA, "d-ci", 0, flat_gl, True, False),
+                issue_mod.LinkedIssueRow(contra_row, "review-round", BASE_SHA, HEAD_SHA, "d-cr", 1, flat_gl, True, False),
+            ),
+        )
+        self.assertFalse(contra_res.granted)
+
+        # B4: malformed link beside a valid link must STILL preserve possible blockers from the valid link.
+        i17 = f"{REPO}#17"
+        blk17 = make_issue_row(i17, event="review-round", remotes={REPO}, digest="d-blk17", blocking=True, eligible_review=False)
+        mal_res = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target=f"{REPO}#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=[i17, "not-a-target"], live_source="adapter", rows=(blk17,),
+        )
+        self.assertFalse(mal_res.granted)
+        self.assertEqual(mal_res.reason_code, "malformed_link")
+        self.assertEqual(mal_res.possible_blockers, ("d-blk17",))
+
+        # Nit 1: multi-route web URL rejected in linked-issue matching.
+        self.assertIsNone(issue_mod._issue_parse_web_url("https://forge.example/a/b/pull/1/issues/17"))
+
+        # Nit 9b: two distinct None-digest reviews at the same position must NOT collapse into one.
+        dup_none_rows = (
+            make_issue_row(i17, event="implementation", remotes={REPO}, digest=None, position=0),
+            make_issue_row(i17, event="review-round", remotes={REPO}, digest=None, position=1),
+            make_issue_row(i17, event="review-round", remotes={REPO}, digest=None, position=1),
+        )
+        amb_none = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target=f"{REPO}#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=[i17], live_source="adapter", rows=dup_none_rows,
+        )
+        self.assertFalse(amb_none.granted)
+        self.assertEqual(amb_none.reason_code, "ambiguous_review")
+
+        # Nit 9c: port-443 normalized authority matches between pr_target and live_links.
+        port_rows = (
+            make_issue_row(i17, event="implementation", remotes={REPO}, digest="d-pi"),
+            make_issue_row(i17, event="review-round", remotes={REPO}, digest="d-pr"),
+        )
+        port_res = issue_mod.evaluate_linked_issue_edge(
+            c, pr_target="forge.example:443/test/checkout#41", pr_project="checkout", verified_base=BASE_SHA, verified_head=HEAD_SHA,
+            live_links=[i17], live_source="adapter", rows=port_rows,
+        )
+        self.assertTrue(port_res.granted, port_res)
 
 
 class ScopedEdgesPropertyTests(unittest.TestCase):
