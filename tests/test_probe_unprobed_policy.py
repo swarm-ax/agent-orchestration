@@ -261,3 +261,22 @@ class UnprobedPolicyTest(unittest.TestCase):
         self.sample(reappear=True)
         self.probe()
         self.assertNotIn("dispatch antigravity/", self.select("gemini-4-argon").stdout)
+
+    def test_keep_unprobed_policies_is_idempotent_and_disambiguates_collisions(self):
+        noop = lambda *args, **kwargs: None
+        # Both entries collide with names already in persisted / added earlier in the same pass:
+        # 1. "Gemini Models" collides with persisted["Gemini Models"] -> "Gemini Models (unprobed)"
+        # 2. "Gemini Models (unprobed)" collides with #1 -> hits re.sub() branch -> "Gemini Models (unprobed) 2"
+        existing = [
+            {"name": "Gemini Models", "models": ["gemini-4-argon"], "policy": "avoid", "unprobed": True},
+            {"name": "Gemini Models (unprobed)", "models": ["gemini-4-neon"], "policy": "preserve", "unprobed": True},
+        ]
+        persisted = [{"name": "Gemini Models", "models": ["gemini-4-hydrogen"]}]
+        for _ in range(3):
+            next_persisted = [{"name": "Gemini Models", "models": ["gemini-4-hydrogen"]}]
+            orch._probe_module._keep_unprobed_policies(orch, existing, next_persisted, noop)
+            existing = next_persisted[1:]
+            persisted = next_persisted
+        names = [g["name"] for g in persisted if g.get("unprobed")]
+        self.assertTrue(all("(unprobed) (unprobed)" not in n for n in names), names)
+        self.assertEqual(names, ["Gemini Models (unprobed)", "Gemini Models (unprobed) 2"])

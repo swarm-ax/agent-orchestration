@@ -31,6 +31,7 @@ index_versions:
 models:
   - id: gemini-4-neon
     name: Gemini 4 Neon
+    aliases: [Gemini Neon]
     family: google
     # API context window: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-neon
     context_window: 1048576
@@ -42,6 +43,7 @@ models:
     quirks: ["Antigravity option key is thought_level (not thinking_level).", "Children may end their turn while 'waiting': resend and instruct them to block in one command.", "Children may busy-poll a background command at one model turn per poll (`references/harnesses.md`): require the harness wait in the brief."]
   - id: gemini-4-hydrogen
     name: Gemini 4 Hydrogen
+    aliases: [Gemini Hydrogen]
     family: google
     # API context window: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-hydrogen
     context_window: 1048576
@@ -53,6 +55,7 @@ models:
     quirks: ["Antigravity option key is thought_level.", "Children may end their turn while 'waiting': resend and instruct them to block in one command.", "Children may busy-poll a background command at one model turn per poll (`references/harnesses.md`): require the harness wait in the brief."]
   - id: gemini-4-argon
     name: Gemini 4 Argon
+    aliases: [Gemini Argon]
     family: google
     # API context window: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon
     context_window: 1048576
