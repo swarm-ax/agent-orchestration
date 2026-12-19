@@ -255,6 +255,68 @@ class GateIdentityKindTests(unittest.TestCase):
             direct_pr = kind_mod.classify_pair(c, pr, pr, cohort=cohort, proven_domain=domain)
             self.assertEqual(direct_pr.identity, c.Identity(c.SameItem.SAME, c.Reason.VERIFIED))
 
+    def test_f1_cohort_vetoes_case_variant_and_unproven_or_legacy_issue_routes(self):
+        mr = derive_row(f"https://{GITLAB}/-/merge_requests/7", remotes={GITLAB}, stored="stored", position=1)
+        sh_prior = derive_row(f"{GITLAB}#7", remotes={GITLAB}, stored="stored", position=2, digest="d-sh1")
+        sh_req = derive_row(f"{GITLAB}#7", remotes={GITLAB}, position=3)
+        d1a = preflight_mod.validate_d1a_preflight(
+            c, target=f"{GITLAB}#7", response=preflight_response(GITLAB, "7"), source="adapter", position=3,
+        )
+        case_issue = derive_row(
+            "https://gitlab.example/G/R/-/issues/7", remotes={"gitlab.example/G/R"}, stored="stored", position=1,
+        )
+        unverified_issue = derive_row(
+            f"https://{GITLAB}/-/issues/7", remotes=(), stored="stored", position=1,
+        )
+        legacy_flat_issue = derive_row(
+            f"https://{GITLAB}/-/issues/7", stored="legacy", position=1,
+        )
+        other_item_issue = derive_row(
+            f"https://{GITLAB}/-/issues/99", remotes=(), stored="stored", position=1,
+        )
+        other_host_issue = derive_row(
+            "https://other.example/g/r/-/issues/7", remotes={"other.example/g/r"}, stored="stored", position=1,
+        )
+        other_proj_issue = derive_row(
+            f"https://{GITLAB}/-/issues/7", project="else", remotes={GITLAB}, stored="stored", position=1,
+        )
+        malformed_no_route = derive_row(
+            f"git://{GITLAB}#7", remotes=(), stored="stored", position=1,
+        )
+
+        for label, bad_issue in (
+            ("case-variant", case_issue),
+            ("unverified-url", unverified_issue),
+            ("legacy-flattened", legacy_flat_issue),
+        ):
+            for domain in (kind_mod.NumberingDomain.UNKNOWN, kind_mod.NumberingDomain.SPLIT):
+                with self.subTest(probe=label, domain=domain):
+                    sh_res = kind_mod.classify_pair(
+                        c, sh_req, sh_prior, cohort=(mr, bad_issue), proven_domain=domain,
+                    )
+                    self.assertEqual(sh_res.identity, c.Identity(c.SameItem.UNRESOLVED, c.Reason.CONTRADICTORY))
+                    self.assertEqual(sh_res.diagnostic.failed_component, "cohort")
+
+                    d1a_res = kind_mod.classify_pair(
+                        c, sh_req, sh_prior, cohort=(sh_prior, bad_issue), proven_domain=domain, d1a=d1a,
+                    )
+                    self.assertEqual(d1a_res.identity, c.Identity(c.SameItem.UNRESOLVED, c.Reason.CONTRADICTORY))
+                    self.assertEqual(d1a_res.diagnostic.failed_component, "cohort")
+                    self.assertFalse(d1a_res.bound_by_d1a)
+
+        for unrelated in (other_item_issue, other_host_issue, other_proj_issue, malformed_no_route):
+            res = kind_mod.classify_pair(
+                c, sh_req, sh_prior, cohort=(sh_prior, unrelated), d1a=d1a,
+            )
+            self.assertEqual(res.identity, c.Identity(c.SameItem.SAME, c.Reason.VERIFIED))
+            self.assertTrue(res.bound_by_d1a)
+
+        indep = kind_mod.classify_pair(
+            c, sh_req, sh_prior, cohort=(sh_prior, case_issue), d1a=d1a, independent_repositories=True,
+        )
+        self.assertEqual(indep.identity, c.Identity(c.SameItem.SAME, c.Reason.VERIFIED))
+        self.assertTrue(indep.bound_by_d1a)
+
     def test_d1a_valid_binding_preceding_shorthand_and_explicit_mr(self):
         prior_shorthand = derive_row(f"{GITLAB}#7", stored="stored", remotes={GITLAB}, position=1, digest="d-1")
         future_shorthand = derive_row(f"{GITLAB}#7", stored="stored", remotes={GITLAB}, position=5, digest="d-5")
@@ -279,6 +341,37 @@ class GateIdentityKindTests(unittest.TestCase):
         self.assertEqual(future.identity, c.Identity(c.SameItem.UNRESOLVED, c.Reason.MISSING_PROOF))
         self.assertEqual(future.diagnostic.failed_component, "d1_preflight")
         self.assertFalse(future.bound_by_d1a)
+
+        d1a_no_pos = preflight_mod.validate_d1a_preflight(
+            c, target=f"{GITLAB}#7", response=preflight_response(GITLAB, "7"), source="adapter",
+        )
+        req_no_pos = derive_row(f"{GITLAB}#7", remotes={GITLAB})
+        cand_no_pos = derive_row(f"{GITLAB}#7", stored="stored", remotes={GITLAB}, digest="d-nopos")
+        for r_row, c_row, w in (
+            (req_no_pos, prior_shorthand, d1a_no_pos),
+            (req_no_pos, future_shorthand, d1a_no_pos),
+            (req, cand_no_pos, d1a),
+            (req_no_pos, cand_no_pos, d1a_no_pos),
+        ):
+            unknown_order = kind_mod.classify_pair(c, r_row, c_row, reader="land-check", cohort=(c_row,), d1a=w)
+            self.assertEqual(unknown_order.identity, c.Identity(c.SameItem.UNRESOLVED, c.Reason.MISSING_PROOF))
+            self.assertEqual(unknown_order.diagnostic.failed_component, "d1_preflight")
+            self.assertFalse(unknown_order.bound_by_d1a)
+
+        bad_issue_ref = preflight_mod.validate_explicit_ref(
+            c, target=f"{GITLAB}#7", ref_raw=f"https://{GITLAB}/-/issues/7",
+            ref_row=derive_row(f"https://{GITLAB}/-/issues/7", remotes={GITLAB}),
+        )
+        mismatched_ref = preflight_mod.validate_explicit_ref(
+            c, target=f"{GITLAB}#8", ref_raw=f"https://{GITLAB}/-/merge_requests/8",
+            ref_row=derive_row(f"https://{GITLAB}/-/merge_requests/8", remotes={GITLAB}),
+        )
+        for bad_ref in (bad_issue_ref, mismatched_ref):
+            masked = kind_mod.classify_pair(
+                c, req, prior_shorthand, reader="land-check", cohort=(prior_shorthand,), d1a=d1a, explicit_ref=bad_ref,
+            )
+            self.assertEqual(masked.identity, c.Identity(c.SameItem.UNRESOLVED, c.Reason.CONTRADICTORY))
+            self.assertFalse(masked.bound_by_d1a)
 
         exact_mr = kind_mod.classify_pair(c, req, prior_mr, reader="land-check", cohort=(prior_mr,), d1a=d1a)
         self.assertEqual(exact_mr.identity, c.Identity(c.SameItem.SAME, c.Reason.VERIFIED))
@@ -346,6 +439,27 @@ class GateIdentityKindTests(unittest.TestCase):
         drifted_mq = preflight_mod.revalidate_d1a_preflight(initial, preflight_response(REPO, "41", base=ALT_SHA, merge_queue=True))
         self.assertFalse(drifted_mq.valid)
         self.assertEqual(drifted_mq.reason_code, "drift")
+        drifted_mq_false = preflight_mod.revalidate_d1a_preflight(initial, preflight_response(REPO, "41", base=ALT_SHA, merge_queue=False))
+        self.assertFalse(drifted_mq_false.valid)
+        self.assertEqual(drifted_mq_false.reason_code, "drift")
+
+        linked_init = preflight_mod.validate_d1a_preflight(
+            c, target=f"{REPO}#41",
+            response=preflight_response(REPO, "41", merge_queue=False, linked_issues=[f"{REPO}#17"]),
+            source="adapter",
+        )
+        self.assertTrue(linked_init.valid)
+        self.assertTrue(preflight_mod.revalidate_d1a_preflight(
+            linked_init, preflight_response(REPO, "41", merge_queue=False, linked_issues=[f"{REPO}#17"]),
+        ).valid)
+        for drifted_resp in (
+            preflight_response(REPO, "41", linked_issues=[f"{REPO}#17"]),
+            preflight_response(REPO, "41", merge_queue=False, linked_issues=[]),
+            preflight_response(REPO, "41", merge_queue=False, linked_issues=[f"{REPO}#18"]),
+        ):
+            res_drift = preflight_mod.revalidate_d1a_preflight(linked_init, drifted_resp)
+            self.assertFalse(res_drift.valid)
+            self.assertEqual(res_drift.reason_code, "drift")
 
         wrong_item_req = derive_row(f"{REPO}#99", remotes=(), position=2)
         unv_issue_req = derive_row(f"https://{REPO}/issues/41", remotes=(), position=2)

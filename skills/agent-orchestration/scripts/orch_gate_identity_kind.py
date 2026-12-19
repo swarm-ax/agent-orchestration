@@ -45,6 +45,7 @@ class KindFact:
     digest: str | None = None
     failed_component: str | None = None
     failure_code: object | None = None
+    discovered_items: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,11 +197,22 @@ def _failed_component(c, derivation) -> tuple[str, object]:
     return "kind", c.DerivationFailure.UNVERIFIED
 
 
-def _unproven(domain, project, authority, path, item, position, digest, component, code, *, route=None, rkind=None) -> KindFact:
+def _unproven(
+    domain, project, authority, path, item, position, digest, component, code, *,
+    route=None, rkind=None, discovered_items=(),
+) -> KindFact:
     return KindFact(
         KindClass.UNPROVEN, domain, project, authority, path, item, route=route, route_kind=rkind,
         position=position, digest=digest, failed_component=component, failure_code=code,
+        discovered_items=discovered_items,
     )
+
+
+def _discovered_items(row, item: str | None) -> tuple[str, ...]:
+    found = [key[5:] for key in row.keys if key.startswith("item:") and key[5:]]
+    if item is not None and item not in found:
+        found.append(item)
+    return tuple(sorted(set(found)))
 
 
 def classify_row(
@@ -218,83 +230,91 @@ def classify_row(
     fail = c.DerivationFailure
 
     if isinstance(d.kind, c.Valid) and str(d.kind.value) == "local" and d.complete:
-        return KindFact(KindClass.LOCAL, NumberingDomain.UNKNOWN, project, None, None, str(d.item.value),
-                        position=position, digest=digest)
+        local_item = str(d.item.value)
+        return KindFact(KindClass.LOCAL, NumberingDomain.UNKNOWN, project, None, None, local_item,
+                        position=position, digest=digest, discovered_items=_discovered_items(row, local_item))
 
     authority = str(d.authority.value) if isinstance(d.authority, c.Valid) else None
     path = str(d.path.value) if isinstance(d.path, c.Valid) else None
     item = str(d.item.value) if isinstance(d.item, c.Valid) else None
+    items = _discovered_items(row, item)
     domain = numbering_domain(authority, proven_domain=proven_domain)
     obs_route = str(d.route.value) if isinstance(d.route, c.Valid) else None
     obs_route_kind = route_kind(obs_route) if obs_route is not None else None
 
     if authority == "github.com" and proven_domain is NumberingDomain.SPLIT:
         return _unproven(domain, project, authority, path, item, position, digest, "numbering_domain", fail.CONTRADICTORY,
-                         route=obs_route, rkind=obs_route_kind)
+                         route=obs_route, rkind=obs_route_kind, discovered_items=items)
     if isinstance(d.project, c.Failed):
         return _unproven(domain, None, authority, path, item, position, digest, "project", d.project.code,
-                         route=obs_route, rkind=obs_route_kind)
+                         route=obs_route, rkind=obs_route_kind, discovered_items=items)
     for comp_name, field in (("authority", d.authority), ("path", d.path), ("item", d.item)):
         if isinstance(field, c.Failed):
             return _unproven(domain, project, authority, path, item, position, digest, comp_name, field.code,
-                             route=obs_route, rkind=obs_route_kind)
+                             route=obs_route, rkind=obs_route_kind, discovered_items=items)
     if not _NUMERIC.fullmatch(item):
         return _unproven(domain, project, authority, path, item, position, digest, "item", fail.UNVERIFIED,
-                         route=obs_route, rkind=obs_route_kind)
+                         route=obs_route, rkind=obs_route_kind, discovered_items=items)
     if isinstance(d.route, c.Failed) and d.route.code is not fail.MISSING:
         return _unproven(domain, project, authority, path, item, position, digest, "route", d.route.code,
-                         route=obs_route, rkind=obs_route_kind)
+                         route=obs_route, rkind=obs_route_kind, discovered_items=items)
     if isinstance(d.kind, c.Failed) and d.kind.code is not fail.UNVERIFIED:
         return _unproven(domain, project, authority, path, item, position, digest, "kind", d.kind.code,
-                         route=obs_route, rkind=obs_route_kind)
+                         route=obs_route, rkind=obs_route_kind, discovered_items=items)
 
     if obs_route is not None and obs_route_kind is None:
         return _unproven(domain, project, authority, path, item, position, digest, "route", fail.MALFORMED,
-                         route=obs_route, rkind=None)
+                         route=obs_route, rkind=None, discovered_items=items)
 
     if isinstance(d.kind, c.Valid):
         kind_val, live = str(d.kind.value), str(d.kind.source.shape) == "live"
         if obs_route_kind is not None and obs_route_kind != kind_val:
-            return _unproven(domain, project, authority, path, item, position, digest, "route", fail.CONTRADICTORY)
+            return _unproven(domain, project, authority, path, item, position, digest, "route", fail.CONTRADICTORY,
+                             route=obs_route, rkind=obs_route_kind, discovered_items=items)
         if obs_route_kind == "pr" or (live and kind_val == "pr"):
             return KindFact(KindClass.PR, domain, project, authority, path, item, obs_route, "pr",
-                            live_proof=live, position=position, digest=digest)
+                            live_proof=live, position=position, digest=digest, discovered_items=items)
         if obs_route_kind == "issue":
             return KindFact(KindClass.ISSUE, domain, project, authority, path, item, obs_route, "issue",
-                            live_proof=live, position=position, digest=digest)
+                            live_proof=live, position=position, digest=digest, discovered_items=items)
         if domain is NumberingDomain.SHARED:
             return KindFact(KindClass.SHARED, domain, project, authority, path, item,
-                            live_proof=live, position=position, digest=digest)
+                            live_proof=live, position=position, digest=digest, discovered_items=items)
         if kind_val in ("pr", "issue"):
             kcls = KindClass.PR if kind_val == "pr" else KindClass.ISSUE
             return KindFact(kcls, domain, project, authority, path, item, obs_route, kind_val,
-                            live_proof=live, position=position, digest=digest)
+                            live_proof=live, position=position, digest=digest, discovered_items=items)
 
     if obs_route is not None:
         return KindFact(KindClass.OBSERVED_ROUTE, domain, project, authority, path, item, obs_route, obs_route_kind,
-                        position=position, digest=digest, failed_component="kind", failure_code=fail.UNVERIFIED)
+                        position=position, digest=digest, failed_component="kind", failure_code=fail.UNVERIFIED,
+                        discovered_items=items)
 
     repo_proven = (str(d.authority.source.shape) in _PROVEN_REPO_SOURCES
                    and str(d.path.source.shape) in _PROVEN_REPO_SOURCES)
     if native_issue_syntax and repo_proven and domain is NumberingDomain.SPLIT and _is_native_issue_provenance(row, authority, path, item):
         return KindFact(KindClass.ISSUE, domain, project, authority, path, item, route_kind="issue",
-                        position=position, digest=digest)
+                        position=position, digest=digest, discovered_items=items)
 
     no_kind_hint = isinstance(d.kind, c.Failed) and d.kind.safe_hint is None
     if repo_proven and no_kind_hint and _has_hash_provenance(row, authority, path, item):
         return KindFact(KindClass.SHORTHAND, domain, project, authority, path, item,
-                        shorthand_shape=f"hash:{authority}/{path}#{item}", position=position, digest=digest)
+                        shorthand_shape=f"hash:{authority}/{path}#{item}", position=position, digest=digest,
+                        discovered_items=items)
 
     comp = "shorthand" if repo_proven else _failed_component(c, d)[0]
-    return _unproven(domain, project, authority, path, item, position, digest, comp, fail.UNVERIFIED)
+    return _unproven(domain, project, authority, path, item, position, digest, comp, fail.UNVERIFIED,
+                     route=obs_route, rkind=obs_route_kind, discovered_items=items)
 
 
 def check_cohort_contradictions(c, facts: Sequence[KindFact], *, domain: NumberingDomain) -> tuple[bool, str | None]:
-    """Inspect a whole (project, authority, path, item) cohort before granting shorthand or D1(a)."""
+    """Inspect a whole cohort before granting shorthand or D1(a)."""
     fail = c.DerivationFailure
     observed_kinds = set()
     for fact in facts:
-        if fact.failure_code in (fail.CONTRADICTORY, fail.MALFORMED, fail.AMBIGUOUS):
+        if fact.failure_code in (fail.CONTRADICTORY, fail.AMBIGUOUS):
+            return False, "cohort"
+        if fact.failure_code is fail.MALFORMED and fact.authority is not None and fact.path is not None:
             return False, "cohort"
         if fact.route_kind in ("pr", "issue"):
             observed_kinds.add(fact.route_kind)
@@ -311,6 +331,12 @@ def _make_result(c, *, reader, digest, relation, reason, failed_component=None, 
 
 def _apply_witness(c, req: KindFact, d1a, explicit_ref, *, proven_domain):
     bad_codes = (c.DerivationFailure.CONTRADICTORY, c.DerivationFailure.MALFORMED, c.DerivationFailure.AMBIGUOUS)
+    if d1a is not None and explicit_ref is not None:
+        if not explicit_ref.valid and explicit_ref.reason_code in ("contradictory_ref", "malformed_ref"):
+            return None, c.Reason.CONTRADICTORY, explicit_ref.failed_component or "explicit_ref", False
+        if (d1a.valid and explicit_ref.valid
+                and (d1a.authority, d1a.path, d1a.item) != (explicit_ref.authority, explicit_ref.path, explicit_ref.item)):
+            return None, c.Reason.CONTRADICTORY, "explicit_ref", False
     for witness, is_live, default_comp in ((d1a, True, "d1_preflight"), (explicit_ref, False, "explicit_ref")):
         if witness is None:
             continue
@@ -331,13 +357,31 @@ def _apply_witness(c, req: KindFact, d1a, explicit_ref, *, proven_domain):
         route = req.route if is_live else witness.route
         pos = witness.position if (is_live and witness.position is not None) else req.position
         upgraded = KindFact(KindClass.PR, domain, req.canonical_project, witness.authority, witness.path, witness.item,
-                            route=route, route_kind="pr", live_proof=is_live, position=pos, digest=req.digest)
+                            route=route, route_kind="pr", live_proof=is_live, position=pos, digest=req.digest,
+                            discovered_items=(witness.item,))
         return upgraded, None, None, is_live
     return req, None, None, False
 
 
 def _same_cohort(fact: KindFact, project: str, authority: str, path: str, item: str) -> bool:
     return (fact.canonical_project, fact.authority, fact.path, fact.item) == (project, authority, path, item)
+
+
+def _cohort_candidate(
+    fact: KindFact, project: str, authority: str, path: str, item: str, *, independent_repositories: bool = False,
+) -> bool:
+    if fact.canonical_project != project:
+        return False
+    if fact.item is not None:
+        if fact.item != item:
+            return False
+    elif item not in fact.discovered_items:
+        return False
+    if fact.authority is not None and fact.authority != authority:
+        return False
+    if fact.path is not None and fact.path != path and independent_repositories:
+        return False
+    return True
 
 
 def _classify_non_forge(c, req: KindFact, cand: KindFact, out, cr: bool):
@@ -364,7 +408,9 @@ def _classify_same_target(c, req: KindFact, cand: KindFact, *, domain, cohort_ok
     if domain is NumberingDomain.SHARED:
         if not cohort_ok:
             return out(S.UNRESOLVED, R.CONTRADICTORY, cohort_comp, cr=cr)
-        return out(S.SAME, R.VERIFIED, cr=cr, bound_d1a=used_d1a and cand.kind_class is KindClass.SHORTHAND, bound_ref=used_ref)
+        precedes = req.position is not None and cand.position is not None and cand.position < req.position
+        return out(S.SAME, R.VERIFIED, cr=cr, bound_d1a=used_d1a and precedes and cand.kind_class is KindClass.SHORTHAND,
+                   bound_ref=used_ref)
     if req.kind_class is KindClass.PR and cand.kind_class is KindClass.PR:
         return out(S.SAME, R.VERIFIED, cr=True, bound_ref=used_ref)
     if req.kind_class is KindClass.ISSUE and cand.kind_class is KindClass.ISSUE:
@@ -378,7 +424,7 @@ def _classify_same_target(c, req: KindFact, cand: KindFact, *, domain, cohort_ok
             return out(S.SAME, R.VERIFIED, cr=False)
         return out(S.UNRESOLVED, R.MISSING_PROOF, "shorthand", cr=False)
     if used_d1a and req.kind_class is KindClass.PR and cand.kind_class is KindClass.SHORTHAND:
-        if req.position is not None and cand.position is not None and cand.position >= req.position:
+        if req.position is None or cand.position is None or cand.position >= req.position:
             return out(S.UNRESOLVED, R.MISSING_PROOF, "d1_preflight", cr=True)
         return out(S.SAME, R.VERIFIED, cr=True, bound_d1a=True)
     return out(S.UNRESOLVED, R.MISSING_PROOF, "kind", cr=cr)
@@ -433,7 +479,10 @@ def classify_pair(
     cohort_facts = [req, cand]
     for member in cohort:
         classified = member if isinstance(member, KindFact) else classify_row(c, member, aliases=aliases, proven_domain=proven_domain)
-        if _same_cohort(classified, req.canonical_project, req.authority, req.path, req.item):
+        if _cohort_candidate(
+            classified, req.canonical_project, req.authority, req.path, req.item,
+            independent_repositories=independent_repositories,
+        ):
             cohort_facts.append(classified)
     cohort_ok, cohort_comp = check_cohort_contradictions(c, cohort_facts, domain=domain)
     return _classify_same_target(

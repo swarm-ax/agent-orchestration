@@ -293,7 +293,8 @@ def revalidate_d1a_preflight(
     if payload is None:
         return AdapterPreflight(False, source=source, failed_component=comp, reason_code=reason)
     if (payload["base_ref"] != initial.base_ref or payload["base"] != initial.base or payload["head"] != initial.head
-            or bool(payload["merge_queue"]) != bool(initial.merge_queue)):
+            or payload["merge_queue"] != initial.merge_queue
+            or payload["linked_issues"] != initial.linked_issues):
         return AdapterPreflight(False, source=source, failed_component="d1_preflight", reason_code="drift")
     return initial
 
