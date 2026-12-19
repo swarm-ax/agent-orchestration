@@ -284,6 +284,15 @@ class LegacyItemRefsValidatorTests(unittest.TestCase):
         }}}})
         self.assertTrue(non_gh_hostless.valid, non_gh_hostless)
 
+        # F1: cross-host hostless collision when either side is github.com must fail closed as duplicate_label.
+        for pair in (
+            {"github.com/Team/Repo#41": {"repo": "a", "ref": "team/repo#41"}, "forge.example/Team/Repo#41": {"repo": "b", "ref": "Team/Repo#41"}},
+            {"forge.example/Team/Repo#41": {"repo": "b", "ref": "Team/Repo#41"}, "github.com/Team/Repo#41": {"repo": "a", "ref": "team/repo#41"}},
+        ):
+            cross = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": pair}}})
+            self.assertFalse(cross.valid, pair)
+            self.assertEqual(cross.reason_code, "duplicate_label")
+
         # Nit 1: multi-route web URLs must be rejected.
         multi_url = owner_mod.validate_legacy_item_refs(orch, {"preferences": {"review": {"legacy_item_refs": {
             "forge.example/a/b/pull/1#2": {"repo": "checkout", "ref": "https://forge.example/a/b/pull/1/pull/2"},

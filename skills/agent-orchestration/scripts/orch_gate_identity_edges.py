@@ -302,6 +302,9 @@ class LegacyOwnerValidation:
     def edge_for_ref(self, ref: str) -> LegacyOwnerEdge | None:
         if not _edge_safe_str(ref):
             return None
+        exact = _edge_policy_key(ref)
+        if hit := next((edge for edge in self.edges if edge.label_key == exact), None):
+            return hit
         return next(
             (edge for edge in self.edges if edge.label_key == _edge_policy_key(ref, target_authority=edge.authority)),
             None,
@@ -357,6 +360,7 @@ def validate_legacy_item_refs_map(
     edges: list[LegacyOwnerEdge] = []
     seen_targets: set[tuple[str, str]] = set()
     seen_labels: set[str | tuple[str, str]] = set()
+    seen_hostless: dict[str, bool] = {}
     for raw_target, raw_entry in raw_map.items():
         parsed = _edge_canonical_target(raw_target, allow_opaque=True)
         if parsed is None:
@@ -379,6 +383,13 @@ def validate_legacy_item_refs_map(
             return _edge_owner_fail(reader, "invalid_ref", current=current)
         if label_key in seen_labels:
             return _edge_owner_fail(reader, "duplicate_label", current=current)
+        is_github = policy_key[0].partition("/")[0] == "github.com"
+        if hostless := _EDGE_HOSTLESS.fullmatch(ref):
+            folded_hostless = f"{hostless[1].lower()}#{hostless[2]}"
+            prev_is_gh = seen_hostless.get(folded_hostless)
+            if prev_is_gh is not None and (prev_is_gh or is_github):
+                return _edge_owner_fail(reader, "duplicate_label", current=current)
+            seen_hostless[folded_hostless] = is_github
         seen_targets.add(policy_key)
         seen_labels.add(label_key)
         canon_repo = _edge_canon_project(repo, aliases) or repo

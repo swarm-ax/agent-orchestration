@@ -292,6 +292,13 @@ def _plan_exact_spellings(row) -> set[str]:
     }
 
 
+def _plan_is_explicit_issue(c, d) -> bool:
+    return (
+        (isinstance(d.route, c.Valid) and str(d.route.value).lower() == "issues")
+        or (isinstance(d.kind, c.Valid) and str(d.kind.value) == "issue")
+    )
+
+
 def _plan_same_forge_request(c, request_row, entry_row, aliases: Mapping[str, str] | None) -> bool:
     rd, ed = getattr(request_row, "derivation", None), getattr(entry_row, "derivation", None)
     if rd is None or ed is None or not (isinstance(rd.project, c.Valid) and isinstance(ed.project, c.Valid)):
@@ -303,7 +310,11 @@ def _plan_same_forge_request(c, request_row, entry_row, aliases: Mapping[str, st
     req_proven = _plan_proven_forge_coords(c, request_row)
     ent_proven = _plan_proven_forge_coords(c, entry_row)
     if all(req_proven) and all(ent_proven):
-        return req_proven == ent_proven
+        if req_proven != ent_proven:
+            return False
+        if req_proven[0] != "github.com" and (_plan_is_explicit_issue(c, rd) or _plan_is_explicit_issue(c, ed)):
+            return False
+        return True
     if all(req_proven) or all(ent_proven):
         return False
     ri = str(rd.item.value) if isinstance(rd.item, c.Valid) else None

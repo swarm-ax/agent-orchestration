@@ -359,6 +359,23 @@ class PlanRefSwEvaluationTests(unittest.TestCase):
         self.assertTrue(late_res.matched, late_res)
         self.assertTrue(late_res.denial_only)
 
+        # F2: proven non-github.com issue implementation must NOT suppress PR refSw hold as already_identified_forge.
+        pr_url, iss_url = f"https://{REPO}/pull/41", f"https://{REPO}/issues/41"
+        pr_req = derive_row(pr_url, project="checkout", stored="input", remotes={REPO}, position=5)
+        iss_impl = plan_row(iss_url, event="implementation", base=SHA_B, head=SHA_H, remotes={REPO}, digest="d-iss", position=0)
+        shifted = (
+            plan_row("EX-7", event="implementation", base=SHA_B, head=SHA_H, digest="d-s", position=1),
+            plan_row("EX-7", event="review-round", base=SHA_B, head=SHA_H, digest="d-r1", position=2),
+            plan_row("EX-7", event="review-round", base=SHA_B, head=SHA_H2, digest="d-r2", position=3),
+        )
+        f2_res = plan_mod.evaluate_plan_refsw(
+            c, pr_req, (iss_impl, *shifted), request_raw_ref=pr_url, supplied_base=SHA_B, supplied_head=SHA_F,
+            lineage=LINEAGE_MAIN,
+        )
+        self.assertTrue(f2_res.matched, f2_res)
+        self.assertTrue(f2_res.denial_only)
+        self.assertIsNotNone(f2_res.hold_command)
+
 
 class PlanRefSwPropertyTests(unittest.TestCase):
     def test_seeded_91008_plan_refsw_dag_and_binding_invariants(self):
