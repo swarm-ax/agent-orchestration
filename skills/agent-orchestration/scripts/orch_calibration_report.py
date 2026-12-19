@@ -1,6 +1,6 @@
 """Read-only implementer calibration and chronological predictive checks."""
 
-from bisect import bisect_left
+from collections import defaultdict
 from math import isfinite, log
 
 
@@ -28,11 +28,11 @@ def _replay_rows(core, receipt, canonical, catalog):
     return rows
 
 
-def _flip_check(core, dataset, rows, assets, catalog, now, fit_at):
-    ranking = core._sibling_module("orch_ranking")
+def _replay_receipts(core, dataset, rows, catalog, now):
     outcomes = core._sibling_module("orch_outcomes")
     canonical = outcomes._outcome_resolver(core, catalog)
-    flips = decisions = skipped = violations = 0
+    by_stamp = defaultdict(list)
+    skipped = 0
     for _, receipt in rows:
         stamp = core._ts(receipt) if receipt["event"] == "select-receipt" and core._entry_role(receipt) == "implementer" else None
         complexity, risk = receipt.get("complexity"), receipt.get("risk")
@@ -44,18 +44,35 @@ def _flip_check(core, dataset, rows, assets, catalog, now, fit_at):
             continue
         for row in offers:
             row["calibration_options"] = dataset.options
+        by_stamp[stamp].append((offers, complexity, risk))
+    return by_stamp, skipped
+
+
+def _eval_replay(core, ranking, dataset, assets, catalog, stamp, complexity, risk, offers, fit):
+    ctx = core.RankingContext(catalog, assets, stamp, role="implementer", complexity=complexity, risk=risk)
+    key = lambda row: row["key"]  # noqa: E731
+    original = offers[0]
+    trial, changed = (ranking._calibrated_rows(core, ctx, offers, fit, dataset.options, key, "precedence")
+                      if fit.covered else (offers, False))
+    flipped = int(bool(changed and trial[0]["rung"] != original["rung"]))
+    hard = lambda row: (row["handback_demoted"], row["key"][:5])  # noqa: E731
+    violations = int(sorted(row["rung"] for row in trial) != sorted(row["rung"] for row in offers)
+                     or any(hard(left) > hard(right) for left, right in zip(trial, trial[1:])))
+    violations += int(any(abs(sum(row["adjustment"])) > dataset.options.total_cap + 1e-9 for row in trial)) if changed else 0
+    return flipped, violations
+
+
+def _flip_check(core, dataset, rows, assets, catalog, now, fit_at):
+    ranking = core._sibling_module("orch_ranking")
+    by_stamp, skipped = _replay_receipts(core, dataset, rows, catalog, now)
+    flips = decisions = violations = 0
+    for stamp, entries in by_stamp.items():
         fit = fit_at(stamp)
-        ctx = core.RankingContext(catalog, assets, stamp, role="implementer", complexity=complexity, risk=risk)
-        key = lambda row: row["key"]  # noqa: E731
-        original = offers[0]
-        trial, changed = (ranking._calibrated_rows(core, ctx, offers, fit, dataset.options, key, "precedence")
-                          if fit.covered else (offers, False))
-        decisions += 1
-        flips += changed and trial[0]["rung"] != original["rung"]
-        hard = lambda row: (row["handback_demoted"], row["key"][:5])  # noqa: E731
-        violations += (sorted(row["rung"] for row in trial) != sorted(row["rung"] for row in offers)
-                       or any(hard(left) > hard(right) for left, right in zip(trial, trial[1:])))
-        violations += any(abs(sum(row["adjustment"])) > dataset.options.total_cap + 1e-9 for row in trial) if changed else 0
+        for offers, complexity, risk in entries:
+            decisions += 1
+            flipped, entry_violations = _eval_replay(core, ranking, dataset, assets, catalog, stamp, complexity, risk, offers, fit)
+            flips += flipped
+            violations += entry_violations
     return flips, decisions, skipped, violations
 
 
@@ -66,50 +83,47 @@ def _log_loss(actual, prediction):
 
 def walk_forward(core, dataset, rows, assets, catalog, now):
     calibration = core._sibling_module("orch_calibration")
-    # Fit only timestamps needed for prediction. Consecutive predictions at the
-    # same timestamp share the same prefix and cannot train on one another.
-    dated = sorted((stamp, pos, row) for pos, row in rows if (stamp := core._ts(row)) is not None)
-    fit_stamp = fit = None
-
-    def fit_at(stamp):
-        nonlocal fit_stamp, fit
-        if stamp != fit_stamp:
-            end = bisect_left(dated, stamp, key=lambda entry: entry[0])
-            # Preserve original ledger positions for receipt/binding reconciliation.
-            prefix = [(pos, row) for _, pos, row in dated[:end]]
-            fit_stamp = stamp
-            fit = calibration.Dataset(core, prefix, catalog, assets, stamp).fit(stamp, strict=True)
-        return fit
-
+    ranking = core._sibling_module("orch_ranking")
+    preds_by_stamp = defaultdict(list)
+    for sample, revert in sorted(dataset.samples, key=lambda pair: pair[0].started):
+        if sample.qualified and (sample.state is not None or revert is not None):
+            preds_by_stamp[sample.started].append((sample, revert))
+    receipts_by_stamp, skipped = _replay_receipts(core, dataset, rows, catalog, now)
+    # Single chronological strict left fold over both predictions and receipt replays.
+    # Predictions sharing a timestamp observe the exact same prior state and cannot train on one another.
+    fold = calibration.IncrementalFold(dataset)
     losses = [0., 0., 0., 0.]
-    predicted = violations = 0
+    predicted = violations = flips = decisions = 0
     total_weight = 0.
     rungs = set()
-    for sample, revert in sorted(dataset.samples, key=lambda pair: pair[0].started):
-        if not sample.qualified or (sample.state is None and revert is None):
-            continue
-        current = fit_at(sample.started)
-        estimate = current.estimate(sample.model, sample.effort, sample.stratum)
-        baseline = calibration.quality(estimate.baseline)
-        score = estimate.score if current.covered else baseline
-        reverted = revert is not None
-        sample_weight = 1. if reverted else sample.weight_factor
-        if reverted:
-            actual = 0.
-        elif sample.soft_value is not None:
-            actual = sample.soft_value
-        else:
-            actual = (1., .5, 0.)[sample.state]
-        predicted += 1
-        total_weight += sample_weight
-        rungs.add((sample.model, sample.effort))
-        violations += not all(isfinite(p) and 0 <= p <= 1 for p in (baseline, score))
-        values = ((actual - score) ** 2, (actual - baseline) ** 2,
-                  _log_loss(actual, score), _log_loss(actual, baseline))
-        for i, value in enumerate(values):
-            losses[i] += sample_weight * value
-    flips, decisions, skipped, replay_violations = _flip_check(core, dataset, rows, assets, catalog, now, fit_at)
-    violations += replay_violations
+    for stamp in sorted(preds_by_stamp.keys() | receipts_by_stamp.keys()):
+        current = fold.advance(stamp)
+        for sample, revert in preds_by_stamp.get(stamp, ()):
+            estimate = current.estimate(sample.model, sample.effort, sample.stratum)
+            baseline = calibration.quality(estimate.baseline)
+            score = estimate.score if current.covered else baseline
+            reverted = revert is not None
+            sample_weight = 1. if reverted else sample.weight_factor
+            if reverted:
+                actual = 0.
+            elif sample.soft_value is not None:
+                actual = sample.soft_value
+            else:
+                actual = (1., .5, 0.)[sample.state]
+            predicted += 1
+            total_weight += sample_weight
+            rungs.add((sample.model, sample.effort))
+            violations += not all(isfinite(p) and 0 <= p <= 1 for p in (baseline, score))
+            values = ((actual - score) ** 2, (actual - baseline) ** 2,
+                      _log_loss(actual, score), _log_loss(actual, baseline))
+            for i, value in enumerate(values):
+                losses[i] += sample_weight * value
+        for offers, complexity, risk in receipts_by_stamp.get(stamp, ()):
+            decisions += 1
+            flipped, entry_violations = _eval_replay(
+                core, ranking, dataset, assets, catalog, stamp, complexity, risk, offers, current)
+            flips += flipped
+            violations += entry_violations
     if predicted and total_weight:
         brier, base_brier, loss, base_loss = (value / total_weight for value in losses)
         print(f"walk-forward: {predicted} predictions; Brier {brier:.4f} vs {base_brier:.4f}; "

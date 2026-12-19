@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
+from heapq import heappop, heappush
 
 
 MODES = ("off", "advisory", "auto", "on")
@@ -313,6 +314,19 @@ class Dataset:
         return fit
 
 
+_REANCHOR_HALF_LIVES = 256.0
+
+
+@dataclass(slots=True)
+class _FoldEntry:
+    sample: Sample
+    reverted: bool
+    discounted: bool
+    scaled_w: float
+    added: bool = False
+    key: tuple | None = None
+
+
 @dataclass
 class Counts:
     weight: float = 0
@@ -323,20 +337,47 @@ class Counts:
     n: int = 0
     escalated: int = 0
 
-    def add(self, sample, weight):
-        effective = weight * sample.weight_factor
-        self.weight += effective
-        if sample.soft_value is not None:
+    def _delta(self, sample, weight, *, reverted=False):
+        effective = weight if reverted else weight * sample.weight_factor
+        if reverted:
+            clean = 0.0
+            severe = effective
+        elif sample.soft_value is not None:
             p_clean = max(0., min(1., 2. * (sample.soft_value - .5)))
-            self.clean += effective * p_clean
+            clean = effective * p_clean
+            severe = 0.0
         else:
-            self.clean += effective * (sample.state == CLEAN)
-            self.severe += effective * (sample.state == SEVERE)
+            clean = effective * (sample.state == CLEAN)
+            severe = effective * (sample.state == SEVERE)
         if sample.rounds is not None:
-            self.round_weight += effective
-            self.rounds += effective * sample.rounds
+            return effective, clean, severe, effective, effective * sample.rounds
+        return effective, clean, severe, 0.0, 0.0
+
+    def add(self, sample, weight):
+        dw, dc, ds, drw, dr = self._delta(sample, weight)
+        self.weight += dw
+        self.clean += dc
+        self.severe += ds
+        self.round_weight += drw
+        self.rounds += dr
         self.n += 1
         self.escalated += sample.escalated
+
+    def replace(self, sample, old_weight, old_reverted, new_weight, new_reverted):
+        ow, oc, os_, orw, or_ = self._delta(sample, old_weight, reverted=old_reverted)
+        nw, nc, ns, nrw, nr = self._delta(sample, new_weight, reverted=new_reverted)
+        self.weight = max(0., self.weight - ow + nw)
+        self.clean = max(0., self.clean - oc + nc)
+        self.severe = max(0., self.severe - os_ + ns)
+        self.round_weight = max(0., self.round_weight - orw + nrw)
+        self.rounds = max(0., self.rounds - or_ + nr)
+
+    def scale(self, factor):
+        self.weight *= factor
+        self.clean *= factor
+        self.severe *= factor
+        self.round_weight *= factor
+        self.rounds *= factor
 
     def rates(self, prior, weight=0):
         denom = self.weight + weight
@@ -386,6 +427,7 @@ class Fit:
         self.coverage = defaultdict(int)
         self.total_items = 0
         self.known_items = 0
+        self._scale = 1.0
 
     def add(self, sample):
         self.total_items += 1
@@ -413,7 +455,9 @@ class Fit:
         return not self.total_items or self.known_items / self.total_items >= self.dataset.options.coverage
 
     def baseline(self, stratum):
-        return self.strata.get(stratum, Counts()).rates(self.total.rates((0., 0., 0.)), BASELINE_WEIGHT)
+        scale = self._scale
+        weight = BASELINE_WEIGHT if scale == 1. else BASELINE_WEIGHT / scale
+        return self.strata.get(stratum, Counts()).rates(self.total.rates((0., 0., 0.)), weight)
 
     def _lineage_prior(self, model, effort, stratum):
         entry = self.dataset.models.get(model, {})
@@ -423,6 +467,7 @@ class Fit:
         old_cells = self.rungs.get((pred, effort), {})
         if not old_cells:
             return (0., 0., 0.), None
+        scale = self._scale
         old_res, old_w = [0., 0., 0.], [0., 0., 0.]
         for cell, counts in old_cells.items():
             if cell[0] != stratum[0]:
@@ -430,8 +475,12 @@ class Fit:
             anchor = self.baseline(cell)
             for i, (total, weight) in enumerate(zip((counts.clean, counts.severe, counts.rounds),
                                                     (counts.weight, counts.weight, counts.round_weight))):
-                old_res[i] += total - weight * anchor[i]
-                old_w[i] += weight
+                if scale == 1.:
+                    old_res[i] += total - weight * anchor[i]
+                    old_w[i] += weight
+                else:
+                    old_res[i] += (total - weight * anchor[i]) * scale
+                    old_w[i] += weight * scale
         if not any(old_w):
             return (0., 0., 0.), None
         k_old = self.dataset.options.prior
@@ -442,6 +491,7 @@ class Fit:
 
     def estimate(self, model, effort, stratum):
         options = self.dataset.options
+        scale = self._scale
         baseline = self.baseline(stratum)
         cells = self.rungs.get((model, effort), {})
         k = options.prior
@@ -457,13 +507,21 @@ class Fit:
             anchor = self.baseline(cell)
             for i, (total, weight) in enumerate(zip((counts.clean, counts.severe, counts.rounds),
                                                     (counts.weight, counts.weight, counts.round_weight))):
-                residuals[level][i] += total - weight * anchor[i]
-                weights[level][i] += weight
+                if scale == 1.:
+                    residuals[level][i] += total - weight * anchor[i]
+                    weights[level][i] += weight
+                else:
+                    residuals[level][i] += (total - weight * anchor[i]) * scale
+                    weights[level][i] += weight * scale
             if level:
                 local.n += counts.n
                 local.weight += counts.weight
                 local.clean += counts.clean
                 local.severe += counts.severe
+        if scale != 1.:
+            local.weight *= scale
+            local.clean *= scale
+            local.severe *= scale
         delta = [(residuals[1][i] + k * ((residuals[0][i] + k * prior[i]) / (k + weights[0][i]))) / (k + weights[1][i])
                  for i in range(3)]
         rates = (_probability_rates(*(value + change for value, change in zip(baseline, delta)))
@@ -471,6 +529,172 @@ class Fit:
         secondary_rates = rates if local.weight >= options.min_items else baseline
         secondary = (round(secondary_rates[2] / .05), round(secondary_rates[1] / .02))
         return Estimate(local.n, local.weight, local.rates(baseline), rates, baseline, secondary, lineage_from)
+
+
+class IncrementalFold:
+    """Chronological strict left fold over a Dataset.
+
+    At each non-decreasing cutoff ``stamp``, ``advance(stamp)`` returns a
+    ``Fit`` whose ``covered``, ``discounts``, and ``estimate(...)`` match
+    ``dataset.fit(stamp, strict=True)``. Raw count maps stay scaled to the
+    internal reference timestamp; query through ``estimate(...)``.
+    """
+
+    def __init__(self, dataset):
+        self.dataset = dataset
+        self.half_life = dataset.options.half_life
+        self.boundaries = {}
+        self.fit = Fit(dataset, self.boundaries, None)
+        self._ref = None
+        self._now = None
+        self._seq = 0
+        self._samples = sorted(dataset.samples, key=lambda pair: pair[0].observed)
+        self._sample_pos = 0
+        self._snapshots = dataset.snapshots
+        self._snapshot_pos = 0
+        self._pending_reverts = []
+        self._pending_catalog = []
+        self._undiscounted_by_key = defaultdict(list)
+        self._mutable = []
+
+    def _ensure_ref(self, stamp):
+        if self._ref is None:
+            self._ref = stamp
+            return
+        elapsed_hl = (stamp - self._ref).total_seconds() / 86400 / self.half_life
+        if elapsed_hl > _REANCHOR_HALF_LIVES:
+            factor = 2 ** (-elapsed_hl)
+            self.fit.total.scale(factor)
+            for counts in self.fit.strata.values():
+                counts.scale(factor)
+            for cells in self.fit.rungs.values():
+                for counts in cells.values():
+                    counts.scale(factor)
+            if self._mutable:
+                kept = []
+                for entry in self._mutable:
+                    entry.scaled_w *= factor
+                    if (entry.added and not entry.discounted) or not entry.reverted:
+                        kept.append(entry)
+                self._mutable = kept
+            self._ref = stamp
+
+    def _add_to_counts(self, entry, stamp):
+        sample = entry.sample
+        key = sample.provider, sample.model
+        version_at = sample.version_at or sample.started
+        observed_epoch = self.boundaries.get(key)
+        catalog_epoch = self.dataset.epochs.get(sample.model)
+        discounted = bool(
+            (observed_epoch is not None and version_at < observed_epoch)
+            or (catalog_epoch is not None and version_at < catalog_epoch <= stamp)
+        )
+        if discounted:
+            self.fit.discounts[key] += 1
+        age_hl = (sample.observed - self._ref).total_seconds() / 86400 / self.half_life
+        scaled_w = 2 ** age_hl if age_hl else 1.0
+        weight = scaled_w * VERSION_WEIGHT if discounted else scaled_w
+        eff_sample = (replace(sample, state=SEVERE, weight_factor=1.0, soft_value=None)
+                      if entry.reverted else sample)
+        self.fit.total.add(eff_sample, weight)
+        self.fit.strata[sample.stratum].add(eff_sample, weight)
+        self.fit.rungs[sample.model, sample.effort][sample.stratum].add(eff_sample, weight)
+        entry.scaled_w = scaled_w
+        entry.discounted = discounted
+        entry.added = True
+        entry.key = key
+        if not discounted:
+            self._seq += 1
+            heappush(self._undiscounted_by_key[key], (version_at, self._seq, entry))
+            if catalog_epoch is not None and version_at < catalog_epoch:
+                self._seq += 1
+                heappush(self._pending_catalog, (catalog_epoch, self._seq, entry))
+
+    def _replace_in_counts(self, entry, old_w, old_rev, new_w, new_rev):
+        sample = entry.sample
+        self.fit.total.replace(sample, old_w, old_rev, new_w, new_rev)
+        self.fit.strata[sample.stratum].replace(sample, old_w, old_rev, new_w, new_rev)
+        self.fit.rungs[sample.model, sample.effort][sample.stratum].replace(sample, old_w, old_rev, new_w, new_rev)
+
+    def _apply_discount(self, entry):
+        if entry.discounted or not entry.added:
+            return
+        old_w = entry.scaled_w
+        new_w = old_w * VERSION_WEIGHT
+        self._replace_in_counts(entry, old_w, entry.reverted, new_w, entry.reverted)
+        entry.discounted = True
+        self.fit.discounts[entry.key] += 1
+
+    def _discount_before(self, key, boundary):
+        heap = self._undiscounted_by_key.get(key)
+        while heap and heap[0][0] < boundary:
+            _, _, entry = heappop(heap)
+            self._apply_discount(entry)
+
+    def _apply_revert(self, entry, stamp):
+        if entry.reverted:
+            return
+        entry.reverted = True
+        if entry.sample.state is None:
+            self.fit.coverage["quality"] += 1
+            if entry.sample.qualified:
+                self._add_to_counts(entry, stamp)
+            return
+        old_w = entry.scaled_w * VERSION_WEIGHT if entry.discounted else entry.scaled_w
+        self._replace_in_counts(entry, old_w, False, old_w, True)
+
+    def _add_sample(self, sample, rev, stamp):
+        fit = self.fit
+        fit.total_items += 1
+        for label, known in (("complexity", sample.complexity), ("risk", sample.risk), ("effort", sample.effort)):
+            fit.coverage[label] += bool(known)
+        fit.known_items += bool(sample.effort and sample.complexity and sample.risk)
+        reverted = rev is not None and rev < stamp
+        eff_state = SEVERE if reverted else sample.state
+        fit.coverage["quality"] += bool(eff_state is not None)
+        pending_rev = not reverted and rev is not None
+        if not sample.qualified:
+            if sample.state is None and pending_rev:
+                entry = _FoldEntry(sample, False, False, 0.0)
+                self._seq += 1
+                heappush(self._pending_reverts, (rev, self._seq, entry))
+            return
+        entry = _FoldEntry(sample, reverted, False, 0.0)
+        if eff_state is not None:
+            self._add_to_counts(entry, stamp)
+        if pending_rev:
+            self._seq += 1
+            heappush(self._pending_reverts, (rev, self._seq, entry))
+        if (entry.added and not entry.discounted) or pending_rev:
+            self._mutable.append(entry)
+
+    def advance(self, stamp):
+        if self._now is not None:
+            if stamp < self._now:
+                raise ValueError("IncrementalFold.advance requires non-decreasing timestamps")
+            if stamp == self._now:
+                return self.fit
+        self._ensure_ref(stamp)
+        self._now = stamp
+        while self._snapshot_pos < len(self._snapshots) and self._snapshots[self._snapshot_pos][0] < stamp:
+            b_stamp, key = self._snapshots[self._snapshot_pos]
+            self._snapshot_pos += 1
+            self.boundaries[key] = b_stamp
+            self._discount_before(key, b_stamp)
+        while self._pending_catalog and self._pending_catalog[0][0] <= stamp:
+            _, _, entry = heappop(self._pending_catalog)
+            self._apply_discount(entry)
+        while self._pending_reverts and self._pending_reverts[0][0] < stamp:
+            _, _, entry = heappop(self._pending_reverts)
+            self._apply_revert(entry, stamp)
+        while self._sample_pos < len(self._samples) and self._samples[self._sample_pos][0].observed < stamp:
+            sample, rev = self._samples[self._sample_pos]
+            self._sample_pos += 1
+            self._add_sample(sample, rev, stamp)
+        self.fit.now = stamp
+        age_hl = (stamp - self._ref).total_seconds() / 86400 / self.half_life
+        self.fit._scale = 2 ** (-age_hl) if age_hl else 1.0
+        return self.fit
 
 
 def explain(core, row, ctx, adjustment, fit):
