@@ -155,6 +155,7 @@ Rebalance ranks pools without task context or history and skips threads covered 
 - `action: none`: leave the run quiet. On `wake orchestrator`, send one idempotent message with the crossings. Use the harness's completion or verification flow for stage transitions and completions, including `scripts/orch.py scope` with the saved inputs when required.
 - `action: recover orchestrator quota`: use [quota recovery](orchestrator.md#quota-recovery-from-a-tick) in the tick itself. Retry pending recoveries from the plan on later ticks.
 - `action: stop supervision`: remove the schedule with `delete_scheduled_task` on T3 Code; elsewhere removal is unverified (see [Harness matrix](harnesses.md#harness-matrix)).
+- **Stall alerts**: report an unchanged stall to the owner once; stay quiet on consecutive ticks until state changes.
 - **Board**: run `scripts/orch.py board --publish <file>` for a local JSON dashboard. Delivery routines run `scripts/orch.py board --nudge` and follow its closing `action:` line. Use [on-demand supervision](conversation-snapshot.md#refresh-on-demand) for stalled conversations. Readiness uses recorded states and dependencies. See [Board policy](repo-policy.md#board-settings) for opt-in reconciliation and defaults.
 
 *Done when*: each claimed all-plans block reaches its recipient. For a single plan, each crossing wakes or recovers its orchestrator once, and closure or the quiet limit removes its schedule.
