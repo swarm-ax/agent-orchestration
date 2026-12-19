@@ -34,7 +34,7 @@ PREFERENCE_KEYS = (
     "daemon.group_commit_ms", "daemon.durability",
     "surface.orchestrator_min_phases", "surface.orchestrator_min_children", "surface.orchestrator_min_hours",
     "surface.delegate_high_risk", "surface.orchestrator_on_stacked", "surface.orchestrator_on_other_repo", "surface.orchestrator_on_owner_steers",
-    "approved_emergency", "approved_fast", "approvals.reset_drop_margin", "below_tier", "design_checkpoints", "dispatch.verify", "selection.receipt_ttl_hours", "escalation.findings", "escalation.max",
+    "approved_emergency", "approved_fast", "approvals.reset_drop_margin", "below_tier", "catalog.stale_days", "design_checkpoints", "dispatch.verify", "selection.receipt_ttl_hours", "escalation.findings", "escalation.max",
     "context.refresh_tokens", "context.refresh_percent", "exhausted_threshold", "implementer_family", "land_hold_hours", "low_threshold", "new_conversations",
     "orchestrator.ladder", "orchestrator.max_effort", "orchestrator.max_escalations",
     "orchestrator.phase_effort", "orchestrator.unflagged_findings", "pay_per_use", "models.avoid",
@@ -624,6 +624,14 @@ def check_available_notes(catalog, assets_path, loaded_assets, available):
             shown = _show_entry(pair)
             notes.append(("--available entry is not provider:model; ignored", shown, f"[note] --available entry {shown} is not provider:model; ignored"))
             continue
+        resolved, ambiguous = resolve(mid)
+        if resolved is None and not ambiguous:
+            shown = _show_entry(pair)
+            notes.append((
+                "uncataloged model in --available; run references/research-unrated.md",
+                shown,
+                f"[note] --available model {shown} is not in catalog; run references/research-unrated.md",
+            ))
         avail_models.setdefault(norm(prov), set()).add(canon(mid))
     all_models = set().union(*avail_models.values()) if avail_models else set()
     for p in (loaded_assets or {}).get("providers") or []:

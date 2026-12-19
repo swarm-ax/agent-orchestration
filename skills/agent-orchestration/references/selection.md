@@ -41,6 +41,7 @@ Limit quota spend with delta re-reviews (`references/review.md`) and a per-pool 
 
 Run `orch.py history --calibration --check [--now ISO]` to inspect coverage, snapshot discounts, and
 walk-forward Brier, log-loss, and pick flips. The check trains on outcomes available before each prediction.
+Run `orch.py history --models` to inspect declared `replaces:` lineage and non-binding sibling hints for cold-start models.
 Flip rates use receipts that recorded eligible offers and their hard precedence. Earlier receipts still
 contribute to outcome estimates when they identify an attempt.
 
@@ -51,8 +52,12 @@ Use `on` after the owner approves applying the evidence, or `off` to turn calibr
 
 The score uses three outcomes: first-round clean (1), fixed in review (0.5), and severe failure (0).
 Estimates shrink model-and-effort evidence toward a complexity/risk baseline. A dated executed snapshot
-shift or a catalog model's `prior_epoch: YYYY-MM-DD` weights older evidence by 0.30. Unknown outcomes still
-count toward coverage.
+shift or a catalog model's `prior_epoch: YYYY-MM-DD` weights older evidence by 0.30. A model declaring
+`replaces: old_model_id` inherits its predecessor's Level-1 residual at that same 0.30 discount until its own
+outcomes dominate; without `replaces:`, cold-start priors start at 0.0. When both models are eligible and tie
+on tier, policy, pacing, cost class, and effort, `select` prefers the active `replaces:` successor over its
+predecessor before breaking ties by ascending catalog score; if the successor is unavailable, exhausted, or
+below tier, the predecessor stays selectable without a hold. Unknown outcomes still count toward coverage.
 
 | `preferences.selection` key | Default | Effect |
 | --- | --- | --- |

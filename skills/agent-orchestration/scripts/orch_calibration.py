@@ -275,6 +275,7 @@ class Estimate:
     rates: tuple
     baseline: tuple
     secondary: tuple
+    lineage_from: str | None = None
 
     @property
     def score(self):
@@ -333,6 +334,31 @@ class Fit:
     def baseline(self, stratum):
         return self.strata.get(stratum, Counts()).rates(self.total.rates((0., 0., 0.)), BASELINE_WEIGHT)
 
+    def _lineage_prior(self, model, effort, stratum):
+        entry = self.dataset.models.get(model, {})
+        pred = entry.get("replaces")
+        if not isinstance(pred, str) or not pred.strip() or pred == model or pred not in self.dataset.models:
+            return (0., 0., 0.), None
+        old_cells = self.rungs.get((pred, effort), {})
+        if not old_cells:
+            return (0., 0., 0.), None
+        old_res, old_w = [0., 0., 0.], [0., 0., 0.]
+        for cell, counts in old_cells.items():
+            if cell[0] != stratum[0]:
+                continue
+            anchor = self.baseline(cell)
+            for i, (total, weight) in enumerate(zip((counts.clean, counts.severe, counts.rounds),
+                                                    (counts.weight, counts.weight, counts.round_weight))):
+                old_res[i] += total - weight * anchor[i]
+                old_w[i] += weight
+        if not any(old_w):
+            return (0., 0., 0.), None
+        k_old = self.dataset.options.prior
+        old_entry = self.dataset.models.get(pred, {})
+        if old_entry.get("confidence") == "low" or old_entry.get("rating") == "estimated":
+            k_old = max(1., k_old / 2)
+        return tuple(VERSION_WEIGHT * (old_res[i] / (k_old + old_w[i])) for i in range(3)), pred
+
     def estimate(self, model, effort, stratum):
         options = self.dataset.options
         baseline = self.baseline(stratum)
@@ -341,6 +367,7 @@ class Fit:
         entry = self.dataset.models.get(model, {})
         if entry.get("confidence") == "low" or entry.get("rating") == "estimated":
             k = max(1., k / 2)
+        prior, lineage_from = self._lineage_prior(model, effort, stratum)
         residuals = [[0., 0., 0.], [0., 0., 0.]]
         weights = [[0., 0., 0.], [0., 0., 0.]]
         local = Counts()
@@ -356,12 +383,13 @@ class Fit:
                 local.weight += counts.weight
                 local.clean += counts.clean
                 local.severe += counts.severe
-        delta = [(residuals[1][i] + k * (residuals[0][i] / (k + weights[0][i]))) / (k + weights[1][i])
+        delta = [(residuals[1][i] + k * ((residuals[0][i] + k * prior[i]) / (k + weights[0][i]))) / (k + weights[1][i])
                  for i in range(3)]
-        rates = _probability_rates(*(value + change for value, change in zip(baseline, delta))) if cells else baseline
+        rates = (_probability_rates(*(value + change for value, change in zip(baseline, delta)))
+                 if (cells or lineage_from is not None) else baseline)
         secondary_rates = rates if local.weight >= options.min_items else baseline
         secondary = (round(secondary_rates[2] / .05), round(secondary_rates[1] / .02))
-        return Estimate(local.n, local.weight, local.rates(baseline), rates, baseline, secondary)
+        return Estimate(local.n, local.weight, local.rates(baseline), rates, baseline, secondary, lineage_from)
 
 
 def explain(core, row, ctx, adjustment, fit):
@@ -370,5 +398,7 @@ def explain(core, row, ctx, adjustment, fit):
     text = (f"{ADVISORY_PREFIX}{adjustment:+.1f} for {core._shown(rung, 100)} on {ctx.complexity} "
             f"(n={estimate.n}, clean {estimate.raw[0]:.0%}/severe {estimate.raw[1]:.0%} "
             f"-> score {estimate.score:.0%} vs stratum {quality(estimate.baseline):.0%})")
+    if estimate.lineage_from:
+        text += f"; lineage prior from {core._shown(estimate.lineage_from, 80)} (x{VERSION_WEIGHT:.2f})"
     discounted = fit.discounts.get((row["provider"], row["model"]["id"]), 0)
     return text + (f"; snapshot discount on {discounted} attempt(s)" if discounted else "")

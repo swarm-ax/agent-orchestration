@@ -162,3 +162,108 @@ def calibration_history_report(core, a, assets_path):
         return walk_forward(core, dataset, rows, assets, catalog, now)
     print(f"ok: calibration {dataset.options.mode}; {fit.total_items} finished attempts")
     return 0
+
+
+SIBLING_SCORE_MARGIN = 10.0
+
+
+def _sibling_score_pair(model, sibling):
+    scores_m = model.get("scores") if isinstance(model.get("scores"), dict) else {}
+    scores_s = sibling.get("scores") if isinstance(sibling.get("scores"), dict) else {}
+    best = None
+    for effort, value in scores_m.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        other = scores_s.get(effort)
+        if isinstance(other, bool) or not isinstance(other, (int, float)):
+            continue
+        gap = abs(value - other)
+        if gap <= SIBLING_SCORE_MARGIN and (best is None or gap < best[0]):
+            best = (gap, effort, value, other)
+    if best is not None:
+        return best
+    vals_m = [(e, v) for e, v in scores_m.items() if not isinstance(v, bool) and isinstance(v, (int, float))]
+    vals_s = [(e, v) for e, v in scores_s.items() if not isinstance(v, bool) and isinstance(v, (int, float))]
+    for em, vm in vals_m:
+        for es, vs in vals_s:
+            gap = abs(vm - vs)
+            if gap <= SIBLING_SCORE_MARGIN and (best is None or gap < best[0]):
+                best = (gap, f"{em}/{es}", vm, vs)
+    return best
+
+
+def _model_residuals(fit, module):
+    stats = {}
+    for (model_id, effort), strata in sorted(fit.rungs.items()):
+        total_n = 0
+        total_w = 0.0
+        weighted_delta = 0.0
+        for stratum, counts in sorted(strata.items()):
+            if not counts.weight:
+                continue
+            est = fit.estimate(model_id, effort, stratum)
+            total_n += counts.n
+            total_w += counts.weight
+            weighted_delta += counts.weight * (est.score - module.quality(est.baseline))
+        if total_w:
+            entry = stats.setdefault(model_id, {"n": 0, "weight": 0.0, "weighted_delta": 0.0, "efforts": {}})
+            entry["n"] += total_n
+            entry["weight"] += total_w
+            entry["weighted_delta"] += weighted_delta
+            entry["efforts"][effort] = (total_n, weighted_delta / total_w)
+    return stats
+
+
+def models_history_report(core, a, assets_path):
+    path = core._opt_str(a, "ledger") or core.def_ledger(assets_path)
+    raw_now = core._opt_str(a, "now")
+    now = core.get_now() if raw_now is None else core._ts({"ts": raw_now}, require_offset=True)
+    if now is None:
+        core._action("pass an ISO timestamp with UTC offset for --now")
+        return 1
+    assets = core._assets_at(assets_path, validate="providers")
+    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, assets_path)
+    rows = core._sibling_module("orch_selection_history").ranking_rows(core, path)
+    module = core._sibling_module("orch_calibration")
+    fit = core._sibling_module("orch_calibration_cache").selection_fit(core, module, path, rows, catalog, assets, now)
+    residuals = _model_residuals(fit, module)
+    models = sorted((m for m in catalog.get("models") or [] if isinstance(m, dict) and m.get("id")), key=lambda m: m["id"])
+    lineage_lines, hint_lines = [], []
+    for model in models:
+        mid = model["id"]
+        rep = model.get("replaces")
+        if isinstance(rep, str) and rep.strip():
+            pred = residuals.get(rep)
+            detail = (f"predecessor residual {pred['weighted_delta'] / pred['weight']:+.1%}, n={pred['n']}"
+                      if pred else "no predecessor outcomes yet; prior 0.0")
+            lineage_lines.append(
+                f"lineage: {core._shown(mid, 80)} replaces {core._shown(rep, 80)} "
+                f"(discount x{module.VERSION_WEIGHT:.2f}; {detail})"
+            )
+            continue
+        if mid in residuals:
+            continue
+        family = core.review_family(model)
+        if not family:
+            continue
+        matches = []
+        for sibling in models:
+            sid = sibling["id"]
+            if sid == mid or sid not in residuals or core.review_family(sibling) != family:
+                continue
+            pair = _sibling_score_pair(model, sibling)
+            if pair is None:
+                continue
+            gap, effort, score_m, score_s = pair
+            sib = residuals[sid]
+            matches.append((gap, sid, effort, score_m, score_s, sib["weighted_delta"] / sib["weight"], sib["n"]))
+        for _, sid, effort, score_m, score_s, delta, n in sorted(matches):
+            hint_lines.append(
+                f"sibling hint: {core._shown(mid, 80)} (family {family}, {effort} {score_m:g}) "
+                f"near {core._shown(sid, 80)} ({score_s:g}, residual {delta:+.1%}, n={n}); "
+                f"non-binding, add replaces: {core._shown(sid, 80)} only if it supersedes it"
+            )
+    for line in core._capped([*lineage_lines, *hint_lines]):
+        print(line)
+    print(f"ok: {len(models)} catalog model(s); {len(hint_lines)} sibling hint(s)")
+    return 0

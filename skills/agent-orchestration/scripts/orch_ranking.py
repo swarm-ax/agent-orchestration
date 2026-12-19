@@ -68,8 +68,35 @@ def _precedence_key(core, row, adjustment, manual_reset, pace_penalty, top_score
     return (
         ui_rank, fam_rank, low_pen, weak, core.POLICY.get(row["policy"], 2), -sum(adjustment),
         reset.timestamp() if reset else float("inf"), core.COST[model["cost"]],
-        core.EFFORT_ORDER.get(row["effort"], 99), row["score"],
+        core.EFFORT_ORDER.get(row["effort"], 99), 0, row["score"],
     )
+
+
+def _apply_superseded_tie_break(catalog, rows):
+    """Prefer an eligible replaces: successor when tier, policy, pacing, cost class, and effort tie."""
+    predecessors = {
+        model["id"]: model["replaces"].strip()
+        for model in catalog.get("models") or ()
+        if isinstance(model, dict) and isinstance(model.get("id"), str)
+        and isinstance(model.get("replaces"), str) and model["replaces"].strip()
+    }
+    if not predecessors:
+        return
+    superseded = {}
+    for row in rows:
+        cost = row["model"]["cost"]
+        cur = row["model"]["id"]
+        seen = {cur}
+        while (prev := predecessors.get(cur)) and prev not in seen:
+            superseded.setdefault(prev, set()).add(cost)
+            seen.add(prev)
+            cur = prev
+    if not superseded:
+        return
+    for row in rows:
+        if row["model"]["cost"] in superseded.get(row["model"]["id"], ()):
+            key = row["key"]
+            row["key"] = (*key[:-2], 1, key[-1])
 
 
 def _ranking_routes(rows):
@@ -336,6 +363,7 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
     if options.mode != "legacy" and order != "discovery":
         if advisory := quota_pacing.advisory(core, rows):
             notes.append(advisory)
+    _apply_superseded_tie_break(catalog, rows)
     _ranking_routes(rows)
     if discovery is not None:
         discovery.extend(rows)

@@ -400,6 +400,8 @@ def history_cmd(core, a):
         pass
     if core._opt_bool(a, "calibration"):
         return core._sibling_module("orch_calibration_report").calibration_history_report(core, a, ap)
+    if core._opt_bool(a, "models"):
+        return core._sibling_module("orch_calibration_report").models_history_report(core, a, ap)
     if core._opt_bool(a, "check"):
         core._action("pass --calibration with --check")
         return 1

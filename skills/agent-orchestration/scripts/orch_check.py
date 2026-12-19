@@ -163,6 +163,99 @@ def _check_runtime(core, assets):
 
 SOURCE_NOTE = ("note: Node 26 or TypeScript source unavailable, using Python. "
                "Run scripts/worktree-setup.sh in a development checkout to enable the requested engine")
+DEFAULT_CATALOG_STALE_DAYS = 90
+
+
+def _active_catalog_models(core, catalog, loaded_assets, avail_str):
+    resolve = core._catalog_model_resolver(catalog)
+    avoid = core._assets.model_avoid_match(loaded_assets, resolve) or (lambda _mid: False)
+    models = [m for m in catalog.get("models") or [] if isinstance(m, dict) and m.get("id")]
+    ppu_providers = {
+        core.norm(p["id"]) for p in (loaded_assets.get("providers") or [])
+        if isinstance(p, dict) and p.get("id") and p.get("pay_per_use") is True
+    }
+    active, ppu_missing = {}, set()
+    if avail_str:
+        pairs = [x.strip() for x in avail_str.split(",") if x.strip()]
+        bad = set(core.bad_available_entries(pairs, catalog))
+        for pair in pairs:
+            if pair in bad:
+                continue
+            prov, _, mid = pair.partition(":")
+            m, _ = resolve(mid)
+            if not m or avoid(mid) or avoid(m["id"]):
+                continue
+            active[m["id"]] = m
+            if (m.get("pay_per_use") is True or core.norm(prov) in ppu_providers) and "usage_usd_per_million" not in m:
+                ppu_missing.add(m["id"])
+        return models, active, ppu_missing
+    for m in models:
+        if avoid(m["id"]):
+            continue
+        if m.get("rating") == "rated" and m.get("source"):
+            active[m["id"]] = m
+        if m.get("pay_per_use") is True and "usage_usd_per_million" not in m:
+            ppu_missing.add(m["id"])
+    for p in (loaded_assets.get("providers") or []):
+        if not isinstance(p, dict) or p.get("pay_per_use") is not True:
+            continue
+        raw_models = [raw for g in (p.get("groups") or []) if isinstance(g, dict) and g.get("policy") != "avoid"
+                      for raw in core._assets.group_model_names(g)]
+        raw_models.extend(k for k in core._map(p.get("model_efforts")) if isinstance(k, str))
+        for raw in raw_models:
+            m, _ = resolve(raw)
+            if m and not avoid(raw) and not avoid(m["id"]) and "usage_usd_per_million" not in m:
+                ppu_missing.add(m["id"])
+    return models, active, ppu_missing
+
+
+def _stale_index_warnings(core, catalog, loaded_assets, active, now):
+    stale_days = core._preference(loaded_assets, "catalog.stale_days", DEFAULT_CATALOG_STALE_DAYS)
+    stale_days = DEFAULT_CATALOG_STALE_DAYS if stale_days is None else stale_days
+    if stale_days <= 0:
+        return []
+    by_source = {}
+    for m in active.values():
+        if source := m.get("source"):
+            by_source.setdefault(source, []).append(m["id"])
+    index_versions = core._map(catalog.get("index_versions"))
+    epoch_date = core._sibling_module("orch_calibration").epoch_date
+    warnings = []
+    for source in sorted(by_source):
+        meta = index_versions.get(source)
+        if not isinstance(meta, dict):
+            continue
+        ids = ", ".join(core._capped(sorted(by_source[source])))
+        raw_date = meta.get("retrieved")
+        retrieved = epoch_date(raw_date)
+        if retrieved is None:
+            warnings.append(
+                f"catalog index source {source} lacks a valid retrieved YYYY-MM-DD date "
+                f"({len(by_source[source])} active model(s): {ids}); update index_versions.{source}.retrieved in catalog.yaml"
+            )
+        elif (age_days := (now.date() - retrieved.date()).days) > stale_days:
+            warnings.append(
+                f"catalog index source {source} retrieved {raw_date} is {age_days}d old "
+                f"(>{stale_days}d; {len(by_source[source])} active model(s): {ids}); "
+                f"refresh index_versions.{source}.retrieved in catalog.yaml or set preferences.catalog.stale_days: 0"
+            )
+    return warnings
+
+
+def _catalog_hygiene(core, catalog, loaded_assets, now, avail_str):
+    """Return `(lineage_items, warnings)` for catalog staleness, missing metered prices, and replaces: lineage."""
+    models, active, ppu_missing = _active_catalog_models(core, catalog, loaded_assets, avail_str)
+    warnings = _stale_index_warnings(core, catalog, loaded_assets, active, now)
+    warnings.extend(
+        f"pay_per_use model {mid} lacks usage_usd_per_million; "
+        f"add usage_usd_per_million to {mid} in catalog.local.yaml or catalog.yaml"
+        for mid in sorted(ppu_missing)
+    )
+    lineage = [
+        ("catalog lineage", f"{m['id']} replaces {m['replaces']}", f"[note] catalog lineage: {m['id']} replaces {m['replaces']}")
+        for m in models if isinstance(m.get("replaces"), str) and m["replaces"].strip()
+    ]
+    return lineage, warnings
 
 
 def check(core, a):
@@ -220,9 +313,11 @@ def check(core, a):
             print(f"warning: coordinator override ignored for {mid}; remove coordinator from its entry in catalog.local.yaml")
         core._sibling_module("orch_review_policy").warn_vouching(core, c["models"], local_ids, offered, available_given=bool(offers))
     items += check_install_staleness(core, now, lockfile_override=core._opt_str(a, "lockfile"))
+    lineage_items, hygiene_warnings = _catalog_hygiene(core, c, loaded_assets, now, avail_str)
+    items += lineage_items
     for line in _check_note_lines(core, items):
         print(line)
-    for note in core._capped([*harness_notes, *core._assets_check.model_policy_notes(core, c, loaded_assets, ap)]):
+    for note in core._capped([*harness_notes, *core._assets_check.model_policy_notes(core, c, loaded_assets, ap), *hygiene_warnings]):
         print("warning: " + note)
     if unlisted_approvals:
         print("warning: approvals reference providers absent from assets: " + ", ".join(core._capped(sorted(unlisted_approvals))))

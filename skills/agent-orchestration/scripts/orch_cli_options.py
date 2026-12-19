@@ -266,6 +266,7 @@ def _usage_and_history_options(core, n, p):
         p.add_argument("--ledger", help=argparse.SUPPRESS)
         usage_view = p.add_mutually_exclusive_group()
         usage_view.add_argument("--calibration", action="store_true", help="estimate implementer quality (add --check for walk-forward metrics)")
+        usage_view.add_argument("--models", action="store_true", help="show catalog replaces: lineage and non-binding sibling hints")
         p.add_argument("--check", action="store_true", help=argparse.SUPPRESS)
         usage_view.add_argument("--pacing", action="store_true", help="project quota from current probe readings")
         usage_view.add_argument("--by-skill-version", action="store_true", help=argparse.SUPPRESS)
