@@ -1,0 +1,284 @@
+"""CLI and real-ledger integration tests for shadow scope I/O (B2, Nit 7b, #958 replays, #952 F1)."""
+
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from tests._isolation import isolate_module, run_cli
+from tests._orch_test_support import ORCH, orch
+
+setUpModule = isolate_module
+
+scope_mod = orch._sibling_module("orch_gate_identity_scope")
+scope_io = orch._sibling_module("orch_identity_scope_io")
+views_mod = orch._sibling_module("orch_gate_identity_views")
+
+GITHUB_REPO = "github.com/team/example"
+FORGE_A = "forge.example/team/alpha"
+FORGE_B = "forge.example/team/beta"
+SHA_B = "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792"
+SHA_H = "8b2baffcf985433d537d542586eebc51d4c7d637"
+
+
+def _git(cwd: Path, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.invalid",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        "GIT_NO_LAZY_FETCH": "1",
+    }
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True, env=env)
+    return proc.stdout.strip()
+
+
+def _init_git_repo(path: Path, *, remote_url: str | None = None, repo_name: str | None = None) -> tuple[str, str]:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-b", "main")
+    if remote_url:
+        _git(path, "remote", "add", "origin", remote_url)
+    if repo_name:
+        (path / "AGENTS.md").write_text(f"## Orchestration\n- Repo-name: {repo_name}\n", encoding="utf-8")
+    (path / "file.txt").write_text("base\n", encoding="utf-8")
+    _git(path, "add", ".")
+    _git(path, "commit", "-m", "base")
+    base_sha = _git(path, "rev-parse", "HEAD")
+    (path / "file.txt").write_text("head\n", encoding="utf-8")
+    _git(path, "add", "file.txt")
+    _git(path, "commit", "-m", "head")
+    head_sha = _git(path, "rev-parse", "HEAD")
+    return base_sha, head_sha
+
+
+def _write_jsonl(path: Path, lines: list[str]) -> None:
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class StrictLedgerReadAndNoRemoteTests(unittest.TestCase):
+    def test_b2_corrupt_json_and_non_dict_rows_raise_value_error(self):
+        bad_lines = (
+            ("corrupt-json", '{"event": "review-round", "broken"'),
+            ("json-array", '["not", "an", "object"]'),
+            ("json-string", '"just a string"'),
+            ("json-number", "123"),
+            ("json-null", "null"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, raw_line in bad_lines:
+                with self.subTest(case=label):
+                    ledger = Path(tmp) / f"{label}.jsonl"
+                    valid = json.dumps({"event": "review-round", "repo": "alpha", "ref": f"{FORGE_A}#41"})
+                    _write_jsonl(ledger, [valid, raw_line])
+                    with self.assertRaises(ValueError):
+                        scope_io.read_ledger_entries(orch, str(ledger))
+                    with self.assertRaises(ValueError):
+                        scope_io.project_ledger_scope(
+                            orch, raw_ref=f"{FORGE_A}#41", repo_name="alpha",
+                            ledger_path=str(ledger), fetch_remotes=(FORGE_A,),
+                        )
+
+    def test_b2_unreadable_ledger_raises_permission_error(self):
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            self.skipTest("root bypasses file permission checks")
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "unreadable.jsonl"
+            _write_jsonl(ledger, [json.dumps({"event": "review-round", "repo": "alpha", "ref": "#41"})])
+            ledger.chmod(0)
+            try:
+                with self.assertRaises(PermissionError):
+                    scope_io.read_ledger_entries(orch, str(ledger))
+                with self.assertRaises(PermissionError):
+                    scope_io.project_ledger_scope(
+                        orch, raw_ref=f"{FORGE_A}#41", repo_name="alpha",
+                        ledger_path=str(ledger), fetch_remotes=(),
+                    )
+            finally:
+                ledger.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_nit7b_empty_fetch_remotes_does_not_reinvoke_fetch_repositories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "checkout"
+            _init_git_repo(repo_dir)
+            ledger = Path(tmp) / "ledger.jsonl"
+            _write_jsonl(ledger, [json.dumps({
+                "event": "review-round", "repo": "checkout", "ref": "EX-7",
+                "ref_identity": {"version": 1, "kind": "local", "namespace": "checkout", "local_id": "EX-7"},
+            })])
+            with mock.patch.object(orch._forge, "fetch_repositories", side_effect=AssertionError("must not fetch")):
+                bundle = scope_io.project_ledger_scope(
+                    orch, raw_ref="EX-7", repo_name="checkout", repo_dir=str(repo_dir),
+                    ledger_path=str(ledger), fetch_remotes=(),
+                )
+            self.assertEqual(bundle.fetch_remotes, ())
+            self.assertEqual(bundle.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+
+
+class Issue958RealLedgerReplayTests(unittest.TestCase):
+    def test_958_replay_a_cwd_proof_lost_through_real_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "checkout"
+            base_sha, head_sha = _init_git_repo(repo_dir, remote_url=f"https://{GITHUB_REPO}.git", repo_name="example")
+            ledger = Path(tmp) / "ledger.jsonl"
+            proven_row = {
+                "event": "review-round", "repo": "example", "ref": f"{GITHUB_REPO}#958",
+                "base": base_sha, "head": head_sha, "result": "clean", "dirty": False, "run_id": "r1",
+                "ref_identity": {
+                    "version": 1, "kind": "pr", "authority": "github.com", "repo_path": "team/example",
+                    "item_id": "958", "proof": {"fetch": GITHUB_REPO},
+                },
+            }
+            cwd_lost_row = {
+                "event": "review-round", "repo": "example", "ref": f"{GITHUB_REPO}#958",
+                "base": base_sha, "head": head_sha, "result": "findings", "run_id": "r2",
+                "ref_identity": {
+                    "version": 1, "kind": "unverified", "item_kind": "unknown",
+                    "item_id": "958", "claim": GITHUB_REPO,
+                },
+            }
+            _write_jsonl(ledger, [json.dumps(proven_row), json.dumps(cwd_lost_row)])
+            before_bytes = ledger.read_bytes()
+
+            bundle = scope_io.project_ledger_scope(
+                orch, raw_ref=f"{GITHUB_REPO}#958", repo_name="example",
+                repo_dir=str(repo_dir), ledger_path=str(ledger),
+            )
+            # Zero auto-repair / zero writes to ledger
+            self.assertEqual(ledger.read_bytes(), before_bytes)
+            self.assertEqual(bundle.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+            self.assertEqual(bundle.snapshot.items[1].outcome, scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF)
+            self.assertEqual(len(bundle.permission_view.eligible_same), 1)
+            self.assertEqual(len(bundle.permission_view.blocking_unresolved), 1)
+            self.assertTrue(bundle.count_view.controlling)
+            self.assertIn("possible_spend_at_limit", bundle.count_view.controlling_reasons)
+
+    def test_958_replay_b_flattened_name_through_real_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "checkout"
+            base_sha, head_sha = _init_git_repo(repo_dir, remote_url=f"https://{GITHUB_REPO}.git", repo_name="example")
+            ledger = Path(tmp) / "ledger.jsonl"
+            proven_row = {
+                "event": "review-round", "repo": "example", "ref": f"{GITHUB_REPO}#958",
+                "base": base_sha, "head": head_sha, "result": "clean", "dirty": False, "run_id": "r1",
+                "ref_identity": {
+                    "version": 1, "kind": "pr", "authority": "github.com", "repo_path": "team/example",
+                    "item_id": "958", "proof": {"fetch": GITHUB_REPO},
+                },
+            }
+            flattened_row = {
+                "event": "review-round", "repo": "example", "ref": "github.com-team-example#958",
+                "base": base_sha, "head": head_sha, "result": "findings", "run_id": "r2",
+                "ref_identity": {
+                    "version": 1, "kind": "unverified", "item_kind": "unknown",
+                    "item_id": "958", "claim": "github.com-team-example",
+                },
+            }
+            _write_jsonl(ledger, [json.dumps(proven_row), json.dumps(flattened_row)])
+            before_bytes = ledger.read_bytes()
+
+            bundle = scope_io.project_ledger_scope(
+                orch, raw_ref=f"{GITHUB_REPO}#958", repo_name="example",
+                repo_dir=str(repo_dir), ledger_path=str(ledger),
+            )
+            self.assertEqual(ledger.read_bytes(), before_bytes)
+            self.assertEqual(bundle.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+            self.assertEqual(bundle.snapshot.items[1].outcome, scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF)
+            self.assertEqual(len(bundle.permission_view.eligible_same), 1)
+            self.assertEqual(len(bundle.permission_view.blocking_unresolved), 1)
+            self.assertEqual(bundle.count_view.possible_spend, 2)
+
+
+class CliWrittenOwnRepoAndNegativeControlTests(unittest.TestCase):
+    def test_cli_written_own_repo_history_from_cwd_repo_name_only_and_952_f1_negative_control(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "checkout"
+            base_sha, head_sha = _init_git_repo(repo_dir, remote_url=f"https://{GITHUB_REPO}.git", repo_name="example")
+            ledger = root / "ledger.jsonl"
+            assets = root / "assets.yaml"
+            assets.write_text("preferences:\n  review:\n    max_rounds: 2\n", encoding="utf-8")
+
+            # Run real CLI writer from cwd with --repo-name only (NO --repo-dir) using qualified ref
+            proc = run_cli(
+                ORCH, "review-round", "--repo-name", "example", "--ref", f"{GITHUB_REPO}#958",
+                "--run-id", "run-958-ok", "--base", base_sha, "--head", head_sha,
+                "--result", "clean", "--evidence", "unit:passed",
+                "--ledger", str(ledger), "--assets", str(assets),
+                cwd=str(repo_dir), capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue(ledger.exists())
+
+            # Project through Scope I/O with explicit_checkout=False (cwd + --repo-name only) -> SAME!
+            bundle_ok = scope_io.project_ledger_scope(
+                orch, raw_ref=f"{GITHUB_REPO}#958", repo_name="example",
+                repo_dir=str(repo_dir), explicit_checkout=False,
+                ledger_path=str(ledger), assets_path=str(assets),
+            )
+            self.assertEqual(len(bundle_ok.snapshot.items), 1)
+            self.assertEqual(bundle_ok.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+            self.assertEqual(len(bundle_ok.permission_view.eligible_same), 1)
+
+            # #952 F1 negative control: hostless owner/repo#958 from cwd with --repo-name only (explicit_checkout=False)
+            # MUST remain unverified (no new forge proof invented from cwd).
+            bundle_f1 = scope_io.project_ledger_scope(
+                orch, raw_ref="team/example#958", repo_name="example",
+                repo_dir=str(repo_dir), explicit_checkout=False,
+                ledger_path=str(ledger), assets_path=str(assets),
+            )
+            self.assertEqual(len(bundle_f1.snapshot.items), 1)
+            self.assertEqual(bundle_f1.snapshot.items[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_MISSING_PROOF)
+            self.assertEqual(bundle_f1.permission_view.eligible_same, ())
+
+            # Also verify real CLI writer with hostless ref from cwd (--repo-name only) stores unverified!
+            ledger_f1 = root / "ledger-f1.jsonl"
+            proc_f1 = run_cli(
+                ORCH, "review-round", "--repo-name", "example", "--ref", "team/example#958",
+                "--run-id", "run-958-f1", "--base", base_sha, "--head", head_sha,
+                "--result", "clean", "--evidence", "unit:passed",
+                "--ledger", str(ledger_f1), "--assets", str(assets),
+                cwd=str(repo_dir), capture_output=True, text=True,
+            )
+            self.assertEqual(proc_f1.returncode, 0, proc_f1.stdout + proc_f1.stderr)
+            written = scope_io.read_ledger_entries(orch, str(ledger_f1))
+            self.assertEqual(len(written), 1)
+            self.assertEqual(written[0][1]["ref_identity"]["kind"], "unverified")
+
+    def test_r24_committed_repo_name_history_via_real_git_and_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "checkout"
+            _init_git_repo(repo_dir, remote_url=f"https://{FORGE_B}.git", repo_name="alpha")
+            # Later commit renames Repo-name to beta
+            (repo_dir / "AGENTS.md").write_text("## Orchestration\n- Repo-name: beta\n", encoding="utf-8")
+            _git(repo_dir, "add", "AGENTS.md")
+            _git(repo_dir, "commit", "-m", "rename repo policy to beta")
+
+            ledger = root / "ledger.jsonl"
+            old_alpha_row = {
+                "event": "review-round", "repo": "alpha", "ref": f"{FORGE_A}#41",
+                "result": "findings", "run_id": "old-1",
+                "ref_identity": {
+                    "version": 1, "kind": "unknown", "authority": "forge.example", "repo_path": "team/alpha",
+                    "item_id": "41", "proof": {"fetch": FORGE_A},
+                },
+            }
+            _write_jsonl(ledger, [json.dumps(old_alpha_row)])
+            bundle = scope_io.project_ledger_scope(
+                orch, raw_ref=f"{FORGE_B}#41", repo_name="beta",
+                repo_dir=str(repo_dir), ledger_path=str(ledger),
+            )
+            # B4 + R2-4 end-to-end: committed Repo-name history establishes deny-only locality -> LABEL_CONFLICT
+            self.assertEqual(bundle.snapshot.items[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_LABEL_CONFLICT)
+            self.assertTrue(bundle.snapshot.items[0].denial_only)
+            self.assertEqual(bundle.permission_view.eligible_same, ())
+
+
+if __name__ == "__main__":
+    unittest.main()
