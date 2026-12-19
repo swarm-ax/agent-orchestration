@@ -1,5 +1,10 @@
 # Orchestrator changelog
 
+## 0.113.0
+
+- Allow provider instances to declare per-model offered reasoning efforts (`providers[].model_efforts`) overriding instance `efforts` and catalog defaults.
+- Stage shadow locality (H1/A1/H7), committed `Repo-name` policy history (R2-4/S3), ordinary manual controls (H4), repository move detection and S1/S2/S5 recovery, and unmerged base `preferences.review.repo_transfers` validation (S6, default `{}`) with zero admission decision changes.
+
 ## 0.112.0
 
 - Unify `correct-identity` validation across listing, `shown_ref`, `--full`, retry advice, `--dry-run`, write, and ledger read (`_resolve`) without an unknown-kind early return, rejecting contradictory routes even on `github.com` and when cleaned URL host splitting fails.
