@@ -213,7 +213,7 @@ void test("repo verification defaults and coordinator milestones preserve overri
     paths: ["src/**"],
   });
   assert.ok(explicit.brief.includes("VERIFICATION: Run parser tests."));
-  assert.ok(explicit.brief.includes("DOC REVIEW: Apply"));
+  assert.ok(!explicit.brief.includes("DOC REVIEW:"));
   const inherited = compileBrief({ ...fixture, text, policy, role: "reviewer", review });
   assert.ok(inherited.brief.includes("\nVERIFICATION: Run make verify\n"));
 });
@@ -276,4 +276,65 @@ void test("report lint checks whole receipt fields and exempts reviewer verdicts
   const reviewer = compileBrief({ ...fixture, role: "reviewer", review }).brief;
   assert.ok(reviewer.includes("REPORT: Start with VERDICT."));
   assert.deepEqual(checkBrief(reviewer, "reviewer"), []);
+});
+
+void test("Zone A prefix is byte-identical across different tasks sharing repo policy, role, and harness", () => {
+  const shared = {
+    ...fixture,
+    policy: { Implement: "Follow repo guide", Land: "Use landing queue" },
+    paths: ["src/**"],
+  };
+  const first = compileBrief({
+    ...shared,
+    text: "WORKSPACE: /tmp/ws-1\nGOAL: Fix parser.\nCONTEXT / KNOWN FACTS: Quotes fail.\nVERIFICATION: Run parser tests.",
+    selection: "pool-a:engine-a@high",
+    paths: ["src/parser.ts"],
+  }).brief;
+  const second = compileBrief({
+    ...shared,
+    text: "WORKSPACE: /tmp/ws-2\nGOAL: Fix lexer.\nCONTEXT / KNOWN FACTS: Escapes fail.\nVERIFICATION: Run lexer tests.",
+    selection: "pool-b:engine-b@medium",
+    paths: ["src/lexer.ts"],
+  }).brief;
+  const zoneA = (text: string) => {
+    const start = text.indexOf("\nIF BLOCKED:");
+    assert.ok(start > 0);
+    const end = text.indexOf("\n\n", start);
+    return text.slice(0, end === -1 ? text.length : end);
+  };
+  assert.equal(zoneA(first), zoneA(second));
+  assert.ok(first.indexOf("IF BLOCKED:") < first.indexOf("WORKSPACE:"));
+  assert.ok(first.indexOf("WORKSPACE:") < first.indexOf("PATHS:"));
+  assert.ok(first.indexOf("PATHS:") < first.indexOf("SELF_REVIEW_CAP:"));
+  assert.ok(first.indexOf("SELF_REVIEW_CAP:") < first.indexOf("GOAL:"));
+  assert.ok(first.indexOf("GOAL:") < first.indexOf("SELECTION:"));
+});
+
+void test("explicit non-doc paths suppress DOC REVIEW even when policy mentions doc-review; doc paths include it", () => {
+  const policy = { Review: "Follow the doc-review loop", Implement: "Follow writing-for-agents" };
+  const nonDoc = compileBrief({
+    ...fixture,
+    policy,
+    paths: ["src/**"],
+  }).brief;
+  assert.ok(!nonDoc.includes("DOC REVIEW:"));
+  for (const docPaths of [["skills/foo/SKILL.md"], ["docs/AGENTS.md"]]) {
+    const withDocs = compileBrief({ ...fixture, policy, paths: docPaths }).brief;
+    assert.ok(withDocs.includes("DOC REVIEW: Apply"), docPaths.join(","));
+  }
+  const explicitFalse = compileBrief({
+    ...fixture,
+    policy,
+    paths: ["docs/AGENTS.md"],
+    docs: false,
+  }).brief;
+  assert.ok(!explicitFalse.includes("DOC REVIEW:"));
+});
+
+void test("checkBrief accepts both old and new section orders", () => {
+  const newBrief = compileBrief({ ...fixture, role: "implementer" }).brief;
+  assert.deepEqual(checkBrief(newBrief, "implementer"), []);
+  const blocks = newBrief.trimEnd().split("\n\n");
+  const oldOrder = [...blocks].reverse().join("\n\n") + "\n";
+  assert.deepEqual(checkBrief(oldOrder, "implementer"), []);
 });
