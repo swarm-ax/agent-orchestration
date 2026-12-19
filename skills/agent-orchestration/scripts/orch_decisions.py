@@ -95,13 +95,41 @@ def _decision_keys(core, raw, repo, options):
     return (raw,)
 
 
+_DECISION_PLAN_CACHE_MAX = 4096
+# Maps realpath -> ((st_dev, st_ino, st_size, st_mtime_ns), is_plan).
+_DECISION_PLAN_CACHE = {}
+
+
+def _decision_plan_stat(path):
+    st = os.stat(path)
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def _decision_rows(core, pdir, options, *extra_plans):
     paths = {os.path.realpath(plan["path"]): plan for plan in extra_plans}
+    seen_non_plans = set()
     with suppress(OSError):
         for _, path, _ in core._board_paths(pdir, os.listdir(pdir)):
-            if path and os.path.realpath(path) not in paths:
-                with suppress(OSError):
-                    paths[os.path.realpath(path)] = core._read_plan(path)
+            if not path:
+                continue
+            real = os.path.realpath(path)
+            if real in paths or real in seen_non_plans:
+                continue
+            with suppress(OSError):
+                fp = _decision_plan_stat(path)
+                cached = _DECISION_PLAN_CACHE.get(real)
+                if cached is not None and cached[0] == fp and not cached[1]:
+                    seen_non_plans.add(real)
+                    continue
+                plan = core._read_plan(path)
+                has_rows = bool(core._item_rows(plan))
+                if len(_DECISION_PLAN_CACHE) >= _DECISION_PLAN_CACHE_MAX and real not in _DECISION_PLAN_CACHE:
+                    _DECISION_PLAN_CACHE.pop(next(iter(_DECISION_PLAN_CACHE)))
+                _DECISION_PLAN_CACHE[real] = (fp, has_rows)
+                if has_rows:
+                    paths[real] = plan
+                else:
+                    seen_non_plans.add(real)
     index = {}
     for plan in paths.values():
         rows = core._item_rows(plan)

@@ -58,6 +58,62 @@ def _codex_active_windows(core, rl, now, now_ts, expired):
     return active
 
 
+def _iter_lines_reverse(path, chunk_size=65536):
+    """Yield lines from EOF backwards in fixed-size chunks without splitting lines."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        pos = fh.tell()
+        carry = b""
+        while pos > 0:
+            read_size = min(chunk_size, pos)
+            pos -= read_size
+            fh.seek(pos)
+            chunk = fh.read(read_size) + carry
+            parts = chunk.split(b"\n")
+            if pos > 0:
+                carry = parts[0]
+                lines = parts[1:]
+            else:
+                carry = b""
+                lines = parts
+            for raw in reversed(lines):
+                yield raw.decode("utf-8", errors="replace")
+
+
+def _codex_file_latest(core, path, now, now_ts, expired):
+    """Return (ev_ts, active_windows, observed_at) for the newest rate_limits record in path."""
+    for line in _iter_lines_reverse(path):
+        if "token_count" not in line or "rate_limits" not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        payload = ev.get("payload")
+        if not isinstance(payload, dict) or payload.get("type") != "token_count":
+            continue
+        rl = payload.get("rate_limits")
+        if not isinstance(rl, dict):
+            continue
+        ev_dt = core.parse_time(ev.get("timestamp"), now)
+        if not ev_dt:
+            continue
+        try:
+            ev_ts = ev_dt.timestamp()
+            ev_utc = core.datetime.fromtimestamp(ev_ts, timezone.utc)
+        except (OSError, OverflowError, ValueError):
+            continue
+        prev_expired = len(expired)
+        active = _codex_active_windows(core, rl, now, now_ts, expired)
+        if active:
+            return ev_ts, active, ev_utc.isoformat(timespec="seconds")
+        if len(expired) > prev_expired:
+            return None
+    return None
+
+
 def probe_codex(core, cfg, now):
     codex_home = core._harness_config().probe_account_home(cfg, "codex")
     sessions_dir = os.path.join(codex_home, "sessions")
@@ -78,45 +134,33 @@ def probe_codex(core, cfg, now):
     if not files:
         return None, "unverified (no rollout logs for today/yesterday)"
 
+    candidates = []
+    for path in files:
+        try:
+            candidates.append((os.stat(path).st_mtime_ns, path))
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: item[0], reverse=True)
+
     now_ts = now.timestamp()
     best_ev_ts = None
     observed_at = None
     best_windows = None
     expired = []
 
-    for path in files:
+    for mtime_ns, path in candidates:
+        if best_ev_ts is not None and (mtime_ns / 1e9) < best_ev_ts - 60:
+            break
         try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if "token_count" not in line or "rate_limits" not in line:
-                        continue
-                    try:
-                        ev = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(ev, dict):
-                        continue
-                    payload = ev.get("payload")
-                    if not isinstance(payload, dict) or payload.get("type") != "token_count":
-                        continue
-                    rl = payload.get("rate_limits")
-                    if not isinstance(rl, dict):
-                        continue
-                    ev_dt = core.parse_time(ev.get("timestamp"), now)
-                    if not ev_dt:
-                        continue
-                    try:
-                        ev_ts = ev_dt.timestamp()
-                        ev_utc = core.datetime.fromtimestamp(ev_ts, timezone.utc)
-                    except (OSError, OverflowError, ValueError):
-                        continue
-                    active = _codex_active_windows(core, rl, now, now_ts, expired)
-                    if active and (best_ev_ts is None or ev_ts > best_ev_ts):
-                        best_ev_ts = ev_ts
-                        best_windows = active
-                        observed_at = ev_utc.isoformat(timespec="seconds")
+            found = _codex_file_latest(core, path, now, now_ts, expired)
         except OSError:
             continue
+        if found is not None:
+            ev_ts, active, obs = found
+            if best_ev_ts is None or ev_ts > best_ev_ts:
+                best_ev_ts = ev_ts
+                best_windows = active
+                observed_at = obs
 
     if not best_windows:
         if expired:
