@@ -1,14 +1,24 @@
 """CI timing log refresh validates coverage before replacing weights."""
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from tools import ci_weights
 
 CI_REFRESH = 'python3 -I tools/performance.py --record-weights-from-ci <run-id of a green full validate run for this commit>'
+
+
+def _zip_logs(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as archive:
+        for name, text in entries.items():
+            archive.writestr(name, text.encode('utf-8'))
+    return buf.getvalue()
 
 
 class CITimings(unittest.TestCase):
@@ -42,8 +52,8 @@ class CITimings(unittest.TestCase):
             path = Path(tmp) / 'suite-weights.json'
             path.write_text('{"old": 1}\n', encoding='utf-8')
             metadata = subprocess.CompletedProcess([], 0, '{"attempt": 2}', '')
-            first = subprocess.CompletedProcess([], 0, 'suite-weights-json: {"a": 1}', '')
-            second = subprocess.CompletedProcess([], 0, 'suite-weights-json: {"a": 2}', '')
+            first = subprocess.CompletedProcess([], 0, _zip_logs({'1_unit.txt': 'suite-weights-json: {"a": 1}'}), b'')
+            second = subprocess.CompletedProcess([], 0, _zip_logs({'1_unit.txt': 'suite-weights-json: {"a": 2}'}), b'')
             with patch.object(ci_weights.subprocess, 'run', side_effect=[metadata, first, second] * 2):
                 with self.assertRaisesRegex(ValueError, 'do not match discovery'):
                     ci_weights.refresh('123', path, lambda: ['a', 'b'])
@@ -54,6 +64,30 @@ class CITimings(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'must both contain tests'):
                     ci_weights.refresh('123', path, lambda: [])
                 self.assertEqual(json.loads(path.read_text(encoding='utf-8')), {'a': 2})
+
+    def test_refresh_reads_zip_archive_with_over_30_jobs_in_single_api_call(self):
+        entries = {'0_validate.txt': 'no timings here\n'}
+        expected = []
+        for idx in range(1, 35):
+            name = f't_{idx}'
+            expected.append(name)
+            line = f'suite-weights-json: {{"{name}": {idx * 0.1:.1f}}}\n'
+            entries[f'{idx}_unit ({idx}_34).txt'] = line
+            entries[f'unit ({idx}_34)/5_Run tests.txt'] = line
+        metadata = subprocess.CompletedProcess([], 0, '{"attempt": 1}', '')
+        archive = subprocess.CompletedProcess([], 0, _zip_logs(entries), b'')
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'suite-weights.json'
+            with patch.object(ci_weights.subprocess, 'run', side_effect=[metadata, archive]) as run:
+                self.assertEqual(ci_weights.refresh('50539871804', path, lambda: expected), 34)
+            self.assertEqual(run.call_count, 2)
+            api_call = run.call_args_list[1]
+            self.assertEqual(
+                api_call.args[0],
+                ['gh', 'api', 'repos/{owner}/{repo}/actions/runs/50539871804/attempts/1/logs'],
+            )
+            self.assertNotIn('text', api_call.kwargs)
+            self.assertEqual(len(json.loads(path.read_text(encoding='utf-8'))), 34)
 
 class WeightAdvisory(unittest.TestCase):
     def test_changed_tests_warn_without_blocking_and_name_refresh(self):

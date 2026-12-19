@@ -124,10 +124,15 @@ class ReleaseWeightsTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["timeout"], repo.repo_release.RELEASE_NETWORK_TIMEOUT)
 
     def test_ci_downloads_have_timeouts(self):
+        import io
         import subprocess
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr("1_unit.txt", 'suite-weights-json: {"a": 1}')
         with patch.object(ci_weights.subprocess, "run", side_effect=[
             subprocess.CompletedProcess([], 0, '{"attempt": 1}', ''),
-            subprocess.CompletedProcess([], 0, 'suite-weights-json: {"a": 1}', ''),
+            subprocess.CompletedProcess([], 0, buf.getvalue(), b''),
         ]) as run:
             import tempfile
             with tempfile.TemporaryDirectory() as tmp:

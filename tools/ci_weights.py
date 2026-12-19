@@ -1,13 +1,35 @@
 """Refresh suite weights from the per-shard timings in a completed CI run."""
 
+import io
 import json
 import math
 from pathlib import Path
 import subprocess
 import tempfile
+import zipfile
 
 
 CI_NETWORK_TIMEOUT = 60
+MAX_ZIP_LOG_BYTES = 512 * 1024 * 1024
+
+
+def extract_archive_logs(data):
+    chunks = []
+    total = 0
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        for info in archive.infolist():
+            if info.is_dir() or '/' in info.filename or not info.filename.endswith('.txt'):
+                continue
+            remaining = MAX_ZIP_LOG_BYTES - total
+            if info.file_size > remaining:
+                raise ValueError('CI log archive exceeds size limit')
+            with archive.open(info) as member:
+                raw = member.read(remaining + 1)
+            total += len(raw)
+            if total > MAX_ZIP_LOG_BYTES:
+                raise ValueError('CI log archive exceeds size limit')
+            chunks.append(raw.decode('utf-8', errors='replace'))
+    return '\n'.join(chunks)
 
 
 def parse_log(log):
@@ -41,10 +63,12 @@ def refresh(run_id, weights_path, discover_ids):
         raise ValueError('invalid CI attempt count')
     rows = {}
     for number in range(1, attempt + 1):
-        proc = subprocess.run(['gh', 'run', 'view', run_id, '--log', '--attempt', str(number)],
-                              capture_output=True, text=True, check=True, timeout=CI_NETWORK_TIMEOUT)
+        proc = subprocess.run(
+            ['gh', 'api', f'repos/{{owner}}/{{repo}}/actions/runs/{run_id}/attempts/{number}/logs'],
+            capture_output=True, check=True, timeout=CI_NETWORK_TIMEOUT,
+        )
         try:
-            rows.update(parse_log(proc.stdout))
+            rows.update(parse_log(extract_archive_logs(proc.stdout)))
         except ValueError as exc:
             if str(exc) != 'CI logs contain no shard timings':
                 raise
