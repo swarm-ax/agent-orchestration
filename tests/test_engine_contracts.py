@@ -52,20 +52,29 @@ def wire_reference():
 def event_reference():
     # Proposed domain events use the ledger's Python wire encoder. The
     # fixture version is synthetic so a release does not rewrite the golden.
-    examples = {
-        "SelectClaimed": dict(ref="#42", run_id="run-1", provider="demo", model="model-a"),
-        "RunCompleted": dict(ref="#42", run_id="run-1", outcome="ok"),
-        "ReviewRoundRecorded": dict(ref="#42", run_id="run-2", result="clean"),
-        "GateEvaluated": dict(ref="demo/app/#42", gate="land-check", reason="checks passed"),
-        "PlanItemTransitioned": dict(plan="release", item="review", previous="pending", state="done"),
-        "FrictionObserved": dict(ref="#42", category="navigation", severity="P2", note="Revisión"),
-        "OwnerDecisionRecorded": dict(plan="release", item="review", text="Continúa"),
-        "QuotaSampled": dict(provider="demo", scope="short", state="available"),
-    }
+    examples = [
+        ("SelectClaimed", dict(ref="#42", run_id="run-1", provider="demo", model="model-a")),
+        ("RunCompleted", dict(ref="#42", run_id="run-1", outcome="ok")),
+        ("ReviewRoundRecorded", dict(ref="#42", run_id="run-2", result="clean")),
+        ("GateEvaluated", dict(ref="demo/app/#42", gate="land-check", reason="checks passed")),
+        ("PlanItemTransitioned", dict(plan="release", item="review", previous="pending", state="done")),
+        ("FrictionObserved", dict(ref="#42", category="navigation", severity="P2", note="Revisión")),
+        ("OwnerDecisionRecorded", dict(plan="release", item="review", text="Continúa")),
+        ("QuotaSampled", dict(provider="demo", scope="short", state="available")),
+        ("SelectClaimed", dict(
+            ref="#43", run_id="run-3", provider="demo", model="model-a",
+            task_shape=dict(
+                files_log2=2, loc_log2=6.5, is_fix_round=False, prior_rounds=0,
+                hotspot_rework_rate=0.1, test_ratio=0.35, lang_ts=True,
+                lang_py=False, touches_high_risk=False,
+            ),
+            quota_reason_mask=dict(exhausted=0, capacity=1, capped=0, over_pace=1),
+        )),
+    ]
     with patch.object(orch._ledger, "installed_skill_version", return_value="1.2.3"):
         return [
             orch._ledger._encode_event(dict(schema=1, event=kind, ts="2026-01-02T03:04:05+00:00", data=data))
-            for kind, data in examples.items()
+            for kind, data in examples
         ]
 
 
