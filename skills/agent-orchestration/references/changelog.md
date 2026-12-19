@@ -1,5 +1,15 @@
 # Orchestrator changelog
 
+## 0.112.0
+
+- Unify `correct-identity` validation across listing, `shown_ref`, `--full`, retry advice, `--dry-run`, write, and ledger read (`_resolve`) without an unknown-kind early return, rejecting contradictory routes even on `github.com` and when cleaned URL host splitting fails.
+- Require exact whole-string `NAME#N` repository matching (no trailing-hyphen stripping, substring matching, or alias expansion, with case folding only on `github.com`), scope aliases identically at proposal and read, reject mixed or ambiguous flattened URLs, and distinguish unsupported nonnumeric item IDs.
+- Require original independent repository fetch proof before writing kind bindings, park unverified claims with the missing original fact, bump the identity cache format, and revalidate under lock on write.
+- Add `--bulk` and `--expect` options to `orch.py correct-identity` (mutually exclusive with `--digest`, with `--expect` required only on bulk writes) to preview and bind one verified repository/project/item cohort in two optional invocations (zero appends on repeat).
+- Enforce cohort safety before any append: bind `set-digest` to canonical project, policy aliases, explicit route, proof, and ordered source digests (including identical existing bindings for crash-safe retry), refuse shorthand-only cohorts without independent common change evidence, reject opposing/contradictory/duplicate/conflicting members, and revalidate under lock with read-path verification.
+- Persist the task complexity and risk from `select --role reviewer` (including untracked runs via `select-floor`) and read that reviewer tier in `land-check`, `orch_review_cap`, and range-diff checks so below-tier authors (`claude-opus-5-5@medium` on `hard`/`high`, `claude-sonnet-5-5@xhigh` on `standard`/`high`) no longer deadlock between `select` and `land-check`; fall back to the author model's best non-emergency score on legacy rows without recorded selection tier.
+- Reject same-model `review-round` submissions whose `--run-id` matches the calling harness thread ID (`_harness_thread_id`), include `--base`/`--head` and quota-recovery guidance in strict-mode `land-check` holds when other families are exhausted, and document exact-ID matching for same-model fresh-context eligibility in `references/review.md`.
+
 ## 0.111.0
 
 - Fall back in `select --role reviewer`, `defer --role reviewer`, and `launch` across different family available now -> different model of the author's family -> author's model in a fresh context (never an implementer run), holding only when no candidate across those steps meets the reviewer tier.
