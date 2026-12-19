@@ -58,10 +58,11 @@ def _committed_scope_command(core, a, repo_dir, ref, base, head, *, author="AUTH
     return command + f' --author "${author}" --author-role "${author}_ROLE"'
 
 
-def _scope_receipts(core, path, repo, ref, aliases, legacy, *, events=("implementation",), ref_key=None):
+def _scope_receipts(core, path, repo, ref, aliases, legacy, *, events=("implementation",), ref_key=None, names=None):
     expected = ref_key(core, ref) if ref_key else ref
+    repo_names = names if names is not None else {repo}
     for _, row in core._ledger.backend(path).iter_entries(strict=True):
-        if row.get("event") not in events or not core._repo_identity.matches_row(core, row, {repo}, aliases):
+        if row.get("event") not in events or not core._repo_identity.matches_row(core, row, repo_names, aliases):
             continue
         label = row.get("ref")
         actual = ref_key(core, label) if ref_key else (core._ledger_ref_key(label) if legacy else label)

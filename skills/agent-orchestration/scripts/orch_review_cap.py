@@ -541,9 +541,11 @@ def _accepted_update(core, a, preflight, policy, rounds, final, base, head):
         review_policy = core._sibling_module("orch_review_policy")
         offers = core._review_discovery(a)
         families = core._review_families(core._exposed_review_models(catalog, policy.assets, offers))
-        floor = core._author_reviewer_floor(
-            catalog, policy.assets, author["id"],
+        floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
+            core, catalog, policy.assets, author["id"],
             risk="high" if policy.required else (core._opt_str(a, "risk") or "low"),
+            path=policy.ledger_path, repo=policy.repo, ref=policy.ref, aliases=policy.aliases,
+            base=base, head=head, names=policy.names, legacy=preflight.item is None, ref_key=cap_ref_key,
         )
         usable_families = core._review_families(core._usable_review_models(catalog, policy.assets, offers, policy.now, floor=floor))
         explicit = review_policy.explicit_cross_family(core, policy.parsed)

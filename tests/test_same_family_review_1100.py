@@ -486,6 +486,119 @@ class Issue1100ReviewRoundAndLandCheck(ReceiptFixture, unittest.TestCase):
         self.land("--available", "pool-a:engine-a,pool-b:engine-b", "--now", self.NOW, rc=3)
         self.land("--available", "pool-a:engine-a,pool-b:engine-b", "--now", self.NOW, risk="low", rc=3)
 
+    def test_below_tier_author_floor_matches_select_for_opus_medium_and_sonnet_xhigh(self):
+        self.catalog = Path(CATALOG_PATH)
+        self.configure_target('- Repo-name: example\n- High risk: index.txt\n- Review-options: {"cross_family_high_risk": true}\n')
+        cases = (
+            ("opus-medium-stage", "claudeAgent:claude-opus-5-5@medium", "hard", "stage",
+             "claudeAgent:claude-opus-5-5,codex:gpt-6-2-sol", "claudeAgent/claude-opus-5-5 @ xhigh",
+             "claudeAgent:claude-opus-5-5@xhigh", ()),
+            ("opus-medium-range", "claudeAgent:claude-opus-5-5@medium", "hard", "stage",
+             "claudeAgent:claude-opus-5-5,codex:gpt-6-2-sol", "claudeAgent/claude-opus-5-5 @ xhigh",
+             "claudeAgent:claude-opus-5-5@xhigh", tuple(self.range)),
+            ("sonnet-xhigh-stage", "claudeAgent:claude-sonnet-5-5@xhigh", "standard", "stage",
+             "claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6-2-sol",
+             "claudeAgent/claude-opus-5-5 @ xhigh", "claudeAgent:claude-opus-5-5@xhigh", ()),
+            ("sonnet-xhigh-proceed", "claudeAgent:claude-sonnet-5-5@xhigh", "standard", "proceed",
+             "claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6-2-sol",
+             "claudeAgent/claude-opus-5-5 @ xhigh", "claudeAgent:claude-opus-5-5@xhigh", ()),
+        )
+        for name, author, complexity, mode, avail, expected_pick, reviewer, range_args in cases:
+            with self.subTest(name=name):
+                if self.ledger.exists():
+                    self.ledger.unlink()
+                Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
+                    f"version: 1\npreferences:\n  below_tier: {mode}\nproviders:\n"
+                    "  - id: claudeAgent\n    status: ok\n  - id: codex\n    status: ok\n",
+                    encoding="utf-8",
+                )
+                impl = author.split("@")[0]
+                self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                         "--author", author, "--author-role", "implementer")
+                sel = self.cli(
+                    "select", "--role", "reviewer", "--ref", self.ref, "--repo-dir", str(self.checkout),
+                    *range_args, "--complexity", complexity, "--risk", "high", "--implementer", impl,
+                    "--available", avail, "--now", self.NOW,
+                )
+                self.assertIn(f"dispatch reviewer {expected_pick}", sel)
+                self.cli(
+                    "review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
+                    "--run-id", f"fresh-{name}", "--result", "clean", "--evidence", "tests:passed",
+                    "--implementer", impl.split(":")[1], "--reviewer", reviewer,
+                    "--base", self.base, "--head", self.head, "--available", avail, "--now", self.NOW,
+                )
+                land_out = self.land("--available", avail, "--now", self.NOW)
+                self.assertIn("action: land now", land_out)
+
+        with self.subTest(name="legacy-opus-fallback"):
+            self.ledger.unlink()
+            Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
+                "version: 1\npreferences:\n  below_tier: stage\nproviders:\n"
+                "  - id: claudeAgent\n    status: ok\n  - id: codex\n    status: ok\n",
+                encoding="utf-8",
+            )
+            avail = "claudeAgent:claude-opus-5-5,codex:gpt-6-2-sol"
+            self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                     "--author", "claudeAgent:claude-opus-5-5@medium", "--author-role", "implementer")
+            self.cli(
+                "review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
+                "--run-id", "legacy-opus", "--result", "clean", "--evidence", "tests:passed",
+                "--implementer", "claude-opus-5-5", "--reviewer", "claudeAgent:claude-opus-5-5@xhigh",
+                "--base", self.base, "--head", self.head, "--available", avail, "--now", self.NOW,
+            )
+            self.assertIn("action: land now", self.land("--available", avail, "--now", self.NOW))
+
+    def test_nit2_strict_mode_exhausted_other_family_hold_includes_range_and_quota_recovery(self):
+        self.catalog = Path(CATALOG_PATH)
+        self.configure_target('- Repo-name: example\n- High risk: index.txt\n- Review-options: {"cross_family_high_risk": "strict"}\n')
+        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
+            "version: 1\npreferences:\n  below_tier: stage\nproviders:\n"
+            "  - id: claudeAgent\n    status: ok\n"
+            "  - id: codex\n    status: exhausted\n    exhausted_until: 2026-11-21T01:00:00+00:00\n",
+            encoding="utf-8",
+        )
+        avail = "claudeAgent:claude-opus-5-5,codex:gpt-6-2-sol"
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "claudeAgent:claude-opus-5-5@xhigh", "--author-role", "implementer")
+        self.cli(
+            "review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
+            "--run-id", "fresh-rev-1", "--result", "clean", "--evidence", "tests:passed",
+            "--implementer", "claude-opus-5-5", "--reviewer", "claudeAgent:claude-opus-5-5@xhigh",
+            "--base", self.base, "--head", self.head, "--available", avail, "--now", self.NOW,
+        )
+        held = self.land("--available", avail, "--now", self.NOW, rc=3)
+        self.assertIn(f"--base {self.base} --head {self.head}", held)
+        self.assertIn("record a cross-family review", held)
+        self.assertIn("rerun on quota recovery", held)
+        follow = self.cli(
+            "select", "--role", "reviewer", "--ref", self.ref, "--repo-dir", str(self.checkout),
+            *self.range, "--complexity", "hard", "--risk", "high",
+            "--implementer", "claudeAgent:claude-opus-5-5", "--available", avail, "--now", self.NOW,
+            rc=4,
+        )
+        self.assertIn("action: hold the review until", follow)
+
+    def test_nit1_same_model_review_round_rejects_calling_thread_id(self):
+        self.configure_target('- Repo-name: example\n- Review-options: {"cross_family_high_risk": true}\n')
+        self._write_exhausted_other_family_assets()
+        self.scope()
+        for key, thread_id in (("T3CODE_THREAD_ID", "thread-t3-1"), ("CODEX_THREAD_ID", "thread-codex-1")):
+            with self.subTest(key=key):
+                saved = self.env.get(key)
+                self.env[key] = thread_id
+                try:
+                    rejected = self.record(thread_id, self.head, reviewer="pool-a:engine-a@high", rc=1)
+                    self.assertIn("select --role reviewer", rejected)
+                    accepted = self.record(f"fresh-{thread_id}", self.head, reviewer="pool-a:engine-a@high", rc=0)
+                    self.assertIn("action: review complete", accepted)
+                    cross = self.record(thread_id, self.head, reviewer="pool-b:engine-b@high", rc=0)
+                    self.assertIn("action: review complete", cross)
+                finally:
+                    if saved is None:
+                        self.env.pop(key, None)
+                    else:
+                        self.env[key] = saved
+
 
 if __name__ == "__main__":
     unittest.main()

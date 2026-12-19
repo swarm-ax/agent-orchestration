@@ -401,8 +401,13 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
         review_policy = core._sibling_module("orch_review_policy")
         models = model_catalog()
         exposed = core._exposed_review_models(models, policy.assets, available)
-        author = author_for(a.base, a.head) if core._opt_str(a, "base") and core._opt_str(a, "head") else None
-        floor = core._author_reviewer_floor(models, policy.assets, author, risk="high" if policy.required else a.risk)
+        base_opt, head_opt = core._opt_str(a, "base"), core._opt_str(a, "head")
+        author = author_for(a.base, a.head) if base_opt and head_opt else None
+        floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
+            core, models, policy.assets, author, risk="high" if policy.required else a.risk,
+            path=policy.ledger_path, repo=repo, ref=ref, aliases=policy.aliases,
+            base=base_opt, head=head_opt, names=policy.names, legacy=preflight.item is None, ref_key=ref_key,
+        )
         usable = core._usable_review_models(models, policy.assets, available, policy.now, floor=floor)
         explicit = review_policy.explicit_cross_family(core, policy.parsed)
         return review_policy.same_family_allowed(
@@ -528,12 +533,18 @@ def _landing_review_approval(
 
         def _usable_for_row(row):
             implementer = row.get("implementer")
-            if implementer not in usable_by_author:
-                floor = core._author_reviewer_floor(catalog, assets, implementer, risk="high" if required else a.risk)
-                usable_by_author[implementer] = core._review_families(
+            key = (implementer, row.get("base"), row.get("head"))
+            if key not in usable_by_author:
+                ref_key = None if item is None else _github_receipt_key(core, policy.ref)
+                floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
+                    core, catalog, assets, implementer, risk="high" if required else a.risk,
+                    path=policy.ledger_path, repo=policy.repo, ref=policy.ref, aliases=policy.aliases,
+                    base=row.get("base"), head=row.get("head"), names=policy.names, legacy=item is None, ref_key=ref_key,
+                )
+                usable_by_author[key] = core._review_families(
                     core._usable_review_models(catalog, assets, available, policy.now, floor=floor),
                 )
-            return usable_by_author[implementer]
+            return usable_by_author[key]
 
         attested = {
             id(row): accepted for row in ready
@@ -648,7 +659,10 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
     exposed = core._exposed_review_models(catalog, assets, available)
     families = core._review_families(exposed)
     now = now if now is not None else core.get_now(core._opt_str(a, "now"))
-    floor = core._author_reviewer_floor(catalog, assets, author, risk="high" if required else a.risk)
+    floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
+        core, catalog, assets, author, risk="high" if required else a.risk,
+        path=path, repo=repo, ref=ref, aliases=aliases, base=reviewed[0], head=reviewed[1], legacy=legacy, ref_key=ref_key,
+    )
     usable_families = core._review_families(core._usable_review_models(catalog, assets, available, now, floor=floor))
     only_author_family = families == {author_family}
     review_policy = core._sibling_module("orch_review_policy")
@@ -692,6 +706,12 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
             raise ValueError(f"request a fresh-context review of {base}..{head} in this harness{exception}")
         if only_author_family or not families:
             raise ValueError(f"defer this land until discovery exposes another family{exception}")
+        if not (usable_families - {author_family}):
+            range_flags = f" --base {base} --head {head}" if base and head else ""
+            raise ValueError(
+                f"select --role reviewer{range_flags} with the current offers and record a cross-family review "
+                f"at {head}, or rerun on quota recovery{exception}"
+            )
         raise ValueError(f"select --role reviewer with the current offers and record a cross-family review at {head}{exception}")
     if allow_same_family:
         raise ValueError(f"select --role reviewer --risk high --implementer {author['model']} --ref {ref} "

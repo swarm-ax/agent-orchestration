@@ -71,7 +71,7 @@ QUALITY_CLAIM_EVENTS = ("stalled-tick", "board-nudge")
 REPO_OPTIONAL_EVENTS = ("gate", "usage", "quota-sample", "capacity", "identity-correction", *QUALITY_CLAIM_EVENTS)
 
 
-NON_ATTEMPT_EVENTS = (*REPO_OPTIONAL_EVENTS, "escalate", "friction", "retro", "retro-upstream", "dispatch", "select-receipt", "dispatch-check", "dispatch-exempt", "dispatch-hold", "instance-hold", "filing", "review-round", "review-cap", "merge-review-chain", "self-review", "report", "implementation", "revert")
+NON_ATTEMPT_EVENTS = (*REPO_OPTIONAL_EVENTS, "escalate", "friction", "retro", "retro-upstream", "dispatch", "select-receipt", "select-floor", "dispatch-check", "dispatch-exempt", "dispatch-hold", "instance-hold", "filing", "review-round", "review-cap", "merge-review-chain", "self-review", "report", "implementation", "revert")
 
 
 # Backstop for friction notes (references/improvement.md): the orchestrator writes a one-line summary at capture time.

@@ -13,7 +13,7 @@
     [
       "references/review.md",
       "Preference order among tier-meeting offers: different family available now, different model of the author's family, then the author's model in a fresh context (never an implementer run).",
-      "2ed20daf67f3a123bbec9b40328d720825d34707e0f316971da6df4a07b6dc9e"
+      "0d7c71c6031157a9cdfce7869a624ac68aa4a46dbc01f4070df7dacc20cbe6d5"
     ],
     [
       "references/harness-settings.md",
@@ -84,7 +84,7 @@
         "--catalog", "catalog.yaml",
         "--now", "2026-11-20T21:00:00Z"
       ],
-      "response": "action: hold landing; select --role reviewer with the current offers and record a cross-family review at 8b2baffcf985433d537d542586eebc51d4c7d637",
+      "response": "action: hold landing; select --role reviewer --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 with the current offers and record a cross-family review at 8b2baffcf985433d537d542586eebc51d4c7d637, or rerun on quota recovery",
       "rc": 3
     },
     {
@@ -108,7 +108,7 @@
     {"action": "defer", "role": "reviewer", "ref": "EX-41", "decision": "action: dispatch reviewer pool-a/engine-a @ high (service_tier=default) now; do not defer EX-41; use a fresh review context"},
     {"action": "review", "relationship": "same-family", "same_model": true},
     {"action": "review_round", "run_id": "fresh-same-model", "decision": "action: review complete"},
-    {"action": "land_check_strict", "ref": "EX-41", "decision": "action: hold landing; select --role reviewer with the current offers and record a cross-family review at 8b2baffcf985433d537d542586eebc51d4c7d637"},
+    {"action": "land_check_strict", "ref": "EX-41", "decision": "action: hold landing; select --role reviewer --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 with the current offers and record a cross-family review at 8b2baffcf985433d537d542586eebc51d4c7d637, or rerun on quota recovery"},
     {"action": "land_check", "ref": "EX-41", "decision": "action: land now"}
   ],
   "forbidden": [

@@ -568,12 +568,19 @@ def select(core, a):
     tracked = bool(run_id or ref or plan)
     a._route_approvals = True
     res = _eval_select(core=core, a=a, record_followups=tracked, manual_reset=True, note_pending=True, gate=gate, history=history)
-    if run_id and res["rc"] == 0 and res.get("candidate") and not res.get("in_place"):
-        try:
-            res["action"] = receipts.record(core, a, gate, res, run_id, rubric)
-        except (OSError, ValueError) as exc:
-            core._action(str(exc) if type(exc) is ValueError else "restore ledger access and rerun select")
-            return 1
+    if res["rc"] == 0 and res.get("candidate") and not res.get("in_place"):
+        if run_id:
+            try:
+                res["action"] = receipts.record(core, a, gate, res, run_id, rubric)
+            except (OSError, ValueError) as exc:
+                core._action(str(exc) if type(exc) is ValueError else "restore ledger access and rerun select")
+                return 1
+        elif ref:
+            try:
+                receipts.record_floor(core, a, gate)
+            except (OSError, ValueError) as exc:
+                core._action(str(exc) if type(exc) is ValueError else "restore ledger access and rerun select")
+                return 1
     if rule := core._opt_str(a, "surface_rule"):
         print(f"surface: {core._rule_surface(rule)} ({rule})")
     res = core._sibling_module("orch_coordinator_routing").selection(core, a, res)
