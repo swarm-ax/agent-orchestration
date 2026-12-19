@@ -352,6 +352,7 @@ class MeasuredCostTest(unittest.TestCase):
                 expected = history.ranking_rows(orch, self.ledger)
             self.assertNotEqual(original, expected)
             for _ in range(history._VERIFY_EVERY_READS - 1):
+                self.append_rows(self.ledger, [{"event": "usage"}])
                 self.assertEqual(history.ranking_rows(orch, self.ledger), original)
             self.assertEqual(history.ranking_rows(orch, self.ledger), expected)
             self.assertEqual(self.select()[1], output_before)

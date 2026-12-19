@@ -321,7 +321,7 @@ def _active_summary(core, stream, previous, summary):
     verification = {"verified_at_ns": now, "read_at_ns": now, "reads_since_verification": 0}
     if offset is not None:
         verification.update(verified_at_ns=previous["verified_at_ns"],
-                            reads_since_verification=previous["reads_since_verification"])
+                            reads_since_verification=previous["reads_since_verification"] + 1)
 
     pending = []
     segment = _LedgerSummary(summary.usage_until, summary.backlog)
