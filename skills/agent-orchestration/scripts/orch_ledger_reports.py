@@ -403,6 +403,8 @@ def history_cmd(core, a):
     if core._opt_bool(a, "check"):
         core._action("pass --calibration with --check")
         return 1
+    if core._opt_bool(a, "models"):
+        return core._sibling_module("orch_calibration_report").models_history_report(core, a, ap)
     if core._opt_bool(a, "pacing"):
         pacing = core._sibling_module("orch_quota_pacing")
         return pacing.history_report(core, core._assets_at(ap, validate="providers"),

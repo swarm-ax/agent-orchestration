@@ -98,6 +98,36 @@ def _catalog_model_errors(core, c, errs):
         coord = m.get("coordinator")
         if coord is not None and not isinstance(coord, bool):
             errs.append(f"{m.get('id')}: coordinator must be true or false")
+    _catalog_lineage_errors(core, c, errs)
+
+
+def _catalog_lineage_errors(core, c, errs):
+    by_id = {m["id"]: m for m in c.get("models", []) if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]}
+    for m in c.get("models", []):
+        if not isinstance(m, dict) or "replaces" not in m:
+            continue
+        mid, rep = m.get("id"), m["replaces"]
+        if not isinstance(rep, str) or not rep.strip():
+            errs.append(f"model {mid}: replaces must be a non-empty catalog model ID")
+        elif rep == mid or (isinstance(mid, str) and core.norm(rep) == core.norm(mid)):
+            errs.append(f"model {mid}: replaces cannot reference itself ({rep})")
+        elif rep not in by_id:
+            errs.append(f"model {mid}: replaces references unknown model {rep}")
+    reported = set()
+    for start in sorted(by_id):
+        path, cur = [], start
+        while cur in by_id and cur not in path:
+            nxt = by_id[cur].get("replaces")
+            if not isinstance(nxt, str) or nxt not in by_id or nxt == cur:
+                break
+            path.append(cur)
+            cur = nxt
+        if cur in path:
+            cycle = path[path.index(cur):]
+            key = tuple(sorted(cycle))
+            if key not in reported:
+                reported.add(key)
+                errs.append(f"model {cycle[0]}: replaces cycle ({' -> '.join([*cycle, cur])})")
 
 
 def _harness_issues(core, loaded_assets, errs):
@@ -453,6 +483,7 @@ def _process_preference_errors(core, assets):
     retro = core._PROCESS_MAPS["Retro"]
     fields = (
         ("severity_scale", core._preference(assets, "severity_scale"), core._valid_severity_scale, "map of P0 through P4 to non-empty one-line definitions"),
+        ("catalog.stale_days", core._preference(assets, "catalog.stale_days"), core._NONNEGATIVE_INT, "non-negative integer"),
         ("selection.receipt_ttl_hours", core._preference(assets, "selection.receipt_ttl_hours"), core._POSITIVE_INT, "a positive integer"),
         *core._sibling_module("orch_quota_pacing").preference_fields(core, assets),
         *core._sibling_module("orch_assets_check_selection").selection_preference_fields(core, assets),

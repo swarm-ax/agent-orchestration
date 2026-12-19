@@ -29,7 +29,7 @@ CLI_DESCRIPTION = """  orch.py check     [--available provider:model[,...]] [--c
   orch.py digest   --from codex --input FILE | --from t3 --run-id ID [--state-db FILE]
   orch.py export-sessions --from t3 --out FILE [--state-db FILE]
   orch.py usage     --from SOURCE (--run-id ID --role R [--input FILE] | --sessions DIR [--since ISO] | --input FILE)
-  orch.py history   [--usage | --context | --gates [--since ISO]] [--ref ITEM] [--last N] [--role implementer|reviewer|orchestrator [--by model,effort]] [--ledger F] [--assets F] [--catalog F]
+  orch.py history   [--usage | --context | --gates [--since ISO] | --models] [--ref ITEM] [--last N] [--role implementer|reviewer|orchestrator [--by model,effort]] [--ledger F] [--assets F] [--catalog F]
   orch.py escalate  --role R --ref ITEM --current P:M@E --cause rework|findings|status --available ... (see escalate --help)
   orch.py exhaust   <provider> "<quota error message>" [--group G | --model M]
                     [--self --coordination 0|1|2 --available ... [--schedule ID] | --role orchestrator --coordination 0|1|2 --available ...
@@ -556,7 +556,7 @@ def _build_command(ap, sub, n, core):
     p = sub.add_parser(
         n,
         usage=usage,  # the options below list everything; a wrapped usage block would repeat them
-        formatter_class=_RetroHelp if n == "retro-check" else _CompactHelp if n in ("exhaust", "followups", "history", "review-round", "select", "dispatch-check", "land-check") else _ArgumentHelp,
+        formatter_class=_RetroHelp if n in ("retro-check", "history") else _CompactHelp if n in ("exhaust", "followups", "review-round", "select", "dispatch-check", "land-check") else _ArgumentHelp,
         epilog="example: python3 scripts/orch.py " + EXAMPLES[n],
     )
     p._parent_parser = ap

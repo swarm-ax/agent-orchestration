@@ -68,8 +68,43 @@ def _precedence_key(core, row, adjustment, manual_reset, pace_penalty, top_score
     return (
         ui_rank, fam_rank, low_pen, weak, core.POLICY.get(row["policy"], 2), -sum(adjustment),
         reset.timestamp() if reset else float("inf"), core.COST[model["cost"]],
-        core.EFFORT_ORDER.get(row["effort"], 99), row["score"],
+        core.EFFORT_ORDER.get(row["effort"], 99), 0, row["score"],
     )
+
+
+def _precedence_bucket(row):
+    return (
+        row.get("handback_demoted", False),
+        row["key"][:_POLICY_PREFIX],
+        row["key"][_POLICY_PREFIX + 1:-2],
+    )
+
+
+def _apply_superseded_tie_break(catalog, rows):
+    """Prefer an eligible replaces: successor when tier, policy, pacing, cost class, and effort tie."""
+    predecessors = {
+        model["id"]: model["replaces"].strip()
+        for model in catalog.get("models") or ()
+        if isinstance(model, dict) and isinstance(model.get("id"), str)
+        and isinstance(model.get("replaces"), str) and model["replaces"].strip()
+    }
+    if not predecessors:
+        return
+    superseded = {}
+    for row in rows:
+        bucket = _precedence_bucket(row)
+        cur = row["model"]["id"]
+        seen = {cur}
+        while (prev := predecessors.get(cur)) and prev not in seen:
+            superseded.setdefault(prev, set()).add(bucket)
+            seen.add(prev)
+            cur = prev
+    if not superseded:
+        return
+    for row in rows:
+        if _precedence_bucket(row) in superseded.get(row["model"]["id"], ()):
+            key = row["key"]
+            row["key"] = (*key[:-2], 1, key[-1])
 
 
 def _ranking_routes(rows):
@@ -336,6 +371,9 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
     if options.mode != "legacy" and order != "discovery":
         if advisory := quota_pacing.advisory(core, rows):
             notes.append(advisory)
+    if demote_handbacks:
+        lines.extend(_mark_handbacks(core, catalog, assets, now, history[1], rows))
+    _apply_superseded_tie_break(catalog, rows)
     _ranking_routes(rows)
     if discovery is not None:
         discovery.extend(rows)
@@ -346,7 +384,7 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
         "discovery": None,
     }[order]
     if demote_handbacks:
-        lines.extend(_demote_handbacks(core, catalog, assets, now, history[1], rows, key))
+        rows.sort(key=lambda row: (row["handback_demoted"], key(row)))
     elif key is not None:
         rows.sort(key=key)
     if key is not None and any(sum(row["adjustment"]) != 0 for row in rows):
@@ -421,7 +459,7 @@ def handback_continuation(count, limit):
     return f"continue ({count} of {limit})" if limit > 1 else "continue"
 
 
-def _demote_handbacks(core, catalog, assets, now, ledger_rows, rows, key):
+def _mark_handbacks(core, catalog, assets, now, ledger_rows, rows):
     limit, hours = early_handback_settings(core, assets)
     counts = (
         _handback_runs(core, ledger_rows(),
@@ -435,7 +473,6 @@ def _demote_handbacks(core, catalog, assets, now, ledger_rows, rows, key):
         row["handback_demoted"] = handback_limit_reached(count, limit)
         if row["handback_demoted"]:
             demoted[rung] = count
-    rows.sort(key=lambda row: (row["handback_demoted"], key(row)))
     return core._capped(f"note: demoted {provider}:{model}@{effort} ({count} early handbacks in {hours}h)"
                         for (provider, model, effort), count in sorted(demoted.items()))
 

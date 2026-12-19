@@ -8,3 +8,9 @@ Run this once when discovery returns a model missing from `catalog.yaml` + `cata
 3. Reuse the recorded entry on subsequent tasks and suggest an upstream PR with the new data.
 
 Cost classes: `cheap` (high-volume/mini tiers) · `normal` (default flagship) · `expensive` (scarce/verbose top tier) · `emergency` (highest-cost tier, ask once before use).
+
+## Catalog hygiene and lineage
+
+- For pay-per-use models, record `usage_usd_per_million` (`uncached_input_tokens`, `cached_input_tokens`, `output_tokens`).
+- When a new model supersedes an older catalog entry, add `replaces: <old_model_id>`. When an existing model's weights change, add `prior_epoch: YYYY-MM-DD`.
+- `orch.py check` warns when an active model's index `retrieved` date exceeds `preferences.catalog.stale_days` (default `90`; `0` disables).
