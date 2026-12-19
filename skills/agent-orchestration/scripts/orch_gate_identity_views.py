@@ -1,7 +1,7 @@
 """Pure shadow CountView, PermissionView, and closed-template mismatch recording."""
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 FAILED_COMPONENTS = frozenset((
@@ -21,7 +21,7 @@ MISMATCH_REASONS = frozenset((
     "already_identified_forge", "ambiguous_implementation", "ambiguous_move_hold",
     "ambiguous_plan_transfer", "ambiguous_review", "attestation_mismatch",
     "author_conflict", "base_mismatch", "branch_mismatch", "cap_decision",
-    "conflicting_identity", "contradictory", "contradictory_hold",
+    "conflicting_identity", "conflicting_slot_link", "contradictory", "contradictory_hold",
     "contradictory_move_evidence", "contradictory_ref", "different",
     "different_checkout", "different_item", "different_local_id", "different_ref",
     "disallowed_consumer", "distinct", "drift", "duplicate_digest_conflict",
@@ -133,6 +133,27 @@ def sanitize_summary(text: object, *, fallback: str = "unknown_diagnostic") -> s
     return fallback if (type(fallback) is str and fallback in _SUMMARY_FALLBACKS) else "unknown_diagnostic"
 
 
+def sanitize_diagnostic_fields(
+    reader: object,
+    digest: object,
+    failed_component: object,
+    decision: object,
+    reason: object,
+    *,
+    current: object = None,
+    shadow: object = None,
+) -> tuple[str, str | None, str | None, str, str, str | None, str | None]:
+    """Coerce ShadowDiagnostic fields onto the same closed enums and safe digest format as ShadowMismatch."""
+    safe_reader = _coerce_closed(reader, MISMATCH_READERS, "unknown")
+    safe_digest = None if digest in (None, "") else (digest if _is_safe_digest(digest) else "redacted")
+    safe_comp = None if failed_component is None else _coerce_closed(failed_component, FAILED_COMPONENTS, "unknown")
+    safe_dec = _coerce_closed(decision, MISMATCH_DECISIONS, "unknown")
+    safe_reason = _coerce_closed(reason, MISMATCH_REASONS, "unknown")
+    safe_cur = None if current is None else _coerce_closed(current, MISMATCH_DECISIONS, "unknown")
+    safe_shd = None if shadow is None else _coerce_closed(shadow, MISMATCH_DECISIONS, "unknown")
+    return safe_reader, safe_digest, safe_comp, safe_dec, safe_reason, safe_cur, safe_shd
+
+
 def _outcome_value(item) -> str:
     outcome = getattr(item, "outcome", "")
     return outcome.value if hasattr(outcome, "value") else str(outcome)
@@ -184,6 +205,7 @@ class CountView:
     controlling: bool
     controlling_reasons: tuple[str, ...]
     controlling_identities: tuple[object, ...]
+    _snapshot: object = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -268,16 +290,16 @@ def _merge_slot_records(target: dict, other: dict) -> None:
     for dig in other["same_digests"]:
         if dig not in target["same_digests"]:
             target["same_digests"].append(dig)
-    if not target["unresolved_digests"] and other["unresolved_digests"]:
-        target["item"] = other["item"]
-    elif _outcome_value(target["item"]) == "same" and _outcome_value(other["item"]) in _UNRESOLVED_OUTCOME_VALUES:
+    if _outcome_value(target["item"]) == "same" and (
+        other["unresolved_digests"] or _outcome_value(other["item"]) in _UNRESOLVED_OUTCOME_VALUES
+    ):
         target["item"] = other["item"]
     target["is_ordinary"] = target["is_ordinary"] or other["is_ordinary"]
     target["has_cap_decision"] = target["has_cap_decision"] or other["has_cap_decision"]
     target["legacy_hit"] = target["legacy_hit"] or other["legacy_hit"]
     target["latest_entry"] = other["latest_entry"]
-    target["patch_id"] = other["patch_id"] or target["patch_id"]
-    target["preserved_from"] = other["preserved_from"] or target["preserved_from"]
+    target["patch_id"] = other["patch_id"]
+    target["preserved_from"] = other["preserved_from"]
     if target["run_key"] is None:
         target["run_key"] = other["run_key"]
 
@@ -335,20 +357,21 @@ def _append_to_slot(slot: dict, item, entry, is_unresolved: bool, leg_hit: bool,
     slot["latest_entry"] = entry
     slot["is_ordinary"] = slot["is_ordinary"] or (not bool(entry.cap_decision))
     slot["has_cap_decision"] = slot["has_cap_decision"] or bool(entry.cap_decision)
-    if patch := _valid_patch(entry.patch_id):
-        slot["patch_id"] = patch
-    if preserved := _valid_patch(entry.preserved_from):
-        slot["preserved_from"] = preserved
+    slot["patch_id"] = _valid_patch(entry.patch_id)
+    slot["preserved_from"] = _valid_patch(entry.preserved_from)
     if slot["run_key"] is None and run_key is not None:
         slot["run_key"] = run_key
 
 
-def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[DedupSlot, ...], tuple[str, ...], tuple[str, ...], frozenset[str]]:
+def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[DedupSlot, ...], tuple[str, ...], tuple[str, ...], frozenset[str], bool]:
     raw_slots: list[dict] = []
     slot_by_digest: dict[str, dict] = {}
     slot_by_run: dict[str, dict] = {}
+    conflicting_links = False
 
     for item in snapshot.candidates:
+        if getattr(item, "edge_kind", None) == "linked_issue":
+            continue
         val = _outcome_value(item)
         if (val != "same" and val not in _UNRESOLVED_OUTCOME_VALUES) or item.entry.event != "review-round":
             continue
@@ -362,6 +385,15 @@ def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[Dedup
         slot = None
         if amend_slot is not None and run_slot is not None and amend_slot is not run_slot:
             earlier, later = (amend_slot, run_slot) if amend_slot["order"] < run_slot["order"] else (run_slot, amend_slot)
+            if is_unres or earlier["bridged_conflict"] or later["bridged_conflict"]:
+                conflicting_links = True
+                earlier["bridged_conflict"] = True
+                later["bridged_conflict"] = True
+                _append_to_slot(earlier, item, entry, True, leg_hit, None)
+                _append_to_slot(later, item, entry, True, leg_hit, None)
+                if entry.digest:
+                    slot_by_digest[entry.digest] = earlier
+                continue
             _merge_slot_records(earlier, later)
             later["merged"] = True
             for dig in later["all_digests"]:
@@ -375,7 +407,8 @@ def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[Dedup
 
         if slot is None:
             slot = {
-                "order": len(raw_slots), "merged": False, "item": item, "latest_entry": entry,
+                "order": len(raw_slots), "merged": False, "bridged_conflict": False,
+                "item": item, "latest_entry": entry,
                 "is_ordinary": not bool(entry.cap_decision), "has_cap_decision": bool(entry.cap_decision),
                 "legacy_hit": leg_hit, "run_key": run_key,
                 "all_digests": [entry.digest] if entry.digest else [],
@@ -411,10 +444,12 @@ def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[Dedup
             possible_unresolved.extend(d for d in slot_obj.unresolved_digests if d not in possible_unresolved)
         else:
             same_digests.extend(d for d in slot_obj.same_digests if d not in same_digests)
-    return tuple(dedup_slots), tuple(same_digests), tuple(possible_unresolved), frozenset(unresolved_members)
+    return tuple(dedup_slots), tuple(same_digests), tuple(possible_unresolved), frozenset(unresolved_members), conflicting_links
 
 
-def _collect_controlling_reasons(snapshot, *, possible_spend: int, spend_limit: int) -> tuple[str, ...]:
+def _collect_controlling_reasons(
+    snapshot, *, possible_spend: int, spend_limit: int, conflicting_slot_links: bool = False,
+) -> tuple[str, ...]:
     reasons: list[str] = []
     outcome_reasons = {
         "unresolved_label_conflict": "label_conflict",
@@ -428,6 +463,8 @@ def _collect_controlling_reasons(snapshot, *, possible_spend: int, spend_limit: 
 
     if possible_spend >= spend_limit:
         add("possible_spend_at_limit")
+    if conflicting_slot_links:
+        add("conflicting_slot_link")
     if snapshot.duplicate_digest_conflicts:
         add("duplicate_digest_conflict")
     if snapshot.linked_issue is not None and getattr(snapshot.linked_issue, "has_possible_blockers", False):
@@ -437,8 +474,9 @@ def _collect_controlling_reasons(snapshot, *, possible_spend: int, spend_limit: 
         if val == "distinct":
             continue
         e = item.entry
+        is_linked_issue = getattr(item, "edge_kind", None) == "linked_issue"
         for flag, code in (
-            (e.event == "review-cap" or bool(e.cap_decision), "cap_decision"),
+            (not is_linked_issue and (e.event == "review-cap" or bool(e.cap_decision)), "cap_decision"),
             (e.has_pin, "pin"),
             (e.blocking, "possible_blocker"),
             (e.has_disputed_authorship, "author_conflict"),
@@ -468,13 +506,15 @@ def build_count_view(
             legacy_cache[idx] = bool(legacy_scoped_hit(item)) if legacy_scoped_hit is not None else bool(item.entry.legacy_scoped_hit)
         return legacy_cache[idx]
 
-    slots_tuple, same_digests, possible_unresolved, unresolved_members = _dedup_review_slots(
+    slots_tuple, same_digests, possible_unresolved, unresolved_members, conflicting_links = _dedup_review_slots(
         snapshot, runs_mod=runs_mod, eval_legacy=eval_legacy,
     )
     same_count = _count_ordinary_slots(slots_tuple, round_counting=round_counting, include_unresolved_predicate=lambda _: False)
     legacy_scoped_count = _count_ordinary_slots(slots_tuple, round_counting=round_counting, include_unresolved_predicate=lambda sl: sl.legacy_hit)
     possible_spend = _count_possible_spend(slots_tuple, round_counting=round_counting)
-    reasons = _collect_controlling_reasons(snapshot, possible_spend=possible_spend, spend_limit=spend_limit)
+    reasons = _collect_controlling_reasons(
+        snapshot, possible_spend=possible_spend, spend_limit=spend_limit, conflicting_slot_links=conflicting_links,
+    )
 
     return CountView(
         same_count=same_count,
@@ -490,6 +530,7 @@ def build_count_view(
         controlling=bool(reasons),
         controlling_reasons=reasons,
         controlling_identities=snapshot.controlling_identities,
+        _snapshot=snapshot,
     )
 
 
@@ -503,10 +544,15 @@ def build_permission_view(
     spend_limit: int = 2,
 ) -> PermissionView:
     """Build immutable PermissionView strictly separating proven SAME from unresolved and denial-only rows."""
-    cv = count_view if count_view is not None else build_count_view(
-        snapshot, runs_mod=runs_mod, legacy_scoped_hit=legacy_scoped_hit,
-        round_counting=round_counting, spend_limit=spend_limit,
-    )
+    if count_view is not None:
+        if not isinstance(count_view, CountView) or count_view._snapshot is not snapshot:
+            raise ValueError("count_view must belong to the same ScopeSnapshot")
+        cv = count_view
+    else:
+        cv = build_count_view(
+            snapshot, runs_mod=runs_mod, legacy_scoped_hit=legacy_scoped_hit,
+            round_counting=round_counting, spend_limit=spend_limit,
+        )
     tainted = cv.unresolved_slot_digests | snapshot.duplicate_digest_conflicts
 
     eligible_same: list[object] = []

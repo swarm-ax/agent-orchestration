@@ -32,6 +32,7 @@ def load_scope_modules(core):
         plan_edges=core._sibling_module("orch_gate_identity_plan_edges"),
         issue_edges=core._sibling_module("orch_gate_identity_issue_edges"),
         runs=core._sibling_module("orch_gate_identity_runs"),
+        views=core._sibling_module("orch_gate_identity_views"),
     )
 
 
@@ -220,6 +221,7 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         has_pin=bool(row.get("pin") or row.get("pinned")),
         has_disputed_authorship=bool(row.get("disputed_authorship")),
         has_other_obligation=bool(row.get("obligation")),
+        metadata={"dirty": True} if row.get("dirty") is True else {},
     )
 
 
@@ -295,6 +297,7 @@ def project_ledger_scope(
     spend_limit: int = 2,
     round_counting: str = "patch",
     is_unnamed_manual_land_or_plan: bool = False,
+    require_implementation: bool = True,
     legacy_scoped_hit: Callable[[object], bool] | None = None,
     current_decisions: Mapping[str, str] | None = None,
     catalog: str = "catalog.yaml",
@@ -356,8 +359,9 @@ def project_ledger_scope(
         if loaded_assets is not None
         else modules.moves.TransferMapResult(valid=True, transfers=(), errors=())
     )
+    safe_reader = views_mod.sanitize_diagnostic_fields(reader, None, None, "same", "ok")[0]
     owner_val = (
-        edges_mod.validate_legacy_item_refs(core, loaded_assets, aliases=aliases, reader=reader)
+        edges_mod.validate_legacy_item_refs(core, loaded_assets, aliases=aliases, reader=safe_reader)
         if loaded_assets is not None and owner_consumer is not None
         else None
     )
@@ -371,12 +375,13 @@ def project_ledger_scope(
         supplied_head=head,
         operation=operation,
         is_unnamed_manual_land_or_plan=is_unnamed_manual_land_or_plan,
+        require_implementation=require_implementation,
         d1a=d1a,
         explicit_ref=explicit_ref,
         target=target,
     )
     options = scope_mod.ScopeOptions(
-        reader=reader,
+        reader=safe_reader,
         aliases=aliases,
         proven_domain=proven_domain,
         locality_evidence=evidence,

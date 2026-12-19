@@ -416,6 +416,46 @@ class CliWrittenOwnRepoAndNegativeControlTests(unittest.TestCase):
                     self.assertEqual([it.outcome.value for it in bundle.snapshot.items], want_outcomes)
                     self.assertEqual(len(bundle.permission_view.eligible_same), want_eligible)
 
+    def test_h4_manual_resolution_requires_matching_implementation_on_real_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo_dir = root / "checkout"
+            base_sha, head_sha = _init_git_repo(repo_dir, remote_url=f"https://{GITHUB_REPO}.git", repo_name="example")
+            review_row = {
+                "event": "review-round", "repo": "example", "ref": "EX-7",
+                "base": base_sha, "head": head_sha, "result": "clean", "dirty": False, "run_id": "r1",
+                "ref_identity": {"version": 1, "kind": "local", "namespace": "example", "local_id": "EX-7"},
+            }
+            impl_row = {
+                "event": "implementation", "repo": "example", "ref": "EX-7",
+                "base": base_sha, "head": head_sha,
+                "ref_identity": {"version": 1, "kind": "local", "namespace": "example", "local_id": "EX-7"},
+            }
+            ledger_rev = root / "rev_only.jsonl"
+            _write_jsonl(ledger_rev, [json.dumps(review_row)])
+            b_no_impl = scope_io.project_ledger_scope(
+                orch, raw_ref="EX-7", repo_name=None, repo_dir=str(repo_dir), ledger_path=str(ledger_rev),
+                base=base_sha, head=head_sha, is_unnamed_manual_land_or_plan=True, require_implementation=True,
+            )
+            self.assertIsNone(b_no_impl.snapshot.resolved_project)
+            self.assertEqual(b_no_impl.snapshot.items[0].outcome, scope_mod.ScopeOutcome.MISSING_PROJECT)
+
+            b_opt = scope_io.project_ledger_scope(
+                orch, raw_ref="EX-7", repo_name=None, repo_dir=str(repo_dir), ledger_path=str(ledger_rev),
+                base=base_sha, head=head_sha, is_unnamed_manual_land_or_plan=True, require_implementation=False,
+            )
+            self.assertEqual(b_opt.snapshot.resolved_project, "example")
+            self.assertEqual(b_opt.snapshot.items[0].outcome, scope_mod.ScopeOutcome.SAME)
+
+            ledger_both = root / "with_impl.jsonl"
+            _write_jsonl(ledger_both, [json.dumps(impl_row), json.dumps(review_row)])
+            b_impl = scope_io.project_ledger_scope(
+                orch, raw_ref="EX-7", repo_name=None, repo_dir=str(repo_dir), ledger_path=str(ledger_both),
+                base=base_sha, head=head_sha, is_unnamed_manual_land_or_plan=True, require_implementation=True,
+            )
+            self.assertEqual(b_impl.snapshot.resolved_project, "example")
+            self.assertEqual(b_impl.snapshot.items[1].outcome, scope_mod.ScopeOutcome.SAME)
+
 
 if __name__ == "__main__":
     unittest.main()

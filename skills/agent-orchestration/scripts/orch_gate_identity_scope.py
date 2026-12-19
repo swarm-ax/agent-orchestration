@@ -9,6 +9,9 @@ from types import MappingProxyType
 _CLEAN_RE = re.compile(r"[^A-Za-z0-9._#:-]+")
 _PROVEN_REPO_SOURCES = frozenset(("fetch", "live"))
 _EMPTY_MAP: Mapping[str, object] = MappingProxyType({})
+_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
+_CLOSED_READERS = frozenset(("cap", "count_view", "dispatch", "kind", "land-check", "land_check", "legacy_item_refs", "linked_issue", "linked_issue_recheck", "matrix", "orch_gate_identity_scope", "orch_gate_identity_views", "orch_identity_scope_io", "owner_legacy_ref", "permission_view", "plan_ref_switch", "review-cap", "review-round", "review_cap", "review_round", "rounds", "scope", "scope_boundary", "select", "unknown"))
+_CLOSED_DECISIONS = frozenset(("distinct", "missing_project", "no_candidate", "outside_no_locality", "same", "unknown", "unresolved", "unresolved_contradictory", "unresolved_label_conflict", "unresolved_missing_proof", "unresolved_move", "unresolved_move_hold", "unresolved_refsw"))
 
 
 class ScopeOutcome(str, Enum):
@@ -85,6 +88,7 @@ class ScopeModules:
     plan_edges: object = None
     issue_edges: object = None
     runs: object = None
+    views: object = None
 
 
 @_freeze_containers(("commits", "extra"))
@@ -256,30 +260,23 @@ def _row_endpoint_facts(c, row, auth: str | None, path: str | None, verified: bo
     d = getattr(row, "derivation", None)
     if d is None:
         return auth, path, verified
-    eff_auth = str(d.authority.value) if (auth is None and isinstance(d.authority, c.Valid)) else auth
-    eff_path = str(d.path.value) if (path is None and isinstance(d.path, c.Valid)) else path
-    eff_ver = verified or (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid)
-                           and str(d.authority.source.shape) in _PROVEN_REPO_SOURCES
-                           and str(d.path.source.shape) in _PROVEN_REPO_SOURCES)
-    return eff_auth, eff_path, eff_ver
+    return (str(d.authority.value) if (auth is None and isinstance(d.authority, c.Valid)) else auth,
+            str(d.path.value) if (path is None and isinstance(d.path, c.Valid)) else path,
+            verified or (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid)
+                         and str(d.authority.source.shape) in _PROVEN_REPO_SOURCES and str(d.path.source.shape) in _PROVEN_REPO_SOURCES))
 
 
 def _extract_keys(row) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
     keys = getattr(row, "keys", ())
-    return (frozenset(k[5:] for k in keys if k.startswith("item:") and k[5:]),
-            frozenset(k[9:] for k in keys if k.startswith("spelling:") and k[9:]),
-            frozenset(k[7:] for k in keys if k.startswith("prefix:") and k[7:]))
+    return (frozenset(k[5:] for k in keys if k.startswith("item:") and k[5:]), frozenset(k[9:] for k in keys if k.startswith("spelling:") and k[9:]), frozenset(k[7:] for k in keys if k.startswith("prefix:") and k[7:]))
 
 
 def _direct_spelling_witness(req_row, cand_row) -> tuple[bool, bool, tuple[str, ...]]:
     r_items, r_spell, r_pref = _extract_keys(req_row)
     c_items, c_spell, c_pref = _extract_keys(cand_row)
-    if shared_items := tuple(sorted(r_items & c_items)):
-        return True, False, shared_items
-    if shared_spell := tuple(sorted(r_spell & c_spell)):
-        return True, False, shared_spell
-    if ((r_pref & c_pref)
-            or any(sp.startswith(p) or _scope_clean_spelling(sp).startswith(p) for p in c_pref for sp in r_spell)
+    if shared := tuple(sorted(r_items & c_items)) or tuple(sorted(r_spell & c_spell)):
+        return True, False, shared
+    if ((r_pref & c_pref) or any(sp.startswith(p) or _scope_clean_spelling(sp).startswith(p) for p in c_pref for sp in r_spell)
             or any(sp.startswith(p) or _scope_clean_spelling(sp).startswith(p) for p in r_pref for sp in c_spell)):
         return True, True, ("__prefix__",)
     return False, False, ()
@@ -293,8 +290,7 @@ def _with_project_row(c, row, resolved_project: str):
     vals = {str(w.value) for w in d.witnesses}
     if not isinstance(d.kind, c.Valid) and len(vals) == 1 and all(w.source.shape.endswith(".local") for w in d.witnesses):
         w, inapp = d.witnesses[0], c.Failed(c.DerivationFailure.INAPPLICABLE, src)
-        new_d = replace(d, project=c.Valid(resolved_project, src), namespace=c.Valid(resolved_project, src),
-                        authority=inapp, path=inapp, item=c.Valid(w.value, w.source), kind=c.Valid("local", src))
+        new_d = replace(d, project=c.Valid(resolved_project, src), namespace=c.Valid(resolved_project, src), authority=inapp, path=inapp, item=c.Valid(w.value, w.source), kind=c.Valid("local", src))
     else:
         new_d = replace(d, project=c.Valid(resolved_project, src))
     return replace(row, project=resolved_project, derivation=new_d)
@@ -311,10 +307,7 @@ def _remap_row_for_transfer(c, row, rep_auth: str, rep_path: str):
     if not isinstance(d.item, c.Valid):
         return replace(row, authority=rep_auth, repo_path=rep_path, derivation=new_d)
     item_val, old_repo, new_repo = str(d.item.value), f"{old_auth}/{old_path}", f"{rep_auth}/{rep_path}"
-    exact = {
-        _scope_clean_spelling(f"{old_repo}#{item_val}"): _scope_clean_spelling(f"{new_repo}#{item_val}"),
-        _scope_clean_spelling(f"{old_path}#{item_val}"): _scope_clean_spelling(f"{rep_path}#{item_val}"),
-    }
+    exact = {_scope_clean_spelling(f"{old_repo}#{item_val}"): _scope_clean_spelling(f"{new_repo}#{item_val}"), _scope_clean_spelling(f"{old_path}#{item_val}"): _scope_clean_spelling(f"{rep_path}#{item_val}")}
 
     def remap_key(k: str) -> str:
         if not k.startswith("spelling:"):
@@ -441,18 +434,53 @@ def _build_locality_inputs(modules: ScopeModules, request: ScopeRequest, entries
 
 def _resolve_h4(modules: ScopeModules, request: ScopeRequest, entries, direct_info, locality_by_idx, options: ScopeOptions, alias_map):
     c, loc = modules.contract, modules.locality
-    candidates, spend, seen = [], 0, set()
+    candidates, spend, seen, impl_keys, applicable = [], 0, set(), set(), []
     for idx, e in enumerate(entries):
         loc_res = locality_by_idx[idx]
         if (not direct_info[idx][0] and not loc_res.local) or (not loc_res.local and not e.lineage_verified):
             continue
+        d = getattr(e.row, "derivation", None)
+        contradictory = d is not None and any(isinstance(f, c.Failed) and f.code is c.DerivationFailure.CONTRADICTORY for f in (d.project, d.authority, d.path, d.item, d.kind, d.route))
+        on_lineage = bool(e.lineage_verified or loc.LocalityWitnessKind.COMMIT_OR_LINEAGE in loc_res.witnesses)
+        canon_p = loc.canonical_project_label(_row_project(c, e.row, e.project), alias_map)
+        if e.event == "implementation" and on_lineage and not e.blocking and not contradictory and not e.metadata.get("dirty", False) and canon_p and e.base and e.head:
+            impl_keys.add((canon_p, e.base, e.head))
+        applicable.append((idx, e, on_lineage, canon_p, contradictory))
+    for idx, e, on_lineage, canon_p, contradictory in applicable:
         if e.event == "review-round" and not e.cap_decision and (rk := e.run_id or f"idx:{idx}") not in seen:
             seen.add(rk)
             spend += 1
-        d = getattr(e.row, "derivation", None)
-        contradictory = d is not None and any(isinstance(f, c.Failed) and f.code is c.DerivationFailure.CONTRADICTORY for f in (d.project, d.authority, d.path, d.item, d.kind, d.route))
-        candidates.append(loc.ManualControlCandidate(_row_project(c, e.row, e.project) or "", e.base, e.head, bool(e.lineage_verified or loc.LocalityWitnessKind.COMMIT_OR_LINEAGE in loc_res.witnesses), bool(e.event == "review-round" and e.eligible_review and not e.blocking), bool(e.metadata.get("matching_implementation", True)), bool(e.event == "review-cap" or e.cap_decision), e.has_pin, e.blocking, e.has_disputed_authorship, e.has_other_obligation, contradictory))
+        has_impl = bool(e.metadata["matching_implementation"]) if "matching_implementation" in e.metadata else bool(canon_p and e.base and e.head and (canon_p, e.base, e.head) in impl_keys)
+        candidates.append(loc.ManualControlCandidate(_row_project(c, e.row, e.project) or "", e.base, e.head, on_lineage, bool(e.event == "review-round" and e.eligible_review and not e.blocking), has_impl, bool(e.event == "review-cap" or e.cap_decision), e.has_pin, e.blocking, e.has_disputed_authorship, e.has_other_obligation, contradictory))
     return loc.resolve_ordinary_manual_project(loc.ManualControlInput(None, request.is_unnamed_manual_land_or_plan, request.supplied_base, request.supplied_head, tuple(candidates), spend, options.spend_limit, request.require_implementation, options.known_controlling_history, options.established_project), aliases=alias_map)
+
+
+def _safe_scope_digest(value: object) -> str | None:
+    if value in (None, ""):
+        return None
+    if type(value) is not str or len(value) > 64:
+        return "redacted"
+    if value == "redacted" or (value.startswith("idx:") and 1 <= len(value) - 4 <= 12 and value[4:].isascii() and value[4:].isdigit()):
+        return value
+    return value if (8 <= len(value) <= 64 and all(ch in _HEX_CHARS for ch in value)) else "redacted"
+
+
+def _safe_scope_tok(v: object) -> str:
+    return v if (type(v) is str and v.isascii() and v.replace("_", "").isalnum() and v == v.lower()) else "unknown"
+
+
+def _sanitize_diag(modules: ScopeModules, reader, digest, comp, decision, reason, *, current=None, shadow=None):
+    if modules.views is not None:
+        return modules.views.sanitize_diagnostic_fields(reader, digest, comp, decision, reason, current=current, shadow=shadow)
+    return (reader if (type(reader) is str and reader in _CLOSED_READERS) else "unknown", _safe_scope_digest(digest), None if comp is None else _safe_scope_tok(comp), decision if (type(decision) is str and decision in _CLOSED_DECISIONS) else "unknown", _safe_scope_tok(reason), None if current is None else (current if (type(current) is str and current in _CLOSED_DECISIONS) else "unknown"), None if shadow is None else (shadow if (type(shadow) is str and shadow in _CLOSED_DECISIONS) else "unknown"))
+
+
+def _sanitize_edge_result(modules: ScopeModules, result):
+    diag = getattr(result, "diagnostic", None) if result is not None else None
+    if diag is None:
+        return result
+    sr, sd, sc, srel, srsn, scur, sshd = _sanitize_diag(modules, diag.reader, diag.digest, diag.failed_component, diag.relation, diag.reason, current=diag.current, shadow=diag.shadow)
+    return replace(result, diagnostic=replace(diag, reader=sr, digest=sd, failed_component=sc, relation=srel, reason=srsn, current=scur, shadow=sshd))
 
 
 def _parent_witnesses(entries, direct_info, scoped_indices, digest_to_indices, c, loc, alias_map) -> frozenset[int]:
@@ -469,7 +497,8 @@ def _parent_witnesses(entries, direct_info, scoped_indices, digest_to_indices, c
 
 
 def _make_item(modules: ScopeModules, idx: int, entry: ScopeEntry, outcome: ScopeOutcome, identity, *, candidate: bool, reader: str, comp=None, reason="", deny=False, cr=False, d1a=False, ref=False, mv=None, hold=None, loc_res=None, edge=None, current=None) -> ScopeItem:
-    diag = modules.kind.ShadowDiagnostic(reader, entry.digest, comp, identity.relation.value, reason or outcome.value, current=current, shadow=outcome.value)
+    sr, sd, sc, sdec, srsn, scur, sshd = _sanitize_diag(modules, reader, entry.digest, comp, identity.relation.value, reason or outcome.value, current=current, shadow=outcome.value)
+    diag = modules.kind.ShadowDiagnostic(sr, sd, sc, sdec, srsn, current=scur, shadow=sshd)
     return ScopeItem(idx, entry, outcome, identity, candidate, comp, reason or outcome.value, deny, cr, d1a, ref, mv, hold, loc_res, edge, diag)
 
 
@@ -496,12 +525,8 @@ def _eval_move_for_entry(modules: ScopeModules, request, entry, req_kind, cand_k
     c_auth, c_path, c_ver = _row_endpoint_facts(c, entry.row, entry.authority, entry.repo_path, entry.path_verified)
     if not (req_auth and req_path and c_auth and c_path):
         return None
-    common_commits = bool(entry.lineage_verified or (loc_res is not None and loc.LocalityWitnessKind.COMMIT_OR_LINEAGE in loc_res.witnesses))
-    return moves.evaluate_move(
-        moves.MoveEndpoint(req_auth, req_path, req_kind.item, resolved_project, _complete_forge(modules.kind, req_kind), req_ver, req_kind.failure_code is c.DerivationFailure.CONTRADICTORY),
-        moves.MoveEndpoint(c_auth, c_path, cand_kind.item, cand_canon, _complete_forge(modules.kind, cand_kind), c_ver, cand_kind.failure_code is c.DerivationFailure.CONTRADICTORY),
-        moves.MoveContext(transfers, common_commits, eff_remotes, opts.contradictory_move_evidence, opts.ambiguous_move_endpoints),
-    )
+    common = bool(entry.lineage_verified or (loc_res is not None and loc.LocalityWitnessKind.COMMIT_OR_LINEAGE in loc_res.witnesses))
+    return moves.evaluate_move(moves.MoveEndpoint(req_auth, req_path, req_kind.item, resolved_project, _complete_forge(modules.kind, req_kind), req_ver, req_kind.failure_code is c.DerivationFailure.CONTRADICTORY), moves.MoveEndpoint(c_auth, c_path, cand_kind.item, cand_canon, _complete_forge(modules.kind, cand_kind), c_ver, cand_kind.failure_code is c.DerivationFailure.CONTRADICTORY), moves.MoveContext(transfers, common, eff_remotes, opts.contradictory_move_evidence, opts.ambiguous_move_endpoints))
 
 
 def _classify_row_via_kind(modules: ScopeModules, req_row_eval, entry, all_rows, request, move_dec, transfers, opts, alias_map, loc_res, cur_dec):
@@ -526,12 +551,9 @@ def _classify_row_via_kind(modules: ScopeModules, req_row_eval, entry, all_rows,
 
 
 def _classify_scoped_edge_hit(modules, idx, entry, owner_invalid, owner_match, owner_hits, plan_indices, plan_refsw, issue_blockers, issue_hits, opts, loc_res, cur_dec):
-    c = modules.contract
-    S, R = c.SameItem, c.Reason
-
+    c, S, R = modules.contract, modules.contract.SameItem, modules.contract.Reason
     def mk(outcome, ident, comp=None, reason="", deny=False, edge=None):
         return _make_item(modules, idx, entry, outcome, ident, candidate=True, reader=opts.reader, comp=comp, reason=reason, deny=deny, loc_res=loc_res, edge=edge, current=cur_dec)
-
     if owner_invalid:
         oid = owner_match.identity
         return mk(ScopeOutcome.UNRESOLVED_CONTRADICTORY if oid.reason is R.CONTRADICTORY else ScopeOutcome.UNRESOLVED_MISSING_PROOF, oid, "legacy_item_refs", owner_match.reason_code or "invalid_owner_edge", edge="owner_legacy_ref")
@@ -590,7 +612,9 @@ def _classify_stream_entry(modules, idx, entry, ctx) -> ScopeItem:
     has_edge, has_parent = idx in ctx["scoped_indices"], idx in ctx["parent_witnesses"]
     loc_res, cand_kind = ctx["locality_by_idx"][idx], ctx["cand_kinds"][idx]
     cand_canon = loc.canonical_project_label(_row_project(c, entry.row, entry.project), ctx["alias_map"])
-    resolved_project, cur_dec = ctx["resolved_project"], opts.current_decisions.get(entry.digest)
+    resolved_project = ctx["resolved_project"]
+    raw_cur = opts.current_decisions.get(entry.digest)
+    cur_dec = None if raw_cur is None else _sanitize_diag(modules, opts.reader, None, None, "same", "ok", current=raw_cur)[5]
 
     def mk(outcome, ident, *, candidate=True, comp=None, reason="", deny=False, cr=False, d1a=False, ref=False, mv=None, edge=None):
         return _make_item(modules, idx, entry, outcome, ident, candidate=candidate, reader=opts.reader, comp=comp, reason=reason, deny=deny, cr=cr, d1a=d1a, ref=ref, mv=mv, loc_res=loc_res, edge=edge, current=cur_dec)
@@ -623,9 +647,10 @@ def _classify_stream_entry(modules, idx, entry, ctx) -> ScopeItem:
 
 def project_scope(modules: ScopeModules, request: ScopeRequest, entries: Sequence[ScopeEntry], options: ScopeOptions | None = None) -> ScopeSnapshot:
     """Project request and every stream entry once in normative 9-row decision order."""
-    opts = options or ScopeOptions()
-    c, kind_mod, loc, moves = modules.contract, modules.kind, modules.locality, modules.moves
-    stream = tuple(entries)
+    raw_opts = options or ScopeOptions()
+    safe_reader = _sanitize_diag(modules, raw_opts.reader, None, None, "same", "ok")[0]
+    opts = raw_opts if safe_reader == raw_opts.reader else replace(raw_opts, reader=safe_reader)
+    c, kind_mod, loc, moves, stream = modules.contract, modules.kind, modules.locality, modules.moves, tuple(entries)
     base_ev = opts.locality_evidence or loc.LocalityEvidence()
     alias_map = loc.resolve_project_aliases({**dict(base_ev.aliases), **dict(opts.aliases)})
     raw_req_proj = _row_project(c, request.row, request.project)
@@ -633,38 +658,24 @@ def project_scope(modules: ScopeModules, request: ScopeRequest, entries: Sequenc
     req_auth, req_path, req_ver = _row_endpoint_facts(c, request.row, request.authority, request.repo_path, request.path_verified)
     d_req = getattr(request.row, "derivation", None)
     req_target = request.target if _scope_valid_text(request.target) else (f"{req_auth}/{req_path}#{d_req.item.value}" if (req_auth and req_path and d_req is not None and isinstance(d_req.item, c.Valid)) else None)
-
     direct_info = {idx: _direct_spelling_witness(request.row, e.row) for idx, e in enumerate(stream)}
     owner_match, owner_hits, plan_refsw, plan_indices, linked_issue, issue_hits, issue_blockers = _evaluate_scoped_edges(modules, request, stream, opts, alias_map, req_canon, req_target)
     scoped_indices = frozenset(owner_hits) | plan_indices | frozenset(issue_hits) | issue_blockers
     locality_by_idx, merged_ev, digest_to_indices = _build_locality_inputs(modules, request, stream, opts, raw_req_proj, req_auth, req_path, req_ver, scoped_indices, direct_info)
     parent_witnesses = _parent_witnesses(stream, direct_info, scoped_indices, digest_to_indices, c, loc, alias_map)
-
     manual_res, resolved_project = None, req_canon
     if resolved_project is None and request.is_unnamed_manual_land_or_plan:
         manual_res = _resolve_h4(modules, request, stream, direct_info, locality_by_idx, opts, alias_map)
         if manual_res.status is loc.ManualResolutionStatus.RESOLVED:
             resolved_project = manual_res.resolved_project
-
     req_row_eval = _with_project_row(c, request.row, resolved_project) if (resolved_project is not None and _row_project(c, request.row, None) is None) else request.row
     verified_cands = loc.verified_project_candidates(merged_ev.authoritative_projects)
     req_kind = _effective_request_kind(modules, kind_mod.classify_row(c, req_row_eval, aliases=alias_map, proven_domain=opts.proven_domain, native_issue_syntax=request.native_issue_syntax), request, opts.proven_domain)
     cand_kinds = {idx: kind_mod.classify_row(c, e.row, aliases=alias_map, proven_domain=opts.proven_domain, native_issue_syntax=e.native_issue_syntax) for idx, e in enumerate(stream)}
     transfers = opts.transfers if opts.transfers is not None else moves.TransferMapResult(valid=True, transfers=(), errors=())
-    ctx = {
-        "opts": opts, "request": request, "direct_info": direct_info, "scoped_indices": scoped_indices,
-        "parent_witnesses": parent_witnesses, "locality_by_idx": locality_by_idx, "cand_kinds": cand_kinds,
-        "alias_map": alias_map, "resolved_project": resolved_project, "req_kind": req_kind, "req_auth": req_auth,
-        "req_path": req_path, "req_ver": req_ver, "transfers": transfers,
-        "eff_remotes": opts.effective_fetch_remotes or merged_ev.checkout_identities,
-        "verified_cands": verified_cands, "plan_indices": plan_indices, "plan_refsw": plan_refsw,
-        "owner_match": owner_match, "owner_hits": owner_hits,
-        "owner_invalid": owner_match is not None and opts.owner_validation is not None and not opts.owner_validation.valid,
-        "issue_blockers": issue_blockers, "issue_hits": issue_hits,
-        "req_row_eval": req_row_eval, "all_rows": tuple(e.row for e in stream),
-    }
+    ctx = {"opts": opts, "request": request, "direct_info": direct_info, "scoped_indices": scoped_indices, "parent_witnesses": parent_witnesses, "locality_by_idx": locality_by_idx, "cand_kinds": cand_kinds, "alias_map": alias_map, "resolved_project": resolved_project, "req_kind": req_kind, "req_auth": req_auth, "req_path": req_path, "req_ver": req_ver, "transfers": transfers, "eff_remotes": opts.effective_fetch_remotes or merged_ev.checkout_identities, "verified_cands": verified_cands, "plan_indices": plan_indices, "plan_refsw": plan_refsw, "owner_match": owner_match, "owner_hits": owner_hits, "owner_invalid": owner_match is not None and opts.owner_validation is not None and not opts.owner_validation.valid, "issue_blockers": issue_blockers, "issue_hits": issue_hits, "req_row_eval": req_row_eval, "all_rows": tuple(e.row for e in stream)}
     items = [_classify_stream_entry(modules, idx, entry, ctx) for idx, entry in enumerate(stream)]
-    return _finalize_snapshot(modules, request, resolved_project, manual_res, items, plan_refsw=plan_refsw, linked_issue=linked_issue, owner_match=owner_match, verified_cands=verified_cands, reader=opts.reader)
+    return _finalize_snapshot(modules, request, resolved_project, manual_res, items, plan_refsw=_sanitize_edge_result(modules, plan_refsw), linked_issue=_sanitize_edge_result(modules, linked_issue), owner_match=_sanitize_edge_result(modules, owner_match), verified_cands=verified_cands, reader=opts.reader)
 
 
 class ScopeBoundary:
