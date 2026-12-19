@@ -594,7 +594,7 @@ def plan_cmd(core, a):
     if a.operation == "close" and (not note or not note.isprintable()):
         core._action("give --note a single-line closing reason")
         return 1
-    closed_text = None
+    closed_text, close_deferred, close_warnings = None, False, []
     ps = core._sibling_module("orch_plan_state")
     try:
         os.stat(path)
@@ -620,7 +620,7 @@ def plan_cmd(core, a):
                 raw_plan = _read_plan(core, path, strict=True)
                 if not raw_plan["closed"]:
                     rec = ps.render_state_to_markdown(core, raw_plan, options=options)
-                    closed_text = rec["text"]
+                    closed_text, close_deferred, close_warnings = rec["text"], bool(rec["render_deferred"]), list(rec["warnings"])
             elif not plan["closed"]:
                 for row in rows:
                     if _state_kind(row["state"], options) != "done" or row["owner"] != "no":
@@ -629,6 +629,7 @@ def plan_cmd(core, a):
                             row["changes"]["state"] = ("dropped" if (a.outcome or DEFAULT_PLAN_CLOSE_OUTCOME) == "dropped" else
                                                        options["state_prefixes"]["done"][0])
                 closed_text = _write_items(core, plan, rows, core.get_now(a.now), options=options, close_note=note)
+                close_deferred = bool(plan.get("render_deferred"))
             core._retire_item_dispatches(path, {row["id"] for row in rows})
     except (OSError, UnicodeError):
         core._action("restore read and write access to the plan and its receipts")
@@ -636,7 +637,13 @@ def plan_cmd(core, a):
     except ValueError as exc:
         core._action(str(exc))
         return 1
-    if closed_text is not None:
+    for warning in close_warnings:
+        print(warning)
+    if close_deferred:
+        print(f"note: plan close committed in {os.path.basename(ps.state_path(path))}; Markdown render deferred")
+        core._action(f"run orch.py item sync {shlex.quote(path)} or repeat plan close to finish rendering")
+        return 0
+    if closed_text:
         core._sibling_module("orch_evidence_sink").put_text(
             core, assets, os.path.basename(path), closed_text, ledger_path=core.def_ledger(ap),
             checkout=os.path.expanduser(a.repo or "."),

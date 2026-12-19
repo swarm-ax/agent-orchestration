@@ -231,8 +231,8 @@ def validate_markers(plain, *, span=None, layout=None, check_bounds=False):
     if check_bounds or span is not None or layout is not None:
         if not span or not (span[0] < start < end < span[1]):
             return "invalid", "orch:items markers must be inside the Current state section"
-        if not layout or not (start < layout["start"] < layout["end"] <= end):
-            return "invalid", "orch:items markers must wrap the Items table"
+        if not layout or start + 1 != layout["start"] or end != layout["end"]:
+            return "invalid", "orch:items markers must wrap only the Items table (no prose or blank lines inside)"
     return "ok", (start, end)
 
 
@@ -629,13 +629,30 @@ def _table_diverged(plan_obj, prev_table_sha):
     return table_digest(actual) != prev_table_sha
 
 
+def _matches_pending_state_render(plan_obj, state):
+    if state.get("rendered_rev", state.get("rev")) == state.get("rev"):
+        return False
+    status, mspan = validate_markers(plan_obj["plain"], span=plan_obj.get("span"), layout=plan_obj.get("layout"), check_bounds=True)
+    if status == "invalid":
+        return False
+    actual = (
+        plan_obj["lines"][mspan[0] + 1 : mspan[1]] if status == "ok"
+        else plan_obj["lines"][plan_obj["layout"]["start"] : plan_obj["layout"]["end"]] if plan_obj.get("layout")
+        else None
+    )
+    if not actual:
+        return False
+    eol = next((chars for ln in actual if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
+    return table_digest(actual) == table_digest(_render_table_lines(state, eol=eol))
+
+
 def _require_reconciled(plan_obj, state):
     if state.get("markdown_diverged"):
         raise ValueError(
             f"plan {os.path.basename(plan_obj['path'])} was modified in markdown rollback mode; "
             "reconcile or re-import state.json before resuming json mode"
         )
-    if _table_diverged(plan_obj, state.get("last_rendered_table_sha256")):
+    if _table_diverged(plan_obj, state.get("last_rendered_table_sha256")) and not _matches_pending_state_render(plan_obj, state):
         raise ValueError(
             f"manual or rollback edit detected inside orch:items markers in {os.path.basename(plan_obj['path'])}; "
             "reconcile Markdown changes with state.json (use orch.py item to update items) before resuming json mode"
@@ -643,18 +660,8 @@ def _require_reconciled(plan_obj, state):
 
 
 def _render_loop(
-    core,
-    plan,
-    next_state,
-    warnings,
-    *,
-    prev_table_sha,
-    close_note=None,
-    update_closed=False,
-    stamp="",
-    max_retries=1,
-    _pre_render_hook=None,
-    _before_replace_hook=None,
+    core, plan, next_state, warnings, *, prev_table_sha, close_note=None, update_closed=False,
+    stamp="", max_retries=1, _pre_render_hook=None, _before_replace_hook=None,
 ):
     plans_mod = core._sibling_module("orch_plans")
     current = plan
@@ -662,7 +669,8 @@ def _render_loop(
         lines = current["lines"]
         start, end, marked = _table_region(current)
         cur_eol = next((chars for ln in lines if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
-        block = [ITEMS_START_MARKER + cur_eol] + _render_table_lines(next_state, eol=cur_eol) + [ITEMS_END_MARKER + cur_eol]
+        rendered_table = _render_table_lines(next_state, eol=cur_eol)
+        block = [ITEMS_START_MARKER + cur_eol] + rendered_table + [ITEMS_END_MARKER + cur_eol]
         if not marked and start and not lines[start - 1].endswith(("\n", "\r")):
             block = [cur_eol] + block
         result = lines[:start] + block + lines[end:]
@@ -684,24 +692,22 @@ def _render_loop(
             )
             if msg not in warnings:
                 warnings.append(msg)
-            return True, None
+            return True, None, None
         replace_hook = (lambda att=attempt: _before_replace_hook(att)) if _before_replace_hook is not None else None
         if _atomic_replace_checked(
             core, current["path"], "".join(result), mode=current.get("mode"),
             expected_bytes=expected_bytes, expected_stat=expected_stat, _before_replace_hook=replace_hook,
         ):
             plan["items_written"] = True
-            return False, "".join(result)
+            return False, "".join(result), table_digest(rendered_table)
         if attempt >= max_retries:
-            return True, None
+            return True, None, None
         current = plans_mod._read_plan(core, plan["path"], strict=True)
-    return True, None
+    return True, None, None
 
 
-def _record_rendered_digest(core, plan_path, state, eol="\n"):
-    updated = dict(state)
-    updated["last_rendered_table_sha256"] = table_digest(_render_table_lines(updated, eol=eol))
-    updated["rendered_rev"] = updated.get("rev", 1)
+def _record_rendered_digest(core, plan_path, state, rendered_sha):
+    updated = dict(state, last_rendered_table_sha256=rendered_sha, rendered_rev=state.get("rev", 1))
     save_state(core, plan_path, updated, expected_rev=state.get("rev"))
     return updated
 
@@ -749,14 +755,13 @@ def write_state_and_render(
             next_state.update(closed=True, close_note=close_note, closed_at=stamp)
         prev_table_sha = state.get("last_rendered_table_sha256")
         save_state(core, plan["path"], next_state, expected_rev=base_rev)
-        render_deferred, rendered_text = _render_loop(
+        render_deferred, rendered_text, rendered_sha = _render_loop(
             core, plan, next_state, warnings, prev_table_sha=prev_table_sha, close_note=close_note,
             update_closed=(reopen or close_note is not None), stamp=stamp, max_retries=max_retries,
             _pre_render_hook=_pre_render_hook, _before_replace_hook=_before_replace_hook,
         )
         if not render_deferred:
-            eol = next((chars for ln in plan["lines"] if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
-            next_state = _record_rendered_digest(core, plan["path"], next_state, eol=eol)
+            next_state = _record_rendered_digest(core, plan["path"], next_state, rendered_sha)
     if render_deferred and not any("orch:items markers" in w for w in warnings):
         warnings.append(
             f"note: Markdown re-render deferred for {os.path.basename(plan['path'])} because prose changed concurrently; "
@@ -779,12 +784,11 @@ def render_state_to_markdown(core, plan, *, options=None, max_retries=1):
         _require_reconciled(plan, state)
         _check_duplicate_ids(state.get("items") or [])
         warnings = []
-        render_deferred, rendered_text = _render_loop(
+        render_deferred, rendered_text, rendered_sha = _render_loop(
             core, plan, state, warnings, prev_table_sha=state.get("last_rendered_table_sha256"),
             close_note=state.get("close_note"), update_closed=True,
             stamp=state.get("closed_at") or "", max_retries=max_retries,
         )
         if not render_deferred:
-            eol = next((chars for ln in plan["lines"] if (chars := ln[len(ln.rstrip("\r\n")):])), "\n")
-            _record_rendered_digest(core, plan["path"], state, eol=eol)
+            _record_rendered_digest(core, plan["path"], state, rendered_sha)
         return {"render_deferred": render_deferred, "warnings": warnings, "text": rendered_text}
