@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  DEFAULT_SNAPSHOT_PATH,
   isHooksEnabled,
-  lifecycleSignature,
   MAX_PAYLOAD_BYTES,
   receiveLifecycleHook,
   resolveSnapshotPath,
@@ -12,6 +10,7 @@ import {
 import { handleLifecycleCliInput } from "./lifecycle-hook-cli.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
+const DEFAULT_SNAPSHOT_PATH = "state/lifecycle-snapshot.json";
 const signaturePattern = pythonRegex(String.raw`\Alf1:tool\.failure:[0-9a-f]{16}\Z`);
 
 void test("normalizes Claude hook payloads and tolerates unknown fields", () => {
@@ -132,12 +131,19 @@ void test("produces identical deterministic signatures across harnesses", () => 
   assert.equal(claude.ok, true);
   assert.equal(codex.ok, true);
   assert.equal(generic.ok, true);
+  const folded = receiveLifecycleHook(
+    {
+      event: "tool.failure",
+      session_id: "gen-8",
+      tool: "bash",
+      reason: "permission denied on port 42",
+    },
+    {},
+  );
+  assert.equal(folded.ok, true);
   assert.equal(claude.event.signature, codex.event.signature);
   assert.equal(codex.event.signature, generic.event.signature);
-  assert.equal(
-    claude.event.signature,
-    lifecycleSignature("tool.failure", "bash", "permission denied on port 42"),
-  );
+  assert.equal(claude.event.signature, folded.event.signature);
   assert.match(claude.event.signature, signaturePattern);
 });
 
@@ -233,14 +239,32 @@ void test("parses CLI flags and respects payload limits and hook helpers", () =>
     ["--harness", "generic", "--snapshot-path", "alt.json"],
     {},
   );
-  assert.equal(forced.ok, true);
-  assert.equal(forced.event.harness, "generic");
+  assert.equal("ok" in forced && forced.ok, true);
+  if ("ok" in forced && forced.ok) {
+    assert.equal(forced.event.harness, "generic");
+  }
+
+  const projected = handleLifecycleCliInput(
+    [
+      JSON.stringify({ event: "session.start", session_id: "c-1" }),
+      "{broken",
+      JSON.stringify({ event: "session.stop", session_id: "c-1" }),
+    ].join("\n"),
+    ["--project"],
+    {},
+  );
+  assert.equal("session_count" in projected && projected.session_count, 1);
+  if ("session_count" in projected) {
+    assert.equal(projected.event_count, 2);
+  }
 
   const oversized = handleLifecycleCliInput(
     "x".repeat(MAX_PAYLOAD_BYTES + 1),
     ["--snapshot-path", "alt.json"],
     {},
   );
-  assert.equal(oversized.ok, false);
-  assert.equal(oversized.fallback_path, "alt.json");
+  assert.equal("ok" in oversized && oversized.ok, false);
+  if ("ok" in oversized && !oversized.ok) {
+    assert.equal(oversized.fallback_path, "alt.json");
+  }
 });

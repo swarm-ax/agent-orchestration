@@ -7,16 +7,21 @@ import {
   resolveSnapshotPath,
 } from "./lifecycle-events.ts";
 import type {
+  LifecycleEvent,
   LifecycleHarness,
   LifecycleReceiveResult,
   ReceiveOptions,
 } from "./lifecycle-events.ts";
+import { projectLifecycle } from "./lifecycle-projection.ts";
+import type { LifecycleProjection } from "./lifecycle-projection.ts";
 
-function parseArgs(argv: readonly string[]): ReceiveOptions {
-  const options: ReceiveOptions = {};
+function parseArgs(argv: readonly string[]): ReceiveOptions & { project: boolean } {
+  const options: ReceiveOptions & { project: boolean } = { project: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--harness") {
+    if (arg === "--project") {
+      options.project = true;
+    } else if (arg === "--harness") {
       const next = argv[index + 1];
       if (next === "claude" || next === "codex" || next === "generic") {
         options.harness = next satisfies LifecycleHarness;
@@ -37,8 +42,19 @@ export function handleLifecycleCliInput(
   input: string,
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
-): LifecycleReceiveResult {
-  return receiveLifecycleHook(input, env, parseArgs(argv));
+): LifecycleReceiveResult | LifecycleProjection {
+  const options = parseArgs(argv);
+  if (options.project) {
+    const events: LifecycleEvent[] = [];
+    for (const line of input.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      const result = receiveLifecycleHook(trimmed, env, options);
+      if (result.ok) events.push(result.event);
+    }
+    return projectLifecycle(events);
+  }
+  return receiveLifecycleHook(input, env, options);
 }
 
 function readBoundedStdin(): string {
@@ -48,8 +64,8 @@ function readBoundedStdin(): string {
 
 if (import.meta.main) {
   const options = parseArgs(process.argv.slice(2));
-  const result: LifecycleReceiveResult = isHooksEnabled(process.env)
-    ? receiveLifecycleHook(readBoundedStdin(), process.env, options)
+  const output: LifecycleReceiveResult | LifecycleProjection = isHooksEnabled(process.env)
+    ? handleLifecycleCliInput(readBoundedStdin(), process.argv.slice(2), process.env)
     : {
         ok: false,
         status: "disabled",
@@ -58,5 +74,5 @@ if (import.meta.main) {
         fallback_mode: "snapshot",
         fallback_path: resolveSnapshotPath(process.env, options.snapshotPath),
       };
-  process.stdout.write(JSON.stringify(result) + "\n");
+  process.stdout.write(JSON.stringify(output) + "\n");
 }

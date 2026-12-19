@@ -45,7 +45,7 @@ export type ReceiveOptions = {
   snapshotPath?: string;
 };
 
-export const DEFAULT_SNAPSHOT_PATH = "state/lifecycle-snapshot.json";
+const DEFAULT_SNAPSHOT_PATH = "state/lifecycle-snapshot.json";
 export const MAX_PAYLOAD_BYTES = 65_536;
 
 const MAX_ID_LEN = 128;
@@ -191,7 +191,7 @@ function normalizeSignaturePart(value: string | null): string {
   return replacePattern(lowered, digitsRun, "#");
 }
 
-export function lifecycleSignature(
+function lifecycleSignature(
   kind: LifecycleKind,
   tool: string | null,
   reason: string | null,
