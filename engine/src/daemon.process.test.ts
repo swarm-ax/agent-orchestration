@@ -436,7 +436,7 @@ await test("source shutdown drains a keyed write despite SIGTERM", async (t) => 
   writeFileSync(
     bridge,
     readFileSync(bridge, "utf8").replace(
-      "reply = dispatch(raw, script, dispatcher)",
+      "reply = dispatch(raw, script, dispatcher, cwd=cwd)",
       `import socket
                 with socket.socket(socket.AF_UNIX) as gate:
                     gate.settimeout(10)
@@ -444,7 +444,7 @@ await test("source shutdown drains a keyed write despite SIGTERM", async (t) => 
                     assert not sys.stdin.buffer.read()
                     gate.sendall(b"draining")
                     gate.recv(1)
-                reply = dispatch(raw, script, dispatcher)`,
+                reply = dispatch(raw, script, dispatcher, cwd=cwd)`,
     ),
   );
   const child = start();

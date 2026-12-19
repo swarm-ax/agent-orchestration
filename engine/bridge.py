@@ -9,6 +9,63 @@ import signal
 import sys
 
 
+class _CwdError(OSError):
+    pass
+
+
+def _split_caller(raw_context):
+    context = json.loads(raw_context)
+    if not isinstance(context, dict):
+        return context, None
+    cwd = context.pop("cwd", None)
+    return (context if context else None), cwd
+
+
+def _run_in_cwd(cwd, fn):
+    if cwd is None:
+        return fn()
+    saved_fd = None
+    saved_path = None
+    try:
+        if hasattr(os, "fchdir"):
+            try:
+                saved_fd = os.open(".", os.O_RDONLY)
+            except OSError:
+                saved_path = os.getcwd()
+        else:
+            saved_path = os.getcwd()
+        try:
+            os.chdir(cwd)
+        except OSError as exc:
+            raise _CwdError() from exc
+        return fn()
+    finally:
+        try:
+            if saved_fd is not None:
+                os.fchdir(saved_fd)
+            elif saved_path is not None:
+                os.chdir(saved_path)
+        finally:
+            if saved_fd is not None:
+                os.close(saved_fd)
+
+
+def _cwd_error(request):
+    def error(req_id):
+        return {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32602, "message": "Invalid cwd"}}
+
+    if isinstance(request, list) and request:
+        responses = [
+            error(item.get("id") if isinstance(item, dict) else None)
+            for item in request
+            if not isinstance(item, dict) or "id" in item
+        ]
+        return responses or None
+    if isinstance(request, dict) and "id" not in request:
+        return None
+    return error(request.get("id") if isinstance(request, dict) else None)
+
+
 def finite_number(raw):
     value = float(raw)
     if not math.isfinite(value):
@@ -75,8 +132,9 @@ def main():
         dispatcher.core._ledger._direct_worker = True
         for line in sys.stdin.buffer:
             context, raw = line.split(b"\t", 1)
-            with dispatcher.caller(json.loads(context)):
-                reply = dispatch(raw, script, dispatcher)
+            caller, cwd = _split_caller(context)
+            with dispatcher.caller(caller):
+                reply = dispatch(raw, script, dispatcher, cwd=cwd)
             print(reply, flush=True)
         return
     reply = dispatch(sys.stdin.buffer.read(), script)
@@ -107,8 +165,9 @@ def run_group(groups, dispatcher, script, batch):
     with groups.group_transaction(), groups.tracking(dispatcher.core._ledger) as group:
         for line in batch:
             context, raw = line.split(b"\t", 1)
-            with dispatcher.caller(json.loads(context)):
-                responses.append(dispatch(raw, script, dispatcher, grouped=True))
+            caller, cwd = _split_caller(context)
+            with dispatcher.caller(caller):
+                responses.append(dispatch(raw, script, dispatcher, grouped=True, cwd=cwd))
         failed = group.sync()
     for response in responses:
         for item in response if isinstance(response, list) else [response] if response else []:
@@ -118,7 +177,7 @@ def run_group(groups, dispatcher, script, batch):
         yield encode_reply(response)
 
 
-def dispatch(raw, script, dispatcher=None, *, grouped=False):
+def dispatch(raw, script, dispatcher=None, *, grouped=False, cwd=None):
     try:
         document = raw.decode("utf-8")
         request = parse_request(document)
@@ -127,7 +186,10 @@ def dispatch(raw, script, dispatcher=None, *, grouped=False):
     else:
         if dispatcher is None:
             dispatcher = runpy.run_path(str(script))["_implementation"].command_dispatcher()
-        response = dispatcher.dispatch(request)
+        try:
+            response = _run_in_cwd(cwd, lambda: dispatcher.dispatch(request))
+        except _CwdError:
+            response = _cwd_error(request)
     return response if grouped else encode_reply(response)
 
 

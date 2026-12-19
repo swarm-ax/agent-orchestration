@@ -15,7 +15,7 @@ import {
   engineRoot,
   engineVersion,
 } from "./daemon-checkout.ts";
-import { frames, FrameOverflow, maxRequest, oversizeReply, validContext } from "./daemon-frames.ts";
+import * as df from "./daemon-frames.ts";
 import { assets, settings } from "./daemon-rpc.ts";
 import { workerProcess } from "./daemon-worker.ts";
 import { sqliteCode } from "./projection/sqlite.ts";
@@ -48,15 +48,12 @@ function frame(line: string): Frame {
 // Python and the loader read these only at startup.
 const startupOnly = ["LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONTZPATH"];
 function sameStartup(context: unknown): boolean {
-  return validContext(context) && startupOnly.every((key) => context.env[key] === process.env[key]);
+  return (
+    df.validContext(context) && startupOnly.every((key) => context.env[key] === process.env[key])
+  );
 }
 
-type ArgvTools = typeof import("./daemon-argv.ts");
-function matchesCaller(
-  request: Frame,
-  python: string | undefined,
-  validCwd: ArgvTools["validCwd"],
-): boolean {
+function matchesCaller(request: Frame, python: string | undefined): boolean {
   return (
     request.engine_version === engineVersion &&
     request.engine_id === engineId &&
@@ -67,7 +64,7 @@ function matchesCaller(
         python !== undefined &&
         request.python === python &&
         sameStartup(request.context))) &&
-    (request.cwd === undefined || validCwd(request.cwd)) &&
+    (request.cwd === undefined || df.validCwd(request.cwd)) &&
     (request.assets === undefined || request.assets === assets())
   );
 }
@@ -93,13 +90,20 @@ function responder(
   worker: ReturnType<typeof workerProcess>,
   timer: NodeJS.Timeout,
   events: EventBus,
-  argvTools: ArgvTools,
   dispatch: (line: string, batch: unknown) => Promise<string>,
 ): Respond {
   return async (line, context, skew = false, request = frame(line), signal, budget, socketCwd) => {
     const header = { jsonrpc: "2.0", id: request.id ?? null };
     if (skew)
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
+    if (Array.isArray(request) && request.length > 0) {
+      timer.refresh();
+      const reply = await df.dispatchBatch(line, request, context, socketCwd, dispatch);
+      events.committed(request, reply);
+      return reply;
+    }
+    if (request.cwd !== undefined && !df.validCwd(request.cwd))
+      return "id" in request ? df.invalidCwdReply(request.id) : "";
     if (request.jsonrpc === "2.0" && request.method === "daemon.events") {
       return "id" in request
         ? JSON.stringify({
@@ -128,9 +132,8 @@ function responder(
       };
       return "id" in request ? JSON.stringify({ ...header, result }) : "";
     }
-    const resolved = argvTools.canonicalizeLine(line, request, socketCwd, process.cwd());
-    if (resolved.error !== undefined) return resolved.error;
-    const reply = await dispatch(context + "\t" + resolved.line, request);
+    const callerCwd = df.validCwd(request.cwd) ? request.cwd : socketCwd;
+    const reply = await dispatch(df.withCwd(context, callerCwd) + "\t" + line, request);
     events.committed(request, reply);
     return reply;
   };
@@ -139,7 +142,6 @@ function responder(
 async function serve(
   socket: Socket,
   python: string | undefined,
-  argvTools: ArgvTools,
   currentEngine: () => boolean,
   respond: Respond,
 ) {
@@ -148,16 +150,16 @@ async function serve(
   let acknowledge = false;
   const closed = new AbortController();
   socket.once("close", () => closed.abort());
-  for await (const line of frames(socket, maxRequest)) {
+  for await (const line of df.frames(socket, df.maxRequest)) {
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;
-      if (!matchesCaller(request, python, argvTools.validCwd)) {
+      if (!matchesCaller(request, python)) {
         socket.end((await respond(line, "null", true, request)) + "\n");
         return;
       }
       context = JSON.stringify(request.context ?? null);
-      socketCwd = argvTools.validCwd(request.cwd) ? request.cwd : undefined;
+      socketCwd = df.validCwd(request.cwd) ? request.cwd : undefined;
     }
     const control = controlFrame(request);
     if (control) acknowledge = request.cwd !== undefined;
@@ -185,7 +187,6 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
       "Invalid idle seconds; action: set --idle-seconds or preferences.daemon.idle_exit_seconds to an integer from 1 to 2147483",
     );
   const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
-  const argvTools = await import("./daemon-argv.ts");
   const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
   const path = socketPath();
   const lock = new DatabaseSync(path + ".lock.sqlite");
@@ -211,7 +212,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     // Only the socket lock holder may retire a crashed instance's discovery file.
     for (const file of [runtime, runtime + ".tmp"])
       if (lstatSync(file, { throwIfNoEntry: false })) unlinkSync(file);
-    return await listen({ path, idle, runtime, events, argvTools, config, port });
+    return await listen({ path, idle, runtime, events, config, port });
   } finally {
     lock.close();
   }
@@ -279,7 +280,6 @@ type ListenArgs = {
   idle: number;
   runtime: string;
   events: EventBus;
-  argvTools: ArgvTools;
   config: { delay: number; durable: boolean };
   port?: number | undefined;
 };
@@ -342,7 +342,7 @@ async function runServer(
   clients: Set<Socket>,
   stop: () => void,
   signal: AbortSignal,
-  { path, idle, runtime, events, argvTools, port }: ListenArgs,
+  { path, idle, runtime, events, port }: ListenArgs,
 ) {
   let pending = 0;
   const timer = setTimeout(() => {
@@ -366,18 +366,16 @@ async function runServer(
     stop();
     return false;
   }
-  const respond = responder(path, dispatcher, timer, events, argvTools, dispatch);
+  const respond = responder(path, dispatcher, timer, events, dispatch);
   server.on("connection", (socket) => {
     clients.add(socket);
     socket.once("close", () => clients.delete(socket));
 
-    void serve(socket, dispatcher.python, argvTools, currentEngine, respond).catch(
-      (error: unknown) => {
-        if (error instanceof FrameOverflow) {
-          socket.end(oversizeReply);
-        } else socket.destroy();
-      },
-    );
+    void serve(socket, dispatcher.python, currentEngine, respond).catch((error: unknown) => {
+      if (error instanceof df.FrameOverflow) {
+        socket.end(df.oversizeReply);
+      } else socket.destroy();
+    });
   });
   try {
     await once(dispatcher.child, "spawn");

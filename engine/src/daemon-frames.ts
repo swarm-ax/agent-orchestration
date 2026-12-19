@@ -34,6 +34,60 @@ export async function* frames(input: Readable, limit = Infinity): AsyncGenerator
   }
 }
 
+export function validCwd(value: unknown): value is string {
+  return (
+    typeof value === "string" && value.length > 0 && value.startsWith("/") && !value.includes("\0")
+  );
+}
+
+export function invalidCwdReply(id: unknown): string {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id: id ?? null,
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+}
+
+export function withCwd(context: string, cwd: string | undefined): string {
+  if (cwd === undefined) return context;
+  if (context === "null") return JSON.stringify({ cwd });
+  return context.slice(0, -1) + ',"cwd":' + JSON.stringify(cwd) + "}";
+}
+
+export async function dispatchBatch(
+  line: string,
+  items: unknown[],
+  context: string,
+  socketCwd: string | undefined,
+  dispatch: (line: string, batch: unknown) => Promise<string>,
+): Promise<string> {
+  const cwds: (string | undefined)[] = [];
+  let hasInvalid = false;
+  let mixed = false;
+  for (const item of items) {
+    const rec = record(item) ? item : undefined;
+    if (rec?.cwd !== undefined && !validCwd(rec.cwd)) {
+      hasInvalid = true;
+      cwds.push(undefined);
+      continue;
+    }
+    const itemCwd = rec && validCwd(rec.cwd) ? rec.cwd : socketCwd;
+    if (cwds.length > 0 && itemCwd !== cwds[0]) mixed = true;
+    cwds.push(itemCwd);
+  }
+  if (!hasInvalid && !mixed) return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  const replies = await Promise.all(
+    items.map(async (item, i) => {
+      const rec = record(item) ? item : undefined;
+      if (rec?.cwd !== undefined && !validCwd(rec.cwd))
+        return "id" in rec ? invalidCwdReply(rec.id) : "";
+      return dispatch(withCwd(context, cwds[i]) + "\t" + JSON.stringify(item), item);
+    }),
+  );
+  const out = replies.filter((reply) => reply !== "");
+  return out.length === 0 ? "" : "[" + out.join(",") + "]";
+}
+
 export function validContext(
   value: unknown,
 ): value is { env: Record<string, unknown>; umask: number } {

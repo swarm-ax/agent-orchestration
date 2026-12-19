@@ -296,3 +296,17 @@ await test("repo and kind buckets wake only matching subscribers and preserve wi
   assert.equal(bus.waiterCount, 0);
   assert.equal(bus.repoBucketCount, 0);
 });
+
+await test("draining 1024 distinct-kind waiters in one repo cleans up all buckets", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bus = new EventBus(16);
+  const pending = Array.from({ length: 1024 }, (_, i) =>
+    bus.read({ since_seq: 0, repo: "single", kinds: [`k-${i}`], wait_ms: 4000 }),
+  );
+  assert.equal(bus.waiterCount, 1024);
+  assert.equal(bus.repoBucketCount, 1);
+  bus.close();
+  await Promise.all(pending);
+  assert.equal(bus.waiterCount, 0);
+  assert.equal(bus.repoBucketCount, 0);
+});

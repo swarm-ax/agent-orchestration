@@ -46,6 +46,7 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
       status: number | undefined;
       body: string;
       connection: string | undefined;
+      keepAlive: string | string[] | undefined;
       localPort: number | undefined;
     }>((resolve, reject) => {
       const req = request(
@@ -71,6 +72,7 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
               status: res.statusCode,
               body,
               connection: res.headers.connection,
+              keepAlive: res.headers["keep-alive"],
               localPort,
             }),
           );
@@ -80,7 +82,7 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
       req.once("error", reject);
       req.end(raw);
     });
-  const write = (id: number, ref: string, key: string, cwd?: string) =>
+  const write = (id: number, repo: string, ref: string, key: string, cwd?: string) =>
     JSON.stringify({
       ...(JSON.parse(mutation("rel.jsonl")) as object),
       id,
@@ -90,6 +92,8 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
         argv: [
           "--ledger",
           "rel.jsonl",
+          "--repo",
+          repo,
           "--ref",
           ref,
           "--complexity",
@@ -107,30 +111,108 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
         ],
       },
     });
-  const first = await postKeepAlive(write(1, "ref-a", "ka-a", wtA));
+  const first = await postKeepAlive(write(1, "repo-a", "ref-a", "ka-a", wtA));
   assert.equal(first.status, 200);
-  assert.notEqual(first.connection, "close");
-  const second = await postKeepAlive(write(2, "ref-b", "ka-b", wtB));
+  assert.ok(first.body.includes('"status":0'), first.body);
+  assert.equal(first.connection, "keep-alive");
+  assert.equal(first.keepAlive, "timeout=5");
+  const second = await postKeepAlive(write(2, "repo-b", "ref-b", "ka-b", wtB));
   assert.equal(second.status, 200);
+  assert.ok(second.body.includes('"status":0'), second.body);
+  assert.equal(second.connection, "keep-alive");
+  assert.equal(second.keepAlive, "timeout=5");
   assert.equal(second.localPort, first.localPort);
-  const third = await postKeepAlive(write(3, "ref-daemon", "ka-d"));
+  const third = await postKeepAlive(write(3, "repo-d", "ref-daemon", "ka-d"));
   assert.equal(third.status, 200);
+  assert.ok(third.body.includes('"status":0'), third.body);
+  assert.equal(third.connection, "keep-alive");
   assert.equal(third.localPort, first.localPort);
   assert.ok(readFileSync(wtA + "/rel.jsonl", "utf8").includes("ref-a"));
   assert.ok(!readFileSync(wtA + "/rel.jsonl", "utf8").includes("ref-b"));
   assert.ok(readFileSync(wtB + "/rel.jsonl", "utf8").includes("ref-b"));
   assert.ok(readFileSync(daemonDir + "/rel.jsonl", "utf8").includes("ref-daemon"));
   assert.ok(!readFileSync(daemonDir + "/rel.jsonl", "utf8").includes("ref-a"));
+
+  // Uniform cwd validation: single relative cwd, daemon.health relative cwd, and mixed batch.
+  const badSingle = await postKeepAlive(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 10,
+      method: "query",
+      cwd: "relative/path",
+      params: { command: "severity" },
+    }),
+  );
+  assert.equal(badSingle.status, 200);
+  assert.deepEqual(JSON.parse(badSingle.body), {
+    jsonrpc: "2.0",
+    id: 10,
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+  const badHealth = await postKeepAlive(
+    JSON.stringify({ jsonrpc: "2.0", id: 11, method: "daemon.health", cwd: "relative/path" }),
+  );
+  assert.equal(badHealth.status, 200);
+  assert.deepEqual(JSON.parse(badHealth.body), {
+    jsonrpc: "2.0",
+    id: 11,
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+  const mixedBatch = await postKeepAlive(
+    JSON.stringify([
+      { jsonrpc: "2.0", id: 12, method: "query", params: { command: "severity" } },
+      {
+        jsonrpc: "2.0",
+        id: 13,
+        method: "query",
+        cwd: "relative/path",
+        params: { command: "severity" },
+      },
+      {
+        jsonrpc: "2.0",
+        id: 14,
+        method: "query",
+        cwd: wtB,
+        params: { command: "history", argv: ["--ledger", "rel.jsonl"] },
+      },
+    ]),
+  );
+  assert.equal(mixedBatch.status, 200);
+  const batchReplies = JSON.parse(mixedBatch.body) as {
+    id: number;
+    result?: { status: number; stdout: string };
+    error?: { code: number; message: string };
+  }[];
+  const [firstReply, secondReply, thirdReply] = batchReplies;
+  assert.ok(firstReply !== undefined && thirdReply !== undefined);
+  assert.equal(batchReplies.length, 3);
+  assert.equal(firstReply.id, 12);
+  assert.equal(firstReply.result?.status, 0);
+  assert.deepEqual(secondReply, {
+    jsonrpc: "2.0",
+    id: 13,
+    error: { code: -32602, message: "Invalid cwd" },
+  });
+  assert.equal(thirdReply.id, 14);
+  assert.ok(thirdReply.result?.stdout.includes("ref-b") === true);
+
   const closedByClient = await postKeepAlive(query(4), { Connection: "close" });
   assert.equal(closedByClient.status, 200);
   assert.equal(closedByClient.connection, "close");
-  // Leave an idle keep-alive socket open and verify shutdown completes promptly.
+  // Leave an idle keep-alive socket open and verify shutdown completes well before keepAliveTimeout (5000ms).
   const idle = await postKeepAlive(query(5));
   assert.equal(idle.status, 200);
-  assert.notEqual(idle.connection, "close");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  assert.equal(idle.connection, "keep-alive");
+  assert.equal(idle.keepAlive, "timeout=5");
+  const stopStarted = performance.now();
+  const closed = once(child, "close", { signal: AbortSignal.timeout(2000) });
   child.kill("SIGTERM");
   await closed;
+  const elapsedMs = performance.now() - stopStarted;
+  assert.ok(
+    elapsedMs < 2000,
+    `expected shutdown well below 5000ms keepAliveTimeout, got ${elapsedMs}ms`,
+  );
   assert.equal(child.exitCode, 0, child.errors);
   assert.ok(!existsSync(runtimePath(socketPath())));
 });

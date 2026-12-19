@@ -78,7 +78,7 @@ function expectsReply(item: unknown) {
   return !record(item) || "id" in item || item.jsonrpc !== "2.0" || typeof item.method !== "string";
 }
 
-export const defaultMaxWaiters = 1024;
+const defaultMaxWaiters = 1024;
 const maxWaitersLimit = 65536;
 
 export function parseMaxWaiters(raw: string | undefined): number {
@@ -91,9 +91,14 @@ export function parseMaxWaiters(raw: string | undefined): number {
   return Number(raw);
 }
 
+type BucketRef = {
+  set: Set<Waiter>;
+  kind: string | undefined;
+};
+
 type Waiter = {
   wake: (event?: Event) => void;
-  buckets: Set<Waiter>[];
+  buckets: BucketRef[];
 };
 
 type KindBuckets = {
@@ -117,14 +122,7 @@ function addToBucket(repoBuckets: KindBuckets, kind: string | undefined, waiter:
     }
   }
   bucket.add(waiter);
-  waiter.buckets.push(bucket);
-}
-
-function pruneKindBuckets(buckets: KindBuckets): boolean {
-  for (const [kind, set] of buckets.byKind) {
-    if (set.size === 0) buckets.byKind.delete(kind);
-  }
-  return buckets.any.size === 0 && buckets.byKind.size === 0;
+  waiter.buckets.push({ set: bucket, kind });
 }
 
 export class EventBus {
@@ -179,13 +177,20 @@ export class EventBus {
 
   private removeWaiter(repo: string | null | undefined, waiter: Waiter): void {
     this.waiters.delete(waiter);
-    for (const bucket of waiter.buckets) bucket.delete(waiter);
+    const repoBuckets = this.repoBuckets(repo, false);
+    for (const ref of waiter.buckets) {
+      ref.set.delete(waiter);
+      if (ref.kind !== undefined && ref.set.size === 0 && repoBuckets)
+        repoBuckets.byKind.delete(ref.kind);
+    }
     waiter.buckets.length = 0;
-    if (typeof repo === "string") {
-      const bucket = this.byRepo.get(repo);
-      if (bucket && pruneKindBuckets(bucket)) this.byRepo.delete(repo);
-    } else if (repo === null) pruneKindBuckets(this.nullRepo);
-    else pruneKindBuckets(this.anyRepo);
+    if (
+      typeof repo === "string" &&
+      repoBuckets &&
+      repoBuckets.any.size === 0 &&
+      repoBuckets.byKind.size === 0
+    )
+      this.byRepo.delete(repo);
   }
 
   private notifyBuckets(buckets: KindBuckets | undefined, event: Event): void {
