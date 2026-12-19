@@ -89,9 +89,7 @@ class ConfidenceSequence:
 
     def update(self, y: float) -> tuple[float, float]:
         val = _num(y, "y", 0.0, 1.0)
-        mu_prev = (0.5 + self.sum_y) / (self.n + 1)
-        var_prev = (0.25 + self.sum_sq_dev) / (self.n + 1)
-        t = self.n + 1
+        mu_prev, var_prev, t = (0.5 + self.sum_y) / (self.n + 1), (0.25 + self.sum_sq_dev) / (self.n + 1), self.n + 1
         log_term = math.log(2.0 / self.alpha)
         lam = min(0.5, math.sqrt(2.0 * log_term / (var_prev * t * math.log(t + 1.0))))
         self.n, self.sum_y = t, self.sum_y + val
@@ -160,11 +158,7 @@ class PairedLossEProcess:
         self.rollback_cycles, self.n_since_rollback = self.rollback_cycles + 1, 0
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "etas": list(self.etas), "rollback_threshold": self.rollback_threshold, "n": self.n, "n_used": self.n_used,
-            "n_since_rollback": self.n_since_rollback, "rollback_cycles": self.rollback_cycles,
-            "log_wealth": list(self.log_wealth), "sr_log_r": list(self.sr_log_r),
-        }
+        return {"etas": list(self.etas), "rollback_threshold": self.rollback_threshold, "n": self.n, "n_used": self.n_used, "n_since_rollback": self.n_since_rollback, "rollback_cycles": self.rollback_cycles, "log_wealth": list(self.log_wealth), "sr_log_r": list(self.sr_log_r)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PairedLossEProcess:
@@ -193,12 +187,7 @@ def global_e_value(e_values: Iterable[float]) -> float:
             raise ValueError(f"e_value out of float range: {val!r}") from exc
     if not vals:
         return 1.0
-    if any(math.isinf(v) for v in vals):
-        return float("inf")
-    try:
-        return math.fsum(vals) / len(vals)
-    except OverflowError:
-        return float(sum((Fraction(v) for v in vals), Fraction(0)) / len(vals))
+    return float("inf") if any(math.isinf(v) for v in vals) else float(sum((Fraction(v) for v in vals), Fraction(0)) / len(vals))
 
 
 class PageCUSUM:
@@ -280,15 +269,13 @@ class BettingSREDetector:
     """Kelly-grid SR e-detector; change_point is profile-MLE k* = argmax_{1<=k<=t} max_j prod_{s=k}^t e_s^(j)."""
 
     def __init__(self, theta0: float, fractions: Sequence[float] = DEFAULT_KELLY_FRACTIONS, threshold: float = DEFAULT_SR_THRESHOLD) -> None:
-        self.theta0 = _num(theta0, "theta0", 0.0, 1.0, strict=True)
-        self.fractions = _open_tuple(fractions, "fractions")
+        self.theta0, self.fractions = _num(theta0, "theta0", 0.0, 1.0, strict=True), _open_tuple(fractions, "fractions")
         self.threshold = _num(threshold, "threshold", 0.0, strict=True)
         self.etas = tuple(min(0.8 / self.theta0, f / max(self.theta0, 0.25)) for f in self.fractions)
         self.n, self.sr_log_r, self.cusum = 0, [None] * len(self.etas), PageCUSUM(arms=len(self.etas))
 
     def update(self, z: float, ts: Any = None) -> float:
-        zv = _num(z, "z", 0.0, 1.0)
-        step_ts = _ts(self.n + 1 if ts is None else ts)
+        zv, step_ts = _num(z, "z", 0.0, 1.0), _ts(self.n + 1 if ts is None else ts)
         log_factors = [math.log1p(eta * (zv - self.theta0)) for eta in self.etas]
         self.cusum.update(log_factors, step_ts)
         _advance_sr(self.sr_log_r, log_factors)
@@ -361,6 +348,11 @@ def _kaplan_meier_exact(times: list[float], grouped: dict[float, tuple[list[floa
     return (times[-1], True)
 
 
+def _sum_bounds(ws: list[float]) -> tuple[float, float]:
+    val = math.fsum(ws)
+    return (val, val) if len(ws) <= 1 else (0.0 if val <= 0.0 else math.nextafter(val, 0.0), math.nextafter(val, math.inf))
+
+
 def kaplan_meier_median(observations: Iterable[tuple[float, bool, float]]) -> tuple[float | None, bool]:
     """Weighted Kaplan-Meier censored median returning (median, is_censored)."""
     grouped: dict[float, tuple[list[float], list[float]]] = {}
@@ -374,23 +366,30 @@ def kaplan_meier_median(observations: Iterable[tuple[float, bool, float]]) -> tu
         return (None, False)
     times = sorted(grouped)
     try:
-        events = [math.fsum(grouped[t][0]) for t in times]
-        acc, comp, at_risk = 0.0, 0.0, [0.0] * len(times)
-        for i in range(len(times) - 1, -1, -1):
-            w = math.fsum(grouped[times[i]][0] + grouped[times[i]][1])
-            s = acc + w
-            if not math.isfinite(s):
-                return _kaplan_meier_exact(times, grouped)
-            comp += (acc - s) + w if abs(acc) >= abs(w) else (w - s) + acc
-            acc, at_risk[i] = s, s + comp
+        ev_bounds = [_sum_bounds(grouped[t][0]) for t in times]
+        tot_bounds = [_sum_bounds(grouped[t][0] + grouped[t][1]) for t in times]
     except OverflowError:
         return _kaplan_meier_exact(times, grouped)
-    surv = 1.0
-    for i, t in enumerate(times):
-        if events[i] > 0.0 and at_risk[i] > 0.0:
-            surv *= max(0.0, 1.0 - events[i] / at_risk[i])
-        if abs(surv - 0.5) <= 1e-9:
+    r_lo_list, r_hi_list, lo, hi = [0.0] * len(times), [0.0] * len(times), 0.0, 0.0
+    for i in range(len(times) - 1, -1, -1):
+        w_lo, w_hi = tot_bounds[i]
+        lo = w_lo if lo == 0.0 else math.nextafter(lo + w_lo, 0.0)
+        hi = w_hi if hi == 0.0 else math.nextafter(hi + w_hi, math.inf)
+        if not math.isfinite(hi) or lo <= 0.0:
             return _kaplan_meier_exact(times, grouped)
-        if surv < 0.5:
+        r_lo_list[i], r_hi_list[i] = lo, hi
+    surv_lo = surv_hi = 1.0
+    for i, t in enumerate(times):
+        d_lo, d_hi = ev_bounds[i]
+        if d_hi > 0.0:
+            q_hi = math.nextafter(d_hi / r_lo_list[i], math.inf)
+            q_lo = 0.0 if d_lo <= 0.0 else math.nextafter(d_lo / r_hi_list[i], 0.0)
+            f_lo = 0.0 if q_hi >= 1.0 else math.nextafter(1.0 - q_hi, 0.0)
+            f_hi = min(1.0, math.nextafter(1.0 - q_lo, math.inf))
+            surv_lo = 0.0 if surv_lo * f_lo <= 0.0 else math.nextafter(surv_lo * f_lo, 0.0)
+            surv_hi = min(1.0, math.nextafter(surv_hi * f_hi, math.inf))
+        if surv_hi < 0.5:
             return (t, False)
+        if surv_lo <= 0.5:
+            return _kaplan_meier_exact(times, grouped)
     return (times[-1], True)

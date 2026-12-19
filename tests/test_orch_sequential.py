@@ -489,8 +489,11 @@ class TestEdgeCasesAndPurity(unittest.TestCase):
         self.assertEqual((diff_zero.n, diff_zero.n_used), (1, 1))
 
     def test_global_e_value_overflow_and_subnormal_safety(self) -> None:
+        self.assertEqual(seq.global_e_value([0.1, 0.1, 0.1]), 0.1)
+        self.assertEqual(seq.global_e_value([0.1] * 5000), 0.1)
         self.assertEqual(seq.global_e_value([1e-323, 2.5e-323]), 2e-323)
         self.assertEqual(seq.global_e_value([1e308, 1e308]), 1e308)
+        self.assertEqual(seq.global_e_value([1e308, 5e-324]), 5e307)
         self.assertEqual(seq.global_e_value([5e-324, 5e-324]), 5e-324)
         self.assertEqual(seq.global_e_value([0.0, 0.0]), 0.0)
         self.assertTrue(math.isinf(seq.global_e_value([float("inf"), 1.0])))
@@ -551,6 +554,16 @@ class TestEdgeCasesAndPurity(unittest.TestCase):
         self.assertEqual(seq.kaplan_meier_median([(1.0, True, 0.5 - 1e-13), (2.0, False, 0.5 + 1e-13)]), (2.0, True))
         self.assertEqual(seq.kaplan_meier_median([(5.0, False, 1.0), (12.0, False, 2.0)]), (12.0, True))
         self.assertEqual(seq.kaplan_meier_median([(10.0, True, 1.0), (10.0, False, 1.0), (20.0, True, 1.0)]), (20.0, False))
+
+        max_f = sys.float_info.max
+        a_w, c_w = 1.25 * (2.0**1023), 2.0**968
+        obs_overflow = [(1.0, True, a_w)] + [(float(i), False, c_w) for i in range(2, 10)] + [(10.0, False, max_f - a_w)]
+        self.assertEqual(seq.kaplan_meier_median(obs_overflow), (1.0, False))
+
+        base = float(2**55)
+        obs_stall = [(0.0, True, base - 64.0)] + [(float(i), True, 1.0) for i in range(1, 201)] + [(1000.0, False, base + 64.0)]
+        self.assertEqual(seq.kaplan_meier_median(obs_stall), (164.0, False))
+
         for bad_obs in (1, 0, float("nan"), "yes", None):
             with self.assertRaises(ValueError):
                 seq.kaplan_meier_median([(1.0, bad_obs, 1.0)])
