@@ -140,6 +140,34 @@ def _read_forge_cache(core, path):
         return {}
 
 
+def _merge_forge_cache(core, latest, before, updated, wanted):
+    """Merge per-repo changes from updated onto latest without clobbering concurrent writes."""
+    merged = dict(latest)
+    for repo in wanted:
+        if repo not in updated:
+            if not core._map(before.get(repo)):
+                continue
+            if repo in latest and latest[repo] == before.get(repo):
+                merged.pop(repo, None)
+            continue
+        new_entries = core._map(updated.get(repo))
+        old_entries = core._map(before.get(repo))
+        cur_entries = dict(core._map(latest.get(repo)))
+        changed = False
+        for num, entry in new_entries.items():
+            if entry == old_entries.get(num):
+                continue
+            cur_entry = core._map(cur_entries.get(num))
+            entry_ts = core._ts(core._map(entry), require_offset=True)
+            cur_ts = core._ts(cur_entry, require_offset=True)
+            if cur_ts is None or (entry_ts is not None and entry_ts >= cur_ts):
+                cur_entries[num] = entry
+                changed = True
+        if changed or (repo not in latest and new_entries):
+            merged[repo] = cur_entries if changed else dict(new_entries)
+    return merged
+
+
 def _forge_states(core, wanted, options, ap, now):
     if not wanted:
         return {}
@@ -149,13 +177,17 @@ def _forge_states(core, wanted, options, ap, now):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with core._file_lock(path + ".lock"):
                 cache = _read_forge_cache(core, path)
-                states, updated = _forge_lookup(core, wanted, options, cache, now)
-                if updated != cache:
-                    with suppress(OSError):
-                        core._atomic_text(path, json.dumps(updated) + "\n")
-                return states
         except OSError:  # Use the forge without a cache when the local cache is unwritable.
-            pass
+            return _forge_lookup(core, wanted, options, {}, now)[0]
+        states, updated = _forge_lookup(core, wanted, options, cache, now)
+        if updated != cache:
+            with suppress(OSError):
+                with core._file_lock(path + ".lock"):
+                    latest = _read_forge_cache(core, path)
+                    merged = _merge_forge_cache(core, latest, cache, updated, wanted)
+                    if merged != latest:
+                        core._atomic_text(path, json.dumps(merged) + "\n")
+        return states
     return _forge_lookup(core, wanted, options, {}, now)[0]
 
 

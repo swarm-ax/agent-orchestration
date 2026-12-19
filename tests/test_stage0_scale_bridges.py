@@ -1,0 +1,243 @@
+"""Regression tests for Stage 0 Python scale bridges (Part of #1139)."""
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from tests._isolation import isolate_module
+from tests._orch_test_support import _write, orch
+
+import orch_decisions
+import orch_item_refs
+import orch_quota_probes
+
+setUpModule = isolate_module
+
+
+def _codex_event(ts_dt, used_percent, reset_dt, window_minutes=300):
+    return json.dumps({
+        "timestamp": ts_dt.isoformat(),
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "primary": {
+                    "used_percent": used_percent,
+                    "resets_at": reset_dt.timestamp(),
+                    "window_minutes": window_minutes,
+                }
+            },
+        },
+    })
+
+
+def _noise_line(size=200):
+    return json.dumps({"payload": {"type": "message", "text": "x" * size}})
+
+
+class TestBridge1ProbeCodexTailSeek(unittest.TestCase):
+    def _day_dir(self, home, dt):
+        d = os.path.join(home, "sessions", f"{dt.year:04d}", f"{dt.month:02d}", f"{dt.day:02d}")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def test_skips_older_files_past_mtime_cutoff(self):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+        reset = now + timedelta(hours=2)
+        with tempfile.TemporaryDirectory() as home:
+            day = self._day_dir(home, now)
+            newest = os.path.join(day, "rollout-newest.jsonl")
+            older = os.path.join(day, "rollout-older.jsonl")
+            _write(newest, _codex_event(now - timedelta(minutes=2), 42, reset) + "\n")
+            _write(older, _codex_event(now - timedelta(minutes=10), 11, reset) + "\n")
+            os.utime(newest, (now.timestamp(), now.timestamp()))
+            old_ts = (now - timedelta(minutes=10)).timestamp()
+            os.utime(older, (old_ts, old_ts))
+
+            opened = []
+            real_open = open
+
+            def tracking_open(path, *args, **kwargs):
+                if os.path.basename(str(path)).startswith("rollout-"):
+                    opened.append(os.path.basename(str(path)))
+                return real_open(path, *args, **kwargs)
+
+            with mock.patch("builtins.open", side_effect=tracking_open):
+                sample, err = orch_quota_probes.probe_codex(orch, {"codex_home": home}, now)
+
+            self.assertIsNone(err)
+            self.assertEqual(sample["used_percent"], 42)
+            self.assertEqual(opened, ["rollout-newest.jsonl"])
+
+    def test_line_split_across_64k_boundary(self):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+        reset = now + timedelta(hours=2)
+        with tempfile.TemporaryDirectory() as home:
+            day = self._day_dir(home, now)
+            path = os.path.join(day, "rollout-boundary.jsonl")
+            event = _codex_event(now - timedelta(minutes=1), 67, reset) + "\n"
+            # Place trailing noise so the event straddles the 65536-byte offset from EOF.
+            tail = (_noise_line(500) + "\n") * 120
+            self.assertGreater(len(tail), 64000)
+            self.assertLess(len(tail), 65536)
+            _write(path, _noise_line(200) + "\n" + event + tail)
+
+            sample, err = orch_quota_probes.probe_codex(orch, {"codex_home": home}, now)
+            self.assertIsNone(err)
+            self.assertEqual(sample["used_percent"], 67)
+
+    def test_event_before_final_64k_chunk(self):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+        reset = now + timedelta(hours=2)
+        with tempfile.TemporaryDirectory() as home:
+            day = self._day_dir(home, now)
+            path = os.path.join(day, "rollout-deep.jsonl")
+            event = _codex_event(now - timedelta(minutes=5), 33, reset) + "\n"
+            tail = (_noise_line(1000) + "\n") * 80  # > 80 KB of trailing noise
+            _write(path, event + tail)
+
+            sample, err = orch_quota_probes.probe_codex(orch, {"codex_home": home}, now)
+            self.assertIsNone(err)
+            self.assertEqual(sample["used_percent"], 33)
+
+    def test_empty_and_expired_cases(self):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as home:
+            day = self._day_dir(home, now)
+            empty = os.path.join(day, "rollout-empty.jsonl")
+            _write(empty, _noise_line(100) + "\n")
+            sample, err = orch_quota_probes.probe_codex(orch, {"codex_home": home}, now)
+            self.assertIsNone(sample)
+            self.assertIn("no active rate-limit window", err)
+
+            expired = os.path.join(day, "rollout-expired.jsonl")
+            _write(expired, _codex_event(now - timedelta(hours=2), 99, now - timedelta(minutes=5)) + "\n")
+            os.utime(expired, (now.timestamp(), now.timestamp()))
+            sample, err = orch_quota_probes.probe_codex(orch, {"codex_home": home}, now)
+            self.assertIsNone(err)
+            self.assertEqual(sample, {"used_percent": 0, "window": "reset", "resets_at": None})
+
+
+class TestBridge2ForgeStatesLockRelease(unittest.TestCase):
+    def test_lock_released_during_lookup_and_merges_concurrent_repo(self):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+        options = {"forge_cache_ttl_seconds": 300, "forge_batch_size": 25, "forge_timeout_seconds": 15}
+        with tempfile.TemporaryDirectory() as tmp:
+            ap = os.path.join(tmp, "assets.yaml")
+            _write(ap, "")
+            cache_path = os.path.join(tmp, ".forge-states.json")
+            lock_path = cache_path + ".lock"
+            initial = {
+                "org/repo-a": {"1": {"state": "open", "ts": (now - timedelta(hours=2)).isoformat()}},
+            }
+            _write(cache_path, json.dumps(initial) + "\n")
+
+            lock_acquired_during_lookup = []
+
+            def fake_lookup(core, wanted, opts, cache, ts):
+                with core._file_lock(lock_path, blocking=False) as acquired:
+                    lock_acquired_during_lookup.append(acquired)
+                    # Simulate another process writing org/repo-b while we fetch org/repo-a.
+                    concurrent = dict(orch_item_refs._read_forge_cache(core, cache_path))
+                    concurrent["org/repo-b"] = {"99": {"state": "merged", "ts": ts.isoformat()}}
+                    core._atomic_text(cache_path, json.dumps(concurrent) + "\n")
+                updated = {
+                    **cache,
+                    "org/repo-a": {"1": {"state": "closed", "ts": ts.isoformat()}},
+                }
+                return {("org/repo-a", 1): "closed"}, updated
+
+            with mock.patch.object(orch_item_refs, "_forge_lookup", side_effect=fake_lookup):
+                states = orch_item_refs._forge_states(orch, {"org/repo-a": {1}}, options, ap, now)
+
+            self.assertEqual(lock_acquired_during_lookup, [True])
+            self.assertEqual(states, {("org/repo-a", 1): "closed"})
+            with open(cache_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved["org/repo-a"]["1"]["state"], "closed")
+            self.assertEqual(saved["org/repo-b"]["99"]["state"], "merged")
+
+    def test_preserves_fresher_entry_for_same_repo_item(self):
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc)
+        fresher = now + timedelta(seconds=30)
+        options = {"forge_cache_ttl_seconds": 300, "forge_batch_size": 25, "forge_timeout_seconds": 15}
+        with tempfile.TemporaryDirectory() as tmp:
+            ap = os.path.join(tmp, "assets.yaml")
+            _write(ap, "")
+            cache_path = os.path.join(tmp, ".forge-states.json")
+            _write(cache_path, "{}\n")
+
+            def fake_lookup(core, wanted, opts, cache, ts):
+                concurrent = {"org/repo-a": {"1": {"state": "merged", "ts": fresher.isoformat()}}}
+                core._atomic_text(cache_path, json.dumps(concurrent) + "\n")
+                updated = {"org/repo-a": {"1": {"state": "open", "ts": ts.isoformat()}}}
+                return {("org/repo-a", 1): "open"}, updated
+
+            with mock.patch.object(orch_item_refs, "_forge_lookup", side_effect=fake_lookup):
+                orch_item_refs._forge_states(orch, {"org/repo-a": {1}}, options, ap, now)
+
+            with open(cache_path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            self.assertEqual(saved["org/repo-a"]["1"]["state"], "merged")
+            self.assertEqual(saved["org/repo-a"]["1"]["ts"], fresher.isoformat())
+
+
+class TestBridge4DecisionRowsStatCache(unittest.TestCase):
+    def setUp(self):
+        orch_decisions._DECISION_PLAN_CACHE.clear()
+
+    def tearDown(self):
+        orch_decisions._DECISION_PLAN_CACHE.clear()
+
+    def test_skips_unchanged_non_plan_and_reparses_on_change(self):
+        options = {"forge_batch_size": 25, "default_repo": "org/repo"}
+        with tempfile.TemporaryDirectory() as pdir:
+            note = os.path.join(pdir, "notes.md")
+            _write(note, "# Just notes\n\nNo current state table here.\n")
+
+            real_read_plan = orch._read_plan
+            calls = []
+
+            def counting_read_plan(path):
+                calls.append(os.path.basename(path))
+                return real_read_plan(path)
+
+            with mock.patch.object(orch, "_read_plan", side_effect=counting_read_plan):
+                orch_decisions._decision_rows(orch, pdir, options)
+                self.assertEqual(calls, ["notes.md"])
+
+                # Unchanged non-plan: must NOT re-open.
+                calls.clear()
+                orch_decisions._decision_rows(orch, pdir, options)
+                self.assertEqual(calls, [])
+
+                # mtime_ns change: must re-parse.
+                st = os.stat(note)
+                os.utime(note, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+                orch_decisions._decision_rows(orch, pdir, options)
+                self.assertEqual(calls, ["notes.md"])
+
+                # size change + now contains a plan table: must re-parse and index it.
+                calls.clear()
+                _write(
+                    note,
+                    "## Current state\n"
+                    "- Owner thread: owner-a\n"
+                    "| ID | Item | State | Needs owner | PR / issue | Decisions |\n"
+                    "| --- | --- | --- | --- | --- | --- |\n"
+                    "| A1 | Thing | active | no | org/repo#42 | |\n",
+                )
+                index = orch_decisions._decision_rows(orch, pdir, options)
+                self.assertEqual(calls, ["notes.md"])
+                self.assertIn(("org/repo", 42), index)
+
+
+if __name__ == "__main__":
+    unittest.main()
