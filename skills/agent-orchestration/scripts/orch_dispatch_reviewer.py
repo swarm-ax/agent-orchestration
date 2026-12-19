@@ -160,15 +160,12 @@ def _author_reviewer_floor(core, catalog, assets, author=None, *, risk="high", c
     name = author.get("model") if isinstance(author, dict) else author if isinstance(author, str) else None
     if isinstance(name, str) and (model := core.resolve_implementer(catalog, name)):
         scores = model.get("scores") or {}
-        effort = author.get("effort") if isinstance(author, dict) else None
-        score = scores.get(effort) if isinstance(effort, str) else None
-        if not isinstance(score, (int, float)) or isinstance(score, bool):
-            emerg = core._emergency_efforts(catalog)
-            rated = [val for key, val in scores.items()
-                     if key not in emerg and isinstance(val, (int, float)) and not isinstance(val, bool)]
-            if not rated:
-                rated = [val for val in scores.values() if isinstance(val, (int, float)) and not isinstance(val, bool)]
-            score = max(rated) if rated else None
+        emerg = core._emergency_efforts(catalog)
+        rated = [val for key, val in scores.items()
+                 if key not in emerg and isinstance(val, (int, float)) and not isinstance(val, bool)]
+        if not rated:
+            rated = [val for val in scores.values() if isinstance(val, (int, float)) and not isinstance(val, bool)]
+        score = max(rated) if rated else None
         if isinstance(score, (int, float)) and not isinstance(score, bool):
             impl_tier = next((t for t in ("T4", "T3", "T2", "T1") if score >= floors[t]), "T1")
             return floors[reviewer_tier(impl_tier, risk)]

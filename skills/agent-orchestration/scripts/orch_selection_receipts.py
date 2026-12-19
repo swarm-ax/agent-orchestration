@@ -74,6 +74,60 @@ def record(core, a, gate, result, run_id, rubric):
     return f"{action}; bind its run with {command} ..."
 
 
+def record_floor(core, a, gate):
+    """Persist the reviewer task complexity when select runs without a selection receipt ID."""
+    ref = core._opt_str(a, "ref")
+    complexity = core._opt_str(a, "complexity")
+    risk = core._opt_str(a, "risk")
+    role = core._opt_str(a, "role") or ("reviewer" if core._opt_str(a, "implementer") else core.DEFAULT_SELECT_ROLE)
+    if not ref or role != "reviewer" or complexity not in core.TIER or risk not in core.TIER[complexity]:
+        return
+    repo = core._log_repo(a, core._repo_aliases(gate.assets), gate.root)
+    if not repo:
+        return
+    row = {
+        "event": "select-floor",
+        "ts": core.get_now(core._opt_str(a, "now")).isoformat(timespec="seconds"),
+        "repo": repo,
+        "ref": core._ledger_ref_key(ref),
+        "role": role,
+        "complexity": complexity,
+        "risk": risk,
+    }
+    if core._opt_bool(a, "final_review") and core._opt_str(a, "base") and core._opt_str(a, "head"):
+        row.update(base=a.base, head=a.head)
+    core._append_ledger(gate.path, row)
+
+
+def reviewer_complexity(core, path, repo, ref, aliases, base=None, head=None, *, names=None, legacy=False, ref_key=None):
+    """Return the task complexity recorded by the latest matching reviewer selection row."""
+    if not path or not repo or not ref:
+        return None
+    exact = general = None
+    rows = core._sibling_module("orch_scope")._scope_receipts(
+        core, path, repo, ref, aliases, legacy,
+        events=("select-floor", "select-receipt", "select"), ref_key=ref_key, names=names,
+    )
+    for row in rows:
+        if core._entry_role(row) != "reviewer" or row.get("complexity") not in core.TIER:
+            continue
+        rbase, rhead = row.get("base"), row.get("head")
+        if rbase is not None or rhead is not None:
+            if base and head and (rbase, rhead) == (base, head):
+                exact = row["complexity"]
+        else:
+            general = row["complexity"]
+    return exact or general
+
+
+def reviewer_floor(core, catalog, assets, author, *, risk="high", path=None, repo=None, ref=None,
+                   aliases=None, base=None, head=None, names=None, legacy=False, ref_key=None):
+    complexity = reviewer_complexity(
+        core, path, repo, ref, aliases or {}, base, head, names=names, legacy=legacy, ref_key=ref_key,
+    )
+    return core._author_reviewer_floor(catalog, assets, author, risk=risk, complexity=complexity)
+
+
 def receipt_row(core, a, assets, now, repo, result, run_id, rubric):
     candidate = result["candidate"]
     rung = _receipt_rung(core, candidate)

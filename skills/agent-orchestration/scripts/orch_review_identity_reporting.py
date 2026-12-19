@@ -52,6 +52,9 @@ def _review_identity(core, a, assets_path):
     if not _policy.fresh_context_eligible(implemented, reviewed) or (
             _policy.same_model(implemented, reviewed) and selection[1] not in declared):
         raise ValueError("run select --role reviewer with a different model and rerun review-round")
+    if (_policy.same_model(implemented, reviewed) and (caller := core._harness_thread_id(200))
+            and core._runs.same(a.run_id, caller)):
+        raise ValueError("run select --role reviewer with a fresh context and rerun review-round")
     if a.report and not _review_report(a.report):
         raise ValueError("pass the reviewer's report link with --report URL")
     if a.report:

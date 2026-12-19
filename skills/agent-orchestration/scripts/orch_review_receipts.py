@@ -4,7 +4,8 @@ from functools import cache
 import shlex
 
 
-def _range_same_family_allowed(core, command_args, options, catalog):
+def _range_same_family_allowed(core, command_args, options, catalog, *,
+                             path=None, repo=None, ref=None, aliases=None, names=None, base=None, head=None):
     available = core._review_discovery(command_args)
 
     def allowed(family):
@@ -16,7 +17,10 @@ def _range_same_family_allowed(core, command_args, options, catalog):
         else:
             now = core.get_now(core._opt_str(command_args, "now"))
             models = catalog()
-            floor = core._author_reviewer_floor(models, assets, core._opt_str(command_args, "implementer"), risk="high")
+            floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
+                core, models, assets, core._opt_str(command_args, "implementer"), risk="high",
+                path=path, repo=repo, ref=ref, aliases=aliases, base=base, head=head, names=names,
+            )
             families = core._review_families(core._usable_review_models(models, assets, available, now, floor=floor))
         return not (families - {family})
 
@@ -37,7 +41,11 @@ def validate_review_evidence(core, effective, n, rows, explicit, repo_dir, catal
         range_author_runs = implementer_runs | core._review_author_runs(
             path, effective["ref"], names, aliases, strict=True, roles=("orchestrator",),
         )
-        allow_same_family = _range_same_family_allowed(core, command_args, options, catalog)
+        allow_same_family = _range_same_family_allowed(
+            core, command_args, options, catalog,
+            path=path, repo=effective["repo"], ref=effective["ref"], aliases=aliases, names=names,
+            base=effective.get("base"), head=effective.get("head"),
+        )
         checked = core._review_resolution_rows(earlier, options, implementer_runs, repo_dir)
         evidence = checked if range_diff else [*checked, effective]
         verified, errors = core._checked_range_diffs(
