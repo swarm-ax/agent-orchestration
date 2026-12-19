@@ -92,7 +92,13 @@ void test("domain events round-trip the Python ledger line encoding", () => {
     data: { task_shape: Record<string, unknown>; quota_reason_mask: Record<string, unknown> };
   };
   assert.equal(enriched.event, "SelectClaimed");
-  const numericShapeKeys = ["files_log2", "loc_log2", "prior_rounds", "hotspot_rework_rate", "test_ratio"];
+  const numericShapeKeys = [
+    "files_log2",
+    "loc_log2",
+    "prior_rounds",
+    "hotspot_rework_rate",
+    "test_ratio",
+  ];
   const boolShapeKeys = ["is_fix_round", "lang_ts", "lang_py", "touches_high_risk"];
   for (const key of numericShapeKeys) assert.equal(typeof enriched.data.task_shape[key], "number");
   for (const key of boolShapeKeys) assert.equal(typeof enriched.data.task_shape[key], "boolean");
@@ -174,7 +180,11 @@ void test("selection-math-v1 complementarity and surplus oracle cases are self-c
       const score = (i.hits + i.alpha) / (i.total + i.alpha + i.beta) - i.noise_penalty;
       assertNear(score, expected.score, c.id);
     } else if (c.mode === "submodular") {
-      const { weights, r1_selected: r1, candidates } = c.input as {
+      const {
+        weights,
+        r1_selected: r1,
+        candidates,
+      } = c.input as {
         weights: Record<string, number>;
         r1_selected: Record<string, number>;
         candidates: Array<{ id: string; probs: Record<string, number> }>;
