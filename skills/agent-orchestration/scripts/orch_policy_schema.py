@@ -253,6 +253,7 @@ def policy_bindings(core):
         "forge_cache_ttl_seconds": (1800, _NONNEGATIVE_INT, "non-negative integer"),
         "forge_batch_size": (100, _POSITIVE_INT, "positive integer"),
         "forge_timeout_seconds": (10, _POSITIVE_INT, "positive integer"),
+        "issue_growth_days": (3, _POSITIVE_INT, "positive integer"),
         "nudge_timezone": ("UTC", core._timezone_valid, "local or an IANA time zone"),
         "close_after_days": (2, _NONNEGATIVE_INT, "non-negative integer"),
         "thread_id_max_chars": (200, _POSITIVE_INT, "positive integer"),

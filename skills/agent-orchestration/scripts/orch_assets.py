@@ -74,6 +74,7 @@ PREFERENCE_KEYS = (
     "retro.advise_on_land", "retro.advise_on_item_done", "retro.default_lane", "retro.upstream_auto", "retro.gate_manual_clear_ratio", "retro.gate_min_resolved", "retro.bypass_severity", "retro.cap_exempt_severity", "retro.max_groups_per_day", "retro.min_gap_hours",
     "relative_reset_lag_minutes", "quota_reset_timezone", "capacity.patterns", "capacity.backoff_minutes", "capacity.decay_minutes",
     "board.close_after_days", "supervision.report_progress", "supervision.child_health", "release.notify", "followups.expire_after_days",
+    "board.issue_growth_days",
     # Map-valued leaves are opaque to namespace checks. Their value readers
     # and validators own the keys (such as provider IDs, labels, or tiers).
     "board.state_prefixes", "evidence", "evidence_store", "history.quality_signals", "ledger.repo_aliases",
@@ -742,6 +743,7 @@ def _board_preferences(assets):
         "forge_cache_ttl_seconds": _preference(assets, "board.forge_cache_ttl_seconds"),
         "forge_batch_size": _preference(assets, "board.forge_batch_size"),
         "forge_timeout_seconds": _preference(assets, "board.forge_timeout_seconds"),
+        "issue_growth_days": _preference(assets, "board.issue_growth_days"),
         "nudge_timezone": _preference(assets, "board.nudge_timezone"),
         "thread_id_max_chars": _preference(assets, "board.thread_id_max_chars"),
     }

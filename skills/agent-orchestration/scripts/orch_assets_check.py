@@ -592,7 +592,9 @@ def _process_preference_errors(core, assets):
     surface = ((f"surface.{key}", value, core._PROCESS_MAPS["Surface"][key],
                 "boolean" if isinstance(core.SURFACE_DEFAULTS[key], bool) else "positive integer")
                for key, value in core._surface_preferences(assets).items())
+    null_growth_days = core._preference(assets, "board.issue_growth_days", False) is None
     return [f"assets preferences.{key}: expected {expected}" for key, value, valid, expected in (*fields, *board, *surface)
-            if (value is not None or key in ("review.counterexample_advisory", "review.signal", "review.legacy_item_refs", "review.repo_transfers",
+            if (value is not None or (key == "board.issue_growth_days" and null_growth_days)
+                or key in ("review.counterexample_advisory", "review.signal", "review.legacy_item_refs", "review.repo_transfers",
                                             "workspace.base", "workspace.branch_prefix", "workspace.pr_commands", "retro.default_lane", "retro.upstream_auto"))
             and not valid(value)] + core._sibling_module("orch_backlog").preference_errors(core, assets)

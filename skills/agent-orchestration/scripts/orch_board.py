@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import NamedTuple
 
 _NUDGE_STATE = ".board-nudges.json"
-_BOARD_FILTERS = ("mine", "plans_dir", "assets", "repo", "available", "now", "ledger", "forge_repo")
+_BOARD_FILTERS = ("mine", "plans_dir", "assets", "repo", "available", "now", "ledger", "forge_repo", "forge_adapter")
 
 def _plan_close_due(core, plan, rows, options, now):
     if not rows or not all(row["needs"] is False and core._state_kind(row["state"], options) == "done" for row in rows):
@@ -591,8 +591,9 @@ def board_cmd(core, a):
         core._action("pass a valid owner conversation ID with --mine")
         return 1
     forge_repo = core._opt_str(a, "forge_repo")
-    if forge_repo and not core._forge_repo(forge_repo):
-        core._action("pass --forge-repo OWNER/REPO with a valid repository name")
+    issue_flow = core._sibling_module("orch_issue_flow")
+    if forge_repo and not issue_flow.repository(core, forge_repo):
+        core._action("pass --forge-repo HOST/REPO with a valid repository name")
         return 1
     publish = core._opt_str(a, "publish")
     if a.ack_version and (not a.mine or not os.path.isdir(pdir)):
@@ -646,6 +647,9 @@ def board_cmd(core, a):
             view.parts.append(advice)
     except (OSError, ValueError, core.PauseStateError):
         notes.append("unable to read backlog evidence; restore ledger access and rerun board")
+    flow_lines, growth_actions = issue_flow.board_lines(core, a, records, options, ap, now)
+    view = view._replace(backlog=(*flow_lines, *view.backlog))
+    view.parts.extend(growth_actions)
     worktrees = core._sibling_module("orch_worktrees").worktree_advisory(core, a.repo, assets, policy, ap)
     if worktrees:
         notes.append(worktrees)
