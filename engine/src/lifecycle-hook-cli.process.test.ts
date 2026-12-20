@@ -158,3 +158,115 @@ void test("CLI stops reading oversized stdin without waiting for EOF and fails o
   assert.equal(parsed.fallback, true);
   assert.equal(parsed.reason.includes("size limit"), true);
 });
+
+void test("CLI --project supports explicit --input raw|normalized, preserves harnesses, and keeps capture order when ts missing", () => {
+  // Missing --input fails open immediately with exit 0.
+  const missingInput = runCli(JSON.stringify({ event: "session.start", session_id: "x" }), {}, [
+    "--project",
+  ]);
+  assert.equal(missingInput.status, 0);
+  const parsedMissing = JSON.parse(missingInput.stdout) as {
+    ok: boolean;
+    status: string;
+    reason: string;
+  };
+  assert.equal(parsedMissing.ok, false);
+  assert.equal(parsedMissing.status, "fallback");
+  assert.equal(parsedMissing.reason.includes("--input raw|normalized"), true);
+
+  // Round-trip receive -> --project --input normalized for Claude, legacy Codex, and native Codex.
+  const claudeStart = runCli(
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "rt-c", model: "sonnet" }),
+  );
+  const claudeStop = runCli(JSON.stringify({ hook_event_name: "Stop", session_id: "rt-c" }));
+  const claudeEnd = runCli(JSON.stringify({ hook_event_name: "SessionEnd", session_id: "rt-c" }));
+  const legacyCodex = runCli(JSON.stringify({ type: "agent-turn-complete", thread_id: "rt-leg" }));
+  const nativeCodexStart = runCli(
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "rt-nat", model: "gpt-5.4" }),
+    {},
+    ["--harness", "codex"],
+  );
+  const nativeCodexEnd = runCli(
+    JSON.stringify({ hook_event_name: "SessionEnd", session_id: "rt-nat" }),
+    {},
+    ["--harness", "codex"],
+  );
+  const emittedOutputs = [
+    claudeStart.stdout,
+    claudeStop.stdout,
+    claudeEnd.stdout,
+    legacyCodex.stdout,
+    nativeCodexStart.stdout,
+    nativeCodexEnd.stdout,
+  ];
+  for (const input of [
+    emittedOutputs.map((out) => out.trim()).join("\n"),
+    emittedOutputs
+      .map((out) => JSON.stringify((JSON.parse(out) as { event: unknown }).event))
+      .join("\n"),
+  ]) {
+    const projected = runCli(input, {}, ["--project", "--input", "normalized"]);
+    assert.equal(projected.status, 0);
+    const parsed = JSON.parse(projected.stdout) as {
+      event_count: number;
+      dropped_rows: number;
+      sessions: Array<{
+        harness: string;
+        session_id: string;
+        state: string;
+        turn_stop_count: number;
+      }>;
+    };
+    assert.equal(parsed.event_count, 6);
+    assert.equal(parsed.dropped_rows, 0);
+    assert.deepEqual(
+      parsed.sessions.map((s) => [s.harness, s.session_id, s.state, s.turn_stop_count]),
+      [
+        ["claude", "rt-c", "stopped", 1],
+        ["codex", "rt-leg", "active", 1],
+        ["codex", "rt-nat", "stopped", 0],
+      ],
+    );
+  }
+
+  // Raw mode with schema+kind, missing-ts SessionStart + timestamped SessionEnd, and Stop -> Stop -> SessionEnd.
+  const rawBatch = [
+    JSON.stringify({ event: "session.start", session_id: "build-514" }),
+    JSON.stringify({ schema: 1, kind: "session.stop", session_id: "build-514", status: "done" }),
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "mix-ts" }),
+    JSON.stringify({
+      hook_event_name: "SessionEnd",
+      session_id: "mix-ts",
+      ts: "2026-12-19T12:00:00Z",
+    }),
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "turns" }),
+    JSON.stringify({ hook_event_name: "Stop", session_id: "turns" }),
+    JSON.stringify({ hook_event_name: "Stop", session_id: "turns" }),
+  ].join("\n");
+  const rawMid = runCli(rawBatch, {}, ["--project", "--input", "raw"]);
+  assert.equal(rawMid.status, 0);
+  const parsedMid = JSON.parse(rawMid.stdout) as {
+    dropped_rows: number;
+    sessions: Array<{ session_id: string; state: string; turn_stop_count: number }>;
+  };
+  assert.equal(parsedMid.dropped_rows, 0);
+  assert.deepEqual(
+    parsedMid.sessions.map((s) => [s.session_id, s.state, s.turn_stop_count]),
+    [
+      ["build-514", "stopped", 0],
+      ["mix-ts", "stopped", 0],
+      ["turns", "active", 2],
+    ],
+  );
+
+  const rawFinal = runCli(
+    `${rawBatch}\n${JSON.stringify({ hook_event_name: "SessionEnd", session_id: "turns" })}`,
+    {},
+    ["--project", "--input", "raw"],
+  );
+  assert.equal(rawFinal.status, 0);
+  const parsedFinal = JSON.parse(rawFinal.stdout) as {
+    sessions: Array<{ session_id: string; state: string }>;
+  };
+  assert.equal(parsedFinal.sessions.find((s) => s.session_id === "turns")?.state, "stopped");
+});

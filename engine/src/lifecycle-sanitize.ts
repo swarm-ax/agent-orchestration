@@ -86,6 +86,25 @@ export function classifyReason(raw: string | undefined): {
   return { category: classifyReasonCategory(lowered), hash };
 }
 
+export function asReasonCategory(value: unknown): LifecycleReasonCategory | undefined {
+  if (
+    value === "enoent" ||
+    value === "eacces" ||
+    value === "timeout" ||
+    value === "rate_limit" ||
+    value === "quota" ||
+    value === "auth" ||
+    value === "network" ||
+    value === "syntax" ||
+    value === "exit_error" ||
+    value === "cancelled" ||
+    value === "other"
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
 export function isSensitiveIdentifier(value: string): boolean {
   return (
     standaloneBearer.test(value) ||
@@ -148,6 +167,26 @@ export type LifecycleKind =
   | "context.compact"
   | "tool.failure"
   | "friction.observed";
+
+export function asLifecycleHarness(value: unknown): LifecycleHarness | undefined {
+  if (value === "claude" || value === "codex" || value === "generic") return value;
+  return undefined;
+}
+
+export function asLifecycleKind(value: unknown): LifecycleKind | undefined {
+  if (
+    value === "session.start" ||
+    value === "session.stop" ||
+    value === "turn.stop" ||
+    value === "subagent.stop" ||
+    value === "context.compact" ||
+    value === "tool.failure" ||
+    value === "friction.observed"
+  ) {
+    return value;
+  }
+  return undefined;
+}
 
 export const eventKindMap = new Map<string, LifecycleKind>([
   ["sessionstart", "session.start"],
