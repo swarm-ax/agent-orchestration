@@ -126,7 +126,7 @@ At a batch boundary, refresh on whichever comes first:
 
 Early ledger evidence found rework in 51 of 91 measured turns at 75–100% and 46 of 835 below 50%. Revisit after each measured bucket reaches 200 eligible turns ([calibration](https://github.com/osnoser1/agent-orchestration/issues/125)).
 
-To refresh, keep **one pinned chat per repo** and refresh context in place using the first available tier:
+To refresh, checkpoint the plan, keep **one pinned chat per repo**, and pick the first tier your harness supports:
 
 1. **T3 Code**: at a batch boundary when any of the three triggers above fires (follow `orch.py policy`'s `action:` line for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
 2. **Native hooks**: when the harness has `SessionStart` / `PostCompact` capsule reinjection installed and configured (`#611`), reinject the capsule automatically after `/clear` or compaction.
