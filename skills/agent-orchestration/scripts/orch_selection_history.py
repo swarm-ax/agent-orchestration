@@ -291,15 +291,13 @@ def _packed(entry):
     return {**entry, "shadow_rows": base64.b64encode(zlib.compress(raw, 1)).decode("ascii")}
 
 
-def _write_cache(core, path, version, usage_until, next_usage, **fields):
+def _write_cache(core, path, version, **fields):
     with suppress(OSError, ValueError, RecursionError):
         if "archives" in fields:
             fields["archives"] = {key: _packed(entry) for key, entry in fields["archives"].items()}
-        else:
+        if "active" in fields:
             fields["active"] = _packed(fields["active"])
         payload = {"version": version, **fields}
-        if usage_until is not None:
-            payload.update(usage_until=usage_until, next_usage=next_usage)
         data = json.dumps(payload, separators=(",", ":"))
         core._atomic_text(path, data + "\n", mode=0o600)
 
@@ -317,7 +315,7 @@ def _read_cache(path, version, usage_until, field):
                     or (next_usage is not None and (not isinstance(next_usage, str) or usage_until >= next_usage))):
                 return {}
         entries = cache[field]
-        if field == "archives" and not isinstance(entries, dict):
+        if not isinstance(cache.get("archives", {}), dict):
             return {}
         for entry in entries.values() if field == "archives" else (entries,):
             if isinstance(entry, dict) and isinstance(raw := entry.get("shadow_rows"), str):
@@ -537,13 +535,14 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
     if model_views:
         suffix = ".model-rows-cache.json"
     cache_path = path + suffix
+    split = not (backlog or model_views or usage is not None)
     archive_path = path + ".archives" + suffix
     enabled = os.getenv("AO_LEDGER_CACHE") != "0"
     version = _cache_version(core, backlog=backlog, model_views=model_views) if enabled else None
     previous = archived = {}
     if enabled and not identity_only:
         previous = _read_cache(cache_path, version, usage_until, "active")
-        archived = _read_cache(archive_path, version, usage_until, "archives")
+        archived = _read_cache(archive_path, version, None, "archives") if split else previous
     archives_before = archived.get("archives", {})
     active_before = previous.get("active")
     archives_after, active_after = {}, None
@@ -565,7 +564,6 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
                 entry = _archive_summary(core, archive, archives_before.get(archive), summary)
                 if entry is not None:
                     archives_after[archive] = entry
-            archive_next_usage = summary.next_usage
             if active is not None:
                 if enabled:
                     active_after = _active_summary(core, active, active_before, summary)
@@ -584,10 +582,15 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
         # Keep rows already read, as the general ledger reader does.
         return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
     if enabled and cache_writes:
-        if archives_after != archives_before:
-            _write_cache(core, archive_path, version, usage_until, archive_next_usage, archives=archives_after)
-        if active_after is not active_before or (not previous and archives_after):
-            _write_cache(core, cache_path, version, usage_until, summary.next_usage, active=active_after)
+        archives_changed = archives_after != archives_before
+        if split and archives_changed:
+            _write_cache(core, archive_path, version, archives=archives_after)
+        write_active = (not previous and archives_after) if split else archives_changed
+        if active_after is not active_before or write_active:
+            fields = {} if split else {"archives": archives_after}
+            if usage is not None:
+                fields.update(usage_until=usage_until, next_usage=summary.next_usage)
+            _write_cache(core, cache_path, version, active=active_after, **fields)
     if backlog:
         return _within_window(core, summary.rows, since)
     return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
