@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import { record } from "./contracts.ts";
 import {
+  classifyReason,
   controlChars,
   eventKindMap,
   isSensitiveIdentifier,
@@ -9,9 +10,12 @@ import {
   knownKeysByHarness,
   normalizeSessionId,
   normalizeSignaturePart,
-  sanitizeText,
 } from "./lifecycle-sanitize.ts";
-import type { LifecycleHarness, LifecycleKind } from "./lifecycle-sanitize.ts";
+import type {
+  LifecycleHarness,
+  LifecycleKind,
+  LifecycleReasonCategory,
+} from "./lifecycle-sanitize.ts";
 
 export type { LifecycleHarness, LifecycleKind };
 
@@ -21,7 +25,8 @@ export type LifecycleEvent = {
   harness: LifecycleHarness;
   session_id: string;
   ts: string | null;
-  reason: string | null;
+  reason_category: LifecycleReasonCategory | null;
+  reason_hash: string | null;
   tool: string | null;
   signature: string;
   ignored_fields: number;
@@ -85,11 +90,15 @@ export function fallbackResult(
 export function lifecycleSignature(
   kind: LifecycleKind,
   tool: string | null,
-  reason: string | null,
+  reasonCategory: LifecycleReasonCategory | null,
+  reasonHash: string | null,
 ): string {
-  const normalized = [kind, normalizeSignaturePart(tool), normalizeSignaturePart(reason)].join(
-    "\n",
-  );
+  const normalized = [
+    kind,
+    normalizeSignaturePart(tool),
+    reasonCategory ?? "",
+    reasonHash ?? "",
+  ].join("\n");
   const digest = createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 16);
   return `lf1:${kind}:${digest}`;
 }
@@ -273,7 +282,7 @@ export function receiveLifecycleHook(
   const ts = normalizeTimestamp(fields.timestamp);
   if (!ts.ok) return fallbackResult("fallback", ts.reason, snapshotPath);
 
-  const reason = fields.reason !== undefined ? sanitizeText(fields.reason) || null : null;
+  const reason = classifyReason(fields.reason);
   const known = knownKeysByHarness[harness];
   let ignoredFields = 0;
   for (const key of Object.keys(payload)) {
@@ -289,9 +298,10 @@ export function receiveLifecycleHook(
       harness,
       session_id: sessionId,
       ts: ts.value,
-      reason,
+      reason_category: reason.category,
+      reason_hash: reason.hash,
       tool,
-      signature: lifecycleSignature(kind, tool, reason),
+      signature: lifecycleSignature(kind, tool, reason.category, reason.hash),
       ignored_fields: ignoredFields,
     },
     fallback: false,

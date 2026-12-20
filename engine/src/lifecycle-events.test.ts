@@ -69,7 +69,9 @@ void test("normalizes Codex hook payloads and tolerates unknown fields", () => {
   assert.equal(result.event.kind, "tool.failure");
   assert.equal(result.event.session_id, "thr-42");
   assert.equal(result.event.tool, "shell");
-  assert.equal(result.event.reason, "command timed out");
+  assert.equal(result.event.reason_category, "timeout");
+  assert.equal(result.event.reason_hash?.length, 16);
+  assert.equal("reason" in result.event, false);
   assert.equal(result.event.ts, "2026-12-19T12:00:00Z");
   assert.equal(result.event.ignored_fields, 1);
 });
@@ -141,7 +143,7 @@ void test("produces identical deterministic signatures across harnesses", () => 
   assert.match(claude.event.signature, signaturePattern);
 });
 
-void test("redacts secrets, URL credentials, and home paths and strips control chars in reason", () => {
+void test("classifies error reasons without emitting raw secrets, credentials, paths, or control chars", () => {
   const result = receiveLifecycleHook(
     {
       event: "tool.failure",
@@ -153,19 +155,24 @@ void test("redacts secrets, URL credentials, and home paths and strips control c
     {},
   );
   assert.equal(result.ok, true);
-  const reason = result.event.reason ?? "";
-  assert.equal(reason.includes("\u0007"), false);
-  assert.equal(reason.includes("eyJhbGciOiJIUzI1NiJ9"), false);
-  assert.equal(reason.includes("sk-1234567890"), false);
-  assert.equal(reason.includes("ghp_1234567890"), false);
-  assert.equal(reason.includes("user:pass"), false);
-  assert.equal(reason.includes("key=secret"), false);
-  assert.equal(reason.includes("/home/alice"), false);
-  assert.equal(reason.includes("/Users/bob"), false);
-  assert.equal(reason.includes("work/app"), false);
-  assert.equal(reason.includes("proj"), false);
-  assert.equal(reason.includes("[redacted]"), true);
-  assert.equal(reason.includes("<path>"), true);
+  assert.equal("reason" in result.event, false);
+  assert.equal(result.event.reason_category, "other");
+  assert.equal(result.event.reason_hash?.length, 16);
+  const serialized = JSON.stringify(result);
+  for (const forbidden of [
+    "\u0007",
+    "eyJhbGciOiJIUzI1NiJ9",
+    "sk-1234567890",
+    "ghp_1234567890",
+    "user:pass",
+    "key=secret",
+    "/home/alice",
+    "/Users/bob",
+    "work/app",
+    "proj",
+  ]) {
+    assert.equal(serialized.includes(forbidden), false);
+  }
 });
 
 void test("rejects control-character injection in identifier fields with fail-open fallback", () => {
@@ -287,7 +294,9 @@ void test("rejects bidi controls in identifiers and strips them from reason", ()
       {},
     );
     assert.equal(cleaned.ok, true);
-    assert.equal((cleaned.event.reason ?? "").includes(ch), false);
+    assert.equal(JSON.stringify(cleaned).includes(ch), false);
+    assert.equal(cleaned.event.reason_category, "other");
+    assert.equal(cleaned.event.reason_hash?.length, 16);
   }
 });
 
@@ -343,7 +352,8 @@ void test("keeps Claude SessionStart with model on claude and supports --harness
   assert.equal(forced.event.harness, "codex");
   assert.equal(forced.event.kind, "tool.failure");
   assert.equal(forced.event.tool, "shell");
-  assert.equal(forced.event.reason, "command failed");
+  assert.equal(forced.event.reason_category, "exit_error");
+  assert.equal(forced.event.reason_hash?.length, 16);
 });
 
 void test("protects POSIX spaced paths, Windows forward-slash paths, and UNC paths in identifiers", () => {
@@ -397,17 +407,29 @@ void test("preserves legacy Codex message->reason->error->trigger priority and v
       call_name: "shell",
       tool: "fallback-tool",
       tool_name: "last-tool",
-      message: "msg-first",
-      reason: "reason-second",
-      error: "error-third",
-      trigger: "trigger-fourth",
+      message: "command timed out",
+      reason: "permission denied",
+      error: "enoent",
+      trigger: "cancelled",
+    },
+    {},
+  );
+  const messageOnly = receiveLifecycleHook(
+    {
+      type: "tool_call_failed",
+      thread_id: "thr-prio",
+      call_name: "shell",
+      message: "command timed out",
     },
     {},
   );
   assert.equal(res.ok, true);
+  assert.equal(messageOnly.ok, true);
   assert.equal(res.event.harness, "codex");
   assert.equal(res.event.tool, "shell");
-  assert.equal(res.event.reason, "msg-first");
+  assert.equal(res.event.reason_category, "timeout");
+  assert.equal(res.event.reason_hash, messageOnly.event.reason_hash);
+  assert.equal(res.event.signature, messageOnly.event.signature);
 
   const fallbackTool = receiveLifecycleHook(
     { type: "tool_call_failed", thread_id: "demo", tool_name: "shell" },
@@ -417,11 +439,12 @@ void test("preserves legacy Codex message->reason->error->trigger priority and v
   assert.equal(fallbackTool.event.tool, "shell");
 
   const fallbackTrigger = receiveLifecycleHook(
-    { type: "tool_call_failed", thread_id: "demo", trigger: "retry" },
+    { type: "tool_call_failed", thread_id: "demo", trigger: "cancelled" },
     {},
   );
   assert.equal(fallbackTrigger.ok, true);
-  assert.equal(fallbackTrigger.event.reason, "retry");
+  assert.equal(fallbackTrigger.event.reason_category, "cancelled");
+  assert.equal(fallbackTrigger.event.reason_hash?.length, 16);
 
   for (const bad of [
     { type: "tool_call_failed", thread_id: "demo", tool_name: 42 },
@@ -457,34 +480,52 @@ void test("rejects wrong types in recognized optional fields while tolerating un
   assert.equal(withUnknown.event.ignored_fields, 2);
 });
 
-void test("redacts absolute POSIX, Windows, UNC, and file URL paths in reason", () => {
+void test("emits zero raw text for spaced npm, Windows, bracketed, and BOM-prefixed paths in reason", () => {
   const cases = [
     {
       input: "ENOENT: no such file or directory, open '/opt/private/customer-a/.env'",
-      secret: "/opt/private",
+      category: "enoent",
+      leaks: ["/opt/private", "customer-a", ".env"],
     },
-    { input: 'failed reading "/var/log/my app/secret.log"', secret: "/var/log" },
-    { input: "open ///opt/private/a failed", secret: "///opt/private" },
-    { input: "open / private/a failed", secret: "/ private/a" },
-    { input: "open 'C:/Users/alice/private/.env' failed", secret: "C:/Users/alice" },
-    { input: String.raw`open D:\foo\bar\secret.key failed`, secret: "bar" },
-    { input: String.raw`open \\server\share\secret.txt failed`, secret: "server" },
-    { input: "open //server/share/secret.txt failed", secret: "server" },
-    { input: "open 'file:///opt/my app/.env' failed", secret: "file://" },
+    {
+      input: "npm error path /tmp/Customer A/package.json",
+      category: "other",
+      leaks: ["Customer", "A/package.json", "/tmp/"],
+    },
+    {
+      input: String.raw`open C:\Users\Jane Doe\customer-a\.env failed`,
+      category: "other",
+      leaks: ["Jane", "Doe", "customer-a", ".env"],
+    },
+    {
+      input: "failed reading [/opt/private/secret]",
+      category: "other",
+      leaks: ["/opt/private", "secret"],
+    },
+    {
+      input: "\ufeff/opt/private/secret",
+      category: "other",
+      leaks: ["\ufeff", "/opt/private", "secret"],
+    },
   ];
-  for (const item of cases) {
-    const res = receiveLifecycleHook(
-      {
-        hook_event_name: "PostToolUseFailure",
-        session_id: "p-1",
-        tool_name: "Read",
-        error: item.input,
-      },
+  const failure = (sessionId: string, error: string) =>
+    receiveLifecycleHook(
+      { hook_event_name: "PostToolUseFailure", session_id: sessionId, tool_name: "Read", error },
       {},
     );
-    assert.equal(res.ok, true);
-    const reason = res.event.reason ?? "";
-    assert.equal(reason.includes(item.secret), false);
-    assert.equal(reason.includes("<path>"), true);
+  for (const item of cases) {
+    const first = failure("p-1", item.input);
+    const second = failure("p-2", item.input);
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.equal("reason" in first.event, false);
+    assert.equal(first.event.reason_category, item.category);
+    assert.equal(first.event.reason_hash?.length, 16);
+    assert.equal(first.event.reason_hash, second.event.reason_hash);
+    assert.equal(first.event.signature, second.event.signature);
+    const serialized = JSON.stringify(first);
+    for (const leak of item.leaks) {
+      assert.equal(serialized.includes(leak), false);
+    }
   }
 });

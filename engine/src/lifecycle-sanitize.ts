@@ -2,11 +2,9 @@ import { createHash } from "node:crypto";
 
 import { pythonRegex } from "./parity/regex.ts";
 
-const MAX_TEXT_LEN = 256;
-
-// Includes C0, DEL, C1, and Unicode bidi formatting controls (ALM, LRM, RLM, LRE..RLO, LRI..PDI).
+// Includes C0, DEL, C1, BOM, and Unicode bidi formatting controls (ALM, LRM, RLM, LRE..RLO, LRI..PDI).
 export const controlChars = pythonRegex(
-  String.raw`[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]`,
+  String.raw`[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]`,
 );
 const whitespaceRun = pythonRegex(String.raw`\s+`);
 const digitsRun = pythonRegex(String.raw`[0-9]+`);
@@ -28,55 +26,83 @@ const windowsDrivePath = pythonRegex(String.raw`\b[A-Za-z]:[\\/]`);
 const windowsUncPath = pythonRegex(String.raw`\\\\[^\s\\]+\\[^\s\\]+`);
 const posixUncPath = pythonRegex(String.raw`(?:^|[\s="',;(])//[^\s/\\]+[/\\][^\s/\\]+`);
 const fileUrl = pythonRegex(String.raw`\bfile://`, "i");
-const singleQuotedFileUrl = pythonRegex(String.raw`'file://[^'\r\n]*'?`, "i");
-const doubleQuotedFileUrl = pythonRegex(String.raw`"file://[^"\r\n]*"?`, "i");
-const unquotedFileUrl = pythonRegex(String.raw`\bfile://[^\s'"<>),;]+`, "i");
-const singleQuotedWinUnc = pythonRegex(String.raw`'\\\\[^'\r\n]*'?`);
-const doubleQuotedWinUnc = pythonRegex(String.raw`"\\\\[^"\r\n]*"?`);
-const unquotedWinUnc = pythonRegex(String.raw`\\\\[^\s\\'"<>),;]+(?:\\[^\s\\'"<>),;]*)+`);
-const singleQuotedWinDrive = pythonRegex(String.raw`'[A-Za-z]:[\\/][^'\r\n]*'?`);
-const doubleQuotedWinDrive = pythonRegex(String.raw`"[A-Za-z]:[\\/][^"\r\n]*"?`);
-const unquotedWinDrive = pythonRegex(String.raw`\b[A-Za-z]:[\\/][^\s'"<>),;]*`);
-const singleQuotedPosixPath = pythonRegex(String.raw`'/+[^'\r\n]*'?`);
-const doubleQuotedPosixPath = pythonRegex(String.raw`"/+[^"\r\n]*"?`);
-const unquotedPosixPath = pythonRegex(
-  String.raw`(?:^|(?<=[\s=,;(]))/+(?:\s+[^\s/'"<>),;]+/[^\s'"<>),;]*|[^\s'"<>),;]+)|(?<=:)/(?!/)\S+|///\S+`,
-);
 const isoTimestamp = pythonRegex(
   String.raw`\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(?:Z|([+-])([0-9]{2}):([0-9]{2}))\Z`,
 );
 
+export type LifecycleReasonCategory =
+  | "enoent"
+  | "eacces"
+  | "timeout"
+  | "rate_limit"
+  | "quota"
+  | "auth"
+  | "network"
+  | "syntax"
+  | "exit_error"
+  | "cancelled"
+  | "other";
+
+const reasonCategoryRules: ReadonlyArray<[LifecycleReasonCategory, readonly string[]]> = [
+  ["enoent", ["enoent", "no such file", "not found"]],
+  ["eacces", ["eacces", "eperm", "permission denied", "access denied"]],
+  ["timeout", ["etimedout", "timed out", "timeout", "deadline exceeded"]],
+  ["rate_limit", ["rate limit", "rate_limit", "too many requests", "429"]],
+  ["quota", ["quota", "usage limit", "insufficient_quota"]],
+  ["auth", ["unauthorized", "forbidden", "invalid token", "401", "403", "auth"]],
+  ["network", ["econnrefused", "econnreset", "enotfound", "network", "dns", "socket"]],
+  ["syntax", ["syntaxerror", "syntax error", "unexpected token", "parse error"]],
+  ["cancelled", ["cancelled", "canceled", "aborted", "sigint", "sigterm", "interrupted"]],
+  ["exit_error", ["exit code", "exited with", "exit status", "command failed", "exit "]],
+];
+
 function replacePattern(value: string, pattern: RegExp, replacement: string): string {
   return value.split(pattern).join(replacement);
-}
-
-export function sanitizeText(value: string): string {
-  const stripped = replacePattern(value, controlChars, " ");
-  const withoutBearer = replacePattern(stripped, bearerToken, "Bearer [redacted]");
-  const withoutSecrets = replacePattern(withoutBearer, secretToken, "[redacted]");
-  const withoutKv = replacePattern(withoutSecrets, keyValueSecret, "[redacted]");
-  const withoutQuery = replacePattern(withoutKv, urlQueryOrFragment, "");
-  const withoutUserinfo = replacePattern(withoutQuery, urlUserinfo, "//");
-  const withoutSqFile = replacePattern(withoutUserinfo, singleQuotedFileUrl, "'<path>'");
-  const withoutDqFile = replacePattern(withoutSqFile, doubleQuotedFileUrl, '"<path>"');
-  const withoutFile = replacePattern(withoutDqFile, unquotedFileUrl, "<path>");
-  const withoutSqUnc = replacePattern(withoutFile, singleQuotedWinUnc, "'<path>'");
-  const withoutDqUnc = replacePattern(withoutSqUnc, doubleQuotedWinUnc, '"<path>"');
-  const withoutUnc = replacePattern(withoutDqUnc, unquotedWinUnc, "<path>");
-  const withoutSqWin = replacePattern(withoutUnc, singleQuotedWinDrive, "'<path>'");
-  const withoutDqWin = replacePattern(withoutSqWin, doubleQuotedWinDrive, '"<path>"');
-  const withoutWin = replacePattern(withoutDqWin, unquotedWinDrive, "<path>");
-  const withoutSqPosix = replacePattern(withoutWin, singleQuotedPosixPath, "'<path>'");
-  const withoutDqPosix = replacePattern(withoutSqPosix, doubleQuotedPosixPath, '"<path>"');
-  const withoutPosix = replacePattern(withoutDqPosix, unquotedPosixPath, "<path>");
-  const collapsed = replacePattern(withoutPosix, whitespaceRun, " ").trim();
-  return collapsed.slice(0, MAX_TEXT_LEN).trimEnd();
 }
 
 export function normalizeSignaturePart(value: string | null): string {
   if (value === null) return "";
   const lowered = replacePattern(value.toLowerCase(), whitespaceRun, " ").trim();
   return replacePattern(lowered, digitsRun, "#");
+}
+
+function classifyReasonCategory(lowered: string): LifecycleReasonCategory {
+  for (const [category, needles] of reasonCategoryRules) {
+    if (needles.some((needle) => lowered.includes(needle))) return category;
+  }
+  return "other";
+}
+
+export function classifyReason(raw: string | undefined): {
+  category: LifecycleReasonCategory | null;
+  hash: string | null;
+} {
+  if (raw === undefined) return { category: null, hash: null };
+  const cleaned = replacePattern(replacePattern(raw, controlChars, " "), whitespaceRun, " ").trim();
+  if (cleaned === "") return { category: null, hash: null };
+  const lowered = cleaned.toLowerCase();
+  const normalized = normalizeSignaturePart(cleaned);
+  const hash = createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 16);
+  return { category: classifyReasonCategory(lowered), hash };
+}
+
+export function asReasonCategory(value: unknown): LifecycleReasonCategory | undefined {
+  if (
+    value === "enoent" ||
+    value === "eacces" ||
+    value === "timeout" ||
+    value === "rate_limit" ||
+    value === "quota" ||
+    value === "auth" ||
+    value === "network" ||
+    value === "syntax" ||
+    value === "exit_error" ||
+    value === "cancelled" ||
+    value === "other"
+  ) {
+    return value;
+  }
+  return undefined;
 }
 
 export function isSensitiveIdentifier(value: string): boolean {

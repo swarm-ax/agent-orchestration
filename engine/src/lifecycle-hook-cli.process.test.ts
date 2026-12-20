@@ -61,51 +61,61 @@ void test("CLI emits normalized JSON on valid input and fails open with exit 0 o
   assert.equal(parsedBulk.dropped_rows, 0);
   assert.equal(parsedBulk.sessions[0]?.state, "stopped");
 
-  const enoent = runCli(
-    JSON.stringify({
-      hook_event_name: "PostToolUseFailure",
-      session_id: "claude-enoent",
-      tool_name: "Read",
+  for (const diag of [
+    {
       error: "ENOENT: no such file or directory, open '/opt/private/customer-a/.env'",
-    }),
-  );
-  assert.equal(enoent.status, 0);
-  const parsedEnoent = JSON.parse(enoent.stdout) as {
-    ok: boolean;
-    event?: { reason: string | null };
-  };
-  assert.equal(parsedEnoent.ok, true);
-  assert.equal(parsedEnoent.event?.reason?.includes("/opt/private"), false);
-  assert.equal(parsedEnoent.event.reason.includes("customer-a"), false);
-  assert.equal(parsedEnoent.event.reason.includes("ENOENT: no such file or directory"), true);
-  assert.equal(parsedEnoent.event.reason.includes("'<path>'"), true);
-  assert.equal(parsedEnoent.event.reason.includes("''"), false);
-
-  for (const homeError of [
-    "open '/home/alice/customer-a/.env' failed",
-    String.raw`open 'C:\Users\alice\customer-a\.env' failed`,
-    String.raw`open C:\Users\alice\customer-a\.env failed`,
+      category: "enoent",
+      leaks: ["/opt/private", "customer-a", ".env"],
+    },
+    {
+      error: "npm error path /tmp/Customer A/package.json",
+      category: "other",
+      leaks: ["Customer", "A/package.json", "/tmp/"],
+    },
+    {
+      error: String.raw`open C:\Users\Jane Doe\customer-a\.env failed`,
+      category: "other",
+      leaks: ["Jane", "Doe", "customer-a", ".env"],
+    },
+    {
+      error: "open [/opt/private/secret] failed",
+      category: "other",
+      leaks: ["/opt/private", "secret"],
+    },
+    {
+      error: "\ufeff/opt/private/secret",
+      category: "other",
+      leaks: ["\ufeff", "/opt/private", "secret"],
+    },
   ]) {
-    const homeRes = runCli(
+    const res = runCli(
       JSON.stringify({
         hook_event_name: "PostToolUseFailure",
-        session_id: "claude-home",
+        session_id: "claude-diag",
         tool_name: "Read",
-        error: homeError,
+        error: diag.error,
       }),
     );
-    assert.equal(homeRes.status, 0);
-    const parsedHome = JSON.parse(homeRes.stdout) as {
+    assert.equal(res.status, 0);
+    const parsed = JSON.parse(res.stdout) as {
       ok: boolean;
-      event?: { reason: string | null };
+      event?: { reason_category: string | null; reason_hash: string | null };
     };
-    assert.equal(parsedHome.ok, true);
-    const reason = parsedHome.event?.reason ?? "";
-    assert.equal(reason.includes("alice"), false);
-    assert.equal(reason.includes("customer-a"), false);
-    assert.equal(reason.includes(".env"), false);
-    assert.equal(reason.includes("<path>"), true);
-    assert.equal(reason.includes("''"), false);
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.event?.reason_category, diag.category);
+    assert.equal(parsed.event.reason_hash?.length, 16);
+    assert.equal("reason" in parsed.event, false);
+    for (const leak of diag.leaks) {
+      assert.equal(res.stdout.includes(leak), false);
+    }
+    const roundTrip = runCli(res.stdout, {}, ["--project"]);
+    assert.equal(roundTrip.status, 0);
+    const parsedRt = JSON.parse(roundTrip.stdout) as {
+      event_count: number;
+      dropped_rows: number;
+    };
+    assert.equal(parsedRt.event_count, 1);
+    assert.equal(parsedRt.dropped_rows, 0);
   }
 
   const claudeStart = runCli(

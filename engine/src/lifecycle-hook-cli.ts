@@ -25,9 +25,10 @@ import type { LifecycleProjection } from "./lifecycle-projection.ts";
 import {
   asLifecycleHarness,
   asLifecycleKind,
+  asReasonCategory,
   isSensitiveIdentifier,
-  sanitizeText,
 } from "./lifecycle-sanitize.ts";
+import type { LifecycleReasonCategory } from "./lifecycle-sanitize.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
@@ -35,10 +36,17 @@ const MAX_PROJECT_LINES = 10_000;
 const STDIN_CHUNK_BYTES = 16_384;
 const MAX_NORMALIZED_ID_LEN = MAX_ID_LEN + 16;
 const signatureHexSuffix = pythonRegex(String.raw`\Alf1:[a-z.]+:[0-9a-f]{16}\Z`);
+const reasonHashPattern = pythonRegex(String.raw`\A[0-9a-f]{16}\Z`);
 
-function validateNormalizedOptionals(
-  candidate: Record<string, unknown>,
-): FieldResult<{ tool: string | null; ts: string | null; reason: string | null }> {
+function validateNormalizedOptionals(candidate: Record<string, unknown>): FieldResult<{
+  tool: string | null;
+  ts: string | null;
+  reasonCategory: LifecycleReasonCategory | null;
+  reasonHash: string | null;
+}> {
+  if (Object.hasOwn(candidate, "reason")) {
+    return { ok: false, reason: "invalid normalized event: raw reason rejected" };
+  }
   let tool: string | null = null;
   if (candidate.tool !== null) {
     const toolId = validateIdentifier(candidate.tool, "tool");
@@ -57,18 +65,28 @@ function validateNormalizedOptionals(
     if (!tsResult.ok) return tsResult;
     ts = tsResult.value;
   }
-  let reason: string | null = null;
-  if (candidate.reason !== null) {
-    if (typeof candidate.reason !== "string") {
-      return { ok: false, reason: "invalid reason: expected string" };
+  let reasonCategory: LifecycleReasonCategory | null = null;
+  if (candidate.reason_category !== null) {
+    const parsedCategory = asReasonCategory(candidate.reason_category);
+    if (parsedCategory === undefined) {
+      return { ok: false, reason: "invalid reason_category" };
     }
-    const sanitized = sanitizeText(candidate.reason);
-    if (sanitized !== candidate.reason) {
-      return { ok: false, reason: "invalid reason: unsanitized content" };
-    }
-    reason = sanitized || null;
+    reasonCategory = parsedCategory;
   }
-  return { ok: true, value: { tool, ts, reason } };
+  let reasonHash: string | null = null;
+  if (candidate.reason_hash !== null) {
+    if (
+      typeof candidate.reason_hash !== "string" ||
+      !reasonHashPattern.test(candidate.reason_hash)
+    ) {
+      return { ok: false, reason: "invalid reason_hash" };
+    }
+    reasonHash = candidate.reason_hash;
+  }
+  if ((reasonCategory === null) !== (reasonHash === null)) {
+    return { ok: false, reason: "invalid reason metadata pair" };
+  }
+  return { ok: true, value: { tool, ts, reasonCategory, reasonHash } };
 }
 
 function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent> {
@@ -89,7 +107,13 @@ function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent
   if (
     typeof signature !== "string" ||
     !signatureHexSuffix.test(signature) ||
-    signature !== lifecycleSignature(kind, optionals.value.tool, optionals.value.reason)
+    signature !==
+      lifecycleSignature(
+        kind,
+        optionals.value.tool,
+        optionals.value.reasonCategory,
+        optionals.value.reasonHash,
+      )
   ) {
     return { ok: false, reason: "invalid normalized signature" };
   }
@@ -109,7 +133,8 @@ function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent
       harness,
       session_id: sessionId.value,
       ts: optionals.value.ts,
-      reason: optionals.value.reason,
+      reason_category: optionals.value.reasonCategory,
+      reason_hash: optionals.value.reasonHash,
       tool: optionals.value.tool,
       signature,
       ignored_fields: ignoredFields,
@@ -117,20 +142,36 @@ function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent
   };
 }
 
-function looksLikeEnvelope(payload: Record<string, unknown>): boolean {
+function hasRawEventField(payload: Record<string, unknown>): boolean {
   return (
-    (Object.hasOwn(payload, "ok") && Object.hasOwn(payload, "status")) ||
+    typeof payload.event === "string" ||
+    typeof payload.hook_event_name === "string" ||
+    typeof payload.type === "string"
+  );
+}
+
+function looksLikeEnvelope(payload: Record<string, unknown>): boolean {
+  if (typeof payload.event === "string") return false;
+  return (
+    (Object.hasOwn(payload, "status") && record(payload.event)) ||
+    (Object.hasOwn(payload, "ok") &&
+      Object.hasOwn(payload, "status") &&
+      !Object.hasOwn(payload, "hook_event_name") &&
+      !Object.hasOwn(payload, "type")) ||
     Object.hasOwn(payload, "fallback_mode") ||
     Object.hasOwn(payload, "fallback_path")
   );
 }
 
 function looksLikeNormalizedEvent(payload: Record<string, unknown>): boolean {
+  if (hasRawEventField(payload)) return false;
   return (
-    Object.hasOwn(payload, "schema") ||
     Object.hasOwn(payload, "harness") ||
     Object.hasOwn(payload, "signature") ||
-    Object.hasOwn(payload, "ignored_fields")
+    Object.hasOwn(payload, "ignored_fields") ||
+    Object.hasOwn(payload, "reason_category") ||
+    Object.hasOwn(payload, "reason_hash") ||
+    (Object.hasOwn(payload, "schema") && Object.hasOwn(payload, "kind"))
   );
 }
 

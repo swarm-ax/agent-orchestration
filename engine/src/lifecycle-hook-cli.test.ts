@@ -94,7 +94,7 @@ void test("project CLI keeps harness on emitted envelopes and drops tampered or 
     {},
   );
   assert.equal(valid.ok, true);
-  const tamperedReason = { ...valid.event, reason: "open '/opt/private/secret.env'" };
+  const smuggledRawReason = { ...valid.event, reason: "open '/opt/private/secret.env'" };
   const tamperedTool = { ...valid.event, tool: "ghp_1234567890abcdefghijklmnop" };
   const fallbackEnvelope = {
     ok: false,
@@ -107,7 +107,7 @@ void test("project CLI keeps harness on emitted envelopes and drops tampered or 
   const projected = handleLifecycleCliInput(
     [
       JSON.stringify(valid),
-      JSON.stringify(tamperedReason),
+      JSON.stringify(smuggledRawReason),
       JSON.stringify(tamperedTool),
       JSON.stringify(fallbackEnvelope),
     ].join("\n"),
@@ -121,17 +121,15 @@ void test("project CLI keeps harness on emitted envelopes and drops tampered or 
   }
 });
 
-void test("project CLI keeps events when truncated reason crosses 256 chars at a space", () => {
-  // Position the word boundary so index 255 (the 256th char) is a space ("See output ").
-  const longReason = `${"a".repeat(245)}See output details exceeding limit`;
-  assert.equal(longReason.slice(0, 256).endsWith(" "), true);
+void test("project CLI round-trips BOM-prefixed and long reasons idempotently across harnesses", () => {
+  const bomAndLong = `\ufeff${"a".repeat(245)}See output details /tmp/Customer A/package.json`;
 
   const claude = receiveLifecycleHook(
     {
       hook_event_name: "PostToolUseFailure",
       session_id: "trunc-claude",
       tool_name: "Bash",
-      error: longReason,
+      error: bomAndLong,
     },
     {},
   );
@@ -140,15 +138,16 @@ void test("project CLI keeps events when truncated reason crosses 256 chars at a
       hook_event_name: "PostToolUseFailure",
       session_id: "trunc-codex",
       tool_name: "shell",
-      error: longReason,
+      error: bomAndLong,
     },
     {},
     { harness: "codex" },
   );
   assert.equal(claude.ok, true);
   assert.equal(codex.ok, true);
-  assert.equal(claude.event.reason?.endsWith(" "), false);
-  assert.equal(codex.event.reason?.endsWith(" "), false);
+  assert.equal("reason" in claude.event, false);
+  assert.equal(JSON.stringify(claude).includes("Customer"), false);
+  assert.equal(JSON.stringify(claude).includes("\ufeff"), false);
 
   for (const lines of [
     [JSON.stringify(claude), JSON.stringify(codex)],
@@ -169,12 +168,33 @@ void test("project CLI keeps events when truncated reason crosses 256 chars at a
   }
 });
 
-void test("project CLI drops incomplete normalized events missing signature or harness", () => {
+void test("project CLI accepts raw hooks with schema/status metadata and drops incomplete normalized rows", () => {
+  const versionedRaw = handleLifecycleCliInput(
+    [
+      JSON.stringify({ event: "session.start", session_id: "build-514" }),
+      JSON.stringify({
+        schema: 1,
+        event: "session.stop",
+        session_id: "build-514",
+        status: "done",
+      }),
+    ].join("\n"),
+    ["--project"],
+    {},
+  );
+  assert.equal("session_count" in versionedRaw && versionedRaw.event_count, 2);
+  if ("session_count" in versionedRaw) {
+    assert.equal(versionedRaw.dropped_rows, 0);
+    assert.equal(versionedRaw.session_count, 1);
+    assert.equal(versionedRaw.sessions[0]?.session_id, "build-514");
+    assert.equal(versionedRaw.sessions[0].state, "stopped");
+  }
+
   const valid = receiveLifecycleHook({ hook_event_name: "SessionStart", session_id: "inc-1" }, {});
   assert.equal(valid.ok, true);
   const { signature: _sig, ...withoutSignature } = valid.event;
   const { harness: _har, ...withoutHarness } = valid.event;
-  const staleSig = { ...valid.event, reason: "edited clean text" };
+  const staleSig = { ...valid.event, reason_category: "timeout", reason_hash: "0123456789abcdef" };
 
   const projected = handleLifecycleCliInput(
     [
