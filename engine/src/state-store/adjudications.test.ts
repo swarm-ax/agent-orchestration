@@ -8,6 +8,7 @@ import { Worker } from "node:worker_threads";
 
 import {
   AdjudicationAuditTransitionError,
+  AdjudicationAuthorityError,
   AdjudicationVersionMismatchError,
   computeOverSeverityEb,
   getAdjudication,
@@ -133,15 +134,16 @@ void test("fencing and CAS reject stale writes and protect authoritative decisio
       ...key,
       actorRole: role,
       fencingToken: 1,
-      expectedVersion: 1,
+      expectedVersion: conflict.version,
     });
     assert.equal(resolved.version, 3);
     assert.equal(resolved.conflictFlag, false);
     assert.equal(resolved.actorRole, role);
-    assert.equal(resolved.fencingToken, 10);
-    assert.throws(() => upsertAdjudication(store, { ...key, fencingToken: 11 }), {
-      message: "An orchestrator cannot overwrite an authoritative adjudication",
-    });
+    assert.equal(resolved.fencingToken, 1);
+    assert.throws(
+      () => upsertAdjudication(store, { ...key, fencingToken: 11 }),
+      AdjudicationAuthorityError,
+    );
   }
 
   assert.throws(() => upsertAdjudication(store, { ...input, actorRunId: "implementer" }), {

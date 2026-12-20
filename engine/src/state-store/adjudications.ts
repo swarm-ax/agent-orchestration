@@ -12,12 +12,14 @@ import {
 } from "./store.ts";
 
 const classRank = { "accepted-risk": 0, "follow-up": 1, blocking: 2 } as const;
-const actorRoles = ["orchestrator", "owner", "tie-breaker"] as const;
+const roleRank = { orchestrator: 0, "tie-breaker": 1, owner: 2 } as const;
+const actorRoles = Object.keys(roleRank) as AdjudicationActorRole[];
+const adjudicatedClasses = Object.keys(classRank) as AdjudicatedClass[];
 const auditStatuses = ["none", "queued", "upheld", "overturned"] as const;
 const hardClasses = new Set(["security", "data-loss", "regression-vs-base", "false-pass", "hang"]);
 
 export type AdjudicatedClass = keyof typeof classRank;
-export type AdjudicationActorRole = (typeof actorRoles)[number];
+export type AdjudicationActorRole = keyof typeof roleRank;
 export type AdjudicationAuditStatus = (typeof auditStatuses)[number];
 
 export type AdjudicationKey = {
@@ -76,6 +78,14 @@ export class AdjudicationVersionMismatchError extends Error {
   }
 }
 
+export class AdjudicationAuthorityError extends Error {
+  readonly code = "ADJUDICATION_AUTHORITY";
+  constructor(actorRole: AdjudicationActorRole, currentRole: AdjudicationActorRole) {
+    super(`Adjudication by ${actorRole} cannot overwrite a decision by ${currentRole}`);
+    this.name = "AdjudicationAuthorityError";
+  }
+}
+
 export class AdjudicationAuditTransitionError extends Error {
   readonly code = "INVALID_ADJUDICATION_AUDIT_TRANSITION";
   constructor(from: AdjudicationAuditStatus, to: AdjudicationAuditStatus) {
@@ -117,11 +127,7 @@ function toAdjudication(row: Record<string, SQLOutputValue>): ReviewAdjudication
     roundRunId: readText(row.round_run_id, "round_run_id"),
     findingId: readText(row.finding_id, "finding_id"),
     originalClass: readText(row.original_class, "original_class"),
-    adjudicatedClass: enumValue(
-      row.adjudicated_class,
-      Object.keys(classRank) as AdjudicatedClass[],
-      "adjudicatedClass",
-    ),
+    adjudicatedClass: enumValue(row.adjudicated_class, adjudicatedClasses, "adjudicatedClass"),
     reasonCode: readText(row.reason_code, "reason_code"),
     evidenceRef: nullableText(row.evidence_ref, "evidence_ref"),
     evidenceSha: nullableText(row.evidence_sha, "evidence_sha"),
@@ -146,7 +152,7 @@ function validateDecision(input: UpsertAdjudicationInput): void {
     const value = input[name];
     if (value !== null && value !== undefined) assertNonEmptyText(value, name);
   }
-  enumValue(input.adjudicatedClass, Object.keys(classRank), "adjudicatedClass");
+  enumValue(input.adjudicatedClass, adjudicatedClasses, "adjudicatedClass");
   enumValue(input.actorRole, actorRoles, "actorRole");
   assertNonNegativeInt(input.fencingToken, "fencingToken");
   assertNonNegativeInt(input.nowMs, "nowMs");
@@ -176,22 +182,45 @@ function assertVersion(expected: number | undefined, current: number): void {
   if (expected !== current) throw new AdjudicationVersionMismatchError(expected, current);
 }
 
+const decisionFields = [
+  "originalClass",
+  "adjudicatedClass",
+  "reasonCode",
+  "evidenceRef",
+  "evidenceSha",
+  "note",
+  "actorRole",
+  "actorRunId",
+  "actorModel",
+] as const satisfies readonly (keyof Decision)[];
+
 function resolveDecision(input: UpsertAdjudicationInput, existing?: ReviewAdjudication) {
+  const fencingToken = input.fencingToken;
   if (existing === undefined) {
     assertVersion(input.expectedVersion, 0);
-    return { decision: input, conflictFlag: false };
+    return { decision: input, conflictFlag: false, fencingToken, auditStatus: "none" };
   }
   if (input.originalClass !== existing.originalClass)
     throw new Error("Cannot change the original class of an adjudicated finding");
-  const authoritative = input.actorRole !== "orchestrator";
-  if (authoritative && existing.actorRole === "orchestrator")
-    return { decision: input, conflictFlag: false };
-  if (!authoritative && existing.actorRole !== "orchestrator")
-    throw new Error("An orchestrator cannot overwrite an authoritative adjudication");
-  if (input.fencingToken > 0 && input.fencingToken < existing.fencingToken)
-    throw new StaleFencingTokenError(input.fencingToken, existing.fencingToken);
+  const precedence = roleRank[input.actorRole] - roleRank[existing.actorRole];
+  if (precedence < 0) throw new AdjudicationAuthorityError(input.actorRole, existing.actorRole);
+  if (precedence === 0 && fencingToken > 0 && fencingToken < existing.fencingToken)
+    throw new StaleFencingTokenError(fencingToken, existing.fencingToken);
   assertVersion(input.expectedVersion, existing.version);
-  if (authoritative) return { decision: input, conflictFlag: false };
+  const { auditStatus } = existing;
+  if (precedence > 0)
+    return {
+      decision: input,
+      conflictFlag: false,
+      fencingToken,
+      auditStatus: input.adjudicatedClass === existing.adjudicatedClass ? auditStatus : "none",
+    };
+  if (decisionFields.every((field) => (input[field] ?? null) === existing[field])) return existing;
+  const token = Math.max(fencingToken, existing.fencingToken);
+  if (input.actorRole !== "orchestrator")
+    return { decision: input, conflictFlag: false, fencingToken: token, auditStatus };
+  if (auditStatus !== "none")
+    throw new Error(`Cannot overwrite adjudication with audit status ${auditStatus}`);
 
   const conflicting =
     (input.fencingToken === 0 || input.fencingToken === existing.fencingToken) &&
@@ -203,7 +232,7 @@ function resolveDecision(input: UpsertAdjudicationInput, existing?: ReviewAdjudi
     conflictFlag && classRank[existing.adjudicatedClass] > classRank[input.adjudicatedClass]
       ? existing
       : input;
-  return { decision, conflictFlag };
+  return { decision, conflictFlag, fencingToken: token, auditStatus };
 }
 
 export function upsertAdjudication(
@@ -214,7 +243,9 @@ export function upsertAdjudication(
   validateDecision(input);
   return store.tx((db) => {
     const existing = getInTx(db, key);
-    const { decision, conflictFlag } = resolveDecision(input, existing);
+    const resolved = resolveDecision(input, existing);
+    if (!("decision" in resolved)) return resolved;
+    const { decision, conflictFlag, fencingToken, auditStatus } = resolved;
     const row = db
       .prepare(`
       INSERT INTO review_adjudications(
@@ -242,10 +273,10 @@ export function upsertAdjudication(
         decision.actorRole,
         decision.actorRunId,
         decision.actorModel ?? null,
-        Math.max(existing?.fencingToken ?? 0, input.fencingToken),
+        fencingToken,
         assertSafeAdd(existing?.version ?? 0, 1, "adjudication version"),
         Number(conflictFlag),
-        decision === existing ? existing.auditStatus : "none",
+        auditStatus,
         existing?.createdAtMs ?? input.nowMs,
         Math.max(existing?.updatedAtMs ?? 0, input.nowMs),
       );
@@ -269,28 +300,16 @@ export function listAdjudicationsForRef(
 ): ReviewAdjudication[] {
   assertNonEmptyText(repo, "repo");
   assertNonEmptyText(refKey, "refKey");
-  return store.read((db) =>
-    db
-      .prepare(`
-    SELECT * FROM review_adjudications WHERE repo = ? AND ref_key = ?
-    ORDER BY updated_at_ms, round_run_id, finding_id
-  `)
-      .all(repo, refKey)
-      .map(toAdjudication),
-  );
+  const sql = `SELECT * FROM review_adjudications WHERE repo = ? AND ref_key = ?
+    ORDER BY updated_at_ms, round_run_id, finding_id`;
+  return store.read((db) => db.prepare(sql).all(repo, refKey).map(toAdjudication));
 }
 
 export function listAuditQueue(store: StateReader, limit = 100): ReviewAdjudication[] {
   assertPositiveInt(limit, "limit");
-  return store.read((db) =>
-    db
-      .prepare(`
-    SELECT * FROM review_adjudications WHERE audit_status = 'queued'
-    ORDER BY updated_at_ms, repo, ref_key, round_run_id, finding_id LIMIT ?
-  `)
-      .all(limit)
-      .map(toAdjudication),
-  );
+  const sql = `SELECT * FROM review_adjudications WHERE audit_status = 'queued'
+    ORDER BY updated_at_ms, repo, ref_key, round_run_id, finding_id LIMIT ?`;
+  return store.read((db) => db.prepare(sql).all(limit).map(toAdjudication));
 }
 
 export function updateAuditStatus(
