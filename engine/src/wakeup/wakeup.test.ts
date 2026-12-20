@@ -262,7 +262,7 @@ void test("clean landing allows non-negative integer follow-up findings", () => 
     steps: ["review-round", "land-check", "complete", "item-update", "retire"],
     digest: "clean-land #123 — Clean review (2 follow-ups) and CI eligible",
   });
-  for (const bad of [-1, Number.NaN, 1.5]) {
+  for (const bad of [-1, Number.NaN, 1.5, "1" as never, Number.MAX_SAFE_INTEGER + 1]) {
     assert.deepEqual(evaluateCleanLand({ ...cleanInput, followUpFindings: bad }), {
       action: "wake",
       reasons: ["followUpFindings must be a non-negative integer"],
@@ -369,6 +369,34 @@ void test("clean landing allows pending CI only in in-queue mode without failure
       reasons: ["ciGreen must be true"],
     },
   );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: false,
+      ciState: "green",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState contradicts ciGreen"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      ciState: "unknown" as never,
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState must be green, pending, or failing"],
+    },
+  );
+  const { summary: _summary, ciGreen: _ciGreen, ...greenByCiState } = cleanInput;
+  assert.deepEqual(evaluateCleanLand({ ...greenByCiState, ciState: "green" }), {
+    action: "execute",
+    steps: ["review-round", "land-check", "complete", "item-update", "retire"],
+    digest: "clean-land #123 — Clean review and green CI",
+  });
   assert.deepEqual(
     evaluateCleanLand({
       ...cleanInput,

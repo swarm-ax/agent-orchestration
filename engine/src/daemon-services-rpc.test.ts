@@ -201,6 +201,20 @@ void test("autopilot returns advisory decisions without invoking the forge", asy
     steps: ["review-round", "land-check", "complete", "item-update", "retire"],
     digest: "clean-land " + marker + " — Clean review and green CI",
   });
+  assert.deepEqual(
+    await evaluate("clean-land", {
+      ...input,
+      mode: "on",
+      ciGreen: false,
+      ciState: "pending",
+      mergeQueueMode: "in-queue",
+    }),
+    {
+      action: "execute",
+      steps: ["review-round", "land-check", "complete", "item-update", "retire"],
+      digest: "clean-land " + marker + " — Clean review and pending CI in merge queue",
+    },
+  );
   assert.ok(!existsSync(marker));
   assert.deepEqual(await call("daemon.services.status"), counters);
 });
@@ -225,6 +239,9 @@ void test("malformed service parameters fail closed and mixed batches still disp
     ["daemon.effort.record", { entry: { ...firstCeiling, expiresAtMs: 1 } }],
     ["daemon.effort.clear", { scopeKey: false }],
     ["daemon.autopilot.evaluate", { edge: "clean-land", input: { policyAuthorized: "true" } }],
+    ["daemon.autopilot.evaluate", { edge: "clean-land", input: { ciState: "unknown" } }],
+    ["daemon.autopilot.evaluate", { edge: "clean-land", input: { mergeQueueMode: "invalid" } }],
+    ["daemon.autopilot.evaluate", { edge: "clean-land", input: { crossFamilyVerified: "true" } }],
     ["daemon.autopilot.evaluate", { edge: "pre-brief", input: { ciGreen: true } }],
     ["daemon.autopilot.evaluate", { edge: "unknown", input: {} }],
     ["daemon.autopilot.evaluate", { edge: "pre-brief" }],

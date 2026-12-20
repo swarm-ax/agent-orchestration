@@ -98,7 +98,7 @@ function cleanLandSummary(input: CleanLandInput): string {
   if (followUpCount > 0) {
     return `Clean review (${followUpCount} follow-up${followUpCount === 1 ? "" : "s"}) and CI eligible`;
   }
-  if (input.ciState === "pending" || input.ciGreen !== true) {
+  if (input.ciState === "pending" || (input.ciState !== "green" && input.ciGreen !== true)) {
     return "Clean review and pending CI in merge queue";
   }
   return "Clean review and green CI";
