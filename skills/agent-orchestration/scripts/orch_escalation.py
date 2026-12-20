@@ -630,8 +630,11 @@ def escalate_cmd(core, a):
     ).assets
     router = core._sibling_module("orch_identity_shadow_router")
     project = _escalation_repo(core, a, core._repo_aliases(assets))
-    router.configure_context(core, repo_dir=core._opt_str(a, "repo"), repo_name=project)
-    if hold := router.admission_hold(core, repo=project, path=ledger_path, reader="escalation"):
+    checkout = core._opt_str(a, "repo")
+    # An inferred working directory label is useful for logging but cannot exclude prior escalations.
+    admission_repo = project if checkout or core._opt_str(a, "repo_name") or core._project_options().get("Repo-name") else None
+    router.configure_context(core, repo_dir=checkout, repo_name=admission_repo)
+    if hold := router.admission_hold(core, repo=admission_repo, path=ledger_path, reader="escalation"):
         core._action(hold)
         return 3
     target = _approved_target(core, inputs, assets, catalog, now, fix, grant_notes,

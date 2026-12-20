@@ -92,7 +92,7 @@ class DispatchAdmission(unittest.TestCase):
                 orch._append_ledger(str(self.path), {"event": "dispatch-check", "ref": args.ref, "repo": "alpha"})
         self.assertEqual(self.path.read_bytes(), before)
 
-    def test_launch(self):
+    def launch_fixture(self):
         root = Path(__file__).resolve().parents[1]
         fixture = root / Path(behaviour.HAPPY_PATHS).parent / "happy-path-inputs/brief-dispatch"
         shutil.copytree(fixture, self.root, dirs_exist_ok=True)
@@ -102,9 +102,27 @@ class DispatchAdmission(unittest.TestCase):
         shutil.copyfile(inputs / "pools.yaml", self.assets)
         catalog = inputs / "catalog.yaml"
         args = ["launch", str(spec), "--no-probe", "--harness", "fixture-harness"]
+        return args, catalog
+
+    def test_handwritten_launch_uses_policy_in_renamed_checkout(self):
+        args, catalog = self.launch_fixture()
+        self.checkout.rename(self.root / "wt-rename-test")
+        spec = Path(args[1])
+        spec.write_text(spec.read_text().replace("repo: alpha", "repo: wt-rename-test").replace("brief_inputs:", "brief:"))
+        for ref in ("EX-77", OLD + "#77"):
+            with self.subTest(ref=ref), redirect_stdout(io.StringIO()) as out:
+                _write_jsonl(self.path, [dict(event="review-round", repo="alpha", ref=ref, result="findings",
+                                              base=self.base, head=self.head, run_id="prior", finding_classes={"security": 1})])
+                rc = orch.main([*args, "--ref", ref, "--assets", str(self.assets), "--ledger", str(self.path),
+                                "--catalog", str(catalog)])
+                self.assertEqual(rc, 0, out.getvalue())
+
+    def test_launch(self):
+        args, catalog = self.launch_fixture()
         payload = self.root / "dispatch.payload.txt"
         rounds = orch._sibling_module("orch_review_rounds")
         bridge = orch._sibling_module("orch_brief_bridge")
+        self.enterContext(patch.object(bridge, "brief_engine", return_value=["engine"]))
 
         def check_history(*args):
             rows = rounds._review_rows(orch, str(self.path), "alpha", "EX-21", aliases={}, strict=True,
