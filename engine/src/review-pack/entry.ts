@@ -20,3 +20,9 @@ export type {
   SieveInput,
   SieveResult,
 } from "./sieve.ts";
+export { distillOutput } from "./distill.ts";
+export type { DistillInput, DistillResult } from "./distill.ts";
+export { evaluateReviewCascade } from "./cascade.ts";
+export type { ReviewCascadeDecision, ReviewCascadeInput } from "./cascade.ts";
+export { selectPathAntibodies } from "./antibodies.ts";
+export type { PathAntibody, PathAntibodyOptions } from "./antibodies.ts";
