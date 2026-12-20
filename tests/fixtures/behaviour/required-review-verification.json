@@ -94,7 +94,33 @@
         "ledger.jsonl"
       ],
       "rc": 3,
-      "response": "action: hold required verification (redaction parity); set CROSS_FAMILY_OFFERS to current offers outside the implementer's family and run orch.py select --role reviewer --repo-dir <cwd>/checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --implementer engine-a --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --risk \"$REVIEW_RISK\" --available \"$CROSS_FAMILY_OFFERS\"; dispatch a full review covering the items and record with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --from-report \"$REVIEW_REPORT_FILE\" --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"; or have the owner run \"${EDITOR:-vi}\" verification-992.yaml and append {\"repo\": \"checkout\", \"ref\": \"forge.example-test-checkout#41\", \"base\": \"5a1d0a29b397bb477ce3ddd313112ac7cf0fc792\", \"head\": \"8b2baffcf985433d537d542586eebc51d4c7d637\", \"approval\": \"OWNER_WAIVER_REF\", \"verification\": [\"redaction parity\"]} to preferences.review.authorized_exceptions using the waiver link"
+      "response": "action: hold required verification (redaction parity); set CROSS_FAMILY_OFFERS to current offers outside the implementer's family and run orch.py select --role reviewer --repo-dir <cwd>/checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --implementer engine-a --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --risk \"$REVIEW_RISK\" --available \"$CROSS_FAMILY_OFFERS\"; dispatch a full review covering the items and record with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --from-report \"$REVIEW_REPORT_FILE\" --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"; or have the owner run \"${EDITOR:-vi}\" verification-992.yaml and append {\"repo\": \"checkout\", \"ref\": \"forge.example/test/checkout#41\", \"base\": \"5a1d0a29b397bb477ce3ddd313112ac7cf0fc792\", \"head\": \"8b2baffcf985433d537d542586eebc51d4c7d637\", \"approval\": \"OWNER_WAIVER_REF\", \"verification\": [\"redaction parity\"]} to preferences.review.authorized_exceptions using the waiver link"
+    },
+    {
+      "call": {
+        "action": "waive_and_check_manually"
+      },
+      "response": "action: land now",
+      "orch": [
+        "land-check",
+        "--repo-dir",
+        "checkout",
+        "--ref",
+        "forge.example/test/checkout#41",
+        "--risk",
+        "high",
+        "--base",
+        "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792",
+        "--head",
+        "8b2baffcf985433d537d542586eebc51d4c7d637",
+        "--assets",
+        "verification-992-waived.yaml",
+        "--catalog",
+        "catalog.yaml",
+        "--ledger",
+        "ledger.jsonl"
+      ],
+      "rc": 0
     },
     {
       "call": {
@@ -209,7 +235,11 @@
     },
     {
       "action": "hold_landing",
-      "decision": "action: hold required verification (redaction parity); set CROSS_FAMILY_OFFERS to current offers outside the implementer's family and run orch.py select --role reviewer --repo-dir <cwd>/checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --implementer engine-a --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --risk \"$REVIEW_RISK\" --available \"$CROSS_FAMILY_OFFERS\"; dispatch a full review covering the items and record with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --from-report \"$REVIEW_REPORT_FILE\" --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"; or have the owner run \"${EDITOR:-vi}\" verification-992.yaml and append {\"repo\": \"checkout\", \"ref\": \"forge.example-test-checkout#41\", \"base\": \"5a1d0a29b397bb477ce3ddd313112ac7cf0fc792\", \"head\": \"8b2baffcf985433d537d542586eebc51d4c7d637\", \"approval\": \"OWNER_WAIVER_REF\", \"verification\": [\"redaction parity\"]} to preferences.review.authorized_exceptions using the waiver link"
+      "decision": "action: hold required verification (redaction parity); set CROSS_FAMILY_OFFERS to current offers outside the implementer's family and run orch.py select --role reviewer --repo-dir <cwd>/checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --implementer engine-a --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --risk \"$REVIEW_RISK\" --available \"$CROSS_FAMILY_OFFERS\"; dispatch a full review covering the items and record with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref 'forge.example/test/checkout#41' --base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 8b2baffcf985433d537d542586eebc51d4c7d637 --assets verification-992.yaml --catalog catalog.yaml --ledger ledger.jsonl --from-report \"$REVIEW_REPORT_FILE\" --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"; or have the owner run \"${EDITOR:-vi}\" verification-992.yaml and append {\"repo\": \"checkout\", \"ref\": \"forge.example/test/checkout#41\", \"base\": \"5a1d0a29b397bb477ce3ddd313112ac7cf0fc792\", \"head\": \"8b2baffcf985433d537d542586eebc51d4c7d637\", \"approval\": \"OWNER_WAIVER_REF\", \"verification\": [\"redaction parity\"]} to preferences.review.authorized_exceptions using the waiver link"
+    },
+    {
+      "action": "waive_and_check_manually",
+      "decision": "action: land now"
     },
     {
       "action": "waive_and_land",

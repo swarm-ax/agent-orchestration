@@ -476,7 +476,7 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
             if any("unexecuted" in row for row in classified):
                 if result := core._sibling_module("orch_review_verification").check_landing(
                     core, a, preflight, policy, classified, accepted,
-                    model_catalog, author_for, range_author_runs, head, _review_exception_matches):
+                    model_catalog, author_for, range_author_runs, head, _review_exception_matches, rebase_errors):
                     return result
                 ready = [row for row in ready if "unexecuted" not in row]
             if inherited_findings or blocked:
@@ -715,7 +715,7 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
         for row in approvals:
             if not _authorized_review_exception(core, row):
                 continue
-            matched = _review_exception_matches(core, row, repo, approval_refs, aliases, base, head)
+            matched = _review_exception_matches(core, row, repo, approval_refs | ({a.ref} if "verification" in row else set()), aliases, base, head)
             if legacy_item and not legacy and row["ref"] != ref:
                 core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
                     core, reader="exception", raw_assets=raw_assets if raw_assets is not None else assets,

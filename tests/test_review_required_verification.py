@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shlex
 import unittest
 
 from tests._isolation import isolate_module
@@ -74,6 +75,67 @@ class RequiredVerification(ReceiptFixture, unittest.TestCase):
         self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
         self.review("complete", "pool-b", "engine-b")
         self.assertTrue(self.land().endswith("action: land now\n"))
+
+    def test_explicit_resolution_of_clean_gap(self):
+        self.scope()
+        self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
+        self.report("verified", "VERDICT: findings\nFINDINGS: follow-up=1", "--resolves", "skipped")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+        self.advance("new head")
+        self.report("later", "VERDICT: findings\nFINDINGS: follow-up=1")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+
+    def test_cleared_gap_stays_cleared_after_head_advances(self):
+        self.scope()
+        self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
+        self.review("complete", "pool-b", "engine-b")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+        self.advance("new head")
+        self.report("later", "VERDICT: findings\nFINDINGS: follow-up=1")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+
+    def test_uncleared_gap_holds_after_head_advances(self):
+        self.scope()
+        self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
+        self.advance("new head")
+        self.report("later", "VERDICT: findings\nFINDINGS: follow-up=1")
+        self.assertIn("hold required verification (regression matrix)", self.land(rc=3))
+        self.review("complete", "pool-b", "engine-b")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+
+    def test_missing_scope_recovery_records_original_author(self):
+        self.configure_target("- Repo-name: example\n")
+        self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
+        self.review("complete", "pool-b", "engine-b")
+        for risk in ("low", "medium"):
+            with self.subTest(risk=risk):
+                out = self.land(risk=risk, rc=3)
+                self.assertIn("record scope with orch.py scope", out)
+                self.assertIn(self.base, out)
+                self.assertIn(self.head, out)
+        command = out.split("record scope with orch.py ", 1)[1].split("; then", 1)[0]
+        author = {"$AUTHOR": "pool-a:engine-a@high", "$AUTHOR_ROLE": "orchestrator"}
+        self.cli(*(author.get(arg, arg) for arg in shlex.split(command)))
+        self.assertTrue(self.land(risk="medium").endswith("action: land now\n"))
+
+    def test_manual_waiver_can_be_pasted_and_used_for_forge_landing(self):
+        self.configure_target('- Repo-name: example\n- Review-options: {"cross_family_high_risk": true, "allow_authorized_exception": true}\n')
+        self.git("remote", "set-url", "origin", "https://forge.example/test/example.git")
+        self.ref = "forge.example/test/example#41"
+        self.scope()
+        self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
+        out = self.land(rc=3)
+        waiver = json.loads(out.split(" and append ", 1)[1].split(" to preferences.", 1)[0])
+        self.assertEqual(waiver["ref"], self.ref)
+        waiver["approval"] = "https://example.invalid/approval/verification"
+        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
+            "preferences:\n  review:\n    authorized_exceptions:\n      - " + json.dumps(waiver) + "\n")
+        self.assertTrue(self.land("--base", self.base.upper()).endswith("action: land now\n"))
+        forge = self.root / "forge.json"
+        forge.write_text(json.dumps(dict(repo=self.ref.split("#")[0], target=self.ref, base_ref="main",
+                                         base=self.base, head=self.head, checks=[])))
+        self.assertIn("same-family-only evidence for regression matrix", self.land(
+            "--forge-state", str(forge), "--target", self.ref, "--write-receipt", str(self.root / "receipt.json")))
 
     def test_rejects_malformed_empty_and_duplicate_markers(self):
         self.scope()

@@ -391,7 +391,7 @@ def _record_review_ci(core, args, row, emit):
 
 
 def _resolution_issue(core, source, target, n, options):
-    if source.get("result") == "clean":
+    if source.get("result") == "clean" or (target.get("result") == "clean" and target.get("unexecuted")):
         return None
     result = target.get("result")
     if result in ("regression", "design-gap"):
@@ -417,7 +417,8 @@ def _resolution_source_ready(core, row, n, options):
 def _resolution_target(core, row):
     run = row.get("run_id")
     return (isinstance(run, str) and core._runs.key(run) and row.get("base")
-            and row.get("dirty") is False and row.get("result") in REVIEW_RESULTS[1:] and _review_row_shape(core, row))
+            and row.get("dirty") is False and (row.get("result") in REVIEW_RESULTS[1:] or row.get("unexecuted"))
+            and _review_row_shape(core, row))
 
 
 def _review_resolution_rows(core, rows, options, implementer_runs, repo_dir):
