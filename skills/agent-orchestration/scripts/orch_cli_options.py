@@ -467,7 +467,7 @@ def _plan_and_snapshot_options(core, n, p):
         p.add_argument("--repo", metavar="DIR", help="checkout policy, or OWNER/REPO filter with --json (use --repo-dir for a checkout)")
         p.add_argument("--reconcile", action="store_true", help="check refs against the forge")
         p.add_argument("--forge-repo", metavar="HOST/REPO", help="scope issue flow to a forge repository (OWNER/REPO also works for GitHub)")
-        p.add_argument("--forge-adapter", metavar="EXECUTABLE", help="read issue flow during reconciliation using a JSON request (operation, repo, since, until). Return a list of open issues and issues created or closed in the window, with state, created_at, closed_at, and optional body and label names")
+        p.add_argument("--forge-adapter", metavar="EXECUTABLE", help="JSON adapter for issue flow during reconciliation")
         p.add_argument("--ledger", metavar="FILE", help="use a local decision ledger")
         p.add_argument("--nudge", action="store_true", help="claim daily nudges for delivery by the caller")
     if n == "tick":

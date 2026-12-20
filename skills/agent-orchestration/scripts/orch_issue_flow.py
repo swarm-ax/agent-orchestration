@@ -1,4 +1,11 @@
-"""Collect and render repository issue flow for the board."""
+"""Collect and render repository issue flow for the board.
+
+The executable adapter reads one JSON request with operation, repo, since,
+and until. It returns a JSON list of all open issues and issues created or
+closed in the window. Each unique issue has state (open or closed),
+created_at, closed_at, and optional body and labels (a list of names).
+Timestamps include offsets.
+"""
 
 from collections import Counter, defaultdict
 from contextlib import suppress
