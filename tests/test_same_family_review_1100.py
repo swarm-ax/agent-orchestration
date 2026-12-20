@@ -272,6 +272,10 @@ class Issue1100ReviewRoundAndLandCheck(ReceiptFixture, unittest.TestCase):
                     "--effort", "high", "--complexity", "standard", "--risk", "high", "--ref", self.ref,
                     "--repo-dir", str(self.checkout), *repo_args,
                 )
+                if repo_args:
+                    with self.ledger.open("a") as stream:
+                        print(json.dumps(dict(event="complete", role="implementer", run_id="impl-run",
+                                              repo="alternate", ref=self.ref, head=self.head)), file=stream)
                 report = self.record("impl-run", self.head, reviewer="pool-a:engine-a@high", rc=3 if repo_args else 0)
                 if repo_args:
                     self.assertIn('--repo-name "$CANONICAL_PROJECT"', report)

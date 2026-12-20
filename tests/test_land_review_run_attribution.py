@@ -58,6 +58,9 @@ class LandReviewRunAttribution(ReceiptFixture, unittest.TestCase):
                  "--effort", "high", "--complexity", "standard", "--risk", "low",
                  "--ref", self.ref, "--repo", "alternate", "--repo-dir", str(self.checkout))
         row = json.loads(self.ledger.read_text().splitlines()[-1])
+        with self.ledger.open("a") as stream:
+            print(json.dumps(dict(event="complete", role="implementer", run_id="worker",
+                                  repo="alternate", ref=self.ref, head=current)), file=stream)
         before = self.ledger.read_bytes()
         self.assertIn('--repo-name "$CANONICAL_PROJECT"', self.record("worker", current, reviewer="pool-a:engine-z@high", rc=3))
         for risk in ("low", "medium", "high"):
@@ -98,12 +101,13 @@ class LandReviewRunAttribution(ReceiptFixture, unittest.TestCase):
             ({**attempt, "event": "select"}, True),
             ({**complete, "ref": "EX-999"}, False),
             ({**complete, "repo": "other"}, False),
-            ({**complete, "repo": "other", "checkout_head": self.head}, True),
+            ({**complete, "repo": "other", "checkout_head": self.head}, False),
+            ({**complete, "repo": "other", "head": self.head}, True),
             ({**complete, "role": "reviewer"}, False),
         ):
             with self.subTest(row=row):
                 self.ledger.write_text(initial + json.dumps(row) + "\n")
-                if row.get("repo") == "other" and row.get("checkout_head"):
+                if row.get("repo") == "other" and row.get("head"):
                     self.assertIn('--repo-name "$CANONICAL_PROJECT"', self.land(risk="low", rc=3))
                 elif holds:
                     self.assertIn(f"review findings: late on {self.base}..{original}", self.land(risk="low", rc=3))

@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import os
 import shlex
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from tests._isolation import isolate_module, run_cli
 from tests.test_land_receipts import ReceiptFixture
@@ -94,6 +96,20 @@ class CandidateReviewTests(RetroWorkspace):
             self.assertIn("--repo-dir", retry)
             self.assertNotIn("--repo", retry)
 
+    def test_exact_retry_after_commit_and_restage(self):
+        self.record()
+        before = self.ledger.read_bytes()
+        self.git("commit", "-m", "candidate")
+        self.file.write_bytes(b"new")
+        self.git("add", self.file.name)
+        trace = self.root / "git.trace"
+        with mock.patch.dict(os.environ, GIT_TRACE=str(trace)):
+            self.record()
+        self.assertEqual(self.ledger.read_bytes(), before)
+        commands = trace.read_text()
+        self.assertIn("cat-file", commands)
+        self.assertNotRegex(commands, r"write-tree|--cached|git status|\bHEAD\b")
+
     def test_candidate_at_cap(self):
         self.assets.write_text("preferences: {review: {max_rounds: 1}}\n")
         rc, out = self.orch(*self.review)
@@ -125,6 +141,7 @@ class CandidateReviewTests(RetroWorkspace):
     def test_recorded_in_another_checkout(self):
         other = self.root / "other"
         self.git("worktree", "add", "--detach", other, self.base)
+        self.git("read-tree", self.tree, cwd=other)
         rc, out = self.orch(*self.review, "--repo-dir", other, "--repo-name", self.root.name)
         self.assertEqual(rc, 0, out)
         self.git("commit", "-m", "candidate")
@@ -254,9 +271,9 @@ class CandidateReviewTests(RetroWorkspace):
     def test_index_changed_while_reviewing(self):
         self.file.write_bytes(b"concurrent edit")
         self.git("add", self.file.name)
-        self.record()
-        self.git("commit", "-m", "concurrent")
-        self.held()
+        rc, out = self.orch(*self.review)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("stage the reviewed tree", out)
 
     def test_dirty_or_partial_review_cannot_bind(self):
         for flags in (("--dirty",), ("--delta-from", self.parent), ("--rebase-from", self.parent),

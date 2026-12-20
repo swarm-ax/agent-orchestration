@@ -8,7 +8,7 @@ _SHELL_UNSAFE = re.compile(r"[^\w@%+=:,./-]", re.ASCII)
 _HOST_AUTH = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?")
 _REPO_SEGMENTS = re.compile(r"[A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+")
 _FULL_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
-COMMIT_WITNESS_FIELDS = ("base", "head", "old_base", "old_head", "delta_from", "checkout_head")
+COMMIT_WITNESS_FIELDS = ("base", "head", "old_base", "old_head", "delta_from", "candidate_parent")
 
 
 def _quote_shell_arg(text: str) -> str:

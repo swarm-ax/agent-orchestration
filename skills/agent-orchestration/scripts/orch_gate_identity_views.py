@@ -315,7 +315,7 @@ def _count_ordinary_slots(slots: tuple[DedupSlot, ...], *, round_counting: str, 
         if slot.unresolved and not include_unresolved_predicate(slot):
             continue
         patch = slot.patch_id
-        if (round_counting == "review" or previous is None or patch is None
+        if (round_counting == "review" or slot.latest_entry.metadata.get("charge_v1") == 1 or previous is None or patch is None
                 or (patch != previous and slot.preserved_from != previous)):
             count += 1
         previous = patch
@@ -334,7 +334,7 @@ def _count_possible_spend(slots: tuple[DedupSlot, ...], *, round_counting: str) 
             previous = None
             continue
         patch = slot.patch_id
-        if (round_counting == "review" or previous is None or patch is None
+        if (round_counting == "review" or slot.latest_entry.metadata.get("charge_v1") == 1 or previous is None or patch is None
                 or (patch != previous and slot.preserved_from != previous)):
             spend += 1
         previous = patch

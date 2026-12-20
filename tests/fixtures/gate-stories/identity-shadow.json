@@ -83,6 +83,9 @@
             "result": "clean",
             "checkout_head": "{H}",
             "patch_id": "407648ae49b3f7209a29bd83c269d7685cd88d62:395b31b775e8d98ea56379720497892529ad9f9f76512057593c65d8909797ea",
+            "charge_v1": 0,
+            "version_target": ["main", "{B}", "origin"],
+            "preserved_from": "407648ae49b3f7209a29bd83c269d7685cd88d62:395b31b775e8d98ea56379720497892529ad9f9f76512057593c65d8909797ea",
             "exact_run": true,
             "ref_identity": {
               "version": 1,

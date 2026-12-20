@@ -236,7 +236,7 @@ def resolve_dispatch_base(core, a):
 
 
 def reviewed_range(core, a, repo_dir, result, counts):
-    review_head(core, a.head)
+    review_head(core, a._coordinates.head if hasattr(a, "_coordinates") else a.head)
     if not core.COMMIT_SHA.fullmatch(a.base.lower()):
         raise ValueError(f"--base {a.base!r}: pass --base with the full reviewed base SHA and rerun review-round")
     base, head = (core._review_commit(repo_dir, revision) for revision in (a.base, a.head))

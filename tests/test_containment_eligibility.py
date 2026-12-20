@@ -122,5 +122,10 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
         values = {"$REVIEW_RUN_ID": "verified", "$REVIEW_EVIDENCE": "checks:green",
                   "$REVIEW_REPORT_FILE": str(report), "$REVIEWER": "pool-b:engine-b@high",
                   "$IMPLEMENTER": "engine-a"}
+        before = self.ledger.read_bytes()
+        missing = self.cli("review-round", *(values.get(arg, arg) for arg in args), rc=1)
+        self.assertIn("missing reviewed commits", missing)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.git("fetch", str(other), "HEAD")
         self.cli("review-round", *(values.get(arg, arg) for arg in args))
         self.assertIn("action: land now", self.land(risk="low"))
