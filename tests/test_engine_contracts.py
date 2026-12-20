@@ -70,6 +70,11 @@ def event_reference():
             ),
             quota_reason_mask=dict(exhausted=0, capacity=1, capped=0, over_pace=1),
         )),
+        ("ReviewFindingAdjudicated", dict(
+            adjudication_id="a1", repo="demo/app", ref="#42", round_run_id="run-2", finding_id="F1",
+            original_class="security", original_reach="real", adjudicated_class="accepted-risk",
+            reason_code="unreachable_guard", evidence_ref="app.py:12", note="Guard rejects the input",
+            actor_role="orchestrator", actor_run_id="run-3", actor_model="model-b", fencing_token="token-1")),
     ]
     with patch.object(orch._ledger, "installed_skill_version", return_value="1.2.3"):
         return [

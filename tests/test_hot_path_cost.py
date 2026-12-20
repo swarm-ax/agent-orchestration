@@ -201,6 +201,7 @@ class HotPathCost(unittest.TestCase):
             ledger = work / "ledger.jsonl"
             pinned = {"ref": "capped-item", "repo": "example", "ts": performance.NOW, "base": "a" * 40, "head": "b" * 40}
             cap_rows = [
+                {"event": "ReviewFindingAdjudicated", "ts": performance.NOW, "data": {"adjudication_id": "a1"}},
                 {"event": "runtime-evidence", "id": "event-1", "kind": "npm-need", "version": "1",
                  "target": "linux", "evidence": "fixture"},
                 {**pinned, "event": "gate", "gate": "review-round", "reason": "continue"},
@@ -209,6 +210,7 @@ class HotPathCost(unittest.TestCase):
                 {**pinned, "event": "failure", "harness": "t3", "provider": "pool-a", "field": "executed_model"},
                 {"event": "identity-correction", "row_digest": "0" * 64, "identity": {}},
                 {**pinned, "event": "review-round", "run_id": "fix", "result": "clean",
+                 "items": [], "adjudication_ids": [],
                  "charge_v1": 0, "version_target": ["main", "a" * 40, "origin"],
                  "version_diff": "nonempty", "budget_key": "range:fixture",
                  "patch_id": "c" * 40 + ":" + "d" * 64, "preserved_from": "a" * 40 + ":" + "b" * 64,

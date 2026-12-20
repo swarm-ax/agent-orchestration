@@ -107,16 +107,7 @@ def _idempotency_key(settings, checkout, repo, identity, digest, *, source=(None
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _store_error_code(output):
-    try:
-        envelope = json.loads(output.read(65536))
-    except (ValueError, RecursionError):
-        return None
-    error = envelope.get("error") if isinstance(envelope, dict) and envelope.get("ok") is False else None
-    return error.get("code") if isinstance(error, dict) else None
-
-
-def _put(core, settings, artifact, checkout, label, key, source):
+def _put(settings, artifact, checkout, label, key):
     args = [*settings["command"], "put", str(artifact), "--base", str(artifact.parent),
             "--producer", settings["producer"], "--idempotency-key", key, "--json"]
     if label:
@@ -128,11 +119,6 @@ def _put(core, settings, artifact, checkout, label, key, source):
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
             if not result.returncode:
                 return "stored"
-            output.seek(0)
-            # swarm-ax/swarmready#566 removes actor drift from the fingerprint in 0.2.x.
-            if (source[0] and _store_error_code(output) == "EVIDENCE_IDEMPOTENCY_MISMATCH"
-                    and _checkout_source(core, checkout) == source):
-                return "already stored"
     except subprocess.TimeoutExpired:
         return "store command timed out"
     except (OSError, ValueError):
@@ -152,7 +138,7 @@ def _private_directory(directory):
         return False
 
 
-def _record_artifact(core, settings, directory, receipt, filename, data, checkout, label, key, source):
+def _record_artifact(core, settings, directory, receipt, filename, data, checkout, label, key):
     staging = directory / ("capture-" + key)
     if not _private_directory(staging):
         shutil.rmtree(staging)
@@ -160,8 +146,8 @@ def _record_artifact(core, settings, directory, receipt, filename, data, checkou
     try:
         artifact = staging / filename
         artifact.write_bytes(data)
-        notice = _put(core, settings, artifact, checkout, label, key, source)
-        if notice in ("stored", "already stored"):
+        notice = _put(settings, artifact, checkout, label, key)
+        if notice == "stored":
             core._atomic_text(receipt, "", mode=0o600, transient=True)
         return notice
     finally:
@@ -183,7 +169,7 @@ def _submit(core, settings, ledger_path, filename, data, checkout, repo, identit
         with core._file_lock(receipt.with_suffix(".lock")):
             if receipt.is_file():
                 return None
-            return _record_artifact(core, settings, directory, receipt, filename, data, checkout, label, key, source)
+            return _record_artifact(core, settings, directory, receipt, filename, data, checkout, label, key)
     except OSError:
         return "could not access evidence state"
 

@@ -37,7 +37,7 @@ def _redesign(core, a, path, assets, repo, ref, rounds=None):
 def _land(core, a, root, repo, ref, row, options):
     command_line = core._orch_command(a, "land-check", "--repo", root, "--repo-name", repo, "--ref", ref,
                                       "--base", row["base"], "--head", row["head"], preserve=("assets", "catalog", "ledger"))
-    counts = row.get("finding_classes") or {}
+    counts = core._sibling_module("orch_review_adjudicate").projected(row, options) or {}
     accepted = counts.get("accepted-risk", 0) if "accepted-risk" in options["after_cap_nonblocking"] else 0
     followups = (
         core._sibling_module("orch_review_policy").followup_disposition(sum(counts.values()) - accepted, accepted, options) + ", then "

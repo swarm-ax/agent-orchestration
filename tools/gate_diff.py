@@ -396,6 +396,8 @@ class History:
             raise ValueError("set forge_base to a known commit: the forge base SHA is independent of the review base")
         state = dict(repo=self.ref.split("#")[0], target=self.ref, base_ref=event["forge_branch"],
                      base=self.names[event["forge_base"]], head=self.head, checks=[])
+        if "body" in event:
+            state["body"] = event["body"]
         (self.cwd / "state.json").write_text(json.dumps(state))
         args = ["--forge-state", up + "state.json"]
         return args + (["--target", self.ref, "--write-receipt", "receipt.json"] if kind == "land-check" else [])
@@ -440,6 +442,9 @@ class History:
                 raise ValueError(f"cannot read base help for {command[-1]}")
             if required in re.findall(r"--[a-zA-Z0-9_-]+", help_result.stdout):
                 raise ValueError(f"base {command[-1]} already supports {required}; remove requires from this event")
+        if required == "--adjudicate":
+            index = args.index(required)
+            return args[:index] + args[index + 2:]
         return [arg for arg in args if arg != required]
 
     def run(self, script, event, *, base=False, existing=False):
@@ -573,11 +578,8 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
 
 
 def behaviour_scenarios(root, *, invoke=None):
-    name = "rebased-resolves"
-    path = root / STORIES / (name + ".json")
-    if not path.is_file():
-        return []
-    return [(name, behaviour_scenario(root, path, invoke=invoke))]
+    paths = (root / STORIES / (name + ".json") for name in ("rebased-resolves", "finding-adjudication"))
+    return [(path.stem, behaviour_scenario(root, path, invoke=invoke)) for path in paths if path.is_file()]
 
 
 def behaviour_scenario(root, path, *, invoke=None):
