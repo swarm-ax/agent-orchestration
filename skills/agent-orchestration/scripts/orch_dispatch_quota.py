@@ -1,7 +1,31 @@
 """Quota windows and eligibility for dispatch offers."""
 
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timedelta
+
+
+_SELECTION_EXCLUSIONS = ContextVar("selection_quota_exclusions", default=None)
+
+
+@contextmanager
+def selection_exclusions(enabled):
+    """Collect distinct pools for a live selection, suspending collection in previews."""
+    pools = {reason: set() for reason in ("exhausted", "capacity", "capped", "over_pace")} if enabled else None
+    token = _SELECTION_EXCLUSIONS.set(pools)
+    try:
+        yield pools
+    finally:
+        _SELECTION_EXCLUSIONS.reset(token)
+
+
+def note_exclusion(core, assets, provider, reason, *, pool=None, group_name=None):
+    pools = _SELECTION_EXCLUSIONS.get()
+    if pools is not None:
+        if group_name and not partitions_quota(core, pool if pool is not None else core._provider_config(assets, provider)):
+            group_name = None
+        pools[reason].add((core._pool_id(assets, provider).casefold(), group_name))
 
 
 PACE_MIN_USED = 25

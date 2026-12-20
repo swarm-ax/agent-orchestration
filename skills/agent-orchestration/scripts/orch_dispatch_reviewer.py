@@ -1,5 +1,8 @@
 """Reviewer model and effort selection."""
 
+from contextlib import nullcontext
+
+
 def reviewer_tier(tier, risk):
     return tier if risk != "high" else "T" + str(min(4, int(tier[1]) + 1))
 
@@ -111,10 +114,14 @@ def choose_reviewer(core, catalog, assets, avail, floors, rt, now, impl_model, f
     ranked, ranked_notes, _ = core.rank_candidates(
         avail, ctx, floor=floor, floors=floors, task_tier=rt, fail_on_low=fail_on_low, discovery=meet, review_author=impl_model,
     )
-    anyc, notes, reasons = core.rank_candidates(
-        avail, ctx, floor=0, floors=floors, fail_on_low=fail_on_low,
-        pick_top=True, task_floor=floor, task_tier=rt, order="score", review_author=impl_model,
-    )
+    pick = _pick_reviewer(core, ranked, (), impl_model, floor)
+    quota = core._sibling_module("orch_dispatch_quota")
+    # The fallback scan still supplies diagnostics when a tier-meeting reviewer wins.
+    with quota.selection_exclusions(False) if pick else nullcontext():
+        anyc, notes, reasons = core.rank_candidates(
+            avail, ctx, floor=0, floors=floors, fail_on_low=fail_on_low,
+            pick_top=True, task_floor=floor, task_tier=rt, order="score", review_author=impl_model,
+        )
     pacing_prefix = core._sibling_module("orch_quota_pacing").ADVISORY_PREFIX
 
     def _pick_notes(pick):
@@ -130,9 +137,6 @@ def choose_reviewer(core, catalog, assets, avail, floors, rt, now, impl_model, f
         return pacing + [n for n in notes if not n.startswith(pacing_prefix)]
 
     if risk == "high" and (below_tier_mode == "stage" or (below_tier_mode == "proceed" and impl_below_tier)):
-        pick = _pick_reviewer(
-            core=core, meet=ranked, anyc=(), impl_model=impl_model, floor=floor,
-        )
         if pick:
             return pick, None, meet, _pick_notes(pick), reasons
         saw, earliest_dt, needs, _ = core.exhausted_tier_candidates(
@@ -140,9 +144,8 @@ def choose_reviewer(core, catalog, assets, avail, floors, rt, now, impl_model, f
         )
         if saw:
             return None, (earliest_dt, needs), meet, notes, reasons
-    pick = _pick_reviewer(
-        core=core, meet=ranked, anyc=anyc, impl_model=impl_model, floor=floor,
-    )
+    if not pick:
+        pick = _pick_reviewer(core, (), anyc, impl_model, floor)
     return pick, None, meet, _pick_notes(pick), reasons
 
 

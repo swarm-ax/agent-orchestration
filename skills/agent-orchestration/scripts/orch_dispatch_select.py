@@ -135,7 +135,7 @@ def _manual_reset_selection(res, provider, scoped=False):
 
 
 def _eval_select(core, a, record_followups=True, manual_reset=False, assets_override=None, note_pending=False, gate=None,
-                 instance_limits=True, history=None):
+                 instance_limits=True, history=None, collect_quota=False):
     """Run select's exact filtering, ranking, fallback, and reviewer logic without printing."""
     now = core.get_now(core._opt_str(a, "now"))
     ap = core._opt_str(a, "assets") or core.def_assets()
@@ -175,7 +175,11 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
     if gate is not None:
         gate.inputs = lambda: core._selection_gate_inputs(a, assets, catalog)
         gate.assets, gate.now = assets, now
-    result = evaluate(assets, record_followups)
+    quota = core._sibling_module("orch_dispatch_quota")
+    with quota.selection_exclusions(collect_quota) as exclusions:
+        result = evaluate(assets, record_followups)
+    if exclusions is not None:
+        result["quota_reason_mask"] = {reason: len(pools) for reason, pools in exclusions.items()}
     if candidate := result.get("candidate"):
         result["lines"].extend(candidate.get("tier_advisories", []))
     if note_pending and result["kind"] != "error":
@@ -190,6 +194,11 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
 
 def _select_with_instance_caps(core, a, assets, limits, caps, pick, record):
     baseline = pick(a, False)
+    quota = core._sibling_module("orch_dispatch_quota")
+    candidates = baseline.get("candidates", baseline.get("same_rungs", ()))
+    for candidate in (*candidates, baseline.get("candidate"), baseline.get("switch_rung")):
+        if candidate is not None and core._pool_id(assets, candidate["provider"]) in caps:
+            quota.note_exclusion(core, assets, candidate["provider"], "capped")
     hit = limits.instance_cap_match(core, assets, baseline, caps)
     if hit is None:
         return pick(a, True) if record else baseline
@@ -342,10 +351,11 @@ def _select_available_implementer(core, a, catalog, assets, now, ap, assets_exis
     detail(f"implementer: {fmt(impl)}")
 
     rt = core.reviewer_tier(tier, a.risk)
-    pick, wait, *_ = core.choose_reviewer(
-        catalog=catalog, assets=assets, avail=avail, floors=floors, rt=rt, now=now, impl_model=impl["model"], fail_on_low=bool(a.fail_on_low),
-        risk=a.risk, below_tier_mode=below_tier_mode, complexity=a.complexity,
-    )
+    with core._sibling_module("orch_dispatch_quota").selection_exclusions(False):
+        pick, wait, *_ = core.choose_reviewer(
+            catalog=catalog, assets=assets, avail=avail, floors=floors, rt=rt, now=now, impl_model=impl["model"], fail_on_low=bool(a.fail_on_low),
+            risk=a.risk, below_tier_mode=below_tier_mode, complexity=a.complexity,
+        )
     if pick:
         lines.extend(core._reviewer_lines(rt=rt, pick=pick, impl_model=impl["model"], floor=floors[rt], native_review=native_review))
     elif wait:
@@ -734,7 +744,8 @@ def _select_with_history(core, a, plan, receipts, gate, ref):
         return 1
     tracked = bool(run_id or ref or plan)
     a._route_approvals = True
-    res = _eval_select(core=core, a=a, record_followups=tracked, manual_reset=True, note_pending=True, gate=gate, history=history)
+    res = _eval_select(core=core, a=a, record_followups=tracked, manual_reset=True, note_pending=True, gate=gate,
+                       history=history, collect_quota=bool(run_id))
     if res["rc"] == 0 and res.get("candidate") and not res.get("in_place"):
         if run_id:
             try:

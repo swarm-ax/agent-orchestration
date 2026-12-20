@@ -1,6 +1,8 @@
 """Provisional selection receipts and their verified worker bindings."""
 
+import math
 import shlex
+from pathlib import PurePosixPath
 from uuid import uuid4
 
 
@@ -10,6 +12,26 @@ def _valid_id(core, value):
 
 _SELECTION_EVENTS = ("select", "select-receipt", "dispatch-check")
 _ID_IN_USE = "pass a fresh --run-id (or --run-id auto); this ID already exists in the ledger"
+_TELEMETRY_FIELDS = ("task_shape", "quota_reason_mask")
+
+
+def _task_shape(core, a):
+    shape = {}
+    if risk := core._opt_str(a, "risk"):
+        shape["touches_high_risk"] = risk == "high"
+    if paths := core._opt_list(a, "paths"):
+        files = {PurePosixPath(path.replace("\\", "/")) for path in paths}
+        suffixes = {path.suffix.lower() for path in files}
+        tests = sum(
+            any(part.lower() in ("test", "tests", "__tests__") for part in path.parts[:-1])
+            or path.stem.lower().startswith("test_")
+            or path.stem.lower().endswith(("_test", ".test", ".spec"))
+            for path in files
+        )
+        shape.update(files_log2=round(math.log2(len(files)), 2), test_ratio=tests / len(files),
+                     lang_ts=bool(suffixes & {".ts", ".tsx", ".mts", ".cts"}),
+                     lang_py=bool(suffixes & {".py", ".pyi"}))
+    return shape
 
 
 def selection_inputs(core, a, path, *, default_id=None):
@@ -151,6 +173,10 @@ def receipt_row(core, a, assets, now, repo, result, run_id, rubric):
         if cycle := core._opt_str(a, "review_cycle"):
             row["cycle"] = cycle
     row.update(result.get("override_metadata", {}))
+    if shape := _task_shape(core, a):
+        row["task_shape"] = shape
+    if "quota_reason_mask" in result:
+        row["quota_reason_mask"] = result["quota_reason_mask"]
     if surface_rule := core._opt_str(a, "surface_rule"):
         row["surface_rule"] = surface_rule
     return row
@@ -263,7 +289,8 @@ def bind(core, path, receipt, ref, now, check, *, companion=None):
     else:
         provider, model, effort = core._parse_pme(receipt["rung"], allow_slash=True)
     row = {
-        **{k: v for k, v in receipt.items() if k != "idempotency_key"}, "event": "select", "ts": now.isoformat(timespec="seconds"),
+        **{k: v for k, v in receipt.items() if k not in ("idempotency_key", *_TELEMETRY_FIELDS)},
+        "event": "select", "ts": now.isoformat(timespec="seconds"),
         "ref": core._clean_ref(ref), "worker_run": run, "exact_run": True, "requested": receipt["rung"],
         "provider": provider, "model": model, "effort": effort, "verified": verified,
         "provider_instance": provider if verified else receipt.get("provider_instance", provider),
