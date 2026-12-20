@@ -1,5 +1,16 @@
 # Orchestrator changelog
 
+## 0.117.0
+
+- Retire Intel macOS native builds and npm packages. macOS releases target Apple silicon.
+- Expose session context commands, runtime argument schemas, and plan capsule and archive commands in the Node CLI (Part of #1143, Part of #1144).
+- Add a standalone SQLite PlanCatalog, field-level plan CRDT, guarded Markdown projection, and planners for cold archives and bounded handoff capsules (Part of #1144).
+- Add a prompt-cached reachability bar (`real|ci` vs `contrived`) to reviewer brief Zone A and an optional backwards-compatible `adjudicated?: string[]` input that emits `ADJUDICATED (DO NOT RE-LITIGATE):` in delta brief Zone C in `engine/src/brief.ts`, with unit tests in `engine/src/brief.test.ts` (`Part of #1171`).
+- Document the reachability bar, optional additive `ITEMS:` finding header, and `ADJUDICATED (DO NOT RE-LITIGATE):` delta convention in `skills/agent-orchestration/references/review.md`, noting that automated `ITEMS:` parsing and `--adjudicate` gate enforcement ship in Slice 1 of #1171 (`Part of #1171`).
+- Add live per-stratum model evidence to `history --models` and `board --models`, with sequential confidence bounds, rollback cycles, usage coverage, and JSON output (Part of #533).
+- Show recent model events on the text board when the shared ledger contains matching evidence (Part of #533).
+- Record and review advisory runtime and distribution evidence without changing runtime or release settings.
+
 ## 0.116.0
 
 - Add `preferences.select.pace_aware` (default `true`) and `preferences.select.pace_margin_pct` (default `10`, range `0..100`) to `orch_assets.py`, `assets.example.yaml`, and `orch_dispatch_quota.py` validation.
