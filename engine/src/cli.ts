@@ -5,12 +5,21 @@ import { main } from "./main.ts";
 
 async function nodeMain(): Promise<number | undefined> {
   if (process.platform === "win32") return main();
-  if (process.argv[2] === "daemon") {
+  const [command, ...args] = process.argv.slice(2);
+  if (
+    command === "ctx" ||
+    command === "schema" ||
+    (command === "plan" && (args[0] === "capsule" || args[0] === "compact"))
+  ) {
+    const { runCtxCli } = await import("./ctx-cli.ts");
+    return runCtxCli(command, args);
+  }
+  if (command === "daemon") {
     if (process.env.AO_NO_DAEMON === "1") return 0;
     try {
       const { daemon } = await import("./daemon.ts");
       const { values } = parseArgs({
-        args: process.argv.slice(3),
+        args,
         options: {
           foreground: { type: "boolean" },
           "idle-seconds": { type: "string" },
