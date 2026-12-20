@@ -23,7 +23,6 @@ def local_imports(path):
             names = [package, *(f"{package}.{alias.name}" for alias in node.names)]
         elif isinstance(node, ast.Call) and path.parts[0] in ("engine", "tests"):
             loader = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-            # The bridge and its tests also load named adapters without import statements.
             if loader == "_sibling_module":
                 yield SCRIPTS / (ast.literal_eval(node.args[0]) + ".py")
             if loader not in ("import_module", "__import__"):
