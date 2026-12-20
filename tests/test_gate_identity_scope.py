@@ -100,41 +100,27 @@ class ImmutabilityTests(unittest.TestCase):
         req = scope_mod.ScopeRequest(row=row, raw_ref=f"{REPO_A}#41", project="alpha", commits=req_commits, extra=req_extra)
         req_commits.append(SHA_H)
         req_extra["k"].append(2)
-        self.assertEqual(req.commits, (SHA_B,))
-        self.assertIsInstance(req.extra, MappingProxyType)
-        self.assertEqual(req.extra["k"][0], 1)
+        self.assertEqual((req.commits, isinstance(req.extra, MappingProxyType), req.extra["k"][0]), ((SHA_B,), True, 1))
         with self.assertRaises(FrozenInstanceError):
             req.project = "mutated"
         with self.assertRaises(TypeError):
             req.extra["x"] = 1
-
         e_commits, e_meta = [SHA_B], {"a": [SHA_H]}
         entry = scope_mod.ScopeEntry(row=row, position=0, digest="d1", project="alpha", commits=e_commits, metadata=e_meta)
         e_commits.clear()
         e_meta["a"].clear()
-        self.assertEqual(entry.commits, (SHA_B,))
-        self.assertIsInstance(entry.metadata, MappingProxyType)
-        self.assertEqual(entry.metadata["a"], (SHA_H,))
+        self.assertEqual((entry.commits, isinstance(entry.metadata, MappingProxyType), entry.metadata["a"]), ((SHA_B,), True, (SHA_H,)))
         with self.assertRaises(TypeError):
             entry.metadata["b"] = 2
-
         aliases, remotes, cur = {"old": "alpha"}, [REPO_A], {"d1": "same"}
-        opts = scope_mod.ScopeOptions(
-            aliases=aliases, effective_fetch_remotes=remotes,
-            independent_local_namespaces={("a", "b")}, current_decisions=cur,
-        )
-        aliases["new"] = "beta"
+        opts = scope_mod.ScopeOptions(aliases=aliases, effective_fetch_remotes=remotes, independent_local_namespaces={("a", "b")}, current_decisions=cur)
+        aliases["new"], cur["d2"] = "beta", "distinct"
         remotes.append(REPO_B)
-        cur["d2"] = "distinct"
-        self.assertEqual(dict(opts.aliases), {"old": "alpha"})
-        self.assertEqual(opts.effective_fetch_remotes, (REPO_A,))
-        self.assertIsInstance(opts.independent_local_namespaces, frozenset)
+        self.assertEqual((dict(opts.aliases), opts.effective_fetch_remotes, isinstance(opts.independent_local_namespaces, frozenset)), ({"old": "alpha"}, (REPO_A,), True))
         with self.assertRaises(TypeError):
             opts.aliases["x"] = "y"
-
         snap = scope_mod.project_scope(MODULES, req, [entry], opts)
-        self.assertIsInstance(snap.by_digest, MappingProxyType)
-        self.assertIsInstance(snap.items, tuple)
+        self.assertEqual((isinstance(snap.by_digest, MappingProxyType), isinstance(snap.items, tuple)), (True, True))
         with self.assertRaises(TypeError):
             snap.by_digest["d9"] = snap.items[0]
 
@@ -412,21 +398,36 @@ class MandatoryB1SlotAndCountPermissionTests(unittest.TestCase):
         self.assertEqual(len(views_mod.build_permission_view(snap_blk, count_view=cv_blk).blocking_unresolved), 1)
 
     def test_h2_unresolved_bridge_never_collapses_proven_spend_and_same_bridge_merges(self):
-        base = (self._same_entry("aaaa1111", 0, run_id="r1", patch_id="P"), self._same_entry("bbbb2222", 1, run_id="r2", patch_id="P"), self._unres_entry("cccc3333", 2, run_id="r2", amendment_of="aaaa1111"))
-        for perm in itertools.permutations(base):
+        a, b = self._same_entry("aaaa1111", 0, run_id="r1", patch_id="P"), self._same_entry("bbbb2222", 1, run_id="r2", patch_id="P")
+        u = self._unres_entry("cccc3333", 2, run_id="r2", amendment_of="aaaa1111")
+        for perm in itertools.permutations((a, b, u)):
             snap = scope_mod.project_scope(MODULES, self._req(), perm)
             for mode in ("review", "patch"):
                 cv = views_mod.build_count_view(snap, runs_mod=runs_mod, round_counting=mode, spend_limit=2)
-                self.assertGreaterEqual(cv.possible_spend, 2, (mode, [e.digest for e in perm]))
-                self.assertTrue(cv.controlling)
-                self.assertIn("possible_spend_at_limit", cv.controlling_reasons)
-                self.assertIn("conflicting_slot_link", cv.controlling_reasons)
+                self.assertEqual(cv.possible_spend, 2, (mode, [e.digest for e in perm]))
+                self.assertTrue({"possible_spend_at_limit", "conflicting_slot_link"} <= set(cv.controlling_reasons))
                 pv = views_mod.build_permission_view(snap, count_view=cv)
                 self.assertEqual((pv.eligible_same, pv.has_controlling_ambiguity), ((), True))
+        # Proven link absorbs uncertain row sharing run_id without phantom duplicate slot (both orders)
+        u_no_amend, p = self._unres_entry("cccc3333", 1, run_id="r2"), self._same_entry("ffff6666", 2, run_id="r2", amendment_of="aaaa1111", patch_id="P")
+        for rows in ((a, u_no_amend, p), (a, p, u_no_amend)):
+            snap_p = scope_mod.project_scope(MODULES, self._req(), rows)
+            for mode in ("review", "patch"):
+                cv_p = views_mod.build_count_view(snap_p, runs_mod=runs_mod, round_counting=mode, spend_limit=2)
+                self.assertEqual((cv_p.possible_spend, "conflicting_slot_link" in cv_p.controlling_reasons), (1, False))
+                self.assertEqual(views_mod.build_permission_view(snap_p, count_view=cv_p).eligible_same, ())
+        # All 120 permutations of 3-slot chain (A, U, B, W, D) charge exact 3 (0/120 charge 4)
+        d, w = self._same_entry("dddd4444", 3, run_id="r3", patch_id="P"), self._unres_entry("eeee5555", 4, run_id="r3", amendment_of="bbbb2222")
+        for perm in itertools.permutations((a, u, b, w, d)):
+            snap_5 = scope_mod.project_scope(MODULES, self._req(), perm)
+            for mode in ("review", "patch"):
+                cv_5 = views_mod.build_count_view(snap_5, runs_mod=runs_mod, round_counting=mode, spend_limit=4)
+                self.assertEqual((cv_5.possible_spend, "conflicting_slot_link" in cv_5.controlling_reasons), (3, True))
+                self.assertEqual(views_mod.build_permission_view(snap_5, count_view=cv_5).eligible_same, ())
         # Proven SAME bridge legitimately merges two SAME slots
-        c_same = self._same_entry("dddd4444", 2, run_id="r2", amendment_of="aaaa1111", patch_id="P")
-        cv_m = views_mod.build_count_view(scope_mod.project_scope(MODULES, self._req(), (base[0], base[1], c_same)), runs_mod=runs_mod, round_counting="review")
+        cv_m = views_mod.build_count_view(scope_mod.project_scope(MODULES, self._req(), (a, b, p)), runs_mod=runs_mod, round_counting="review")
         self.assertEqual((len(cv_m.dedup_slots), cv_m.same_count, cv_m.possible_spend), (1, 1, 1))
+        self.assertEqual(len(views_mod.build_permission_view(cv_m._snapshot, count_view=cv_m).eligible_same), 3)
 
     def test_h3_superseding_row_replaces_patch_id_and_preserved_from_even_when_dropped(self):
         a = self._same_entry("aaaa1111", 0, run_id="r1", patch_id="P")

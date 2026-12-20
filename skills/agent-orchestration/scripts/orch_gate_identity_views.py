@@ -271,7 +271,7 @@ def _valid_patch(value: object) -> str | None:
 
 
 def _merge_slot_records(target: dict, other: dict) -> None:
-    """Merge a secondary slot into target while preserving unresolved status and all digests."""
+    """Merge a secondary slot into target while preserving unresolved status, order, and all digests."""
     for dig in other["all_digests"]:
         if dig not in target["all_digests"]:
             target["all_digests"].append(dig)
@@ -288,9 +288,12 @@ def _merge_slot_records(target: dict, other: dict) -> None:
     target["is_ordinary"] = target["is_ordinary"] or other["is_ordinary"]
     target["has_cap_decision"] = target["has_cap_decision"] or other["has_cap_decision"]
     target["legacy_hit"] = target["legacy_hit"] or other["legacy_hit"]
-    target["latest_entry"] = other["latest_entry"]
-    target["patch_id"] = other["patch_id"]
-    target["preserved_from"] = other["preserved_from"]
+    target["first_order"] = min(target["first_order"], other["first_order"])
+    if other["latest_order"] >= target["latest_order"]:
+        target["latest_order"] = other["latest_order"]
+        target["latest_entry"] = other["latest_entry"]
+        target["patch_id"] = other["patch_id"]
+        target["preserved_from"] = other["preserved_from"]
     if target["run_key"] is None:
         target["run_key"] = other["run_key"]
 
@@ -330,8 +333,8 @@ def _count_possible_spend(slots: tuple[DedupSlot, ...], *, round_counting: str) 
     return spend
 
 
-def _append_to_slot(slot: dict, item, entry, is_unresolved: bool, leg_hit: bool, run_key: str | None) -> None:
-    """Attach a deduplicated row to an existing slot, preserving unresolved item and all digests (B1)."""
+def _append_to_slot(slot: dict, order: int, item, entry, is_unresolved: bool, leg_hit: bool, run_key: str | None) -> None:
+    """Attach a deduplicated row to an existing slot, preserving unresolved item, chronological patch, and all digests (B1/H3)."""
     if entry.digest and entry.digest not in slot["all_digests"]:
         slot["all_digests"].append(entry.digest)
     if is_unresolved:
@@ -345,11 +348,14 @@ def _append_to_slot(slot: dict, item, entry, is_unresolved: bool, leg_hit: bool,
             slot["same_digests"].append(entry.digest)
         if not slot["unresolved_digests"]:
             slot["item"] = item
-    slot["latest_entry"] = entry
+    slot["first_order"] = min(slot["first_order"], order)
+    if order >= slot["latest_order"]:
+        slot["latest_order"] = order
+        slot["latest_entry"] = entry
+        slot["patch_id"] = _valid_patch(entry.patch_id)
+        slot["preserved_from"] = _valid_patch(entry.preserved_from)
     slot["is_ordinary"] = slot["is_ordinary"] or (not bool(entry.cap_decision))
     slot["has_cap_decision"] = slot["has_cap_decision"] or bool(entry.cap_decision)
-    slot["patch_id"] = _valid_patch(entry.patch_id)
-    slot["preserved_from"] = _valid_patch(entry.preserved_from)
     if slot["run_key"] is None and run_key is not None:
         slot["run_key"] = run_key
 
@@ -362,7 +368,7 @@ def _root_slot(slot: dict | None) -> dict | None:
 
 def _new_slot(order: int, item, entry, is_unres: bool, leg_hit: bool, run_key: str | None) -> dict:
     return {
-        "order": order, "merged": False, "merged_into": None, "bridged_conflict": False,
+        "first_order": order, "latest_order": order, "merged": False, "merged_into": None,
         "item": item, "latest_entry": entry,
         "is_ordinary": not bool(entry.cap_decision), "has_cap_decision": bool(entry.cap_decision),
         "legacy_hit": leg_hit, "run_key": run_key,
@@ -373,13 +379,34 @@ def _new_slot(order: int, item, entry, is_unres: bool, leg_hit: bool, run_key: s
     }
 
 
-def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[DedupSlot, ...], tuple[str, ...], tuple[str, ...], frozenset[str], bool]:
-    raw_slots: list[dict] = []
-    proven_by_digest, proven_by_run = {}, {}
-    uncertain_by_digest, uncertain_by_run, uncertain_by_amend = {}, {}, {}
-    conflicting_links = False
+def _touched_slots(entry, run_key: str | None, by_digest: dict, by_run: dict, children_of: dict) -> list[dict]:
+    found: list[dict] = []
+    raw_hits = [
+        by_digest.get(entry.amendment_of) if entry.amendment_of else None,
+        by_run.get(run_key) if run_key is not None else None,
+        by_digest.get(entry.digest) if entry.digest else None,
+        *(children_of.get(entry.digest, ()) if entry.digest else ()),
+    ]
+    for cand in raw_hits:
+        root = _root_slot(cand)
+        if root is not None and not any(root is s for s in found):
+            found.append(root)
+    return found
 
-    for item in snapshot.candidates:
+
+def _merge_slot_group(slots: list[dict]) -> dict:
+    slots.sort(key=lambda s: s["first_order"])
+    target = slots[0]
+    for other in slots[1:]:
+        _merge_slot_records(target, other)
+        other["merged"] = True
+        other["merged_into"] = target
+    return target
+
+
+def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[DedupSlot, ...], tuple[str, ...], tuple[str, ...], frozenset[str], bool]:
+    proven_rows, unres_rows = [], []
+    for idx, item in enumerate(snapshot.candidates):
         if getattr(item, "edge_kind", None) == "linked_issue":
             continue
         val = _outcome_value(item)
@@ -388,81 +415,59 @@ def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[Dedup
         entry = item.entry
         is_unres = (val in _UNRESOLVED_OUTCOME_VALUES) or (entry.digest in snapshot.duplicate_digest_conflicts)
         run_key = _exact_run_key(runs_mod, entry.run_id)
-        leg_hit = eval_legacy(item) if is_unres else False
-
         if is_unres:
-            amend_slot = _root_slot(proven_by_digest.get(entry.amendment_of) or (uncertain_by_digest[entry.amendment_of][0] if entry.amendment_of in uncertain_by_digest else None)) if entry.amendment_of else None
-            run_slot = _root_slot(proven_by_run.get(run_key) or (uncertain_by_run[run_key][0][0] if run_key in uncertain_by_run else None)) if run_key is not None else None
-            if amend_slot is not None and run_slot is not None and amend_slot is not run_slot:
-                earlier, later = (amend_slot, run_slot) if amend_slot["order"] < run_slot["order"] else (run_slot, amend_slot)
-                conflicting_links = earlier["bridged_conflict"] = later["bridged_conflict"] = True
-                _append_to_slot(earlier, item, entry, True, leg_hit, None)
-                _append_to_slot(later, item, entry, True, leg_hit, None)
-                if entry.digest:
-                    uncertain_by_digest[entry.digest] = (earlier, item, entry, leg_hit)
-                continue
-            slot = amend_slot if amend_slot is not None else run_slot
-            if slot is None:
-                slot = _new_slot(len(raw_slots), item, entry, True, leg_hit, run_key)
-                raw_slots.append(slot)
-            else:
-                _append_to_slot(slot, item, entry, True, leg_hit, None if slot["same_digests"] else run_key)
-            rec_link = (slot, item, entry, leg_hit)
-            if entry.digest:
-                uncertain_by_digest[entry.digest] = rec_link
-            if run_key is not None and _root_slot(proven_by_run.get(run_key)) is not slot:
-                uncertain_by_run.setdefault(run_key, []).append(rec_link)
-            if entry.amendment_of and _root_slot(proven_by_digest.get(entry.amendment_of)) is not slot:
-                uncertain_by_amend.setdefault(entry.amendment_of, []).append(rec_link)
-            continue
-
-        p_amend = _root_slot(proven_by_digest.get(entry.amendment_of)) if entry.amendment_of else None
-        p_run = _root_slot(proven_by_run.get(run_key)) if run_key is not None else None
-        u_links = [
-            *(uncertain_by_run.get(run_key, ()) if run_key is not None else ()),
-            *(uncertain_by_amend.get(entry.digest, ()) if entry.digest else ()),
-            *((uncertain_by_digest[entry.amendment_of],) if (entry.amendment_of and p_amend is None and entry.amendment_of in uncertain_by_digest) else ()),
-        ]
-        if p_amend is not None and p_run is not None and p_amend is not p_run:
-            earlier, later = (p_amend, p_run) if p_amend["order"] < p_run["order"] else (p_run, p_amend)
-            if earlier["bridged_conflict"] or later["bridged_conflict"]:
-                conflicting_links, slot = True, p_run
-            else:
-                _merge_slot_records(earlier, later)
-                later["merged"], later["merged_into"], slot = True, earlier, earlier
-                for dig in later["same_digests"]:
-                    proven_by_digest[dig] = earlier
-                for rk, ref_slot in list(proven_by_run.items()):
-                    if _root_slot(ref_slot) is earlier:
-                        proven_by_run[rk] = earlier
-            _append_to_slot(slot, item, entry, False, False, run_key)
-        elif p_amend is not None or p_run is not None:
-            slot = p_amend if p_amend is not None else p_run
-            _append_to_slot(slot, item, entry, False, False, run_key)
+            unres_rows.append((idx, item, entry, run_key, eval_legacy(item)))
         else:
-            adopt = next((r for u_s, *_ in u_links if (r := _root_slot(u_s)) is not None and not r["same_digests"] and not r["bridged_conflict"]), None)
-            if adopt is not None:
-                slot = adopt
-                _append_to_slot(slot, item, entry, False, False, run_key)
-            else:
-                slot = _new_slot(len(raw_slots), item, entry, False, False, run_key)
-                raw_slots.append(slot)
-        for u_s, u_item, u_entry, u_leg in u_links:
-            if (u_root := _root_slot(u_s)) is not None and u_root is not slot:
-                conflicting_links = u_root["bridged_conflict"] = slot["bridged_conflict"] = True
-                _append_to_slot(slot, u_item, u_entry, True, u_leg, None)
+            proven_rows.append((idx, item, entry, run_key))
+
+    raw_slots: list[dict] = []
+    proven_by_digest, proven_by_run, proven_children = {}, {}, {}
+    standalone_by_digest, standalone_by_run, standalone_children = {}, {}, {}
+    conflicting_links = False
+
+    for idx, item, entry, run_key in proven_rows:
+        touched = _touched_slots(entry, run_key, proven_by_digest, proven_by_run, proven_children)
+        if not touched:
+            slot = _new_slot(idx, item, entry, False, False, run_key)
+            raw_slots.append(slot)
+        else:
+            slot = _merge_slot_group(touched)
+            _append_to_slot(slot, idx, item, entry, False, False, run_key)
         if entry.digest:
             proven_by_digest[entry.digest] = slot
         if run_key is not None:
             proven_by_run[run_key] = slot
+        if entry.amendment_of:
+            proven_children.setdefault(entry.amendment_of, []).append(slot)
+
+    for idx, item, entry, run_key, leg_hit in unres_rows:
+        touched_proven = _touched_slots(entry, run_key, proven_by_digest, proven_by_run, proven_children)
+        if touched_proven:
+            if len(touched_proven) >= 2:
+                conflicting_links = True
+            for p_slot in touched_proven:
+                _append_to_slot(p_slot, idx, item, entry, True, leg_hit, None)
+            continue
+        touched_sa = _touched_slots(entry, run_key, standalone_by_digest, standalone_by_run, standalone_children)
+        if not touched_sa:
+            slot = _new_slot(idx, item, entry, True, leg_hit, run_key)
+            raw_slots.append(slot)
+        else:
+            slot = _merge_slot_group(touched_sa)
+            _append_to_slot(slot, idx, item, entry, True, leg_hit, run_key)
+        if entry.digest:
+            standalone_by_digest[entry.digest] = slot
+        if run_key is not None:
+            standalone_by_run[run_key] = slot
+        if entry.amendment_of:
+            standalone_children.setdefault(entry.amendment_of, []).append(slot)
 
     dedup_slots: list[DedupSlot] = []
     same_digests: list[str] = []
     possible_unresolved: list[str] = []
     unresolved_members: set[str] = set()
-    for rec in raw_slots:
-        if rec["merged"]:
-            continue
+    active_slots = sorted((rec for rec in raw_slots if not rec["merged"]), key=lambda s: s["first_order"])
+    for rec in active_slots:
         is_unres_slot = bool(rec["unresolved_digests"]) or (_outcome_value(rec["item"]) in _UNRESOLVED_OUTCOME_VALUES)
         slot_obj = DedupSlot(
             len(dedup_slots), rec["item"], rec["latest_entry"], is_unres_slot, rec["is_ordinary"],
