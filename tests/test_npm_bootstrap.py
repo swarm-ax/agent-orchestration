@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -78,7 +79,20 @@ class BootstrapTests(unittest.TestCase):
                         stack.enter_context(patch.object(bootstrap, "sleep", side_effect=advance))
                         stack.enter_context(patch.object(bootstrap, "monotonic", side_effect=lambda: clock[0]))
                     try:
-                        rc = bootstrap.main(list(args))
+                        cmd = [sys.executable, "-m", "tools.npm_bootstrap", *args]
+                        prev_handler = None
+                        prev_timer = (0.0, 0.0)
+                        if hasattr(signal, "SIGALRM"):
+                            def _timeout(_signum, _frame):
+                                raise subprocess.TimeoutExpired(cmd, 15)
+                            prev_handler = signal.signal(signal.SIGALRM, _timeout)
+                            prev_timer = signal.setitimer(signal.ITIMER_REAL, 15)
+                        try:
+                            rc = bootstrap.main(list(args))
+                        finally:
+                            if prev_handler is not None:
+                                signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+                                signal.signal(signal.SIGALRM, prev_handler)
                     except SystemExit as exc:
                         code = exc.code
                         if code is None:

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -17,7 +18,31 @@ from tests._isolation import cli_shim, isolate_module
 from tests._orch_test_support import orch, smoke_each_command
 
 setUpModule = isolate_module
-_SMOKE = smoke_each_command()
+
+
+def _smoke_with_timeout():
+    runner = smoke_each_command()
+
+    def invoke(script, *args, timeout=None, **kwargs):
+        if timeout is None or os.environ.get("ORCH_BIN") or not hasattr(signal, "SIGALRM"):
+            return runner(script, *args, timeout=timeout, **kwargs)
+        cmd = [str(script), *map(str, args)]
+
+        def _timeout(_signum, _frame):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+
+        prev_handler = signal.signal(signal.SIGALRM, _timeout)
+        prev_timer = signal.setitimer(signal.ITIMER_REAL, timeout)
+        try:
+            return runner(script, *args, timeout=timeout, **kwargs)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+            signal.signal(signal.SIGALRM, prev_handler)
+
+    return invoke
+
+
+_SMOKE = _smoke_with_timeout()
 gate = orch._sibling_module("orch_gate_target")
 
 

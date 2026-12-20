@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -19,7 +20,7 @@ def _smoke_with_stdin():
 
     def invoke(script, *args, input=None, **kwargs):
         command = args[2] if args[0] == "--harness" else args[0]
-        if command not in seen:
+        if command not in seen or os.environ.get("ORCH_BIN"):
             seen.add(command)
             return run_cli(script, *args, input=input, **kwargs)
         if input is None:
@@ -753,3 +754,14 @@ class DispatchCheckTests(unittest.TestCase):
                        "--selection", "selection-api", "--worker-run", "hint", "--observed", "-",
                        data={**observation, "runId": ""}, want=1)
         self.assertIn("invalid run ID", out)
+
+    def test_orch_bin_receives_stdin_on_repeated_calls(self):
+        echo = self.root / "orch-echo"
+        echo.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.stdin.read(), end='')\n")
+        echo.chmod(0o755)
+        runner = _smoke_with_stdin()
+        with patch.dict(os.environ, {"ORCH_BIN": str(echo)}):
+            first = runner(str(ORCH), "dispatch-check", cwd=self.root, input='{"n":1}', capture_output=True, text=True)
+            second = runner(str(ORCH), "dispatch-check", cwd=self.root, input='{"n":2}', capture_output=True, text=True)
+        self.assertEqual((first.returncode, first.stdout), (0, '{"n":1}'))
+        self.assertEqual((second.returncode, second.stdout), (0, '{"n":2}'))
