@@ -591,6 +591,9 @@ def retro_check_cmd(core, a):
             with _retro_lock(core, ledger_path):
                 events = _retro_events(core, ledger_path, repo)
                 if dispatch:
+                    # A waiter must see reservations written while it waited for the lock.
+                    if core._opt_str(a, "now") is None:
+                        now = core.get_now()
                     cfg = _retro_options(core, assets, policy)
                     return _retro_dispatch(core, a, repo, ledger_path, now, cfg, events, policy, assets)
                 return _retro_file(core, a, repo, ledger_path, now, events, routes)

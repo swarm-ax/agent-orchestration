@@ -166,4 +166,6 @@ def bind_retro_dispatch(core, a, assets, path, receipt, ref, now, check, append)
         return append(None)
     retro = core._sibling_module("orch_retro")
     with retro._retro_lock(core, path):
+        if core._opt_str(a, "now") is None:
+            now = core.get_now()
         return append(_confirmation(core, a, assets, path, receipt, ref, now))
