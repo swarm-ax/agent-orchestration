@@ -331,7 +331,7 @@ def check(core, a):
     items += lineage_items
     for line in _check_note_lines(core, items):
         print(line)
-    for line in _discovery_drift_lines(core, getattr(a, "discovery_drift", {})):
+    for line in _discovery_drift_lines(core, core._map(getattr(a, "discovery_drift", None))):
         print(line)
     for note in core._capped([*harness_notes, *core._assets_check.model_policy_notes(core, c, loaded_assets, ap), *hygiene_warnings]):
         print("warning: " + note)
