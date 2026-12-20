@@ -89,12 +89,17 @@ def _resume_regular_review(core, a, root, repo, ref, count, maximum):
 
 
 
-def updated_range_action(core, a, root, repo, ref, final, base, head, *, required=False, selection_only=False):
+def _range_implementer(core, a, root, repo, ref, final, base, head):
     ap = core._opt_str(a, "assets") or core.def_assets()
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     aliases = core._repo_aliases(core._assets_at(ap))
+    _, primary = core._sibling_module("orch_cap_update").authors(core, root, path, repo, ref, aliases, final, base, head, a=a)
+    return path, primary
+
+
+def updated_range_action(core, a, root, repo, ref, final, base, head, *, required=False, selection_only=False):
     try:
-        _, implementer = core._sibling_module("orch_cap_update").authors(core, root, path, repo, ref, aliases, final, base, head, a=a)
+        path, implementer = _range_implementer(core, a, root, repo, ref, final, base, head)
     except ValueError as exc:
         return str(exc)
     prefix = "review-" + head
@@ -167,9 +172,13 @@ def pending_correction(core, a, root, repo, ref, cycle):
         return "run " + command
     if action in (projection.Action.CONTINUE, projection.Action.REDESIGN):
         return "rerun land-check for the recorded final verdict"
+    try:
+        _, implementer = _range_implementer(core, a, root, repo, ref, cycle.spend, base, head)
+    except ValueError as exc:
+        return str(exc)
     identity = ("--selection", selection) if selection else ("--run-id", worker, "--reviewer", "$REVIEWER")
     record = core._orch_command(a, "review-round", "--repo-name", repo, *common, *identity,
-                                "--implementer", cycle.spend["implementer"], "--from-report", "$REVIEW_REPORT",
+                                "--implementer", implementer, "--from-report", "$REVIEW_REPORT",
                                 "--evidence", "$REVIEW_EVIDENCE", preserve=files)
     for var in ("REVIEWER", "REVIEW_REPORT", "REVIEW_EVIDENCE"):
         record = record.replace("'$" + var + "'", '"$' + var + '"')

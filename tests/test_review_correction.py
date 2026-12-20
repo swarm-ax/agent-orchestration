@@ -8,6 +8,7 @@ from unittest import mock
 from tests._isolation import isolate_module
 from tests._orch_test_support import orch, run_orch_in_process
 from tests.test_land_receipts import INPUTS, ReceiptFixture
+from tools.gate_diff import action_commands
 
 setUpModule = isolate_module
 
@@ -59,6 +60,30 @@ class CorrectionTransactions(ReceiptFixture, unittest.TestCase):
     def rows(self):
         return [r for r in map(json.loads, self.ledger.read_text().splitlines()) if r["event"] in
                 ("review-cap", "review-round", "select", "select-receipt")]
+
+    def check_printed_author(self, author):
+        offers = ("--available", "pool-b:engine-b")
+        select = action_commands(self.land(*offers, rc=3).splitlines()[-1])["select"]
+        self.assertEqual(select[select.index("--implementer") + 1], author)
+        self.cli(*select)
+        self.bind(select[select.index("--run-id") + 1], "winner")
+        record = action_commands(self.land(*offers, rc=3).splitlines()[-1])["review-round"]
+        self.assertEqual(record[record.index("--implementer") + 1], author)
+        (self.root / "report.md").write_text("VERDICT: clean\n")
+        values = {"$REVIEW_REPORT": "report.md", "$REVIEW_EVIDENCE": "tests"}
+        self.assertIn("review cap: EX-7: land", self.cli(*(values.get(arg, arg) for arg in record)))
+
+    def test_bound_correction_keeps_same_author(self):
+        self.check_printed_author("engine-a")
+
+    def test_bound_correction_uses_changed_author(self):
+        (self.checkout / "index.txt").write_text("escalated correction\n")
+        self.git("commit", "-qam", "escalated correction")
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+        self.cli("scope", "--repo", str(self.checkout), *self.range, "--ref", self.ref,
+                 "--author", "pool-a:engine-z@high", "--author-role", "orchestrator")
+        self.check_printed_author("engine-z")
 
     def test_failed_companions_do_not_consume_a_slot_or_run(self):
         original = orch._append_ledger
