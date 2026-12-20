@@ -1,5 +1,11 @@
 # Orchestrator changelog
 
+## 0.123.0
+
+- Store review adjudications and incremental reviewer calibration and orchestrator audit rollups in the WAL state store.
+- Extract review cap reporting and add a pure cap transition model. Existing CLI decisions and configuration remain unchanged.
+- Hold reviews and landing when required verification is marked unexecuted, and record exact-range owner waivers in landing evidence.
+
 ## 0.122.0
 
 - Record numeric and boolean task features and distinct quota exclusion counts on selection receipts.
