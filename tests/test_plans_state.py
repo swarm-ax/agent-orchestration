@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -242,7 +243,7 @@ class PlansStateAndByRefTests(unittest.TestCase):
             "| a | First | pending | #42 | no | | | |",
         ])
         _write_assets(self.assets, state="structured", overlap="advisory")
-        cli = ROOT / "engine" / "src" / "cli.ts"
+        cli = ROOT / "engine" / "src/cli.ts"
         init = subprocess.run(
             ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--json"],
             capture_output=True,
@@ -265,6 +266,116 @@ class PlansStateAndByRefTests(unittest.TestCase):
         )
         self.assertEqual(after.returncode, 0, after.stderr + after.stdout)
         self.assertEqual(json.loads(after.stdout)["status"], "synced")
+
+    def test_structured_mode_rejects_unsupported_new_item_without_diverging(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+        ])
+        _write_assets(self.assets, state="structured", overlap="advisory")
+        cli = ROOT / "engine" / "src/cli.ts"
+        init = subprocess.run(
+            ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(init.returncode, 0, init.stderr + init.stdout)
+
+        bad = _run_orch(
+            self.assets, "item", str(self.plan), "Second item", "--new", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("rollback", bad.stdout + bad.stderr)
+        self.assertNotIn("Second item", self.plan.read_text(encoding="utf-8"))
+
+        after = subprocess.run(
+            ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(after.returncode, 0, after.stderr + after.stdout)
+        self.assertEqual(json.loads(after.stdout)["status"], "synced")
+
+    def test_markdown_preference_establishes_rollback_before_editing_synced_plan(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+        ])
+        cli = ROOT / "engine" / "src/cli.ts"
+        init = subprocess.run(
+            ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(init.returncode, 0, init.stderr + init.stdout)
+
+        _write_assets(self.assets, state="markdown", overlap="advisory")
+        upd = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertEqual(upd.returncode, 0, upd.stderr + upd.stdout)
+        self.assertIn("| done |", self.plan.read_text(encoding="utf-8"))
+
+        rb = subprocess.run(
+            ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--rollback", "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(rb.returncode, 0, rb.stderr + rb.stdout)
+        self.assertEqual(json.loads(rb.stdout)["reason"], "Markdown rollback is active")
+
+    def test_skill_only_install_fails_closed_with_actionable_message(self) -> None:
+        fake_home = self.dir / "skill-home"
+        installed_skill = fake_home / ".agents" / "skills" / "agent-orchestration"
+        shutil.copytree(ROOT / "skills" / "agent-orchestration", installed_skill)
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+        ])
+        _write_assets(self.assets, state="structured", overlap="advisory")
+        env = dict(os.environ)
+        env["HOME"] = str(fake_home)
+        env["AGENT_ORCHESTRATION_ASSETS"] = str(self.assets)
+        env["AO_ENGINE"] = "python"
+        env.pop("AO_ENGINE_DIR", None)
+        env.pop("ORCH_BIN", None)
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(installed_skill / "scripts" / "orch.py"),
+                "item",
+                str(self.plan),
+                "a",
+                "--state",
+                "done",
+                "--assets",
+                str(self.assets),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("AO_ENGINE_DIR", res.stdout + res.stderr)
+        self.assertIn("markdown", res.stdout + res.stderr)
+
+    def test_python_respects_shared_cas_lock(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+        ])
+        lock_file = Path(f"{self.plan}.items.cas.lock")
+        lock_file.write_text("held", encoding="utf-8")
+        try:
+            res = _run_orch(
+                self.assets, "item", str(self.plan), "a", "--state", "done", "--assets", str(self.assets),
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("locked by another writer", res.stdout + res.stderr)
+            self.assertIn("| pending |", self.plan.read_text(encoding="utf-8"))
+        finally:
+            lock_file.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

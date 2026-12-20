@@ -1,11 +1,13 @@
 """Plan ref lookup, marker validation, iterative critical-path ordering, overlap checks and structured sync."""
 
+import errno
 import json
 import os
 import re
 import shutil
 import subprocess
 from collections import deque
+from contextlib import contextmanager
 
 _REF_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((https?://[^)\s]+)\)")
 _REF_URL_RE = re.compile(r"^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$", re.I)
@@ -17,7 +19,34 @@ _REF_SPLIT_RE = re.compile(r"[,;\s]+")
 _MARKER_PREFIX_RE = re.compile(r"<!--\s*orch:items\b")
 _MARKER_START = "<!-- orch:items:start -->"
 _MARKER_END = "<!-- orch:items:end -->"
-_ENGINE_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "engine"))
+_CHECKOUT_ENGINE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "engine"))
+
+
+@contextmanager
+def cas_lock(plan_path):
+    """Acquire the cooperative exclusive lockfile shared with the plan-catalog replace path."""
+    lock_path = f"{plan_path}.items.cas.lock"
+    flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
+    try:
+        fd = os.open(lock_path, flags, 0o600)
+    except OSError as exc:
+        if exc.errno == errno.EEXIST:
+            raise ValueError(f"plan file is locked by another writer ({lock_path}); retry") from None
+        raise
+    try:
+        info = os.fstat(fd)
+        dev, ino = info.st_dev, info.st_ino
+    finally:
+        os.close(fd)
+    try:
+        yield lock_path
+    finally:
+        try:
+            current = os.lstat(lock_path)
+            if current.st_dev == dev and current.st_ino == ino:
+                os.unlink(lock_path)
+        except FileNotFoundError:
+            pass
 
 
 def plans_state_mode(core, assets):
@@ -204,12 +233,36 @@ def _catalog_db_path(plan_path):
     return plan_path[:-3] + ".catalog.sqlite" if plan_path.endswith(".md") else plan_path + ".catalog.sqlite"
 
 
+def catalog_db_exists(plan_path):
+    return os.path.isfile(_catalog_db_path(plan_path))
+
+
+def _resolve_engine_root():
+    candidates = []
+    if env_dir := os.environ.get("AO_ENGINE_DIR"):
+        candidates.append(os.path.abspath(os.path.expanduser(env_dir)))
+    if orch_bin := os.environ.get("ORCH_BIN"):
+        resolved = os.path.realpath(os.path.expanduser(orch_bin))
+        parent = os.path.dirname(resolved)
+        candidates.extend((os.path.join(parent, "engine"), os.path.dirname(parent)))
+    candidates.append(_CHECKOUT_ENGINE)
+    for root in candidates:
+        catalog_ts = os.path.join(root, "src", "plan-catalog", "catalog.ts")
+        crdt_ts = os.path.join(root, "src", "plan-catalog", "crdt.ts")
+        if os.path.isfile(catalog_ts) and os.path.isfile(crdt_ts):
+            return root
+    raise ValueError(
+        "structured plan mode requires Node.js and the TypeScript engine "
+        "(engine/src/plan-catalog/catalog.ts); set AO_ENGINE_DIR to an engine checkout "
+        "or set preferences.plans.state to markdown"
+    )
+
+
 def _run_catalog_script(script, payload):
     node = shutil.which("node")
-    catalog_ts = os.path.join(_ENGINE_ROOT, "src", "plan-catalog", "catalog.ts")
-    if not node or not os.path.isfile(catalog_ts):
+    if not node:
         raise ValueError(
-            "structured plan mode requires node and engine/src/plan-catalog/catalog.ts; "
+            "structured plan mode requires Node.js on PATH; "
             "set preferences.plans.state to markdown to roll back"
         )
     proc = subprocess.run(
@@ -236,8 +289,9 @@ def structured_plan_update(plan_path, item_id, changes, now_ms):
     scalar_delta = {field_map[k]: v for k, v in changes.items() if k in field_map}
     if not scalar_delta:
         return None
-    catalog_url = "file://" + os.path.join(_ENGINE_ROOT, "src", "plan-catalog", "catalog.ts")
-    crdt_url = "file://" + os.path.join(_ENGINE_ROOT, "src", "plan-catalog", "crdt.ts")
+    engine_root = _resolve_engine_root()
+    catalog_url = "file://" + os.path.join(engine_root, "src", "plan-catalog", "catalog.ts")
+    crdt_url = "file://" + os.path.join(engine_root, "src", "plan-catalog", "crdt.ts")
     script = (
         f"import {{ basename, dirname }} from 'node:path';"
         f"import {{ PlanCatalog }} from {json.dumps(catalog_url)};"
@@ -267,11 +321,35 @@ def structured_plan_update(plan_path, item_id, changes, now_ms):
     return result
 
 
+def enter_markdown_rollback(plan_path):
+    db_path = _catalog_db_path(plan_path)
+    if not os.path.isfile(db_path):
+        return None
+    engine_root = _resolve_engine_root()
+    catalog_url = "file://" + os.path.join(engine_root, "src", "plan-catalog", "catalog.ts")
+    script = (
+        f"import {{ basename, dirname }} from 'node:path';"
+        f"import {{ PlanCatalog }} from {json.dumps(catalog_url)};"
+        f"const input = JSON.parse(process.argv[1]);"
+        f"const catalog = new PlanCatalog(dirname(input.path), input.db);"
+        f"try {{ console.log(JSON.stringify(catalog.enterMarkdownRollback(basename(input.path)))); }}"
+        f"finally {{ catalog.close(); }}"
+    )
+    result = _run_catalog_script(script, {"path": plan_path, "db": db_path})
+    if not (result.get("status") == "deferred" and result.get("reason") == "Markdown rollback is active"):
+        raise ValueError(
+            f"cannot enter Markdown rollback ({result.get('reason', 'unknown')}); "
+            f"reconcile or run plan sync --file {plan_path} --rollback"
+        )
+    return result
+
+
 def structured_plan_sync_check(plan_path):
     db_path = _catalog_db_path(plan_path)
     if not os.path.isfile(db_path):
         return None
-    catalog_url = "file://" + os.path.join(_ENGINE_ROOT, "src", "plan-catalog", "catalog.ts")
+    engine_root = _resolve_engine_root()
+    catalog_url = "file://" + os.path.join(engine_root, "src", "plan-catalog", "catalog.ts")
     script = (
         f"import {{ basename, dirname }} from 'node:path';"
         f"import {{ PlanCatalog }} from {json.dumps(catalog_url)};"

@@ -98,16 +98,22 @@ def _write_plan_item_change(core, path, plan, row, rows, changes, options, asset
     queries = core._sibling_module("orch_plan_queries")
     state_mode = queries.plans_state_mode(core, assets)
     stamp = now.isoformat(timespec="seconds")
-    if state_mode == "structured" and row.get("line") is not None:
+    if state_mode == "structured":
         supported = {"state", "note", "ref", "after", "owner", "updated"}
         item_changes = dict(row.get("changes") or changes)
-        if set(item_changes).issubset(supported):
+        if row.get("line") is not None and set(item_changes).issubset(supported):
             item_changes["updated"] = stamp
             queries.structured_plan_update(path, row["id"], item_changes, int(now.timestamp() * 1000))
             plan["items_written"] = True
             return
-        queries.structured_plan_sync_check(path)
-    core._write_items(plan, rows, now, options=options)
+        raise ValueError(
+            f"structured plan mode does not support this mutation directly; "
+            f"run plan sync --file {path} --rollback first"
+        )
+    if queries.catalog_db_exists(path):
+        queries.enter_markdown_rollback(path)
+    with queries.cas_lock(path):
+        core._write_items(plan, rows, now, options=options)
 
 
 def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now):
@@ -242,10 +248,18 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
                         f"overlap (hold): {core._shown(ref_key, 60)} shared by {', '.join(item_ids)}; "
                         "resolve overlapping refs or set preferences.plans.overlap to advisory"
                     )
+        if queries.plans_state_mode(core, assets) == "structured":
+            raise ValueError(
+                f"structured plan mode does not support --dispatch directly; "
+                f"run plan sync --file {path} --rollback first"
+            )
+        if queries.catalog_db_exists(path):
+            queries.enter_markdown_rollback(path)
         gate = core._plan_gate(a, "item-dispatch", path, row["id"], assets=assets,
                           repo=core._plan_repo(plan, options), now=now)
-        decision = core._item_dispatch(a, plan, row, changes, options, now, gate, assets, ap,
-                                       bind_selection=bind_selection)
+        with queries.cas_lock(path):
+            decision = core._item_dispatch(a, plan, row, changes, options, now, gate, assets, ap,
+                                           bind_selection=bind_selection)
     if check is not None:
         success = decision + " and verified" if check[0] == "ok" else decision
         rc, decision = core._dispatch_result(
@@ -413,7 +427,16 @@ def item_cmd(core, a):
                 row = core._item_target(plan, a.item.strip())
                 if row is None or row["id"] != a.item or not row["wide"]:
                     raise ValueError("complete using an existing item ID")
-                plan, receipts = core._item_completion(a, plan, row, changes["state"], options, now)
+                queries = core._sibling_module("orch_plan_queries")
+                if queries.plans_state_mode(core, assets) == "structured":
+                    raise ValueError(
+                        f"structured plan mode does not support --complete-event directly; "
+                        f"run plan sync --file {path} --rollback first"
+                    )
+                if queries.catalog_db_exists(path):
+                    queries.enter_markdown_rollback(path)
+                with queries.cas_lock(path):
+                    plan, receipts = core._item_completion(a, plan, row, changes["state"], options, now)
             retro = (_item_retro_advisory(core, a, changes, options, row, assets, plan, policy, ap, now, None)
                      if plan.get("items_written") else None)
             if retro:

@@ -205,10 +205,11 @@ export class PlanCatalog {
         const snapshot = this.#get(name);
         if (!snapshot)
           return deferred("", "Synchronize the plan before entering Markdown rollback");
+        const { bytes } = readStable(join(this.root, name), this.#readBytes);
+        const table = readTable(bytes);
         if (snapshot.rollback !== undefined)
           return deferred(snapshot.digest, "Markdown rollback is active");
-        const { bytes } = readStable(join(this.root, name), this.#readBytes);
-        if (snapshot.pending || tableDigest(readTable(bytes)) !== snapshot.digest)
+        if (snapshot.pending || tableDigest(table) !== snapshot.digest)
           return deferred(
             snapshot.digest,
             "Synchronize the plan before entering Markdown rollback",

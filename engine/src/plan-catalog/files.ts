@@ -29,11 +29,11 @@ function fingerprint(info: FileStat): string {
 }
 
 /**
- * Acquire a cooperative exclusive lockfile for projection replaces.
+ * Acquire the cooperative exclusive lockfile shared with orch_item.py.
  * Unlinks only when the lockfile still matches the inode created by this call.
  * Note: OS rename is not compare-and-swap against arbitrary uncooperative editors,
- * so cooperative writers should serialize on this lock and expect fail-closed errors
- * when bytes or stat diverge before rename.
+ * so cooperative writers (both TypeScript PlanCatalog and Python orch_item.py)
+ * serialize on `<plan>.items.cas.lock` and fail closed on contention or divergence.
  */
 function acquireReplaceLock(targetPath: string): LockIdentity {
   const lockPath = `${targetPath}.items.cas.lock`;
@@ -79,11 +79,14 @@ export function replaceChecked(
   base: ReturnType<typeof readStable>,
   bytes: Buffer,
   readBytes: ReadBytes,
+  options: { makeTempDir?: (prefix: string) => string } = {},
 ): void {
   const lock = acquireReplaceLock(path);
-  const temporary = mkdtempSync(join(dirname(path), ".orch-plan-"));
-  const staged = join(temporary, "projection");
+  let temporary: string | undefined;
   try {
+    const makeTempDir = options.makeTempDir ?? mkdtempSync;
+    temporary = makeTempDir(join(dirname(path), ".orch-plan-"));
+    const staged = join(temporary, "projection");
     const fd = openSync(staged, "wx", 0o600);
     try {
       writeFileSync(fd, bytes);
@@ -105,8 +108,11 @@ export function replaceChecked(
       }
     }
   } finally {
-    rmSync(temporary, { recursive: true, force: true });
-    releaseReplaceLock(lock);
+    try {
+      if (temporary !== undefined) rmSync(temporary, { recursive: true, force: true });
+    } finally {
+      releaseReplaceLock(lock);
+    }
   }
 }
 

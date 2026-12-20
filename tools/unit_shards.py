@@ -236,7 +236,7 @@ BRIEF_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workflow
 RECEIPT_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workflow_verified_handback"
 BRIEF_TESTS = {"test_launch_brief", "test_behaviour", BRIEF_WORKFLOW}
 RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
-CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability"}
+CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_plans_state"}
 NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery", "test_index_settings"}
 ENGINE_INPUTS = {
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
@@ -267,6 +267,8 @@ ENGINE_INPUTS = {
     )},
     # The Python daemon durability fixture starts the daemon's TypeScript worker.
     **{f"src/{name}/": DAEMON_TESTS for name in ("singleflight", "state-store", "wakeup")},
+    "src/plan-catalog/": {"test_plans_state"},
+    "src/ctx-cli-plan.ts": {"test_plans_state"},
 }
 # Bind subprocess entry points to their unit tests when Python imports cannot
 # express the call. An empty set denotes a repository command outside unittest.
@@ -275,6 +277,9 @@ ENGINE_ENTRY_READERS = {
         "node_modules/": BRIEF_TESTS, "src/brief.ts": BRIEF_TESTS, "src/cli.ts": BRIEF_TESTS,
     },
     SCRIPT_ROOT + "orch_check.py": {"node_modules/": CLI_TESTS | {"test_index_settings"}},
+    SCRIPT_ROOT + "orch_plan_queries.py": {
+        "src/plan-catalog/catalog.ts": {"test_plans_state"},
+    },
     SCRIPT_ROOT + "orch_projection.py": {
         "node_modules/": {"test_index_settings", "test_projection_recovery"},
         "src/index-store/": {"test_index_settings", "test_projection_recovery"},
@@ -298,7 +303,7 @@ ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
     "tooling/guard/", "tooling/parity/",
     *{f"src/{name}/" for name in (
-        "decision-projection", "pipe", "plan-catalog", "replay", "review-pack", "routing",
+        "decision-projection", "pipe", "replay", "review-pack", "routing",
         "rule-cards", "selection", "session-ctx",
     )},
     *{f"src/{name}.ts" for name in (

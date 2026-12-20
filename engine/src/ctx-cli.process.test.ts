@@ -267,4 +267,20 @@ void test("plan lookup, ready and sync expose by-ref queries, critical-path orde
   writeFileSync(path, validText.replace("<!-- orch:items:end -->", "<!-- orch:items:broken -->"));
   const rejectedMalformed = run("plan", "sync", "--file", path, "--db", db, "--rollback", "--json");
   assert.equal(rejectedMalformed.status, 2);
+
+  // Repeating --rollback while rollback IS active still rejects corrupt markers with exit 2.
+  writeFileSync(path, validText);
+  assert.equal(run("plan", "sync", "--file", path, "--db", db, "--rollback", "--json").status, 0);
+  writeFileSync(path, validText.replace("<!-- orch:items:end -->", "<!-- orch:items:broken -->"));
+  const rejectedRepeatRollback = run(
+    "plan",
+    "sync",
+    "--file",
+    path,
+    "--db",
+    db,
+    "--rollback",
+    "--json",
+  );
+  assert.equal(rejectedRepeatRollback.status, 2);
 });

@@ -82,9 +82,11 @@ export function normalizeRef(input: string): NormalizedRef | undefined {
 function extractRefs(prIssue: string): NormalizedRef[] {
   const result: NormalizedRef[] = [];
   let remainder = prIssue;
-  while (true) {
-    const match = markdownLink.exec(remainder);
-    if (match === null || match[1] === undefined) break;
+  for (
+    let match = markdownLink.exec(remainder);
+    match !== null && match[1] !== undefined;
+    match = markdownLink.exec(remainder)
+  ) {
     const normalized = normalizeRef(match[1]);
     if (normalized !== undefined) result.push(normalized);
     remainder =
