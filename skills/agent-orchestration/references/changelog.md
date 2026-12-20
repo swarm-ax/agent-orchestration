@@ -1,5 +1,13 @@
 # Orchestrator changelog
 
+## 0.129.0
+
+- Expose daemon JSON-RPC routes for service counters, wakeups, ambient probes, ETags, effort ceilings, and advisory autopilot decisions over the existing transports.
+- Retry optional SQLite attachment after a busy open and align in-memory effort ceiling ordering with SQLite.
+- Add local `reviewers` CLI commands for calibration tables, ranking, delta rotation, and orchestrator abuse evaluation.
+- Record the reason and review round count in landing friction notes for review-cap holds.
+- Print the reviewer report contract at dispatch and include a corrected header example when report import fails.
+
 ## 0.128.0
 
 - Require GitHub CLI 2.48 or later for the GitHub adapter and warn about older installations in `orch.py check`.
