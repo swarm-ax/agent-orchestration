@@ -584,7 +584,8 @@ def suite_shard(suite, index, count, *, weights=None):
         default = None
     cases = [(test.id(), test) for test in test_cases(suite)]
     estimates = suite_weights.estimates(weights, (name for name, _ in cases), unweighted_seconds=default)
-    assignments, _ = suite_weights.partition(estimates, count)
+    ruff_ids = (name for name, case in cases if suite_weights.requires_ruff(case))
+    assignments, _ = suite_weights.partition(estimates, count, ruff_ids=ruff_ids)
     return ProfiledSuite(test for name, test in cases if assignments[name] == index - 1)
 
 
@@ -761,6 +762,10 @@ if __name__ == "__main__":
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             sys.exit(f"error: cannot refresh weights: {exc}")
         print(f"recorded {count} CI test weights; review tools/suite-weights.json")
+        sys.exit(0)
+    if sys.argv[1:] == ["--list-test-markers"]:
+        cases = test_cases(unittest.defaultTestLoader.discover("tests"))
+        print(json.dumps([[case.id(), suite_weights.requires_ruff(case)] for case in cases]))
         sys.exit(0)
     if sys.argv[1:] == ["--list-tests"]:
         print(json.dumps([case.id() for case in test_cases(unittest.defaultTestLoader.discover("tests"))]))

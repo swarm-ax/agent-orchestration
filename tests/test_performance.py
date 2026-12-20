@@ -580,6 +580,11 @@ class PerformanceGuard(unittest.TestCase):
         partitioned = [case.id() for spec in shards
                        for case in performance.suite_shard(suite, *performance.shard_spec(spec))]
         self.assertEqual(Counter(partitioned), Counter(discovered))
+        ruff_cases = {case.id() for case in performance.test_cases(suite)
+                      if getattr(getattr(case, case._testMethodName), "requires_ruff", False)}
+        self.assertTrue(ruff_cases)
+        first = {case.id() for case in performance.suite_shard(suite, 1, len(shards))}
+        self.assertLessEqual(ruff_cases, first)
 
     def test_unweighted_report_and_configurable_warning(self):
         result = {"count": 1, "discovered": 100, "missing_weights": 21, "cpu": 1.0,

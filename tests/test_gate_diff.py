@@ -9,13 +9,71 @@ import unittest
 from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_cli
-from tools import gate_diff as gates, gate_fuzz
+from tools import gate_diff as gates, gate_fuzz, repo_checks, unit_shards
 
 setUpModule = isolate_module
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class GateDiff(unittest.TestCase):
+    def test_advisory_replay_checks_committed_staged_and_untracked_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            gates.git(root, "init", "-q")
+            gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "commit", "--allow-empty", "-qm", "Base")
+            base = gates.git(root, "rev-parse", "HEAD").decode().strip()
+            (root / gates.STORIES).mkdir(parents=True)
+
+            def write(name):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("test")
+                return path
+
+            write(str(Path("engine", "src/sample.ts")))
+            write("docs/design.md")
+            gates.git(root, "add", "engine")
+            gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "commit", "-qm", "Engine")
+            with (patch.object(repo_checks, "run_checks", return_value=repo_checks.Report()),
+                  patch.object(gates, "run") as run):
+                repo_checks.cmd_check(root, base, out=lambda line: None)
+                run.assert_not_called()
+                script = write(f"{gates.SKILL}/scripts/gate.py")
+                gates.git(root, "add", str(script.relative_to(root)))
+                script.unlink()
+                repo_checks.cmd_check(root, base, out=lambda line: None)
+                run.assert_called_once()
+                gates.git(root, "reset", "-q", "HEAD")
+                for name in ("tests/fixtures/gate-stories/new.json", "unknown.txt"):
+                    path = write(name)
+                    self.assertTrue(gates.replay_needed(root, base))
+                    path.unlink()
+                self.assertTrue(gates.replay_needed(root, "missing-base"))
+                self.assertFalse(gates.replay_needed(root, base))
+
+    def test_replay_covers_all_local_transitive_imports(self):
+        tracked = gates.git(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",
+                            "-z", "--", "*.py").decode().split("\0")
+        modules = {}
+        for path in tracked:
+            if path and (ROOT / path).is_file():
+                for name in unit_shards.module_names(path):
+                    modules.setdefault(name, set()).add(path)
+        pending = ["tools/gate_diff.py"]
+        visited = set()
+        while pending:
+            path = pending.pop()
+            if path in visited:
+                continue
+            visited.add(path)
+            self.assertTrue(gates.replay_path(path), path)
+            for imported in unit_shards.imports(ROOT, path):
+                while imported:
+                    pending.extend(modules.get(imported, ()))
+                    imported = imported.rpartition(".")[0]
+
     def test_target_topology_and_messages(self):
         def story(name):
             return json.loads((ROOT / gates.STORIES / f"target-{name}.json").read_text())

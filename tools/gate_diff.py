@@ -32,6 +32,34 @@ def git(root, *args):
     return subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True, timeout=30).stdout
 
 
+def replay_path(path):
+    """Replay for known inputs and unknown paths. Isolated archives omit the engine."""
+    if (path.startswith((f"{SKILL}/", f"{STORIES}/", f"{behaviour.FIXTURES}/"))
+            or path in {"tools/__init__.py", "tools/gate_diff.py", "tools/gate_observations.py",
+                        "tools/behaviour.py", behaviour.HAPPY_PATHS, behaviour.BUDGETS}):
+        return True
+    if path.partition("/")[:2] == ("engine", "/"):
+        return False
+    return not (path == "README.md" or
+                (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
+
+
+def replay_needed(root, base):
+    """Check both archive endpoints and every layer of local changes."""
+    diff = ("diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z")
+    try:
+        start = git(root, "rev-parse", "--verify", "--end-of-options", base + "^{commit}").decode().strip()
+        paths = b"".join((
+            git(root, *diff, start, "HEAD", "--"),
+            git(root, *diff, "--cached", "HEAD", "--"),
+            git(root, *diff, "--"),
+            git(root, "ls-files", "--others", "--exclude-standard", "-z"),
+        ))
+        return any(replay_path(path) for path in paths.decode().split("\0") if path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return True
+
+
 def archive(root, ref, destination, *, paths=(SKILL,)):
     revision = git(root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}").decode().strip()
     data = git(root, "archive", "--format=zip", revision, "--", *map(str, paths))

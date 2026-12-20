@@ -72,10 +72,18 @@ def estimates(weights, test_ids=None, *, unweighted_seconds=None):
     return ordered
 
 
-def partition(ordered, count):
+def requires_ruff(case):
+    return getattr(getattr(case, case._testMethodName), "requires_ruff", False)
+
+
+def partition(ordered, count, *, ruff_ids=()):
     loads = [0.0] * count
-    assignments = {}
+    pinned = set(ruff_ids)
+    assignments = {name: 0 for name in ordered if name in pinned}
+    loads[0] = math.fsum(ordered[name] for name in assignments)
     for name, weight in ordered.items():
+        if name in pinned:
+            continue
         shard = min(range(count), key=lambda i: (loads[i], i))
         assignments[name] = shard
         loads[shard] += weight
