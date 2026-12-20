@@ -6,11 +6,13 @@ import sys
 import unittest
 from pathlib import Path
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import isolate_module
+from tests._orch_test_support import smoke_each_command
 from tests.test_behaviour import SKILL
 from tests.test_landing_adapter_github import LandingAdapter as _Base
 
 setUpModule = isolate_module
+_SMOKE = smoke_each_command()
 
 ISSUE = "forge.example/team/example#17"
 
@@ -32,8 +34,8 @@ def _removal(event_id, reason="failed_checks"):
 
 class Review844(_Base):
     def run_orch(self, *args):
-        return run_cli(SKILL / "scripts/orch.py", *args, "--catalog", str(self.catalog),
-                       cwd=self.root, env=self.env, capture_output=True, text=True)
+        return _SMOKE(str(SKILL / "scripts/orch.py"), *args, "--catalog", str(self.catalog),
+                      cwd=self.root, env=self.env, capture_output=True, text=True)
 
     def one_call(self, *extra, ref=None, adapter="github", target=True):
         args = ["land-check", "--repo", str(self.checkout), "--ref", ref or self.ref, "--risk", "high"]

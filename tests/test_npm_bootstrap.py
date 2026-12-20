@@ -25,6 +25,7 @@ TRUST = {"type": "github", "repository": "swarm-ax/agent-orchestration",
 
 
 POLICIES = [{"name": "v*", "type": "tag"}, {"name": "main", "type": "branch"}]
+_SMOKE_DONE = False
 
 
 class BootstrapTests(unittest.TestCase):
@@ -52,19 +53,47 @@ class BootstrapTests(unittest.TestCase):
             env.pop(key, None)
         if npm_command is not None:
             env["AO_NPM_COMMAND"] = npm_command
-        program = "from tools import npm_bootstrap\nimport sys\n"
-        if fake_clock:
-            program += """\
-now = 0
-def advance(seconds):
-    global now
-    now += seconds
-npm_bootstrap.sleep = advance
-npm_bootstrap.monotonic = lambda: now
-"""
-        program += "sys.exit(npm_bootstrap.main(sys.argv[1:]))"
-        result = subprocess.run([sys.executable, "-c", program, *args], env=env, cwd=cwd,
-                                text=True, capture_output=True, timeout=15)
+        global _SMOKE_DONE
+        if not _SMOKE_DONE and not fake_clock:
+            _SMOKE_DONE = True
+            program = "from tools import npm_bootstrap\nimport sys\nsys.exit(npm_bootstrap.main(sys.argv[1:]))"
+            result = subprocess.run([sys.executable, "-c", program, *args], env=env, cwd=cwd,
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=15)
+        else:
+            stdout, stderr = io.StringIO(), io.StringIO()
+            old_cwd = os.getcwd()
+            clock = [0]
+
+            def advance(seconds):
+                clock[0] += seconds
+
+            try:
+                os.chdir(cwd)
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.dict(os.environ, env, clear=True))
+                    stack.enter_context(patch.object(sys, "stdin", io.StringIO("")))
+                    stack.enter_context(contextlib.redirect_stdout(stdout))
+                    stack.enter_context(contextlib.redirect_stderr(stderr))
+                    if fake_clock:
+                        stack.enter_context(patch.object(bootstrap, "sleep", side_effect=advance))
+                        stack.enter_context(patch.object(bootstrap, "monotonic", side_effect=lambda: clock[0]))
+                    try:
+                        rc = bootstrap.main(list(args))
+                    except SystemExit as exc:
+                        code = exc.code
+                        if code is None:
+                            rc = 0
+                        elif isinstance(code, int):
+                            rc = code
+                        else:
+                            print(code, file=stderr)
+                            rc = 1
+            finally:
+                os.chdir(old_cwd)
+            result = subprocess.CompletedProcess(
+                [sys.executable, "-m", "tools.npm_bootstrap", *args], rc or 0,
+                stdout.getvalue(), stderr.getvalue(),
+            )
         calls_path = self.home / "calls.jsonl"
         self.invocations = [json.loads(line) for line in calls_path.read_text().splitlines()] \
             if calls_path.exists() else []

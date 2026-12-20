@@ -13,10 +13,11 @@ import unittest
 from unittest.mock import patch
 
 from tools import gate_diff
-from tests._isolation import cli_shim, isolate_module, run_cli
-from tests._orch_test_support import orch
+from tests._isolation import cli_shim, isolate_module
+from tests._orch_test_support import orch, smoke_each_command
 
 setUpModule = isolate_module
+_SMOKE = smoke_each_command()
 gate = orch._sibling_module("orch_gate_target")
 
 
@@ -336,7 +337,7 @@ class PrintedRetries(unittest.TestCase):
             story = json.loads((root / gate_diff.STORIES / f"{name}.json").read_text())
             workspace = Path(folder).resolve() / "workspace"
             workspace.mkdir()
-            history = gate_diff.History(root, workspace, story, invoke=run_cli)
+            history = gate_diff.History(root, workspace, story, invoke=_SMOKE)
             for event in story["events"][:count]:
                 history.run(script, event)
             return history
@@ -397,7 +398,7 @@ class Consumers(unittest.TestCase):
                               ("disagree", "preferences.prod_remote"), ("stale", "fetch origin main")):
             with self.subTest(name=name):
                 story = json.loads((root / gate_diff.STORIES / f"target-{name}.json").read_text())
-                rows = gate_diff.replay_story(root, root, story, invoke=run_cli)
+                rows = gate_diff.replay_story(root, root, story, invoke=_SMOKE)
                 for row in rows[1:3]:
                     self.assertEqual(row["rc"], 0, row["output"])
                     self.assertTrue(any(line.startswith("warning:") and warning in line for line in row["output"]),
@@ -408,7 +409,7 @@ class Consumers(unittest.TestCase):
         rows = {}
         for name in ("already", "redirect-moved"):
             story = json.loads((root / gate_diff.STORIES / f"target-{name}.json").read_text())
-            rows[name] = gate_diff.replay_story(root, root, story, invoke=run_cli)
+            rows[name] = gate_diff.replay_story(root, root, story, invoke=_SMOKE)
             holds = [row for event, row in zip(story["events"], rows[name], strict=True)
                      if event["event"] == "land-check" and row["rc"] == 3]
             self.assertTrue(holds, name)
@@ -434,7 +435,7 @@ class Consumers(unittest.TestCase):
                   "head-unfetched": "fetch origin"}
         for name, head in heads.items():
             story = json.loads((root / gate_diff.STORIES / f"input-{name}.json").read_text())
-            rows = gate_diff.replay_story(root, root, story, invoke=run_cli)
+            rows = gate_diff.replay_story(root, root, story, invoke=_SMOKE)
             row = next(row for event, row in zip(story["events"], rows, strict=True) if event["event"] == "land-check")
             self.assertEqual(row["rc"], 3, name)
             setup, retry = printed_steps([line.replace("<workspace>/checkout", str(root)) for line in row["output"]])
@@ -460,7 +461,7 @@ class Consumers(unittest.TestCase):
                           ("undecodable-sole", "remote rename \"$(printf 'other\\377')\" other")):
             story = json.loads((root / gate_diff.STORIES / f"target-{name}.json").read_text())
             story["events"].append({"event": "land-check", "expect": {"rc": 3}})
-            row = gate_diff.replay_story(root, root, story, invoke=run_cli)[-1]
+            row = gate_diff.replay_story(root, root, story, invoke=_SMOKE)[-1]
             text = "\n".join(row["output"])
             with self.subTest(name=name):
                 self.assertEqual(row["rc"], 3, text)
@@ -472,6 +473,6 @@ class Consumers(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         story = json.loads((root / gate_diff.STORIES / "target-invalid.json").read_text())
         story["events"][2]["args"] = ["--reviewer", "pool-c:engine-z@high"]
-        result = gate_diff.replay_story(root, root, story, invoke=run_cli)[-1]
+        result = gate_diff.replay_story(root, root, story, invoke=_SMOKE)[-1]
         self.assertEqual(result["rc"], 3)
         self.assertIn("record a cross-family review", result["text"])

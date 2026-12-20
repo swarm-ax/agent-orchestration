@@ -9,10 +9,12 @@ import unittest
 from unittest.mock import patch
 from tests.test_land_receipts import SKILL
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import isolate_module
+from tests._orch_test_support import smoke_each_command
 from tests._landing_adapter_fixture import LandingAdapterFixture
 
 setUpModule = isolate_module
+_SMOKE = smoke_each_command()
 
 
 class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
@@ -132,7 +134,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
             "repo": "example", "threads": [{"ref": self.ref, "role": "orchestrator",
                                             "state": "running", "id": "thread-7"}],
         }))
-        result = run_cli(SKILL / "scripts/orch.py", "board", "--json", "--plans-dir", str(plans),
+        result = _SMOKE(str(SKILL / "scripts/orch.py"), "board", "--json", "--plans-dir", str(plans),
                          cwd=self.root, env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         board = json.loads(result.stdout)["data"]
@@ -521,14 +523,14 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
                 "--available", "pool-a:engine-a,pool-b:engine-b", "--now", "2026-11-20T21:00:00Z",
                 "--catalog", str(self.catalog))
         original = assets.read_text()
-        exploratory = run_cli(SKILL / "scripts/orch.py", *args, cwd=self.checkout, env=self.env,
+        exploratory = _SMOKE(str(SKILL / "scripts/orch.py"), *args, cwd=self.checkout, env=self.env,
                               capture_output=True, text=True)
         self.assertEqual(exploratory.returncode, 0, exploratory.stdout + exploratory.stderr)
         self.assertNotIn("followup recorded:", exploratory.stdout)
         self.assertEqual(assets.read_text(), original)
         for ref in ((), ("--ref", self.ref)):
             with self.subTest(ref=ref):
-                result = run_cli(SKILL / "scripts/orch.py", *args, "--run-id", "auto", *ref, cwd=self.checkout, env=self.env,
+                result = _SMOKE(str(SKILL / "scripts/orch.py"), *args, "--run-id", "auto", *ref, cwd=self.checkout, env=self.env,
                                  capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"] {self.ref if ref else 'current-task'} (needs ", result.stdout)
