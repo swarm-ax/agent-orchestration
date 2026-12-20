@@ -310,3 +310,26 @@ await test("draining 1024 distinct-kind waiters in one repo cleans up all bucket
   assert.equal(bus.waiterCount, 0);
   assert.equal(bus.repoBucketCount, 0);
 });
+
+await test("non-writing parser replies do not publish and repo aliases retain their label", async () => {
+  const bus = new EventBus(4);
+  const request = {
+    method: "mutate",
+    id: 1,
+    params: { command: "log", argv: ["--repo", "old", "--repo-name=a/b"] },
+  };
+  bus.committed(
+    request,
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { status: 0, stdout: "help", stderr: "", writes: false },
+    }),
+  );
+  assert.equal((await bus.read({ since_seq: 0 }))?.next_seq, 0);
+  bus.committed(
+    request,
+    JSON.stringify({ jsonrpc: "2.0", id: 1, result: { status: 0, stdout: "", stderr: "" } }),
+  );
+  assert.equal((await bus.read({ since_seq: 0 }))?.events[0]?.repo, "a/b");
+});

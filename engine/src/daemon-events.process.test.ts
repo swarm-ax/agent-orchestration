@@ -216,3 +216,25 @@ await test("repeated event reads allow idle exit", async (t) => {
   await closed;
   assert.equal(child.exitCode, 0);
 });
+
+await test("parser help publishes no events on either transport", async (t) => {
+  const { remote, post } = await launch(t);
+  const help = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: ["--repo", "o/r", "--help"] },
+  });
+  for (const send of [remote, post]) {
+    const reply = JSON.parse((await send(help)) ?? "") as {
+      result: { status: number; stdout: string; writes: boolean };
+    };
+    assert.equal(reply.result.status, 0);
+    assert.ok(reply.result.stdout.includes("usage:"));
+    assert.equal(reply.result.writes, false);
+  }
+  for (const send of [remote, post]) {
+    const page = JSON.parse((await send(events())) ?? "") as { result: { events: unknown[] } };
+    assert.deepEqual(page.result.events, []);
+  }
+});
