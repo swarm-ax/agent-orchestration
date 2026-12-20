@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -94,7 +94,10 @@ void test("review-pack reports sieve outcomes and attaches a pack with repeated 
   const { write } = fixture(t);
   const run = capture(t);
   const clean = write("clean.diff", patch("export const added = 2;"));
-  const range = write("range.diff", "1:  abc1234 = 1:  def5678 prior change\n");
+  const range = write(
+    "range.diff",
+    "1:  abc1234 = 1:  def5678 prior change\r\n    @@ range hunk\r\n",
+  );
   const result = run(
     "review-pack",
     "--diff",
@@ -110,11 +113,12 @@ void test("review-pack reports sieve outcomes and attaches a pack with repeated 
   assert.equal(result.status, 0, result.stderr);
   const { sieve, pack } = JSON.parse(result.stdout) as {
     sieve: { pass: boolean };
-    pack: { summary: { highRisk: number }; coverage: unknown[] };
+    pack: { summary: { highRisk: number }; coverage: { hunks: string[] }[] };
   };
   assert.equal(sieve.pass, true);
   assert.equal(pack.summary.highRisk, 1);
   assert.equal(pack.coverage.length, 1);
+  assert.deepEqual(pack.coverage[0]?.hunks, ["@@ range hunk"]);
   const blocked = run(
     "review-pack",
     "--diff",
@@ -226,4 +230,15 @@ void test("invalid flags, missing operands and unsafe file inputs exit 2", (t) =
     assert.equal(result.stdout, "");
     assert.ok(result.stderr.includes("action: see"));
   }
+});
+
+void test("review-pack rejects an oversized sparse diff before reading it", (t) => {
+  const { write } = fixture(t);
+  const path = write("oversized.diff", "");
+  truncateSync(path, 32 * 1024 * 1024 + 1);
+  const result = capture(t)("review-pack", "--diff", path, "--sieve-only");
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes("--diff"));
+  assert.ok(result.stderr.includes("exceeds the 32 MiB limit"));
 });

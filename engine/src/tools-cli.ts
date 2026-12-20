@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -20,6 +20,8 @@ import { readDagSpec } from "./tools-cli-spec.ts";
 const refsDir = fileURLToPath(
   new URL("../../skills/agent-orchestration/references/", import.meta.url),
 );
+const MAX_INPUT_BYTES = 32 * 1024 * 1024;
+const inputTooLarge = "Input exceeds the 32 MiB limit";
 const string = { type: "string" } as const;
 const boolean = { type: "boolean" } as const;
 const common = { json: boolean, help: { ...boolean, short: "h" } } as const;
@@ -42,12 +44,31 @@ const usage = {
   ].join("\n"),
 };
 
+function readBounded(fd: number): string {
+  const chunk = new Uint8Array(64 * 1024);
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  const parts: string[] = [];
+  let remaining = MAX_INPUT_BYTES;
+  let length: number;
+  do {
+    length = readSync(fd, chunk, 0, Math.min(chunk.length, remaining + 1), null);
+    if (length === 0) break;
+    if (length > remaining) throw new Error(inputTooLarge);
+    remaining -= length;
+    parts.push(decoder.decode(chunk.subarray(0, length), { stream: true }));
+  } while (length > 0);
+  parts.push(decoder.decode());
+  return parts.join("");
+}
+
 function readFile(path: string, flag: string): string {
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      if (!fstatSync(fd).isFile()) throw new Error("Expected a regular file");
-      return readFileSync(fd, "utf8");
+      const info = fstatSync(fd);
+      if (!info.isFile()) throw new Error("Expected a regular file");
+      if (info.size > MAX_INPUT_BYTES) throw new Error(inputTooLarge);
+      return readBounded(fd);
     } finally {
       closeSync(fd);
     }
@@ -177,7 +198,11 @@ function reviewPack(args: string[]): number {
           highRiskGlobs: values["high-risk"] ?? [],
           ...(range === undefined
             ? {}
-            : { rangeDiffLines: readFile(range, "--range-diff").split("\n") }),
+            : {
+                rangeDiffLines: readFile(range, "--range-diff").split(
+                  pythonRegex(String.raw`\r?\n`),
+                ),
+              }),
         });
   if (values.json === true)
     console.log(JSON.stringify(pack === undefined ? sieve : { sieve, pack }));
