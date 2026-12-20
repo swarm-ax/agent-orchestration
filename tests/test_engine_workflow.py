@@ -116,7 +116,10 @@ class EngineUnitInputs(unittest.TestCase):
                                           "-z", "--", "tests", "tools", "skills"):
             if not path.endswith(".py") or not (ROOT / path).is_file():
                 continue
-            tree = ast.parse((ROOT / path).read_bytes(), filename=path)
+            source = (ROOT / path).read_bytes()
+            if b"engine" not in source:
+                continue
+            tree = ast.parse(source, filename=path)
             references = set(engine_references(tree))
             if path == str(SCRIPTS / "orch_check.py"):
                 for node in tree.body:
