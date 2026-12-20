@@ -157,10 +157,11 @@ const routes = {
   })),
   "daemon.autopilot.evaluate": route(
     { edge: oneOf("pre-brief", "clean-land"), input: object },
-    (services, { edge, input }) =>
-      edge === "pre-brief"
-        ? services.evaluatePreBriefReview(parse(input, preBrief, "params.input"))
-        : services.evaluateCleanLand(parse(input, cleanLand, "params.input")),
+    (services, { edge, input }): unknown => {
+      if (edge === "pre-brief")
+        return services.evaluatePreBriefReview(parse(input, preBrief, "params.input"));
+      return services.evaluateCleanLand(parse(input, cleanLand, "params.input"));
+    },
   ),
 };
 
