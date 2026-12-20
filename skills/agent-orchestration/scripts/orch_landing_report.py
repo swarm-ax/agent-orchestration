@@ -110,8 +110,8 @@ def checked_reviews(core, a, preflight, policy, decide):
         for position, producer, prefix in pending:
             print(output.getvalue()[offset:position], end="")
             offset = position
-            for line in reporting.reminders(core, decision, producer):
-                print(prefix + line)
+            for line in reporting.reminders(core, decision, producer, prefix=prefix):
+                print(line)
     finally:
         print(output.getvalue()[offset:], end="")
     router = core._sibling_module("orch_identity_shadow_router")

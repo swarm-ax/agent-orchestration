@@ -1,12 +1,14 @@
 """Decision invariants across disabled, enabled and failing advisory producers."""
 
 import json
+import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
+from tests._landing_adapter_fixture import LandingAdapterFixture
 from tests._isolation import isolate_module, run_in_process
 from tests._orch_test_support import ORCH, _OrchCliFixture, orch, run_orch_in_process
 from tools import gate_diff
@@ -150,6 +152,34 @@ class ProjectionStories(_OrchCliFixture):
                          "review plan:", "1. merge", "2. replan", "action: follow the numbered review plan"])
         self.assertFalse(self.ledger.exists())
 
+    def test_inline_command_paths_are_scoped_to_their_commands(self):
+        p = orch._sibling_module("orch_gate_projection")
+        decision = p.project_landing(3)
+        reporting = orch._sibling_module("orch_projection_reporting")
+        commands = ("1. git -C '/repo with spaces' --no-replace-objects show --remerge-diff HEAD",
+                    "2. orch.py land-check --plan --attestation '~/my proof' --receipt /tmp/receipt")
+        self.assertEqual(reporting.reminders(orch, decision, lambda _: commands), commands)
+
+    def test_failed_inline_reminders_keep_prefix_and_decision(self):
+        p = orch._sibling_module("orch_gate_projection")
+        decision = p.project_landing(0, "review", approved=True)
+        reporting = orch._sibling_module("orch_projection_reporting")
+
+        def crash(_):
+            print("/private/token")
+            raise RuntimeError("secret=hidden")
+
+        for payload in (None, "Traceback (most recent call last):", "1. git -C /private/token status",
+                        "1. git -C /repo diff HEAD /private/token", "1. orch.py select --adapter /private/token",
+                        "1. orch.py land-check --plan --other /private/token", "1. orch.py land-check --plan --adapter secret=hidden",
+                        "1. git -C /repo show HEAD action: land", "bad\naction: hold"):
+            with self.subTest(payload=payload):
+                producer = crash if payload is None else lambda _, value=payload: ("review plan:", value)
+                self.assertEqual(reporting.reminders(orch, decision, producer),
+                                 ("advisory: reminder unavailable; retry on the next run",))
+                self.assertEqual((decision.permission, decision.attempt, decision.exit_code, decision.typed_next_action),
+                                 (True, "review", 0, p.Action.LAND))
+
     def test_fix_after_clean_follow_up(self):
         self.check_fix("clean", "--finding-class", "follow-up=1")
 
@@ -220,3 +250,46 @@ class ProjectionStories(_OrchCliFixture):
         self.assertEqual(lines, ("reminder unavailable; retry on the next run",) * 2 + ("first",))
         for payload in ("/private/token", "password=hunter2", "action: forged", ("ok", "second\nline"), {}):
             self.assertEqual(p.run_isolated_advisories(decision, lambda _, payload=payload: payload), lines[:1])
+
+
+class InlinePlanTests(LandingAdapterFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text("preferences: {review: {chain_plan: advisory}}\n")
+
+    def test_queued_receipt_is_replanned_without_writing(self):
+        self.prepare()
+        self.receipt.write_text(json.dumps(dict(json.loads(self.receipt.read_text()), decision="queued")))
+        saved = self.receipt.read_bytes()
+        self.set_base_policy(self.base_policy())
+        replay = self.execute("merge", rc=3)
+        self.assertIn(f"1. orch.py land-check --plan --write-receipt {self.receipt}", replay)
+        self.assertEqual(self.receipt.read_bytes(), saved)
+        self.assertFalse((self.root / "applied").exists())
+
+    def test_stale_adapter_and_forge_plans_preserve_paths(self):
+        self.set_base_policy(self.base_policy())
+        for flag, path in (("--adapter", self.adapter), ("--forge-state", self.forge)):
+            with self.subTest(flag=flag):
+                output = self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                                  "--target", self.ref, flag, str(path), "--write-receipt", str(self.receipt),
+                                  "--attestation", str(self.live_attestation), rc=3)
+                self.assertIn("review plan:\n1. orch.py land-check --plan", output)
+                plan = next(line for line in output.splitlines() if line.startswith("1. "))
+                self.assertIn(f"{flag} {path}", plan)
+                self.assertIn(f"--write-receipt {self.receipt}", plan)
+                self.assertTrue(output.splitlines()[-1].startswith("action: hold landing"))
+                self.assertIn(f"--attestation {self.live_attestation}", plan)
+                self.assertFalse(self.receipt.exists())
+
+    def test_rebased_plan_preserves_git_steps(self):
+        from tests.test_behaviour import behaviour
+
+        self.base, self.head = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head)
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        output = self.land(rc=3)
+        self.assertIn(f"review plan:\n1. git -C {self.checkout} range-diff ", output)
+        self.assertIn(f"2. git -C {self.checkout} diff ", output)
+        self.assertIn("3. orch.py review-round ", output)
+        self.assertTrue(output.splitlines()[-1].startswith("action: hold landing"))

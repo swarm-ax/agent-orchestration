@@ -85,11 +85,20 @@ def project_plan(steps, ready, approved, evidence):
     return DecisionProjection("ready" if ready else "pending", steps or (action.value,), evidence, (), action)
 
 
+REMINDER_UNAVAILABLE = "reminder unavailable; retry on the next run"
+_PATH_ARG = r"(?:'[^']*'|[^\s;|&<>]+)"
+
+
 def _valid_reminder(line):
     if type(line) is not str or not line.isprintable() or not line.strip() or "action:" in line:
         return False
     if re.search(r"(?i)\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})", line):
         return False
+    if "Traceback (most recent call last)" in line:
+        return False
+    line = re.sub(rf"^\d+\. git -C {_PATH_ARG} (?=(?:range-diff|diff|(?:--no-replace-objects )?show)(?: |$))", "", line)
+    if re.match(r"^\d+\. orch\.py (?:--harness \S+ )?land-check --plan(?: |$)", line):
+        line = re.sub(rf" --(?:adapter|forge-state|write-receipt|receipt|attestation) {_PATH_ARG}(?= |$)", "", line)
     if "orch.py " in line:
         line = re.sub(r" --(?:repo|repo-dir|ledger|assets|catalog) (?:'[^']*'|\S+)", "", line)
     return not re.search(r"""(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)""", line)
@@ -106,7 +115,7 @@ def run_isolated_advisories(decision: DecisionProjection,
                 raise ValueError
             lines.extend(batch)
         except (Exception, SystemExit):
-            lines.append("reminder unavailable; retry on the next run")
+            lines.append(REMINDER_UNAVAILABLE)
     return tuple(lines)
 
 

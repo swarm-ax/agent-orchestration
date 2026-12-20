@@ -5,15 +5,16 @@ from copy import copy
 from io import StringIO
 
 
-def reminders(core, decision, *producers):
+def reminders(core, decision, *producers, prefix=""):
     projection = core._sibling_module("orch_gate_projection")
     with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
-        return projection.run_isolated_advisories(decision, *producers)
+        lines = projection.run_isolated_advisories(decision, *producers)
+    return tuple(("advisory: " if line == projection.REMINDER_UNAVAILABLE else prefix) + line for line in lines)
 
 
 def advise(core, decision, *producers):
-    for line in reminders(core, decision, *producers):
-        print("advisory: " + line)
+    for line in reminders(core, decision, *producers, prefix="advisory: "):
+        print(line)
 
 
 def render_action(decision):
@@ -46,7 +47,7 @@ def render_selection(core, a, plan, gate, ref, tracked, res, decision):
     pacing_prefix = core._sibling_module("orch_quota_pacing").ADVISORY_PREFIX
     pacing_shown = False
     if reminder := res.get("floor_reminder"):
-        res["lines"].extend("advisory: " + line for line in reminders(core, decision, reminder))
+        res["lines"].extend(reminders(core, decision, reminder, prefix="advisory: "))
     if notes := res.get("selection_notes"):
         res["lines"].extend(reminders(core, decision, notes))
     for line in res["lines"]:
