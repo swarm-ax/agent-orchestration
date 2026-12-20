@@ -20,7 +20,7 @@ _ISSUE_ROUTES = frozenset(("issues",))
 _LIVE_SOURCES = frozenset(("adapter", "github"))
 _PROVEN_REPO_SOURCES = frozenset(("fetch", "live"))
 _REQUIRED_RANGE_FIELDS = frozenset(("repo", "target", "base_ref", "base", "head"))
-_OPTIONAL_PREFLIGHT_FIELDS = frozenset(("draft", "checks", "merge_queue", "linked_issues", "attestation"))
+_OPTIONAL_PREFLIGHT_FIELDS = frozenset(("draft", "checks", "merge_queue", "linked_issues", "attestation", "body"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +180,8 @@ def _validate_response_payload(response, *, authority: str, path: str, normalize
         return None, "d1_preflight", "unvalidated_output"
     keys = set(response)
     if not _REQUIRED_RANGE_FIELDS <= keys or (keys - _REQUIRED_RANGE_FIELDS - _OPTIONAL_PREFLIGHT_FIELDS):
+        return None, "d1_preflight", "unvalidated_output"
+    if "body" in response and not isinstance(response["body"], str):
         return None, "d1_preflight", "unvalidated_output"
     if expected_attestation is not None and response.get("attestation") != expected_attestation:
         return None, "d1_preflight", "attestation_mismatch"

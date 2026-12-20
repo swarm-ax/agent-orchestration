@@ -42,9 +42,12 @@ if args == rollup:
     print(json.dumps(response))
 elif args == ["repos/team/example/pulls/7"]:
     merged = state.get("status", {}).get("merged", False)
-    print(json.dumps(dict(node_id="PR_7", number=7, state="closed" if merged else "open", draft=False, merged=merged,
-                          base=dict(repo=dict(full_name="team/example"), sha=state["pr_base"], ref=state["base_ref"]),
-                          head=dict(repo=dict(full_name="fork/example"), sha=state["head"]))))
+    pull = dict(node_id="PR_7", number=7, state="closed" if merged else "open", draft=False, merged=merged,
+                base=dict(repo=dict(full_name="team/example"), sha=state["pr_base"], ref=state["base_ref"]),
+                head=dict(repo=dict(full_name="fork/example"), sha=state["head"]))
+    if "body" in state:
+        pull["body"] = state["body"]
+    print(json.dumps(pull))
 elif args == ["repos/team/example/git/ref/" + quote("heads/" + state["base_ref"], safe="/")]:
     print(json.dumps(dict(ref=state.get("returned_ref") or "refs/heads/" + state["base_ref"],
                           object=dict(type="commit", sha=state["base"]))))
@@ -221,6 +224,15 @@ else:
         self.set_forge(pr_base=self.base, returned_ref="refs/heads/main/suffix")
         self.github_gate("--write-receipt", str(self.receipt), rc=3)
         self.assertNotIn('"PUT"', self.github_calls.read_text())
+
+    def test_one_call_admits_clean_review_with_pull_request_body(self):
+        self.install_github_double()
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, body="## Summary\n\nReviewed change.",
+                       status={"closed": False, "closingIssuesReferences": {
+                           "nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None},
+                       }})
+        self.assertEqual(self.github_gate("--operation", "merge").splitlines()[-1], "queued")
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
 
     def test_one_call_lands_review_recorded_under_linked_issue(self):
         self.install_github_double()
