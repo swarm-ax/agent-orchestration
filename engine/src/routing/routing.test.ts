@@ -63,13 +63,15 @@ void test("dual updates use aggregate pool usage and project onto the non-negati
   );
 });
 
-void test("effort is priced elastically, with a hard reserve for solely capable pools", () => {
+void test("effort is priced elastically, with shared capacity reserved for sole-capability dispatches", () => {
   assert.equal(scorePoolAdjusted(10, shared, 2, 2, false), 6);
   assert.equal(scorePoolAdjusted(10, shared, 3, 2, false), 4);
-  assert.equal(scorePoolAdjusted(10, shared, 5, 2, true), 10);
-  assert.equal(scorePoolAdjusted(10, shared, 6, 2, true), null);
-  assert.equal(scorePoolAdjusted(10, { ...shared, reserveRatio: 0.1 }, 6, 2, true), 10);
-  assert.equal(scorePoolAdjusted(10, shared, 26, 0, false), null);
+  assert.equal(scorePoolAdjusted(10, shared, 5, 2, false), 0);
+  assert.equal(scorePoolAdjusted(10, shared, 6, 2, false), null);
+  assert.equal(scorePoolAdjusted(10, shared, 25, 2, true), 10);
+  assert.equal(scorePoolAdjusted(10, { ...shared, reserveRatio: 0.1 }, 6, 2, false), -2);
+  assert.equal(scorePoolAdjusted(10, { ...shared, poolClass: "metered" }, 25, 2, false), 10);
+  assert.equal(scorePoolAdjusted(10, shared, 26, 0, true), null);
   assert.equal(scorePoolAdjusted(10, shared, 2, Number.MAX_VALUE, false), -Number.MAX_VALUE);
   assert.equal(scorePoolAdjusted(10, shared, NaN, 2, true), null);
 });
@@ -210,6 +212,37 @@ void test("LinUCB combines the ridge prediction and projected variance within bo
   assert.throws(() => computeLinUcbScore({ ...input, alpha: NaN }), RangeError);
   assert.throws(() => computeLinUcbScore({ ...input, covariance: [[1]] }), RangeError);
   assert.throws(() => computeLinUcbScore({ ...input, features: [1, NaN] }), RangeError);
+});
+
+void test("LinUCB tolerates cancellation in a PSD nullspace", () => {
+  assert.equal(
+    computeLinUcbScore({
+      mean: [0, 0],
+      covariance: [
+        [0.7 * 0.7, 0.7 * 0.3],
+        [0.7 * 0.3, 0.3 * 0.3],
+      ],
+      features: [0.3, -0.7],
+      alpha: 1,
+    }),
+    0,
+  );
+});
+
+void test("LinUCB rejects a genuinely negative projected variance", () => {
+  assert.throws(
+    () =>
+      computeLinUcbScore({
+        mean: [0, 0],
+        covariance: [
+          [1, 2],
+          [2, 1],
+        ],
+        features: [1, -1],
+        alpha: 1,
+      }),
+    RangeError,
+  );
 });
 
 void test("conformal escalation uses the calibrated cutoff and rejects invalid data", () => {

@@ -73,9 +73,8 @@ export function scorePoolAdjusted(
   if (!nonNegative(pool.capacity) || !nonNegative(pool.remaining) || pool.remaining > pool.capacity)
     return null;
   if (!ratio(reserveRatio) || effortCost > pool.remaining) return null;
-  if (isSoleCapable && pool.remaining - effortCost < pool.capacity * reserveRatio) return null;
-
   if (isSoleCapable || pool.poolClass !== "shared") return baseScore;
+  if (pool.remaining - effortCost < pool.capacity * reserveRatio) return null;
   const adjusted = baseScore - effortCost * shadowPrice;
   return Math.max(-Number.MAX_VALUE, adjusted);
 }

@@ -169,6 +169,7 @@ function covarianceProjection(
   features: LinUcbInput["features"],
 ): number {
   let variance = 0;
+  let absSum = 0;
   for (const [index, row] of covariance.entries()) {
     if (row.length !== features.length) throw new RangeError("Invalid covariance dimensions");
     const feature = features[index] ?? 0;
@@ -180,9 +181,14 @@ function covarianceProjection(
       ) {
         throw new RangeError("Invalid covariance entry");
       }
-      variance += feature * value * (features[column] ?? 0);
+      const term = feature * value * (features[column] ?? 0);
+      variance += term;
+      absSum += Math.abs(term);
     }
   }
+  // Summing n² terms can leave a small negative residual after cancellation.
+  const tolerance = absSum * Number.EPSILON * features.length ** 2;
+  if (variance < 0 && Number.isFinite(tolerance) && -variance <= tolerance) return 0;
   requireNonNegative(variance, "Projected variance");
   return variance;
 }
