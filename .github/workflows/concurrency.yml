@@ -28,16 +28,45 @@ jobs:
       AO_CONCURRENCY_TIER: ${{ inputs.tier || github.event_name == 'pull_request' && 'pr' || github.event.schedule == '37 4 * * 0' && 'weekly' || 'nightly' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          persist-credentials: false
+      - name: Check whether the PR changes concurrency paths
+        id: changes
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          CANDIDATE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$CANDIDATE_BASE" ]; then
+            echo "::warning::Candidate base SHA is missing; running the full suite."
+          elif git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \
+            '.github/workflows/concurrency.yml' \
+            'skills/agent-orchestration/scripts/' \
+            'tests/test_concurrency*' \
+            'tests/_projected_load.py' \
+            'tests/_isolation.py'
+          then
+            echo 'run_suite=false' >> "$GITHUB_OUTPUT"
+            echo 'No concurrency paths changed.'
+          else
+            status=$?
+            if [ "$status" -ne 1 ]; then
+              echo "::warning::Could not compare candidate paths (git diff exited $status); running the full suite."
+            fi
+          fi
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.changes.outputs.run_suite != 'false'
         with: { python-version: "3.12" }
       - name: Exercise concurrent writers and readers
+        if: steps.changes.outputs.run_suite != 'false'
         run: |
           scratch_home=$(mktemp -d)
           trap 'rm -rf -- "$scratch_home"' EXIT
           env -u T3CODE_THREAD_ID -u T3CODE_SESSION_ID -u CODEX_THREAD_ID HOME="$scratch_home" \
             nice -n 19 python3 -m unittest tests.test_concurrency_contract tests.test_concurrency_recovery
       - name: Measure and project ledger costs
+        if: steps.changes.outputs.run_suite != 'false'
         env:
           TMPDIR: ${{ runner.temp }}
         run: |

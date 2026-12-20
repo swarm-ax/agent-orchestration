@@ -53,12 +53,61 @@ jobs:
             'engine/' \
             '.nvmrc' \
             'scripts/worktree-setup.sh' \
-            'skills/agent-orchestration/scripts/' \
             'skills/agent-orchestration/assets/' \
             'skills/agent-orchestration/catalog.yaml' \
-            'tests/' \
+            'skills/agent-orchestration/scripts/orch.py' \
+            'skills/agent-orchestration/scripts/orch_assets.py' \
+            'skills/agent-orchestration/scripts/orch_assets_models.py' \
+            'skills/agent-orchestration/scripts/orch_assets_yaml.py' \
+            'skills/agent-orchestration/scripts/orch_board.py' \
+            'skills/agent-orchestration/scripts/orch_brief_bridge.py' \
+            'skills/agent-orchestration/scripts/orch_cli.py' \
+            'skills/agent-orchestration/scripts/orch_command_dispatcher.py' \
+            'skills/agent-orchestration/scripts/orch_core*.py' \
+            'skills/agent-orchestration/scripts/orch_dispatch_select.py' \
+            'skills/agent-orchestration/scripts/orch_gate_identity_refs.py' \
+            'skills/agent-orchestration/scripts/orch_gate_identity_runs.py' \
+            'skills/agent-orchestration/scripts/orch_group.py' \
+            'skills/agent-orchestration/scripts/orch_harness.py' \
+            'skills/agent-orchestration/scripts/orch_hook.py' \
+            'skills/agent-orchestration/scripts/orch_idempotency.py' \
+            'skills/agent-orchestration/scripts/orch_identity_shadow_router.py' \
+            'skills/agent-orchestration/scripts/orch_json.py' \
+            'skills/agent-orchestration/scripts/orch_ledger*' \
+            'skills/agent-orchestration/scripts/orch_native_entry.py' \
+            'skills/agent-orchestration/scripts/orch_projection.py' \
+            'skills/agent-orchestration/scripts/orch_receipt_bridge.py' \
+            'skills/agent-orchestration/scripts/orch_review_inputs.py' \
+            'skills/agent-orchestration/scripts/orch_review_range_evidence.py' \
+            'skills/agent-orchestration/scripts/orch_review_ranges.py' \
+            'skills/agent-orchestration/scripts/orch_review_shadow.py' \
+            'skills/agent-orchestration/scripts/orch_runtime_*' \
+            'skills/agent-orchestration/scripts/orch_store.py' \
+            'skills/agent-orchestration/scripts/orch_usage.py' \
+            'skills/agent-orchestration/scripts/orch_usage_reports.py' \
+            'tests/__init__.py' \
+            'tests/_engine_sandbox.py' \
+            'tests/_isolation.py' \
+            'tests/_orch_test_support.py' \
+            'tests/_output_contract.py' \
+            'tests/_projection_process.py' \
+            'tests/_target_fixture.py' \
+            'tests/harness_fixture_evidence.py' \
+            'tests/hold_actions.py' \
+            'tests/test_behaviour.py' \
+            'tests/test_command_api.py' \
+            'tests/test_engine_*' \
+            'tests/test_index_*' \
+            'tests/test_land_receipts.py' \
+            'tests/test_merge_update_226.py' \
+            'tests/test_output_contract.py' \
+            'tests/test_projection_*' \
+            'tests/test_retro_stack.py' \
+            'tests/test_review_shadow.py' \
             'tools/behaviour.py' \
-            'tools/performance.py'
+            'tools/performance.py' \
+            'tools/suite_weights.py' \
+            'tools/test_scratch.py'
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
