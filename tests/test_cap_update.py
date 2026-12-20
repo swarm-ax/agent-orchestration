@@ -96,11 +96,11 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
     merge_update = test_merge_update_226.MergeUpdate.merge_update
 
     def setUp(self):
-        self.first_commit = self._restore_template(CapUpdate)
+        self.first_commit = test_merge_update_226.restore_template(self, CapUpdate)
         self.long = self.checkout / "long.txt"
 
     def _build_template(self):
-        super()._build_template()
+        super().setUp()
         self.git("checkout", "--detach", self.base)
         self.long = self.checkout / "long.txt"
         self.long.write_text("".join(f"line {i}\n" for i in range(20)))
