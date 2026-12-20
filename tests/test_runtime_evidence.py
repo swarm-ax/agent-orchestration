@@ -448,7 +448,7 @@ class RuntimeEvidenceTests(unittest.TestCase):
             ledger = Path(orch_core.def_ledger(assets))
             base = dict(event_id='ok-id', version='0.5.2', target='linux/amd64', evidence='owner/repo')
             for field in ('event_id', 'version', 'target'):
-                for bad in ('foo/bar/baz', 'home/user/secret', 'a/b.txt', 'etc/passwd', 'cfg/.env'):
+                for bad in ('café/.env', './secret/file', '../etc/passwd', 'home/user/token', 'etc/passwd', 'cfg/.env', '.ssh/id_rsa'):
                     vals = {**base, field: bad}
                     args = ['runtime-evidence', '--kind', 'npm-need',
                             '--event-id', vals['event_id'], '--version', vals['version'],
@@ -457,24 +457,42 @@ class RuntimeEvidenceTests(unittest.TestCase):
                         self.assertEqual(orch_core.main(args), 1, f'{field}={bad!r}')
             since_args = ['runtime-evidence', '--kind', 'compiler-gap', '--event-id', 'cg-1',
                           '--version', '0.5.2', '--target', 'linux/amd64', '--evidence', 'ok',
-                          '--since', 'home/user/secret', '--assets', assets]
+                          '--since', 'home/user/token', '--assets', assets]
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(orch_core.main(since_args), 1)
             self.assertFalse(ledger.exists())
             ok = ['runtime-evidence', '--kind', 'npm-need', '--event-id', 'ok-1',
                   '--version', '0.5.2', '--target', 'owner/repo',
-                  '--evidence', 'see foo/bar/baz and home/user/secret and a/b.txt', '--assets', assets]
+                  '--evidence', 'see café/.env and ./secret/file and ../etc/passwd and home/user/token', '--assets', assets]
             with redirect_stdout(io.StringIO()) as out:
                 self.assertEqual(orch_core.main(ok), 0)
             raw = ledger.read_text(encoding='utf-8')
-            for leaked in ('foo/bar/baz', 'home/user/secret', 'a/b.txt'):
+            for leaked in ('café/.env', './secret/file', '../etc/passwd', 'home/user/token'):
                 self.assertNotIn(leaked, raw)
                 self.assertNotIn(leaked, out.getvalue())
             self.assertIn('owner/repo', raw)
             self.assertIn('0.5.2', raw)
+            for idx, target in enumerate(('linux/arm/v7', 'dev/orchestration', 'org/project.io')):
+                args = ['runtime-evidence', '--kind', 'npm-need', '--event-id', f'tgt-{idx}',
+                        '--version', '0.5.2', '--target', target, '--evidence', 'v1/.', '--assets', assets]
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(orch_core.main(args), 0, target)
+                self.assertIn(f'advisory: npm-need | 0.5.2 | {target}', out.getvalue())
+            for target in ('linux/arm/v7', 'dev/orchestration'):
+                for kind, ident in (('upgrade-failed', f'{target}-f1'), ('upgrade-failed', f'{target}-f2')):
+                    args = ['runtime-evidence', '--kind', kind, '--event-id', ident,
+                            '--version', '1', '--target', target, '--evidence', 'retry', '--assets', assets]
+                    with redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(orch_core.main(args), 0, f'{kind} {target}')
+                self.assertIn(f'advisory: upgrade-failed | 1 | {target}', out.getvalue())
+                close = ['runtime-evidence', '--kind', 'upgrade-success', '--event-id', f'{target}-s1',
+                         '--version', '1', '--target', target, '--evidence', 'recovered', '--assets', assets]
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(orch_core.main(close), 0, f'upgrade-success {target}')
+                self.assertNotIn(f'advisory: upgrade-failed | 1 | {target}', out.getvalue())
             legacy = dict(event='runtime-evidence', ts='2026-01-01T00:00:00+00:00',
-                          kind='npm-need', id='rel-legacy', version='foo/bar/baz',
-                          target='home/user/secret', evidence='see a/b.txt')
+                          kind='npm-need', id='rel-legacy', version='café/.env',
+                          target='home/user/token', evidence='see ../etc/passwd')
             with ledger.open('a', encoding='utf-8') as fh:
                 fh.write(json.dumps(legacy) + '\n')
             for cmd in (['runtime-evidence', '--assets', assets],
@@ -482,7 +500,7 @@ class RuntimeEvidenceTests(unittest.TestCase):
                         ['history', '--role', 'orchestrator', '--context', '--assets', assets]):
                 with redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(orch_core.main(cmd), 0)
-                for leaked in ('foo/bar/baz', 'home/user/secret', 'a/b.txt'):
+                for leaked in ('café/.env', 'home/user/token', '../etc/passwd'):
                     self.assertNotIn(leaked, out.getvalue())
 
     def test_ansi_c_quoting_preserves_multibyte_utf8_in_bash(self):

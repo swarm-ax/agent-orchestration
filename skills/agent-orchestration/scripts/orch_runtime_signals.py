@@ -8,9 +8,9 @@ COMPACT_LINE_MAX = 350
 _BEARER_VALUE = re.compile(r"(?i)\b(bearer)(\s+|[:=]\s*)(?:\"(?:\\.|[^\"\\])*\"?|'(?:\\.|[^'\\])*'?|\S+)")
 _REL_PATHISH = re.compile(
     r"(?<![\w.-])(?:"
-    r"[^\s,;'\"()<>]+/[^\s,;'\"()<>]+/[^\s,;'\"()<>]+"
-    r"|(?i:home|users|var|tmp|etc|opt|usr|srv|root|private|mnt|media|proc|sys|dev)/[^\s,;'\"()<>]+"
-    r"|[A-Za-z0-9_.-]+/(?:\.[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+(?:\.[A-Za-z]{1,8})+(?=$|[\s,;'\"()<>:!?]|\.(?:$|[\s,;'\"()<>:!?])))"
+    r"(?i:home|users|var|tmp|etc|opt|usr|srv|root|private|mnt|media|proc|sys)/[^\s,;'\"()<>]+"
+    r"|[^\s,;'\"()<>\\]+/\.(?=[^\s,;'\"()<>\\/.])[^\s,;'\"()<>]+"
+    r"|\.(?i:ssh|aws|gnupg|kube|config|env|npmrc|pypirc|netrc|git-credentials)(?:/[^\s,;'\"()<>]+|$|[\s,;'\"()<>:!?])"
     r")"
 )
 
