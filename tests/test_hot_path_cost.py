@@ -206,6 +206,7 @@ class HotPathCost(unittest.TestCase):
                 {**pinned, "event": "gate", "gate": "review-round", "reason": "continue"},
                 {**pinned, "event": "report"},
                 {**pinned, "event": "model-snapshot", "provider": "pool-a", "model": "model-a"},
+                {**pinned, "event": "failure", "harness": "t3", "provider": "pool-a", "field": "executed_model"},
                 {"event": "identity-correction", "row_digest": "0" * 64, "identity": {}},
                 {**pinned, "event": "review-round", "run_id": "fix", "result": "clean",
                  "patch_id": "c" * 40 + ":" + "d" * 64, "preserved_from": "a" * 40 + ":" + "b" * 64,

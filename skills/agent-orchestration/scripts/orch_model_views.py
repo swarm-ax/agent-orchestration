@@ -18,7 +18,7 @@ _spec.loader.exec_module(_seq)
 
 _OPEN_E = 10
 _OPEN_N = 15
-_FORMAT = 3
+_FORMAT = 4
 _SCORES = (1.0, 0.5, 0.0)
 
 
@@ -313,6 +313,7 @@ def _read_model_checkpoint(path):
 
 
 def _load(core, args, path, catalog, assets, now, since):
+    """Load the model view, replaying failures after checks on timestamp ties."""
     reader = core._sibling_module("orch_selection_history")
     writable = not getattr(args, "_read_only_query", False)
     cache_path = os.path.realpath(path) + ".model-views-cache.json"
@@ -323,12 +324,17 @@ def _load(core, args, path, catalog, assets, now, since):
     query = [identity, now.isoformat(), since.isoformat() if since else None] if identity else None
     if old.get("key") == key and query is not None and old.get("query") == query:
         result = old.get("result")
-        if isinstance(result, list) and len(result) == 3:
+        if isinstance(result, list) and len(result) == 4:
             return result
     rows = reader.ranking_rows(core, path, model_views=True, cache_writes=writable, strict=True)
     checkpoint, *result = _compute(core, rows, catalog, assets, now, since,
                                    old.get("checkpoint") if old.get("key") == key else None)
-    if enabled and writable and rows:
+    backlog = reader.ranking_rows(core, path, backlog=True, cache_writes=writable, strict=True)
+    capability_rows = (row for source, event in ((rows, "dispatch-check"), (backlog, "failure"))
+                       for _, row in source if row["event"] == event)
+    state = core._sibling_module("orch_capabilities").capability_state(capability_rows, as_of=now)
+    result.append([state[key] for key in sorted(state)])
+    if enabled and writable and (rows or backlog):
         if identity != reader.ranking_rows(core, path, model_views=True, identity_only=True):
             query = None
         with suppress(OSError):
@@ -410,7 +416,7 @@ def model_report(core, args, assets_path):
     assets = core._assets_at(assets_path)
     catalog = core.load_catalog_with_local(core._opt_str(args, "catalog") or core.DEF_CATALOG, assets_path)
     try:
-        rows, events, lineage = _load(core, args, path, catalog, assets, now, since)
+        rows, events, lineage, capabilities = _load(core, args, path, catalog, assets, now, since)
     except OSError:
         core._action("restore read access to the ledger and rerun with --models")
         return 1
@@ -418,10 +424,13 @@ def model_report(core, args, assets_path):
     omnibus = _finite(_seq.global_e_value(float("inf") if row["gate"]["e_value"] is None else row["gate"]["e_value"]
                                      for row in rows if row["n"]))
     empty = list(_empty_rows(core, rows, catalog, complexity, risk)) if core._opt_bool(args, "all") else []
+    if capabilities and not core._opt_bool(args, "json"):
+        print(f"advisory: {capabilities[0]['advisory']}")
     if core._opt_bool(args, "json"):
         print(json.dumps({"schema": 1, "as_of": now.isoformat(), "global_e_value": omnibus, "strata": rows,
                           "empty_strata": empty, "events": [{"ts": ts, "kind": kind, "model": model}
-                                                           for ts, kind, model in events]}, allow_nan=False))
+                                                           for ts, kind, model in events],
+                          **({"capabilities": capabilities} if capabilities else {})}, allow_nan=False))
     elif args.cmd == "board":
         for line in _board_lines(core, args, rows, events, now):
             print(line)
