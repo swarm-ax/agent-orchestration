@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
 import { BurstShaper, EtagCache, ForgeClient, type ForgeEtagEntry } from "./entry.ts";
+import { ForgeAmbiguousWriteError, shouldRetryForgeFailure } from "./forge-client.ts";
 
 const rest = {
   cacheKey: "scope:acme/widgets",
@@ -230,4 +231,160 @@ void test("sanitizes thrown transport errors", async () => {
     fetchImpl: () => Promise.reject(new Error("Bearer " + token)),
   });
   await assert.rejects(client.getJson(rest), { message: "Forge request failed" });
+});
+
+void test("write safety taxonomy retries read and idempotent requests with Retry-After", async () => {
+  assert.equal(shouldRetryForgeFailure("read", { status: 503 }), true);
+  assert.equal(shouldRetryForgeFailure("read", { transport: true }), true);
+  assert.equal(shouldRetryForgeFailure("read", { rateLimited: true }), true);
+  assert.equal(shouldRetryForgeFailure("read", { status: 404 }), false);
+  assert.equal(shouldRetryForgeFailure("idempotent", { status: 502 }), true);
+  assert.equal(shouldRetryForgeFailure("once", { status: 503 }), false);
+  assert.equal(shouldRetryForgeFailure("once", { transport: true }), false);
+  assert.equal(shouldRetryForgeFailure("once", { rateLimited: true }), false);
+
+  const sleeps: number[] = [];
+  let now = 1000;
+  let readCalls = 0;
+  const readClient = new ForgeClient({
+    nowMs: () => now,
+    sleepImpl: (ms) => {
+      sleeps.push(ms);
+      now += ms;
+      return Promise.resolve();
+    },
+    fetchImpl: () => {
+      readCalls++;
+      if (readCalls === 1) {
+        return Promise.resolve(
+          new Response("limited", { status: 429, headers: { "Retry-After": "2" } }),
+        );
+      }
+      if (readCalls === 2) {
+        return Promise.reject(new Error("ECONNRESET"));
+      }
+      return Promise.resolve(Response.json({ ok: true }));
+    },
+  });
+  const readResult = await readClient.requestJson<{ ok: boolean }>({
+    method: "GET",
+    path: "/repos/acme/widgets",
+    repo: "acme/widgets",
+    priority: "P1",
+    safety: "read",
+    maxAttempts: 3,
+  });
+  assert.deepEqual(readResult, { body: { ok: true }, status: 200, attempts: 3, safety: "read" });
+  assert.equal(readCalls, 3);
+  assert.equal(sleeps[0], 2000);
+  assert.equal(sleeps[1], 200);
+
+  let putCalls = 0;
+  const putClient = new ForgeClient({
+    sleepImpl: () => Promise.resolve(),
+    fetchImpl: (_url, init) => {
+      putCalls++;
+      assert.equal(init?.method, "PUT");
+      if (putCalls === 1) return Promise.resolve(new Response("err", { status: 502 }));
+      return Promise.resolve(Response.json({ updated: true }));
+    },
+  });
+  const putResult = await putClient.requestJson<{ updated: boolean }>({
+    method: "PUT",
+    path: "/repos/acme/widgets/issues/1/labels",
+    repo: "acme/widgets",
+    priority: "P1",
+    safety: "idempotent",
+    body: { labels: ["triaged"] },
+  });
+  assert.equal(putResult.attempts, 2);
+  assert.equal(putCalls, 2);
+
+  await assert.rejects(
+    putClient.requestJson({
+      method: "POST",
+      path: "/repos/acme/widgets/issues",
+      repo: "acme/widgets",
+      priority: "P1",
+      safety: "idempotent",
+    }),
+    { message: 'Forge POST with safety "idempotent" requires a non-empty idempotencyKey' },
+  );
+});
+
+void test("write safety taxonomy never retries once-only writes on ambiguous failure", async () => {
+  let transportCalls = 0;
+  const transportClient = new ForgeClient({
+    sleepImpl: () => assert.fail("once write must never sleep to retry"),
+    fetchImpl: () => {
+      transportCalls++;
+      return Promise.reject(new Error("socket hang up after sending " + token));
+    },
+  });
+  await assert.rejects(
+    transportClient.requestJson({
+      method: "POST",
+      path: "/repos/acme/widgets/issues/1/comments",
+      repo: "acme/widgets",
+      priority: "P0",
+      safety: "once",
+      body: { body: "hello" },
+      maxAttempts: 5,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof ForgeAmbiguousWriteError);
+      assert.equal(error.safety, "once");
+      assert.equal(error.ambiguous, true);
+      assert.equal(error.status, undefined);
+      assert.ok(error.message.includes("verify remote state before retrying"));
+      assert.ok(!error.message.includes(token));
+      return true;
+    },
+  );
+  assert.equal(transportCalls, 1);
+
+  let serverCalls = 0;
+  const serverClient = new ForgeClient({
+    sleepImpl: () => assert.fail("once write must never sleep to retry"),
+    fetchImpl: () => {
+      serverCalls++;
+      return Promise.resolve(new Response("bad gateway", { status: 502 }));
+    },
+  });
+  await assert.rejects(
+    serverClient.requestJson({
+      method: "POST",
+      path: "/repos/acme/widgets/issues",
+      repo: "acme/widgets",
+      priority: "P0",
+      safety: "once",
+      body: { title: "Create once" },
+      maxAttempts: 5,
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof ForgeAmbiguousWriteError);
+      assert.equal(error.status, 502);
+      return true;
+    },
+  );
+  assert.equal(serverCalls, 1);
+
+  let clientErrCalls = 0;
+  const clientErrClient = new ForgeClient({
+    fetchImpl: () => {
+      clientErrCalls++;
+      return Promise.resolve(new Response("unprocessable", { status: 422 }));
+    },
+  });
+  await assert.rejects(
+    clientErrClient.requestJson({
+      method: "POST",
+      path: "/repos/acme/widgets/issues",
+      repo: "acme/widgets",
+      priority: "P0",
+      safety: "once",
+    }),
+    { message: "Forge request failed with HTTP 422" },
+  );
+  assert.equal(clientErrCalls, 1);
 });
