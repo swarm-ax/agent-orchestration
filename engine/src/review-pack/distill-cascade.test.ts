@@ -131,6 +131,24 @@ void test("cascade requires distinct known families and stays closed with no fro
   }
 });
 
+void test("cascade treats mixed-case names as the same family", () => {
+  for (const [catcherFamily, authorFamily] of [
+    ["OpenAI", " openai "],
+    ["claude", "Claude"],
+  ] as const) {
+    assert.deepEqual(
+      evaluateReviewCascade({
+        ...cascadeInput,
+        risk: "low",
+        catcherVerdict: "clean",
+        catcherFamily,
+        authorFamily,
+      }),
+      { action: "escalate-frontier", canApproveLanding: false },
+    );
+  }
+});
+
 const antibody = (path: string, invariant: string, weight: number, recordedAtMs = 100) => ({
   path,
   invariant,

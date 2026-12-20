@@ -18,8 +18,8 @@ export function evaluateReviewCascade(input: ReviewCascadeInput): ReviewCascadeD
     return { action: "fix-before-frontier", canApproveLanding: false };
   }
   if (input.risk === "low" && input.catcherVerdict === "clean") {
-    const catcherFamily = input.catcherFamily.trim();
-    const authorFamily = input.authorFamily.trim();
+    const catcherFamily = input.catcherFamily.trim().toLowerCase();
+    const authorFamily = input.authorFamily.trim().toLowerCase();
     if (catcherFamily && authorFamily && catcherFamily !== authorFamily) {
       return { action: "approve", canApproveLanding: true };
     }
