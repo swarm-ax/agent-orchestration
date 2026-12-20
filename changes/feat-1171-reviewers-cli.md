@@ -1,4 +1,5 @@
 ---
 bump: minor
 ---
-Add local reviewers CLI commands for calibration, ranking, rotation, and abuse evaluation.
+
+- Add local `reviewers` CLI commands for calibration tables, ranking, delta rotation, and orchestrator abuse evaluation.

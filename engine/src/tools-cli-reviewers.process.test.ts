@@ -14,6 +14,69 @@ void test("reviewers CLI dispatch and input handling", () => {
     const help = run("--help");
     assert.equal(help.status, 0);
     assert.ok(help.stdout.trim().split("\n").length <= 5);
+    const row = {
+      modelId: "model-a",
+      stratumKey: "std:full",
+      snapshotEpoch: "epoch",
+      effPrWeight: 8,
+      overseverityNum: 2,
+      confirmedHardNum: 3,
+      otherBlockNum: 1,
+      eProcessValue: 1,
+      lastEventMs: 0,
+    };
+    writeFileSync(file, JSON.stringify([row]));
+    assert.ok(
+      run("table", "--input", file).stdout.includes(
+        "model-a | std:full | 8.00 | 2.00 | 3.00 | 1.00",
+      ),
+    );
+    assert.deepEqual(JSON.parse(run("table", "--input", file, "--json").stdout), [row]);
+    const candidates = [
+      {
+        name: "lower",
+        complementarityScore: 0.3,
+        hardDefectRecall: 0.5,
+        stage: 1,
+        tierEligible: true,
+      },
+      {
+        name: "higher",
+        complementarityScore: 0.8,
+        hardDefectRecall: 0.5,
+        stage: 1,
+        tierEligible: true,
+      },
+    ];
+    writeFileSync(file, JSON.stringify(candidates));
+    const ranked = JSON.parse(run("rank", "--input", file, "--stratum", "std:full").stdout) as {
+      name: string;
+    }[];
+    assert.deepEqual(
+      ranked.map((candidate) => candidate.name),
+      ["higher", "lower"],
+    );
+    const rotation = {
+      effPrWeight: 9,
+      l90Osi: 0.5,
+      contrivedBlockOnCurrentPr: true,
+      alternativeAvailable: true,
+      currentStage: 1,
+      alternativeStage: 1,
+      alternativeHardRecall: 0.8,
+      fleetMeanHardRecall: 0.5,
+      alternativeQuotaCritical: false,
+    };
+    writeFileSync(file, JSON.stringify(rotation));
+    assert.equal(
+      (JSON.parse(run("rotation", "--input", file).stdout) as { action: string }).action,
+      "rotate",
+    );
+    writeFileSync(file, JSON.stringify({ ...rotation, alternativeQuotaCritical: true }));
+    assert.equal(
+      (JSON.parse(run("rotation", "--input", file).stdout) as { action: string }).action,
+      "keep-warm",
+    );
     writeFileSync(file, "[]");
     assert.equal(run("table", "--input", file).status, 0);
     assert.equal(run("table", "--input", file, "--json").stdout.trim(), "[]");
