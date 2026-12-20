@@ -560,6 +560,7 @@ def _ledger_and_policy_options(core, n, p):
         p.add_argument("--repo-dir", metavar="DIR", help="checkout containing the retro policy")
         modes = p.add_mutually_exclusive_group()
         modes.add_argument("--dispatch", metavar="ITEM", help="check the daily cap and classify paths with the Retro lanes policy")
+        p.add_argument("--signature", metavar="KIND:SOURCE:REASON", help="cause signature for --dispatch")
         modes.add_argument("--file", metavar="GROUP", help="reserve a group or associate its filed issue")
         modes.add_argument("--landing-lane", choices=core.RETRO_LANES, metavar="LANE",
                            help="recheck the lane before landing")
@@ -580,7 +581,7 @@ def _ledger_and_policy_options(core, n, p):
         filing = p.add_mutually_exclusive_group()
         filing.add_argument("--rows", metavar="N,...", help="ledger line numbers to reserve for a filing group")
         filing.add_argument("--issue", metavar="REF", help="issue actually filed for this reserved group")
-        filing.add_argument("--release", action="store_true", help="release a reservation without a filed issue")
+        filing.add_argument("--release", action="store_true", help="release a filing reservation or a dispatch resolved as an evidence comment")
         p.add_argument("--closed-issue", metavar="REF", action="append", default=[], help="verified closed issue (repeatable)")
     if n in ("ledger-check", "retro-check"):
         p.add_argument("--plans-dir", metavar="DIR", help="thread snapshots (default: plans/ next to assets.yaml)")

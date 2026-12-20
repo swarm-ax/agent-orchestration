@@ -94,7 +94,7 @@ def _retro_issue_paths(issue_body):
 
 def _retro_dispatch_command(core, a, *args, preserve=()):
     return core._orch_command(a, "retro-check", "--repo", a.repo, "--dispatch", a.dispatch, *args,
-                              preserve=("repo_dir", "assets", "ledger", *preserve, "owner_approved"))
+                              preserve=("repo_dir", "assets", "ledger", "signature", *preserve, "owner_approved"))
 
 
 def _retro_dispatch_retry(core, a, *, needs_owner, preserve_now=False):
