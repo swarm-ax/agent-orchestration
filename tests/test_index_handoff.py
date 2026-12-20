@@ -5,8 +5,10 @@ import io
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess
 import sys
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -56,6 +58,88 @@ class Handoff(Fixture):
             store = ledger.backend(self.path)
             self.assertEqual(list(store.query_ref("a")), expected)
             self.assertEqual(store.projection().hits, 1)
+
+    def test_daemon_reuse_and_fallback_parity(self):
+        if not orch._check_module.source_available():
+            self.skipTest("requires pinned Node")
+        runtime = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.path.write_bytes(b'bad\n{"ref":"./a","event":"select"}\n{"ref":"a","event":"complete"}\n')
+        expected = list(ledger.backend(self.path).query_ref("a"))
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="1", AO_NATIVE="0"), self.session():
+            warm = ledger.backend(self.path)
+            self.assertEqual(list(warm.query_ref("a")), expected)
+            self.assertEqual(warm.projection().hits, 1)
+        with self.path.open("ab") as fh:
+            fh.write(b'{"ref":"a","event":"note"}\n')
+        expected_tail = list(ledger.backend(self.path).query_ref("a"))
+        engine_dir = Path(REPO_ROOT) / "engine"
+        env = {**os.environ, "HOME": str(self.root), "XDG_RUNTIME_DIR": str(runtime),
+               "XDG_CACHE_HOME": str(self.root / "cache"), "AGENT_ORCHESTRATION_ASSETS": str(self.assets),
+               "AO_NO_DAEMON": "0", "AO_LEDGER_INDEX": "1"}
+        proc = subprocess.Popen(
+            [str(engine_dir / "node_modules/.bin/node"), str(engine_dir / "src/cli.ts"),
+             "daemon", "--foreground", "--idle-seconds", "60"],
+            cwd=engine_dir, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            self.assertTrue(select.select([proc.stdout], [], [], 10)[0], "daemon did not start")
+            line = proc.stdout.readline()
+            self.assertTrue(line.startswith(b"listening "), line)
+            with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="0", AO_NATIVE="0"), \
+                    self.session(), patch.object(index, "Wire", side_effect=AssertionError("should reuse daemon")):
+                store = ledger.backend(self.path)
+                self.assertEqual(list(store.query_ref("a")), expected_tail)
+                self.assertEqual(store.projection().hits, 1)
+                self.assertEqual(store.projection().scanned, 1)
+            for override in (dict(AO_LEDGER_INDEX="0"), dict(AO_NO_DAEMON="1")):
+                with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NATIVE="0", **override), \
+                        self.session(), patch.object(index, "_daemon_socket_path", side_effect=AssertionError("must bypass daemon")):
+                    fb_store = ledger.backend(self.path)
+                    self.assertEqual(list(fb_store.query_ref("a")), expected_tail)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
+    def test_daemon_null_hello_falls_back_to_helper(self):
+        if not orch._check_module.source_available():
+            self.skipTest("requires pinned Node")
+        runtime = Path(self.enterContext(TemporaryDirectory())).resolve()
+        ao_dir = runtime / "ao"
+        ao_dir.mkdir(mode=0o700)
+        sock_path = ao_dir / "d.sock"
+        self.path.write_bytes(b'{"ref":"a","event":"select"}\n')
+        expected = list(ledger.backend(self.path).query_ref("a"))
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="1", AO_NATIVE="0"), self.session():
+            self.assertEqual(list(ledger.backend(self.path).query_ref("a")), expected)
+        ready = threading.Event()
+        def serve():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(str(sock_path))
+                os.chmod(sock_path, 0o600)
+                server.listen(1)
+                server.settimeout(5)
+                ready.set()
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(b"null\n")
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(timeout=5))
+        try:
+            with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="0", AO_NATIVE="0"), self.session():
+                store = ledger.backend(self.path)
+                self.assertEqual(list(store.query_ref("a")), expected)
+                self.assertEqual(store.projection().hits, 1)
+        finally:
+            thread.join(timeout=5)
 
     @unittest.skipUnless(BINARY, "requires native build")
     def test_rollback(self):
