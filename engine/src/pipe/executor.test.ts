@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
-import { IdempotencyConflictError, openStateStore } from "../state-store/entry.ts";
+import { IdempotencyConflictError, openStateStore, recordReceipt } from "../state-store/entry.ts";
 import { checkPipeKillSwitch, executeBatch, executePipe, parseJsonlBatch } from "./executor.ts";
 
 type StepExecutor = NonNullable<NonNullable<Parameters<typeof executePipe>[1]>["executor"]>;
@@ -209,4 +209,69 @@ void test("checkPipeKillSwitch blocks live execution when AO_PIPE=0", () => {
     (error: unknown) => error instanceof Error && error.message.includes("AO_PIPE=0"),
   );
   assert.doesNotThrow(() => checkPipeKillSwitch({}));
+});
+
+void test("gate operations always revalidate instead of trusting cached StateStore success", (t) => {
+  const store = tempStore(t);
+  for (const op of ["land-check", "select", "dispatch-check", "review-round"]) {
+    const key = `reval:${op}`;
+    recordReceipt(store, {
+      key: `${key}:gate`,
+      fingerprint: "stale-fingerprint",
+      responseJson: JSON.stringify({
+        id: "gate",
+        operation: op,
+        status: "completed",
+        exitCode: 0,
+        output: {},
+        stdout: "",
+        replayed: false,
+      }),
+      nowMs: 1000,
+      ttlMs: 60_000,
+    });
+    const called: string[] = [];
+    const result = executePipe(
+      {
+        steps: [
+          { id: "gate", operation: op, args: { ref: "pr-1" } },
+          { id: "after", operation: "status", after: ["gate"] },
+        ],
+      },
+      {
+        store,
+        idempotencyKey: key,
+        nowMs: () => 2000,
+        env: {},
+        executor: (argv, ctx) => {
+          called.push(ctx.stepId);
+          assert.equal(argv.includes("--idempotency-key"), true);
+          return { exitCode: 3, stdout: "", stderr: "action: hold stale approval\n" };
+        },
+      },
+    );
+    assert.deepEqual(called, ["gate"]);
+    assert.equal(result.ok, false);
+    assert.equal(result.exitCode, 3);
+    assert.equal(result.haltedAt, "gate");
+    assert.equal(result.action, "action: hold stale approval");
+    assert.equal(result.steps[1]?.status, "skipped");
+  }
+});
+
+void test("stdout action: hold takes priority over stderr non-hold action advisory", () => {
+  const result = executePipe(
+    { steps: [{ id: "g", operation: "land-check" }] },
+    {
+      env: {},
+      executor: () => ({
+        exitCode: 17,
+        stdout: "action: hold review required\n",
+        stderr: "action: warn minor note\n",
+      }),
+    },
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.exitCode, 17);
+  assert.equal(result.action, "action: hold review required");
 });

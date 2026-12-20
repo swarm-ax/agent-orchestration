@@ -265,6 +265,30 @@ function pipeBatch(args: string[]): number {
   return result.exitCode;
 }
 
+function printDryRunPipe(
+  spec: ReturnType<typeof resolveTemplate>,
+  template: string | null,
+  idempotencyKey: string | undefined,
+  maxOutputBytes: number | undefined,
+  json: boolean,
+): number {
+  const steps = validateDag(spec).map(({ id, operation }) => ({ id, operation }));
+  const result = {
+    template,
+    maxIterations: spec.maxIterations ?? 16,
+    idempotencyKey,
+    steps,
+  };
+  const output = JSON.stringify(result, null, json ? undefined : 2);
+  if (
+    maxOutputBytes !== undefined &&
+    new TextEncoder().encode(output + "\n").length > maxOutputBytes
+  )
+    throw new Error("Increase --max-output-bytes to fit the complete dry-run plan");
+  console.log(output);
+  return 0;
+}
+
 function pipe(args: string[]): number {
   if (args[0] === "batch") return pipeBatch(args.slice(1));
   const { values, positionals } = parseArgs({
@@ -295,24 +319,20 @@ function pipe(args: string[]): number {
     template === null
       ? readDagSpec(JSON.parse(readFile(target, "<spec.json>")))
       : resolveTemplate(template, params as DagObject);
-  if (values["dry-run"] === true) {
-    const steps = validateDag(spec).map(({ id, operation }) => ({ id, operation }));
-    const result = {
+  if (values["dry-run"] === true)
+    return printDryRunPipe(
+      spec,
       template,
-      maxIterations: spec.maxIterations ?? 16,
-      idempotencyKey: values["idempotency-key"],
-      steps,
-    };
-    const output = JSON.stringify(result, null, values.json === true ? undefined : 2);
-    if (
-      maxOutputBytes !== undefined &&
-      new TextEncoder().encode(output + "\n").length > maxOutputBytes
-    )
-      throw new Error("Increase --max-output-bytes to fit the complete dry-run plan");
-    console.log(output);
-    return 0;
-  }
+      values["idempotency-key"],
+      maxOutputBytes,
+      values.json === true,
+    );
   checkPipeKillSwitch();
+  if (template !== null) {
+    throw new Error(
+      `Template ${template} cannot run live (uses unmapped operations or fields); pass --dry-run or execute a spec.json / pipe batch with real orch.py commands`,
+    );
+  }
   const result = executePipe(spec, {
     ...(values["idempotency-key"] === undefined
       ? {}

@@ -28,7 +28,11 @@ export const DEFAULT_MAX_BATCH_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_BATCH_LINE_BYTES = 64 * 1024;
 const MAX_BATCH_STEPS = 64;
 const DEFAULT_TTL_MS = 86_400_000;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
+const GATE_OPS = new Set(["land-check", "select", "dispatch-check", "review-round"]);
+const isGateOp = (op: string): boolean => GATE_OPS.has(op.trim().split(" ")[0] ?? "");
 
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
 type StepExecutor = (
@@ -63,6 +67,7 @@ type PipeExecuteOptions = {
   ttlMs?: number;
   maxOutputBytes?: number;
   stateDbPath?: string;
+  timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
 };
 type StopSummary = { ok: boolean; exitCode: number; haltedAt?: string; action?: string };
@@ -108,6 +113,14 @@ function actionLine(text: string): string | undefined {
   return fallback;
 }
 
+function pickAction(stdout: string, stderr: string): string | undefined {
+  const errAction = actionLine(stderr);
+  const outAction = actionLine(stdout);
+  if (outAction?.includes("action: hold") === true && errAction?.includes("action: hold") !== true)
+    return outAction;
+  return errAction ?? outAction;
+}
+
 const stepKeyOf = (base: string | undefined, id: string, iter?: number) =>
   !nonEmpty(base) ? undefined : iter === undefined ? `${base}:${id}` : `${base}:${id}:${iter}`;
 
@@ -131,11 +144,29 @@ export function checkPipeKillSwitch(env: NodeJS.ProcessEnv = process.env): void 
     throw new Error("Pipeline execution is disabled by AO_PIPE=0; unset AO_PIPE or use --dry-run");
 }
 
-function defaultRunner(argv: string[], env: NodeJS.ProcessEnv = process.env): RawStepOutput {
+function defaultRunner(
+  argv: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): RawStepOutput {
   if (argv.some(lossy) || lossyEnvironment())
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
-  const child = spawnSync("python3", ["-I", bridge, "--cli", ...argv], { env, encoding: "utf8" });
-  if (child.error) return { exitCode: 1, stdout: "", stderr: child.error.message };
+  const child = spawnSync("python3", ["-I", bridge, "--cli", ...argv], {
+    env,
+    encoding: "utf8",
+    timeout: timeoutMs,
+    maxBuffer: DEFAULT_MAX_BUFFER,
+  });
+  if (child.error) {
+    const code = (child.error as NodeJS.ErrnoException).code;
+    if (code === "ETIMEDOUT")
+      return {
+        exitCode: 124,
+        stdout: child.stdout,
+        stderr: `action: step timed out after ${timeoutMs}ms; clear lock or retry`,
+      };
+    return { exitCode: 1, stdout: "", stderr: child.error.message };
+  }
   return {
     exitCode: exitStatus(child.status, child.signal),
     stdout: child.stdout,
@@ -155,7 +186,7 @@ function parseJsonOut(stdout: string): DagObject {
 }
 
 function toOutcome(id: string, operation: string, raw: RawStepOutput): ExecutionStepResult {
-  const action = actionLine(raw.stderr) ?? actionLine(raw.stdout);
+  const action = pickAction(raw.stdout, raw.stderr);
   const held =
     raw.exitCode === 3 ||
     raw.stdout.includes("action: hold") ||
@@ -191,13 +222,16 @@ function runOne(
   opts: PipeExecuteOptions,
   iter?: number,
 ): ExecutionStepResult {
-  const exec = opts.executor ?? ((argv) => defaultRunner(argv, opts.env));
+  const exec =
+    opts.executor ??
+    ((argv) => defaultRunner(argv, opts.env, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS));
   const key = stepKeyOf(step.idempotencyKey ?? opts.idempotencyKey, step.id, iter);
+  const gate = isGateOp(step.operation);
   const fp = createHash("sha256")
     .update(canonical({ operation: step.operation, args: step.args }))
     .digest("hex");
   const now = (opts.nowMs ?? Date.now)();
-  if (opts.store !== undefined && key !== undefined) {
+  if (!gate && opts.store !== undefined && key !== undefined) {
     const cached = lookupReceipt(opts.store, key, now);
     if (cached !== undefined) {
       if (cached.fingerprint !== fp) throw new IdempotencyConflictError(key);
@@ -214,7 +248,7 @@ function runOne(
     ...(iter === undefined ? {} : { iteration: iter }),
   });
   const outcome = toOutcome(step.id, step.operation, raw);
-  if (outcome.status === "completed" && opts.store !== undefined && key !== undefined)
+  if (!gate && outcome.status === "completed" && opts.store !== undefined && key !== undefined)
     recordReceipt(opts.store, {
       key,
       fingerprint: fp,

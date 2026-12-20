@@ -203,6 +203,15 @@ void test("pipe prints the validated template order in dry-run and supports batc
   );
   const badBatch = write("bad.jsonl", "not-json\n");
   assert.equal(run("pipe", "batch", "--file", badBatch, "--dry-run").status, 2);
+  for (const tmpl of ["@post-impl", "@batch-dispatch", "@post-review"]) {
+    const live = run(
+      "pipe",
+      tmpl,
+      ...(tmpl === "@batch-dispatch" ? ["--params", '{"items":[]}'] : []),
+    );
+    assert.equal(live.status, 2, live.stderr);
+    assert.ok(live.stderr.includes("cannot run live"), live.stderr);
+  }
   const prevKill = process.env.AO_PIPE;
   process.env.AO_PIPE = "0";
   try {
