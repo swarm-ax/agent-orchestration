@@ -4,6 +4,7 @@ from argparse import Namespace
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -42,10 +43,10 @@ class DispatchAdmission(unittest.TestCase):
         self.dispatch = ["dispatch-check", "--role", "orchestrator", "--repo-dir", str(self.checkout),
                          "--expected", "openai:gpt-6-2-sol@high", "--observed", str(obs)]
 
-    def seed(self, repo, ref):
+    def seed(self, repo, ref, count=2):
         _write_jsonl(self.path, [dict(event="review-round", repo=repo, ref=ref, result="findings",
                                       ref_identity=orch._refs.resolve_ref(orch, ref, repo, {OLD}),
-                                      base=self.base, head=self.head, dirty=False, finding_classes={"security": 1}, run_id=f"prior-{i}") for i in range(2)])
+                                      base=self.base, head=self.head, dirty=False, finding_classes={"security": 1}, run_id=f"prior-{i}") for i in range(count)])
 
     def held(self, args, ref, expected, catalog=CATALOG):
         before = self.path.read_bytes()
@@ -103,6 +104,37 @@ class DispatchAdmission(unittest.TestCase):
         catalog = inputs / "catalog.yaml"
         args = ["launch", str(spec), "--no-probe", "--harness", "fixture-harness"]
         return args, catalog
+
+    def test_implicit_git_project_without_policy(self):
+        (self.checkout / ".agents/orchestration.md").unlink()
+        launch, catalog = self.launch_fixture()
+        spec = Path(launch[1])
+        spec.write_text(spec.read_text().replace("brief_inputs:", "brief:"))
+        escalate = [self.escalate[0], *self.escalate[3:]]
+        self.addCleanup(os.chdir, Path.cwd())
+        for remote, repo, ref, expected in (
+            ("forge.example/newteam/alpha", "alpha", OLD + "#88", "preferences.review.repo_transfers"),
+            (NEW, "alpha", OLD + "#88", "name the canonical project"),
+            (OLD, "other", "EX-7", "review-round --cap"),
+        ):
+            _git(self.checkout, "remote", "set-url", "origin", f"https://{remote}.git")
+            for args, cat, cwd in ((launch, catalog, self.root), (escalate, CATALOG, self.checkout)):
+                with self.subTest(command=args[0], remote=remote):
+                    os.chdir(cwd)
+                    self.seed(repo, ref, count=1)
+                    self.held(args, ref.replace(OLD, remote), expected, cat)
+                    self.assertFalse((self.root / "dispatch.payload.txt").exists())
+
+    def test_handwritten_launch_outside_git_has_no_inferred_project(self):
+        args, catalog = self.launch_fixture()
+        spec = Path(args[1])
+        (self.root / "AGENTS.md").unlink()
+        spec.write_text(spec.read_text().replace("repo: alpha", "repo: .").replace("brief_inputs:", "brief:"))
+        with patch.object(scope_io, "project_ledger_scope", wraps=scope_io.project_ledger_scope) as project, redirect_stdout(io.StringIO()) as out:
+            rc = orch.main([*args, "--ref", "EX-77", "--assets", str(self.assets), "--ledger", str(self.path),
+                            "--catalog", str(catalog)])
+            self.assertEqual(rc, 0, out.getvalue())
+            self.assertIsNone(project.call_args.kwargs["repo_name"])
 
     def test_handwritten_launch_uses_policy_in_renamed_checkout(self):
         args, catalog = self.launch_fixture()

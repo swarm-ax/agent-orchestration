@@ -422,9 +422,11 @@ def _finish_launch_dispatch(
     if parsed["compiled"] or core._sibling_module("orch_instance_limits").configured_caps(core, assets):
         admission_repo = core._log_repo(None, core._repo_aliases(assets), repo_dir)
         repo_base = admission_repo or repo_base
-    if not parsed["compiled"]:
-        named = policy.get("Repo-name")
-        admission_repo = core._alias_repo(core._repo_key(named), core._repo_aliases(assets)) if named else None
+    if not parsed["compiled"] and core._opt_str(a, "ref"):
+        if policy.get("Repo-name") or core._git(repo_dir, "rev-parse", "--git-common-dir")[0] == 0:
+            admission_repo = admission_repo or core._log_repo(None, core._repo_aliases(assets), repo_dir)
+        else:
+            admission_repo = None
     phase_ref = None
     if role == "orchestrator":
         phase_ref = (core._opt_str(a, "ref") if parsed["compiled"] else None) or "orch-" + hashlib.sha256(request_id.encode()).hexdigest()[:24]

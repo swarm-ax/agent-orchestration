@@ -631,8 +631,9 @@ def escalate_cmd(core, a):
     router = core._sibling_module("orch_identity_shadow_router")
     project = _escalation_repo(core, a, core._repo_aliases(assets))
     checkout = core._opt_str(a, "repo")
-    # An inferred working directory label is useful for logging but cannot exclude prior escalations.
-    admission_repo = project if checkout or core._opt_str(a, "repo_name") or core._project_options().get("Repo-name") else None
+    # Outside Git, an incidental directory name cannot exclude prior escalations.
+    declared = checkout or core._opt_str(a, "repo_name") or core._project_options().get("Repo-name")
+    admission_repo = project if declared or core._git(os.getcwd(), "rev-parse", "--git-common-dir")[0] == 0 else None
     router.configure_context(core, repo_dir=checkout, repo_name=admission_repo)
     if hold := router.admission_hold(core, repo=admission_repo, path=ledger_path, reader="escalation"):
         core._action(hold)
