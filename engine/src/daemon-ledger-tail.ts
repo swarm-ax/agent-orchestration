@@ -1,5 +1,5 @@
-import { lstatSync, readFileSync, type Stats } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { SQLOutputValue } from "node:sqlite";
 
 import { record } from "./contracts.ts";
@@ -19,6 +19,9 @@ import { count, sqliteCode } from "./projection/sqlite.ts";
 
 const TAIL_BUDGET = 65_536;
 const GEN_RE = pythonRegex("^[0-9a-f]{32}\\Z");
+const SEGMENT_SUFFIX_RE = pythonRegex(
+  "^(?:\\.order|(?:\\.usage\\.jsonl)?(?:\\.(?:archive|rollup)-[0-9]{16})?)\\Z",
+);
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export type FallbackReason =
@@ -97,6 +100,17 @@ export function parseSegment(seg: Record<string, SQLOutputValue>, ledger: string
 }
 type SegRow = SegmentRow;
 
+function ledgerSuffixesOnDisk(ledger: string): string[] {
+  const base = basename(ledger);
+  const out: string[] = [];
+  for (const name of readdirSync(dirname(ledger))) {
+    if (!name.startsWith(base)) continue;
+    const suffix = name.slice(base.length);
+    if (SEGMENT_SUFFIX_RE.test(suffix)) out.push(suffix);
+  }
+  return out;
+}
+
 export function verifyFilesExact(ledger: string, files: Manifest): void {
   const present = new Set<string>();
   for (const file of files) {
@@ -112,19 +126,17 @@ export function verifyFilesExact(ledger: string, files: Manifest): void {
     )
       throw new SessionFallback("stale");
   }
-  for (const suffix of ["", ".usage.jsonl", ".order"])
-    if (!present.has(suffix) && lstatSync(ledger + suffix, { throwIfNoEntry: false }) !== undefined)
-      throw new SessionFallback("stale");
+  for (const suffix of ledgerSuffixesOnDisk(ledger))
+    if (!present.has(suffix)) throw new SessionFallback("stale");
 }
 
 export function discoverFiles(ledger: string): Manifest {
+  const suffixes = ledgerSuffixesOnDisk(ledger);
+  if (!suffixes.includes("")) throw new SessionFallback("no_index");
   const files: Manifest = [];
-  for (const suffix of ["", ".usage.jsonl", ".order"]) {
+  for (const suffix of suffixes) {
     const s = lstatSync(ledger + suffix, { bigint: true, throwIfNoEntry: false });
-    if (!s) {
-      if (suffix === "") throw new SessionFallback("no_index");
-      continue;
-    }
+    if (!s) throw new SessionFallback("stale");
     if (!s.isFile() || s.nlink !== 1n) throw new SessionFallback("unsafe_path");
     files.push({
       suffix,

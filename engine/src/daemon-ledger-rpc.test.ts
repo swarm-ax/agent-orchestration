@@ -534,3 +534,56 @@ void test("rejects invalid manifest fields with -32602 and enforces LIMIT 16385"
     { status: "fallback", reason: "too_many_candidates" },
   );
 });
+
+void test("detects numbered archive and rollup segments added during or before query", (t) => {
+  const fx = setupFixture(t, '{"event":"select","ref":"a"}\n');
+  let added = false;
+  const sessions = new DaemonLedgerSessions({
+    boot: () => fx.boot,
+    onPhase: (phase) => {
+      if (phase === "after_exec" && !added) {
+        added = true;
+        writeFileSync(
+          fx.ledger + ".archive-0000000000000001",
+          '{"event":"select","ref":"target"}\n',
+        );
+      }
+    },
+  });
+  t.after(() => sessions.close());
+
+  const during = resultOf(
+    rpc(sessions, "daemon.ledger.ref", {
+      ledger: fx.ledger,
+      key: "target",
+      cache_dir: fx.cacheDir,
+      files: fx.files,
+    }),
+  );
+  assert.equal(added, true);
+  assert.deepEqual(during, { status: "fallback", reason: "stale" });
+
+  const before = resultOf(
+    rpc(sessions, "daemon.ledger.ref", {
+      ledger: fx.ledger,
+      key: "target",
+      cache_dir: fx.cacheDir,
+      files: fx.files,
+    }),
+  );
+  assert.deepEqual(before, { status: "fallback", reason: "stale" });
+
+  rmSync(fx.ledger + ".archive-0000000000000001");
+  writeFileSync(fx.ledger + ".rollup-0000000000000001", '{"event":"select","ref":"target"}\n');
+  assert.deepEqual(
+    resultOf(
+      rpc(sessions, "daemon.ledger.ref", {
+        ledger: fx.ledger,
+        key: "target",
+        cache_dir: fx.cacheDir,
+        files: fx.files,
+      }),
+    ),
+    { status: "fallback", reason: "stale" },
+  );
+});
