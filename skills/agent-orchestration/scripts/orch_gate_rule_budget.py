@@ -1,4 +1,7 @@
-"""Ordinary spend projection for admission and contract tests."""
+"""Pure review budget rules."""
+
+from dataclasses import replace
+from types import MappingProxyType
 
 import orch_gate_contract as c
 
@@ -16,3 +19,106 @@ def evaluate_budget(spend: c.Spend) -> c.Budget | c.Problem:
     if remaining:
         return c.Budget(spend.count, remaining, c.Phase.ORDINARY, None)
     return c.Budget(spend.count, 0, c.Phase.CAPPED, c.Blocker.LIMIT)
+
+
+S, R, B, V = c.CapPhase
+_TRANSITIONS = MappingProxyType({
+    S: MappingProxyType({
+        c.CapEvent.INSPECT: S, c.CapEvent.RESERVE_CURRENT: None, c.CapEvent.RESERVE_NEW: R,
+        c.CapEvent.BIND: None, c.CapEvent.REPLAY_BINDING: None, c.CapEvent.RECORD: None,
+        c.CapEvent.REPLAY_VERDICT: None,
+    }),
+    R: MappingProxyType({
+        c.CapEvent.INSPECT: R, c.CapEvent.RESERVE_CURRENT: R, c.CapEvent.RESERVE_NEW: R,
+        c.CapEvent.BIND: B, c.CapEvent.REPLAY_BINDING: None, c.CapEvent.RECORD: None,
+        c.CapEvent.REPLAY_VERDICT: None,
+    }),
+    B: MappingProxyType({
+        c.CapEvent.INSPECT: B, c.CapEvent.RESERVE_CURRENT: B, c.CapEvent.RESERVE_NEW: R,
+        c.CapEvent.BIND: None, c.CapEvent.REPLAY_BINDING: B, c.CapEvent.RECORD: V,
+        c.CapEvent.REPLAY_VERDICT: None,
+    }),
+    V: MappingProxyType({
+        c.CapEvent.INSPECT: V, c.CapEvent.RESERVE_CURRENT: None, c.CapEvent.RESERVE_NEW: None,
+        c.CapEvent.BIND: None, c.CapEvent.REPLAY_BINDING: None, c.CapEvent.RECORD: None,
+        c.CapEvent.REPLAY_VERDICT: V,
+    }),
+})
+
+
+def _active_cap_binding(facts: c.CapFacts):
+    return next((binding for binding in facts.bindings if binding.reservation == facts.active), None)
+
+
+def transition_cap(facts: c.CapFacts, intent: c.CapIntent) -> c.CapResult:
+    """Apply a verified event for this change. The caller proves range equivalence."""
+    if facts.closed:
+        return c.CapRejected(facts, c.CapFailure.CLOSED)
+    phase = _TRANSITIONS[facts.phase][intent.event]
+    rejected = c.CapRejected(facts, c.CapFailure.ILLEGAL_TRANSITION)
+    if phase is None:
+        return rejected
+
+    active, evidence = facts.active, intent.evidence
+    match intent.event:
+        case c.CapEvent.INSPECT:
+            return facts if evidence is None else rejected
+        case c.CapEvent.RESERVE_CURRENT:
+            return facts if active is not None and evidence == active else rejected
+        case c.CapEvent.RESERVE_NEW:
+            if not isinstance(evidence, c.CapReservation):
+                return rejected
+            if active and (active.cycle != evidence.cycle or active.coordinates == evidence.coordinates):
+                return rejected
+            if facts.fix_origin and evidence.candidate is c.CapCandidate.ORIGINAL:
+                return rejected
+            if any(binding.reservation.coordinates == evidence.coordinates and binding.reservation != evidence
+                   for binding in facts.bindings):
+                return rejected
+            origin = facts.fix_origin
+            if origin is None and evidence.candidate is c.CapCandidate.FIX:
+                origin = evidence.coordinates
+            return replace(facts, phase=phase, active=evidence, fix_origin=origin)
+        case c.CapEvent.BIND:
+            stored = _active_cap_binding(facts)
+            if not isinstance(evidence, c.CapBinding) or evidence.reservation != active:
+                return rejected
+            if stored is not None and stored != evidence:
+                return rejected
+            return replace(facts, phase=phase, bindings=facts.bindings if stored else (*facts.bindings, evidence))
+        case c.CapEvent.REPLAY_BINDING:
+            return facts if evidence is not None and evidence == _active_cap_binding(facts) else rejected
+        case c.CapEvent.RECORD:
+            if isinstance(evidence, c.CapVerdict) and evidence.binding == _active_cap_binding(facts):
+                return replace(facts, phase=phase, verdict=evidence)
+            return rejected
+        case c.CapEvent.REPLAY_VERDICT:
+            return facts if evidence is not None and evidence == facts.verdict else rejected
+
+
+def fold_cap(witness: c.CapSpendWitness, history: tuple[c.CapEvidence, ...]) -> c.CapResult:
+    """Fold one admitted change in ledger order, retaining the original spend witness."""
+    facts = c.CapFacts(witness)
+    seen = {}
+    positions = set()
+    for row in sorted(history, key=lambda row: row.position):
+        if row.receipt in seen:
+            if seen[row.receipt] != row.action:
+                return c.CapRejected(facts, c.CapFailure.CONFLICTING_EVIDENCE)
+            continue
+        if row.position in positions:
+            return c.CapRejected(facts, c.CapFailure.CONFLICTING_EVIDENCE)
+        seen[row.receipt] = row.action
+        positions.add(row.position)
+        if isinstance(row.action, c.CapClose):
+            facts = replace(facts, closed=True)
+            continue
+        result = transition_cap(facts, row.action)
+        if isinstance(result, c.CapRejected):
+            return result
+        if row.action.event is c.CapEvent.RESERVE_NEW and (stored := _active_cap_binding(result)):
+            result = transition_cap(result, c.CapIntent(c.CapEvent.BIND, stored))
+            if isinstance(result, c.CapRejected):
+                return result
+        facts = result
+    return facts

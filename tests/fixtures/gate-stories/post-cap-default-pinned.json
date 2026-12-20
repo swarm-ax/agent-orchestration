@@ -1,0 +1,402 @@
+{
+  "topology": {
+    "merge_base": "B",
+    "head": "H",
+    "target": "refs/remotes/origin/main"
+  },
+  "ref": "EX-7",
+  "max_rounds": 1,
+  "events": [
+    {
+      "event": "scope",
+      "expect": {
+        "rc": 0,
+        "action": "ok",
+        "range": "{B}..{H}"
+      }
+    },
+    {
+      "event": "report",
+      "run": "initial",
+      "result": "findings",
+      "expect": {
+        "rc": 0,
+        "action": "cap",
+        "range": "{B}..{H}",
+        "run_id": "initial",
+        "next": {
+          "review-round": [
+            "review-round",
+            "--cap",
+            "--ref",
+            "EX-7",
+            "--repo-name",
+            "checkout",
+            "--repo-dir",
+            "checkout",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl"
+          ]
+        }
+      }
+    },
+    {
+      "event": "cap",
+      "expect": {
+        "rc": 0,
+        "action": "select",
+        "decision": "final-review",
+        "range": "{B}..{H}",
+        "next": {
+          "select": [
+            "select",
+            "--final-review",
+            "--role",
+            "reviewer",
+            "--ref",
+            "EX-7",
+            "--repo",
+            "checkout",
+            "--repo-dir",
+            "checkout",
+            "--run-id",
+            "auto",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl",
+            "--implementer",
+            "$IMPLEMENTER",
+            "--available",
+            "$AVAILABLE_MODELS",
+            "--complexity",
+            "$TASK_COMPLEXITY",
+            "--risk",
+            "$REVIEW_RISK"
+          ]
+        },
+        "ledger_delta": [
+          {
+            "event": "review-cap",
+            "repo": "checkout",
+            "ref": "EX-7",
+            "decision": "final-review",
+            "base": "{B}",
+            "head": "{H}",
+            "cycle": "{cycle-1}",
+            "ref_identity": {
+              "version": 1,
+              "kind": "local",
+              "namespace": "checkout",
+              "local_id": "EX-7"
+            },
+            "host_id": "gate-story-host"
+          }
+        ]
+      }
+    },
+    {
+      "event": "follow",
+      "command": "select",
+      "run": "pinned",
+      "expect": {
+        "rc": 0,
+        "action": "dispatch reviewer pool-b/engine-b @ high (service_tier=default) now",
+        "next": {
+          "dispatch-check": [
+            "dispatch-check",
+            "--final-review",
+            "--ref",
+            "EX-7",
+            "--selection=pinned",
+            "--repo-dir",
+            "checkout",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl",
+            "--observed",
+            "$DISPATCH_OBSERVATION"
+          ]
+        }
+      }
+    },
+    {
+      "event": "follow",
+      "command": "dispatch-check",
+      "run": "w0",
+      "expect": {
+        "rc": 0,
+        "action": "none",
+        "decision": "final-review",
+        "worker_run": "w0",
+        "range": "{B}..{H}",
+        "run_id": "pinned",
+        "ledger_delta": [
+          {
+            "event": "select",
+            "repo": "checkout",
+            "ref": "EX-7",
+            "run_id": "pinned",
+            "role": "reviewer",
+            "complexity": "hard",
+            "risk": "low",
+            "rubric": null,
+            "rung": "pool-b:engine-b@high",
+            "service_tier": "default",
+            "candidates": [
+              "pool-b:engine-b@high",
+              "pool-a:engine-a@high"
+            ],
+            "provider_instance": "pool-b",
+            "score_breakdown": {
+              "pool-b:engine-b@high": {
+                "capability": 65
+              },
+              "pool-a:engine-a@high": {
+                "capability": 65
+              }
+            },
+            "provisional": false,
+            "ref_identity": {
+              "version": 1,
+              "kind": "local",
+              "namespace": "checkout",
+              "local_id": "EX-7"
+            },
+            "host_id": "gate-story-host",
+            "worker_run": "w0",
+            "exact_run": true,
+            "requested": "pool-b:engine-b@high",
+            "provider": "pool-b",
+            "model": "engine-b",
+            "effort": "high",
+            "verified": true,
+            "effective": "pool-b:engine-b@high",
+            "effective_service_tier": "default"
+          },
+          {
+            "event": "review-cap",
+            "repo": "checkout",
+            "ref": "EX-7",
+            "ref_identity": {
+              "version": 1,
+              "kind": "local",
+              "namespace": "checkout",
+              "local_id": "EX-7"
+            },
+            "decision": "final-review",
+            "base": "{B}",
+            "head": "{H}",
+            "cycle": "{cycle-1}",
+            "selection": "pinned",
+            "worker_run": "w0",
+            "exact_run": true,
+            "host_id": "gate-story-host"
+          },
+          {
+            "event": "dispatch-check",
+            "repo": "checkout",
+            "ref": "EX-7",
+            "result": "ok",
+            "mismatches": [],
+            "missing": [],
+            "run_id": "w0",
+            "effective": "pool-b:engine-b@high",
+            "exact_run": true,
+            "provider": "pool-b",
+            "provider_instance": "pool-b",
+            "ref_identity": {
+              "version": 1,
+              "kind": "local",
+              "namespace": "checkout",
+              "local_id": "EX-7"
+            },
+            "host_id": "gate-story-host"
+          }
+        ]
+      }
+    },
+    {
+      "event": "commit",
+      "head": "H1",
+      "expect": {
+        "rc": 0,
+        "action": "ok",
+        "range": "{B}..{H1}"
+      }
+    },
+    {
+      "event": "cap",
+      "checkout": "B",
+      "expect": {
+        "rc": 0,
+        "action": "review-round",
+        "range": "{B}..{H}",
+        "next": {
+          "review-round": [
+            "review-round",
+            "--ref",
+            "EX-7",
+            "--repo-name",
+            "checkout",
+            "--repo-dir",
+            "checkout",
+            "--base",
+            "{B}",
+            "--head",
+            "{H}",
+            "--run-id",
+            "w0",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl",
+            "--reviewer",
+            "$REVIEWER",
+            "--implementer",
+            "$IMPLEMENTER",
+            "--from-report",
+            "$REVIEW_REPORT",
+            "--evidence",
+            "$REVIEW_EVIDENCE"
+          ]
+        },
+        "ledger_delta": []
+      }
+    },
+    {
+      "event": "land-check",
+      "checkout": "B",
+      "expect": {
+        "rc": 3,
+        "action": "cap",
+        "next": {
+          "review-round": [
+            "review-round",
+            "--cap",
+            "--ref",
+            "EX-7",
+            "--repo-name",
+            "checkout",
+            "--repo-dir",
+            "<workspace>/checkout",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl"
+          ]
+        }
+      }
+    },
+    {
+      "event": "follow",
+      "command": "review-round",
+      "report": "VERDICT: clean\n",
+      "expect": {
+        "rc": 0,
+        "action": "review-round",
+        "range": "{B}..{H}",
+        "next": {
+          "review-round": [
+            "review-round",
+            "--ref",
+            "EX-7",
+            "--repo-name",
+            "checkout",
+            "--repo-dir",
+            "<workspace>/checkout",
+            "--base",
+            "{B}",
+            "--head",
+            "{H}",
+            "--run-id",
+            "w0",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl",
+            "--reviewer",
+            "$REVIEWER",
+            "--implementer",
+            "$IMPLEMENTER",
+            "--from-report",
+            "$REVIEW_REPORT",
+            "--evidence",
+            "$REVIEW_EVIDENCE"
+          ]
+        },
+        "ledger_delta": []
+      }
+    },
+    {
+      "event": "follow",
+      "command": "review-round",
+      "report": "VERDICT: clean\n",
+      "expect": {
+        "rc": 0,
+        "action": "land-check",
+        "range": "{B}..{H}",
+        "cap_decision": "land",
+        "run_id": "w0",
+        "next": {
+          "land-check": [
+            "land-check",
+            "--repo",
+            "<workspace>/checkout",
+            "--repo-name",
+            "checkout",
+            "--ref",
+            "EX-7",
+            "--base",
+            "{B}",
+            "--head",
+            "{H}",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl",
+            "--risk",
+            "$REVIEW_RISK"
+          ]
+        }
+      }
+    },
+    {
+      "event": "follow",
+      "command": "land-check",
+      "expect": {
+        "rc": 0,
+        "action": "land now",
+        "used": "w0"
+      }
+    },
+    {
+      "event": "land-check",
+      "checkout": "B",
+      "expect": {
+        "rc": 3,
+        "action": "close-and-redesign",
+        "next": {
+          "review-round": [
+            "review-round",
+            "--cap",
+            "--ref",
+            "EX-7",
+            "--repo-name",
+            "checkout",
+            "--repo-dir",
+            "<workspace>/checkout",
+            "--close-and-redesign",
+            "--catalog",
+            "catalog.yaml",
+            "--ledger",
+            "ledger.jsonl"
+          ]
+        }
+      }
+    }
+  ]
+}

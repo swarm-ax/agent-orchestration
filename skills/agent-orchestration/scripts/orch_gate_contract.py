@@ -395,3 +395,104 @@ class Continue(_Record):
 
 
 Decision = Stop | Denied | GateHold | Need | Continue
+
+
+class CapPhase(Enum):
+    SPENT = auto()
+    RESERVED = auto()
+    BOUND = auto()
+    RECORDED = auto()
+
+
+class CapEvent(Enum):
+    INSPECT = auto()
+    RESERVE_CURRENT = auto()
+    RESERVE_NEW = auto()
+    BIND = auto()
+    REPLAY_BINDING = auto()
+    RECORD = auto()
+    REPLAY_VERDICT = auto()
+
+
+class CapCandidate(Enum):
+    ORIGINAL = auto()
+    FIX = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class CapRange(_Record):
+    base: IdentityValue
+    head: IdentityValue
+
+
+@dataclass(frozen=True, slots=True)
+class CapSpendWitness(_Record):
+    run: IdentityValue
+    coordinates: CapRange
+    patch: IdentityValue
+    target: IdentityValue
+
+
+@dataclass(frozen=True, slots=True)
+class CapReservation(_Record):
+    cycle: IdentityValue
+    coordinates: CapRange
+    candidate: CapCandidate
+
+
+@dataclass(frozen=True, slots=True)
+class CapBinding(_Record):
+    reservation: CapReservation
+    selection: IdentityValue
+    worker: IdentityValue
+
+
+@dataclass(frozen=True, slots=True)
+class CapVerdict(_Record):
+    binding: CapBinding
+    receipt: IdentityValue
+    clean: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CapIntent(_Record):
+    event: CapEvent
+    evidence: CapReservation | CapBinding | CapVerdict | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CapFacts(_Record):
+    witness: CapSpendWitness
+    phase: CapPhase = CapPhase.SPENT
+    active: CapReservation | None = None
+    fix_origin: CapRange | None = None
+    bindings: tuple[CapBinding, ...] = ()
+    verdict: CapVerdict | None = None
+    closed: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class CapClose(_Record):
+    """An explicit close, independent of the review phase."""
+
+
+@dataclass(frozen=True, slots=True)
+class CapEvidence(_Record):
+    position: int
+    receipt: IdentityValue
+    action: CapIntent | CapClose
+
+
+class CapFailure(Enum):
+    ILLEGAL_TRANSITION = auto()
+    CLOSED = auto()
+    CONFLICTING_EVIDENCE = auto()
+
+
+@dataclass(frozen=True, slots=True)
+class CapRejected(_Record):
+    facts: CapFacts
+    reason: CapFailure
+
+
+CapResult = CapFacts | CapRejected
