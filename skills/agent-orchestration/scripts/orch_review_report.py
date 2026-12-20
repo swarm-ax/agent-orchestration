@@ -24,6 +24,10 @@ class BlockingReportError(ReportFormatError):
     pass
 
 
+class MissingFindingsError(ValueError):
+    pass
+
+
 def _repeat_report_import(core, a):
     identity = ("selection",) if a.selection else ("run_id", "reviewer")
     evidence = [flag for value in a.evidence for flag in ("--evidence", value)]
@@ -62,15 +66,19 @@ def review_report_result(path, finding_counts, results, classes_allowed, nonbloc
     except ValueError as exc:
         result = headers.get("VERDICT")
         blocking_error = isinstance(exc, BlockingReportError)
+        missing_findings = isinstance(exc, MissingFindingsError)
         if result not in results or (blocking_error and result == "clean"):
             result = "findings"
-        positive = blocking[0] if blocking_error or result == "findings" else None
+        positive = blocking[0] if blocking_error or missing_findings or result == "findings" else None
         example = (
             f"VERDICT: {result}",
             "FINDINGS: " + " ".join(f"{kind}={int(kind == positive)}" for kind in classes_allowed),
         )
+        message = str(exc)
+        if missing_findings:
+            message += f"; use actual counts in {example[1]}"
         error = BlockingReportError if blocking_error else ReportFormatError
-        raise error(str(exc), example) from None
+        raise error(message, example) from None
 
 
 def _parse_report(path, headers, finding_counts, results, classes_allowed, nonblocking, blocking, items, parse_items):
@@ -92,8 +100,10 @@ def _parse_report(path, headers, finding_counts, results, classes_allowed, nonbl
     result = headers.get("VERDICT")
     if result not in results:
         raise ValueError("use VERDICT: " + "|".join(results) + " in --from-report")
+    findings = headers.get("FINDINGS", "")
+    zero_findings = findings.casefold() in ("", "none")
     classes, severity = [], {}
-    for value in headers.get("FINDINGS", "").split():
+    for value in [] if zero_findings else findings.split():
         kind, sep, number = value.partition("=")
         if kind in ("blocking", "important", "nit"):
             if not sep or not number.isdecimal() or kind in severity:
@@ -114,8 +124,8 @@ def _parse_report(path, headers, finding_counts, results, classes_allowed, nonbl
         items.extend(parse_items(headers["ITEMS"], counts, classes_allowed))
     if result == "clean" and any(k not in nonblocking for k in counts):
         raise ValueError("use FINDINGS: with only " + " or ".join(nonblocking) + " for VERDICT: clean")
-    if result == "findings" and not counts:
-        raise ValueError("include FINDINGS: CLASS=COUNT ... for VERDICT: findings")
+    if not counts and (result == "findings" or (result != "clean" and "FINDINGS" in headers and zero_findings)):
+        raise MissingFindingsError(f"include FINDINGS: CLASS=COUNT ... for VERDICT: {result}")
     unexecuted = []
     if "UNEXECUTED" in headers:
         unexecuted = [item.strip() for item in headers["UNEXECUTED"].split(",")]
