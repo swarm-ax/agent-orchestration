@@ -102,7 +102,7 @@ When the board flags a finished plan (all items done and owner flags clear for `
 
 Non-breaking releases use **pull-on-turn**: `tools/repo.py release` emits zero push `release notice:` lines, and the next `orch.py board --mine <thread>` surfaces changes from `.skill-versions.json` while skipping `"No orchestrator-facing changes."`. On an update notice, read the changed references named in the [changelog](changelog.md) and run the printed `orch.py board --ack-version` command.
 
-Only **breaking** releases emit `release notice:` lines, restricted to active (open, non-retired) plans with at least one `in-progress` item.
+Only **breaking** releases emit `release notice:` lines, restricted to active (open, non-retired) plans with at least one `in-progress` item. Maintainers send notices to recipients listed by `tools/repo.py release` after publishing a breaking release.
 
 *Done when*: the owner thread acknowledges any pulled update notice, and breaking release notices target only active plans.
 
