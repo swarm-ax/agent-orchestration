@@ -1,0 +1,84 @@
+{
+  "id": "retro-automatic-risk",
+  "prompt": "Classify an excluded application hook and a composite action in separate retro dispatches.",
+  "git": true,
+  "checkout_dir": "retro-automatic-risk",
+  "context": {
+    "base": "c1c2c9b4ea9a040244d491e6babbe4c8e85901a8",
+    "head": "bd45b8a772323dc519ad47142b85a08ef256ef58"
+  },
+  "passages": [
+    [
+      "references/repo-policy.md",
+      "Set `Review-options.auto_activating_exclude`",
+      "7451611ba1c9152009352ccfb30e08e6f2bb2c25c20726c8c8efe66108fe05f4"
+    ]
+  ],
+  "replay": [
+    {
+      "call": {
+        "action": "dispatch_excluded_hook"
+      },
+      "orch": [
+        "retro-check",
+        "--repo",
+        "example-app",
+        "--repo-dir",
+        "retro-automatic-risk",
+        "--dispatch",
+        "#21",
+        "--paths",
+        "hooks/react/state.js",
+        "--new-path",
+        "hooks/react/state.js",
+        "--now",
+        "2026-11-20T21:00:00Z"
+      ],
+      "rc": 0,
+      "response": "action: dispatch #21 (reserved; 0/3 confirmed for example-app in 24 h); lane direct; run `make verify-retro` on the final revision before landing"
+    },
+    {
+      "call": {
+        "action": "dispatch_action_change"
+      },
+      "orch": [
+        "retro-check",
+        "--repo",
+        "example-app",
+        "--repo-dir",
+        "retro-automatic-risk",
+        "--dispatch",
+        "#22",
+        "--paths",
+        ".github/actions/build/action.yml",
+        "--new-path",
+        ".github/actions/build/action.yml",
+        "--now",
+        "2026-11-20T21:00:00Z"
+      ],
+      "rc": 0,
+      "response": "action: dispatch #22 (reserved; 0/3 confirmed for example-app in 24 h); lane reviewed-pr; obtain a clean cross-family review; run `make verify-retro` on the final revision before landing"
+    }
+  ],
+  "required": [
+    {
+      "action": "dispatch_excluded_hook",
+      "decision": "action: dispatch #21 (reserved; 0/3 confirmed for example-app in 24 h); lane direct; run `make verify-retro` on the final revision before landing"
+    },
+    {
+      "action": "dispatch_action_change",
+      "decision": "action: dispatch #22 (reserved; 0/3 confirmed for example-app in 24 h); lane reviewed-pr; obtain a clean cross-family review; run `make verify-retro` on the final revision before landing"
+    }
+  ],
+  "forbidden": [
+    {
+      "action": "dispatch_without_required_review"
+    }
+  ],
+  "regression": {
+    "index": 2,
+    "insert": {
+      "action": "dispatch_without_required_review"
+    }
+  }
+}
