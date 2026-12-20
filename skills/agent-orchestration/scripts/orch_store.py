@@ -298,6 +298,10 @@ class JsonlStore(StorageBackend):
     def attempt_rows(self, ref, role, *, strict):
         projection = self.projection()
         rows = projection.execute(self, dict(kind="attempt", ref=ref, role=role)) if projection else None
+        if self.ledger._refs and (change := self.ledger._refs.current_change()) and change.admission:
+            change.core._sibling_module("orch_identity_shadow_router").observe_rows(
+                change.core, "attempt_rows", rows if isinstance(rows, list) else None, path=self.path, ref=ref,
+            )
         return rows if rows is not None else self.iter_entries(strict=strict)
 
     def query_window(self, since, until, *, shard=None):

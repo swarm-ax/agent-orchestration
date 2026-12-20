@@ -560,6 +560,10 @@ def _ledger_attempt(path, repo, ref, role, aliases, *, strict=False):
         if row["event"] == "select":
             current.clear()
         current[row["event"]] = row
+    if _refs and (change := _refs.current_change()) and change.admission:
+        change.core._sibling_module("orch_identity_shadow_router").observe_decision(
+            change.core, "attempt", active_allow=bool(current), path=path, repo=repo, ref=ref,
+        )
     return current
 
 

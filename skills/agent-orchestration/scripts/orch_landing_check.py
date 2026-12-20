@@ -148,24 +148,27 @@ def _land_one_call(core, a):
 
 
 def _check_landing(core, a):
+    router = core._sibling_module("orch_identity_shadow_router")
     preflight = _landing_inputs(core, a)
     if isinstance(preflight, int):
-        return preflight
+        return router.observe_landing_gate(core, a, preflight, None, preflight)
     policy = _landing_policy(core, a, preflight)
     if isinstance(policy, int):
-        return policy
+        return router.observe_landing_gate(core, a, preflight, policy, policy)
     if (preflight.prepared is not None and a.adapter == "github" and not a.forge_state
             and core._preference(policy.assets, "landing.github_check_evidence", False) is True):
         core._landing_preflight._report_github_landing_ci(core, preflight.replay, preflight.prepared)
     evidence, cap_recovery, cap_final = _review_evidence_with_cap(core, a, preflight, policy)
     if isinstance(evidence, int):
-        return evidence
+        return router.observe_landing_gate(core, a, preflight, policy, evidence)
     approval = _landing_review_approval(core, a, preflight, policy, evidence, cap_recovery)
     if isinstance(approval, int):
-        return approval
+        return router.observe_landing_gate(core, a, preflight, policy, approval)
     if vars(a).get("_observed_landing"):
-        return core._sibling_module("orch_landing_once").confirm_reviewed_status(core, a, preflight, policy, approval)
-    return _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final)
+        rc = core._sibling_module("orch_landing_once").confirm_reviewed_status(core, a, preflight, policy, approval)
+        return router.observe_landing_gate(core, a, preflight, policy, rc)
+    rc = _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final)
+    return router.observe_landing_gate(core, a, preflight, policy, rc)
 
 
 def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final):
@@ -327,6 +330,9 @@ def _one_call_evidence_keys(core, a, policy):
     def joined_key(_, label):
         return joined(label)
 
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "one_call_evidence", active_allow=bool(issues), path=path, repo=policy.repo, ref=policy.ref,
+    )
     return (pr_key, joined_key if issues else pr_key), issues
 
 
@@ -345,11 +351,15 @@ def _landing_rows(core, a, policy, strict, names, *, key, pr_key, legacy, hold_o
         return (not hold_only or core._repo_identity.matches_row(core, row, policy.trusted_names, policy.aliases)
                 or core._review_outcome(row, policy.options["max_rounds"], policy.options) not in ("clean", "nonblocking"))
 
-    return core._review_rows(
+    rows = core._review_rows(
         policy.ledger_path, policy.repo, key(ref) if key else ref, aliases=policy.aliases, strict=strict, ref_key=key,
         validate=policy.required, legacy=legacy,
         defer_range_diff_validation=True, names=names, row_filter=included,
     )
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "landing_rows", rows, require_same=not hold_only, path=policy.ledger_path, repo=policy.repo, ref=ref,
+    )
+    return rows
 
 
 def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _LandingPolicy,
@@ -577,7 +587,7 @@ def _landing_review_approval(
                 policy.options, verified_rows, ready, evidence.head, required, signal, available,
                 explicit_cross_family=core._sibling_module("orch_review_policy").explicit_cross_family(core, policy.parsed),
                 approvals=approvals, legacy_item=policy.legacy_item, legacy=item is None, chain=evidence.chain,
-                now=policy.now, emit=(lambda *args: None) if preflight.clearing else print,
+                now=policy.now, emit=(lambda *args: None) if preflight.clearing else print, raw_assets=policy.raw_assets,
             )
         except (OSError, UnicodeError):
             return gate.hold("implementation-ledger", "hold landing; restore access to the implementation ledger and catalog")
@@ -632,7 +642,8 @@ def _qualifying_review(core, rows, ready, catalog, author, author_family, *, sam
 
 
 def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options, rows, ready, head, required, signal,
-                     available, *, approvals, legacy_item, legacy, chain=None, explicit_cross_family=False, now=None, emit=print):
+                     available, *, approvals, legacy_item, legacy, chain=None, explicit_cross_family=False, now=None,
+                     emit=print, raw_assets=None):
     base = core._opt_str(a, "base")
     base = base.lower() if base else base
     reviewed = ((chain["review_base"], chain["review_head"])
@@ -694,10 +705,19 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
     if allow_exception and isinstance(approvals, list):
         approval_refs = {ref, legacy_item["ref"]} if legacy_item else {ref}
         for row in approvals:
-            if (_authorized_review_exception(core, row) and
-                    core._alias_repo(row["repo"], aliases) == repo and
-                    core._refs.shadow_match(row, row["ref"] in approval_refs, "exception", repo, aliases=aliases)
-                    and (row["base"], row["head"]) == (base, head)):
+            if not _authorized_review_exception(core, row):
+                continue
+            matched = (core._alias_repo(row["repo"], aliases) == repo and
+                       core._refs.shadow_match(row, row["ref"] in approval_refs, "exception", repo, aliases=aliases)
+                       and (row["base"], row["head"]) == (base, head))
+            if legacy_item and not legacy and row["ref"] != ref:
+                core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
+                    core, reader="exception", raw_assets=raw_assets if raw_assets is not None else assets,
+                    item=core.ForgeItem.parse(ref), repo=repo, aliases=aliases, consumer="approval_ref",
+                    active_matched=matched, candidate_repo=row["repo"], candidate_ref=row["ref"],
+                    candidate_range=(row["base"], row["head"]), request_range=(base, head),
+                )
+            if matched:
                 emit(f"review receipt: authorized exception {row['approval']}; head {head}")
                 return {"author": author, "exception": row}
     if available is not None:
@@ -765,6 +785,9 @@ def _valid_attestation(core, a, evidence, signal, policy, assets, catalog, ap, r
                  and bool(review.get("report")) and evidence.get("report") == review["report"])
     if valid and signal.startswith("status:review/cross-family/"):
         valid = core._sibling_module("orch_landing_policy").valid_status(core, evidence, review, head)
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "attestation", active_allow=bool(valid), path=ledger_path, repo=repo, ref=ref,
+    )
     if valid:
         return {"signal": evidence, "reviewer": reviewer_attempt, "implementer": implementer_attempt}
     return None

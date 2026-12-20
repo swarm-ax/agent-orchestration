@@ -185,8 +185,12 @@ def derive(c, row, decode, clean, *, raw=None, position=None, digest=None):
     values = {w.value for w in witnesses}
     hint = next(iter(values)) if len(values) == 1 else None
     code = fail.TRUNCATED if cut and not hint else fail.UNVERIFIED
-    if versioned and not decoded and (data.get("kind") != "unverified" or type(data.get("version")) is not int
-                                     or data.get("version") != 1):
+    malformed_versioned = (
+        versioned and not decoded
+        and (data.get("kind") != "unverified" or type(data.get("version")) is not int
+             or data.get("version") != 1)
+    )
+    if malformed_versioned:
         code = fail.MALFORMED
     if invalid:
         code = fail.MALFORMED
@@ -194,8 +198,15 @@ def derive(c, row, decode, clean, *, raw=None, position=None, digest=None):
         code = fail.CONTRADICTORY
     if not values and code == fail.UNVERIFIED:
         code = fail.MISSING
-    route = c.Valid(next(iter(routes)), source) if len(routes) == 1 else c.Failed(
-        fail.AMBIGUOUS if routes else fail.MISSING, source)
+    if malformed_versioned:
+        route = c.Failed(
+            fail.AMBIGUOUS if len(routes) > 1 else fail.MALFORMED,
+            schema,
+            next(iter(routes)) if len(routes) == 1 else None,
+        )
+    else:
+        route = c.Valid(next(iter(routes)), source) if len(routes) == 1 else c.Failed(
+            fail.AMBIGUOUS if routes else fail.MISSING, source)
     namespace, authority, path, item, kind, route = _components(c, decoded, data, schema, code, hint, route)
     if not decoded and code == fail.UNVERIFIED and not cut and hint:
         shape, _, parts = spelling(label)

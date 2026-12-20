@@ -21,10 +21,23 @@ GATE_IMPORTS = {
         "typing",
     ),
     "contract": (),
+    "identity": (),
     "rule": ("orch_gate_contract",),
     "core": ("orch_gate_contract", "orch_gate_rule_*"),
 }
 RULE_PREFIX = "orch_gate_rule_"
+PURE_IDENTITY_MODULES = frozenset((
+    "orch_gate_identity_edges",
+    "orch_gate_identity_issue_edges",
+    "orch_gate_identity_kind",
+    "orch_gate_identity_locality",
+    "orch_gate_identity_moves",
+    "orch_gate_identity_plan_edges",
+    "orch_gate_identity_preflight",
+    "orch_gate_identity_scope",
+    "orch_gate_identity_sources",
+    "orch_gate_identity_views",
+))
 # This purity lint catches casual or accidental impurity. Review covers types.CodeType,
 # frozen dataclass reinitialization via __init__, and string-built names.
 _BLOCKED_NAMES = {
@@ -52,6 +65,8 @@ def gate_role(module):
         return "contract"
     if module == "orch_gate_core":
         return "core"
+    if module in PURE_IDENTITY_MODULES:
+        return "identity"
     if module.isidentifier() and module.startswith(RULE_PREFIX):
         return "rule"
     return None

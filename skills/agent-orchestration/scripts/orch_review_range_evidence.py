@@ -104,6 +104,9 @@ def _inherited_review_findings(core, bound, matching, rebase_errors, matches_ran
     inherited = core._sibling_module("orch_review_containment").inherited_findings(
         core, evidence, delta_groups, findings, covers_range, full_review,
     )
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "range_evidence", [r for _, r in matching], require_same=True, repo_dir=repo_dir,
+    )
     if inherited and len(delta_groups) > 1:
         return _unresolved_merge_findings(core, matching, evidence, inherited)
     return inherited

@@ -381,6 +381,7 @@ def _prepare_landing(core, a, repo_dir):
     removal = vars(a).get("retry_removed")
     a._landing_retry_command = core._land_check_command(a, *(("--retry-removed", removal) if removal else ()))
     a.base, a.head = base, current["head"]
+    core._sibling_module("orch_identity_shadow_router").observe_landing_preflight(core, a, repo_dir, item, current, base, saved)
     return core.LandingPreflight(item, current, coordinates, saved)
 
 
@@ -407,6 +408,9 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
         if not use_queue and core._opt_str(a, "queue_confirmation"):
             raise ValueError("queue confirmation requires a merge queue; run " + core._land_check_command(a))
         if saved is None:
+            core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+                core, a, reader="landing_preflight", current=current, active_allow=True,
+            )
             core._atomic_text(os.path.expanduser(a.write_receipt), json.dumps(decision, sort_keys=True) + "\n", mode=0o600, transient=True)
             if a.forge_state:
                 next_step = "pass the receipt to the repository's landing process"
@@ -430,6 +434,9 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
             live = _landing_forge_call(core, a, "read", attestation=None if status else adapter_attestation)
             if not _same_forge_range(live, current) or live.get("merge_queue") != current.get("merge_queue"):
                 raise ValueError("forge range changed before execution; rerun land-check --write-receipt")
+            core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+                core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
+            )
             if saved["decision"] == "queued":
                 gate.passed()
                 core._action("receipt confirms queued; check current status with " + _status_command(core, a) + suffix)

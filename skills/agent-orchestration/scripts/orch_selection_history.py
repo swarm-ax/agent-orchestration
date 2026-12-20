@@ -5,6 +5,7 @@ import os
 from contextlib import suppress
 from datetime import timezone
 from hashlib import sha256
+from io import StringIO
 from time import time_ns
 
 
@@ -27,7 +28,7 @@ _FIELDS = {
     "quota-sample": None,
 }
 # Bump when parsing, summarization, or the cached entry layout changes.
-_SUMMARY_FORMAT = 17
+_SUMMARY_FORMAT = 20
 MODEL_EVENTS = ("model-open", "model-rollback", "model-snapshot", "model-drift",
                 "capability-quarantine", "effort-promotion")
 _MODEL_VIEW_EVENTS = (*MODEL_EVENTS, "usage")
@@ -38,30 +39,61 @@ _ANCHOR_BYTES = 4096
 _VERIFY_EVERY_READS = 32
 _VERIFY_MAX_AGE_NS = 24 * 60 * 60 * 10**9
 _EVENT_BYTES = tuple(f'"{event}"'.encode("ascii") for event in _FIELDS)
+_SHADOW_EXTRA_BYTES = (
+    b'"implementation"', b'"identity-correction"', b'"self-review"', b'"select-floor"',
+    b'"merge-review-chain"', b'"dispatch"', b'"dispatch-hold"', b'"dispatch-exempt"', b'"scope"', b'"plan"',
+)
+_PARSED_EVENT_BYTES = _EVENT_BYTES + _SHADOW_EXTRA_BYTES
+_SHADOW_SKIP_EVENTS = ("gate", "usage", "quota-sample")
 _MODEL_VIEW_BYTES = (*_EVENT_BYTES, *(f'"{event}"'.encode("ascii") for event in MODEL_EVENTS))
 
 
-def _parsed_rows(stream, pending=None, *, include_usage=False, model_views=False):
-    events = _MODEL_VIEW_BYTES if model_views else _EVENT_BYTES
+def _parsed_rows(stream, pending=None, *, include_usage=False, model_views=False, positions=None):
+    events = _MODEL_VIEW_BYTES if model_views else (_PARSED_EVENT_BYTES if positions is not None else _EVENT_BYTES)
     for line in stream:
         if pending is not None and not line.endswith(b"\n"):
             pending.append(line)
             break
         # Validate UTF-8 even on skipped rows so malformed files can use the legacy reader.
         text = None if line.isascii() else line.decode("utf-8")
-        if (b"\\u" not in line and not ((include_usage or model_views) and b'"run_key"' in line and b'"usage"' in line)
-                and not any(event in line for event in events)):
-            continue
         # Binary iteration keeps CRLF intact and can also contain legacy CR-separated rows.
         if b"\r" in line:
-            lines = (text if text is not None else line.decode("ascii")).split("\r")
+            # Match the scope ledger text stream: only CR, LF and CRLF terminate records.
+            lines = StringIO(text if text is not None else line.decode("ascii"), newline=None).readlines()
         else:
             lines = (text if text is not None else line,)
+        if (b"\\u" not in line and not ((include_usage or model_views) and b'"run_key"' in line and b'"usage"' in line)
+                and not any(event in line for event in events)):
+            if positions is not None:
+                if len(positions) >= 3 and not positions[2]:
+                    for raw in lines:
+                        if raw.strip():
+                            try:
+                                if not isinstance(json.loads(raw), dict):
+                                    positions[2] = True
+                                    break
+                            except (ValueError, RecursionError):
+                                positions[2] = True
+                                break
+                positions[0] += len(lines)
+            continue
         for raw in lines:
+            pos = positions[0] if positions is not None else None
+            if positions is not None:
+                positions[0] += 1
             try:
-                yield json.loads(raw)
+                row = json.loads(raw)
             except (ValueError, RecursionError):
+                if positions is not None and len(positions) >= 3 and raw.strip():
+                    positions[2] = True
                 continue
+            if not isinstance(row, dict):
+                if positions is not None and len(positions) >= 3:
+                    positions[2] = True
+                continue
+            if positions is not None:
+                positions[1] = pos
+            yield row
 
 
 def _is_ranking_event(event):
@@ -115,6 +147,8 @@ def _latest_usage(entries, key, observation):
 class _LedgerSummary:
     def __init__(self, usage_until, backlog=False, model_views=False):
         self.rows = []
+        self.shadow_rows = []
+        self.strict_invalid = False
         self.backlog = backlog
         self.model_views = model_views
         self.line_count = 0
@@ -123,7 +157,11 @@ class _LedgerSummary:
         self.usage = {} if usage_until is not None else None
         self.next_usage = None
 
-    def add(self, core, row):
+    def add(self, core, row, *, pos=None):
+        if not self.backlog and not self.model_views and self.usage is None and isinstance(row, dict):
+            ev = row.get("event")
+            if ev not in _SHADOW_SKIP_EVENTS and row.get("component") != core._ledger.SKILL_COMPONENT:
+                self.shadow_rows.append((self.line_count if pos is None else pos, row))
         if self.usage is not None and isinstance(row, dict) and row.get("event") == "usage":
             self.add_usage(core, row)
         elif self.model_views and isinstance(row, dict) and row.get("event") in _MODEL_VIEW_EVENTS:
@@ -154,6 +192,11 @@ class _LedgerSummary:
             self.rows.extend((self.line_count + pos, row) for pos, row in entry["rows"])
             self.line_count += entry["line_count"]
         else:
+            if not self.model_views and self.usage is None and "shadow_rows" in entry:
+                self.shadow_rows.extend((self.line_count + pos, row) for pos, row in entry["shadow_rows"])
+                self.line_count += entry.get("line_count", 0)
+                if entry.get("strict_invalid"):
+                    self.strict_invalid = True
             self.rows.extend(entry["rows"])
         self.segments.append((len(entry["rows"]), entry.get("evidence_digest")))
         if self.usage is not None:
@@ -167,6 +210,11 @@ class _LedgerSummary:
         if self.backlog:
             fields["line_count"] = self.line_count
         elif self.usage is None:
+            if not self.model_views:
+                fields["line_count"] = self.line_count
+                fields["shadow_rows"] = self.shadow_rows
+                if self.strict_invalid:
+                    fields["strict_invalid"] = True
             fields["evidence_digest"] = resumed_digest or sha256(json.dumps(self.rows, separators=(",", ":")).encode()).hexdigest()
         else:
             fields.update(usage=self.usage, next_usage=self.next_usage)
@@ -197,8 +245,17 @@ def _summarize(core, stream, summary, *, pending=None):
     """Keep only the evidence requested by the active reader."""
     if summary.backlog:
         return _summarize_backlog(stream, summary, pending)
-    for row in _parsed_rows(stream, pending, include_usage=summary.usage is not None, model_views=summary.model_views):
-        summary.add(core, row)
+    positions = (
+        [summary.line_count, summary.line_count, summary.strict_invalid]
+        if (summary.usage is None and not summary.model_views) else None
+    )
+    for row in _parsed_rows(
+        stream, pending, include_usage=summary.usage is not None, model_views=summary.model_views, positions=positions,
+    ):
+        summary.add(core, row, pos=positions[1] if positions is not None else None)
+    if positions is not None:
+        summary.line_count = positions[0]
+        summary.strict_invalid = positions[2]
 
 
 def _cache_version(core, *, backlog=False, model_views=False):
@@ -250,7 +307,16 @@ def _valid_cached_entry(entry, include_usage, backlog=False, model_views=False):
                 or model_views and row.get("event") in _MODEL_VIEW_EVENTS) for row in rows):
         return False
     if not include_usage:
-        return True
+        if model_views:
+            return True
+        count = entry.get("line_count")
+        shadow = entry.get("shadow_rows")
+        return (
+            type(count) is int and count >= 0 and isinstance(shadow, list)
+            and isinstance(entry.get("strict_invalid", False), bool)
+            and all(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int
+                    and 0 <= pair[0] < count and isinstance(pair[1], dict) for pair in shadow)
+        )
     usage = entry.get("usage")
     next_usage = entry.get("next_usage")
     return (
@@ -347,7 +413,11 @@ def _active_summary(core, stream, previous, summary):
             _summarize(core, pending, summary)
         return previous
 
-    unchanged = offset is not None and len(segment.rows) == len(previous["rows"])
+    unchanged = (
+        offset is not None and len(segment.rows) == len(previous["rows"])
+        and len(segment.shadow_rows) == len(previous.get("shadow_rows", ()))
+        and segment.strict_invalid == bool(previous.get("strict_invalid", False))
+    )
     entry = {
         "identity": identity,
         "offset": next_offset,
@@ -376,24 +446,46 @@ class _RankingRows(list):
         segments = summary.segments
         self.fingerprint = (tuple(digest for count, digest in segments if count)
                             if segments and len(self) == sum(count for count, _ in segments) else None)
+        self.shadow_rows = tuple(summary.shadow_rows)
+        self.shadow_strict_invalid = bool(summary.strict_invalid)
 
 
-def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False):
+def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path=None):
+    shadow_rows = None
+    shadow_strict_invalid = False
     if legacy:
+        captured = []
+        shadow_strict_invalid = True
+
         def compact_rows():
             for pos, row in rows:
+                if (usage is None and isinstance(row, dict)
+                        and row.get("event") not in _SHADOW_SKIP_EVENTS
+                        and row.get("component") != core._ledger.SKILL_COMPONENT):
+                    captured.append((pos, row))
                 if summary.usage is not None and row.get("event") == "usage":
                     summary.add_usage(core, row)
                 elif summary.model_views and row.get("event") in _MODEL_VIEW_EVENTS:
                     yield pos, row
                 elif (compact := _compact(core, row)) is not None:
                     yield pos, _restore_projection(core, compact)
+
         rows = _within_window(core, compact_rows(), since)
+        shadow_rows = tuple(captured)
     else:
         rows = ((pos, _restore_projection(core, row) if "_source_digest" in row and row["event"] not in _MODEL_VIEW_EVENTS else row) for pos, row in rows)
         rows = _RankingRows(rows, summary) if since is None and usage is None else _within_window(core, rows, since)
+        shadow_rows = getattr(rows, "shadow_rows", None)
+        shadow_strict_invalid = bool(getattr(rows, "shadow_strict_invalid", summary.strict_invalid))
     if usage is not None:
         usage.update(summary.usage)
+    if (path is not None and since is None and usage is None and not summary.model_views
+            and (change := core._refs.current_change()) and change.admission):
+        router = core._sibling_module("orch_identity_shadow_router")
+        router.configure_context(
+            core, shadow_rows=shadow_rows, shadow_strict_invalid=shadow_strict_invalid, ledger_path=path,
+        )
+        router._record_reader(router._state(change), "selection_history")
     return rows
 
 
@@ -418,7 +510,7 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
             _summarize(core, (line.encode("utf-8") for _, _, line in store.lines()), summary)
             if backlog:
                 return _within_window(core, summary.rows, since)
-            return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
+            return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
         with core._ledger._ledger_snapshot(path, binary=True) as (archives, active):
             if identity_only:
                 return [version, [[archive, _view_identity(os.stat(archive))] for archive in archives],
@@ -436,14 +528,14 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
         if backlog:
             raise
         summary = _LedgerSummary(usage_until, backlog, model_views)
-        return _ledger_read_result(core, core._ledger.backend(path).iter_entries(strict=strict), summary, since, usage, legacy=True)
+        return _ledger_read_result(core, core._ledger.backend(path).iter_entries(strict=strict), summary, since, usage, legacy=True, path=path)
     except OSError:
         if identity_only:
             return None
         if backlog or strict:
             raise
         # Keep rows already read, as the general ledger reader does.
-        return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
+        return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
     if enabled and cache_writes and (active_after is not active_before or archives_after != archives_before):
         with suppress(OSError, ValueError, RecursionError):
             payload = {"version": version, "archives": archives_after, "active": active_after}
@@ -453,8 +545,7 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
             core._atomic_text(cache_path, data + "\n", mode=0o600)
     if backlog:
         return _within_window(core, summary.rows, since)
-    return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
-
+    return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
 
 
 def _view_identity(info):

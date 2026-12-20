@@ -124,6 +124,9 @@ def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, r
         ci_action = (f"{ci_retry}, or fix the failures, review the delta, "
                      f"refresh the forge state for the fixed head, and record the new review with {command}")
     outcome = _review_outcome(core, recorded, n, options)
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "review_reporting", active_allow=(outcome == "clean"), repo=recorded.get("repo"), ref=ref, repo_dir=a.repo_dir,
+    )
 
     def escalation(action):
         if outcome != "clean" and (outcome == "redesign" or total >= threshold):

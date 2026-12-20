@@ -705,9 +705,12 @@ def _finding_total(core, path, repo, ref, implementer, aliases, pending=None):
     if not implementer or not repo:
         return 0
     rounds = {}
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
     scoped = [(pos, row) for pos, row in core._ledger.backend(path).iter_entries(strict=True)
               if row.get("event") in ("review-round", "escalate") and core._alias_repo(row.get("repo"), aliases) == repo
-              and core._ledger_ref_key(row.get("ref")) == core._ledger_ref_key(ref)]
+              and router.compare_row(change, row, core._ledger_ref_key(row.get("ref")) == core._ledger_ref_key(ref),
+                                     "finding_total", repo, aliases=aliases)]
     if pending:
         scoped.append((scoped[-1][0] + 1 if scoped else 0, dict(pending, exact_run=True)))
     start = max((i for i, (_, row) in enumerate(scoped, 1)
@@ -721,9 +724,12 @@ def _finding_total(core, path, repo, ref, implementer, aliases, pending=None):
 
 def _selected_rung(core, path, repo, ref, implementer, aliases):
     rung = None
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
     for _, row in core._ledger.backend(path).iter_entries(strict=True):
         if (row.get("event") == "select" and core._entry_role(row) == "implementer"
-                and core._alias_repo(row.get("repo"), aliases) == repo and row.get("ref") == ref):
+                and core._alias_repo(row.get("repo"), aliases) == repo
+                and router.compare_row(change, row, row.get("ref") == ref, "rounds", repo, aliases=aliases)):
             candidate = row.get("effective") or row.get("requested")
             parsed = core._parse_pme(candidate, allow_slash=True) if isinstance(candidate, str) else None
             if parsed and (not implementer or parsed[1] == implementer):

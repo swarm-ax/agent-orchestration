@@ -11,6 +11,59 @@ _CLEAN_RE = re.compile(r"[^A-Za-z0-9._#:-]+")
 _CHANGE_REQUEST_ROUTES = frozenset(("pull", "pulls", "pull-requests", "merge_requests"))
 _ISSUE_ROUTES = frozenset(("issues",))
 _PROVEN_REPO_SOURCES = frozenset(("fetch", "live"))
+_SAFE_DIAG_DIGEST = re.compile(r"(?:[0-9a-fA-F]{6,64}|idx:[0-9]{1,12}|d-?[A-Za-z0-9_-]{1,24})")
+_DIAGNOSTIC_COMPONENTS = frozenset((
+    "authority", "blockers", "cohort", "d1_preflight", "duplicate_digest",
+    "edge_scope", "explicit_ref", "implementation", "item", "kind",
+    "legacy_item_refs", "linked_issue", "live_links", "live_preflight", "local_id",
+    "none", "numbering_domain", "path", "plan_ref_switch", "pr_target",
+    "prefix", "project", "range", "repo_transfers", "repository",
+    "review", "route", "shadow_observer", "shorthand", "unknown",
+))
+_DIAGNOSTIC_DECISIONS = frozenset((
+    "distinct", "missing_project", "no_candidate", "outside_no_locality", "same",
+    "unknown", "unresolved", "unresolved_contradictory", "unresolved_label_conflict",
+    "unresolved_missing_proof", "unresolved_move", "unresolved_move_hold", "unresolved_refsw",
+))
+_DIAGNOSTIC_REASONS = frozenset((
+    "already_identified_forge", "ambiguous_implementation", "ambiguous_move_hold", "ambiguous_plan_transfer",
+    "ambiguous_review", "attestation_mismatch", "author_conflict", "base_mismatch", "branch_mismatch",
+    "cap_decision", "conflicting_identity", "conflicting_slot_link", "contradictory", "contradictory_hold",
+    "contradictory_move_evidence", "contradictory_ref", "different", "different_checkout", "different_item",
+    "different_local_id", "different_ref", "disallowed_consumer", "distinct", "drift",
+    "duplicate_digest_conflict", "duplicate_label", "duplicate_target", "empty", "exit_only", "harness_override",
+    "independent_authority", "independent_local_namespaces", "independent_sibling", "initial_ungranted",
+    "invalid", "invalid_binding", "invalid_owner_edge", "invalid_pr_target", "invalid_range", "invalid_ref",
+    "invalid_repo", "invalid_target", "invalid_transfer_config", "label_conflict", "lineage_mismatch",
+    "link_changed", "link_removed", "linked_issue_blocker", "linked_issue_unresolved", "live_required",
+    "lossy_local_collision", "malformed_assets", "malformed_entry", "malformed_link", "malformed_map",
+    "malformed_ref", "mismatch", "missing_binding", "missing_implementation", "missing_link", "missing_project",
+    "missing_proof", "missing_range", "missing_review", "move_hold", "multiple_links", "no_candidate",
+    "no_edge", "no_local_plan_scope", "no_matching_plan", "no_shared_witness", "not_forge_change", "not_live",
+    "obligation", "ok", "outside_no_locality", "owner_edge_unresolved", "pin", "possible_blocker",
+    "possible_spend_at_limit", "project_mismatch", "r25_two_remote_exception", "range_drift", "range_mismatch",
+    "rangeless_denial_only", "refsw_collision", "repo_mismatch", "same", "same_path", "scope_digest_mismatch",
+    "self_link", "shadow_error", "shadow_mismatch", "split_opposite_kinds", "stacked_child", "stale_file", "target_drift",
+    "target_mismatch", "truncated_prefix_denial", "unknown", "unlike_labels_no_locality", "unrelated_projects",
+    "unresolved_contradictory", "unresolved_label_conflict", "unresolved_missing_proof", "unresolved_move_hold",
+    "unvalidated_output", "unverified_ref", "unverified_remote", "unverified_target", "verified",
+    "verified_linked_issue", "verified_owner_edge", "verified_plan_binding", "verified_transfer", "wrong_project",
+))
+_DIAGNOSTIC_READERS = frozenset((
+    "attempt", "attempt_rows", "attestation", "author", "binding", "cap", "cap-update",
+    "cap_decide", "cap_update", "checkout", "checkout_identity", "containment",
+    "count_view", "dispatch", "dispatch_hold", "escalation", "exception",
+    "finding_total", "gate_core", "kind", "land-check", "land_check",
+    "landing_adapter", "landing_followups", "landing_once", "landing_preflight",
+    "landing_recovery", "landing_repo_identity", "landing_rows", "launch",
+    "legacy_item_refs", "linked_issue", "linked_issue_recheck", "matrix",
+    "merge_review", "moved", "one_call_evidence", "owner_legacy_ref",
+    "peers", "permission_view", "plan_ref_switch", "queue_receipt",
+    "range_evidence", "repo_transfers", "review-cap", "review-round",
+    "review_cap", "review_reporting", "review_round", "rounds", "scope",
+    "scope_boundary", "select", "selected-review", "selection_history",
+    "selection_receipts", "self-review", "unknown", "validate_new_round",
+))
 
 
 class NumberingDomain(str, Enum):
@@ -59,8 +112,29 @@ class ShadowDiagnostic:
     shadow: str | None = None
 
     def __post_init__(self):
-        if not isinstance(self.reader, str) or not self.reader.strip() or not self.reader.isprintable():
-            raise ValueError("reader must be a non-empty printable string")
+        if type(self.reader) is not str or self.reader not in _DIAGNOSTIC_READERS:
+            raise ValueError("unsafe reader in ShadowDiagnostic")
+        if self.digest is not None and (
+            type(self.digest) is not str or len(self.digest) > 64
+            or (self.digest != "redacted" and not _SAFE_DIAG_DIGEST.fullmatch(self.digest))
+        ):
+            raise ValueError("unsafe digest in ShadowDiagnostic")
+        if self.failed_component is not None and (
+            type(self.failed_component) is not str or self.failed_component not in _DIAGNOSTIC_COMPONENTS
+        ):
+            raise ValueError("unsafe failed_component in ShadowDiagnostic")
+        if type(self.relation) is not str or self.relation not in _DIAGNOSTIC_DECISIONS:
+            raise ValueError("unsafe relation in ShadowDiagnostic")
+        if type(self.reason) is not str or self.reason not in _DIAGNOSTIC_REASONS:
+            raise ValueError("unsafe reason in ShadowDiagnostic")
+        if self.current is not None and (
+            type(self.current) is not str or self.current not in _DIAGNOSTIC_DECISIONS
+        ):
+            raise ValueError("unsafe current in ShadowDiagnostic")
+        if self.shadow is not None and (
+            type(self.shadow) is not str or self.shadow not in _DIAGNOSTIC_DECISIONS
+        ):
+            raise ValueError("unsafe shadow in ShadowDiagnostic")
 
     @property
     def effective_shadow(self) -> str:
@@ -323,9 +397,18 @@ def check_cohort_contradictions(c, facts: Sequence[KindFact], *, domain: Numberi
     return True, None
 
 
+def _is_safe_diag_digest(value: object) -> bool:
+    return type(value) is str and len(value) <= 64 and (
+        value == "redacted" or bool(_SAFE_DIAG_DIGEST.fullmatch(value))
+    )
+
+
 def _make_result(c, *, reader, digest, relation, reason, failed_component=None, cr=False, d1a=False, ref=False, current=None):
     reason_text = "label_conflict" if isinstance(reason, c.LabelConflict) else reason.name.lower()
-    diag = ShadowDiagnostic(reader, digest, failed_component, relation.value, reason_text, current=current, shadow=relation.value)
+    safe_digest = None if digest in (None, "") else (digest if _is_safe_diag_digest(digest) else "redacted")
+    safe_reader = reader if (type(reader) is str and reader in _DIAGNOSTIC_READERS) else "unknown"
+    safe_current = None if current is None else (current if (type(current) is str and current in _DIAGNOSTIC_DECISIONS) else "unknown")
+    diag = ShadowDiagnostic(safe_reader, safe_digest, failed_component, relation.value, reason_text, current=safe_current, shadow=relation.value)
     return KindClassification(c.Identity(relation, reason), diag, cr, bound_by_d1a=d1a, bound_by_explicit_ref=ref)
 
 
@@ -370,7 +453,10 @@ def _same_cohort(fact: KindFact, project: str, authority: str, path: str, item: 
 def _cohort_candidate(
     fact: KindFact, project: str, authority: str, path: str, item: str, *, independent_repositories: bool = False,
 ) -> bool:
-    if fact.canonical_project != project:
+    if fact.canonical_project is None:
+        if fact.authority != authority or fact.path != path:
+            return False
+    elif fact.canonical_project != project:
         return False
     if fact.item is not None:
         if fact.item != item:

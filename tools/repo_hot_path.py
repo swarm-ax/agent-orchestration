@@ -29,6 +29,7 @@ EXCEPTIONS = {
     ("orch_review_rounds", "_selected_rung", "iter_entries"): "review reporting needs original requested rungs",
     ("orch_instance_limits", "_active_selections", "iter_entries"): "configured instance caps need all roles and original instance bindings",
     ("orch_scope", "_scope_receipts", "iter_entries"): "land-check and review receipts need strict implementation rows, one read per command",
+    ("orch_identity_scope_io", "read_scope_rows", "iter_entries"): "one strict single-stream ScopeSnapshot projection read per command (#908)",
     ("orch_selection_receipts", "_rows", "iter_entries"): "receipt verification needs raw run records",
     ("orch_selection_receipts", "audit", "iter_entries"): "receipt audit needs original rows and positions",
     ("orch_tick", "_observe_tick", "iter_entries"): "tick reconciliation scans all roles and events",
