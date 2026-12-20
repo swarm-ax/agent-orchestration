@@ -2,6 +2,7 @@
 
 import ast
 from dataclasses import FrozenInstanceError
+import itertools
 from pathlib import Path
 import random
 import time
@@ -212,7 +213,7 @@ class DecisionOrderNineRowMatrixTests(unittest.TestCase):
         self.assertEqual(snap_miss.items[0].identity.verified_candidates, ("checkout",))
         # H4 with require_implementation=True MUST stay unresolved without affirmative implementation evidence
         req_man = scope_mod.ScopeRequest(req_row, "EX-7", project=None, supplied_base=SHA_B, supplied_head=SHA_H, is_unnamed_manual_land_or_plan=True, require_implementation=True)
-        for bad_meta in ({}, {"matching_implementation": False}):
+        for bad_meta in ({}, {"matching_implementation": False}, {"matching_implementation": "false"}, {"matching_implementation": "0"}, {"matching_implementation": "true"}, {"matching_implementation": 1}, {"matching_implementation": None}):
             row_no_impl = make_entry("EX-7", digest="abcd1234", project="checkout", base=SHA_B, head=SHA_H, lineage_verified=True, eligible_review=True, metadata=bad_meta)
             snap_no_impl = scope_mod.project_scope(MODULES, req_man, (row_no_impl,), scope_mod.ScopeOptions(locality_evidence=ev))
             self.assertIsNone(snap_no_impl.resolved_project)
@@ -411,22 +412,20 @@ class MandatoryB1SlotAndCountPermissionTests(unittest.TestCase):
         self.assertEqual(len(views_mod.build_permission_view(snap_blk, count_view=cv_blk).blocking_unresolved), 1)
 
     def test_h2_unresolved_bridge_never_collapses_proven_spend_and_same_bridge_merges(self):
-        a = self._same_entry("aaaa1111", 0, run_id="r1", patch_id="P")
-        b = self._same_entry("bbbb2222", 1, run_id="r2", patch_id="P")
-        u = self._unres_entry("cccc3333", 2, run_id="r2", amendment_of="aaaa1111")
-        snap = scope_mod.project_scope(MODULES, self._req(), (a, b, u))
-        for mode in ("review", "patch"):
-            cv = views_mod.build_count_view(snap, runs_mod=runs_mod, round_counting=mode, spend_limit=2)
-            self.assertGreaterEqual(cv.possible_spend, 2, mode)
-            self.assertTrue(cv.controlling)
-            self.assertIn("possible_spend_at_limit", cv.controlling_reasons)
-            self.assertIn("conflicting_slot_link", cv.controlling_reasons)
-            pv = views_mod.build_permission_view(snap, count_view=cv)
-            self.assertEqual(pv.eligible_same, ())
-            self.assertTrue(pv.has_controlling_ambiguity)
+        base = (self._same_entry("aaaa1111", 0, run_id="r1", patch_id="P"), self._same_entry("bbbb2222", 1, run_id="r2", patch_id="P"), self._unres_entry("cccc3333", 2, run_id="r2", amendment_of="aaaa1111"))
+        for perm in itertools.permutations(base):
+            snap = scope_mod.project_scope(MODULES, self._req(), perm)
+            for mode in ("review", "patch"):
+                cv = views_mod.build_count_view(snap, runs_mod=runs_mod, round_counting=mode, spend_limit=2)
+                self.assertGreaterEqual(cv.possible_spend, 2, (mode, [e.digest for e in perm]))
+                self.assertTrue(cv.controlling)
+                self.assertIn("possible_spend_at_limit", cv.controlling_reasons)
+                self.assertIn("conflicting_slot_link", cv.controlling_reasons)
+                pv = views_mod.build_permission_view(snap, count_view=cv)
+                self.assertEqual((pv.eligible_same, pv.has_controlling_ambiguity), ((), True))
         # Proven SAME bridge legitimately merges two SAME slots
         c_same = self._same_entry("dddd4444", 2, run_id="r2", amendment_of="aaaa1111", patch_id="P")
-        cv_m = views_mod.build_count_view(scope_mod.project_scope(MODULES, self._req(), (a, b, c_same)), runs_mod=runs_mod, round_counting="review")
+        cv_m = views_mod.build_count_view(scope_mod.project_scope(MODULES, self._req(), (base[0], base[1], c_same)), runs_mod=runs_mod, round_counting="review")
         self.assertEqual((len(cv_m.dedup_slots), cv_m.same_count, cv_m.possible_spend), (1, 1, 1))
 
     def test_h3_superseding_row_replaces_patch_id_and_preserved_from_even_when_dropped(self):
@@ -599,14 +598,16 @@ class SanitizationAndMismatchTests(unittest.TestCase):
         for mods in (MODULES, mods_no_views):
             snap = scope_mod.project_scope(mods, req, (bad,), opts)
             diag = snap.items[0].diagnostic.to_dict()
-            for leak in ("password xyz", "token xyz", "dir/file.py"):
-                self.assertNotIn(leak, diag.values())
-            self.assertEqual((diag["reader"], diag["digest"], diag["current"]), ("unknown", "redacted", "unknown"))
-            self.assertEqual(snap.reader, "unknown")
+            self.assertTrue(all(k not in diag.values() for k in ("password xyz", "token xyz", "dir/file.py")))
+            self.assertEqual((diag["reader"], diag["digest"], diag["current"], snap.reader), ("unknown", "redacted", "unknown", "unknown"))
             mm = views_mod.collect_mismatches(snap, {bad.digest: "token xyz"})
             self.assertEqual(len(mm), 1)
-            for leak in ("password xyz", "token xyz", "dir/file.py"):
-                self.assertNotIn(leak, mm[0].to_dict().values())
+            self.assertTrue(all(k not in mm[0].to_dict().values() for k in ("password xyz", "token xyz", "dir/file.py")))
+            raw = "privatedata123"
+            san = kind_mod.ShadowDiagnostic(*scope_mod._sanitize_diag(mods, raw, raw, raw, raw, raw, current=raw, shadow=raw)).to_dict()
+            self.assertNotIn(raw, san.values())
+            self.assertEqual((san["reader"], san["digest"], san["failed_component"], san["reason"], san["current"], san["shadow"]), ("unknown", "redacted", "unknown", "unknown", "unknown", "unknown"))
+            self.assertIn(san["relation"], ("unknown", "unresolved"))
 
 
 class DuplicateKeyAndDigestConflictTests(unittest.TestCase):

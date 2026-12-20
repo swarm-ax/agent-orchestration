@@ -9,9 +9,6 @@ from types import MappingProxyType
 _CLEAN_RE = re.compile(r"[^A-Za-z0-9._#:-]+")
 _PROVEN_REPO_SOURCES = frozenset(("fetch", "live"))
 _EMPTY_MAP: Mapping[str, object] = MappingProxyType({})
-_HEX_CHARS = frozenset("0123456789abcdefABCDEF")
-_CLOSED_READERS = frozenset(("cap", "count_view", "dispatch", "kind", "land-check", "land_check", "legacy_item_refs", "linked_issue", "linked_issue_recheck", "matrix", "orch_gate_identity_scope", "orch_gate_identity_views", "orch_identity_scope_io", "owner_legacy_ref", "permission_view", "plan_ref_switch", "review-cap", "review-round", "review_cap", "review_round", "rounds", "scope", "scope_boundary", "select", "unknown"))
-_CLOSED_DECISIONS = frozenset(("distinct", "missing_project", "no_candidate", "outside_no_locality", "same", "unknown", "unresolved", "unresolved_contradictory", "unresolved_label_conflict", "unresolved_missing_proof", "unresolved_move", "unresolved_move_hold", "unresolved_refsw"))
 
 
 class ScopeOutcome(str, Enum):
@@ -450,29 +447,15 @@ def _resolve_h4(modules: ScopeModules, request: ScopeRequest, entries, direct_in
         if e.event == "review-round" and not e.cap_decision and (rk := e.run_id or f"idx:{idx}") not in seen:
             seen.add(rk)
             spend += 1
-        has_impl = bool(e.metadata["matching_implementation"]) if "matching_implementation" in e.metadata else bool(canon_p and e.base and e.head and (canon_p, e.base, e.head) in impl_keys)
+        has_impl = (e.metadata["matching_implementation"] is True) if "matching_implementation" in e.metadata else bool(canon_p and e.base and e.head and (canon_p, e.base, e.head) in impl_keys)
         candidates.append(loc.ManualControlCandidate(_row_project(c, e.row, e.project) or "", e.base, e.head, on_lineage, bool(e.event == "review-round" and e.eligible_review and not e.blocking), has_impl, bool(e.event == "review-cap" or e.cap_decision), e.has_pin, e.blocking, e.has_disputed_authorship, e.has_other_obligation, contradictory))
     return loc.resolve_ordinary_manual_project(loc.ManualControlInput(None, request.is_unnamed_manual_land_or_plan, request.supplied_base, request.supplied_head, tuple(candidates), spend, options.spend_limit, request.require_implementation, options.known_controlling_history, options.established_project), aliases=alias_map)
-
-
-def _safe_scope_digest(value: object) -> str | None:
-    if value in (None, ""):
-        return None
-    if type(value) is not str or len(value) > 64:
-        return "redacted"
-    if value == "redacted" or (value.startswith("idx:") and 1 <= len(value) - 4 <= 12 and value[4:].isascii() and value[4:].isdigit()):
-        return value
-    return value if (8 <= len(value) <= 64 and all(ch in _HEX_CHARS for ch in value)) else "redacted"
-
-
-def _safe_scope_tok(v: object) -> str:
-    return v if (type(v) is str and v.isascii() and v.replace("_", "").isalnum() and v == v.lower()) else "unknown"
 
 
 def _sanitize_diag(modules: ScopeModules, reader, digest, comp, decision, reason, *, current=None, shadow=None):
     if modules.views is not None:
         return modules.views.sanitize_diagnostic_fields(reader, digest, comp, decision, reason, current=current, shadow=shadow)
-    return (reader if (type(reader) is str and reader in _CLOSED_READERS) else "unknown", _safe_scope_digest(digest), None if comp is None else _safe_scope_tok(comp), decision if (type(decision) is str and decision in _CLOSED_DECISIONS) else "unknown", _safe_scope_tok(reason), None if current is None else (current if (type(current) is str and current in _CLOSED_DECISIONS) else "unknown"), None if shadow is None else (shadow if (type(shadow) is str and shadow in _CLOSED_DECISIONS) else "unknown"))
+    return ("unknown", None if digest in (None, "") else "redacted", None if comp is None else "unknown", "unresolved", "unknown", None if current is None else "unknown", None if shadow is None else "unknown")
 
 
 def _sanitize_edge_result(modules: ScopeModules, result):

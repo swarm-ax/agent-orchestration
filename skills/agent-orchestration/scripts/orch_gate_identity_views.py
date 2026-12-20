@@ -18,37 +18,28 @@ MISMATCH_DECISIONS = frozenset((
     "unresolved_missing_proof", "unresolved_move", "unresolved_move_hold", "unresolved_refsw",
 ))
 MISMATCH_REASONS = frozenset((
-    "already_identified_forge", "ambiguous_implementation", "ambiguous_move_hold",
-    "ambiguous_plan_transfer", "ambiguous_review", "attestation_mismatch",
-    "author_conflict", "base_mismatch", "branch_mismatch", "cap_decision",
-    "conflicting_identity", "conflicting_slot_link", "contradictory", "contradictory_hold",
-    "contradictory_move_evidence", "contradictory_ref", "different",
-    "different_checkout", "different_item", "different_local_id", "different_ref",
-    "disallowed_consumer", "distinct", "drift", "duplicate_digest_conflict",
-    "duplicate_label", "duplicate_target", "empty", "exit_only", "harness_override",
-    "independent_authority", "independent_local_namespaces", "independent_sibling",
-    "initial_ungranted", "invalid", "invalid_binding", "invalid_owner_edge",
-    "invalid_pr_target", "invalid_range", "invalid_ref", "invalid_repo",
-    "invalid_target", "invalid_transfer_config", "label_conflict",
-    "lineage_mismatch", "link_changed", "link_removed", "linked_issue_blocker",
-    "linked_issue_unresolved", "live_required", "lossy_local_collision",
-    "malformed_assets", "malformed_entry", "malformed_link", "malformed_map",
-    "malformed_ref", "mismatch", "missing_binding", "missing_implementation",
-    "missing_link", "missing_project", "missing_proof", "missing_range",
-    "missing_review", "move_hold", "multiple_links", "no_candidate", "no_edge",
-    "no_local_plan_scope", "no_matching_plan", "no_shared_witness",
-    "not_forge_change", "not_live", "obligation", "ok", "outside_no_locality",
-    "owner_edge_unresolved", "pin", "possible_blocker", "possible_spend_at_limit",
-    "project_mismatch", "r25_two_remote_exception", "range_drift", "range_mismatch",
-    "rangeless_denial_only", "refsw_collision", "repo_mismatch", "same",
-    "same_path", "scope_digest_mismatch", "self_link", "shadow_mismatch",
-    "split_opposite_kinds", "stacked_child", "stale_file", "target_drift",
-    "target_mismatch", "truncated_prefix_denial", "unknown",
-    "unlike_labels_no_locality", "unrelated_projects", "unresolved_contradictory",
-    "unresolved_label_conflict", "unresolved_missing_proof", "unresolved_move_hold",
-    "unvalidated_output", "unverified_ref", "unverified_remote", "unverified_target",
-    "verified", "verified_linked_issue", "verified_owner_edge",
-    "verified_plan_binding", "verified_transfer", "wrong_project",
+    "already_identified_forge", "ambiguous_implementation", "ambiguous_move_hold", "ambiguous_plan_transfer",
+    "ambiguous_review", "attestation_mismatch", "author_conflict", "base_mismatch", "branch_mismatch",
+    "cap_decision", "conflicting_identity", "conflicting_slot_link", "contradictory", "contradictory_hold",
+    "contradictory_move_evidence", "contradictory_ref", "different", "different_checkout", "different_item",
+    "different_local_id", "different_ref", "disallowed_consumer", "distinct", "drift",
+    "duplicate_digest_conflict", "duplicate_label", "duplicate_target", "empty", "exit_only", "harness_override",
+    "independent_authority", "independent_local_namespaces", "independent_sibling", "initial_ungranted",
+    "invalid", "invalid_binding", "invalid_owner_edge", "invalid_pr_target", "invalid_range", "invalid_ref",
+    "invalid_repo", "invalid_target", "invalid_transfer_config", "label_conflict", "lineage_mismatch",
+    "link_changed", "link_removed", "linked_issue_blocker", "linked_issue_unresolved", "live_required",
+    "lossy_local_collision", "malformed_assets", "malformed_entry", "malformed_link", "malformed_map",
+    "malformed_ref", "mismatch", "missing_binding", "missing_implementation", "missing_link", "missing_project",
+    "missing_proof", "missing_range", "missing_review", "move_hold", "multiple_links", "no_candidate",
+    "no_edge", "no_local_plan_scope", "no_matching_plan", "no_shared_witness", "not_forge_change", "not_live",
+    "obligation", "ok", "outside_no_locality", "owner_edge_unresolved", "pin", "possible_blocker",
+    "possible_spend_at_limit", "project_mismatch", "r25_two_remote_exception", "range_drift", "range_mismatch",
+    "rangeless_denial_only", "refsw_collision", "repo_mismatch", "same", "same_path", "scope_digest_mismatch",
+    "self_link", "shadow_mismatch", "split_opposite_kinds", "stacked_child", "stale_file", "target_drift",
+    "target_mismatch", "truncated_prefix_denial", "unknown", "unlike_labels_no_locality", "unrelated_projects",
+    "unresolved_contradictory", "unresolved_label_conflict", "unresolved_missing_proof", "unresolved_move_hold",
+    "unvalidated_output", "unverified_ref", "unverified_remote", "unverified_target", "verified",
+    "verified_linked_issue", "verified_owner_edge", "verified_plan_binding", "verified_transfer", "wrong_project",
 ))
 MISMATCH_READERS = frozenset((
     "cap", "count_view", "dispatch", "kind", "land-check", "land_check",
@@ -363,10 +354,29 @@ def _append_to_slot(slot: dict, item, entry, is_unresolved: bool, leg_hit: bool,
         slot["run_key"] = run_key
 
 
+def _root_slot(slot: dict | None) -> dict | None:
+    while slot is not None and slot["merged_into"] is not None:
+        slot = slot["merged_into"]
+    return slot
+
+
+def _new_slot(order: int, item, entry, is_unres: bool, leg_hit: bool, run_key: str | None) -> dict:
+    return {
+        "order": order, "merged": False, "merged_into": None, "bridged_conflict": False,
+        "item": item, "latest_entry": entry,
+        "is_ordinary": not bool(entry.cap_decision), "has_cap_decision": bool(entry.cap_decision),
+        "legacy_hit": leg_hit, "run_key": run_key,
+        "all_digests": [entry.digest] if entry.digest else [],
+        "unresolved_digests": [entry.digest] if (is_unres and entry.digest) else [],
+        "same_digests": [entry.digest] if (not is_unres and entry.digest) else [],
+        "patch_id": _valid_patch(entry.patch_id), "preserved_from": _valid_patch(entry.preserved_from),
+    }
+
+
 def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[DedupSlot, ...], tuple[str, ...], tuple[str, ...], frozenset[str], bool]:
     raw_slots: list[dict] = []
-    slot_by_digest: dict[str, dict] = {}
-    slot_by_run: dict[str, dict] = {}
+    proven_by_digest, proven_by_run = {}, {}
+    uncertain_by_digest, uncertain_by_run, uncertain_by_amend = {}, {}, {}
     conflicting_links = False
 
     for item in snapshot.candidates:
@@ -378,52 +388,73 @@ def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[Dedup
         entry = item.entry
         is_unres = (val in _UNRESOLVED_OUTCOME_VALUES) or (entry.digest in snapshot.duplicate_digest_conflicts)
         run_key = _exact_run_key(runs_mod, entry.run_id)
-        amend_slot = slot_by_digest.get(entry.amendment_of) if entry.amendment_of else None
-        run_slot = slot_by_run.get(run_key) if run_key is not None else None
         leg_hit = eval_legacy(item) if is_unres else False
 
-        slot = None
-        if amend_slot is not None and run_slot is not None and amend_slot is not run_slot:
-            earlier, later = (amend_slot, run_slot) if amend_slot["order"] < run_slot["order"] else (run_slot, amend_slot)
-            if is_unres or earlier["bridged_conflict"] or later["bridged_conflict"]:
-                conflicting_links = True
-                earlier["bridged_conflict"] = True
-                later["bridged_conflict"] = True
+        if is_unres:
+            amend_slot = _root_slot(proven_by_digest.get(entry.amendment_of) or (uncertain_by_digest[entry.amendment_of][0] if entry.amendment_of in uncertain_by_digest else None)) if entry.amendment_of else None
+            run_slot = _root_slot(proven_by_run.get(run_key) or (uncertain_by_run[run_key][0][0] if run_key in uncertain_by_run else None)) if run_key is not None else None
+            if amend_slot is not None and run_slot is not None and amend_slot is not run_slot:
+                earlier, later = (amend_slot, run_slot) if amend_slot["order"] < run_slot["order"] else (run_slot, amend_slot)
+                conflicting_links = earlier["bridged_conflict"] = later["bridged_conflict"] = True
                 _append_to_slot(earlier, item, entry, True, leg_hit, None)
                 _append_to_slot(later, item, entry, True, leg_hit, None)
                 if entry.digest:
-                    slot_by_digest[entry.digest] = earlier
+                    uncertain_by_digest[entry.digest] = (earlier, item, entry, leg_hit)
                 continue
-            _merge_slot_records(earlier, later)
-            later["merged"] = True
-            for dig in later["all_digests"]:
-                slot_by_digest[dig] = earlier
-            for rk, ref_slot in list(slot_by_run.items()):
-                if ref_slot is later:
-                    slot_by_run[rk] = earlier
-            slot = earlier
-        else:
             slot = amend_slot if amend_slot is not None else run_slot
+            if slot is None:
+                slot = _new_slot(len(raw_slots), item, entry, True, leg_hit, run_key)
+                raw_slots.append(slot)
+            else:
+                _append_to_slot(slot, item, entry, True, leg_hit, None if slot["same_digests"] else run_key)
+            rec_link = (slot, item, entry, leg_hit)
+            if entry.digest:
+                uncertain_by_digest[entry.digest] = rec_link
+            if run_key is not None and _root_slot(proven_by_run.get(run_key)) is not slot:
+                uncertain_by_run.setdefault(run_key, []).append(rec_link)
+            if entry.amendment_of and _root_slot(proven_by_digest.get(entry.amendment_of)) is not slot:
+                uncertain_by_amend.setdefault(entry.amendment_of, []).append(rec_link)
+            continue
 
-        if slot is None:
-            slot = {
-                "order": len(raw_slots), "merged": False, "bridged_conflict": False,
-                "item": item, "latest_entry": entry,
-                "is_ordinary": not bool(entry.cap_decision), "has_cap_decision": bool(entry.cap_decision),
-                "legacy_hit": leg_hit, "run_key": run_key,
-                "all_digests": [entry.digest] if entry.digest else [],
-                "unresolved_digests": [entry.digest] if (is_unres and entry.digest) else [],
-                "same_digests": [entry.digest] if (not is_unres and entry.digest) else [],
-                "patch_id": _valid_patch(entry.patch_id), "preserved_from": _valid_patch(entry.preserved_from),
-            }
-            raw_slots.append(slot)
+        p_amend = _root_slot(proven_by_digest.get(entry.amendment_of)) if entry.amendment_of else None
+        p_run = _root_slot(proven_by_run.get(run_key)) if run_key is not None else None
+        u_links = [
+            *(uncertain_by_run.get(run_key, ()) if run_key is not None else ()),
+            *(uncertain_by_amend.get(entry.digest, ()) if entry.digest else ()),
+            *((uncertain_by_digest[entry.amendment_of],) if (entry.amendment_of and p_amend is None and entry.amendment_of in uncertain_by_digest) else ()),
+        ]
+        if p_amend is not None and p_run is not None and p_amend is not p_run:
+            earlier, later = (p_amend, p_run) if p_amend["order"] < p_run["order"] else (p_run, p_amend)
+            if earlier["bridged_conflict"] or later["bridged_conflict"]:
+                conflicting_links, slot = True, p_run
+            else:
+                _merge_slot_records(earlier, later)
+                later["merged"], later["merged_into"], slot = True, earlier, earlier
+                for dig in later["same_digests"]:
+                    proven_by_digest[dig] = earlier
+                for rk, ref_slot in list(proven_by_run.items()):
+                    if _root_slot(ref_slot) is earlier:
+                        proven_by_run[rk] = earlier
+            _append_to_slot(slot, item, entry, False, False, run_key)
+        elif p_amend is not None or p_run is not None:
+            slot = p_amend if p_amend is not None else p_run
+            _append_to_slot(slot, item, entry, False, False, run_key)
         else:
-            _append_to_slot(slot, item, entry, is_unres, leg_hit, run_key)
-
+            adopt = next((r for u_s, *_ in u_links if (r := _root_slot(u_s)) is not None and not r["same_digests"] and not r["bridged_conflict"]), None)
+            if adopt is not None:
+                slot = adopt
+                _append_to_slot(slot, item, entry, False, False, run_key)
+            else:
+                slot = _new_slot(len(raw_slots), item, entry, False, False, run_key)
+                raw_slots.append(slot)
+        for u_s, u_item, u_entry, u_leg in u_links:
+            if (u_root := _root_slot(u_s)) is not None and u_root is not slot:
+                conflicting_links = u_root["bridged_conflict"] = slot["bridged_conflict"] = True
+                _append_to_slot(slot, u_item, u_entry, True, u_leg, None)
         if entry.digest:
-            slot_by_digest[entry.digest] = slot
+            proven_by_digest[entry.digest] = slot
         if run_key is not None:
-            slot_by_run[run_key] = slot
+            proven_by_run[run_key] = slot
 
     dedup_slots: list[DedupSlot] = []
     same_digests: list[str] = []
