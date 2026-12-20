@@ -1,5 +1,20 @@
 export * from "./adjudications.ts";
 export * from "./calibration-rollups.ts";
+export {
+  clearEffortCeiling,
+  getActiveEffortCeiling,
+  listActiveEffortCeilings,
+  pruneExpiredEffortCeilings,
+  recordEffortCeiling,
+} from "./effort-ceilings.ts";
+export type { EffortCeiling } from "./effort-ceilings.ts";
+export {
+  deleteEtagEntry,
+  getEtagEntry,
+  pruneExpiredEtagEntries,
+  putEtagEntry,
+} from "./etag-store.ts";
+export type { EtagEntry, PutEtagEntryInput } from "./etag-store.ts";
 export { deleteGate, getGate, listGates, reapExpiredGates, upsertGate } from "./gates.ts";
 export type { PendingGate, UpsertGateInput } from "./gates.ts";
 export {

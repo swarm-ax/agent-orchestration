@@ -4,6 +4,7 @@ import {
   STATE_STORE_SCHEMA_DDL,
   STATE_STORE_SCHEMA_VERSION,
   STATE_STORE_V2_DDL,
+  STATE_STORE_V3_DDL,
 } from "./schema.ts";
 
 const MIN_SQLITE_VERSION = 3051003;
@@ -75,6 +76,7 @@ export function assertSafeAdd(left: number, right: number, name: string): number
 }
 
 export function assertNonEmptyText(value: string, name: string): string {
+  if (typeof value !== "string") throw new TypeError(`Expected string for ${name}`);
   if (value.trim().length === 0) throw new RangeError(`${name} must be a non-empty string`);
   return value;
 }
@@ -193,8 +195,9 @@ function initializeSchema(db: DatabaseSync, nowMs: number): void {
       ).run(STATE_STORE_SCHEMA_VERSION, nowMs, nowMs);
     } else {
       const version = readSchemaVersion(db);
-      if (version === 1) {
-        db.exec(STATE_STORE_V2_DDL);
+      if (version === 1 || version === 2) {
+        if (version === 1) db.exec(STATE_STORE_V2_DDL);
+        db.exec(STATE_STORE_V3_DDL);
         db.prepare("UPDATE meta SET schema_version = ?, updated_at_ms = ? WHERE singleton = 1").run(
           STATE_STORE_SCHEMA_VERSION,
           nowMs,
