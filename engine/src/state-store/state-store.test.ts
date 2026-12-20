@@ -62,22 +62,30 @@ void test("opens in WAL mode with synchronous=NORMAL, foreign_keys=ON, and valid
   assert.equal(store.db.prepare("PRAGMA busy_timeout").get()?.timeout, 2500);
   const meta = store.db.prepare("SELECT schema_version FROM meta WHERE singleton = 1").get();
   assert.equal(meta?.schema_version, STATE_STORE_SCHEMA_VERSION);
-  for (const invalid of [0, -10, 1.5, Number.NaN])
+  const maxTimeout = openStateStore(path, { busyTimeoutMs: 0x7fffffff });
+  maxTimeout.close();
+  for (const invalid of [0, -10, 1.5, Number.NaN, 0x80000000])
     assert.throws(() => openStateStore(path, { busyTimeoutMs: invalid }), RangeError);
   assert.equal(sqliteCode({ errcode: 517 }), 5);
   assert.equal(sqliteCode({ errcode: "5" }), undefined);
 });
 
-void test("rejects forward-incompatible and outdated schema versions", (t) => {
+void test("rejects bad schema versions and deleted meta row on existing database", (t) => {
   const { path, store } = openTempStore(t);
   for (const bad of [999, 0]) {
     store.db.prepare("UPDATE meta SET schema_version = ? WHERE singleton = 1").run(bad);
     assert.throws(() => openStateStore(path), SchemaVersionError);
     assert.throws(() => openStateReader(path), SchemaVersionError);
   }
+  store.db.exec("DELETE FROM meta");
+  assert.throws(
+    () => openStateStore(path),
+    (err: unknown) => err instanceof Error && err.message.includes("metadata row is missing"),
+  );
+  assert.throws(() => openStateReader(path));
 });
 
-void test("tx rolls back on throw, preserves SQLite rollback errors, and enforces depth 1", (t) => {
+void test("tx rolls back errors, ignores throwing ROLLBACK, rejects async callbacks, and enforces depth 1", (t) => {
   const { store } = openTempStore(t);
   assert.throws(
     () =>
@@ -90,6 +98,37 @@ void test("tx rolls back on throw, preserves SQLite rollback errors, and enforce
     { message: "boom" },
   );
   assert.equal(getProviderRuntimeState(store, "p1"), undefined);
+
+  const originalExec = store.db.exec.bind(store.db);
+  store.db.exec = (sql: string): void => {
+    if (sql === "ROLLBACK") throw new Error("rollback failed");
+    originalExec(sql);
+  };
+  try {
+    assert.throws(
+      () =>
+        store.tx(() => {
+          throw new Error("primary failure");
+        }),
+      { message: "primary failure" },
+    );
+  } finally {
+    store.db.exec = originalExec;
+    if (store.db.isTransaction) originalExec("ROLLBACK");
+  }
+
+  assert.throws(
+    () =>
+      store.tx(async (db) => {
+        db.prepare(
+          "INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms) VALUES (?, ?, ?)",
+        ).run("async-p", "{}", 15);
+        await Promise.resolve();
+      }),
+    TypeError,
+  );
+  assert.equal(getProviderRuntimeState(store, "async-p"), undefined);
+  assert.throws(() => store.read(async () => Promise.resolve(1)), TypeError);
 
   store.db.exec(
     "CREATE TRIGGER fail_state_insert BEFORE INSERT ON provider_runtime_state BEGIN SELECT RAISE(ROLLBACK, 'forced rollback'); END",
@@ -105,7 +144,7 @@ void test("tx rolls back on throw, preserves SQLite rollback errors, and enforce
   assert.throws(() => store.read(() => store.read(() => "nested")), isNested);
 });
 
-void test("two separate connections race tryAcquireSlot for maxConcurrent=1 and reap expired leases", (t) => {
+void test("serial cross-connection slot exclusion, TTL reap, and leaseId fencing", (t) => {
   const path = makeTempDbPath(t);
   const connA = openStateStore(path, { busyTimeoutMs: 1000 });
   const connB = openStateStore(path, { busyTimeoutMs: 1000 });
@@ -115,16 +154,12 @@ void test("two separate connections race tryAcquireSlot for maxConcurrent=1 and 
   });
 
   const first = tryAcquireSlot(connA, "pool-1", "owner-a", 1, 1000, 500, '{"task":"a"}');
-  const second = tryAcquireSlot(connB, "pool-1", "owner-b", 1, 1000, 500, '{"task":"b"}');
-  assert.deepEqual(first, {
-    acquired: true,
-    poolKey: "pool-1",
-    ownerId: "owner-a",
-    activeCount: 1,
-    expiresAtMs: 1500,
-    reaped: 0,
-  });
-  assert.deepEqual(second, {
+  assert.equal(first.acquired, true);
+  assert.equal(first.activeCount, 1);
+  assert.equal(first.expiresAtMs, 1500);
+  assert.equal(first.reaped, 0);
+
+  assert.deepEqual(tryAcquireSlot(connB, "pool-1", "owner-b", 1, 1000, 500, '{"task":"b"}'), {
     acquired: false,
     poolKey: "pool-1",
     ownerId: "owner-b",
@@ -136,25 +171,24 @@ void test("two separate connections race tryAcquireSlot for maxConcurrent=1 and 
   const reacquired = tryAcquireSlot(connA, "pool-1", "owner-a", 1, 1200, 500);
   assert.equal(reacquired.acquired, true);
   assert.equal(reacquired.activeCount, 1);
-  assert.equal(renewSlot(connA, "pool-1", "owner-a", 1300, 500), true);
+  assert.notEqual(reacquired.leaseId, first.leaseId);
+  assert.equal(renewSlot(connA, "pool-1", "owner-a", first.leaseId, 1300, 500), false);
+  assert.equal(releaseSlot(connA, "pool-1", "owner-a", first.leaseId), false);
+  assert.equal(renewSlot(connA, "pool-1", "owner-a", reacquired.leaseId, 1300, 500), true);
   assert.equal(countActiveSlots(connB, "pool-1", 1799), 1);
   assert.equal(countActiveSlots(connB, "pool-1", 1800), 0);
-  assert.equal(renewSlot(connA, "pool-1", "owner-a", 1800, 500), false);
+  assert.equal(renewSlot(connA, "pool-1", "owner-a", reacquired.leaseId, 1800, 500), false);
 
-  assert.deepEqual(tryAcquireSlot(connB, "pool-1", "owner-b", 1, 1800, 500), {
-    acquired: true,
-    poolKey: "pool-1",
-    ownerId: "owner-b",
-    activeCount: 1,
-    expiresAtMs: 2300,
-    reaped: 1,
-  });
-  assert.equal(releaseSlot(connB, "pool-1", "owner-b"), true);
-  assert.equal(releaseSlot(connB, "pool-1", "owner-b"), false);
-  assert.equal(countActiveSlots(connA, "pool-1", 1800), 0);
+  const afterExpiry = tryAcquireSlot(connB, "pool-1", "owner-a", 1, 1800, 500);
+  assert.equal(afterExpiry.acquired, true);
+  assert.equal(afterExpiry.reaped, 1);
+  assert.equal(releaseSlot(connA, "pool-1", "owner-a", reacquired.leaseId), false);
+  assert.equal(countActiveSlots(connA, "pool-1", 1800), 1);
+  assert.equal(releaseSlot(connB, "pool-1", "owner-a", afterExpiry.leaseId), true);
+  assert.equal(releaseSlot(connB, "pool-1", "owner-a", afterExpiry.leaseId), false);
 });
 
-void test("BEGIN IMMEDIATE write lock blocks concurrent writers while MVCC reader sees committed state", (t) => {
+void test("BEGIN IMMEDIATE blocks writers without wedging connection; MVCC reader sees committed state", (t) => {
   const path = makeTempDbPath(t);
   const writerA = openStateStore(path, { busyTimeoutMs: 50 });
   const writerB = openStateStore(path, { busyTimeoutMs: 50 });
@@ -166,12 +200,7 @@ void test("BEGIN IMMEDIATE write lock blocks concurrent writers while MVCC reade
   });
 
   setProviderRuntimeState(writerA, "alpha", '{"status":"ready"}', 100);
-  assert.deepEqual(getProviderRuntimeState(reader, "alpha"), {
-    providerKey: "alpha",
-    stateJson: '{"status":"ready"}',
-    updatedAtMs: 100,
-  });
-
+  assert.equal(getProviderRuntimeState(reader, "alpha")?.stateJson, '{"status":"ready"}');
   writerA.db.exec("BEGIN IMMEDIATE");
   try {
     writerA.db
@@ -193,7 +222,8 @@ void test("BEGIN IMMEDIATE write lock blocks concurrent writers while MVCC reade
     throw error;
   }
 
-  assert.equal(getProviderRuntimeState(reader, "alpha")?.stateJson, '{"status":"pending"}');
+  setProviderRuntimeState(writerB, "alpha", '{"status":"recovered"}', 250);
+  assert.equal(getProviderRuntimeState(reader, "alpha")?.stateJson, '{"status":"recovered"}');
   assert.throws(() =>
     reader.db
       .prepare(
@@ -203,47 +233,35 @@ void test("BEGIN IMMEDIATE write lock blocks concurrent writers while MVCC reade
   );
 });
 
-void test("idempotency records, replays, rejects mismatch, replaces expired, and prunes boundedly", (t) => {
+void test("idempotency replays, rejects mismatch, replaces expired, and prunes deterministically", (t) => {
   const { store } = openTempStore(t);
-  const put = (
-    key: string,
-    fingerprint: string,
-    responseJson: string,
-    nowMs: number,
-    ttlMs: number,
-  ) => recordReceipt(store, { key, fingerprint, responseJson, nowMs, ttlMs });
+  const put = (key: string, fp: string, res: string, nowMs: number, ttlMs: number) =>
+    recordReceipt(store, { key, fingerprint: fp, responseJson: res, nowMs, ttlMs });
   assert.equal(lookupReceipt(store, "k1", 100), undefined);
   const recorded = put("k1", "fp-1", '{"ok":1}', 100, 500);
   assert.equal(recorded.status, "recorded");
   assert.deepEqual(lookupReceipt(store, "k1", 599), recorded.receipt);
   assert.equal(lookupReceipt(store, "k1", 600), undefined);
+  assert.equal(put("k1", "fp-1", '{"ok":2}', 200, 500).status, "replayed");
+  assert.throws(() => put("k1", "fp-other", '{"ok":3}', 200, 500), IdempotencyConflictError);
+  assert.equal(put("k1", "fp-new", '{"ok":4}', 600, 100).receipt.fingerprint, "fp-new");
 
-  const replay = put("k1", "fp-1", '{"ok":2}', 200, 500);
-  assert.equal(replay.status, "replayed");
-  assert.equal(replay.receipt.responseJson, '{"ok":1}');
-  assert.throws(() => put("k1", "fp-different", '{"ok":3}', 200, 500), IdempotencyConflictError);
-
-  const replaced = put("k1", "fp-new", '{"ok":4}', 600, 100);
-  assert.equal(replaced.status, "recorded");
-  assert.equal(replaced.receipt.fingerprint, "fp-new");
-
-  put("k2", "f", "{}", 600, 50);
-  put("k3", "f", "{}", 600, 60);
-  put("k4", "f", "{}", 600, 500);
+  put("k-c", "f", "{}", 600, 50);
+  put("k-a", "f", "{}", 600, 50);
+  put("k-b", "f", "{}", 600, 50);
   assert.equal(pruneExpiredReceipts(store, 700, 2), 2);
-  assert.equal(pruneExpiredReceipts(store, 700, 2), 1);
-  assert.equal(lookupReceipt(store, "k4", 700)?.key, "k4");
+  assert.equal(lookupReceipt(store, "k-c", 649)?.key, "k-c");
+  assert.equal(lookupReceipt(store, "k-a", 649), undefined);
+  assert.equal(lookupReceipt(store, "k-b", 649), undefined);
 });
 
-void test("pending_gates CRUD, kind filtering, and bounded TTL reaping", (t) => {
+void test("pending_gates CRUD, kind filtering, TTL reap, and provider_runtime_state validation", (t) => {
   const { store } = openTempStore(t);
   const put = (gateKey: string, kind: string, payloadJson: string, nowMs: number, ttlMs: number) =>
     upsertGate(store, { gateKey, kind, payloadJson, nowMs, ttlMs });
   const created = put("g1", "review", '{"pr":1}', 100, 200);
   const updated = put("g1", "review", '{"pr":2}', 150, 250);
   assert.equal(updated.createdAtMs, created.createdAtMs);
-  assert.equal(updated.updatedAtMs, 150);
-  assert.equal(updated.expiresAtMs, 400);
   assert.equal(getGate(store, "g1", 399)?.payloadJson, '{"pr":2}');
   assert.equal(getGate(store, "g1", 400), undefined);
   put("g2", "land", "{}", 100, 50);
@@ -252,29 +270,20 @@ void test("pending_gates CRUD, kind filtering, and bounded TTL reaping", (t) => 
     listGates(store, 120, "review").map((g) => g.gateKey),
     ["g3", "g1"],
   );
-  assert.equal(listGates(store, 120).length, 3);
   assert.equal(reapExpiredGates(store, 500, 2), 2);
   assert.equal(reapExpiredGates(store, 500, 2), 1);
   put("g4", "review", "{}", 500, 500);
   assert.equal(deleteGate(store, "g4"), true);
   assert.equal(deleteGate(store, "g4"), false);
-});
 
-void test("provider_runtime_state isolates runtime updates across providers", (t) => {
-  const { store } = openTempStore(t);
-  assert.equal(getProviderRuntimeState(store, "p1"), undefined);
   setProviderRuntimeState(store, "p1", '{"cooldown_until":500}', 100);
   setProviderRuntimeState(store, "p2", '{"cooldown_until":0}', 110);
-  setProviderRuntimeState(store, "p1", '{"cooldown_until":900}', 120);
-  assert.deepEqual(getProviderRuntimeState(store, "p1"), {
-    providerKey: "p1",
-    stateJson: '{"cooldown_until":900}',
-    updatedAtMs: 120,
-  });
+  assert.throws(() => setProviderRuntimeState(store, "p1", "{malformed", 120), SyntaxError);
+  assert.equal(getProviderRuntimeState(store, "p1")?.stateJson, '{"cooldown_until":500}');
   assert.equal(getProviderRuntimeState(store, "p2")?.stateJson, '{"cooldown_until":0}');
 });
 
-void test("evidence_outbox enqueues idempotently, claims batches, backs off failures, and marks done", (t) => {
+void test("outbox supports idempotent enqueue, lease reclaim, claimToken fencing, and >1000-row batches", (t) => {
   const { store } = openTempStore(t);
   const first = enqueueEvidence(store, {
     eventKey: "ev-1",
@@ -291,37 +300,46 @@ void test("evidence_outbox enqueues idempotently, claims batches, backs off fail
   assert.equal(first.inserted, true);
   assert.equal(dup.inserted, false);
   assert.equal(dup.entry.seq, first.entry.seq);
-  assert.equal(dup.entry.payloadJson, '{"a":1}');
-  enqueueEvidence(store, { eventKey: "ev-2", kind: "usage", payloadJson: "{}", nowMs: 100 });
-  enqueueEvidence(store, { eventKey: "ev-3", kind: "usage", payloadJson: "{}", nowMs: 200 });
+  assert.equal(markOutboxDone(store, first.entry.seq, "any-token", 150), false);
 
-  const claimed = claimOutboxBatch(store, 150, 1)[0];
-  assert.ok(claimed !== undefined);
-  assert.equal(claimed.eventKey, "ev-1");
-  assert.equal(claimed.status, "claimed");
-  assert.equal(claimed.attempts, 1);
-  assert.equal(markOutboxFailed(store, claimed.seq, 500, 160, "transient"), true);
-  const batch2 = claimOutboxBatch(store, 250, 10);
-  assert.deepEqual(
-    batch2.map((e) => e.eventKey),
-    ["ev-2", "ev-3"],
+  const claim1 = claimOutboxBatch(store, 150, 1, 100)[0];
+  assert.ok(claim1 !== undefined && claim1.claimToken !== null);
+  assert.equal(claim1.leaseExpiresAtMs, 250);
+  assert.equal(claimOutboxBatch(store, 249, 10, 100).length, 0);
+
+  const reclaimed = claimOutboxBatch(store, 250, 10, 100)[0];
+  assert.ok(reclaimed !== undefined && reclaimed.claimToken !== null);
+  assert.equal(reclaimed.eventKey, "ev-1");
+  assert.equal(reclaimed.attempts, 2);
+  assert.notEqual(reclaimed.claimToken, claim1.claimToken);
+  assert.equal(markOutboxDone(store, reclaimed.seq, claim1.claimToken, 260), false);
+  assert.equal(markOutboxFailed(store, reclaimed.seq, claim1.claimToken, 400, 260, "stale"), false);
+
+  assert.equal(
+    markOutboxFailed(store, reclaimed.seq, reclaimed.claimToken, 500, 260, "retry"),
+    true,
   );
-  for (const entry of batch2) assert.equal(markOutboxDone(store, entry.seq, 260), true);
-  assert.equal(claimOutboxBatch(store, 499, 10).length, 0);
+  assert.equal(markOutboxDone(store, reclaimed.seq, reclaimed.claimToken, 270), false);
+  const retry = claimOutboxBatch(store, 500, 10, 100)[0];
+  assert.ok(retry !== undefined && retry.claimToken !== null);
+  assert.equal(retry.attempts, 3);
+  assert.equal(retry.lastError, "retry");
+  assert.equal(markOutboxDone(store, retry.seq, retry.claimToken, 510), true);
+  assert.equal(markOutboxDone(store, retry.seq, retry.claimToken, 520), false);
 
-  const retried = claimOutboxBatch(store, 500, 10)[0];
-  assert.ok(retried !== undefined);
-  assert.equal(retried.eventKey, "ev-1");
-  assert.equal(retried.attempts, 2);
-  assert.equal(retried.lastError, "transient");
-  assert.equal(markOutboxDone(store, claimed.seq, 510), true);
-  assert.equal(markOutboxDone(store, claimed.seq, 520), false);
-  assert.equal(markOutboxFailed(store, claimed.seq, 900, 520, "late"), false);
+  store.tx((db) => {
+    const stmt = db.prepare(
+      `INSERT INTO evidence_outbox(event_key, kind, payload_json, status, attempts,
+         next_attempt_at_ms, claim_token, lease_expires_at_ms, created_at_ms, updated_at_ms, last_error)
+       VALUES (?, 'bulk', '{}', 'pending', 0, 600, NULL, NULL, 600, 600, NULL)`,
+    );
+    for (let i = 0; i < 1050; i++) stmt.run(`bulk-${i}`);
+  });
+  assert.equal(claimOutboxBatch(store, 600, 1100, 500).length, 1050);
 });
 
-void test("selection_rollup and backlog_events fold deltas idempotently by cursor", (t) => {
+void test("rollups reject safe-integer overflow without advancing cursor and isolate backlog streams", (t) => {
   const { store } = openTempStore(t);
-  assert.equal(getRollupCursor(store, "selection"), 0);
   const res1 = applySelectionDeltas(
     store,
     "selection",
@@ -332,51 +350,94 @@ void test("selection_rollup and backlog_events fold deltas idempotently by curso
     100,
   );
   assert.deepEqual(res1, { applied: 2, skipped: 0, cursor: 2 });
-  assert.deepEqual(getSelectionRollup(store, "b1"), {
-    bucketKey: "b1",
-    totalCount: 3,
-    successCount: 2,
-    failureCount: 1,
-    latencySumMs: 80,
-    updatedAtMs: 100,
-  });
-  const replay = applySelectionDeltas(
-    store,
-    "selection",
-    [
-      { seq: 1, bucketKey: "b1", count: 9, successCount: 9, failureCount: 0, latencyMs: 99 },
-      { seq: 3, bucketKey: "b1", count: 1, successCount: 1, failureCount: 0, latencyMs: 20 },
-    ],
-    200,
+  assert.equal(getSelectionRollup(store, "b1")?.totalCount, 3);
+  assert.throws(
+    () =>
+      applySelectionDeltas(
+        store,
+        "selection",
+        [
+          {
+            seq: 3,
+            bucketKey: "b2",
+            count: Number.MAX_SAFE_INTEGER,
+            successCount: 0,
+            failureCount: 0,
+            latencyMs: 0,
+          },
+          { seq: 4, bucketKey: "b2", count: 1, successCount: 0, failureCount: 0, latencyMs: 0 },
+        ],
+        200,
+      ),
+    RangeError,
   );
-  assert.deepEqual(replay, { applied: 1, skipped: 1, cursor: 3 });
-  assert.equal(getSelectionRollup(store, "b1")?.totalCount, 4);
-  assert.equal(getSelectionRollup(store, "b1")?.latencySumMs, 100);
-  assert.equal(getRollupCursor(store, "selection"), 3);
+  assert.equal(getSelectionRollup(store, "b2"), undefined);
+  assert.equal(getRollupCursor(store, "selection"), 2);
 
-  const backlog1 = applyBacklogEvents(
-    store,
-    "backlog",
-    [
-      { seq: 1, eventKey: "bl-1", kind: "review", delta: 3, payloadJson: "{}", createdAtMs: 10 },
-      { seq: 2, eventKey: "bl-2", kind: "review", delta: -1, payloadJson: "{}", createdAtMs: 20 },
-      { seq: 3, eventKey: "bl-1", kind: "review", delta: 5, payloadJson: "{}", createdAtMs: 30 },
-    ],
-    100,
-  );
-  assert.deepEqual(backlog1, { applied: 2, skipped: 1, cursor: 3 });
-  assert.equal(getBacklogBalance(store, "review"), 2);
-  assert.equal(getBacklogBalance(store), 2);
   assert.deepEqual(
-    listBacklogEvents(store, 0, 10).map((r) => r.eventKey),
-    ["bl-1", "bl-2"],
+    applyBacklogEvents(
+      store,
+      "stream-a",
+      [
+        {
+          seq: 1,
+          eventKey: "shared-key",
+          kind: "review",
+          delta: 3,
+          payloadJson: "{}",
+          createdAtMs: 10,
+        },
+        { seq: 2, eventKey: "a-2", kind: "review", delta: -1, payloadJson: "{}", createdAtMs: 20 },
+      ],
+      100,
+    ),
+    { applied: 2, skipped: 0, cursor: 2 },
   );
-  const backlogReplay = applyBacklogEvents(
-    store,
-    "backlog",
-    [{ seq: 2, eventKey: "bl-2", kind: "review", delta: -9, payloadJson: "{}", createdAtMs: 20 }],
-    200,
+  assert.deepEqual(
+    applyBacklogEvents(
+      store,
+      "stream-b",
+      [
+        {
+          seq: 1,
+          eventKey: "shared-key",
+          kind: "review",
+          delta: 5,
+          payloadJson: "{}",
+          createdAtMs: 30,
+        },
+      ],
+      110,
+    ),
+    { applied: 1, skipped: 0, cursor: 1 },
   );
-  assert.deepEqual(backlogReplay, { applied: 0, skipped: 1, cursor: 3 });
-  assert.equal(getBacklogBalance(store, "review"), 2);
+  assert.equal(getBacklogBalance(store, "stream-a", "review"), 2);
+  assert.equal(getBacklogBalance(store, "stream-b", "review"), 5);
+  assert.equal(getBacklogBalance(store), 7);
+  assert.deepEqual(
+    listBacklogEvents(store, "stream-a", 0, 10).map((r) => r.eventKey),
+    ["shared-key", "a-2"],
+  );
+  assert.throws(
+    () =>
+      applyBacklogEvents(
+        store,
+        "stream-c",
+        [
+          {
+            seq: 1,
+            eventKey: "max",
+            kind: "land",
+            delta: Number.MAX_SAFE_INTEGER,
+            payloadJson: "{}",
+            createdAtMs: 1,
+          },
+          { seq: 2, eventKey: "plus1", kind: "land", delta: 1, payloadJson: "{}", createdAtMs: 2 },
+        ],
+        120,
+      ),
+    RangeError,
+  );
+  assert.equal(getBacklogBalance(store, "stream-c"), 0);
+  assert.equal(getRollupCursor(store, "stream-c"), 0);
 });

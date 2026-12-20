@@ -2,6 +2,7 @@ import {
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
+  assertSafeAdd,
   readCount,
   readText,
   type StateReader,
@@ -41,9 +42,7 @@ export function upsertGate(store: StateStore, input: UpsertGateInput): PendingGa
   const kind = assertNonEmptyText(input.kind, "kind");
   const nowMs = assertNonNegativeInt(input.nowMs, "nowMs");
   const ttlMs = assertPositiveInt(input.ttlMs, "ttlMs");
-  const expiresAtMs = nowMs + ttlMs;
-  if (!Number.isSafeInteger(expiresAtMs))
-    throw new RangeError("expiresAtMs overflows safe integer");
+  const expiresAtMs = assertSafeAdd(nowMs, ttlMs, "expiresAtMs");
 
   return store.tx((db) => {
     db.prepare(

@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import {
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
+  assertSafeAdd,
   readCount,
   readText,
   type StateStore,
@@ -17,6 +20,8 @@ export type OutboxEntry = {
   readonly status: OutboxStatus;
   readonly attempts: number;
   readonly nextAttemptAtMs: number;
+  readonly claimToken: string | null;
+  readonly leaseExpiresAtMs: number | null;
   readonly createdAtMs: number;
   readonly updatedAtMs: number;
   readonly lastError: string | null;
@@ -34,6 +39,9 @@ export type EnqueueEvidenceResult = {
   readonly entry: OutboxEntry;
 };
 
+const OUTBOX_COLUMNS = `seq, event_key, kind, payload_json, status, attempts,
+  next_attempt_at_ms, claim_token, lease_expires_at_ms, created_at_ms, updated_at_ms, last_error`;
+
 function readStatus(value: unknown): OutboxStatus {
   if (value === "pending" || value === "claimed" || value === "done") return value;
   throw new TypeError(`Invalid outbox status: ${String(value)}`);
@@ -48,6 +56,11 @@ function mapEntry(row: Record<string, unknown>): OutboxEntry {
     status: readStatus(row.status),
     attempts: readCount(row.attempts, "attempts"),
     nextAttemptAtMs: readCount(row.next_attempt_at_ms, "next_attempt_at_ms"),
+    claimToken: row.claim_token === null ? null : readText(row.claim_token, "claim_token"),
+    leaseExpiresAtMs:
+      row.lease_expires_at_ms === null
+        ? null
+        : readCount(row.lease_expires_at_ms, "lease_expires_at_ms"),
     createdAtMs: readCount(row.created_at_ms, "created_at_ms"),
     updatedAtMs: readCount(row.updated_at_ms, "updated_at_ms"),
     lastError: row.last_error === null ? null : readText(row.last_error, "last_error"),
@@ -66,64 +79,90 @@ export function enqueueEvidence(
       .prepare(
         `INSERT OR IGNORE INTO evidence_outbox(
            event_key, kind, payload_json, status, attempts,
-           next_attempt_at_ms, created_at_ms, updated_at_ms, last_error
-         ) VALUES (?, ?, ?, 'pending', 0, ?, ?, ?, NULL)`,
+           next_attempt_at_ms, claim_token, lease_expires_at_ms,
+           created_at_ms, updated_at_ms, last_error
+         ) VALUES (?, ?, ?, 'pending', 0, ?, NULL, NULL, ?, ?, NULL)`,
       )
       .run(eventKey, kind, input.payloadJson, nowMs, nowMs, nowMs);
     const row = db
-      .prepare(
-        `SELECT seq, event_key, kind, payload_json, status, attempts,
-                next_attempt_at_ms, created_at_ms, updated_at_ms, last_error
-         FROM evidence_outbox WHERE event_key = ?`,
-      )
+      .prepare(`SELECT ${OUTBOX_COLUMNS} FROM evidence_outbox WHERE event_key = ?`)
       .get(eventKey);
     if (row === undefined) throw new Error(`Outbox entry "${eventKey}" missing after enqueue`);
     return { inserted: Number(result.changes) > 0, entry: mapEntry(row) };
   });
 }
 
-export function claimOutboxBatch(store: StateStore, nowMs: number, limit: number): OutboxEntry[] {
+export function claimOutboxBatch(
+  store: StateStore,
+  nowMs: number,
+  limit: number,
+  claimLeaseMs: number,
+): OutboxEntry[] {
   assertNonNegativeInt(nowMs, "nowMs");
   assertPositiveInt(limit, "limit");
+  assertPositiveInt(claimLeaseMs, "claimLeaseMs");
+  const leaseExpiresAtMs = assertSafeAdd(nowMs, claimLeaseMs, "leaseExpiresAtMs");
+
   return store.tx((db) => {
     const rows = db
       .prepare(
-        `SELECT seq FROM evidence_outbox
-         WHERE status = 'pending' AND next_attempt_at_ms <= ?
-         ORDER BY next_attempt_at_ms ASC, seq ASC
+        `SELECT ${OUTBOX_COLUMNS} FROM evidence_outbox
+         WHERE (status = 'pending' AND next_attempt_at_ms <= ?)
+            OR (status = 'claimed' AND lease_expires_at_ms <= ?)
+         ORDER BY CASE WHEN status = 'pending' THEN next_attempt_at_ms ELSE lease_expires_at_ms END ASC,
+                  seq ASC
          LIMIT ?`,
       )
-      .all(nowMs, limit);
+      .all(nowMs, nowMs, limit);
     if (rows.length === 0) return [];
-    const seqs = rows.map((row) => readCount(row.seq, "seq"));
-    const placeholders = seqs.map(() => "?").join(",");
-    db.prepare(
+    const update = db.prepare(
       `UPDATE evidence_outbox
-       SET status = 'claimed', attempts = attempts + 1, updated_at_ms = ?
-       WHERE seq IN (${placeholders})`,
-    ).run(nowMs, ...seqs);
-    return db
-      .prepare(
-        `SELECT seq, event_key, kind, payload_json, status, attempts,
-                next_attempt_at_ms, created_at_ms, updated_at_ms, last_error
-         FROM evidence_outbox
-         WHERE seq IN (${placeholders})
-         ORDER BY seq ASC`,
-      )
-      .all(...seqs)
-      .map((row) => mapEntry(row));
+       SET status = 'claimed',
+           attempts = attempts + 1,
+           claim_token = ?,
+           lease_expires_at_ms = ?,
+           updated_at_ms = ?
+       WHERE seq = ?`,
+    );
+    const claimed: OutboxEntry[] = [];
+    for (const row of rows) {
+      const entry = mapEntry(row);
+      const claimToken = randomUUID();
+      update.run(claimToken, leaseExpiresAtMs, nowMs, entry.seq);
+      claimed.push({
+        ...entry,
+        status: "claimed",
+        attempts: entry.attempts + 1,
+        claimToken,
+        leaseExpiresAtMs,
+        updatedAtMs: nowMs,
+      });
+    }
+    return claimed;
   });
 }
 
-export function markOutboxDone(store: StateStore, seq: number, nowMs: number): boolean {
+export function markOutboxDone(
+  store: StateStore,
+  seq: number,
+  claimToken: string,
+  nowMs: number,
+): boolean {
   assertPositiveInt(seq, "seq");
+  assertNonEmptyText(claimToken, "claimToken");
   assertNonNegativeInt(nowMs, "nowMs");
   return store.tx((db) => {
     const result = db
       .prepare(
-        "UPDATE evidence_outbox SET status = 'done', updated_at_ms = ?, last_error = NULL WHERE seq = ? AND status != 'done'",
+        `UPDATE evidence_outbox
+         SET status = 'done',
+             claim_token = NULL,
+             lease_expires_at_ms = NULL,
+             updated_at_ms = ?,
+             last_error = NULL
+         WHERE seq = ? AND status = 'claimed' AND claim_token = ?`,
       )
-      .run(nowMs, seq);
+      .run(nowMs, seq, claimToken);
     return Number(result.changes) > 0;
   });
 }
@@ -131,19 +170,28 @@ export function markOutboxDone(store: StateStore, seq: number, nowMs: number): b
 export function markOutboxFailed(
   store: StateStore,
   seq: number,
+  claimToken: string,
   nextAttemptAtMs: number,
   nowMs: number,
   errorMessage?: string,
 ): boolean {
   assertPositiveInt(seq, "seq");
+  assertNonEmptyText(claimToken, "claimToken");
   assertNonNegativeInt(nextAttemptAtMs, "nextAttemptAtMs");
   assertNonNegativeInt(nowMs, "nowMs");
   return store.tx((db) => {
     const result = db
       .prepare(
-        "UPDATE evidence_outbox SET status = 'pending', next_attempt_at_ms = ?, updated_at_ms = ?, last_error = ? WHERE seq = ? AND status != 'done'",
+        `UPDATE evidence_outbox
+         SET status = 'pending',
+             claim_token = NULL,
+             lease_expires_at_ms = NULL,
+             next_attempt_at_ms = ?,
+             updated_at_ms = ?,
+             last_error = ?
+         WHERE seq = ? AND status = 'claimed' AND claim_token = ?`,
       )
-      .run(nextAttemptAtMs, nowMs, errorMessage ?? null, seq);
+      .run(nextAttemptAtMs, nowMs, errorMessage ?? null, seq, claimToken);
     return Number(result.changes) > 0;
   });
 }

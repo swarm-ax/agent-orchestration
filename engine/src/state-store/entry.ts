@@ -44,9 +44,11 @@ export {
 } from "./slots.ts";
 export type { ProviderRuntimeState, SlotAcquireResult } from "./slots.ts";
 export {
+  assertBusyTimeoutMs,
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
+  assertSafeAdd,
   openStateReader,
   openStateStore,
   readCount,

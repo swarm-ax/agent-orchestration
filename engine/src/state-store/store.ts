@@ -8,6 +8,9 @@ import {
 
 const MIN_SQLITE_VERSION = 3051003;
 const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+const MAX_BUSY_TIMEOUT_MS = 0x7fffffff;
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 
 export type StateStoreOptions = {
   readonly busyTimeoutMs?: number;
@@ -55,6 +58,22 @@ export function assertPositiveInt(value: number, name: string): number {
   return value;
 }
 
+export function assertBusyTimeoutMs(value: number): number {
+  assertPositiveInt(value, "busyTimeoutMs");
+  if (value > MAX_BUSY_TIMEOUT_MS)
+    throw new RangeError(`busyTimeoutMs must be at most ${MAX_BUSY_TIMEOUT_MS}`);
+  return value;
+}
+
+export function assertSafeAdd(left: number, right: number, name: string): number {
+  if (!Number.isSafeInteger(left) || !Number.isSafeInteger(right))
+    throw new RangeError(`${name} operands must be safe integers`);
+  const sum = BigInt(left) + BigInt(right);
+  if (sum > MAX_SAFE_BIGINT || sum < MIN_SAFE_BIGINT)
+    throw new RangeError(`${name} overflows safe integer`);
+  return Number(sum);
+}
+
 export function assertNonEmptyText(value: string, name: string): string {
   if (value.trim().length === 0) throw new RangeError(`${name} must be a non-empty string`);
   return value;
@@ -100,12 +119,40 @@ function assertSchemaVersion(db: DatabaseSync): void {
     throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
 }
 
+function rollbackQuietly(db: DatabaseSync): void {
+  if (!db.isTransaction) return;
+  try {
+    db.exec("ROLLBACK");
+  } catch {
+    return;
+  }
+}
+
+function assertNotThenable(value: unknown): void {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof value.then === "function"
+  )
+    throw new TypeError("State store callbacks must be synchronous");
+}
+
 function initializeSchema(db: DatabaseSync, nowMs: number): void {
   db.exec("BEGIN IMMEDIATE");
   try {
     db.exec(STATE_STORE_META_DDL);
     const existing = db.prepare("SELECT schema_version FROM meta WHERE singleton = 1").get();
     if (existing === undefined) {
+      const existingTable = db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta' AND name NOT LIKE 'sqlite_%' LIMIT 1",
+        )
+        .get();
+      if (existingTable !== undefined)
+        throw new Error(
+          `State-store metadata row is missing while existing table "${String(existingTable.name)}" is present`,
+        );
       db.exec(STATE_STORE_SCHEMA_DDL);
       db.prepare(
         "INSERT INTO meta(singleton, schema_version, created_at_ms, updated_at_ms) VALUES (1, ?, ?, ?)",
@@ -117,25 +164,27 @@ function initializeSchema(db: DatabaseSync, nowMs: number): void {
     }
     db.exec("COMMIT");
   } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
+    rollbackQuietly(db);
     throw error;
   }
 }
 
-function runRead<T>(
+function runInTransaction<T>(
   db: DatabaseSync,
   active: { value: boolean },
+  beginSql: "BEGIN" | "BEGIN IMMEDIATE",
   fn: (connection: DatabaseSync) => T,
 ): T {
   if (active.value) throw new Error("Nested state-store transactions are not allowed");
+  db.exec(beginSql);
   active.value = true;
-  db.exec("BEGIN");
   try {
     const result = fn(db);
+    assertNotThenable(result);
     if (db.isTransaction) db.exec("COMMIT");
     return result;
   } catch (error) {
-    if (db.isTransaction) db.exec("ROLLBACK");
+    rollbackQuietly(db);
     throw error;
   } finally {
     active.value = false;
@@ -143,10 +192,7 @@ function runRead<T>(
 }
 
 export function openStateStore(path: string, options: StateStoreOptions = {}): StateStore {
-  const busyTimeoutMs = assertPositiveInt(
-    options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS,
-    "busyTimeoutMs",
-  );
+  const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const nowMs = assertNonNegativeInt(options.nowMs ?? 0, "nowMs");
   const db = new DatabaseSync(path);
   try {
@@ -171,22 +217,10 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
     db,
     path,
     tx<T>(fn: (connection: DatabaseSync) => T): T {
-      if (active.value) throw new Error("Nested state-store transactions are not allowed");
-      active.value = true;
-      db.exec("BEGIN IMMEDIATE");
-      try {
-        const result = fn(db);
-        db.exec("COMMIT");
-        return result;
-      } catch (error) {
-        if (db.isTransaction) db.exec("ROLLBACK");
-        throw error;
-      } finally {
-        active.value = false;
-      }
+      return runInTransaction(db, active, "BEGIN IMMEDIATE", fn);
     },
     read<T>(fn: (connection: DatabaseSync) => T): T {
-      return runRead(db, active, fn);
+      return runInTransaction(db, active, "BEGIN", fn);
     },
     close(): void {
       db.close();
@@ -198,10 +232,7 @@ export function openStateReader(
   path: string,
   options: Pick<StateStoreOptions, "busyTimeoutMs"> = {},
 ): StateReader {
-  const busyTimeoutMs = assertPositiveInt(
-    options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS,
-    "busyTimeoutMs",
-  );
+  const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     assertSqliteVersion(db);
@@ -220,7 +251,7 @@ export function openStateReader(
     db,
     path,
     read<T>(fn: (connection: DatabaseSync) => T): T {
-      return runRead(db, active, fn);
+      return runInTransaction(db, active, "BEGIN", fn);
     },
     close(): void {
       db.close();

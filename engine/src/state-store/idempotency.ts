@@ -2,6 +2,7 @@ import {
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
+  assertSafeAdd,
   readCount,
   readText,
   type StateReader,
@@ -71,9 +72,7 @@ export function recordReceipt(store: StateStore, input: RecordReceiptInput): Rec
   const fingerprint = assertNonEmptyText(input.fingerprint, "fingerprint");
   const nowMs = assertNonNegativeInt(input.nowMs, "nowMs");
   const ttlMs = assertPositiveInt(input.ttlMs, "ttlMs");
-  const expiresAtMs = nowMs + ttlMs;
-  if (!Number.isSafeInteger(expiresAtMs))
-    throw new RangeError("expiresAtMs overflows safe integer");
+  const expiresAtMs = assertSafeAdd(nowMs, ttlMs, "expiresAtMs");
 
   return store.tx((db) => {
     const existing = db
@@ -114,7 +113,7 @@ export function pruneExpiredReceipts(store: StateStore, nowMs: number, limit: nu
   return store.tx((db) => {
     const result = db
       .prepare(
-        "DELETE FROM idempotency_receipts WHERE idempotency_key IN (SELECT idempotency_key FROM idempotency_receipts WHERE expires_at_ms <= ? ORDER BY expires_at_ms ASC LIMIT ?)",
+        "DELETE FROM idempotency_receipts WHERE idempotency_key IN (SELECT idempotency_key FROM idempotency_receipts WHERE expires_at_ms <= ? ORDER BY expires_at_ms ASC, idempotency_key ASC LIMIT ?)",
       )
       .run(nowMs, limit);
     return Number(result.changes);

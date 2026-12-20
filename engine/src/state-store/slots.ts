@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import {
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
+  assertSafeAdd,
   readCount,
   readText,
   type StateReader,
@@ -13,6 +16,7 @@ export type SlotAcquireResult =
       readonly acquired: true;
       readonly poolKey: string;
       readonly ownerId: string;
+      readonly leaseId: string;
       readonly activeCount: number;
       readonly expiresAtMs: number;
       readonly reaped: number;
@@ -45,9 +49,8 @@ export function tryAcquireSlot(
   assertPositiveInt(maxConcurrent, "maxConcurrent");
   assertNonNegativeInt(nowMs, "nowMs");
   assertPositiveInt(ttlMs, "ttlMs");
-  const expiresAtMs = nowMs + ttlMs;
-  if (!Number.isSafeInteger(expiresAtMs))
-    throw new RangeError("expiresAtMs overflows safe integer");
+  const expiresAtMs = assertSafeAdd(nowMs, ttlMs, "expiresAtMs");
+  const leaseId = randomUUID();
 
   return store.tx((db) => {
     const reaped = Number(
@@ -64,20 +67,21 @@ export function tryAcquireSlot(
     );
     if (existing !== undefined) {
       db.prepare(
-        "UPDATE active_slots SET expires_at_ms = ?, metadata_json = COALESCE(?, metadata_json) WHERE pool_key = ? AND owner_id = ?",
-      ).run(expiresAtMs, metadataJson ?? null, poolKey, ownerId);
-      return { acquired: true, poolKey, ownerId, activeCount, expiresAtMs, reaped };
+        "UPDATE active_slots SET lease_id = ?, expires_at_ms = ?, metadata_json = COALESCE(?, metadata_json) WHERE pool_key = ? AND owner_id = ?",
+      ).run(leaseId, expiresAtMs, metadataJson ?? null, poolKey, ownerId);
+      return { acquired: true, poolKey, ownerId, leaseId, activeCount, expiresAtMs, reaped };
     }
     if (activeCount >= maxConcurrent) {
       return { acquired: false, poolKey, ownerId, activeCount, reaped };
     }
     db.prepare(
-      "INSERT INTO active_slots(pool_key, owner_id, acquired_at_ms, expires_at_ms, metadata_json) VALUES (?, ?, ?, ?, ?)",
-    ).run(poolKey, ownerId, nowMs, expiresAtMs, metadataJson ?? null);
+      "INSERT INTO active_slots(pool_key, owner_id, lease_id, acquired_at_ms, expires_at_ms, metadata_json) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(poolKey, ownerId, leaseId, nowMs, expiresAtMs, metadataJson ?? null);
     return {
       acquired: true,
       poolKey,
       ownerId,
+      leaseId,
       activeCount: activeCount + 1,
       expiresAtMs,
       reaped,
@@ -89,34 +93,40 @@ export function renewSlot(
   store: StateStore,
   poolKey: string,
   ownerId: string,
+  leaseId: string,
   nowMs: number,
   ttlMs: number,
 ): boolean {
   assertNonEmptyText(poolKey, "poolKey");
   assertNonEmptyText(ownerId, "ownerId");
+  assertNonEmptyText(leaseId, "leaseId");
   assertNonNegativeInt(nowMs, "nowMs");
   assertPositiveInt(ttlMs, "ttlMs");
-  const expiresAtMs = nowMs + ttlMs;
-  if (!Number.isSafeInteger(expiresAtMs))
-    throw new RangeError("expiresAtMs overflows safe integer");
+  const expiresAtMs = assertSafeAdd(nowMs, ttlMs, "expiresAtMs");
 
   return store.tx((db) => {
     const result = db
       .prepare(
-        "UPDATE active_slots SET expires_at_ms = ? WHERE pool_key = ? AND owner_id = ? AND expires_at_ms > ?",
+        "UPDATE active_slots SET expires_at_ms = ? WHERE pool_key = ? AND owner_id = ? AND lease_id = ? AND expires_at_ms > ?",
       )
-      .run(expiresAtMs, poolKey, ownerId, nowMs);
+      .run(expiresAtMs, poolKey, ownerId, leaseId, nowMs);
     return Number(result.changes) > 0;
   });
 }
 
-export function releaseSlot(store: StateStore, poolKey: string, ownerId: string): boolean {
+export function releaseSlot(
+  store: StateStore,
+  poolKey: string,
+  ownerId: string,
+  leaseId: string,
+): boolean {
   assertNonEmptyText(poolKey, "poolKey");
   assertNonEmptyText(ownerId, "ownerId");
+  assertNonEmptyText(leaseId, "leaseId");
   return store.tx((db) => {
     const result = db
-      .prepare("DELETE FROM active_slots WHERE pool_key = ? AND owner_id = ?")
-      .run(poolKey, ownerId);
+      .prepare("DELETE FROM active_slots WHERE pool_key = ? AND owner_id = ? AND lease_id = ?")
+      .run(poolKey, ownerId, leaseId);
     return Number(result.changes) > 0;
   });
 }
@@ -146,6 +156,7 @@ export function setProviderRuntimeState(
 ): ProviderRuntimeState {
   assertNonEmptyText(providerKey, "providerKey");
   assertNonNegativeInt(nowMs, "nowMs");
+  JSON.parse(stateJson);
   return store.tx((db) => {
     db.prepare(
       `INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms)

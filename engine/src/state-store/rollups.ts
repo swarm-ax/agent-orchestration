@@ -4,6 +4,7 @@ import {
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
+  assertSafeAdd,
   readCount,
   readInt,
   readText,
@@ -38,7 +39,9 @@ export type BacklogEventInput = {
   readonly createdAtMs: number;
 };
 
-export type BacklogEventRow = BacklogEventInput;
+export type BacklogEventRow = BacklogEventInput & {
+  readonly stream: string;
+};
 
 export type ApplyRollupResult = {
   readonly applied: number;
@@ -68,6 +71,51 @@ function writeCursorInTx(
   ).run(streamName, lastSeq, nowMs);
 }
 
+function readBigIntSum(
+  db: DatabaseSync,
+  sql: string,
+  params: readonly string[],
+  name: string,
+): number {
+  const stmt = db.prepare(sql);
+  stmt.setReadBigInts(true);
+  const raw = stmt.get(...params)?.total ?? 0n;
+  if (typeof raw !== "bigint") throw new RangeError(`Unsafe ${name} aggregate`);
+  if (raw > BigInt(Number.MAX_SAFE_INTEGER) || raw < BigInt(Number.MIN_SAFE_INTEGER))
+    throw new RangeError(`${name} overflows safe integer`);
+  return Number(raw);
+}
+
+function readBalanceInTx(db: DatabaseSync, streamName?: string, kind?: string): number {
+  if (streamName !== undefined && kind !== undefined)
+    return readBigIntSum(
+      db,
+      "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE stream = ? AND kind = ?",
+      [streamName, kind],
+      "backlog balance",
+    );
+  if (streamName !== undefined)
+    return readBigIntSum(
+      db,
+      "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE stream = ?",
+      [streamName],
+      "backlog balance",
+    );
+  if (kind !== undefined)
+    return readBigIntSum(
+      db,
+      "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE kind = ?",
+      [kind],
+      "backlog balance",
+    );
+  return readBigIntSum(
+    db,
+    "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events",
+    [],
+    "backlog balance",
+  );
+}
+
 export function getRollupCursor(store: StateReader | StateStore, streamName: string): number {
   assertNonEmptyText(streamName, "streamName");
   return store.read((db) => readCursorInTx(db, streamName));
@@ -87,15 +135,19 @@ export function applySelectionDeltas(
     let cursor = startCursor;
     let applied = 0;
     let skipped = 0;
+    const select = db.prepare(
+      `SELECT total_count, success_count, failure_count, latency_sum_ms
+       FROM selection_rollup WHERE bucket_key = ?`,
+    );
     const upsert = db.prepare(
       `INSERT INTO selection_rollup(
          bucket_key, total_count, success_count, failure_count, latency_sum_ms, updated_at_ms
        ) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(bucket_key) DO UPDATE SET
-         total_count = total_count + excluded.total_count,
-         success_count = success_count + excluded.success_count,
-         failure_count = failure_count + excluded.failure_count,
-         latency_sum_ms = latency_sum_ms + excluded.latency_sum_ms,
+         total_count = excluded.total_count,
+         success_count = excluded.success_count,
+         failure_count = excluded.failure_count,
+         latency_sum_ms = excluded.latency_sum_ms,
          updated_at_ms = excluded.updated_at_ms`,
     );
     for (const delta of ordered) {
@@ -109,14 +161,28 @@ export function applySelectionDeltas(
         skipped++;
         continue;
       }
-      upsert.run(
-        delta.bucketKey,
+      const existing = select.get(delta.bucketKey);
+      const totalCount = assertSafeAdd(
+        existing === undefined ? 0 : readCount(existing.total_count, "total_count"),
         delta.count,
-        delta.successCount,
-        delta.failureCount,
-        delta.latencyMs,
-        nowMs,
+        "selection_rollup.total_count",
       );
+      const successCount = assertSafeAdd(
+        existing === undefined ? 0 : readCount(existing.success_count, "success_count"),
+        delta.successCount,
+        "selection_rollup.success_count",
+      );
+      const failureCount = assertSafeAdd(
+        existing === undefined ? 0 : readCount(existing.failure_count, "failure_count"),
+        delta.failureCount,
+        "selection_rollup.failure_count",
+      );
+      const latencySumMs = assertSafeAdd(
+        existing === undefined ? 0 : readCount(existing.latency_sum_ms, "latency_sum_ms"),
+        delta.latencyMs,
+        "selection_rollup.latency_sum_ms",
+      );
+      upsert.run(delta.bucketKey, totalCount, successCount, failureCount, latencySumMs, nowMs);
       cursor = delta.seq;
       applied++;
     }
@@ -163,9 +229,16 @@ export function applyBacklogEvents(
     let cursor = startCursor;
     let applied = 0;
     let skipped = 0;
+    let streamTotal = readBalanceInTx(db, streamName);
+    let globalTotal = readBalanceInTx(db);
+    const streamKindTotals = new Map<string, number>();
+    const globalKindTotals = new Map<string, number>();
+    const hasEventKey = db.prepare(
+      "SELECT 1 AS found FROM backlog_events WHERE stream = ? AND event_key = ?",
+    );
     const insert = db.prepare(
-      `INSERT OR IGNORE INTO backlog_events(seq, event_key, kind, delta, payload_json, created_at_ms)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO backlog_events(stream, seq, event_key, kind, delta, payload_json, created_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const event of ordered) {
       assertPositiveInt(event.seq, "event.seq");
@@ -178,7 +251,25 @@ export function applyBacklogEvents(
         skipped++;
         continue;
       }
-      const res = insert.run(
+      if (hasEventKey.get(streamName, event.eventKey) !== undefined) {
+        skipped++;
+        cursor = event.seq;
+        continue;
+      }
+      const nextStreamTotal = assertSafeAdd(streamTotal, event.delta, "backlog stream balance");
+      const nextGlobalTotal = assertSafeAdd(globalTotal, event.delta, "backlog global balance");
+      const prevStreamKind =
+        streamKindTotals.get(event.kind) ?? readBalanceInTx(db, streamName, event.kind);
+      const nextStreamKind = assertSafeAdd(prevStreamKind, event.delta, "backlog kind balance");
+      const prevGlobalKind =
+        globalKindTotals.get(event.kind) ?? readBalanceInTx(db, undefined, event.kind);
+      const nextGlobalKind = assertSafeAdd(
+        prevGlobalKind,
+        event.delta,
+        "backlog global kind balance",
+      );
+      insert.run(
+        streamName,
         event.seq,
         event.eventKey,
         event.kind,
@@ -186,8 +277,11 @@ export function applyBacklogEvents(
         event.payloadJson,
         event.createdAtMs,
       );
-      if (Number(res.changes) > 0) applied++;
-      else skipped++;
+      streamTotal = nextStreamTotal;
+      globalTotal = nextGlobalTotal;
+      streamKindTotals.set(event.kind, nextStreamKind);
+      globalKindTotals.set(event.kind, nextGlobalKind);
+      applied++;
       cursor = event.seq;
     }
     if (cursor !== startCursor) writeCursorInTx(db, streamName, cursor, nowMs);
@@ -195,33 +289,35 @@ export function applyBacklogEvents(
   });
 }
 
-export function getBacklogBalance(store: StateReader | StateStore, kind?: string): number {
-  return store.read((db) => {
-    const row =
-      kind === undefined
-        ? db.prepare("SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events").get()
-        : db
-            .prepare("SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE kind = ?")
-            .get(assertNonEmptyText(kind, "kind"));
-    return readInt(row?.total ?? 0, "backlog balance");
-  });
+export function getBacklogBalance(
+  store: StateReader | StateStore,
+  streamName?: string,
+  kind?: string,
+): number {
+  const checkedStream =
+    streamName === undefined ? undefined : assertNonEmptyText(streamName, "streamName");
+  const checkedKind = kind === undefined ? undefined : assertNonEmptyText(kind, "kind");
+  return store.read((db) => readBalanceInTx(db, checkedStream, checkedKind));
 }
 
 export function listBacklogEvents(
   store: StateReader | StateStore,
+  streamName: string,
   afterSeq: number,
   limit: number,
 ): BacklogEventRow[] {
+  assertNonEmptyText(streamName, "streamName");
   assertNonNegativeInt(afterSeq, "afterSeq");
   assertPositiveInt(limit, "limit");
   return store.read((db) =>
     db
       .prepare(
-        `SELECT seq, event_key, kind, delta, payload_json, created_at_ms
-         FROM backlog_events WHERE seq > ? ORDER BY seq ASC LIMIT ?`,
+        `SELECT stream, seq, event_key, kind, delta, payload_json, created_at_ms
+         FROM backlog_events WHERE stream = ? AND seq > ? ORDER BY seq ASC LIMIT ?`,
       )
-      .all(afterSeq, limit)
+      .all(streamName, afterSeq, limit)
       .map((row) => ({
+        stream: readText(row.stream, "stream"),
         seq: readCount(row.seq, "seq"),
         eventKey: readText(row.event_key, "event_key"),
         kind: readText(row.kind, "kind"),
