@@ -58,23 +58,23 @@ function output(command: string, input: unknown, stratum: unknown, json: boolean
   if (command === "table" || command === "rank") {
     if (!Array.isArray(input)) throw new Error("--input must contain a JSON array");
     if (command === "table") {
-      console.log(
-        json
-          ? JSON.stringify(input)
-          : formatReviewerCalibrationTable(input as ReviewerCalibration[]),
-      );
-    } else
+      const table = formatReviewerCalibrationTable(input as ReviewerCalibration[]);
+      console.log(json ? JSON.stringify(input) : table);
+    } else {
+      for (const candidate of input as unknown[]) validateCandidate(candidate);
       console.log(
         JSON.stringify(
           rankReviewerCandidates(input as ReviewerCandidate[], stratum as SelectionStratum),
         ),
       );
+    }
   } else {
     if (input === null || typeof input !== "object" || Array.isArray(input))
       throw new Error("--input must contain a JSON object");
-    if (command === "rotation")
+    if (command === "rotation") {
+      validateRotation(input as Record<string, unknown>);
       console.log(JSON.stringify(evaluateDeltaRotation(input as DeltaRotationInput)));
-    else {
+    } else {
       const abuse = input as { eProcessAbuse?: unknown; threshold?: number };
       if (typeof abuse.eProcessAbuse !== "number" || !Number.isFinite(abuse.eProcessAbuse))
         throw new Error("eProcessAbuse must be a finite number");
@@ -83,6 +83,52 @@ function output(command: string, input: unknown, stratum: unknown, json: boolean
       );
     }
   }
+}
+
+function finite(value: unknown): boolean {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function validateCandidate(value: unknown): void {
+  if (value === null || typeof value !== "object" || Array.isArray(value))
+    throw new Error("rank entries must be objects");
+  const row = value as Record<string, unknown>;
+  if (
+    typeof row.id !== "string" ||
+    row.id.trim() === "" ||
+    !finite(row.complementarityScore) ||
+    !finite(row.hardDefectRecall) ||
+    !Number.isInteger(row.stage) ||
+    typeof row.tierEligible !== "boolean"
+  )
+    throw new Error(
+      "rank entries require id, finite scores, integer stage and boolean tierEligible",
+    );
+  if (row.calibration !== undefined) {
+    const calibration = row.calibration;
+    if (calibration === null || typeof calibration !== "object" || Array.isArray(calibration))
+      throw new Error("rank calibration must be an object");
+    const data = calibration as Record<string, unknown>;
+    if (!finite(data.effPrWeight) || !finite(data.overseverityNum))
+      throw new Error("rank calibration requires finite effPrWeight and overseverityNum");
+  }
+}
+
+function validateRotation(row: Record<string, unknown>): void {
+  for (const key of ["effPrWeight", "l90Osi", "fleetMeanHardRecall"])
+    if (!finite(row[key])) throw new Error(`rotation ${key} must be a finite number`);
+  if (!Number.isInteger(row.currentStage))
+    throw new Error("rotation currentStage must be an integer");
+  for (const key of [
+    "contrivedBlockOnCurrentPr",
+    "alternativeAvailable",
+    "alternativeQuotaCritical",
+  ])
+    if (typeof row[key] !== "boolean") throw new Error(`rotation ${key} must be a boolean`);
+  if (row.alternativeStage !== undefined && !Number.isInteger(row.alternativeStage))
+    throw new Error("rotation alternativeStage must be an integer");
+  if (row.alternativeHardRecall !== undefined && !finite(row.alternativeHardRecall))
+    throw new Error("rotation alternativeHardRecall must be a finite number");
 }
 
 export function runReviewers(args: string[]): number {

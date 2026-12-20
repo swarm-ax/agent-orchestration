@@ -34,14 +34,14 @@ void test("reviewers CLI dispatch and input handling", () => {
     assert.deepEqual(JSON.parse(run("table", "--input", file, "--json").stdout), [row]);
     const candidates = [
       {
-        name: "lower",
+        id: "lower",
         complementarityScore: 0.3,
         hardDefectRecall: 0.5,
         stage: 1,
         tierEligible: true,
       },
       {
-        name: "higher",
+        id: "higher",
         complementarityScore: 0.8,
         hardDefectRecall: 0.5,
         stage: 1,
@@ -50,10 +50,10 @@ void test("reviewers CLI dispatch and input handling", () => {
     ];
     writeFileSync(file, JSON.stringify(candidates));
     const ranked = JSON.parse(run("rank", "--input", file, "--stratum", "std:full").stdout) as {
-      name: string;
+      id: string;
     }[];
     assert.deepEqual(
-      ranked.map((candidate) => candidate.name),
+      ranked.map((candidate) => candidate.id),
       ["higher", "lower"],
     );
     const rotation = {
@@ -83,12 +83,18 @@ void test("reviewers CLI dispatch and input handling", () => {
     assert.equal(run("rank", "--input", file, "--stratum", "std:full").status, 0);
     assert.equal(run("rank", "--input", file, "--stratum", "bad").status, 2);
     assert.equal(run("rotation", "--input", file).status, 2);
+    for (const invalid of [[{}], ["bad"]]) {
+      writeFileSync(file, JSON.stringify(invalid));
+      assert.equal(run("rank", "--input", file, "--stratum", "std:full").status, 2);
+    }
+    writeFileSync(file, "[{}]");
+    assert.equal(run("table", "--input", file, "--json").status, 2);
     writeFileSync(file, '{"eProcessAbuse":12}');
     assert.equal(
       (JSON.parse(run("abuse", "--input", file).stdout) as { flagged: boolean }).flagged,
       true,
     );
-    assert.equal(run("rotation", "--input", file).status, 0);
+    assert.equal(run("rotation", "--input", file).status, 2);
     writeFileSync(file, '{"eProcessAbuse":"bad"}');
     assert.equal(run("abuse", "--input", file).status, 2);
     writeFileSync(file, "{");
