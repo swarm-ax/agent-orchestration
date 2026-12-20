@@ -198,6 +198,7 @@ void test("autopilot evaluations default off and return advisory decisions", (t)
     blockingFindings: 0,
     followUpFindings: 0,
     ciGreen: true,
+    crossFamilyVerified: true,
     policyAuthorized: true,
     scopeChanged: false,
     mergeConflicts: false,
