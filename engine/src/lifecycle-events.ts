@@ -17,9 +17,9 @@ import type {
   LifecycleReasonCategory,
 } from "./lifecycle-sanitize.ts";
 
-export type { LifecycleHarness };
+export type { LifecycleHarness, LifecycleKind };
 
-type LifecycleEvent = {
+export type LifecycleEvent = {
   schema: 1;
   kind: LifecycleKind;
   harness: LifecycleHarness;
@@ -56,7 +56,7 @@ export type ReceiveOptions = {
 
 const DEFAULT_SNAPSHOT_PATH = "state/lifecycle-snapshot.json";
 export const MAX_PAYLOAD_BYTES = 65_536;
-const MAX_ID_LEN = 128;
+export const MAX_ID_LEN = 128;
 
 export function isHooksEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.AO_HOOKS !== "0";
@@ -87,7 +87,7 @@ export function fallbackResult(
   };
 }
 
-function lifecycleSignature(
+export function lifecycleSignature(
   kind: LifecycleKind,
   tool: string | null,
   reasonCategory: LifecycleReasonCategory | null,
@@ -103,9 +103,9 @@ function lifecycleSignature(
   return `lf1:${kind}:${digest}`;
 }
 
-type FieldResult<T> = { ok: true; value: T } | { ok: false; reason: string };
+export type FieldResult<T> = { ok: true; value: T } | { ok: false; reason: string };
 
-function validateIdentifier(
+export function validateIdentifier(
   value: unknown,
   field: string,
   maxLen = MAX_ID_LEN,
@@ -148,7 +148,7 @@ function detectHarness(
   return "generic";
 }
 
-function parsePayload(raw: unknown): FieldResult<Record<string, unknown>> {
+export function parsePayload(raw: unknown): FieldResult<Record<string, unknown>> {
   if (typeof raw === "string") {
     if (Buffer.byteLength(raw, "utf8") > MAX_PAYLOAD_BYTES) {
       return { ok: false, reason: "payload exceeds size limit" };
@@ -230,7 +230,7 @@ function extractRawFields(
   };
 }
 
-function normalizeTimestamp(raw: string | undefined): FieldResult<string | null> {
+export function normalizeTimestamp(raw: string | undefined): FieldResult<string | null> {
   if (raw === undefined) return { ok: true, value: null };
   if (controlChars.test(raw)) {
     return { ok: false, reason: "invalid timestamp: control character rejected" };
