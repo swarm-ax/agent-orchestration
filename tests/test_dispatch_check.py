@@ -1,13 +1,37 @@
+import io
 import json
+import os
 import shlex
+import sys
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_cli
+from tests._orch_test_support import run_orch_in_process
 from tests.test_identity_shadow_routing import _init_repo
 
 setUpModule = isolate_module
+
+
+def _smoke_with_stdin():
+    seen = set()
+
+    def invoke(script, *args, input=None, **kwargs):
+        command = args[2] if args[0] == "--harness" else args[0]
+        if command not in seen or os.environ.get("ORCH_BIN"):
+            seen.add(command)
+            return run_cli(script, *args, input=input, **kwargs)
+        if input is None:
+            return run_orch_in_process(script, *args, **kwargs)
+        with patch.object(sys, "stdin", io.StringIO(input)):
+            return run_orch_in_process(script, *args, **kwargs)
+
+    return invoke
+
+
+_SMOKE = _smoke_with_stdin()
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,9 +51,9 @@ class DispatchCheckTests(unittest.TestCase):
         self.ledger = self.root / "ledger.jsonl"
 
     def cli(self, *argv, data=None, want=0, now=NOW):
-        result = run_cli(ORCH, *map(str, argv), "--assets", str(self.assets), "--now", now,
-                         cwd=self.root, capture_output=True, text=True,
-                         input=None if data is None else json.dumps(data))
+        result = _SMOKE(str(ORCH), *map(str, argv), "--assets", str(self.assets), "--now", now,
+                        cwd=self.root, capture_output=True, text=True,
+                        input=None if data is None else json.dumps(data))
         self.assertEqual(result.returncode, want, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(result.stdout.count("action: "), 1, result.stdout)
@@ -326,7 +350,7 @@ class DispatchCheckTests(unittest.TestCase):
                  "--service-tier", "standard")
         self.assertIn("dispatch-check: ok", self.check(EXPECTED, *flags))
         self.assertEqual(self.rows()[-1]["result"], "ok")
-        log = run_cli(ORCH, "log", "--assets", self.assets, "--now", NOW, "--event", "select",
+        log = _SMOKE(str(ORCH), "log", "--assets", str(self.assets), "--now", NOW, "--event", "select",
                      "--ref", "item-a", "--complexity", "standard", "--risk", "low",
                      "--provider", "pool-a", "--model", MODEL, "--effort", "high", cwd=self.root,
                      capture_output=True, text=True)
@@ -641,9 +665,9 @@ class DispatchCheckTests(unittest.TestCase):
             self.assertIn("dispatch-check: ok", self.check(f"pool-a:{MODEL}@xhigh", *args, data={**raw, "runId": bad}))
 
     def test_invalid_optional_run_does_not_drop_friction(self):
-        result = run_cli(ORCH, "log", "--event", "friction", "--category", "navigation", "--ref", "task-0", "--note", "x",
-                 "--severity", "P3", "--unlinked", "--run-id", "bad id", "--assets", str(self.assets),
-                         cwd=self.root, capture_output=True, text=True)
+        result = _SMOKE(str(ORCH), "log", "--event", "friction", "--category", "navigation", "--ref", "task-0", "--note", "x",
+                        "--severity", "P3", "--unlinked", "--run-id", "bad id", "--assets", str(self.assets),
+                        cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertNotIn("run_id", self.rows()[0])
 
@@ -730,3 +754,14 @@ class DispatchCheckTests(unittest.TestCase):
                        "--selection", "selection-api", "--worker-run", "hint", "--observed", "-",
                        data={**observation, "runId": ""}, want=1)
         self.assertIn("invalid run ID", out)
+
+    def test_orch_bin_receives_stdin_on_repeated_calls(self):
+        echo = self.root / "orch-echo"
+        echo.write_text(f"#!{sys.executable}\nimport sys\nprint(sys.stdin.read(), end='')\n")
+        echo.chmod(0o755)
+        runner = _smoke_with_stdin()
+        with patch.dict(os.environ, {"ORCH_BIN": str(echo)}):
+            first = runner(str(ORCH), "dispatch-check", cwd=self.root, input='{"n":1}', capture_output=True, text=True)
+            second = runner(str(ORCH), "dispatch-check", cwd=self.root, input='{"n":2}', capture_output=True, text=True)
+        self.assertEqual((first.returncode, first.stdout), (0, '{"n":1}'))
+        self.assertEqual((second.returncode, second.stdout), (0, '{"n":2}'))

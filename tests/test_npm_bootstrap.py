@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,12 @@ TRUST = {"type": "github", "repository": "swarm-ax/agent-orchestration",
 
 
 POLICIES = [{"name": "v*", "type": "tag"}, {"name": "main", "type": "branch"}]
+_PTY_FLAGS = (
+    "otp", "two_factor", "trust_2fa", "trust_timeout", "trust_notices",
+    "trust_controls", "trust_reordered", "approval_timeout", "deprecate_fail_once",
+    "silent_failure",
+)
+_SMOKE_DONE = False
 
 
 class BootstrapTests(unittest.TestCase):
@@ -52,9 +59,14 @@ class BootstrapTests(unittest.TestCase):
             env.pop(key, None)
         if npm_command is not None:
             env["AO_NPM_COMMAND"] = npm_command
-        program = "from tools import npm_bootstrap\nimport sys\n"
-        if fake_clock:
-            program += """\
+        global _SMOKE_DONE
+        registry = json.loads(self.registry.read_text()) if self.registry.exists() else {}
+        needs_subprocess = not _SMOKE_DONE or "--apply" in args or any(registry.get(flag) for flag in _PTY_FLAGS)
+        if needs_subprocess:
+            _SMOKE_DONE = True
+            program = "from tools import npm_bootstrap\nimport sys\n"
+            if fake_clock:
+                program += """\
 now = 0
 def advance(seconds):
     global now
@@ -62,9 +74,59 @@ def advance(seconds):
 npm_bootstrap.sleep = advance
 npm_bootstrap.monotonic = lambda: now
 """
-        program += "sys.exit(npm_bootstrap.main(sys.argv[1:]))"
-        result = subprocess.run([sys.executable, "-c", program, *args], env=env, cwd=cwd,
-                                text=True, capture_output=True, timeout=15)
+            program += "sys.exit(npm_bootstrap.main(sys.argv[1:]))"
+            result = subprocess.run([sys.executable, "-c", program, *args], env=env, cwd=cwd,
+                                    stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=15)
+        else:
+            stdout, stderr = io.StringIO(), io.StringIO()
+            old_cwd = os.getcwd()
+            clock = [0]
+
+            def advance(seconds):
+                clock[0] += seconds
+
+            try:
+                os.chdir(cwd)
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(patch.dict(os.environ, env, clear=True))
+                    stack.enter_context(patch.object(sys, "stdin", io.StringIO("")))
+                    stack.enter_context(contextlib.redirect_stdout(stdout))
+                    stack.enter_context(contextlib.redirect_stderr(stderr))
+                    if fake_clock:
+                        stack.enter_context(patch.object(bootstrap, "sleep", side_effect=advance))
+                        stack.enter_context(patch.object(bootstrap, "monotonic", side_effect=lambda: clock[0]))
+                    try:
+                        cmd = [sys.executable, "-m", "tools.npm_bootstrap", *args]
+                        prev_handler = None
+                        prev_timer = (0.0, 0.0)
+                        if hasattr(signal, "SIGALRM"):
+                            def _timeout(_signum, _frame):
+                                raise subprocess.TimeoutExpired(cmd, 15)
+                            prev_handler = signal.signal(signal.SIGALRM, _timeout)
+                            prev_timer = signal.setitimer(signal.ITIMER_REAL, 15)
+                        try:
+                            rc = bootstrap.main(list(args))
+                        finally:
+                            if prev_handler is not None:
+                                signal.setitimer(signal.ITIMER_REAL, 0)
+                                signal.signal(signal.SIGALRM, prev_handler)
+                                if prev_timer[0] or prev_timer[1]:
+                                    signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+                    except SystemExit as exc:
+                        code = exc.code
+                        if code is None:
+                            rc = 0
+                        elif isinstance(code, int):
+                            rc = code
+                        else:
+                            print(code, file=stderr)
+                            rc = 1
+            finally:
+                os.chdir(old_cwd)
+            result = subprocess.CompletedProcess(
+                [sys.executable, "-m", "tools.npm_bootstrap", *args], rc or 0,
+                stdout.getvalue(), stderr.getvalue(),
+            )
         calls_path = self.home / "calls.jsonl"
         self.invocations = [json.loads(line) for line in calls_path.read_text().splitlines()] \
             if calls_path.exists() else []

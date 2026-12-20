@@ -7,11 +7,12 @@ import shutil
 import tempfile
 import unittest
 
-from tests._isolation import isolate_module, run_cli
-from tests._orch_test_support import orch
+from tests._isolation import isolate_module
+from tests._orch_test_support import orch, smoke_each_command
 from tests.test_behaviour import behaviour
 
 setUpModule = isolate_module
+_SMOKE = smoke_each_command()
 ORCH = Path(__file__).resolve().parents[1] / "skills/agent-orchestration/scripts/orch.py"
 
 
@@ -28,7 +29,7 @@ class RepoSelectorTests(unittest.TestCase):
             nested.mkdir()
             args = ("prod-check", "--target", "prod.example", "--now", "2026-11-20T21:00:00Z")
             def invoke(path):
-                return run_cli(ORCH, *args, "--repo-dir", str(path), cwd=root, env=env, capture_output=True, text=True)
+                return _SMOKE(str(ORCH), *args, "--repo-dir", str(path), cwd=root, env=env, capture_output=True, text=True)
             direct = invoke(checkout)
             self.assertEqual(direct.returncode, 3, direct.stdout + direct.stderr)
             self.assertIn("wait for the carrying PR", direct.stdout)
@@ -46,7 +47,7 @@ class RepoSelectorTests(unittest.TestCase):
             self.assertEqual(latin1.returncode, 0, latin1.stdout + latin1.stderr)
             # A subdirectory's own policy still applies, as it did before root resolution.
             (nested / "AGENTS.md").write_text("## Orchestration\n\n- Prod: deploy.example\n", encoding="utf-8")
-            own = run_cli(ORCH, "prod-check", "--target", "deploy.example", "--now", "2026-11-20T21:00:00Z",
+            own = _SMOKE(str(ORCH), "prod-check", "--target", "deploy.example", "--now", "2026-11-20T21:00:00Z",
                           "--repo-dir", str(nested), cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(own.returncode, 3, own.stdout + own.stderr)
             (nested / "AGENTS.md").unlink()
@@ -70,7 +71,7 @@ class RepoSelectorTests(unittest.TestCase):
             nested = checkout / "nested"
             nested.mkdir()
             (nested / "AGENTS.md").write_text("## Orchestration\n- Rebalance: bogus\n", encoding="utf-8")
-            result = run_cli(ORCH, "policy", "--check", "--repo-dir", str(nested), cwd=root,
+            result = _SMOKE(str(ORCH), "policy", "--check", "--repo-dir", str(nested), cwd=root,
                              env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("error: Rebalance: invalid value", result.stdout)
@@ -104,7 +105,7 @@ class RepoSelectorTests(unittest.TestCase):
                 for option in ("--repo", "--repo-dir"):
                     with self.subTest(command=command, option=option, arguments=arguments):
                         args = [command, *arguments, "--assets", str(assets)]
-                        result = run_cli(ORCH, *args, f"{option}={bad}", cwd=root, capture_output=True, text=True)
+                        result = _SMOKE(str(ORCH), *args, f"{option}={bad}", cwd=root, capture_output=True, text=True)
                         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                         self.assertEqual(result.stdout, "")
                         corrected = result.stderr.splitlines()[-1].removeprefix("action: " if command == "land-check" else "corrected example: ")
@@ -126,7 +127,7 @@ class RepoSelectorTests(unittest.TestCase):
                     "--now", "2026-11-20T21:00:00Z")
 
             def cli(*flags):
-                return run_cli(ORCH, *flags, cwd=root, env=env, capture_output=True, text=True)
+                return _SMOKE(str(ORCH), *flags, cwd=root, env=env, capture_output=True, text=True)
 
             review = cli("review-round", *args, "--repo-dir", str(checkout), "--run-id", "findings",
                          "--result", "findings", "--base", base, "--head", head, "--evidence", "unit:failed")
@@ -141,7 +142,7 @@ class RepoSelectorTests(unittest.TestCase):
             self.assertEqual(other_repo.returncode, 0, other_repo.stdout + other_repo.stderr)
             for wrong_path in ("wt-1234", "agent-orchestration", "team/project name", "~/missing"):
                 with self.subTest(wrong_path=wrong_path):
-                    rejected = run_cli(ORCH, *land, "--repo", wrong_path, cwd=checkout, env=env, capture_output=True, text=True)
+                    rejected = _SMOKE(str(ORCH), *land, "--repo", wrong_path, cwd=checkout, env=env, capture_output=True, text=True)
                     self.assertEqual(rejected.returncode, 2, rejected.stdout + rejected.stderr)
                     example = rejected.stderr.split("action: ", 1)[1].splitlines()[0]
                     argv = shlex.split(example)[2:]
@@ -160,7 +161,7 @@ class RepoSelectorTests(unittest.TestCase):
             behaviour.fixture_target(checkout, env, base)
             common = ("--ref", "EX-351", "--ledger", str(root / "ledger.jsonl"), "--now", "2026-11-20T21:00:00Z")
             def cli(*args):
-                return run_cli(ORCH, *args, cwd=checkout, env=env, capture_output=True, text=True)
+                return _SMOKE(str(ORCH), *args, cwd=checkout, env=env, capture_output=True, text=True)
             review = cli("review-round", *common, "--run-id", "findings", "--result", "findings",
                          "--base", base, "--head", head, "--evidence", "unit:failed")
             self.assertEqual(review.returncode, 0, review.stdout + review.stderr)
@@ -180,7 +181,7 @@ class RepoSelectorTests(unittest.TestCase):
             (root / "pools.yaml").write_text("preferences: {ledger: {repo_aliases: {t3-abcdef12: app, alternate: app}}}\n")
             common = ("--ledger", str(root / "ledger.jsonl"), "--now", "2026-11-20T21:00:00Z")
             def cli(*args):
-                return run_cli(ORCH, *args, *common, cwd=checkout, env=env, capture_output=True, text=True)
+                return _SMOKE(str(ORCH), *args, *common, cwd=checkout, env=env, capture_output=True, text=True)
             for ref, result in (("EX-351", "findings"), ("EX-clean", "clean")):
                 review = cli("review-round", "--ref", ref, "--run-id", ref, "--result", result,
                              "--base", base, "--head", head, "--evidence", "unit:passed")
@@ -199,7 +200,7 @@ class RepoSelectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = behaviour.fixture_env(root)
-            result = run_cli(ORCH, "land-check", "--ref", "EX-351", "--risk", "low", "--repo-name", "other",
+            result = _SMOKE(str(ORCH), "land-check", "--ref", "EX-351", "--risk", "low", "--repo-name", "other",
                              cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
             self.assertIn("pass a git checkout with --repo-dir", result.stdout)
@@ -214,7 +215,7 @@ class RepoSelectorTests(unittest.TestCase):
             base, _ = behaviour.fixture_checkout(checkout, env)
             (checkout / "AGENTS.md").write_text("## Orchestration\n- Repo-name: declared\n")
             behaviour.fixture_target(checkout, env, base)
-            result = run_cli(ORCH, "land-check", "--ref", "EX-351", "--risk", "low", "--base", base,
+            result = _SMOKE(str(ORCH), "land-check", "--ref", "EX-351", "--risk", "low", "--base", base,
                              "--repo-name", "other", cwd=checkout, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
             self.assertIn("map other to declared", result.stdout)
@@ -226,7 +227,7 @@ class RepoSelectorTests(unittest.TestCase):
             (root / "AGENTS.md").write_text('## Orchestration\n- Repo-name: local\n- Review-options: {"max_rounds":1}\n')
             base, head = behaviour.fixture_checkout(root, env)
             behaviour.fixture_target(root, env, base)
-            result = run_cli(ORCH, "review-round", "--repo", "other", "--ref", "EX-351", "--run-id", "review",
+            result = _SMOKE(str(ORCH), "review-round", "--repo", "other", "--ref", "EX-351", "--run-id", "review",
                              "--result", "clean", "--base", base, "--head", head, "--evidence", "unit:passed",
                              "--ledger", str(root / "ledger.jsonl"), cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -243,7 +244,7 @@ class RepoSelectorTests(unittest.TestCase):
             args = ("review-round", "--ref", "EX-450", "--run-id", "review", "--result", "clean",
                     "--base", base, "--head", head, "--evidence", "unit:passed")
             def invoke(*flags):
-                return run_cli(ORCH, *args, *flags, cwd=checkout, env=env, capture_output=True, text=True)
+                return _SMOKE(str(ORCH), *args, *flags, cwd=checkout, env=env, capture_output=True, text=True)
             legacy = invoke("--repo", "example", "--ledger", str(root / "legacy"))
             explicit = invoke("--repo-name", "example", "--ledger", str(root / "explicit"))
             self.assertEqual((legacy.returncode, legacy.stdout), (explicit.returncode, explicit.stdout))
@@ -257,7 +258,7 @@ class RepoSelectorTests(unittest.TestCase):
             env = behaviour.fixture_env(Path(directory))
             args = ["land-check", "--ref", "PR-42", "--repo-dir", ".", "--risk", "low",
                     "--repo", "other-name", "--ledger", "ledger with spaces"]
-            result = run_cli(ORCH, *args, cwd=directory, env=env, capture_output=True, text=True)
+            result = _SMOKE(str(ORCH), *args, cwd=directory, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
             command = shlex.split(result.stderr.split("action: ", 1)[1].splitlines()[0])[2:]
             self.assertEqual(command, [*args[:7], "--repo-name", "other-name", "--repo-dir", "<checkout>", *args[9:]])
@@ -266,7 +267,7 @@ class RepoSelectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             env = behaviour.fixture_env(Path(directory))
             args = ["land-check", "--ref", "PR-42", "--risk", "low", "--repo-name", "Named", "--repo", "nodir"]
-            result = run_cli(ORCH, *args, cwd=directory, env=env, capture_output=True, text=True)
+            result = _SMOKE(str(ORCH), *args, cwd=directory, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
             command = shlex.split(result.stderr.split("action: ", 1)[1].splitlines()[0])[2:]
             self.assertEqual(command, [*args[:-2], "--repo-dir", "<checkout>"])
@@ -275,13 +276,13 @@ class RepoSelectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             args = ("land-check", "--ref", "PR-42", "--risk", "low")
-            result = run_cli(ORCH, *args, "--repo-n=example", "--repo", "missing",
+            result = _SMOKE(str(ORCH), *args, "--repo-n=example", "--repo", "missing",
                              "--repo-d", ".", cwd=root, capture_output=True, text=True)
-            legacy = run_cli(ORCH, *args, "--repo-n=example", "--repo", ".",
+            legacy = _SMOKE(str(ORCH), *args, "--repo-n=example", "--repo", ".",
                              cwd=root, capture_output=True, text=True)
             self.assertEqual((result.returncode, result.stdout, result.stderr),
                              (legacy.returncode, legacy.stdout, legacy.stderr))
-            policy = run_cli(ORCH, "policy", "--rep", ".", cwd=root, capture_output=True, text=True)
+            policy = _SMOKE(str(ORCH), "policy", "--rep", ".", cwd=root, capture_output=True, text=True)
             self.assertEqual(policy.returncode, 0, policy.stdout + policy.stderr)
 
     def test_checkout_handlers_use_the_directory_that_passed_validation(self):
@@ -315,7 +316,7 @@ class RepoSelectorTests(unittest.TestCase):
             def invoke(args, selector, path):
                 if state_dir.exists():
                     shutil.rmtree(state_dir)
-                result = run_cli(ORCH, *args, f"{selector}={path}", cwd=root, env=env, capture_output=True, text=True)
+                result = _SMOKE(str(ORCH), *args, f"{selector}={path}", cwd=root, env=env, capture_output=True, text=True)
                 state = ledger.read_bytes() if ledger.exists() else b""
                 state = re.sub(rb'"idempotency_key":"[^"]+"', b'"idempotency_key":"<key>"', state)
                 return result.returncode, result.stdout, result.stderr, state
@@ -357,7 +358,7 @@ class RepoSelectorTests(unittest.TestCase):
             common = ("--ref", "PR-42", "--base", base, "--ledger", str(ledger), "--now", "2026-11-20T21:00:00Z")
 
             def cli(*args):
-                return run_cli(ORCH, *args, cwd=root, env=env, capture_output=True, text=True)
+                return _SMOKE(str(ORCH), *args, cwd=root, env=env, capture_output=True, text=True)
 
             review = cli("review-round", *common, "--repo-dir", ".", "--head", head, "--run-id", "clean-review",
                          "--result", "clean", "--evidence", "unit:passed")
@@ -380,7 +381,7 @@ class RepoSelectorTests(unittest.TestCase):
             for flag in ("--repo", "--repo-dir"):
                 for spelling in ((flag, ""), (f"{flag}= ",)):
                     with self.subTest(spelling=spelling):
-                        result = run_cli(ORCH, "policy", *spelling, cwd=directory, capture_output=True, text=True)
+                        result = _SMOKE(str(ORCH), "policy", *spelling, cwd=directory, capture_output=True, text=True)
                         self.assertEqual(result.returncode, 1)
                         self.assertIn(f"error: {flag} requires a non-empty path", result.stdout)
                         self.assertIn(f"action: supply a non-empty path to {flag};", result.stdout)
