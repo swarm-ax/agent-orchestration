@@ -36,6 +36,15 @@ class TestCommandApi(_OrchCliFixture):
         self.assertLessEqual(len(stdout.encode("utf-8")), 16_384)
         return json.loads(stdout)
 
+    def test_parser_help_is_non_writing(self):
+        request = {"jsonrpc": "2.0", "id": 1, "method": "mutate",
+                   "params": {"command": "log", "argv": ["--repo", "o/r", "--help"]}}
+        result = orch.command_dispatcher().dispatch(request)["result"]
+        self.assertEqual(result["status"], 0)
+        self.assertIn("usage:", result["stdout"])
+        self.assertIs(result["writes"], False)
+        self.assertEqual(self.rows(), [])
+
     def test_board_budget(self):
         expected = [f"plan-{i:03d}" for i in range(100)]
         for name in expected:

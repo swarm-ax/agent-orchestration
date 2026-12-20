@@ -1,5 +1,6 @@
 """Reviewer report instructions and import diagnostics."""
 
+import json
 import unittest
 
 from tests._isolation import isolate_module
@@ -8,9 +9,41 @@ from tests.test_land_receipts import ReceiptFixture
 
 setUpModule = isolate_module
 policy = orch._sibling_module("orch_review_policy")
+report_parser = orch._sibling_module("orch_review_report")
+
+
+def parse_report(path, items=None):
+    return report_parser.review_report_result(
+        str(path), orch._review_rounds._review_finding_counts, policy.REVIEW_RESULTS, policy.REVIEW_FINDING_CLASSES,
+        policy.REVIEW_NONBLOCKING_CLASSES, policy.REVIEW_CAP_BLOCKING_CLASSES, items=items,
+        parse_items=orch._sibling_module("orch_review_adjudicate").parse_items,
+    )
 
 
 class ReviewReportContract(ReceiptFixture, unittest.TestCase):
+    def test_clean_zero_findings_counts_with_or_without_items(self):
+        report = self.root / "report.txt"
+        for findings in ("none", "None", "NONE", ""):
+            for items_header in ("", "\nITEMS:"):
+                with self.subTest(findings=findings, items_header=items_header):
+                    report.write_text(f"VERDICT: clean\nFINDINGS: {findings}{items_header}", encoding="utf-8")
+                    items = []
+                    self.assertEqual(parse_report(report, items), ("clean", {}, []))
+                    self.assertEqual(items, [])
+
+    def test_clean_none_records_round_in_one_call(self):
+        report = self.root / "report.txt"
+        report.write_text("VERDICT: clean\nFINDINGS: none\n", encoding="utf-8")
+        output = self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
+                          "--run-id", "zero-findings", "--from-report", str(report), "--evidence", "checks:green",
+                          "--implementer", "engine-a", "--reviewer", "pool-b:engine-b@high", *self.range)
+        self.assertEqual(output.splitlines()[-1], "action: review complete")
+        rounds = [row for row in map(json.loads, self.ledger.read_text(encoding="utf-8").splitlines())
+                  if row["event"] == "review-round"]
+        self.assertEqual(len(rounds), 1)
+        self.assertEqual(rounds[0]["result"], "clean")
+        self.assertEqual(rounds[0].get("finding_classes", {}), {})
+
     def test_reviewer_select_and_brief_emit_the_same_contract(self):
         contract = [
             "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
@@ -38,15 +71,21 @@ class ReviewReportContract(ReceiptFixture, unittest.TestCase):
             ("VERDICT: wrong", "use VERDICT:", "findings"),
             ("VERDICT: regression\nFINDINGS: typo=1", "CLASS=COUNT", "regression"),
             ("VERDICT: design-gap\nFINDINGS: other=-1", "CLASS=COUNT", "design-gap"),
-            ("VERDICT: clean\nFINDINGS: none", "CLASS=COUNT", "clean"),
+            ("VERDICT: clean\nFINDINGS: none foo=1", "CLASS=COUNT", "clean"),
+            ("VERDICT: clean\nFINDINGS: none-invalid", "CLASS=COUNT", "clean"),
+            ("VERDICT: clean\nFINDINGS: -", "CLASS=COUNT", "clean"),
+            ("VERDICT: clean\nFINDINGS: 0", "CLASS=COUNT", "clean"),
             ("VERDICT: clean\nFINDINGS: security=1", "conflicts with blocking", "findings"),
             ("VERDICT: clean\nFINDINGS: other=1", "with only", "clean"),
             ("VERDICT: findings", "include FINDINGS:", "findings"),
+            *((f"VERDICT: {verdict}\nFINDINGS: {value}", f"for VERDICT: {verdict}", verdict)
+              for verdict in policy.REVIEW_RESULTS if verdict != "clean" for value in ("none", "")),
             ("VERDICT: findings\nFINDINGS: blocking=1", "needs a blocking class", "findings"),
             ("VERDICT: clean\nVERDICT: findings", "use one VERDICT:", "clean"),
             ("VERDICT: clean\nFINDINGS:\nFINDINGS:", "use one FINDINGS:", "clean"),
             ("VERDICT: clean\nITEMS missing colon", "use ITEMS:", "clean"),
             ("VERDICT: clean\nITEMS: malformed", "ITEMS:", "clean"),
+            ("VERDICT: clean\nFINDINGS: none\nITEMS: F1:other", "other=1 expected 0", "clean"),
             ("VERDICT: clean\nUNEXECUTED missing colon", "use UNEXECUTED:", "clean"),
             ("VERDICT: clean\nUNEXECUTED: check, check", "distinct, nonempty", "clean"),
             ("VERDICT: findings\nFINDINGS: blocking=bad", "non-negative counts", "findings"),
@@ -66,12 +105,10 @@ class ReviewReportContract(ReceiptFixture, unittest.TestCase):
                 self.assertEqual(headers[0], f"VERDICT: {verdict}")
                 fields = headers[1].removeprefix("FINDINGS: ").split()
                 self.assertEqual(tuple(field.split("=")[0] for field in fields), policy.REVIEW_FINDING_CLASSES)
+                if diagnostic.startswith(("for VERDICT:", "include FINDINGS:")):
+                    self.assertIn(headers[1], lines[-1])
                 report.write_text("\n".join(headers), encoding="utf-8")
-                rounds = orch._review_rounds
-                result, _, _ = orch._sibling_module("orch_review_report").review_report_result(
-                    str(report), rounds._review_finding_counts, policy.REVIEW_RESULTS, policy.REVIEW_FINDING_CLASSES,
-                    policy.REVIEW_NONBLOCKING_CLASSES, policy.REVIEW_CAP_BLOCKING_CLASSES,
-                )
+                result, _, _ = parse_report(report)
                 self.assertEqual(result, verdict)
         if self.ledger.exists():
             self.assertNotIn('"event": "review-round"', self.ledger.read_text(encoding="utf-8"))

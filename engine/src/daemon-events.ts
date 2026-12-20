@@ -45,11 +45,13 @@ function publicLabel(value: string) {
 function routing(params: unknown): Invalidation {
   if (!record(params) || typeof params.command !== "string") return { kind: "mutate", repo: null };
   const argv: unknown[] = Array.isArray(params.argv) ? params.argv : [];
-  function label(flag: string) {
+  function label(...flags: string[]) {
     let result: string | undefined;
     for (const [i, arg] of argv.entries()) {
       if (arg === "--") break;
       if (typeof arg !== "string") continue;
+      const flag = flags.find((name) => arg === name || arg.startsWith(name + "="));
+      if (flag === undefined) continue;
       const value =
         arg === flag
           ? argv[i + 1]
@@ -69,7 +71,8 @@ function routing(params: unknown): Invalidation {
   const ref = label("--ref");
   return {
     kind: params.command,
-    repo: label("--repo") ?? null,
+    // Advisory label: clients requiring all invalidations should omit the repo filter.
+    repo: label("--repo", "--repo-name") ?? null,
     ...(ref === undefined ? {} : { ref }),
   };
 }
@@ -214,7 +217,8 @@ export class EventBus {
         item.method !== "mutate" ||
         !isRpcResponse(result) ||
         result.id !== item.id ||
-        !("result" in result)
+        !("result" in result) ||
+        (record(result.result) && "writes" in result.result && result.result.writes === false)
       )
         continue;
       this.publish(routing(item.params));

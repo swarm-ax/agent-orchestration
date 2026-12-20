@@ -27,3 +27,5 @@ export type {
   FetchAction,
   PreflightError,
 } from "./auto-heal.ts";
+export { executeAutoHealFetch, runPipe } from "./runner.ts";
+export type { PipeJournal, PipeJournalState, PipeOptions } from "./runner.ts";

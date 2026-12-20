@@ -203,7 +203,10 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
                 self.ledger.unlink(missing_ok=True)
                 report.write_text(f"VERDICT: findings\nFINDINGS: {classes} false-pass=0\n")
                 out = self.cli("review-round", *options)
-                self.assertIn(f"group {followups} follow-up finding(s)", out)
+                if followups:
+                    self.assertIn(f"group {followups} follow-up finding(s)", out)
+                else:
+                    self.assertNotIn("follow-up finding(s)", out)
                 self.assertIn(f"add {risks} line(s) to Accepted risk", out)
                 self.assertIn("then run orch.py land-check", out)
 
@@ -261,7 +264,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
             with self.subTest(run=run):
                 self.ledger.unlink(missing_ok=True)
                 out = self.cli("review-round", *options, "--run-id", run, *flags)
-                self.assertIn("group 2 follow-up finding(s) by cause; search topic issue; otherwise file one issue per verifiable cause; add 1 line(s) to Accepted risk", out)
+                self.assertIn("group 2 follow-up finding(s) by cause; search topic issue; use canonical issue for P0–P2 or gate gaps; otherwise file one issue per verifiable cause; add 1 line(s) to Accepted risk", out)
 
     def test_report_warns_about_mixed_severities_and_classes(self):
         report = self.root / "review.txt"
