@@ -93,6 +93,15 @@ def rebased_resolution(core, repo_dir, old, current):
     first, second = facts
     if first.base == second.base or counts[0] != counts[1]:
         return False
+    rc, shared_base = observation.git("merge-base", "--all", first.base, second.base)
+    if rc > 1:
+        return observation.unknown("shared base history", first.base, second.base)
+    if rc or shared_base.strip() not in (first.base, second.base):
+        return False
+    # A historical full review can resolve an equivalent patch recorded on a newer base.
+    reverse = shared_base.strip() == second.base
+    if reverse:
+        first, second = second, first
     rc, common = observation.git("merge-base", "--all", first.head, second.base)
     if rc > 1:
         return observation.unknown("shared base history", first.head, second.base)
@@ -101,7 +110,7 @@ def rebased_resolution(core, repo_dir, old, current):
     replay = observation.replay(first, second)
     if isinstance(replay, v.Unavailable):
         return replay
-    if not replay.forward or replay.conflict:
+    if not replay.forward or replay.conflict or (reverse and replay.tree != second.tree):
         return False
     rc, summary = _range_diff(observation.git, old, current)
     if rc:

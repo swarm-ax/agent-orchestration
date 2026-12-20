@@ -59,7 +59,7 @@ def validate_review_evidence(core, effective, n, rows, explicit, repo_dir, catal
             if effective["scope"] == "range-diff":
                 keys = [core._runs.key(run) for run in explicit]
                 priors = {core._runs.key(row["run_id"]): row for row in earlier
-                          if core._review_rounds._resolution_target(core, row)}
+                          if row.get("base") != effective["base"] and core._review_rounds._resolution_target(core, row)}
                 if all(key in priors for key in keys):
                     inputs = core._sibling_module("orch_review_inputs")
                     raise ValueError(inputs.rebased_resolution_action(
