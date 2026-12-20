@@ -78,13 +78,14 @@ TOOL_RE = re.compile(
 # Generic tool execution errors also cover bad arguments and unavailable local tools.
 # Require a capability rejection before contributing evidence to quarantine.
 _UNSUPPORTED_CAPABILITY = re.compile(
-    r"^(?:(?:this|the) )?model does not support "
-    r"(?P<capability>tool use|tool calling|reasoning effort|service tier)[.!]?$", _I,
+    r"\bmodel does not support "
+    r"(?P<capability>tool use|tool calling|reasoning effort|service tier)\b", _I,
 )
 _CAPABILITY_ERRORS = {
     "unsupported_tool_use": "tool_use", "unsupported_reasoning_effort": "effort",
     "unsupported_service_tier": "service_tier",
 }
+_CAPABILITY_ERROR_CODE = re.compile(r"\b(?:" + "|".join(_CAPABILITY_ERRORS) + r")\b", _I)
 _CAPABILITY_NAMES = {
     "tool use": "tool_use", "tool calling": "tool_use",
     "reasoning effort": "effort", "service tier": "service_tier",
@@ -207,9 +208,11 @@ def _failure_evidence(core, message, text):
 def _capability_failure(cls, text):
     if cls not in ("tool", "unknown") or AUTH_RE.search(text):
         return None
-    if match := _UNSUPPORTED_CAPABILITY.fullmatch(text):
+    if match := _UNSUPPORTED_CAPABILITY.search(text):
         return _CAPABILITY_NAMES[match["capability"].casefold()]
-    return _CAPABILITY_ERRORS.get(text.casefold())
+    if match := _CAPABILITY_ERROR_CODE.search(text):
+        return _CAPABILITY_ERRORS[match[0].casefold()]
+    return None
 
 
 def _refusal_options(core, assets, repo_dir):
@@ -482,8 +485,9 @@ def failure_cmd(core, a):
         if write_friction:
             if core._CURRENT_HARNESS:
                 row["harness"] = core._CURRENT_HARNESS
-            if provider and provider.isprintable() and provider.strip().casefold() not in ("", "unknown", "unverified"):
-                row.update(provider=provider, provider_instance=core._pool_id(assets, provider))
+            provider_id = (provider or "").strip()
+            if provider_id.isprintable() and provider_id.casefold() not in ("", "unknown", "unverified"):
+                row.update(provider=provider_id, provider_instance=core._pool_id(assets, provider_id))
             if field := _capability_failure(cls, text):
                 row["capability_field"] = field
             core._append_ledger(ledger_path, row, dedup_keys=("event", "repo", "ref", "error_hash"))

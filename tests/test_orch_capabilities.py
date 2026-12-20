@@ -240,7 +240,10 @@ class LiveCapabilityTests(unittest.TestCase):
                      "--provider", "pool-a", "--model", "engine-a")
             self.assert_attributed(self.rows("friction")[-1])
 
-        messages = ("quota exceeded", "ECONNRESET", "tool error: invalid argument",
+        messages = ("quota exceeded: unsupported_service_tier",
+                    "ECONNRESET: This model does not support tool use",
+                    "tool_use_error: invalid argument",
+                    "HTTP 401: This model does not support tool use",
                     "user requested documentation and style changes")
         for index in range(10):
             for offset, message in enumerate(messages):
@@ -248,6 +251,22 @@ class LiveCapabilityTests(unittest.TestCase):
         self.assertEqual(CAP.capability_state(self.rows("friction")), {})
         self.assert_model_views()
         for index in range(10):
-            failure(index, "This model does not support tool use")
+            failure(index, "tool_use_error: This model does not support tool use")
         self.assertEqual(set(CAP.capability_state(self.rows("friction"))), {("t3", "pool-a", "tool_use")})
         self.assert_model_views("tool_use")
+
+    def test_failure_attributes_wrapped_capability_errors(self):
+        cases = (
+            ("harness error: unsupported_reasoning_effort", "tool", "effort"),
+            ("HTTP 400: This model does not support tool calling", "unknown", "tool_use"),
+            ('HTTP 400: {"error": {"code": "unsupported_service_tier"}}', "unknown", "service_tier"),
+            ("This model does not support reasoning effort 'xhigh'", "unknown", "effort"),
+        )
+        for index, (message, failure_class, field) in enumerate(cases):
+            with self.subTest(message=message):
+                self.cli("failure", message, "--ref", f"item-{index}", "--role", "implementer",
+                         "--provider", " pool-a ", "--model", "engine-a")
+                row = self.rows("friction")[-1]
+                self.assertEqual(row.get("capability_field"), field)
+                self.assertEqual(row["failure_class"], failure_class)
+                self.assert_attributed(row)
