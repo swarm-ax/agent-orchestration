@@ -195,3 +195,36 @@ class HistoricalCoverage(ReceiptFixture, unittest.TestCase):
 
     def test_unbroken_source_carries(self):
         self.check_source(None)
+
+    def check_uncontained_target_base_row(self, result):
+        from tools import behaviour
+        self.review_limit(4)
+        self.scope()
+        self.record("a1", self.head)
+        self.git("commit", "--amend", "-m", "Equivalent rewrite")
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        old = f"{self.base}..{self.head}"
+        self.base, self.head = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head, separate_fix=False)
+        self.range = ["--base", self.base, "--head", self.head]
+        self.git("checkout", "-q", "--detach", self.base)
+        (self.checkout / "sibling.txt").write_text("uncontained branch\n")
+        self.git("add", "sibling.txt")
+        self.git("commit", "-qm", "Sibling change")
+        other = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", self.head)
+        flags = ["--finding-class", "security"] if result == "findings" else []
+        self.record("other", other, *flags, result=result, base=self.base)
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref, *self.range,
+                 "--run-id", "c", "--result", "clean", "--evidence", "checks:green", "--rebase-from", old,
+                 "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high", rc=1)
+        self.land(rc=3)
+
+    def test_uncontained_target_base_finding_breaks_carry(self):
+        self.check_uncontained_target_base_row("findings")
+
+    def test_uncontained_target_base_clean_breaks_carry(self):
+        self.check_uncontained_target_base_row("clean")

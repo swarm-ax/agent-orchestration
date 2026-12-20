@@ -154,9 +154,10 @@ def _range_diff_prerequisites(core, old, current, earlier, repo_dir, catalog, au
     ready = []
     if not merge and earlier:
         source = earlier[-1][1]
+        ignore_carry = _strict_prefix_of(core, repo_dir, current) if old[0] != current[0] else None
         reviews, _, _ = _review_target(
             core, command_args, repo_dir, earlier, options, *old, rebase_errors={}, repo=source["repo"],
-            ref=source["ref"], qualify_fix=qualify_fix, historical=True, chain=chain,
+            ref=source["ref"], qualify_fix=qualify_fix, historical=True, chain=chain, ignore_carry=ignore_carry,
         )
         # Late findings inherited from older ranges still hold landing on the new head.
         ready, blocked = _review_decisions(core, reviews, options)
@@ -335,7 +336,7 @@ def _landing_review(core, a, repo_dir, rows, options, *, allow_empty=False, loca
 
 def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_errors, repo, ref,
                    qualify_fix, fixed_repo=False, local_tip=None, local_remote=None, rebase_author=None,
-                   chain=None, historical=False):
+                   chain=None, historical=False, ignore_carry=None):
     """Evaluate a committed range, preserving ledger round numbers across rejected receipts."""
     merge_review = core._sibling_module("orch_merge_review")
     bound = [(n, row) for n, row in numbered if row.get("base")]
@@ -385,6 +386,7 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
 
     matching, exact, equivalent_ranges, text_ranges, last_range, invalid_match = _matching_review_ranges(
         core, bound, (base, head), rebase_errors, matches_range, text_only_delta, merge_ranges, options,
+        ignore_carry=ignore_carry,
     )
 
     def merge_prefix(row):
@@ -409,10 +411,11 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
     )
 
 
-def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, text_only_delta, merge_ranges, options):
+def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, text_only_delta, merge_ranges, options,
+                            *, ignore_carry=None):
     merge_heads = {sha for _, sha in merge_ranges}
     matching, exact, equivalent_ranges = [], [], set()
-    carried = None if merge_ranges else _ordered_coverage(target, bound, matches_range, rebase_errors)
+    carried = None if merge_ranges else _ordered_coverage(target, bound, matches_range, rebase_errors, ignore=ignore_carry)
     text_ranges = set()
     last_range = invalid_match = None
     for n, row in bound:
@@ -443,7 +446,30 @@ def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, t
     return matching, exact, equivalent_ranges, text_ranges, last_range, invalid_match
 
 
-def _ordered_coverage(target, bound, matches_range, errors):
+def _strict_prefix_of(core, repo_dir, current):
+    current_commits = None
+
+    def commits(base, head):
+        if not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (base, head)) or base == head:
+            return None
+        rc, output = core._git(repo_dir, "--no-replace-objects", "rev-list", f"{base}..{head}")
+        return frozenset(output.split()) if rc == 0 else None
+
+    def contained(examined):
+        nonlocal current_commits
+        if examined[0] != current[0] or examined[1] == current[1]:
+            return False
+        source = commits(*examined)
+        if not source:
+            return False
+        if current_commits is None:
+            current_commits = commits(*current) or frozenset()
+        return source < current_commits
+
+    return contained
+
+
+def _ordered_coverage(target, bound, matches_range, errors, *, ignore=None):
     """Trace automatic carry backwards. Exact receipts and historical findings stand independently."""
     carried = set()
     cursor = target
@@ -452,6 +478,8 @@ def _ordered_coverage(target, bound, matches_range, errors):
             continue
         examined = row["base"], row.get("head")
         if not matches_range(examined, cursor):
+            if ignore and ignore(examined):
+                continue
             break
         carried.add(n)
         cursor = examined
