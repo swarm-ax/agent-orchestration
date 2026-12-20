@@ -8,6 +8,7 @@ import { decodeEnvelopeV1 } from "../tooling/decode-envelope.ts";
 import { pythonJson, type Json } from "../tooling/parity/json.ts";
 import { envelopeByteBudget, isEventV1, isRpcResponse } from "./contracts.ts";
 import { encodePage } from "./encode-page.ts";
+import { computeOverSeverityEb, DISPOSITION_WEIGHTS } from "./state-store/entry.ts";
 
 function isJson(value: unknown): value is Json {
   if (
@@ -244,5 +245,28 @@ void test("selection-math-v1 complementarity and surplus oracle cases are self-c
     assert.ok(winner !== undefined, c.id);
     assert.equal(winner.id, c.expected.winner_id, c.id);
     assert.equal(eligible.length > 0, c.expected.promoted, `${c.id}.promoted`);
+  }
+});
+
+void test("reviewer over-severity matches the shrinkage, clustering and audit vectors", () => {
+  for (const { id, input, expected } of selectionMath.reviewer_overseverity_eb.cases) {
+    const prSummaries =
+      input.pr_summaries ??
+      input.pr_clusters.map(({ weight, rounds }) => {
+        let weightedScore = 0;
+        let confidence = 0;
+        for (const round of rounds) {
+          const disposition =
+            round.audit_status === "overturned" ? "overturned" : round.disposition;
+          assert.ok(Object.hasOwn(DISPOSITION_WEIGHTS, disposition));
+          const { z, w } = DISPOSITION_WEIGHTS[disposition as keyof typeof DISPOSITION_WEIGHTS];
+          confidence += round.weight * w;
+          weightedScore += round.weight * w * z;
+        }
+        return { zBar: weightedScore / confidence, weight };
+      });
+    const actual = computeOverSeverityEb({ prSummaries, mu0: input.mu0, kappa0: input.kappa0 });
+    assertNear(actual.nEff, expected.n_eff, `${id}.nEff`);
+    assertNear(actual.osiHat, expected.osi_hat, `${id}.osiHat`);
   }
 });
