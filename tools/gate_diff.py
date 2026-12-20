@@ -572,8 +572,15 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
         return rows
 
 
-def behaviour_scenario(root, name, *, invoke=None):
+def behaviour_scenarios(root, *, invoke=None):
+    name = "rebased-resolves"
     path = root / STORIES / (name + ".json")
+    if not path.is_file():
+        return []
+    return [(name, behaviour_scenario(root, path, invoke=invoke))]
+
+
+def behaviour_scenario(root, path, *, invoke=None):
     story = json.loads(path.read_text(encoding="utf-8"))
     rows = replay_story(root, root, story, invoke=invoke)
     for i, (event, decision) in enumerate(zip(story["events"], rows, strict=True), 1):

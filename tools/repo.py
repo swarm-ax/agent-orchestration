@@ -161,9 +161,9 @@ def cmd_behaviour(args, out=print, *, cli=None):
 
     try:
         if not args.live:
-            from .gate_diff import behaviour_scenario
+            from .gate_diff import behaviour_scenarios
 
-            results = behaviour.replay(root, cli, gate_story=lambda name: behaviour_scenario(root, name, invoke=cli))
+            results = behaviour.replay(root, cli, gate_replay=behaviour_scenarios)
             results.append(("queue-safe-release", release_queue_scenario()))
             results.append(("suite-cpu-warning", suite_cpu_warning_scenario()))
             from .npm_bootstrap import DEFAULT_MANIFEST, load_npm_manifest
