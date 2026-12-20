@@ -30,6 +30,7 @@ import {
 import { workerProcess } from "./daemon-worker.ts";
 import { sqliteCode } from "./projection/sqlite.ts";
 
+type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
 
 type Respond = (
@@ -46,7 +47,7 @@ function responder(
   worker: ReturnType<typeof workerProcess>,
   lanePool: LanePool,
   timer: NodeJS.Timeout,
-  events: EventBus,
+  { events, services }: Pick<ListenArgs, "events" | "services">,
   dispatch: (line: string, batch: unknown, signal?: AbortSignal) => Promise<string>,
 ): Respond {
   return async (line, context, skew = false, request = frame(line), signal, budget, socketCwd) => {
@@ -89,6 +90,7 @@ function responder(
         worker_pid: worker.child.pid,
         worker_alive: worker.alive(),
         lane2_workers: lanePool.workerCount,
+        services: request.method === "daemon.health" ? services.status() : undefined,
         fallbacks:
           request.method === "daemon.health"
             ? existsSync(counter)
@@ -142,6 +144,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     httpPort,
   );
   const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
+  const { DaemonRuntimeServices } = await import("./daemon-runtime-services.ts");
   const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
   const path = socketPath();
   const lock = new DatabaseSync(path + ".lock.sqlite");
@@ -172,6 +175,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
       idle,
       runtime,
       events,
+      services: new DaemonRuntimeServices(undefined, process.env.AO_DAEMON_STATE_STORE),
       config,
       port,
       lane2MaxWorkers,
@@ -244,6 +248,7 @@ type ListenArgs = {
   idle: number;
   runtime: string;
   events: EventBus;
+  services: RuntimeServices;
   config: { delay: number; durable: boolean };
   port?: number | undefined;
   lane2MaxWorkers: number;
@@ -303,6 +308,7 @@ async function listen(args: ListenArgs): Promise<number> {
     }
   } finally {
     stop();
+    args.services.close();
     process.off("uncaughtException", uncaught);
     process.off("SIGHUP", stop);
     process.off("SIGTERM", stop);
@@ -318,8 +324,9 @@ async function runServer(
   clients: Set<Socket>,
   stop: () => void,
   signal: AbortSignal,
-  { path, idle, runtime, events, port }: ListenArgs,
+  args: ListenArgs,
 ) {
+  const { path, idle, runtime, port } = args;
   let pending = 0;
   const timer = setTimeout(() => {
     if (pending === 0) stop();
@@ -344,7 +351,7 @@ async function runServer(
     stop();
     return false;
   }
-  const respond = responder(path, dispatcher, lanePool, timer, events, dispatch);
+  const respond = responder(path, dispatcher, lanePool, timer, args, dispatch);
   server.on("connection", (socket) => {
     clients.add(socket);
     socket.once("close", () => clients.delete(socket));

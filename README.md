@@ -16,6 +16,8 @@ Works in multi-provider harnesses and inside single-provider harnesses. Models a
 
 ## Install
 
+The GitHub adapter requires authenticated GitHub CLI `gh >= 2.48` for `gh api --paginate --slurp`. `orch.py` also works without `gh` for non-GitHub workflows.
+
 Use the current [Node.js LTS](https://nodejs.org/en/about/previous-releases) for the installer, which itself needs Node.js 22.20 or later ([`skills`](https://github.com/vercel-labs/skills)).
 
 ```bash

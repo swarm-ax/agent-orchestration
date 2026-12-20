@@ -35,6 +35,10 @@ def reject_interpreter(event, args):
     if event in {"subprocess.Popen", "os.posix_spawn", "os.exec", "os.system", "os.fork", "os.forkpty"}:
         if event == "subprocess.Popen" and args[0] == "git":
             return
+        if (event in {"subprocess.Popen", "os.posix_spawn"} and isinstance(args[0], str)
+                and os.path.basename(args[0]) == "gh" and len(args) > 1
+                and list(args[1][1:]) == ["--version"]):
+            return
         print("unexpected process:", event, args[:1], file=sys.stderr, flush=True)
         os._exit(97)
 sys.addaudithook(reject_interpreter)

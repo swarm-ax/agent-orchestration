@@ -1,5 +1,17 @@
 # Orchestrator changelog
 
+## 0.128.0
+
+- Require GitHub CLI 2.48 or later for the GitHub adapter and warn about older installations in `orch.py check`.
+- Give each daemon shared singleflight, burst shaping, wakeup coalescing, and ambient probe services. Report aggregate counters in daemon health and support optional persistent ETags and effort ceilings via `AO_DAEMON_STATE_STORE` (a SQLite path in a private directory).
+- Add standalone reviewer over-severity scoring, warm delta rotation advice, sampled shadow audits, and sequential adjudication abuse detection.
+
+## 0.127.0
+
+- Show seven-day issue inflow, outflow, net change, and the open total per repository on the board, with a priority breakdown when available. During reconciliation, cache the forge snapshot and advise coordinators when net inflow grows on consecutive days.
+- Remove the temporary swarmready#566 idempotency mismatch workaround now that @swarm-ax/swarmready-tools@0.6.0 excludes actor from the put fingerprint. Real mismatches report `evidence: store command failed (exit N)` without writing a receipt.
+- Accept optional pull request body text during landing preflight so existing clean reviews count toward landing.
+
 ## 0.126.0
 
 - Import optional review items, block CI failures, and audit evidence-backed finding dispositions through landing.
