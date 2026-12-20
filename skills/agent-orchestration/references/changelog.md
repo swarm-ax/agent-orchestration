@@ -1,5 +1,10 @@
 # Orchestrator changelog
 
+## 0.126.0
+
+- Import optional review items, block CI failures, and audit evidence-backed finding dispositions through landing.
+- Warn and continue when repository policy JSON contains undeclared option keys. Set an optional minimum skill version to hold landing, review, and dispatch until the installation is updated.
+
 ## 0.125.0
 
 - Add engine CLI commands for compact rule lookup and version differences, review packs and sieve checks, and dry-run pipeline validation.
