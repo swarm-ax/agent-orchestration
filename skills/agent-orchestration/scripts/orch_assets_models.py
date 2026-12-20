@@ -73,8 +73,9 @@ def _catalog_model_resolver(catalog):
         for key in _model_keys(mid, model):
             spellings.setdefault(key, {})[mid] = model
 
-    def resolve(raw, *, allow_prefixes=True):
-        for spelling in model_spellings(raw) if allow_prefixes else (raw.strip(),):
+    def resolve(raw, *, allow_prefixes=True, strip=True):
+        candidates = model_spellings(raw) if allow_prefixes else ((raw.strip(),) if strip else (raw,))
+        for spelling in candidates:
             if spelling in exact:
                 return exact[spelling], False
             matches = spellings.get(norm(spelling))
@@ -260,7 +261,7 @@ def resolve_implementer(catalog, impl_id):
     and suffixed `@ effort` as select prints it. Longer candidates win, so a slash model id beats its last segment."""
     resolve = _catalog_model_resolver(catalog)
     for spelling in implementer_spellings(impl_id):
-        model, ambiguous = resolve(spelling, allow_prefixes=False)
+        model, ambiguous = resolve(spelling, allow_prefixes=False, strip=False)
         if model or ambiguous:
             return model
     return None

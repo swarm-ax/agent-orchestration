@@ -279,6 +279,25 @@ class TestLedgerQualityHistory(unittest.TestCase):
             "ok: 2 combination(s) for role implementer",
         ])
 
+    def test_history_by_preserves_distinct_suffix_resolved_routes(self):
+        cat = os.path.join(self.dir, "routes.yaml")
+        _write(cat, "index_versions: {aa: 1}\nemergency_efforts: [max]\nmodels:\n"
+                    "  - {id: 'alpha:beta', name: Alpha Tag, family: x, cost: normal, rating: rated, source: aa, scores: {high: 80}}\n"
+                    "  - {id: 'alpha/beta', name: Alpha Path, family: x, cost: normal, rating: rated, source: aa, scores: {high: 80}}\n")
+        self.seed(
+            {"event": "select", "ref": "PR-1", "role": "orchestrator", "provider": "pool",
+             "model": "alpha:beta", "effort": "high", "effective": "pool:tenant/alpha:beta@high"},
+            {"event": "select", "ref": "PR-2", "role": "orchestrator", "provider": "pool",
+             "model": "alpha/beta", "effort": "high", "effective": "pool:tenant:alpha/beta@high"},
+        )
+        rc, lines = self.by(role="orchestrator", catalog=cat)
+        self.assertEqual(rc, 0, lines)
+        self.assertEqual(lines, [
+            "pool:tenant/alpha:beta@high: 1 item(s); rework n/a; findings avg n/a; unflagged avg n/a; escalations 0; cost normal",
+            "pool:tenant:alpha/beta@high: 1 item(s); rework n/a; findings avg n/a; unflagged avg n/a; escalations 0; cost normal",
+            "ok: 2 combination(s) for role orchestrator",
+        ])
+
 
 class TestLedgerLegacyHistory(unittest.TestCase):
     NOW = "2026-11-20T21:00:00Z"

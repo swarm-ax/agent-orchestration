@@ -291,6 +291,145 @@ class ReviewModelAliases(ReceiptFixture, unittest.TestCase):
                 self.assertEqual(rebase_rows[0].get("old_base"), self.base)
                 self.assertEqual(rebase_rows[0].get("old_head"), self.head)
 
+    def test_space_after_prefix_keeps_ambiguous_match_closed(self):
+        from tests.test_behaviour import INPUTS
+
+        models_mod = orch._sibling_module("orch_review_models")
+        historical_id = "vendor: qwen2_5-coder"
+        underscore_entry = {"id": "qwen2_5-coder", "family": "other"}
+        dashed_entry = {"id": "qwen2-5-coder", "family": "other"}
+        colliding = {"models": [underscore_entry, dashed_entry]}
+        row = {"event": "implementation", "model": historical_id, "family": "other",
+               "provider": "pool-a", "effort": "high"}
+        self.assertIsNone(models_mod.receipt_author_model(orch, colliding, historical_id))
+        self.assertIsNone(models_mod.receipt_model(orch, colliding, row))
+
+        signal, ref = self._setup_attested_repo()
+        self.policy.write_text(
+            f'- Repo-name: example\n'
+            f'- Review-signal: {signal}\n'
+            f'- Review-options: {{"cross_family_high_risk": true}}\n'
+        )
+        self.git("add", "-A")
+        self.git("commit", "-qm", "policy-space")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        (self.checkout / "change-space.txt").write_text("space\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "change-space")
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+
+        base_text = (INPUTS / "catalog.yaml").read_text()
+        later_cat = self.root / "later-space.yaml"
+        later_cat.write_text(base_text)
+        self.catalog = later_cat
+        self.add_models(underscore_entry, dashed_entry)
+        later_cat = self.catalog
+
+        self.ledger.unlink(missing_ok=True)
+        self.cli("log", "--event", "select", "--repo-dir", str(self.checkout), "--repo", "example",
+                 "--ref", ref, "--role", "implementer", "--complexity", "standard", "--risk", "high",
+                 "--provider", "pool-a", "--model", "qwen2_5-coder", "--effort", "high",
+                 "--requested", "pool-a:qwen2_5-coder@high", "--effective", "pool-a:qwen2_5-coder@high")
+        self.cli("log", "--event", "select", "--repo-dir", str(self.checkout), "--repo", "example",
+                 "--ref", ref, "--role", "reviewer", "--complexity", "standard", "--risk", "high",
+                 "--provider", "pool-b", "--model", "engine-b", "--effort", "high",
+                 "--requested", "pool-b:engine-b@high", "--effective", "pool-b:engine-b@high")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", ref,
+                 "--author", "pool-a:qwen2_5-coder@high", "--author-role", "implementer")
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        rows[-1]["model"] = historical_id
+        self.ledger.write_text("".join(json.dumps(item) + "\n" for item in rows))
+
+        self.review_as("qwen2_5-coder", "engine-b", run_id="run-space")
+        attestation = self.root / "signal-space.json"
+        forge = self.root / "forge-space.json"
+        receipt = self.root / "receipt-space.json"
+        receipt.unlink(missing_ok=True)
+        attestation.write_text(json.dumps(dict(
+            signal=signal, run_id="run-space", author_run_id="run-space", provider="pool-b",
+            model="engine-b", head=self.head, posted_by="reviewer", target=ref)))
+        forge.write_text(json.dumps(dict(
+            repo="forge.example/team/example", target=ref, base=self.base, base_ref="main", head=self.head)))
+        args = _Args(repo=str(self.checkout), ref=ref, target=ref, risk="high", forge_state=str(forge),
+                     attestation=str(attestation), write_receipt=str(receipt), receipt=None,
+                     operation=None, adapter=None, merge_method=None, base=None, head=None, now=None,
+                     available=None, full=False, repo_name=None, clear_followup=None, entry=None,
+                     catalog=str(self.catalog), assets=self.env["AGENT_ORCHESTRATION_ASSETS"],
+                     ledger=str(self.ledger))
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(orch.land_check_cmd(args), 3)
+        self.assertFalse(receipt.exists())
+
+        self.git("checkout", "-q", "-B", "main-space", self.base)
+        (self.checkout / "upstream-space.txt").write_text("upstream\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "upstream-space")
+        new_base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", new_base)
+        self.git("checkout", "-q", "-B", "rebased-space", new_base)
+        self.git("cherry-pick", self.head)
+        new_head = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", new_base, "--ref", ref,
+                 "--author", "pool-a:qwen2_5-coder@high", "--author-role", "implementer")
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        rows[-1]["model"] = historical_id
+        self.ledger.write_text("".join(json.dumps(item) + "\n" for item in rows))
+        before_ledger = self.ledger.read_text()
+
+        self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", ref,
+                 "--base", new_base, "--head", new_head,
+                 "--rebase-from", f"{self.base}..{self.head}",
+                 "--result", "clean", "--evidence", "checks:green",
+                 "--run-id", "rebase-space", "--implementer", "qwen2_5-coder",
+                 "--reviewer", "pool-b:engine-b@high", rc=1)
+        self.assertEqual(self.ledger.read_text(), before_ledger)
+
+    def test_range_diff_author_uses_single_validated_model(self):
+        from tests.test_behaviour import INPUTS
+
+        base_text = (INPUTS / "catalog.yaml").read_text()
+        self.catalog = self.root / "cat-engine-dot.yaml"
+        self.catalog.write_text(base_text)
+        self.add_models({"id": "engine.2", "family": "family-a"},
+                        {"id": "engine_2", "family": "family-a"})
+        self.ledger.unlink(missing_ok=True)
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine.2@high", "--author-role", "implementer")
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        rows[-1]["model"] = "ENGINE.2"
+        self.ledger.write_text("".join(json.dumps(item) + "\n" for item in rows))
+        self.review_as("engine.2", "engine-b", run_id="run-dot")
+
+        self.git("checkout", "-q", "-B", "main-dot", self.base)
+        (self.checkout / "upstream-dot.txt").write_text("upstream\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "upstream-dot")
+        new_base = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", new_base)
+        self.git("checkout", "-q", "-B", "rebased-dot", new_base)
+        self.git("cherry-pick", self.head)
+        new_head = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", new_base, "--ref", self.ref,
+                 "--author", "pool-a:engine.2@high", "--author-role", "implementer")
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        rows[-1]["model"] = "ENGINE.2"
+        self.ledger.write_text("".join(json.dumps(item) + "\n" for item in rows))
+
+        out = self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
+                       "--base", new_base, "--head", new_head,
+                       "--rebase-from", f"{self.base}..{self.head}",
+                       "--result", "clean", "--evidence", "checks:green",
+                       "--run-id", "rebase-dot", "--implementer", "engine.2",
+                       "--reviewer", "pool-b:engine-b@high", rc=0)
+        self.assertIn("action: review complete", out)
+        rebase_rows = [json.loads(line) for line in self.ledger.read_text().splitlines()
+                       if json.loads(line).get("event") == "review-round"
+                       and json.loads(line).get("run_id") == "rebase-dot"]
+        self.assertEqual(len(rebase_rows), 1)
+        self.assertEqual(rebase_rows[0].get("scope"), "range-diff")
+
     def test_attested_receipts_roundtrip_verbatim_and_read_legacy_norm(self):
         self.add_models(
             {"id": "qwen2_5-coder", "name": "Qwen 2.5 Coder", "family": "qwen"},

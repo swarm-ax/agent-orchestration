@@ -421,7 +421,7 @@ def _canon_pme(val, catalog, key=False, allow_unknown=False):
         else:
             canon_mid = model["id"]
     elif resolve(mid)[0]:
-        canon_mid = norm(mid) if key else mid  # Preserve the vendor route in dispatch and attestation records.
+        canon_mid = mid  # Preserve the vendor route in dispatch and attestation records.
     else:
         canon_mid = norm(mid) if key else (mid if ("/" in mid or ":" in mid) else norm(mid))
     return f"{norm(prov) if key else prov}:{canon_mid}@{eff}"

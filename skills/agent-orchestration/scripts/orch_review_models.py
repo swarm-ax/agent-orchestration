@@ -126,7 +126,7 @@ def _is_ambiguous_fallback(core, catalog, name):
     for spelling in assets_models.implementer_spellings(name):
         if norm_ambiguous(catalog, spelling):
             return True
-        model, ambiguous = resolve(spelling, allow_prefixes=False)
+        model, ambiguous = resolve(spelling, allow_prefixes=False, strip=False)
         if model or ambiguous:
             return ambiguous
     return False
