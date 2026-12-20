@@ -1,0 +1,423 @@
+"""I/O adapter for shadow scope projection, strict ledger reading, and view assembly."""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+import os
+
+
+_BLOCKING_RESULTS = frozenset(("findings", "blocking", "blocked", "fail", "failed", "redesign"))
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeProjectionBundle:
+    """Immutable bundle of shadow snapshot, boundary, count view, and permission view."""
+
+    snapshot: object
+    boundary: object
+    count_view: object
+    permission_view: object
+    fetch_remotes: tuple[str, ...]
+    transfers: object
+
+
+def load_scope_modules(core):
+    """Load the pure shadow sibling modules into a ScopeModules container."""
+    scope_mod = core._sibling_module("orch_gate_identity_scope")
+    return scope_mod.ScopeModules(
+        contract=core._sibling_module("orch_gate_contract"),
+        kind=core._sibling_module("orch_gate_identity_kind"),
+        locality=core._sibling_module("orch_gate_identity_locality"),
+        moves=core._sibling_module("orch_gate_identity_moves"),
+        edges=core._sibling_module("orch_gate_identity_edges"),
+        plan_edges=core._sibling_module("orch_gate_identity_plan_edges"),
+        issue_edges=core._sibling_module("orch_gate_identity_issue_edges"),
+        runs=core._sibling_module("orch_gate_identity_runs"),
+        views=core._sibling_module("orch_gate_identity_views"),
+    )
+
+
+def read_scope_rows(core, ledger_path: str) -> tuple[tuple[int, dict], ...]:
+    """Read every ledger row strictly; corrupt/non-dict JSON raises ValueError, unreadable raises PermissionError."""
+    if not isinstance(ledger_path, str) or not ledger_path:
+        raise ValueError("ledger_path must be a non-empty string")
+    entries: list[tuple[int, dict]] = []
+    for pos, row in core._ledger.backend(ledger_path).iter_entries(strict=True, validate=True):
+        if not isinstance(row, dict):
+            raise ValueError(f"malformed ledger row at position {pos}: expected JSON object")
+        entries.append((pos, row))
+    return tuple(entries)
+
+
+def _normalize_fetch_remotes(core, repo_dir: str | None, fetch_remotes: Sequence[str] | None) -> tuple[str, ...]:
+    """Read effective fetch remotes only when fetch_remotes is None (never re-fetch on empty ())."""
+    moves = core._sibling_module("orch_gate_identity_moves")
+    if fetch_remotes is not None:
+        normalized: list[str] = []
+        for raw in fetch_remotes:
+            norm = moves.normalize_repo_endpoint(raw)
+            if norm and norm not in normalized:
+                normalized.append(norm)
+        return tuple(sorted(normalized))
+    if not repo_dir:
+        return ()
+    loc_io = core._sibling_module("orch_identity_locality_io")
+    return loc_io.read_effective_fetch_remotes(core, repo_dir)
+
+
+def _resolve_request_identity(core, raw_ref: str, project: str | None, remotes: tuple[str, ...], *, explicit_checkout: bool):
+    """Resolve input identity matching parser semantics: hostless owner/path needs explicit checkout."""
+    claim = core._refs._claim(core, raw_ref.strip()) if isinstance(raw_ref, str) and raw_ref.strip() else None
+    named = bool(claim and "/" in claim[0])
+    qualified = bool(claim and ("://" in raw_ref or core._refs._qualified(claim[0])))
+    allowed_remotes = remotes if (named and (explicit_checkout or qualified)) else ()
+    return core._refs._resolve_input(raw_ref.strip(), claim, project, allowed_remotes)
+
+
+def derive_request_row(
+    core,
+    raw_ref: str,
+    *,
+    project: str | None = None,
+    fetch_remotes: Sequence[str] | None = (),
+    explicit_checkout: bool = True,
+    position: int | None = None,
+):
+    """Derive an immutable contract Row for a request ref without mutating active state."""
+    remotes = _normalize_fetch_remotes(core, None, fetch_remotes if fetch_remotes is not None else ())
+    fact = _resolve_request_identity(core, raw_ref, project, remotes, explicit_checkout=explicit_checkout)
+    row_dict = {"repo": project, "ref": core._clean_ref(raw_ref) if raw_ref else "", "ref_identity": fact}
+    return core._refs.source_row(core, row_dict, raw=raw_ref, position=position)
+
+
+def _is_blocking_row(row: dict) -> bool:
+    if row.get("blocking") is True:
+        return True
+    result = row.get("result")
+    if isinstance(result, str) and result.lower() in _BLOCKING_RESULTS:
+        return True
+    findings = row.get("findings")
+    return isinstance(findings, list) and bool(findings)
+
+
+def _is_eligible_review_row(row: dict) -> bool:
+    if row.get("event") != "review-round":
+        return False
+    if row.get("result") != "clean":
+        return False
+    return row.get("dirty") is not True and not _is_blocking_row(row)
+
+
+def _has_original_repo_proof(core, row: dict, decoded_raw, corrected_key) -> bool:
+    """Require original independent repository proof before applying a correction (a1b3c-spec.md:161)."""
+    if not (isinstance(decoded_raw, tuple) and len(decoded_raw) == 3 and decoded_raw[0] == "unknown"):
+        return False
+    if not (isinstance(corrected_key, tuple) and len(corrected_key) == 3 and corrected_key[0] in ("pr", "issue")):
+        return False
+    fact = row.get("ref_identity")
+    if not isinstance(fact, dict) or type(fact.get("version")) is not int or fact["version"] != 1:
+        return False
+    if fact.get("kind") == "unverified":
+        return False
+    auth, repo_path, proof = fact.get("authority"), fact.get("repo_path"), fact.get("proof")
+    if not (isinstance(auth, str) and auth and isinstance(repo_path, str) and repo_path and isinstance(proof, dict)):
+        return False
+    orig_repo = f"{auth}/{repo_path}"
+    fetch_val = proof.get("fetch")
+    if not isinstance(fetch_val, str) or not fetch_val or fetch_val != orig_repo or decoded_raw[1] != orig_repo:
+        return False
+    fold = str.lower if orig_repo.startswith("github.com/") else str
+    return fold(corrected_key[1]) == fold(orig_repo) and corrected_key[2] == decoded_raw[2]
+
+
+def _apply_corrected_kind(c, derived, corrected_key, *, position: int, digest: str):
+    """Propagate validated correction kind onto derivation when source stayed Failed(UNVERIFIED)."""
+    d = getattr(derived, "derivation", None)
+    if (d is None or not isinstance(corrected_key, tuple) or len(corrected_key) != 3
+            or not (isinstance(d.kind, c.Failed) and d.kind.code is c.DerivationFailure.UNVERIFIED)):
+        return derived
+    domain, location, item_id = corrected_key
+    if not (isinstance(d.item, c.Valid) and str(d.item.value) == item_id):
+        return derived
+    if domain in ("pr", "issue"):
+        if not (isinstance(d.authority, c.Valid) and isinstance(d.path, c.Valid)
+                and f"{d.authority.value}/{d.path.value}" == location):
+            return derived
+        corr_src = c.Source("correction", position, digest)
+        return replace(derived, derivation=replace(d, kind=c.Valid(domain, corr_src)))
+    if domain == "local":
+        if not (isinstance(d.namespace, c.Valid) and str(d.namespace.value) == location):
+            return derived
+        corr_src = c.Source("correction", position, digest)
+        return replace(derived, derivation=replace(d, kind=c.Valid("local", corr_src)))
+    return derived
+
+
+def build_scope_entry(core, position: int, row: dict, *, corrections=None):
+    """Convert one raw ledger dict into an immutable ScopeEntry with its original digest."""
+    c = core._sibling_module("orch_gate_contract")
+    scope_mod = core._sibling_module("orch_gate_identity_scope")
+    loc_io = core._sibling_module("orch_identity_locality_io")
+    corr_mod = core._sibling_module("orch_identity_corrections")
+
+    digest = corr_mod.digest(row)
+    decoded_raw = core._refs._decode(core, row)
+    effective_key = decoded_raw
+    upgraded_by_correction = False
+    if corrections and core._refs.uncertain_key(decoded_raw):
+        corrected_key = corr_mod.corrected(row, decoded_raw, corrections)
+        if corrected_key is None:
+            effective_key = None
+        elif corrected_key != decoded_raw and _has_original_repo_proof(core, row, decoded_raw, corrected_key):
+            effective_key = corrected_key
+            upgraded_by_correction = True
+    derived = core._refs.source_row(core, row, position=position, digest=digest, decode=lambda: effective_key)
+    if upgraded_by_correction:
+        derived = _apply_corrected_kind(c, derived, effective_key, position=position, digest=digest)
+    commits = loc_io.extract_row_commits(row)
+    raw_ref = row.get("ref") if isinstance(row.get("ref"), str) else None
+    project = row.get("repo") if isinstance(row.get("repo"), str) and row.get("repo").strip() else None
+    base = row.get("base") if isinstance(row.get("base"), str) else None
+    head = row.get("head") if isinstance(row.get("head"), str) else None
+    run_id = row.get("run_id") if isinstance(row.get("run_id"), str) else None
+    worker_run = row.get("worker_run") if isinstance(row.get("worker_run"), str) else None
+    amendment_of = row.get("amendment_of") if isinstance(row.get("amendment_of"), str) else None
+    attempt_key = row.get("cycle") if isinstance(row.get("cycle"), str) else (
+        row.get("selection") if isinstance(row.get("selection"), str) else None
+    )
+    patch_id = row.get("patch_id") if isinstance(row.get("patch_id"), str) else None
+    preserved_from = row.get("preserved_from") if isinstance(row.get("preserved_from"), str) else None
+    cap_decision = row.get("cap_decision") if isinstance(row.get("cap_decision"), str) else (
+        row.get("decision") if row.get("event") == "review-cap" and isinstance(row.get("decision"), str) else None
+    )
+    result = row.get("result") if isinstance(row.get("result"), str) else None
+    checkout_id = None
+    if isinstance(row.get("ref_identity"), dict):
+        proof = row["ref_identity"].get("proof")
+        if isinstance(proof, dict) and isinstance(proof.get("fetch"), str):
+            checkout_id = proof["fetch"]
+
+    return scope_mod.ScopeEntry(
+        row=derived,
+        position=position,
+        digest=digest,
+        event=row.get("event") if isinstance(row.get("event"), str) else "unknown",
+        raw_ref=raw_ref,
+        project=project,
+        checkout_identity=checkout_id,
+        commits=commits,
+        base=base,
+        head=head,
+        run_id=run_id,
+        worker_run=worker_run,
+        amendment_of=amendment_of,
+        attempt_key=attempt_key,
+        parent_row_id=amendment_of,
+        patch_id=patch_id,
+        preserved_from=preserved_from,
+        cap_decision=cap_decision,
+        result=result,
+        blocking=_is_blocking_row(row),
+        eligible_review=_is_eligible_review_row(row),
+        has_pin=bool(row.get("pin") or row.get("pinned")),
+        has_disputed_authorship=bool(row.get("disputed_authorship")),
+        has_other_obligation=bool(row.get("obligation")),
+        metadata={"dirty": True} if row.get("dirty") is True else {},
+    )
+
+
+def _gather_evidence_with_remotes(
+    core,
+    repo_dir: str | None,
+    *,
+    raw_assets,
+    raw_rows: Sequence[dict],
+    fetch_remotes: tuple[str, ...],
+    base_tip: str | None = None,
+    lineage_commits: frozenset[str] = frozenset(),
+    scoped_relations: frozenset[tuple[str, str]] = frozenset(),
+):
+    """Build LocalityEvidence using pre-resolved fetch_remotes (never re-invoking fetch_repositories)."""
+    loc = core._sibling_module("orch_gate_identity_locality")
+    loc_io = core._sibling_module("orch_identity_locality_io")
+    assets = core._asset_view(raw_assets) if raw_assets is not None else {}
+    aliases = core._repo_aliases(assets) if assets else {}
+    commits = {sha for row in raw_rows for sha in loc_io.extract_row_commits(row)}
+    present = loc_io.batch_check_present_commits(repo_dir, commits) if repo_dir else frozenset()
+    if repo_dir:
+        history = loc_io.read_committed_repo_name_history(core, repo_dir, base_tip=base_tip, aliases=aliases)
+    else:
+        history = loc_io.CommittedRepoHistory(None, frozenset(), frozenset())
+    authoritative: list[str] = []
+    if history.current_authoritative:
+        authoritative.append(history.current_authoritative)
+        for alias, target in sorted(aliases.items()):
+            if target == history.current_authoritative and alias not in authoritative:
+                authoritative.append(alias)
+    return loc.LocalityEvidence(
+        aliases=tuple(sorted(aliases.items())),
+        checkout_identities=fetch_remotes,
+        present_commits=present,
+        lineage_commits=frozenset(lineage_commits),
+        declared_repo_history=history.committed_names,
+        scoped_relations=frozenset(scoped_relations),
+        authoritative_projects=tuple(sorted(set(authoritative))),
+    )
+
+
+def project_ledger_scope(
+    core,
+    *,
+    raw_ref: str,
+    repo_name: str | None = None,
+    repo_dir: str | None = None,
+    explicit_checkout: bool = True,
+    ledger_path: str | None = None,
+    raw_rows: Sequence[tuple[int, dict]] | Sequence[dict] | None = None,
+    raw_assets: Mapping | None = None,
+    assets_path: str | None = None,
+    reader: str = "scope",
+    operation: str = "review",
+    base: str | None = None,
+    head: str | None = None,
+    base_tip: str | None = None,
+    fetch_remotes: Sequence[str] | None = None,
+    d1a=None,
+    explicit_ref=None,
+    target: str | None = None,
+    proven_domain=None,
+    owner_consumer: str | None = None,
+    plan_same_checkout: bool = True,
+    plan_lineage=(),
+    plan_binding=None,
+    linked_issue_live_links: Sequence[str] | None = None,
+    linked_issue_live_source: str | None = None,
+    linked_issue_consumer: str = "evidence",
+    lineage_commits: frozenset[str] = frozenset(),
+    scoped_relations: frozenset[tuple[str, str]] = frozenset(),
+    spend_limit: int = 2,
+    round_counting: str = "patch",
+    is_unnamed_manual_land_or_plan: bool = False,
+    require_implementation: bool = True,
+    legacy_scoped_hit: Callable[[object], bool] | None = None,
+    current_decisions: Mapping[str, str] | None = None,
+    catalog: str = "catalog.yaml",
+    load_corrections: bool = True,
+) -> ScopeProjectionBundle:
+    """Strictly read ledger + assets + git facts and project immutable shadow scope and views."""
+    scope_mod = core._sibling_module("orch_gate_identity_scope")
+    views_mod = core._sibling_module("orch_gate_identity_views")
+    loc_io = core._sibling_module("orch_identity_locality_io")
+    edges_mod = core._sibling_module("orch_gate_identity_edges")
+    modules = load_scope_modules(core)
+
+    loaded_assets = raw_assets
+    if loaded_assets is None and assets_path and os.path.exists(assets_path):
+        loaded_assets = core._sibling_module("orch_assets").load_file(assets_path)
+    assets_view = core._asset_view(loaded_assets) if loaded_assets is not None else {}
+    aliases = core._repo_aliases(assets_view) if assets_view else {}
+
+    if raw_rows is None:
+        if ledger_path is None:
+            indexed_rows: tuple[tuple[int, dict], ...] = ()
+        else:
+            indexed_rows = read_scope_rows(core, ledger_path)
+    else:
+        parsed_rows: list[tuple[int, dict]] = []
+        for idx, item in enumerate(raw_rows):
+            if isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], dict):
+                parsed_rows.append((item[0], item[1]))
+            elif isinstance(item, dict):
+                parsed_rows.append((idx, item))
+            else:
+                raise ValueError(f"malformed raw row at index {idx}: expected dict or (pos, dict)")
+        indexed_rows = tuple(parsed_rows)
+
+    corrections = {}
+    if load_corrections and indexed_rows:
+        stream_for_bindings = tuple((idx, row) for idx, (_, row) in enumerate(indexed_rows))
+        corrections = core._sibling_module("orch_identity_corrections").bindings(
+            core, stream_for_bindings, aliases=aliases,
+        )
+
+    eff_remotes = _normalize_fetch_remotes(core, repo_dir, fetch_remotes)
+    req_row = derive_request_row(
+        core, raw_ref, project=repo_name, fetch_remotes=eff_remotes,
+        explicit_checkout=explicit_checkout, position=len(indexed_rows),
+    )
+    scope_entries = tuple(
+        build_scope_entry(core, pos, row, corrections=corrections)
+        for pos, row in indexed_rows
+        if row.get("event") != "identity-correction"
+    )
+    evidence = _gather_evidence_with_remotes(
+        core, repo_dir, raw_assets=loaded_assets, raw_rows=[r for _, r in indexed_rows],
+        fetch_remotes=eff_remotes, base_tip=base_tip,
+        lineage_commits=lineage_commits, scoped_relations=scoped_relations,
+    )
+    transfers = (
+        loc_io.read_base_repo_transfers(core, loaded_assets)
+        if loaded_assets is not None
+        else modules.moves.TransferMapResult(valid=True, transfers=(), errors=())
+    )
+    safe_reader = views_mod.sanitize_diagnostic_fields(reader, None, None, "same", "ok")[0]
+    owner_val = (
+        edges_mod.validate_legacy_item_refs(core, loaded_assets, aliases=aliases, reader=safe_reader)
+        if loaded_assets is not None and owner_consumer is not None
+        else None
+    )
+
+    request = scope_mod.ScopeRequest(
+        row=req_row,
+        raw_ref=raw_ref,
+        project=repo_name,
+        checkout_identity=eff_remotes[0] if len(eff_remotes) == 1 else None,
+        supplied_base=base,
+        supplied_head=head,
+        operation=operation,
+        is_unnamed_manual_land_or_plan=is_unnamed_manual_land_or_plan,
+        require_implementation=require_implementation,
+        d1a=d1a,
+        explicit_ref=explicit_ref,
+        target=target,
+    )
+    options = scope_mod.ScopeOptions(
+        reader=safe_reader,
+        aliases=aliases,
+        proven_domain=proven_domain,
+        locality_evidence=evidence,
+        transfers=transfers,
+        effective_fetch_remotes=eff_remotes,
+        owner_validation=owner_val,
+        owner_consumer=owner_consumer,
+        plan_same_checkout=plan_same_checkout,
+        plan_lineage=plan_lineage,
+        plan_binding=plan_binding,
+        linked_issue_live_links=tuple(linked_issue_live_links) if linked_issue_live_links is not None else None,
+        linked_issue_live_source=linked_issue_live_source,
+        linked_issue_consumer=linked_issue_consumer,
+        spend_limit=spend_limit,
+        round_counting=round_counting,
+        repo_dir=repo_dir or "checkout",
+        ledger=ledger_path or "ledger.jsonl",
+        catalog=catalog,
+        assets_path=assets_path or "assets.yaml",
+        current_decisions=current_decisions or {},
+    )
+    snapshot = scope_mod.project_scope(modules, request, scope_entries, options)
+    boundary = scope_mod.ScopeBoundary(snapshot, modules)
+    count_view = views_mod.build_count_view(
+        snapshot, runs_mod=modules.runs, legacy_scoped_hit=legacy_scoped_hit,
+        round_counting=round_counting, spend_limit=spend_limit,
+    )
+    permission_view = views_mod.build_permission_view(
+        snapshot, count_view=count_view, runs_mod=modules.runs,
+        legacy_scoped_hit=legacy_scoped_hit, round_counting=round_counting, spend_limit=spend_limit,
+    )
+    return ScopeProjectionBundle(
+        snapshot=snapshot,
+        boundary=boundary,
+        count_view=count_view,
+        permission_view=permission_view,
+        fetch_remotes=eff_remotes,
+        transfers=transfers,
+    )
