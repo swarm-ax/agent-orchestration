@@ -365,6 +365,23 @@ def _pace_aware_advisory(core, advisory_prefix, rows, prior_rows, prior_over, do
     return None
 
 
+def _capability_advisory(core, ctx, history, rows, lines):
+    harness = core._CURRENT_HARNESS
+    if not harness or history is None or not rows:
+        return
+    path, ledger_rows = history
+    strata = {(harness, row["provider"]) for row in rows}
+    capabilities = core._sibling_module("orch_capabilities")
+    try:
+        state = capabilities.quarantines(core, path, as_of=ctx.now, entries=ledger_rows(), strata=strata)
+    except (OSError, UnicodeError):
+        return
+    if state:
+        winner = rows[0]["provider"]
+        key = min(state, key=lambda key: (key[1] != winner, key))
+        lines.append(f"advisory: {state[key]['advisory']}")
+
+
 def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_primary=False, prefer_family=None,
                     task_floor=None, task_tier=None, history=None, lines=None, demote_handbacks=False, measured_cost=False,
                     detail=None, discovery=None, **eligibility):
@@ -500,6 +517,7 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
     if key is not None and any(sum(row["adjustment"]) != 0 for row in rows):
         _rank_evidence_bands(rows, key, order, _pacing_tie_margin(core, assets))
     fit, applied = _finish_ranking(core, ctx, history, rows, lines, key, order, measured_cost, detail)
+    _capability_advisory(core, ctx, history, rows, lines)
     if prior_rows and order != "discovery":
         if pace_advisory := _pace_aware_advisory(
             core, quota_pacing.ADVISORY_PREFIX, rows, prior_rows, prior_over, downshifted_map, key, order,

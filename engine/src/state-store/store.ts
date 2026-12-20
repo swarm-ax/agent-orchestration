@@ -1,9 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 
 import {
-  STATE_STORE_META_DDL,
   STATE_STORE_SCHEMA_DDL,
   STATE_STORE_SCHEMA_VERSION,
+  STATE_STORE_V2_DDL,
 } from "./schema.ts";
 
 const MIN_SQLITE_VERSION = 3051003;
@@ -32,8 +32,8 @@ export class SchemaVersionError extends Error {
   readonly found: number;
   readonly expected: number;
 
-  constructor(found: number, expected: number) {
-    super(`Unsupported state-store schema version ${found}; expected ${expected}`);
+  constructor(found: number, expected: number, detail?: string) {
+    super(detail ?? `Unsupported state-store schema version ${found}; expected ${expected}`);
     this.name = "SchemaVersionError";
     this.found = found;
     this.expected = expected;
@@ -111,12 +111,52 @@ function assertSqliteVersion(db: DatabaseSync): void {
     throw new Error(`SQLite 3.51.3 or newer required (found ${raw || "unknown"})`);
 }
 
-function assertSchemaVersion(db: DatabaseSync): void {
-  const row = db.prepare("SELECT schema_version FROM meta WHERE singleton = 1").get();
-  if (row === undefined) throw new Error("State-store metadata row is missing");
-  const version = readInt(row.schema_version, "schema_version");
-  if (version !== STATE_STORE_SCHEMA_VERSION)
-    throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
+function readSchemaVersion(db: DatabaseSync): number {
+  const meta = db
+    .prepare("SELECT type FROM sqlite_master WHERE name = 'meta' COLLATE NOCASE")
+    .get();
+  if (meta === undefined) throw missingMetadata(db);
+  const invalidMeta = () =>
+    new SchemaVersionError(
+      Number.NaN,
+      STATE_STORE_SCHEMA_VERSION,
+      "Invalid state-store metadata table",
+    );
+  if (meta.type !== "table") throw invalidMeta();
+
+  let rows;
+  try {
+    const query = db.prepare("SELECT singleton, schema_version FROM meta LIMIT 2");
+    query.setReadBigInts(true);
+    rows = query.all();
+  } catch (error) {
+    if (sqliteCode(error) !== 1) throw error;
+    throw invalidMeta();
+  }
+  const row = rows[0];
+  if (row === undefined) throw missingMetadata(db);
+  if (rows.length !== 1 || row.singleton !== 1n) throw invalidMeta();
+  const version = row.schema_version;
+  if (typeof version === "bigint" && version >= MIN_SAFE_BIGINT && version <= MAX_SAFE_BIGINT)
+    return Number(version);
+  throw new SchemaVersionError(
+    typeof version === "number" ? version : Number.NaN,
+    STATE_STORE_SCHEMA_VERSION,
+  );
+}
+
+function missingMetadata(db: DatabaseSync): SchemaVersionError {
+  const tables = db
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta' AND substr(name, 1, 7) != 'sqlite_' ORDER BY name",
+    )
+    .all()
+    .map((row) => readText(row.name, "name"));
+  return new SchemaVersionError(
+    Number.NaN,
+    STATE_STORE_SCHEMA_VERSION,
+    `State-store metadata row is missing (tables: ${tables.join(", ")})`,
+  );
 }
 
 function rollbackQuietly(db: DatabaseSync): void {
@@ -141,26 +181,27 @@ function assertNotThenable(value: unknown): void {
 function initializeSchema(db: DatabaseSync, nowMs: number): void {
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.exec(STATE_STORE_META_DDL);
-    const existing = db.prepare("SELECT schema_version FROM meta WHERE singleton = 1").get();
-    if (existing === undefined) {
-      const existingTable = db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta' AND substr(name, 1, 7) != 'sqlite_' LIMIT 1",
-        )
-        .get();
-      if (existingTable !== undefined)
-        throw new Error(
-          `State-store metadata row is missing while existing table "${String(existingTable.name)}" is present`,
-        );
+    const existingTable = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE (type = 'table' OR name = 'meta' COLLATE NOCASE) AND substr(name, 1, 7) != 'sqlite_' LIMIT 1",
+      )
+      .get();
+    if (existingTable === undefined) {
       db.exec(STATE_STORE_SCHEMA_DDL);
       db.prepare(
         "INSERT INTO meta(singleton, schema_version, created_at_ms, updated_at_ms) VALUES (1, ?, ?, ?)",
       ).run(STATE_STORE_SCHEMA_VERSION, nowMs, nowMs);
     } else {
-      const version = readInt(existing.schema_version, "schema_version");
-      if (version !== STATE_STORE_SCHEMA_VERSION)
+      const version = readSchemaVersion(db);
+      if (version === 1) {
+        db.exec(STATE_STORE_V2_DDL);
+        db.prepare("UPDATE meta SET schema_version = ?, updated_at_ms = ? WHERE singleton = 1").run(
+          STATE_STORE_SCHEMA_VERSION,
+          nowMs,
+        );
+      } else if (version !== STATE_STORE_SCHEMA_VERSION) {
         throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
+      }
     }
     db.exec("COMMIT");
   } catch (error) {
@@ -240,7 +281,9 @@ export function openStateReader(
     const journalMode = db.prepare("PRAGMA journal_mode").get()?.journal_mode;
     if (journalMode !== "wal")
       throw new Error(`State reader requires WAL mode (got journal_mode=${String(journalMode)})`);
-    assertSchemaVersion(db);
+    const version = readSchemaVersion(db);
+    if (version !== STATE_STORE_SCHEMA_VERSION)
+      throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
   } catch (error) {
     db.close();
     throw error;

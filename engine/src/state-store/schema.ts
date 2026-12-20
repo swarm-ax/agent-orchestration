@@ -1,4 +1,4 @@
-export const STATE_STORE_SCHEMA_VERSION = 1;
+export const STATE_STORE_SCHEMA_VERSION = 2;
 
 export const STATE_STORE_META_DDL = `
 CREATE TABLE IF NOT EXISTS meta(
@@ -6,6 +6,58 @@ CREATE TABLE IF NOT EXISTS meta(
   schema_version INTEGER NOT NULL,
   created_at_ms INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
+);`;
+
+export const STATE_STORE_V2_DDL = `
+CREATE TABLE IF NOT EXISTS review_adjudications(repo TEXT NOT NULL,
+  ref_key TEXT NOT NULL,
+  round_run_id TEXT NOT NULL,
+  finding_id TEXT NOT NULL,
+  original_class TEXT NOT NULL,
+  adjudicated_class TEXT NOT NULL CHECK(adjudicated_class IN ('follow-up', 'accepted-risk', 'blocking')),
+  reason_code TEXT NOT NULL,
+  evidence_ref TEXT,
+  evidence_sha TEXT,
+  note TEXT NOT NULL,
+  actor_role TEXT NOT NULL CHECK(actor_role IN ('orchestrator', 'owner', 'tie-breaker')),
+  actor_run_id TEXT NOT NULL,
+  actor_model TEXT,
+  fencing_token INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 1,
+  conflict_flag INTEGER NOT NULL DEFAULT 0,
+  audit_status TEXT NOT NULL DEFAULT 'none' CHECK(audit_status IN ('none', 'queued', 'upheld', 'overturned')),
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY(repo, ref_key, round_run_id, finding_id)
+);
+CREATE INDEX IF NOT EXISTS idx_review_adj_ref
+  ON review_adjudications(repo, ref_key, updated_at_ms);
+CREATE INDEX IF NOT EXISTS idx_review_adj_audit
+  ON review_adjudications(audit_status, updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS reviewer_calibration_rollup(
+  model_id TEXT NOT NULL,
+  stratum_key TEXT NOT NULL,
+  snapshot_epoch TEXT NOT NULL,
+  eff_pr_weight REAL NOT NULL DEFAULT 0.0,
+  overseverity_num REAL NOT NULL DEFAULT 0.0,
+  confirmed_hard_num REAL NOT NULL DEFAULT 0.0,
+  other_block_num REAL NOT NULL DEFAULT 0.0,
+  e_process_value REAL NOT NULL DEFAULT 1.0,
+  last_event_ms INTEGER NOT NULL,
+  PRIMARY KEY(model_id, stratum_key)
+);
+
+CREATE TABLE IF NOT EXISTS orchestrator_adjudication_rollup(
+  actor_model TEXT NOT NULL,
+  finding_tier TEXT NOT NULL CHECK(finding_tier IN ('hard', 'soft')),
+  total_opportunities REAL NOT NULL DEFAULT 0.0,
+  downgraded_count REAL NOT NULL DEFAULT 0.0,
+  audited_count INTEGER NOT NULL DEFAULT 0,
+  confirmed_misses INTEGER NOT NULL DEFAULT 0,
+  e_process_abuse REAL NOT NULL DEFAULT 1.0,
+  last_event_ms INTEGER NOT NULL,
+  PRIMARY KEY(actor_model, finding_tier)
 );`;
 
 export const STATE_STORE_SCHEMA_DDL = `
@@ -99,4 +151,5 @@ CREATE TABLE IF NOT EXISTS rollup_cursors(
   stream_name TEXT PRIMARY KEY,
   last_seq INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
-);`;
+);
+${STATE_STORE_V2_DDL}`;

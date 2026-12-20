@@ -185,6 +185,19 @@ def _probe(core, a, ap, cache_home=None, unsaved=False):
     for line in core._refresh_approvals(ap, catalog, now, bind_resets=True, preserve_fast=preserve_fast, observed=observed):
         emit(line)
     report()
+    if core._opt_bool(a, "capabilities"):
+        ledger = core._opt_str(a, "ledger") or core.def_ledger(cache_home or ap)
+        capabilities = core._sibling_module("orch_capabilities")
+        try:
+            state = capabilities.quarantines(core, ledger, as_of=now)
+        except (OSError, UnicodeError):
+            print("advisory: restore read access to the ledger and rerun probe --capabilities")
+        else:
+            for line in core._capped([
+                f"advisory: {entry['advisory']} ({entry['clean_streak']}/{capabilities.CLEAN_TO_CLEAR} consecutive verified checks)"
+                for _, entry in sorted(state.items())
+            ]):
+                print(line)
     updated_assets = core._observe_followups(ap, core._assets_at(ap), now)
     avail_str = core._opt_str(a, "available")
     avail = [x.strip() for x in avail_str.split(",") if x.strip()] if avail_str else None

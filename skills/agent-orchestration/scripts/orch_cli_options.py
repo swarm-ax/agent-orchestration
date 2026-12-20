@@ -27,8 +27,11 @@ def _dispatch_arguments(core, parser, *, standalone):
 def _check_and_probe_options(core, n, p):
     if n == "check":
         p.add_argument("--lockfile")
-        p.add_argument("--available")
+        p.add_argument("--available", metavar="PAIRS|@FILE", help="provider:model pairs or @discovery.json")
+        p.add_argument("--previous-discovery", metavar="FILE", help="compare @FILE with an earlier JSON capture")
     if n == "probe":
+        p.add_argument("--capabilities", action="store_true", help="show active capability quarantines")
+        p.add_argument("--ledger", metavar="FILE", help="ledger for capability evidence")
         p.add_argument("--init", action="store_true", help="create assets.yaml when it is missing")
         p.add_argument("--provider")
         p.add_argument("--low-threshold", type=float)

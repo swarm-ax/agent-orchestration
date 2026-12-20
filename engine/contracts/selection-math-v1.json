@@ -287,5 +287,134 @@
         }
       }
     ]
+  },
+  "reviewer_overseverity_eb": {
+    "formula": "n_eff = sum(weight); osi_hat = (kappa0 * mu0 + sum(weight * zBar)) / (kappa0 + n_eff)",
+    "cases": [
+      {
+        "id": "low_n_delta",
+        "input": {
+          "pr_summaries": [
+            {
+              "zBar": 0.55,
+              "weight": 3
+            }
+          ],
+          "mu0": 0.15,
+          "kappa0": 8
+        },
+        "expected": {
+          "n_eff": 3,
+          "osi_hat": 0.2590909090909091
+        }
+      },
+      {
+        "id": "high_risk_accurate",
+        "input": {
+          "pr_summaries": [
+            {
+              "zBar": 0.05,
+              "weight": 10
+            }
+          ],
+          "mu0": 0.15,
+          "kappa0": 8
+        },
+        "expected": {
+          "n_eff": 10,
+          "osi_hat": 0.09444444444444444
+        }
+      },
+      {
+        "id": "sustained_overstrict_delta",
+        "input": {
+          "pr_summaries": [
+            {
+              "zBar": 0.55,
+              "weight": 12
+            }
+          ],
+          "mu0": 0.15,
+          "kappa0": 8
+        },
+        "expected": {
+          "n_eff": 12,
+          "osi_hat": 0.39
+        }
+      },
+      {
+        "id": "severely_overstrict_delta",
+        "input": {
+          "pr_summaries": [
+            {
+              "zBar": 0.65,
+              "weight": 20
+            }
+          ],
+          "mu0": 0.15,
+          "kappa0": 8
+        },
+        "expected": {
+          "n_eff": 20,
+          "osi_hat": 0.5071428571428571
+        }
+      },
+      {
+        "id": "cluster_before_audit",
+        "input": {
+          "mu0": 0.15,
+          "kappa0": 8,
+          "pr_clusters": [
+            {
+              "weight": 1,
+              "rounds": [
+                {
+                  "weight": 0.5,
+                  "disposition": "orch_accepted_risk",
+                  "audit_status": "none"
+                },
+                {
+                  "weight": 0.5,
+                  "disposition": "confirmed",
+                  "audit_status": "none"
+                }
+              ]
+            }
+          ]
+        },
+        "expected": {
+          "n_eff": 1,
+          "osi_hat": 0.175
+        }
+      },
+      {
+        "id": "cluster_after_overturned",
+        "input": {
+          "mu0": 0.15,
+          "kappa0": 8,
+          "pr_clusters": [
+            {
+              "weight": 1,
+              "rounds": [
+                {
+                  "weight": 0.5,
+                  "disposition": "orch_accepted_risk",
+                  "audit_status": "overturned"
+                },
+                {
+                  "weight": 0.5,
+                  "disposition": "confirmed",
+                  "audit_status": "none"
+                }
+              ]
+            }
+          ]
+        },
+        "expected": {
+          "n_eff": 1,
+          "osi_hat": 0.13333333333333333
+        }
+      }
+    ]
   }
 }

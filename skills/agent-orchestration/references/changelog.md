@@ -1,5 +1,12 @@
 # Orchestrator changelog
 
+## 0.122.0
+
+- Record numeric and boolean task features and distinct quota exclusion counts on selection receipts.
+- Inspect active capability quarantines with `probe --capabilities`, compare discovery captures with `check --available @discovery.json --previous-discovery FILE`, and surface quarantine advisories during selection (Part of #541).
+- Use typed VersionFacts for ordinary reviews, replay from the normalized historical merge base (#819), and ignore checkout_head telemetry in decisions.
+- Verify review carry across rebases, pin final reviews to explicit ranges and require fresh approval when the landing target moves.
+
 ## 0.121.0
 
 - Record explicit model and effort overrides with a reason in selection receipts while enforcing eligibility and existing approval grants. Keep automatic orchestrator effort defaults within the over-pace guard and show the earliest known quota reset when no T4 offer can dispatch.
