@@ -8,6 +8,7 @@ import type { TestContext } from "node:test";
 
 import { validContext } from "../src/daemon-frames.ts";
 import { interpreter } from "../src/daemon-path.ts";
+import { socketTempPrefix } from "./socket-temp.ts";
 
 function copyCheckout(dir: string, retries = 3): string {
   try {
@@ -47,7 +48,7 @@ export function isolate(
     port?: string,
   ) => ChildProcessByStdio<null, Readable, Readable> & { errors: string };
 } {
-  const dir = mkdtempSync("/tmp/ao-test-");
+  const dir = mkdtempSync(socketTempPrefix("ao-test-"));
   const env = process.env;
   process.env = {
     ...env,

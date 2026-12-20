@@ -1,7 +1,13 @@
 name: TypeScript
 on:
+  push:
+    branches: [main]
   merge_group:
   pull_request:
+
+concurrency:
+  group: typescript-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -22,7 +28,7 @@ jobs:
         # Paths below are repo-relative; the job default is engine/.
         working-directory: .
         env:
-          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ -z "$CANDIDATE_BASE" ]; then
             echo "::warning::Candidate base SHA is missing; running the full suite."
@@ -43,7 +49,14 @@ jobs:
             'skills/agent-orchestration/assets/' \
             'skills/agent-orchestration/catalog.yaml' \
             'skills/agent-orchestration/scripts/' \
-            'tests/'
+            'tests/__init__.py' \
+            'tests/_isolation.py' \
+            'tests/_orch_test_support.py' \
+            'tests/_projection_process.py' \
+            'tests/_projection_sync.c' \
+            'tests/test_projection*.py' \
+            'tests/test_launch_brief.py' \
+            'tests/fixtures/'
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
@@ -62,8 +75,23 @@ jobs:
         if: steps.changes.outputs.run_suite != 'false'
         with:
           package_json_file: engine/package.json
+      - name: Locate pnpm store
+        if: steps.changes.outputs.run_suite != 'false'
+        id: pnpm-store
+        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.changes.outputs.run_suite != 'false'
+        id: pnpm-cache
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('engine/pnpm-lock.yaml') }}
       - run: bash ../scripts/worktree-setup.sh
         if: steps.changes.outputs.run_suite != 'false'
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.changes.outputs.run_suite != 'false' && steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-${{ runner.os }}-${{ hashFiles('engine/pnpm-lock.yaml') }}
       - name: Check vendored CI recovery
         if: steps.changes.outputs.run_suite != 'false'
         run: |
@@ -74,7 +102,7 @@ jobs:
       - name: Ratchet Oxlint configuration
         if: steps.changes.outputs.run_suite != 'false'
         env:
-          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
           # Provisional pending swarm-ax/swarmready#306: surface fragments for cross-family review.
           fragments=$(git -C .. diff --no-renames --diff-filter=A --name-only "$CANDIDATE_BASE...HEAD" -- .swarmready/config-ratchet/ .swarmready/oxlint-nested/)

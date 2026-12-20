@@ -6,11 +6,12 @@ import { delimiter } from "node:path";
 import process from "node:process";
 
 import { query } from "./daemon-fixture.ts";
+import { socketTempPrefix } from "./socket-temp.ts";
 
 const root = process.cwd();
 const entry = "tooling/daemon-client-probe.ts";
 const check = process.argv[2] === "check";
-const dir = mkdtempSync("/tmp/ao-daemon-bench-");
+const dir = mkdtempSync(socketTempPrefix("ao-daemon-bench-"));
 const binary = dir + "/client";
 const env = {
   HOME: dir,
