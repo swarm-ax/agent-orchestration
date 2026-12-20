@@ -85,6 +85,16 @@ def project_plan(steps, ready, approved, evidence):
     return DecisionProjection("ready" if ready else "pending", steps or (action.value,), evidence, (), action)
 
 
+def _valid_reminder(line):
+    if type(line) is not str or not line.isprintable() or not line.strip() or "action:" in line:
+        return False
+    if re.search(r"(?i)\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})", line):
+        return False
+    if "orch.py " in line:
+        line = re.sub(r" --(?:repo|repo-dir|ledger|assets|catalog) (?:'[^']*'|\S+)", "", line)
+    return not re.search(r"""(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)""", line)
+
+
 def run_isolated_advisories(decision: DecisionProjection,
                             *advisories: Callable[[DecisionProjection], str | tuple[str, ...] | None]) -> tuple[str, ...]:
     lines = []
@@ -92,11 +102,8 @@ def run_isolated_advisories(decision: DecisionProjection,
         try:
             result = advisory(decision)
             batch = result if type(result) is tuple else (() if result is None else (result,))
-            for line in batch:
-                if (type(line) is not str or not line.isprintable() or not line.strip() or "action:" in line
-                        or re.search(r"(?<! --repo )(?<! --repo-dir )(?<! --ledger )(?<! --catalog )(?:^|(?<=\s))(?:/|~/|[A-Za-z]:\\)", line)
-                        or re.search(r"(?i)\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})", line)):
-                    raise ValueError
+            if not all(_valid_reminder(line) for line in batch):
+                raise ValueError
             lines.extend(batch)
         except (Exception, SystemExit):
             lines.append("reminder unavailable; retry on the next run")
