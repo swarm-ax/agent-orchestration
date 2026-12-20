@@ -1,5 +1,12 @@
 # Orchestrator changelog
 
+## 0.120.0
+
+- Remove superseded legacy identity joins behind the shared `Scope` boundary and enforce boundary checks in `tools/repo.py`.
+- Use a shared identity decision for review, dispatch, escalation and landing.
+- Confirm a repository move in base `preferences.review.repo_transfers` and retry without repeating reviews.
+- Resume the original cap for conflicting project names and plan references. Missing project retries use `"$CANONICAL_PROJECT"` and list verified names separately.
+
 ## 0.119.0
 
 - Add explicit-ledger shadow replay with deterministic slices.
