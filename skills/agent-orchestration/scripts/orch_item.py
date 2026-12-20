@@ -100,7 +100,7 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
         if check[0] != "mismatch":
             a.thread_harness = harness
             a.worker_run = check[-1]["binding"]["run"]
-            bind_selection = partial(_bind_item_selection, core, ledger, receipt, a.item, now, check)
+            bind_selection = partial(_bind_item_selection, core, a, assets, ledger, receipt, a.item, now, check)
     elif a.expected is not None:
         check = core._check_dispatch(a=a, ap=ap, assets=assets, now=now, harness=harness, worker=a.thread[0], run=a.worker_run)
     os.stat(path)
@@ -131,10 +131,13 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
     return 0
 
 
-def _bind_item_selection(core, ledger, receipt, ref, now, check):
+def _bind_item_selection(core, a, assets, ledger, receipt, ref, now, check):
     receipts = core._sibling_module("orch_selection_receipts")
     try:
-        receipts.bind(core, ledger, receipt, ref, now, check)
+        core._sibling_module("orch_retro_reservations").bind_retro_dispatch(
+            core, a, assets, ledger, receipt, ref, now, check,
+            lambda companion: receipts.bind(core, ledger, receipt, ref, now, check, companion=companion),
+        )
     except (OSError, UnicodeError):
         raise ValueError("restore ledger write access and rerun the same item --dispatch command with the same observation") from None
 

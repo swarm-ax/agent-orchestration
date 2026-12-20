@@ -379,15 +379,17 @@ class TestRetroLoop(unittest.TestCase):
         self.assertTrue(self.last(out).endswith("(references/improvement.md)"), out)
         self.assertEqual({r["repo"] for r in self.rows()}, {a, b})
 
+    def seed_confirmed_dispatch(self, ref, stamp):
+        row = {"event": "dispatch", "repo": "my-app", "ref": ref, "ts": stamp, "reservation_state": "confirmed"}
+        with open(self.ledger, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row) + "\n")
+
     def test_dispatch_cap_holds_the_fourth_group_across_batches(self):
         # Review of #46: two batch closes on one day could dispatch three groups each.
         def dispatch(ref, now="2026-11-30T10:00:00Z"):
             return self.cli("retro-check", "--repo", "my-app", "--dispatch", ref, "--now", now)
-        for ref in ("retro-1", "retro-2"):  # first batch
-            rc, out = dispatch(ref)
-            self.assertTrue(self.last(out).startswith(f"action: dispatch {ref} ("), out)
-        rc, out = dispatch("retro-3", "2026-11-30T15:00:00Z")  # second batch, same day
-        self.assertIn("(3/3 for my-app in 24 h)", self.last(out))
+        for ref, hour in (("retro-1", 10), ("retro-2", 10), ("retro-3", 15)):
+            self.seed_confirmed_dispatch(ref, f"2026-11-30T{hour}:00:00Z")
         rc, out = dispatch("retro-4", "2026-11-30T16:00:00Z")
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.last(out), "action: hold retro-4 for the next batch; "
@@ -395,12 +397,11 @@ class TestRetroLoop(unittest.TestCase):
                          f"--ledger {self.ledger} after 2026-12-01T10:00:00+00:00; "
                          "filing is still allowed with retro-check --file")
         rc, out = dispatch("retro-2", "2026-11-30T16:00:00Z")
-        self.assertTrue(self.last(out).startswith("action: continue retro-2: already counted on 2026-11-30T10:00:00+00:00"), out)
-        rc, out = dispatch("retro-1", "2026-11-30T16:00:00Z")  # a group from another repo never counts here
+        self.assertTrue(self.last(out).startswith("action: continue retro-2: reservation confirmed"), out)
         rc, out = self.cli("retro-check", "--repo", "project-c", "--dispatch", "retro-9", "--now", "2026-11-30T16:00:00Z")
-        self.assertTrue(self.last(out).startswith("action: dispatch retro-9 (1/3"), out)
+        self.assertTrue(self.last(out).startswith("action: dispatch retro-9 (reserved; 0/3 confirmed"), out)
         rc, out = dispatch("retro-4", "2026-12-01T10:30:00Z")  # retro-1 and retro-2 left the 24 h window
-        self.assertTrue(self.last(out).startswith("action: dispatch retro-4 (2/3"), out)
+        self.assertTrue(self.last(out).startswith("action: dispatch retro-4 (reserved; 1/3 confirmed"), out)
         self.assertEqual(sum(r["event"] == "dispatch" for r in self.rows()), 5)
 
     def test_a_reservation_outside_the_window_rechecks_the_cap(self):
@@ -409,11 +410,11 @@ class TestRetroLoop(unittest.TestCase):
             return self.cli("retro-check", "--repo", "my-app", "--dispatch", ref, "--now", now)
         dispatch("retro-101", "2026-11-29T09:00:00Z")
         for ref in ("retro-1", "retro-2", "retro-3"):
-            dispatch(ref, "2026-11-30T10:00:00Z")
+            self.seed_confirmed_dispatch(ref, "2026-11-30T10:00:00Z")
         rc, out = dispatch("retro-101", "2026-11-30T11:00:00Z")
         self.assertTrue(self.last(out).startswith("action: hold retro-101 for the next batch"), out)
         rc, out = dispatch("retro-101", "2026-12-01T10:30:00Z")
-        self.assertTrue(self.last(out).startswith("action: dispatch retro-101 (1/3"), out)
+        self.assertTrue(self.last(out).startswith("action: dispatch retro-101 (reserved; 0/3 confirmed"), out)
 
     def test_friction_requires_ref_and_note_and_suggests_invalid_category(self):
         rc, out = self.cli("log", "--event", "friction", "--repo", "my-app")

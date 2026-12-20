@@ -3,7 +3,7 @@
 _COMMON = ("event", "repo", "ts")
 _ITEM = ("ref", "issue", "severity", "risk", "effort", "thread")
 _OCCURRENCE = (*_ITEM, "category", "component", "unlinked")
-_DISPATCH = (*_ITEM, "needs_owner", "hold_dedupe_minutes")
+_DISPATCH = (*_ITEM, "needs_owner", "hold_dedupe_minutes", "reservation_state", "signature", "expires_at")
 _FIELDS = {
     "select": (*_ITEM, "role"),
     "complete": (*_OCCURRENCE, "role", "select_missing", "outcome", "failure_class"),
@@ -117,7 +117,12 @@ def _archive_retro_action(core, archive, ref, decision):
 
 
 def _report_retro_progress(core, retro, events, now, started):
-    exempt = {row["ref"] for row in retro._recent_retro_dispatches(core, events, now) if row["event"] == "dispatch-exempt"}
+    reservations = core._sibling_module("orch_retro_reservations")
+    latest = reservations.snapshot(core, events, now)
+    exempt = {row["ref"] for row in retro._recent_retro_dispatches(core, events, now)
+              if row["event"] == "dispatch-exempt" and "reservation_state" not in row}
+    exempt.update(row["ref"] for row in latest.values() if row["event"] == "dispatch-exempt"
+                  and row["reservation_state"] == "confirmed" and reservations.active(core, row, now))
     if exempt:
         print(f"exempt dispatches: {len(exempt)} in the last 24 h")
     if started:

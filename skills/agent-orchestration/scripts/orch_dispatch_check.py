@@ -539,7 +539,10 @@ def dispatch_check_cmd(core, a):
                         return reporting.stop(core, hold)
                 if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo):
                     return reporting.stop(core, hold)
-                receipts.bind(core, path, receipt, a.ref, now, check)
+                core._sibling_module("orch_retro_reservations").bind_retro_dispatch(
+                    core, a, assets, path, receipt, a.ref, now, check,
+                    lambda companion: receipts.bind(core, path, receipt, a.ref, now, check, companion=companion),
+                )
     except core._harness_config().ProviderConfigurationError:
         raise
     except core._sibling_module("orch_policy_version").SkillVersionHold as exc:
