@@ -467,8 +467,13 @@ def replay_case(case, skill, inputs, cli=call_orch):
 
 def replay(root, cli=None):
     cli = cli or call_orch
-    return [(case["id"], replay_case(case, root / SKILL_PATH, root / FIXTURES / "inputs", cli))
-            for case in load_cases(root)]
+    results = [(case["id"], replay_case(case, root / SKILL_PATH, root / FIXTURES / "inputs", cli))
+               for case in load_cases(root)]
+    from tools.gate_diff import STORIES, behaviour_scenario
+    name = "rebased-resolves"
+    if (root / STORIES / (name + ".json")).is_file():
+        results.append((name, behaviour_scenario(root, name, invoke=cli)))
+    return results
 
 
 def load_happy_paths(root):

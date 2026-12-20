@@ -272,12 +272,10 @@ class History:
             previous = self.base
             self.base = self.git("rev-parse", "HEAD")
             self.git("cherry-pick", f"{previous}..{self.head}")
-        elif kind == "amend":
-            (self.repo / "index.txt").write_text(event["head"] + "\n")
-            self.git("commit", "--amend", "-am", event["head"])
-        elif kind == "commit":
-            (self.repo / "index.txt").write_text(event["head"] + "\n")
-            self.git("commit", "-am", event["head"])
+        elif kind in ("amend", "commit"):
+            (self.repo / "index.txt").write_text(event.get("content", event["head"]) + "\n")
+            flags = ("--amend",) if kind == "amend" else ()
+            self.git("commit", *flags, "-am", event["head"])
         elif kind == "empty":
             self.git("commit", "--allow-empty", "-m", "empty")
         if kind in ("merge", "automatic-merge", "rebase"):
@@ -572,6 +570,16 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
                 detail = str(exc).replace(str(workspace), "<workspace>").replace(str(tree), "<tree>")
                 raise ReplayError(tree, len(rows) + 1, detail, rows=rows) from exc
         return rows
+
+
+def behaviour_scenario(root, name, *, invoke=None):
+    path = root / STORIES / (name + ".json")
+    story = json.loads(path.read_text(encoding="utf-8"))
+    rows = replay_story(root, root, story, invoke=invoke)
+    for i, (event, decision) in enumerate(zip(story["events"], rows, strict=True), 1):
+        for field, expected, actual in mismatches(event["expect"], decision):
+            return f"prefix {i} {field}: expected {expected!r}, got {actual!r}"
+    return "pass"
 
 
 MISSING = {"$missing": True}

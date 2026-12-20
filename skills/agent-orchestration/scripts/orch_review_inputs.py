@@ -59,6 +59,76 @@ def require_full_review(core, repo_dir, row, command_args, reason):
     raise ValueError(core._sibling_module("orch_review_plan").Advice(message, command))
 
 
+_PAIRED_COMMIT = r"(?m)^ *([0-9]+): +[0-9a-f]+ [=!] +([0-9]+): +[0-9a-f]+(?: |$)"
+
+
+def _range_diff(git, old, current):
+    return git("range-diff", "--no-color", "--no-notes", "--no-ext-diff", "--no-textconv",
+               "--no-patch", "--abbrev=12", "..".join(old), "..".join(current))
+
+
+def rebased_resolution(core, repo_dir, old, current):
+    """Require ordered, one-to-one pairing. Leave merge ranges to merge policy."""
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, current[1])
+    v = observation.v
+    spans = [dict(base=base, head=head) for base, head in (old, current)]
+    observation.load_objects(*spans)
+    facts = []
+    counts = []
+    for span in spans:
+        base, head = span["base"], span["head"]
+        fact = observation.read(span, v.VersionSource("manual", head), resolved=base)
+        if isinstance(fact, v.Unavailable):
+            return fact
+        rc, output = observation.git("rev-list", "--first-parent", "--parents", f"{base}..{head}")
+        if rc:
+            return observation.unknown("range history", base, head)
+        commits = [line.split() for line in output.splitlines()]
+        if any(len(commit) > 2 for commit in commits):
+            return None
+        if not commits or commits[-1][-1] != base or any(len(commit) != 2 for commit in commits):
+            return False
+        facts.append(fact)
+        counts.append(len(commits))
+    first, second = facts
+    if first.base == second.base or counts[0] != counts[1]:
+        return False
+    rc, common = observation.git("merge-base", "--all", first.head, second.base)
+    if rc > 1:
+        return observation.unknown("shared base history", first.head, second.base)
+    if rc or common.strip() != first.base:
+        return False
+    replay = observation.replay(first, second)
+    if isinstance(replay, v.Unavailable):
+        return replay
+    if not replay.forward or replay.conflict:
+        return False
+    rc, summary = _range_diff(observation.git, old, current)
+    if rc:
+        return observation.unknown("range-diff objects", *old, *current)
+    positions = [(str(i), str(i)) for i in range(1, counts[0] + 1)]
+    return re.findall(_PAIRED_COMMIT, summary) == positions
+
+
+def rebased_resolution_recovery(result):
+    return f"restore {result.missing} for {', '.join(result.endpoints)}: {result.recovery}"
+
+
+def rebased_resolution_action(core, a, repo_dir, repo, ref, current, priors):
+    """Print one route for a full review of the current range."""
+    paired = True
+    for prior in priors:
+        result = rebased_resolution(core, repo_dir, (prior["base"], prior["head"]), current)
+        if result is False or result is None:
+            paired = False
+        elif result is not True:
+            return rebased_resolution_recovery(result)
+    runs = [prior["run_id"] for prior in priors] if paired else []
+    command = core._review_fix_command(a, repo_dir, repo, ref, *current, resolves=runs)
+    message = f"review the full range {'..'.join(current)} and record with {command}"
+    return core._sibling_module("orch_review_plan").Advice(message, command)
+
+
 def range_diff_pair(core, repo_dir, old, current, *, review_row=None, command_args=None, inferred_base=False):
     for base, head in (old, current):
         rc, _ = core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", base, head)
@@ -78,14 +148,12 @@ def range_diff_pair(core, repo_dir, old, current, *, review_row=None, command_ar
             core, repo_dir, old[0], *merge_sets)):
         require_full_review(core, repo_dir, review_row, command_args, "review unpaired merge commits")
     try:
-        rc, summary = core._git(repo_dir, "--no-replace-objects", "range-diff", "--no-color", "--no-notes",
-                           "--no-ext-diff", "--no-textconv", "--no-patch", "--abbrev=12",
-                           "..".join(old), "..".join(current))
+        rc, summary = _range_diff(lambda *args: core._git(repo_dir, "--no-replace-objects", *args), old, current)
     except UnicodeError as exc:
         raise ValueError("range-diff summary is unreadable") from exc
     if rc:
         raise ValueError("restore access to both Git ranges for range-diff review")
-    if not re.search(r"(?m)^ *[0-9]+: +[0-9a-f]+ [=!] +[0-9]+: +[0-9a-f]+(?: |$)", summary):
+    if not re.search(_PAIRED_COMMIT, summary):
         raise ValueError("git range-diff pairs no commits between the two ranges")
     if re.search(r"(?m)^ *[0-9]+: +[0-9a-f]+ < +-:", summary):
         require_full_review(core, repo_dir, review_row, command_args, "review other dropped commits")
