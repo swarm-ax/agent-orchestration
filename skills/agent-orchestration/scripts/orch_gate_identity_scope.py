@@ -371,7 +371,7 @@ def _evaluate_scoped_edges(modules: ScopeModules, request: ScopeRequest, entries
     owner_match, owner_hits = None, {}
     if modules.edges and options.owner_validation is not None and options.owner_consumer and req_target:
         owner_match = modules.edges.resolve_legacy_owner_edge(c, options.owner_validation, target=req_target, expected_project=req_canon, aliases=alias_map, reader=options.reader)
-        if owner_match.matched and owner_match.edge is not None:
+        if options.owner_consumer == "approval_ref" and owner_match.matched and owner_match.edge is not None:
             for idx, e in enumerate(entries):
                 cand_ref = e.raw_ref if e.raw_ref is not None else next((k[9:] for k in e.row.keys if k.startswith("spelling:")), None)
                 hit = modules.edges.match_legacy_owner_edge(c, owner_match.edge, consumer=options.owner_consumer, candidate_repo=_row_project(c, e.row, e.project), candidate_ref=cand_ref, candidate_range=(e.base, e.head), request_range=(request.supplied_base, request.supplied_head), aliases=alias_map, reader=options.reader, digest=e.digest)

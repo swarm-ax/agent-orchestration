@@ -13,8 +13,47 @@ def exact_subject(core, change, item):
     return bool(change.claim and d and change.claim[0] and change.claim[2]
                 and entry.raw_ref == core._clean_ref(change.raw)
                 and change.claim[2] in {w.value for w in d.witnesses}
-                and getattr(d.authority, "safe_hint", None) is None
-                and item.failed_component not in ("route", "prefix", "duplicate_digest"))
+                and getattr(d.authority, "safe_hint", None) is None)
+
+
+def _manual_claim(core, change):
+    if not change.claim or not change.claim[2] or "://" in change.raw:
+        return False
+    name = change.claim[0]
+    if "/" not in name:
+        return True
+    if "@" in name.partition("/")[0]:
+        name = core._landing_remote_repo(name)
+    if not name:
+        return False
+    first, _, path = name.partition("/")
+    return bool(core._refs._repository(f"{first.lower()}/{path}"))
+
+
+def followup_scope(core, edges, item, owner, linked, label, repo, aliases):
+    if label == item.ref:
+        return "canonical"
+    if owner and owner.matched and edges.match_legacy_owner_edge(
+            core._sibling_module("orch_gate_contract"), owner.edge, consumer="followup",
+            candidate_repo=repo, candidate_ref=label, aliases=aliases).matched:
+        return "canonical"
+    if linked:
+        issues = core._sibling_module("orch_gate_identity_issue_edges")
+        url = issues._issue_parse_web_url(label)
+        for authority, path, number, target, key in issues._issue_parse_live_links(linked)[1]:
+            if key[0] != item.policy_key[0]:
+                continue
+            spelling = label.lower() if authority == "github.com" else label
+            if spelling == target or spelling in issues._issue_flattened_spellings(authority, path, number):
+                return "canonical"
+            if url == (authority, path, "issues", number):
+                return "possible"
+    # Alternate spellings can require owner confirmation, never authorize a followup.
+    target = edges._edge_canonical_target(item.ref.casefold(), allow_opaque=True)
+    if not target:
+        return "unscoped"
+    scope = edges._edge_owner_scope(target, label.casefold().replace(".git#", "#"))
+    return "possible" if scope == "canonical" else scope
 
 
 def eligible(core, change, bundle, reader, row, item, shd_label, digest, aliases):
@@ -56,11 +95,11 @@ def eligible(core, change, bundle, reader, row, item, shd_label, digest, aliases
         if reader in ("finding_total", "rounds", "attempt", "self-review") and same_project:
             return item.entry.raw_ref == change.raw or item.entry.blocking
         if (reader == "cap" or (reader == "review-round" and change.args.cmd == "review-round")) and same_project:
-            return exact_subject(core, change, item) and item.failed_component not in ("route", "prefix", "duplicate_digest")
+            return exact_subject(core, change, item)
         if (reader in ("scope", "review-round") and not bundle.snapshot.request.require_implementation and bundle.snapshot.request.operation == "land"
                 and not bundle.snapshot.request.target and exact_subject(core, change, item)
                 and same_project and not item.denial_only
-                and change.claim and change.claim[2] and "://" not in change.raw
+                and _manual_claim(core, change)
                 and not bundle.count_view.controlling and item.failed_component in ("authority", "kind", "path")
                 and (item.entry.base, item.entry.head) == (bundle.snapshot.request.supplied_base, bundle.snapshot.request.supplied_head)):
             return True

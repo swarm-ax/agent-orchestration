@@ -291,7 +291,7 @@ if operation in ("status", "queue"):
         self.check_github_rename("github.com/new-org/example", cases)
 
     def test_github_org_rename_requires_a_canonical_target(self):
-        key = orch._sibling_module("orch_landing_check")._github_receipt_key
+        key = orch._sibling_module("orch_forge").github_receipt_key
         for ref in ("github.com/example#756", "github.com/a/b/example#756", "github.com/org/example#0756",
                     "github.com/org/example#issue", "github.com//example#756"):
             with self.subTest(ref=ref):

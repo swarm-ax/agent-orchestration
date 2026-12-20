@@ -12,6 +12,22 @@ setUpModule = isolate_module
 
 
 class RankingTest(unittest.TestCase):
+    def test_unavailable_scope_never_falls_back_to_matching_handback_labels(self):
+        ranking = orch._sibling_module("orch_ranking")
+        router = orch._sibling_module("orch_identity_shadow_router")
+        stamp = "2026-11-20T21:00:00Z"
+        effective = "pool:engine@high"
+        row = dict(event="complete", repo="project", ref="task", run_id="run", outcome="incomplete",
+                   ts=stamp, effective=effective)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(router, "observe_handbacks", return_value=None):
+            ledger = Path(tmp) / "ledger.jsonl"
+            ledger.write_text(json.dumps(row) + "\n")
+            count = ranking.scoped_handback_count(
+                orch, str(ledger), lambda _: (None, None), orch.get_now(stamp), 24, assets={}, limit=2,
+                effective=effective, repo="project", ref="task",
+            )
+            self.assertEqual(count, 0)
+
     def test_zero_adjustment_keeps_precedence_and_discovery_ties(self):
         catalog = orch.load_catalog_with_local(CATALOG_PATH, orch.def_assets())
         assets = {"providers": [{"id": "preferred", "policy": "spend-first"}]}

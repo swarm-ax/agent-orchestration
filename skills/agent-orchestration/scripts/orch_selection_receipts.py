@@ -283,7 +283,7 @@ def bind(core, path, receipt, ref, now, check, *, companion=None):
     prior = next((item for item in _rows(core, path, row["run_id"]) if item.get("event") == "select"), {})
     conflict = bool(
         companion or not core._runs.replays(prior, "worker_run", run, core._ledger.backend(path).iter_decisions())
-        or prior.get("ref") != row.get("ref")
+        or not core._refs.shadow_match(prior, prior.get("ref") == row.get("ref"), "binding", row.get("repo"))
         or prior.get("worker") and row.get("worker") and prior["worker"] != row["worker"]
     )
     router.observe_selection_receipt_bind(

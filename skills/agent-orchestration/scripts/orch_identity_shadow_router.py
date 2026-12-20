@@ -484,37 +484,31 @@ def observe_escalation(
 
 def observe_handbacks(
     core, *, path: str | None, repo: str | None, ref: str | None, rung, now, hours,
-    outcomes, resolve, active_count: int, limit: int,
+    outcomes, resolve, runs, assets, limit: int,
 ) -> int | None:
     """Compare per-item early handback count against Scope candidates across alternate spellings."""
+    if not rung or not ref:
+        return 0
+    ranking = core._sibling_module("orch_ranking")
+    views = core._sibling_module("orch_gate_identity_views")
+
+    def count(bundle):
+        entries = (item.entry for item in bundle.snapshot.candidates
+                   if views._outcome_value(item) in views._UNRESOLVED_OUTCOME_VALUES or views._outcome_value(item) == "same")
+        return ranking.projected_handbacks(core, entries, rung, now, hours, outcomes, resolve)
+
     if (state := _active_state(core)) is None:
-        return
+        # Handback reports project the just-appended completion outside an admission command.
+        bundle = core._sibling_module("orch_identity_scope_io").project_ledger_scope(
+            core, raw_ref=ref, repo_name=repo, ledger_path=path, raw_assets=assets, reader="escalation",
+        )
+        return count(bundle)
     try:
         bundle = ensure_bundle(core, reader="escalation", path=path, repo=repo, ref=ref)
-        if bundle is None or not rung:
+        if bundle is None:
             return
-        views = core._sibling_module("orch_gate_identity_views")
-        ranking = core._sibling_module("orch_ranking")
-        latest = {}
-        for item in bundle.snapshot.candidates:
-            val = views._outcome_value(item)
-            if val != "same" and val not in views._UNRESOLVED_OUTCOME_VALUES:
-                continue
-            e = item.entry
-            if e.event != "complete" or (e.metadata.get("role") or "implementer") != "implementer":
-                continue
-            outcome = e.metadata.get("outcome")
-            if outcome not in core.HANDBACK_OUTCOMES:
-                continue
-            ts = e.metadata.get("ts")
-            stamp = core._ts({"ts": ts}) if ts else None
-            if stamp is None or not 0 <= (now - stamp).total_seconds() <= hours * 3600:
-                continue
-            latest[(e.project, e.run_id or f"pos:{e.position}")] = (outcome, e.metadata.get("effective"))
-        shadow_count = sum(
-            1 for outcome, eff in latest.values()
-            if outcome in outcomes and ranking._handback_rung(core, resolve, eff) == rung
-        )
+        shadow_count = count(bundle)
+        active_count = sum((project, label) == (repo, ref) for project, label, _ in runs)
         state.effects["handback_shadow"] = {"active": active_count, "shadow": shadow_count, "limit": limit}
         if active_count != shadow_count:
             _record_decision_mismatch(core, state, "escalation", active_count < limit, shadow_count < limit, "item", "shadow_mismatch")

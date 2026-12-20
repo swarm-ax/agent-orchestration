@@ -27,6 +27,7 @@ from .repo_markdown import (
 )
 from .repo_added_comments import check_added_comments
 from .repo_gate_imports import check_gate_imports, has_gate_sources
+from .repo_identity_boundary import check_identity_boundary
 from .repo_hot_path import check_hot_path
 from .repo_lint import LIMITS, limits_for, line_count, load_config
 from .repo_suite_cpu import check_suite_cpu
@@ -244,6 +245,7 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
                     tree = ast.parse(source, filename=str(path), feature_version=PYTHON_FLOOR)
                     if scan_imports:
                         gate_sources[path.relative_to(scripts)] = source
+                    check_identity_boundary(tree, path.stem, report)
                     check_run_comparisons(tree, path.relative_to(source_root).as_posix(), report, source)
                     if path.relative_to(source_root).as_posix() == _ORCH_CLI:
                         cli_description = _cli_description(tree)

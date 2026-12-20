@@ -130,24 +130,34 @@ def _resolve_landing_hold(core, a, replay, path, now, hold, gate, blockers, *, l
     return land_check(core, replay)
 
 
-def _forge_landing_followups(core, a, followups, item: ForgeItem, by_label, repo):
+def _forge_landing_followups(core, a, followups, item: ForgeItem, policy):
     matching, hold = [], None
+    repo = policy.repo
+    edges = core._sibling_module("orch_gate_identity_edges")
+    router = core._sibling_module("orch_identity_shadow_router")
+    bundle = router.ensure_bundle(core, reader="landing_followups", repo=repo, path=policy.ledger_path)
+    owner = bundle.snapshot.owner_match if bundle else None
     linked = vars(a).get("_linked_issues", ())
-    live_key = core._sibling_module("orch_forge").landing_ref_key(core, item.ref, issues=linked) if linked else None
+    validation = edges.validate_legacy_item_refs(core, policy.raw_assets, aliases=policy.aliases)
+    if owner and owner.reason_code == "missing_project" and not bundle.snapshot.request.target:
+        owner = edges.resolve_legacy_owner_edge(
+            core._sibling_module("orch_gate_contract"), validation, target=item.ref,
+            expected_project=repo, aliases=policy.aliases, reader="landing_followups",
+        )
+    admission = core._sibling_module("orch_identity_admission")
     for followup in followups:
         if not _is_land_followup(followup):
             continue
         ref = str(followup.get("ref") or "")
-        scope = item.policy_scope(ref.strip())
-        associated = by_label.get(_legacy_policy_key(core, ref.strip()))
-        associated_here = associated is not None and associated.policy_key == item.policy_key
-        if scope == "canonical" or (live_key and live_key(ref) == item.ref) or (scope != "unrelated" and associated_here):
+        scope = admission.followup_scope(core, edges, item, owner, linked, ref.strip(), repo, policy.aliases)
+        associated = validation.edge_for_ref(ref.strip())
+        if scope == "canonical":
             matching.append((followup, ref))
-        elif scope in ("possible", "unscoped") and associated is None:
+        elif scope in ("possible", "unscoped") and (associated is None or associated.policy_key == item.policy_key):
             if hold is None:
                 association = None
-                if (repo and core._valid_policy_ref(ref) and _legacy_policy_key(core, ref) != "current-task"
-                        and all(target.policy_key != item.policy_key for target in by_label.values())):
+                if (repo and core._valid_policy_ref(ref) and edges._edge_policy_key(ref) != "current-task"
+                        and not validation.edge_for_target(item.ref)):
                     entry = core.json.dumps({item.ref: {"repo": repo, "ref": ref}})
                     association = f"if this is its item, add {entry} to preferences.review.legacy_item_refs"
                 hold = _UnscopedLandingFollowup(core, a, followups, followup, association=association)
@@ -166,34 +176,7 @@ def _landing_followup_inputs(core, a, preflight, policy, catalog, available):
     all_fus = [fu for fu in (assets.get("followups") or []) if isinstance(fu, dict)]
     followup_item = item or core.ForgeItem.parse(a.ref)
     if followup_item is not None:
-        associations = policy.by_label if item else _legacy_item_refs(
-            core, core._preference(policy.raw_assets, "review.legacy_item_refs", {}),
-        )
-        fus, hold = _forge_landing_followups(core, a, all_fus, followup_item, associations or {}, policy.repo)
-        router = core._sibling_module("orch_identity_shadow_router")
-        legacy_obs = False
-        if associations:
-            for fu in all_fus:
-                if not _is_land_followup(fu):
-                    continue
-                fref = str(fu.get("ref") or "").strip()
-                scope = followup_item.policy_scope(fref)
-                if scope == "canonical":
-                    continue
-                assoc = associations.get(_legacy_policy_key(core, fref))
-                router.observe_legacy_owner(
-                    core, reader="landing_followups", raw_assets=policy.raw_assets, item=followup_item,
-                    repo=policy.repo, aliases=policy.aliases, consumer="followup",
-                    active_valid=True, active_matched=bool(scope != "unrelated" and assoc is not None and assoc.policy_key == followup_item.policy_key),
-                    candidate_repo=policy.repo, candidate_ref=fref,
-                )
-                legacy_obs = True
-        if not legacy_obs:
-            router.observe_legacy_owner(
-                core, reader="landing_followups", raw_assets=policy.raw_assets, item=followup_item,
-                repo=policy.repo, aliases=policy.aliases, consumer="followup",
-                active_valid=(associations is not None), active_matched=bool(fus),
-            )
+        fus, hold = _forge_landing_followups(core, a, all_fus, followup_item, policy)
     else:
         target_key = core._land_ref_key(a.ref)
         fus, hold = [], None

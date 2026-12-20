@@ -59,8 +59,10 @@ def _committed_scope_command(core, a, repo_dir, ref, base, head, *, author="AUTH
 
 
 def _scope_receipts(core, path, repo, ref, aliases, legacy, *, events=("implementation",), ref_key=None, names=None):
-    core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="scope", path=path, repo=repo, ref=ref)
-    expected = ref_key(core, ref) if ref_key else ref
+    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="scope", path=path, repo=repo, ref=ref)
+    if bundle and bundle.snapshot.request.target and not ref_key:
+        legacy = True
+    expected = ref_key(core, ref) if ref_key else (core._ledger_ref_key(ref) if legacy else ref)
     repo_names = names if names is not None else {repo}
     for _, row in core._ledger.backend(path).iter_entries(strict=True):
         if row.get("event") not in events:
