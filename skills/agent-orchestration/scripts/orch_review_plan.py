@@ -210,6 +210,8 @@ def land_plan_cmd(core, a, landing_inputs, landing_policy, review_evidence, revi
         return 1
     policy = landing_policy(core, a, preflight)
     if isinstance(policy, int):
+        if policy == 0:
+            return 0
         if gate.action:
             core._action(gate.action)
         return 1

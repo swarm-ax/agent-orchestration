@@ -167,7 +167,7 @@ class RepoSelectorTests(unittest.TestCase):
             for base_args in ((), ("--base", base)):
                 result = cli("land-check", *common, "--risk", "low", "--repo-name", "other", *base_args)
                 self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-                self.assertIn("map other to inferred", result.stdout)
+                self.assertIn('--repo-name "$CANONICAL_PROJECT"', result.stdout)
 
     def test_landing_resolves_suspicious_checkout_alias_before_comparison(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -190,7 +190,7 @@ class RepoSelectorTests(unittest.TestCase):
                     with self.subTest(risk=risk, base=base_args):
                         blocked = cli("land-check", "--ref", "EX-351", "--risk", risk, "--repo-name", "other", *base_args)
                         self.assertEqual(blocked.returncode, 3, blocked.stdout + blocked.stderr)
-                        self.assertIn("map other to app", blocked.stdout)
+                        self.assertIn('--repo-name "$CANONICAL_PROJECT"', blocked.stdout)
                         allowed = cli("land-check", "--ref", "EX-clean", "--risk", risk, "--repo-name", "alternate", *base_args)
                         self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
                         self.assertIn("action: land now", allowed.stdout)

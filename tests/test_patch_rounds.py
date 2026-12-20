@@ -137,13 +137,17 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         (self.root / "pools.yaml").write_text("preferences: {review: {round_counting: sometimes}}\n")
         self.assertIn("review.round_counting", self.cli("check", rc=1))
 
-    def moving_target(self, choice):
+    def moving_target(self, choice, *, verified=False):
+        refs = ("PR-7", "example#7")
+        if verified:
+            self.git("remote", "set-url", "origin", "https://github.com/team/example.git")
+            refs = ("github.com/team/example#7", "https://github.com/team/example/pull/7")
         path = self.checkout / "index.txt"
         lines = [f"line {n}\n" for n in range(10)]
         self.base = self.advance("".join(lines).rstrip())
         self.git("update-ref", "refs/remotes/origin/main", self.base)
         heads = {}
-        for ref, edit in (("PR-7", "A"), ("example#7", "B")):
+        for ref, edit in zip(refs, ("A", "B"), strict=True):
             self.ref = ref
             self.git("checkout", "-q", "--detach", self.base)
             lines[5] = edit + "\n"
@@ -155,7 +159,7 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", self.base)
         self.git("cherry-pick", heads[choice])
-        self.ref = "PR-7"
+        self.ref = refs[0]
         self.scope()
         return self.record("rebased", self.git("rev-parse", "HEAD"), "--finding-class", "security",
                            result="findings")
@@ -165,8 +169,13 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         self.assertIn("round: 3/3", out)
         self.assertIn("review-round --cap", out)
 
+    def test_uncertain_predecessor_does_not_give_patch_credit(self):
+        self.assertIn("round: 3/3", self.moving_target("B"))
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        self.assertNotIn("preserved_from", next(r for r in rows if r.get("run_id") == "rebased"))
+
     def test_clean_rebase_uses_immediate_predecessor_across_ref_spellings(self):
-        out = self.moving_target("B")
+        out = self.moving_target("B", verified=True)
         self.assertIn("round: 2/3", out)
         _, previous, current = self.patches()
         self.assertNotEqual(previous, current)

@@ -137,12 +137,12 @@ class ReviewPlan(ReceiptFixture, unittest.TestCase):
         receipt = self.root / "receipt.json"
         self.range = []
         plan = self.land("--plan", "--target", self.ref, "--forge-state", str(forge),
-                         "--write-receipt", str(receipt), risk="low")
-        self.assertIn("action: run orch.py land-check", plan)
-        self.assertNotIn("legacy-review", plan)
+                         "--write-receipt", str(receipt), risk="low", rc=1)
+        self.assertIn("orch.py correct-identity", plan)
         self.assertFalse(receipt.exists())
-        self.land("--target", self.ref, "--forge-state", str(forge), "--write-receipt", str(receipt), risk="low")
-        self.assertTrue(receipt.exists())
+        held = self.land("--target", self.ref, "--forge-state", str(forge), "--write-receipt", str(receipt), risk="low", rc=3)
+        self.assertIn("orch.py correct-identity", held)
+        self.assertFalse(receipt.exists())
 
     def test_post_merge_fix_plans_one_full_review(self):
         from tests import test_merge_update_226

@@ -217,6 +217,8 @@ class _ArgumentParser(argparse.ArgumentParser):
         for_landing = parsed.cmd == "land-check"
         board_json = parsed.cmd == "board" and parsed.json
         if not board_json and (normalized := _checkout_directory(directory, for_landing=for_landing)):
+            if for_landing:
+                parsed._identity_checkout = directory
             parsed.repo = normalized
             parsed._repo_spelling = directory
             return
@@ -255,6 +257,8 @@ class _ArgumentParser(argparse.ArgumentParser):
             parsed.repo = directory = selectors[-1][3]
         index, end, flag, value = selectors[-1]
         if normalized := _checkout_directory(directory, for_landing=for_landing):
+            if for_landing:
+                parsed._identity_checkout = directory
             parsed.repo = normalized
             parsed._repo_spelling = directory
             return

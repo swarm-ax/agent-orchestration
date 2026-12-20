@@ -254,5 +254,5 @@ class SourceProperties(unittest.TestCase):
             change.remotes, change.corrections = set(), {}
             for admitted in (False, True):
                 row = {"repo": "checkout", "ref": "https:-bad-.-checkout-pull-41"}
-                self.assertIs(orch._refs.shadow_match(row, admitted, "cap", "checkout"), admitted)
+                self.assertFalse(orch._refs.shadow_match(row, admitted, "cap", "checkout"))
             self.assertIn(("cap", "unresolved", True), change.source_observations)

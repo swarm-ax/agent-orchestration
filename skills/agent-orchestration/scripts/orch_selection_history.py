@@ -28,7 +28,7 @@ _FIELDS = {
     "quota-sample": None,
 }
 # Bump when parsing, summarization, or the cached entry layout changes.
-_SUMMARY_FORMAT = 20
+_SUMMARY_FORMAT = 21
 MODEL_EVENTS = ("model-open", "model-rollback", "model-snapshot", "model-drift",
                 "capability-quarantine", "effort-promotion")
 _MODEL_VIEW_EVENTS = (*MODEL_EVENTS, "usage")
@@ -118,8 +118,7 @@ def _compact(core, row):
         return None
     compact = {key: row[key] for key in (*_COMMON_FIELDS, *fields) if key in row}
     corrections = core._sibling_module("orch_identity_corrections")
-    if row.get("ref") and corrections.uncertain(core, row):
-        # Only an uncertain row can be bound, so only it keeps the full-row digest.
+    if row.get("ref"):
         compact["_source_digest"] = corrections.digest(row)
     return compact
 

@@ -556,11 +556,11 @@ def scoped_handback_count(core, path, resolve, now, hours, *, assets, limit, eff
         provider, model, effort = rung
         print(f"advisory: select would demote {provider}:{model}@{effort} ({len(runs)} early handbacks in {hours}h)")
     count = sum((run_repo, run_ref) == (repo, ref) for run_repo, run_ref, _ in runs)
-    core._sibling_module("orch_identity_shadow_router").observe_handbacks(
+    scoped_count = core._sibling_module("orch_identity_shadow_router").observe_handbacks(
         core, path=path, repo=repo, ref=ref, rung=rung, now=now, hours=hours,
         outcomes=outcomes, resolve=resolve, active_count=count, limit=limit,
     )
-    return count
+    return scoped_count if scoped_count is not None else count
 
 
 def early_handback_settings(core, assets):

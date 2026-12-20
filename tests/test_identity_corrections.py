@@ -196,9 +196,8 @@ class Corrections(ReceiptFixture, unittest.TestCase):
         output = self.record("run1", self.head)
         self.assertIn("current=distinct shadow=same", output)
         self.assertNotIn("cap", [diff["reader"] for diff in self.rows()[-1][1]["ref_shadow"]])
-        # Only an uncertain row keeps its source digest in the compact history.
         kept = [(r["run_id"], isinstance(r, correction.RowProjection)) for _, r in reader.ranking_rows(orch, path)]
-        self.assertEqual(kept, [("run0", True), ("run1", False)])
+        self.assertEqual(kept, [("run0", True), ("run1", True)])
 
     def test_duplicate_target_unproven_and_conflicting_bindings(self):
         row = {"event": "review-round", "repo": "example", "ref": "PR-7"}

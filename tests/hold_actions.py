@@ -31,6 +31,9 @@ def assert_hold_action(output, parser):
     elif " remote set-head " in action and " && orch.py land-check " in action:
         action = action.rsplit(" && ", 1)[1]
         line = "action: " + action
+    if re.match(r'hold (?:landing|review); (?:name the canonical project and )?run orch.py ', action):
+        action = action.split("run ", 1)[1].replace('--repo-name "$CANONICAL_PROJECT"', '--repo-name verified')
+        action = action.replace('--base "$REVIEW_BASE"', '--base ' + 'a' * 40).replace('--head "$REVIEW_HEAD"', '--head ' + 'b' * 40)
     if line != action and not re.search(r"[<>]|\$|\x60", action):
         try:
             args = shlex.split(action)

@@ -634,6 +634,8 @@ def escalate_cmd(core, a):
     if isinstance(target, int):
         return target
     router = core._sibling_module("orch_identity_shadow_router")
+    if not core._opt_str(a, "repo_name"):
+        router.ensure_bundle(core, reader="escalation", path=ledger_path, repo_dir=core._opt_str(a, "repo"))
     review_repo, capped, cap_action = _review_cap_action(core, a, assets, ref, ledger_path, entries)
     if capped and role in ("implementer", "reviewer"):
         eprefs = core._escalation_prefs(assets)

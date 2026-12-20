@@ -71,9 +71,10 @@ class Status(LandingAdapterFixture, unittest.TestCase):
                    if row.get("run_id") == "policy-update" and row.get("event") == "review-round")
         status = dict(context="review/cross-family/7", state="success", head=self.head,
                       producer="reviewer", run_id="policy-update",
-                      description="v1 review=" + orch._sibling_module("orch_landing_policy").status_digest(orch, row))
+                      description="v2 review=" + orch._sibling_module("orch_landing_policy").status_digest(orch, row))
         for change in (dict(state="failure"), dict(head=self.head[:12]), dict(producer="other"),
-                       dict(run_id="other"), dict(description="x" * 141), dict(description="v1 review=" + "0" * 64)):
+                       dict(run_id="other"), dict(description="x" * 141),
+                       dict(description=status["description"].replace("v2 ", "v1 ")), dict(description="v2 review=" + "0" * 64)):
             evidence["statuses"] = [dict(status, **change), status]
             path.write_text(json.dumps(evidence))
             self.live_attestation.write_text(path.read_text())
@@ -106,7 +107,7 @@ class Status(LandingAdapterFixture, unittest.TestCase):
         self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
         digest = orch._sibling_module("orch_landing_policy").status_digest(orch, row)
         status = dict(context="review/cross-family/7", state="success", head=self.head, producer="orchestrator",
-                      run_id=row["run_id"], description="v1 review=" + digest)
+                      run_id=row["run_id"], description="v2 review=" + digest)
         evidence.update(signal="status:review/cross-family/7", run_id=row["run_id"], posted_by="orchestrator",
                         report=report, statuses=[status])
         evidence.pop("author_run_id")

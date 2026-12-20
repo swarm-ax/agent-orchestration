@@ -14,7 +14,7 @@
     {"event": "scope", "expect": {"rc": 0, "action": "ok", "range": "{B}..{H}"}},
     {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1", "result": "findings"}, "args": ["--finding-class", "security"]},
     {"event": "commit", "head": "H1", "expect": {"rc": 0, "action": "ok"}},
-    {"event": "report", "ref": "github.com/team/example#7", "run": "fresh", "result": "clean", "expect": {"rc": 1, "action": "cap"}},
-    {"event": "land-check", "expect": {"rc": 3, "action": "cap", "pending": ["review-round"]}}
+    {"event": "report", "ref": "github.com/team/example#7", "run": "fresh", "result": "clean", "expect": {"rc": 3, "action": "hold review", "text": "hold review; inspect identity with orch.py correct-identity --repo-dir checkout --ledger ledger.jsonl --dry-run"}},
+    {"event": "land-check", "expect": {"rc": 3, "action": "hold landing", "pending": ["hold landing"]}}
   ]
 }

@@ -642,6 +642,14 @@ def project_scope(modules: ScopeModules, request: ScopeRequest, entries: Sequenc
     d_req = getattr(request.row, "derivation", None)
     req_target = request.target if _scope_valid_text(request.target) else (f"{req_auth}/{req_path}#{d_req.item.value}" if (req_auth and req_path and d_req is not None and isinstance(d_req.item, c.Valid)) else None)
     direct_info = {idx: _direct_spelling_witness(request.row, e.row) for idx, e in enumerate(stream)}
+    if _scope_valid_text(request.raw_ref):
+        projected_url = (_scope_clean_spelling(request.raw_ref) if "://" in request.raw_ref
+                         and ("?" in request.raw_ref or "#" in request.raw_ref) else None)
+        for idx, entry in enumerate(stream):
+            if projected_url and entry.raw_ref == projected_url and not direct_info[idx][0]:
+                direct_info[idx] = (True, True, ("__prefix__",))
+            if entry.event == "escalate" and entry.raw_ref == request.raw_ref and not direct_info[idx][0]:
+                direct_info[idx] = (True, False, ())
     owner_match, owner_hits, plan_refsw, plan_indices, linked_issue, issue_hits, issue_blockers = _evaluate_scoped_edges(modules, request, stream, opts, alias_map, req_canon, req_target)
     scoped_indices = frozenset(owner_hits) | plan_indices | frozenset(issue_hits) | issue_blockers
     locality_by_idx, merged_ev, digest_to_indices = _build_locality_inputs(modules, request, stream, opts, raw_req_proj, req_auth, req_path, req_ver, scoped_indices, direct_info)

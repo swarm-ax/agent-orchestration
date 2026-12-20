@@ -239,7 +239,7 @@ class SingleSnapshotAndFailSafeTests(unittest.TestCase):
                         rc = orch._sibling_module("orch_landing_check").land_check_cmd(orch, args)
                     report = router.current_report(orch)
 
-            self.assertEqual(rc, 0, buf.getvalue())
+            self.assertEqual(rc, 3, buf.getvalue())
             self.assertNotIn("secret", buf.getvalue())
             self.assertTrue(report["errors"])
             for err in report["errors"]:
@@ -276,7 +276,6 @@ class SingleSnapshotAndFailSafeTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             _git(repo, "remote", "set-url", "origin", f"https://{new_ep}.git")
-            # Active path: land-check on new_url behaves identically to main, while shadow records MOVE_HOLD delta.
             args = argparse.Namespace(
                 cmd="land-check", repo=str(repo), repo_name="checkout", ref=new_url, risk="low",
                 base=b, head=cur_h, assets=str(assets), catalog=CATALOG, ledger=str(ledger),
@@ -295,11 +294,15 @@ class SingleSnapshotAndFailSafeTests(unittest.TestCase):
             self.assertIsNotNone(report["bundle"])
             self.assertEqual(report["bundle"].count_view.possible_spend, 2)
             self.assertFalse(report["bundle"].permission_view.identity_clear)
-            self.assertTrue(any(m.failed_component == "repo_transfers" for m in report["mismatches"]), report["mismatches"])
+            entry = f'"{old_ep}": "{new_ep}"'
+            lines = buf.getvalue().splitlines()
+            self.assertEqual(lines.count("  " + entry), 1)
+            self.assertIn(str(assets.resolve()), buf.getvalue())
+            self.assertTrue(lines[-1].startswith("action: hold landing;"))
+            self.assertIn(entry, lines[-1])
             for m in report["mismatches"]:
                 self.assertTrue(views_mod.is_safe_summary(m.summary))
-            # Active decision unchanged (rc 0 or 3 per main, never crashed).
-            self.assertIn(rc, (0, 3))
+            self.assertEqual(rc, 3)
 
 
 class PreFlipFixesVerificationTests(unittest.TestCase):
@@ -641,7 +644,7 @@ class PreFlipFixesVerificationTests(unittest.TestCase):
                 orch, str(ledger), resolve, now_dt, 24, assets={}, limit=2,
                 effective="google:gemini-4-neon@medium", repo="checkout", ref=f"https://{REPO}/pull/7",
             )
-            self.assertEqual(active_cnt, 0)
+            self.assertEqual(active_cnt, 1)
             rep = router.current_report(orch)
             self.assertEqual(rep["effects"]["handback_shadow"]["active"], 0)
             self.assertEqual(rep["effects"]["handback_shadow"]["shadow"], 1)

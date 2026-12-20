@@ -264,6 +264,10 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
     if attestation is not None:
         if not isinstance(current, dict) or current.pop("attestation", None) != attestation:
             raise ValueError("verify the live review attestation for this forge item with the trusted executable adapter")
+    if isinstance(current, dict) and a.target and a.target.startswith("github.com/"):
+        normalize = core._sibling_module("orch_gate_identity_preflight").normalize_canonical_target
+        if (parsed := normalize(current.get("target"))) and parsed[3] == a.target and isinstance(current.get("repo"), str) and current["repo"].lower() == a.target.split("#")[0]:
+            current.update(repo=current["repo"].lower(), target=a.target)
     if (not isinstance(current, dict) or set(current) - {"draft", "checks", "merge_queue", "linked_issues"} != _RANGE_FIELDS
             or not all(isinstance(current[key], str) and current[key] for key in _RANGE_FIELDS)
             or not isinstance(current.get("merge_queue", False), bool)
@@ -328,12 +332,23 @@ def _read_landing_range(core, a, repo_dir, one_call):
         if key(a.ref) != key(item.ref):
             raise ValueError("use the PR ref or a forge-confirmed linked issue with --ref")
     elif a.ref != item.ref:
-        raise ValueError("use the same canonical forge item for --ref and --target")
+        pf = core._sibling_module("orch_gate_identity_preflight")
+        target = pf.normalize_canonical_target(item.ref)
+        if not target or (not a.adapter and not pf.normalize_canonical_target(a.ref)) or not pf._check_ref_against_target(
+                core._sibling_module("orch_gate_contract"), authority=target[0], path=target[1],
+                item=target[2], ref_raw=a.ref, ref_row=None)[0]:
+            raise ValueError("use the same canonical forge item for --ref and --target")
     return item, current
 
 
 def _prepare_landing(core, a, repo_dir):
     one_call = _one_call(a)
+    pf = core._sibling_module("orch_gate_identity_preflight")
+    if parsed := pf.normalize_canonical_target(a.target):
+        if parsed[0] == "github.com":
+            a.target = parsed[3]
+    elif a.target and "#" in a.target and not a.target.rsplit("#", 1)[1].isdecimal():
+        raise ValueError("unsupported nonnumeric target; pass a canonical HOST/REPO#NUMBER with --target")
     if one_call and not (a.adapter and a.target):
         once = core._sibling_module("orch_landing_once")
         if not a.target:
@@ -380,8 +395,8 @@ def _prepare_landing(core, a, repo_dir):
         raise ValueError(f"live review range is {base}..{current['head']}; rerun with {command}")
     removal = vars(a).get("retry_removed")
     a._landing_retry_command = core._land_check_command(a, *(("--retry-removed", removal) if removal else ()))
-    a.base, a.head = base, current["head"]
     core._sibling_module("orch_identity_shadow_router").observe_landing_preflight(core, a, repo_dir, item, current, base, saved)
+    a.base, a.head = base, current["head"]
     return core.LandingPreflight(item, current, coordinates, saved)
 
 
@@ -411,6 +426,7 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
             core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
                 core, a, reader="landing_preflight", current=current, active_allow=True,
             )
+            core._sibling_module("orch_identity_admission").validate_effect(core)
             core._atomic_text(os.path.expanduser(a.write_receipt), json.dumps(decision, sort_keys=True) + "\n", mode=0o600, transient=True)
             if a.forge_state:
                 next_step = "pass the receipt to the repository's landing process"
@@ -434,6 +450,7 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
             live = _landing_forge_call(core, a, "read", attestation=None if status else adapter_attestation)
             if not _same_forge_range(live, current) or live.get("merge_queue") != current.get("merge_queue"):
                 raise ValueError("forge range changed before execution; rerun land-check --write-receipt")
+            core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
             core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
                 core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
             )

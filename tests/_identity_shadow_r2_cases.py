@@ -90,6 +90,9 @@ class R2ReviewFixesTests(unittest.TestCase):
             self.assertEqual(orch.main(base_cmd), 0)
         self.assertIn("authorized exception", buf_ok.getvalue())
         rep_ok = captured[-1]
+        self.assertEqual(rep_ok["gate_decisions"][-1]["controlling_count"], 0)
+        self.assertTrue(rep_ok["gate_decisions"][-1]["shadow_allow"])
+        self.assertIsNone(rep_ok["bundle"].snapshot.request.d1a)
         self.assertIn("exception", rep_ok["readers"])
         self.assertFalse(any(m.reader in ("exception", "unknown") and m.digest is None for m in rep_ok["mismatches"]))
 

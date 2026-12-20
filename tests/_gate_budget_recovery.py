@@ -105,7 +105,16 @@ def history_only(r, declared):
         b.fixture_git(original, r.env, "rev-list", "HEAD").splitlines())
     name = "declared" if declared else "independent"
     bounds = f"--base {base} --head {r.git('rev-parse', 'HEAD')}"
-    r.call("EX-7", SCOPE.replace("--repo checkout", "--repo other")+" "+bounds)
+    scope = SCOPE.replace("--repo checkout", "--repo other")+" "+bounds
+    if declared:
+        prefix = r.ledger.read_bytes()
+        r.call("EX-7", scope, "declaredScope", "other")
+        rc, action, _, writes = r.results.pop("P_declaredScope")
+        assert rc == 3 and '--repo-name "$CANONICAL_PROJECT"' in action and not writes
+        r.restore(b"")
+    r.call("EX-7", scope)
+    if declared:
+        r.restore(prefix + r.ledger.read_bytes())
     r.call("EX-7", SELECT+" --repo other --repo-dir other", name+"S", "other")
     r.call("EX-7", f"review-round --repo-dir other --repo-name other {bounds} --run-id r3 --result clean {E}", name+"R", "other")
     r.call("EX-7", f"land-check --repo other --repo-name other {bounds} {AV}", name+"L", "other")
@@ -279,14 +288,16 @@ def verify_bulk_stories(case):
             case.assertEqual(r.ledger.read_bytes(), written)
 
         with case.subTest(case="#990-F2-mixed"):
-            r.restore(prefix)
+            r.ledger.unlink()
             r.call(issue_url, f"review-round --repo-dir checkout --base {r.base} --head {r.head} --run-id iss1 --result findings {E}")
+            r.restore(prefix + r.ledger.read_bytes())
             _bulk_reject(case, r, mr_url, set_digest, r.ledger.read_bytes())
 
         with case.subTest(case="#990-F2-drift"):
-            r.restore(prefix)
+            r.ledger.unlink()
             r.call(shorthand, f"review-round --repo-dir checkout --base {r.base} --head {r.second} --run-id r2 --result findings --finding-class security {E}")
-            drifted = r.ledger.read_bytes()
+            drifted = prefix + r.ledger.read_bytes()
+            r.restore(drifted)
             status, out = run_bulk(r, "--ref", mr_url, "--bulk", "--expect", set_digest)
             case.assertEqual(status, 1, out)
             case.assertIn("drift", out.lower())

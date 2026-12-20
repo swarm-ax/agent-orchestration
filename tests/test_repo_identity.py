@@ -80,6 +80,9 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
                             "--result", "findings", "--finding-class", "security")
         self.assertEqual(rc, 0, out)
         rc, out = self.orch("land-check", "--repo", first, "--ref", "PR-79", "--risk", "low")
+        self.assertEqual(rc, 3, out)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
+        rc, out = self.orch("land-check", "--repo", first, "--repo-name", "first", "--ref", "PR-79", "--risk", "low")
         self.assertEqual(rc, 0, out)
 
     def test_review_round_isolates_inferred_directory_and_remote_collisions(self):
@@ -163,6 +166,7 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         self.git("remote", "set-url", "origin", "https://example.invalid/org/web.git", cwd=clone)
         rc, _ = orch._git(clone, "cat-file", "-e", old_head)
         self.assertNotEqual(rc, 0)
+        self.assets.write_text("preferences: {ledger: {repo_aliases: {web: alpha}}}\n")
         for risk in ("low", "high"):
             with self.subTest(risk=risk):
                 rc, out = self.orch("land-check", "--repo", clone, "--ref", "PR-removed-name", "--risk", risk)
@@ -172,6 +176,7 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
     def test_added_name_preserves_unranged_findings_after_force_push(self):
         for mode in ("branch", "main"):
             with self.subTest(mode=mode):
+                self.assets.unlink(missing_ok=True)
                 root = self.root / mode
                 root.mkdir()
                 checkout = root / "web"
@@ -209,6 +214,10 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
                 self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=clone)
                 self.git("remote", "set-url", "origin", "https://example.invalid/org/web.git", cwd=clone)
                 self.assertNotEqual(orch._git(clone, "cat-file", "-e", old)[0], 0)
+                self.assets.unlink(missing_ok=True)
+                rc, out = self.orch("land-check", "--repo", clone, "--ref", ref, "--risk", "low")
+                self.assertEqual(rc, 0, out)
+                self.assets.write_text("preferences: {ledger: {repo_aliases: {web: alpha}}}\n")
                 for risk in ("low", "medium", "high"):
                     rc, out = self.orch("land-check", "--repo", clone, "--ref", ref, "--risk", risk)
                     self.assertEqual(rc, 3, out)
@@ -245,7 +254,10 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
                 for risk in ("low", "medium", "high"):
                     rc, out = self.orch("land-check", "--repo", first, "--ref", ref, "--risk", risk)
                     self.assertEqual(rc, 3, out)
-                    self.assertIn(f"review findings: ours-{variant}", out)
+                    if variant == "declared":
+                        self.assertIn(f"review findings: ours-{variant}", out)
+                    else:
+                        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
 
     def test_declared_from_first_commit_ignores_inferred_collisions(self):
         import json
@@ -324,7 +336,7 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         self.git("add", "AGENTS.md", cwd=checkout)
         base = self.review_commit(checkout, "base")
         first = self.review_commit(checkout, "first")
-        common = ("review-round", "--repo-dir", checkout, "--ref", "PR-81", "--base", base,
+        common = ("review-round", "--repo-dir", checkout, "--ref", "EX-81", "--base", base,
                   "--evidence", "checks:green")
         rc, out = self.orch(*common, "--head", first, "--run-id", "finding", "--result", "findings",
                             "--finding-class", "security")
@@ -334,10 +346,15 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         fixed = self.review_commit(checkout, "fix")
         rc, out = self.orch(*common, "--head", fixed, "--run-id", "fix-review", "--result", "clean",
                             "--delta-from", first, "--resolves", "finding")
+        self.assertEqual(rc, 3, out)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
+        self.assets.write_text("preferences: {ledger: {repo_aliases: {old-app: new-app}}}\n")
+        rc, out = self.orch(*common, "--head", fixed, "--run-id", "fix-review", "--result", "clean",
+                            "--delta-from", first, "--resolves", "finding")
         self.assertEqual(rc, 0, out)
         self.git("update-ref", "refs/remotes/origin/main", base, cwd=checkout)
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=checkout)
-        rc, out = self.orch("land-check", "--repo", checkout, "--ref", "PR-81", "--risk", "low", "--base", base)
+        rc, out = self.orch("land-check", "--repo", checkout, "--ref", "EX-81", "--risk", "low", "--base", base)
         self.assertEqual(rc, 0, out)
 
     def test_transitive_aliases_hold_findings_for_each_requested_name(self):
@@ -348,20 +365,20 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=checkout)
         head = self.review_commit(checkout, "change")
         self.assets.write_text("preferences: {ledger: {repo_aliases: {legacy: old-app, old-app: new-app}}}\n")
-        rc, out = self.orch("review-round", "--repo-dir", checkout, "--repo", "legacy", "--ref", "PR-82",
+        rc, out = self.orch("review-round", "--repo-dir", checkout, "--repo", "legacy", "--ref", "EX-82",
                             "--run-id", "finding", "--result", "findings", "--finding-class", "security")
         self.assertEqual(rc, 0, out)
         for name in (None, "legacy", "old-app", "new-app"):
             with self.subTest(name=name):
                 args = ("--repo-name", name) if name else ()
-                rc, out = self.orch("land-check", "--repo", checkout, "--ref", "PR-82", "--risk", "low", *args)
+                rc, out = self.orch("land-check", "--repo", checkout, "--ref", "EX-82", "--risk", "low", *args)
                 self.assertEqual(rc, 3, out)
-        rc, out = self.orch("review-round", "--repo-dir", checkout, "--ref", "PR-82", "--run-id", "clean",
+        rc, out = self.orch("review-round", "--repo-dir", checkout, "--ref", "EX-82", "--run-id", "clean",
                             "--result", "clean", "--base", base, "--head", head, "--evidence", "unit:passed")
         self.assertEqual(rc, 0, out)
         for name in (None, "legacy", "old-app", "new-app"):
             args = ("--repo-name", name) if name else ()
-            rc, out = self.orch("land-check", "--repo", checkout, "--ref", "PR-82", "--risk", "low", *args)
+            rc, out = self.orch("land-check", "--repo", checkout, "--ref", "EX-82", "--risk", "low", *args)
             self.assertEqual(rc, 0, out)
 
     def test_suspicious_worktree_finds_anchored_review(self):
@@ -375,7 +392,7 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         self.assertEqual(rc, 0, out)
         rc, out = self.orch("land-check", "--repo", worktree, "--ref", "PR-83", "--risk", "low")
         self.assertEqual(rc, 3, out)
-        self.assertIn("review findings: finding", out)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
 
     def test_identity_action_is_replayable_without_hiding_findings(self):
         from tests.hold_actions import assert_hold_action
@@ -391,7 +408,7 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         rc, out = self.orch(*land)
         self.assertEqual(rc, 3, out)
         assert_hold_action(out, orch.build_parser())
-        self.assertIn("map other to example-app", out)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
         self.assertNotIn("pass --repo-name", out)
         self.assets.write_text("preferences: {ledger: {repo_aliases: {other: example-app}}}\n")
         rc, out = self.orch(*land)
@@ -433,7 +450,7 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         self.assertEqual(rc, 0, out)
         rc, out = self.orch("land-check", "--repo", checkout, "--ref", "PR-86", "--risk", "low")
         self.assertEqual(rc, 3, out)
-        self.assertIn("review findings: finding", out)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
 
     def test_updating_a_legacy_review_adds_checkout_head(self):
         import json

@@ -467,6 +467,11 @@ def dispatch_check_cmd(core, a):
     try:
         if not a.ref.strip() or not a.ref.isprintable():
             raise ValueError("pass a single-line item label with --ref")
+        if a.selection is not None and (project := core._refs.project_name(core, a)):
+            router = core._sibling_module("orch_identity_shadow_router")
+            if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
+                core._action(hold)
+                return 3
         loaded = receipts.lookup(core, a.selection, assets, path, now) if a.selection is not None else None
         role = loaded[0]["role"] if loaded else a.role or "implementer"
         repo = loaded[0]["repo"] if loaded else None

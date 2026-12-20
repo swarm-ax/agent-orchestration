@@ -47,7 +47,11 @@ class Review844(_Base):
         return self.github_calls.read_text().count("enqueuePullRequest(") if self.github_calls.exists() else 0
 
     def issue_ledger(self):
-        self.ledger.write_text(self.ledger.read_text().replace(self.ref, ISSUE))
+        self.ledger.unlink(missing_ok=True)
+        original, self.ref = self.ref, ISSUE
+        self.scope()
+        self.review("cross", "pool-b", "engine-b")
+        self.ref = original
 
     @staticmethod
     def last(proc):
@@ -280,36 +284,42 @@ elif request["operation"] == "status":
         self.ledger.write_text(self.ledger.read_text().replace("forge.example/team/example#7", old))
         self.install_github_double(host="github.com")
         self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status(self.head))
-        self.assertEqual(self.last(self.one_call()), "queued")
+        result = self.one_call()
+        self.assertEqual(result.returncode, 3, result.stdout)
+        self.assertIn("record scope", self.last(result))
+        self.assertEqual(self.enqueues(), 0)
 
     def test_ok_issue_review_for_other_head_does_not_transfer(self):
         self.install_github_double()
         self.issue_ledger()
+        original, self.ref = self.ref, ISSUE
         self.advance("pr b change")
-        self.issue_ledger()
+        self.ref = original
         self.set_forge(pr_base=self.base, head=self.head, queue={"id": "Q"}, status=_status(self.head))
         self.assertEqual(self.one_call(ref=ISSUE).returncode, 3)
         self.assertEqual(self.enqueues(), 0)
 
     def test_ok_same_family_issue_review_holds(self):
         self.install_github_double()
-        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
-        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows if r.get("event") != "review-round"))
+        self.ledger.unlink()
+        original, self.ref = self.ref, ISSUE
+        self.scope()
         self.review("same", "pool-c", "engine-z")
-        self.issue_ledger()
+        self.ref = original
         self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status(self.head))
         self.assertEqual(self.one_call(ref=ISSUE).returncode, 3)
         self.assertEqual(self.enqueues(), 0)
 
     def test_ok_issue_delta_without_its_base_review_holds(self):
         self.install_github_double()
-        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
-        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows if r.get("event") != "review-round"))
+        self.ledger.unlink()
+        original, self.ref = self.ref, ISSUE
+        self.scope()
         h1 = self.head
         self.record("r1", h1, "--finding-class", "security", result="findings")
         self.advance("fix security finding")
         self.record("r2", self.head, "--delta-from", h1)
-        self.issue_ledger()
+        self.ref = original
         self.set_forge(pr_base=self.base, head=self.head, queue={"id": "Q"}, status=_status(self.head))
         self.assertEqual(self.one_call(ref=ISSUE).returncode, 3)
         self.assertEqual(self.enqueues(), 0)

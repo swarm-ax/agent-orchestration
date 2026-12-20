@@ -33,18 +33,23 @@ def history(core, path, repo, ref, assets, entries=None):
     reader = core._sibling_module("orch_selection_history")
     rows = reader.ranking_rows(core, path, strict=True) if entries is None else entries
     scoped = [(pos, row) for pos, row in rows if row.get("event") in ("review-round", "review-cap")
-              and core._repo_identity.matches_row(core, row, {repo}, aliases)
-              and core._refs.shadow_match(row, cap_ref_key(core, row.get("ref")) == ref_key, "cap", repo, aliases=aliases)]
+              and core._refs.shadow_match(row, core._repo_identity.matches_row(core, row, {repo}, aliases)
+                                          and cap_ref_key(core, row.get("ref")) == ref_key, "cap", repo, aliases=aliases)]
     scoped = core._runs.historical(scoped, evidence=core._review_rounds._round_evidence)
     rounds = core._review_rows(path, repo, entries=scoped, aliases=aliases, ref_key=lambda value: cap_ref_key(core, value),
                                defer_range_diff_validation=True)
     decision = next((row for _, row in reversed(scoped) if row.get("event") == "review-cap"), {})
     final = next((row for row in rounds if row.get("cap_decision") and core._runs.same(row.get("run_id"), decision.get("worker_run"))), {})
     core._sibling_module("orch_identity_shadow_router").observe_rows(core, "cap", rounds, path=path, repo=repo, ref=ref)
+    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
+    if bundle and any(it.reason_code == "verified_transfer" for it in bundle.snapshot.same_items):
+        rounds = [dict(row, _transferred=bundle.snapshot.request.raw_ref) for row in rounds]
     return rounds, decision, final
 
 
 def recorded_ref(rounds, decision, fallback):
+    if transferred := next((row.get("_transferred") for row in rounds if row.get("_transferred")), None):
+        return transferred
     return decision.get("ref") or (rounds[-1]["ref"] if rounds else fallback)
 
 
@@ -127,6 +132,9 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
     root, repo, options = context(core, a, assets, repo)
 
     def check():
+        router = core._sibling_module("orch_identity_shadow_router")
+        if hold := router.admission_hold(core, repo=repo, path=path, reader="cap"):
+            return hold
         rounds, decision, final = history(core, path, repo, ref, assets, entries)
         if role == "reviewer" and decision.get("decision") == "final-review" and final.get("cap_decision") == "land":
             base, head = core._opt_str(a, "base"), core._opt_str(a, "head")
@@ -175,6 +183,13 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
 
     if final_flag and now is not None:
         with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+            router = core._sibling_module("orch_identity_shadow_router")
+            state = router._active_state(core)
+            if state and state.bundle:
+                ledger, checkout, assets_path, revision = state.effects["revision"]
+                if core._sibling_module("orch_identity_admission").revision(core, ledger, checkout, assets_path) != revision:
+                    state.context.pop("shadow_rows", None)
+                    router.configure_context(core, force_refresh=True)
             hold = check()
     else:
         hold = check()
@@ -326,7 +341,9 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
         active_allow=(bool(decision) or ordinary_rounds(rounds, options) < options["max_rounds"]),
         path=path, repo=row["repo"], ref=row["ref"], repo_dir=repo_dir,
     )
-    record_patch(core, repo_dir, row, rounds)
+    projection = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=row["repo"])
+    adjacent = projection and projection.count_view.dedup_slots
+    record_patch(core, repo_dir, row, [] if adjacent and adjacent[-1].unresolved else rounds)
     if not decision:
         if ordinary_rounds(rounds, options) >= options["max_rounds"]:
             ref = recorded_ref(rounds, decision, row["ref"])
@@ -356,12 +373,20 @@ def report_recorded_cap(core, a, root, repo, ref, path, assets, n, recorded, opt
         rounds = [*rounds, recorded]
     number = next((count for count, row in numbered_rounds(rounds, options)
                    if core._runs.same(row.get("run_id"), recorded["run_id"])), n)
+    bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
+    if bundle:
+        counted = bundle.count_view
+        if not any(core._runs.same(slot.latest_entry.run_id, recorded["run_id"]) for slot in counted.dedup_slots):
+            if counted.unresolved_slot_digests and not recorded.get("cap_decision"):
+                number = max(number, counted.lower_display_count + 1)
     if not recorded.get("cap_decision"):
         return number, False
     if cap_rebase_receipt(recorded):
         core._action("review complete")
         return number, True
     print(f"round: {number + 1}/{options['max_rounds']} for {ref} (final review)")
+    if bundle and any(it.reason_code == "verified_transfer" for it in bundle.snapshot.same_items):
+        ref = bundle.snapshot.request.raw_ref
     report_cap_decision(core, a, root, repo, ref, path, assets, decision, recorded, options, rounds=rounds)
     return number, True
 
@@ -434,9 +459,9 @@ def selected_review(core, path, aliases, row, final, root, a, assets, options, *
     target = core._refs.comparison_target(core, row)
     key = cap_ref_key(core, row["ref"])
     for _, entry in core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True):
-        if (not core._repo_identity.matches_row(core, entry, {row["repo"]}, aliases)
-                or not core._refs.shadow_match(entry, cap_ref_key(core, entry.get("ref")) == key,
-                                               "selected-review", row["repo"], aliases=aliases, target=target)):
+        if not core._refs.shadow_match(entry, core._repo_identity.matches_row(core, entry, {row["repo"]}, aliases)
+                                       and cap_ref_key(core, entry.get("ref")) == key,
+                                       "selected-review", row["repo"], aliases=aliases, target=target):
             continue
         event, run = entry.get("event"), entry.get("run_id")
         if event == "review-round":
@@ -504,6 +529,8 @@ def updated_range_action(core, a, root, repo, ref, final, base, head, *, require
     selection = next(f"{prefix}-{n}" for n in range(1, len(used) + 2) if f"{prefix}-{n}" not in used)
     risk = core._opt_str(a, "risk") or "high"
     offers = core._opt_str(a, "available") or "@available-models.txt"
+    if change := core._refs.current_change():
+        ref = change.raw or ref
     common = ("--ref", ref, "--repo-dir", root, "--base", base, "--head", head)
     files = ("assets", "catalog", "ledger")
     select = core._orch_command(a, "select", "--role", "reviewer", "--final-review", "--repo", repo, *common,

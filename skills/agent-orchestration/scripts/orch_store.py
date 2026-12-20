@@ -296,12 +296,13 @@ class JsonlStore(StorageBackend):
                 yield pos, row
 
     def attempt_rows(self, ref, role, *, strict):
+        if self.ledger._refs and (change := self.ledger._refs.current_change()) and change.admission:
+            change.core._sibling_module("orch_identity_shadow_router").ensure_bundle(
+                change.core, reader="attempt_rows", path=self.path, ref=ref,
+            )
+            return self.iter_entries(strict=strict)
         projection = self.projection()
         rows = projection.execute(self, dict(kind="attempt", ref=ref, role=role)) if projection else None
-        if self.ledger._refs and (change := self.ledger._refs.current_change()) and change.admission:
-            change.core._sibling_module("orch_identity_shadow_router").observe_rows(
-                change.core, "attempt_rows", rows if isinstance(rows, list) else None, path=self.path, ref=ref,
-            )
         return rows if rows is not None else self.iter_entries(strict=strict)
 
     def query_window(self, since, until, *, shard=None):
@@ -444,6 +445,9 @@ class JsonlStore(StorageBackend):
             return result
 
     def _write(self, target, rows, mode, limit, paired):
+        if (self.ledger._refs and (change := self.ledger._refs.current_change()) and change.admission
+                and any(r.get("event") in ("review-round", "review-cap", "implementation", "escalate", "select", "select-receipt") for r in rows)):
+            change.core._sibling_module("orch_identity_admission").validate_effect(change.core)
         order = self._reserve(mode) if mode else None
         host = self._host_id()
         lines = (self.ledger._encode_event({**({k: v for k, v in row.items() if k != "host_id"} if host is None else row),

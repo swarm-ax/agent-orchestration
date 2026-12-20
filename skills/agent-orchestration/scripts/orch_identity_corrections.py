@@ -573,6 +573,12 @@ def _remote_choices(change, row, info, scope):
 def retry(change, repo):
     """Suggest only this project's remotes that agree with the claim; keep every other argument."""
     core = change.core
+    if change.args.cmd == "land-check" and (target := core._opt_str(change.args, "target")):
+        pf = core._sibling_module("orch_gate_identity_preflight")
+        if parsed := pf.normalize_canonical_target(target):
+            command = core._land_check_command(change.args, "--target", parsed[3],
+                                               omit=("target", "ref", "operation", "receipt"))
+            return f'retry: {command} --ref "$CHANGE_REQUEST_URL"'
     row = {"repo": repo, "ref": (change.raw or "").strip()}
     if fact := change.identity(repo):
         row["ref_identity"] = fact

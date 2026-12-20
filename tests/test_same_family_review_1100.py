@@ -255,7 +255,9 @@ class Issue1100ReviewRoundAndLandCheck(ReceiptFixture, unittest.TestCase):
                     "--effort", "high", "--complexity", "standard", "--risk", "high", "--ref", self.ref,
                     "--repo-dir", str(self.checkout), *repo_args,
                 )
-                self.record("impl-run", self.head, reviewer="pool-a:engine-a@high")
+                report = self.record("impl-run", self.head, reviewer="pool-a:engine-a@high", rc=3 if repo_args else 0)
+                if repo_args:
+                    self.assertIn('--repo-name "$CANONICAL_PROJECT"', report)
                 self.land("--available", "pool-a:engine-a,pool-b:engine-b", "--now", self.NOW, rc=3)
                 self.land("--available", "pool-a:engine-a,pool-b:engine-b", "--now", self.NOW, risk="low", rc=3)
 

@@ -225,7 +225,11 @@ else:
     def test_one_call_lands_review_recorded_under_linked_issue(self):
         self.install_github_double()
         issue = "forge.example/team/example#17"
-        self.ledger.write_text(self.ledger.read_text().replace(self.ref, issue))
+        self.ledger.unlink()
+        original, self.ref = self.ref, issue
+        self.scope()
+        self.review("cross", "pool-b", "engine-b")
+        self.ref = original
         self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=dict(
             headRefOid=self.head, baseRefName="main", merged=False, closed=False,
             mergeQueueEntry=None, timelineItems={"nodes": []}, closingIssuesReferences={

@@ -159,6 +159,8 @@ def _check_ref_against_target(c, *, authority: str, path: str, item: str, ref_ra
     if not isinstance(ref_raw, str) or not ref_raw.strip():
         return False, "explicit_ref", "contradictory_ref"
     stripped = ref_raw.strip()
+    if stripped == f"PR-{item}":
+        return True, None, None
     if parsed_target := normalize_canonical_target(stripped):
         ok = parsed_target[:3] == (authority, path, item)
         return (True, None, None) if ok else (False, "explicit_ref", "contradictory_ref")

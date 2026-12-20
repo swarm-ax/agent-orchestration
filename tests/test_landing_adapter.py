@@ -278,15 +278,16 @@ if operation in ("status", "queue"):
                 self.ledger.write_text("".join(json.dumps(dict(row, repo=name, ref=old)) + "\n"
                                                for row in map(json.loads, original.splitlines())))
                 out = self.cli("land-check", "--repo", str(self.checkout), "--ref", ref, "--risk", "high", *args, rc=rc)
-                self.assertIn("record scope" if rc else "run cross", out)
+                self.assertIn("record scope" if name == "example" else '--repo-name "$CANONICAL_PROJECT"', out)
+                self.assertFalse(self.receipt.exists())
 
     def test_github_org_rename(self):
         cases = (("other-repo", "github.com/old-org/example#756", 3),
                  ("example", "github.com/old-org/example#757", 3),
                  ("example", "github.com/old-org/other-repo#756", 3),
                  ("example", "forge.example/old-org/example#756", 3),
-                 ("example", "github.com/old-org/example#756", 0),
-                 ("example", "github.com-old-org-example#756", 0))
+                 ("example", "github.com/old-org/example#756", 3),
+                 ("example", "github.com-old-org-example#756", 3))
         self.check_github_rename("github.com/new-org/example", cases)
 
     def test_github_org_rename_requires_a_canonical_target(self):
@@ -307,9 +308,9 @@ if operation in ("status", "queue"):
 
     def test_github_org_rename_ignores_case(self):
         self.check_github_rename("github.com/NewOrg/Example", [
-            ("example", "github.com/old-org/example#756", 0), ("example", "GITHUB.COM-old-org-example#756", 0),
+            ("example", "github.com/old-org/example#756", 3), ("example", "GITHUB.COM-old-org-example#756", 3),
         ])
-        self.check_github_rename("github.com/new-org/example", [("example", "GITHUB.COM/old-org/Example#756", 0)])
+        self.check_github_rename("github.com/new-org/example", [("example", "GITHUB.COM/old-org/Example#756", 3)])
 
     def test_other_repo_with_the_same_range_cannot_use_evidence(self):
         other_repo = "forge.example/another-team/example"
@@ -319,7 +320,7 @@ if operation in ("status", "queue"):
         self.assertFalse(self.receipt.exists())
 
         self.git("remote", "set-url", "origin", f"https://{other_repo}.git")
-        self.assertIn("record scope", self.prepare("--target", other, "--ref", other, rc=3))
+        self.assertIn("preferences.review.repo_transfers", self.prepare("--target", other, "--ref", other, rc=3))
         self.assertFalse(self.receipt.exists())
 
     def test_receipt_cannot_execute_after_checkout_remote_changes(self):
@@ -461,6 +462,7 @@ if operation in ("status", "queue"):
     def test_legacy_owner_repo_ref_keeps_historical_ledger_normalization(self):
         (self.root / "pools.yaml").write_text("preferences: {review: {max_rounds: 6}}\n")
         for index, ref in enumerate(("team/example#7", "team.example/example#7", "team.example/sub/example#7")):
+            self.ledger.unlink(missing_ok=True)
             self.ref = ref
             self.scope()
             self.review(f"legacy-{index}", "pool-b", "engine-b")
@@ -469,7 +471,10 @@ if operation in ("status", "queue"):
                      "--model", "engine-b", "--effort", "high")
             rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
             self.assertEqual([row["ref"] for row in rows[-3:]], [ref.replace("/", "-")] * 3)
-            self.assertIn(f"run legacy-{index}", self.land())
+            if index:
+                self.assertIn("record scope", self.land(rc=3))
+            else:
+                self.assertIn(f"run legacy-{index}", self.land())
 
     def test_dirty_review_cannot_reuse_a_receipt(self):
         self.prepare()

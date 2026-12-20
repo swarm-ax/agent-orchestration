@@ -1,0 +1,253 @@
+"""Admission decisions and recovery for projected identity facts."""
+
+import shlex
+
+
+def exact_subject(core, change, item):
+    entry = item.entry
+    if item.failed_component in ("route", "prefix", "duplicate_digest") or item.reason_code in ("label_conflict", "move_hold"):
+        return False
+    if entry.raw_ref == change.raw:
+        return True
+    d = entry.row.derivation
+    return bool(change.claim and d and change.claim[0] and change.claim[2]
+                and entry.raw_ref == core._clean_ref(change.raw)
+                and change.claim[2] in {w.value for w in d.witnesses}
+                and getattr(d.authority, "safe_hint", None) is None
+                and item.failed_component not in ("route", "prefix", "duplicate_digest"))
+
+
+def eligible(core, change, bundle, reader, row, item, shd_label, digest, aliases):
+    if reader == "exception":
+        owner = bundle.snapshot.owner_match
+        if owner and owner.matched and row.get("ref") != bundle.snapshot.request.raw_ref:
+            edges = core._sibling_module("orch_gate_identity_edges")
+            return edges.match_legacy_owner_edge(
+                core._sibling_module("orch_gate_contract"), owner.edge, consumer="approval_ref",
+                candidate_repo=row.get("repo"), candidate_ref=row.get("ref"), aliases=aliases,
+                candidate_range=(row.get("base"), row.get("head")),
+                request_range=(bundle.snapshot.request.supplied_base, bundle.snapshot.request.supplied_head),
+            ).matched
+        return row.get("ref") == bundle.snapshot.request.raw_ref
+    if item is None:
+        return False
+    same_project = bool(bundle.snapshot.resolved_project and
+                        core._alias_repo(item.entry.project, aliases or {}) == bundle.snapshot.resolved_project)
+    if change.args.cmd == "review-round" and reader == "review-round" and shd_label == "same" and not item.denial_only:
+        return True
+    if shd_label == "unresolved" and reader in ("review-round", "checkout") and item.entry.blocking and change.args.cmd == "land-check":
+        return True
+    if item.edge_kind == "linked_issue" and reader not in ("scope", "review-round", "author"):
+        return False
+    if (change.args.cmd == "escalate" and shd_label == "unresolved" and reader in ("cap", "finding_total", "review-round")
+            and item.entry.raw_ref == change.raw and item.reason_code == "missing_project"):
+        return True
+    if shd_label == "unresolved" and item.reason_code not in ("label_conflict", "move_hold"):
+        if reader in ("review-round", "self-review") and change.args.cmd == "review-round" and (
+                same_project and item.entry.raw_ref == change.raw
+                and item.failed_component not in ("route", "prefix", "duplicate_digest")):
+            return True
+        if reader == "peers" and same_project:
+            return True
+        if change.args.cmd == "scope" and reader == "scope":
+            return same_project and exact_subject(core, change, item)
+        if reader == "moved":
+            return same_project and item.entry.raw_ref == change.raw
+        if reader in ("finding_total", "rounds", "attempt", "self-review") and same_project:
+            return item.entry.raw_ref == change.raw or item.entry.blocking
+        if (reader == "cap" or (reader == "review-round" and change.args.cmd == "review-round")) and same_project:
+            return exact_subject(core, change, item) and item.failed_component not in ("route", "prefix", "duplicate_digest")
+        if (reader in ("scope", "review-round") and not bundle.snapshot.request.require_implementation and bundle.snapshot.request.operation == "land"
+                and not bundle.snapshot.request.target and exact_subject(core, change, item)
+                and same_project and not item.denial_only
+                and change.claim and change.claim[2] and "://" not in change.raw
+                and not bundle.count_view.controlling and item.failed_component in ("authority", "kind", "path")
+                and (item.entry.base, item.entry.head) == (bundle.snapshot.request.supplied_base, bundle.snapshot.request.supplied_head)):
+            return True
+    if reader in ("author", "escalation") and shd_label == "unresolved":
+        return True
+    return shd_label == "same" and not item.denial_only and digest not in bundle.permission_view.excluded_same_digests
+
+
+def decide_admission(core, *, repo, path, reader):
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
+    if not change or not change.admission or not change.raw:
+        return None
+    bundle = router.ensure_bundle(core, repo=repo, path=path, reader=reader)
+    landing = change.args.cmd == "land-check"
+    verb = "landing" if landing else "review"
+    if bundle is None:
+        try:
+            core._sibling_module("orch_identity_scope_io").read_scope_rows(core, path)
+        except (ValueError, OSError) as error:
+            return f"hold {verb}; restore access to the review ledger and repeat the command ({error})"
+        return f"hold {verb}; restore access to the review ledger and repeat the command"
+    snap = bundle.snapshot
+    config = change.argv_options
+    root = config.get("_identity_checkout") or config.get("repo_dir") or (config.get("repo") if config.get("_checkout_option") else None) or change.root
+    ledger = config.get("ledger") or path
+    catalog = config.get("catalog") or core.DEF_CATALOG
+    if landing and snap.request.target and snap.unresolved_items and config.get("forge_state") and not snap.same_items and not change.raw.lower().startswith("github.com/"):
+        if not any(it.move_hold or it.reason_code == "label_conflict" for it in snap.unresolved_items):
+            retry = core._sibling_module("orch_identity_corrections").retry(change, repo)
+            return "hold landing; " + retry
+    if not bundle.transfers.valid:
+        message = f"hold {verb}; repair preferences.review.repo_transfers in {router._resolve_assets_path(core, change, {}, None)}"
+        if change.args.cmd == "select":
+            raise ValueError(message)
+        return message
+    for item in snap.unresolved_items:
+        if item.move_hold:
+            hold = item.move_hold
+            for line in hold.data_lines:
+                print(line)
+            return hold.action_line.removeprefix("action: ")
+    if snap.plan_refsw and snap.plan_refsw.hold_action:
+        return snap.plan_refsw.hold_action.removeprefix("action: ")
+    if any(it.outcome.value == "unresolved_label_conflict" for it in snap.unresolved_items):
+        loc = core._sibling_module("orch_gate_identity_locality")
+        spent = bundle.count_view.possible_spend >= bundle.count_view.spend_limit or "cap_decision" in bundle.count_view.controlling_reasons
+        foreign = landing and not spent
+        fmt = loc.format_foreign_land_hold if foreign else loc.format_label_conflict_hold
+        hold = fmt(root, change.raw, ledger=ledger, catalog=catalog,
+                   **({"risk": config.get("risk") or "low"} if foreign else {"operation": verb}),
+                   authoritative_projects=snap.verified_candidates)
+        for line in hold.data_lines:
+            print(line)
+        return hold.action_line.removeprefix("action: ")
+    cv = bundle.count_view
+    if snap.unresolved_items:
+        from_url = "://" in change.raw
+        unresolved_clean = any(it.entry.eligible_review for it in snap.unresolved_items)
+        uncertain_external = change.claim and "/" in change.claim[0] and any(
+            it.failed_component == "authority" or it.failed_component == "project" and not snap.same_items
+            for it in snap.unresolved_items)
+        inconsistent = any(it.entry.blocking and it.entry.raw_ref != core._clean_ref(change.raw) for it in snap.unresolved_items)
+        if (landing and (unresolved_clean or inconsistent) or from_url and (config.get("cap") or change.args.cmd in ("select", "dispatch-check"))
+                and not config.get("final_review") and any(it.entry.cap_decision for it in snap.unresolved_items)) and (
+                cv.possible_spend >= cv.spend_limit and (uncertain_external or any(
+                    it.entry.raw_ref != core._clean_ref(change.raw) and it.entry.blocking for it in snap.unresolved_items))
+                and (snap.resolved_project or config.get("base") or unresolved_clean and not core._suspicious_repo(core._repo_key(root)))
+                and len({it.entry.project for it in snap.unresolved_items}) == 1):
+            command = shlex.join(("orch.py", "correct-identity", "--repo-dir", root, "--ledger", ledger, "--dry-run"))
+            return f"hold {verb}; inspect identity with {command}"
+        if (landing and snap.resolved_project is None and not config.get("base") and not config.get("target")
+                and (bundle.fetch_remotes or not core._suspicious_repo(core._repo_key(root))) and cv.possible_spend >= cv.spend_limit
+                and len({it.entry.project for it in snap.unresolved_items}) == 1):
+            loc = core._sibling_module("orch_gate_identity_locality")
+            hold = loc.format_foreign_land_hold(root, change.raw, risk=config.get("risk") or "low",
+                                                ledger=ledger, catalog=catalog, authoritative_projects=snap.verified_candidates)
+            for line in hold.data_lines:
+                print(line)
+            return hold.action_line.removeprefix("action: ")
+        if landing and snap.resolved_project is None and cv.possible_spend == 0 and all(
+                it.entry.event == "implementation" and not it.entry.blocking and not it.entry.has_disputed_authorship for it in snap.unresolved_items):
+            return None
+        if landing and snap.resolved_project is None:
+            verified = snap.verified_candidates
+            if verified:
+                print("verified projects: " + ", ".join(map(shlex.quote, verified)))
+            retry = core._orch_command(change.args, "land-check", "--repo", root, "--ref", change.raw,
+                                       preserve=("risk", "base", "head", "plan", "ledger", "catalog", "assets"))
+            return f'hold landing; name the canonical project and run {retry} --repo-name "$CANONICAL_PROJECT"'
+        uncertain = [it for it in snap.unresolved_items if not exact_subject(core, change, it) or it.denial_only]
+        if change.args.cmd == "review-round" and config.get("result") == "findings" and not config.get("cap") and any(
+                core._runs.same(it.entry.run_id, config.get("run_id")) and it.entry.raw_ref == core._clean_ref(change.raw)
+                for it in snap.candidates):
+            return None
+        if (uncertain and cv.lower_display_count >= cv.spend_limit and not config.get("cap")
+                and change.args.cmd in ("dispatch-check", "select") and not config.get("final_review")
+                and not any(it.entry.cap_decision for it in snap.candidates)):
+            cap = core._sibling_module("orch_review_cap")
+            ref = next((slot.latest_entry.raw_ref for slot in reversed(cv.dedup_slots)
+                        if slot.legacy_hit and slot.latest_entry.raw_ref), None)
+            if ref and snap.resolved_project:
+                return "run " + cap.cap_command(core, change.args, ref, snap.resolved_project, config.get("repo_dir"))
+        if uncertain and (cv.possible_spend >= cv.spend_limit or any(
+                (landing and it.entry.blocking) or it.entry.has_pin or it.entry.has_disputed_authorship or it.entry.cap_decision
+                or it.entry.event == "review-cap" for it in uncertain)):
+            command = shlex.join(("orch.py", "correct-identity", "--repo-dir", root, "--ledger", ledger, "--dry-run"))
+            return f"hold {verb}; inspect identity with {command}"
+    return None
+
+
+def policy_revision(assets):
+    import hashlib
+    import json
+
+    policy = {k: v for k, v in (assets or {}).items() if k not in ("updated", "followups") and v is not None}
+    return hashlib.sha256(json.dumps(policy, sort_keys=True, default=str).encode()).digest()
+
+
+def revision(core, path, root, assets):
+    import os
+
+    def stamp(name):
+        try:
+            stat = os.stat(name)
+            return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    paths = [assets]
+    if root:
+        from pathlib import Path
+
+        checkout = Path(root)
+        gitdir = checkout / ".git"
+        paths.extend((checkout / "AGENTS.md", checkout / ".agents/orchestration.md"))
+        if gitdir.is_file():
+            paths.append(gitdir)
+            gitdir = checkout / gitdir.read_text().strip().removeprefix("gitdir: ")
+        common = gitdir
+        if (gitdir / "commondir").is_file():
+            paths.append(gitdir / "commondir")
+            common = gitdir / (gitdir / "commondir").read_text().strip()
+        paths.extend((gitdir / "HEAD", gitdir / "config.worktree", common / "config", common / "packed-refs"))
+        for ref in (gitdir / "HEAD", common / "refs/remotes/origin/HEAD"):
+            paths.append(ref)
+            if ref.is_file():
+                target = ref.read_text().strip()
+                if target.startswith("ref: refs/") and ".." not in target:
+                    paths.append(common / target[5:])
+    return core._ledger.backend(path).stream_revision(path), tuple(stamp(p) for p in paths)
+
+
+def validate_effect(core, *, live=None):
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
+    if not change or not change.admission or not change.raw:
+        return
+    state = router._state(change)
+    if not state.bundle:
+        if router.ensure_bundle(core) is None:
+            raise ValueError("restore access to the review ledger and repeat the command")
+        return
+    path, root, assets, original = state.effects["revision"]
+    current = revision(core, path, root, assets)
+    request = state.bundle.snapshot.request
+    links = state.context.get("linked_issue_live_links")
+    drift = live is not None and (
+        (request.supplied_head and live.get("head") != request.supplied_head)
+        or (links is not None and "linked_issues" in live and tuple(live["linked_issues"]) != tuple(links))
+    )
+    if current == original and not drift:
+        return
+    for key in ("raw_assets", "shadow_rows", "fetch_remotes"):
+        state.context.pop(key, None)
+    for key in ("remotes", "fact", "corrections"):
+        vars(change).pop(key, None)
+    change.source_requests.clear()
+    before = state.bundle
+    policy = state.effects["policy"]
+    router.configure_context(core, force_refresh=True)
+    updated = router.ensure_bundle(core, reader=before.snapshot.reader, path=path, repo=request.project, repo_dir=root, assets_path=assets)
+    def evidence(snapshot):
+        return tuple((it.entry.digest, it.outcome, it.denial_only) for it in snapshot.candidates
+                     if it.entry.event in ("implementation", "review-round", "review-cap", "identity-correction"))
+
+    if (drift or not updated or current[1][1:] != original[1][1:] or policy != state.effects["policy"]
+            or evidence(before.snapshot) != evidence(updated.snapshot)
+            or before.transfers != updated.transfers or before.fetch_remotes != updated.fetch_remotes):
+        raise ValueError("identity evidence changed before admission; repeat the original command")

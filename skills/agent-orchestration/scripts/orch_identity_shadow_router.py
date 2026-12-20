@@ -1,10 +1,4 @@
-"""Shared fail-safe shadow-routing layer for #908 A1b-3c activation PR 4a.
-
-Routes every Atomic Reader Inventory surface through one immutable ScopeSnapshot
-projection per command (refreshing only on observed range/head drift) while keeping
-the active predicate as sole authority. Zero active decision changes, zero duplicate
-writes, zero stdout changes.
-"""
+"""Command-local immutable identity projection and reader diagnostics."""
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -181,10 +175,7 @@ def ensure_bundle(
         eff_assets_path = _resolve_assets_path(core, change, ctx, assets_path)
         eff_raw_assets = raw_assets if raw_assets is not None else ctx.get("raw_assets")
         if eff_raw_assets is None and eff_assets_path and os.path.exists(eff_assets_path):
-            try:
-                eff_raw_assets = core._sibling_module("orch_assets").load_file(eff_assets_path)
-            except Exception:
-                eff_raw_assets = {}
+            eff_raw_assets = core._sibling_module("orch_assets").load_file(eff_assets_path)
         eff_ledger = _resolve_ledger_path(core, change, ctx, path)
         eff_repo_dir = _resolve_repo_dir(core, change, ctx, repo_dir)
         eff_repo = _resolve_repo_name(core, change, ctx, repo)
@@ -212,11 +203,12 @@ def ensure_bundle(
             getattr(change.args, "cmd", None) == "land-check"
             and eff_repo is None and not core._opt_str(change.args, "target")
         )
+        rev = core._sibling_module("orch_identity_admission").revision(core, eff_ledger, eff_repo_dir, eff_assets_path)
         bundle = scope_io.project_ledger_scope(
             core, raw_ref=raw_ref, repo_name=eff_repo, repo_dir=eff_repo_dir,
             explicit_checkout=change.explicit,
-            ledger_path=eff_ledger if raw_rows is None else None,
-            raw_rows=raw_rows, raw_assets=eff_raw_assets, assets_path=eff_assets_path,
+            ledger_path=eff_ledger,
+            raw_rows=raw_rows, raw_assets=eff_raw_assets, assets_path=os.path.realpath(eff_assets_path),
             reader=reader, operation=_command_operation(change, ctx),
             base=ctx.get("base") or core._opt_str(change.args, "base"),
             head=ctx.get("head") or core._opt_str(change.args, "head"),
@@ -228,9 +220,12 @@ def ensure_bundle(
             linked_issue_live_source=ctx.get("linked_issue_live_source"),
             spend_limit=spend_limit, round_counting=round_counting,
             is_unnamed_manual_land_or_plan=is_unnamed_manual,
+            require_implementation=ctx.get("require_implementation", True),
             catalog=core._opt_str(change.args, "catalog") or core.DEF_CATALOG,
             load_corrections=True, pre_derived_request=pre_derived_request,
         )
+        state.effects["revision"] = eff_ledger, eff_repo_dir, eff_assets_path, rev
+        state.effects["policy"] = core._sibling_module("orch_identity_admission").policy_revision(eff_raw_assets)
         state.bundle = bundle
         state.projection_count += 1
         state.effects["transfers_valid"] = bool(getattr(bundle.transfers, "valid", True))
@@ -250,7 +245,7 @@ def compare_row(
     change, row: Mapping, admitted: bool, reader: str, namespace: str | None, *,
     aliases=None, pre_derived_request=None, pre_derived_candidate=None, decoded_prior=None,
 ) -> bool:
-    """Compare one active predicate decision against the command's single ScopeSnapshot."""
+    """Decide row eligibility from the command snapshot and record diagnostic deltas."""
     if change is None or not change.admission or not change.raw:
         return admitted
     core = change.core
@@ -258,7 +253,7 @@ def compare_row(
     try:
         bundle = ensure_bundle(core, reader=reader, repo=namespace, pre_derived_request=pre_derived_request)
         if bundle is None:
-            return admitted
+            return False
         views = core._sibling_module("orch_gate_identity_views")
         digest = _row_digest(core, row)
         item = bundle.snapshot.by_digest.get(digest) if digest else None
@@ -286,9 +281,12 @@ def compare_row(
         if cur_label != shd_label:
             _append_mismatch(core, state, reader=reader, digest=digest, failed_component=comp,
                              current=cur_label, shadow=shd_label, outcome=out_val, reason=rsn)
+        return core._sibling_module("orch_identity_admission").eligible(
+            core, change, bundle, reader, row, item, shd_label, digest, aliases,
+        )
     except Exception:
         _record_shadow_error(core, state, reader)
-    return admitted
+    return False
 
 
 def _primary_shadow_issue(bundle) -> tuple[str | None, str]:
@@ -484,7 +482,7 @@ def observe_escalation(
 def observe_handbacks(
     core, *, path: str | None, repo: str | None, ref: str | None, rung, now, hours,
     outcomes, resolve, active_count: int, limit: int,
-) -> None:
+) -> int | None:
     """Compare per-item early handback count against Scope candidates across alternate spellings."""
     if (state := _active_state(core)) is None:
         return
@@ -517,6 +515,7 @@ def observe_handbacks(
         state.effects["handback_shadow"] = {"active": active_count, "shadow": shadow_count, "limit": limit}
         if active_count != shadow_count:
             _record_decision_mismatch(core, state, "escalation", active_count < limit, shadow_count < limit, "item", "shadow_mismatch")
+        return shadow_count
     except Exception:
         _record_shadow_error(core, state, "escalation")
 
@@ -535,7 +534,7 @@ def observe_selection_receipt_lookup(
         if bundle is None:
             return
         shd_receipts = [
-            it for it in bundle.snapshot.items
+            it for it in bundle.snapshot.candidates
             if it.entry.event == "select-receipt" and selection and core._runs.same(it.entry.run_id, selection)
         ]
         shadow_allow = len(shd_receipts) == 1 and valid and not stale and bundle.permission_view.identity_clear
@@ -566,7 +565,7 @@ def observe_selection_receipt_bind(
             return
         sel_id = receipt.get("run_id")
         prior_binds = [
-            it for it in bundle.snapshot.items
+            it for it in bundle.snapshot.candidates
             if it.entry.event == "select" and sel_id and core._runs.same(it.entry.run_id, sel_id) and it.entry.worker_run
         ]
         snap_entries = tuple(
@@ -575,7 +574,7 @@ def observe_selection_receipt_bind(
                 **({"run_id": it.entry.run_id} if it.entry.run_id else {}),
                 **({"exact_run": True} if it.entry.metadata.get("exact_run") is True else {}),
             })
-            for it in bundle.snapshot.items if it.entry.worker_run or it.entry.run_id
+            for it in bundle.snapshot.candidates if it.entry.worker_run or it.entry.run_id
         )
         replay_ok = all(
             core._runs.replays(
@@ -623,7 +622,8 @@ def observe_landing_preflight(core, a, repo_dir: str, item, current: Mapping, ba
         configure_context(
             core, operation="land", repo_dir=repo_dir, base=base, head=current.get("head"),
             base_tip=current.get("base"), target=item.ref if item is not None else core._opt_str(a, "target"),
-            d1a=d1a, linked_issue_live_links=linked if source in _LIVE_ADAPTER_SOURCES else None,
+            d1a=d1a if source in _LIVE_ADAPTER_SOURCES else None,
+            linked_issue_live_links=linked if source in _LIVE_ADAPTER_SOURCES else None,
             linked_issue_live_source=source if source in _LIVE_ADAPTER_SOURCES else None,
             owner_consumer="approval_ref",
         )
@@ -707,6 +707,8 @@ def observe_landing_gate(core, a, preflight, policy, rc: int) -> int:
         reason = getattr(gate, "last_reason", None) or ""
         inputs = getattr(gate, "inputs", None) if isinstance(getattr(gate, "inputs", None), dict) else {}
         has_findings = reason in _LANDING_FINDING_REASONS or bool(inputs.get("blocking_followups"))
+        if rc and (bundle := _state(change).bundle):
+            has_findings |= any(it.entry.blocking for it in bundle.snapshot.unresolved_items)
         coverage_ok = reason not in _LANDING_COVERAGE_REASONS
         external_ok = (
             (pf_obj is not None or rc == 0)
@@ -788,3 +790,7 @@ def current_report(core=None) -> dict[str, object] | None:
         "gate_decisions": tuple(state.gate_decisions), "errors": tuple(state.errors),
         "effects": dict(state.effects),
     }
+
+
+def admission_hold(core, *, repo, path, reader):
+    return core._sibling_module("orch_identity_admission").decide_admission(core, repo=repo, path=path, reader=reader)

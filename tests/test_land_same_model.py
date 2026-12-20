@@ -54,7 +54,9 @@ class SameModelReview(ReceiptFixture, unittest.TestCase):
                          "--effective", "pool-a:engine-a@high", "--provider", "pool-a", "--model", "engine-a",
                          "--effort", "high", "--complexity", "standard", "--risk", "high", "--ref", self.ref,
                          "--repo-dir", str(self.checkout), *repo_args)
-                self.record("worker", self.head, reviewer="pool-a:engine-z@high")
+                report = self.record("worker", self.head, reviewer="pool-a:engine-z@high", rc=3 if repo_args else 0)
+                if repo_args:
+                    self.assertIn('--repo-name "$CANONICAL_PROJECT"', report)
                 self.assertIn("hold landing", self.land("--available", "pool-a:engine-a,pool-b:engine-b", rc=3))
 
 

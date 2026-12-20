@@ -58,10 +58,12 @@ class LandReviewRunAttribution(ReceiptFixture, unittest.TestCase):
                  "--effort", "high", "--complexity", "standard", "--risk", "low",
                  "--ref", self.ref, "--repo", "alternate", "--repo-dir", str(self.checkout))
         row = json.loads(self.ledger.read_text().splitlines()[-1])
-        self.record("worker", current, reviewer="pool-a:engine-z@high")
+        before = self.ledger.read_bytes()
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', self.record("worker", current, reviewer="pool-a:engine-z@high", rc=3))
         for risk in ("low", "medium", "high"):
             with self.subTest(risk=risk):
-                self.assertIn(f"review findings: late on {self.base}..{original}", self.land(risk=risk, rc=3))
+                self.assertIn('--repo-name "$CANONICAL_PROJECT"', self.land(risk=risk, rc=3))
+                self.assertEqual(before, self.ledger.read_bytes())
         self.assertEqual(row["checkout_head"], current)
 
     def test_select_records_checkout_and_resolved_findings_still_land(self):
@@ -101,7 +103,9 @@ class LandReviewRunAttribution(ReceiptFixture, unittest.TestCase):
         ):
             with self.subTest(row=row):
                 self.ledger.write_text(initial + json.dumps(row) + "\n")
-                if holds:
+                if row.get("repo") == "other" and row.get("checkout_head"):
+                    self.assertIn('--repo-name "$CANONICAL_PROJECT"', self.land(risk="low", rc=3))
+                elif holds:
                     self.assertIn(f"review findings: late on {self.base}..{original}", self.land(risk="low", rc=3))
                 else:
                     self.assertIn("action: land now", self.land(risk="low"))

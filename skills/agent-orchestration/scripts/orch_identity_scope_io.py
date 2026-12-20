@@ -172,7 +172,12 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         elif corrected_key != decoded_raw and _has_original_repo_proof(core, row, decoded_raw, corrected_key):
             effective_key = corrected_key
             upgraded_by_correction = True
-    derived = core._refs.source_row(core, row, position=position, digest=digest, decode=lambda: effective_key)
+    source = row
+    if (decoded_raw and decoded_raw[0] == "legacy" and "ref_identity" not in row
+            and core._clean_ref(row["ref"]) == row["ref"] and len(row["ref"]) < 64):
+        source = dict(row, ref_identity=core._refs._local_identity(row["repo"], row["ref"]))
+        effective_key = core._refs._decode(core, source)
+    derived = core._refs.source_row(core, source, position=position, digest=digest, decode=lambda: effective_key)
     if upgraded_by_correction:
         derived = _apply_corrected_kind(c, derived, effective_key, position=position, digest=digest)
     commits = loc_io.extract_row_commits(row)
@@ -221,6 +226,10 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
     has_disputed_authorship = bool(row.get("disputed_authorship") or row.get("author_conflict"))
     has_other_obligation = bool(row.get("obligation") or row.get("disappearing_obligation") or row.get("obligations"))
     meta: dict[str, object] = {}
+    if upgraded_by_correction:
+        meta["correction"] = effective_key
+    if row.get("candidate_sha256") and isinstance(row.get("checkout_head"), str):
+        meta["candidate_parent"] = row["checkout_head"]
     if row.get("dirty") is True:
         meta["dirty"] = True
     if row.get("is_foreign_clean") is True or row.get("foreign_clean") is True:
@@ -426,7 +435,36 @@ def project_ledger_scope(
         else None
     )
 
+    if (is_unnamed_manual_land_or_plan or target) and not repo_name and repo_dir and raw_ref:
+        local = core._log_repo(None, aliases, repo_dir)
+        names = {
+            core._alias_repo(e.project, aliases) for e in scope_entries
+            if e.project and (e.raw_ref == raw_ref or e.raw_ref in (linked_issue_live_links or ())) and e.event in ("implementation", "review-round")
+            and e.base in evidence.present_commits and (e.head in evidence.present_commits or e.metadata.get("candidate_parent") in evidence.present_commits or (
+                head and core.COMMIT_SHA.fullmatch(head) and e.head and core.COMMIT_SHA.fullmatch(e.head)
+                and core._git(repo_dir, "--no-replace-objects", "rev-parse", "--verify", head + "^{tree}")[1].strip() == e.head))
+        }
+        if local and names == {local} and (not target or eff_remotes) and (not require_implementation or target or any(
+                e.event == "implementation" and e.raw_ref == raw_ref and e.project == local
+                and (e.base, e.head) == (base, head) for e in scope_entries)):
+            repo_name = local
+            req_row = derive_request_row(core, raw_ref, project=repo_name, fetch_remotes=eff_remotes,
+                                         explicit_checkout=explicit_checkout, position=len(indexed_rows))
+    checkout_base = checkout_tip = None
+    if repo_dir and any(e.event == "implementation" and e.row.derivation is not None
+                        and getattr(e.row.derivation.kind, "value", None) == "local" for e in scope_entries):
+        if not plan_lineage:
+            def plan_lineage(older, newer):
+                return core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", older, newer)[0] == 0
+        if not base and not head:
+            rc, refs = core._git(repo_dir, "--no-replace-objects", "for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes")
+            tips = {line.split()[-1] for line in refs.splitlines() if line.split()[0].endswith("/HEAD")}
+            if not rc and len(tips) == 1:
+                checkout_base = tips.pop()
+                checkout_tip = core._review_commit(repo_dir, "HEAD")
     request = scope_mod.ScopeRequest(
+        checkout_target_base=checkout_base,
+        checkout_tip=checkout_tip,
         row=req_row,
         raw_ref=raw_ref,
         project=repo_name,
@@ -457,7 +495,7 @@ def project_ledger_scope(
         linked_issue_consumer=linked_issue_consumer,
         spend_limit=spend_limit,
         round_counting=round_counting,
-        repo_dir=repo_dir or "checkout",
+        repo_dir=(getattr(core._refs.current_change(), "argv_options", {}).get("_identity_checkout") or repo_dir or "checkout"),
         ledger=ledger_path or "ledger.jsonl",
         catalog=catalog,
         assets_path=assets_path or "assets.yaml",
@@ -465,6 +503,15 @@ def project_ledger_scope(
     )
     snapshot = scope_mod.project_scope(modules, request, scope_entries, options)
     boundary = scope_mod.ScopeBoundary(snapshot, modules)
+    if legacy_scoped_hit is None:
+        cap = core._sibling_module("orch_review_cap")
+        ref_key = cap.cap_ref_key(core, core._clean_ref(raw_ref))
+
+        def legacy_scoped_hit(item):
+            entry = item.entry
+            return (core._alias_repo(entry.project, aliases) == snapshot.resolved_project
+                    and cap.cap_ref_key(core, entry.raw_ref) == ref_key)
+
     count_view = views_mod.build_count_view(
         snapshot, runs_mod=modules.runs, legacy_scoped_hit=legacy_scoped_hit,
         round_counting=round_counting, spend_limit=spend_limit,
