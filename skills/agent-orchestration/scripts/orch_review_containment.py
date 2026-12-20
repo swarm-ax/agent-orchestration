@@ -47,16 +47,18 @@ def _pending(core, evidence, destination, target, commits, start):
     for n, row in reversed(evidence.verified):
         if n <= start:
             break
-        if row.get("dirty") is not False:
-            continue
-        examined = row["base"], row["head"]
-        is_full = core._review_ranges._last_full_review(core, [(n, row)], evidence.options)
-        if (is_full or row.get("resolves")) and evidence.qualifies(n, row, enclosing=target):
-            if is_full:
-                full.append(examined)
-            if row.get("resolves"):
-                fixes.append((examined, row["resolves"]))
+        dirty = row.get("dirty") is not False
+        examined = row["base"], row.get("head")
+        if not dirty:
+            is_full = core._review_ranges._last_full_review(core, [(n, row)], evidence.options)
+            if (is_full or row.get("resolves")) and evidence.qualifies(n, row, enclosing=target):
+                if is_full:
+                    full.append(examined)
+                if row.get("resolves"):
+                    fixes.append((examined, row["resolves"]))
         if n in direct or core._review_outcome(row, n, evidence.options) in ("clean", "nonblocking"):
+            continue
+        if not examined[0] or not examined[1]:
             continue
         source = commits(*examined)
         if not source or not source <= commits(*target):
@@ -70,7 +72,12 @@ def _pending(core, evidence, destination, target, commits, start):
 
 def inherited_findings(core, evidence, groups, findings, covers_range, full_review):
     matching, _, _, target = groups[0]
-    if target and evidence.findings:
+    has_dirty_findings = any(
+        row.get("dirty") is not False and row.get("base") and row.get("head")
+        and core._review_outcome(row, n, evidence.options) not in ("clean", "nonblocking")
+        for n, row in evidence.verified
+    )
+    if target and (evidence.findings or has_dirty_findings):
         commits = _commit_reader(core, evidence.repo_dir, full_review)
         # An intermediate full review can clear a rebased finding only if the
         # reviewed chain kept every commit in the finding range unchanged.
@@ -126,7 +133,7 @@ def recovery_commands(core, a, repo_dir, repo, ref, rows, *, fix=False, current=
         if not base or not run:
             continue
         target = row.get("_landing_target")
-        if target and (base != target[0] or head == target[1]):
+        if target and (base != target[0] or head == target[1] or row.get("dirty") is not False):
             return [*commands, core._review_fix_command(a, repo_dir, repo, ref, *target)]
         if fix:
             key = base, None, head

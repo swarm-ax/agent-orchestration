@@ -1,0 +1,87 @@
+{
+  "topology": {
+    "merge_base": "B",
+    "head": "P",
+    "target": "refs/remotes/origin/main"
+  },
+  "ref": "EX-724",
+  "events": [
+    {
+      "event": "scope",
+      "expect": {
+        "rc": 0
+      }
+    },
+    {
+      "event": "commit",
+      "head": "C",
+      "expect": {
+        "rc": 0,
+        "range": "{B}..{C}"
+      }
+    },
+    {
+      "event": "report",
+      "run": "first",
+      "result": "clean",
+      "expect": {
+        "rc": 0,
+        "result": "clean"
+      }
+    },
+    {
+      "event": "land-check",
+      "expect": {
+        "rc": 0,
+        "action": "land now"
+      }
+    },
+    {
+      "event": "report",
+      "run": "late",
+      "result": "findings",
+      "review_head": "P",
+      "args": ["--finding-class", "security", "--dirty"],
+      "expect": {
+        "rc": 0,
+        "mode": "full, dirty tree",
+        "result": "findings"
+      }
+    },
+    {
+      "event": "land-check",
+      "messages": [
+        "review findings: late on ",
+        "current evidence is from a dirty tree"
+      ],
+      "expect": {
+        "rc": 3,
+        "action": "hold landing",
+        "commands": ["review-round"],
+        "messages": [
+          "review findings: late on ",
+          "current evidence is from a dirty tree"
+        ]
+      }
+    },
+    {
+      "event": "follow",
+      "command": "review-round",
+      "run": "second",
+      "report": "VERDICT: clean\n",
+      "expect": {
+        "rc": 0,
+        "result": "clean",
+        "range": "{B}..{C}"
+      }
+    },
+    {
+      "event": "land-check",
+      "expect": {
+        "rc": 0,
+        "action": "land now",
+        "used": "second"
+      }
+    }
+  ]
+}

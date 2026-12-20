@@ -453,8 +453,10 @@ def _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited
             action += "; record with " + "; then ".join(commands)
     else:
         commands = recovery(core, a, repo_dir, repo, ref, inherited, current=current, verified=verified)
-        action = ("hold landing; verify the listed fixes and record each review with " + "; then ".join(commands)
-                  if commands else fallback)
+        dirty = next((row.get("_landing_target") for row in inherited if row.get("dirty") is not False), None)
+        lead = (f"hold landing; review the committed range {dirty[0]}..{dirty[1]}; current evidence is from a dirty tree; record with "
+                if dirty else "hold landing; verify the listed fixes and record each review with ")
+        action = lead + "; then ".join(commands) if commands else fallback
     if commands and (core._opt_bool(a, "plan") or core._preference(gate.assets, "review.chain_plan") == "advisory"):
         planner = core._sibling_module("orch_review_plan")
         planner.review_advisory(core, gate, a, planner.Advice(action, *commands))
