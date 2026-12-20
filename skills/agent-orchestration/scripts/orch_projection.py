@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import stat
 import subprocess
 import sys
@@ -378,6 +379,129 @@ def verify(store, current, files, reply, query):
 ERRORS = (Fallback, OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError)
 
 
+def _daemon_socket_path():
+    if not hasattr(os, "getuid"):
+        return None
+    uid = os.getuid()
+    runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+    base = os.path.join(runtime, "ao") if runtime else f"/tmp/ao-{uid}"
+    path = os.path.join(base, "d.sock")
+    if len(path.encode("utf-8")) > 96:
+        return None
+    try:
+        dstat = os.lstat(base)
+        if not stat.S_ISDIR(dstat.st_mode) or dstat.st_uid != uid or (dstat.st_mode & 0o777) != 0o700:
+            return None
+        sstat = os.lstat(path)
+        if not stat.S_ISSOCK(sstat.st_mode) or sstat.st_uid != uid:
+            return None
+    except OSError:
+        return None
+    return path
+
+
+def _checkout_identity():
+    scripts_root = Path(__file__).resolve().parent
+    engine_root = scripts_root.parents[2] / "engine"
+    skill_md = scripts_root.parent / "SKILL.md"
+    try:
+        engine_real = os.path.realpath(engine_root)
+        scripts_real = os.path.join(os.path.dirname(engine_real), "skills", "agent-orchestration", "scripts")
+        es, ss = os.stat(engine_real), os.stat(scripts_real)
+        version = skill_md.read_text(encoding="utf-8").split('version: "', 1)[1].split('"', 1)[0]
+        if not version:
+            return None
+        return dict(engine_root=engine_real, engine_id=f"{es.st_dev}:{es.st_ino}",
+                    scripts_id=f"{ss.st_dev}:{ss.st_ino}", engine_version=version)
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def _recv_line(sock, buf, limit, deadline):
+    while b"\n" not in buf:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or len(buf) >= limit or not select.select([sock], [], [], remaining)[0]:
+            raise Fallback("Daemon timeout")
+        chunk = sock.recv(min(65536, limit - len(buf)))
+        if not chunk:
+            raise Fallback("Daemon closed")
+        buf += chunk
+    line, rest = buf.split(b"\n", 1)
+    return line, rest
+
+
+def _daemon_query(projection, store, query):
+    if os.environ.get("AO_NO_DAEMON") == "1" or os.environ.get("AO_LEDGER_INDEX") == "0":
+        return None
+    kind = query.get("kind")
+    if kind not in ("ref", "usage"):
+        return None
+    sock_path = _daemon_socket_path()
+    identity = _checkout_identity() if sock_path else None
+    if not sock_path or not identity:
+        return None
+    end = time.monotonic() + projection.options["index_timeout_ms"] / 1000
+    deadline = min(end, time.monotonic() + 1.0)
+    try:
+        cache = directory(store, end)
+        current = pointer(cache)
+        if not current:
+            return None
+        files = manifest(store)
+        if kind == "ref":
+            method = "daemon.ledger.ref"
+            params = dict(ledger=store.path, key=query["key"], cache_dir=str(cache),
+                          files=files, boot=current["boot"])
+        else:
+            method = "daemon.ledger.usage"
+            params = dict(ledger=store.path, keys=query["keys"],
+                          identities=query.get("identities", []),
+                          cache_dir=str(cache), files=files, boot=current["boot"])
+        hello = packet_bytes(dict(jsonrpc="2.0", id=0, method="daemon.hello", **identity)) + b"\n"
+        req = packet_bytes(dict(jsonrpc="2.0", id=1, method=method, params=params)) + b"\n"
+        if len(req) > 1024 * 1024:
+            return None
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(max(0.05, deadline - time.monotonic()))
+            sock.connect(sock_path)
+            sock.setblocking(False)
+            pending = bytearray()
+            for payload in (hello, req):
+                view = memoryview(payload)
+                while view:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not select.select([], [sock], [], remaining)[1]:
+                        return None
+                    sent = sock.send(view)
+                    if sent <= 0:
+                        return None
+                    view = view[sent:]
+            greet_line, pending = _recv_line(sock, pending, 65536, deadline)
+            greet = json.loads(greet_line)
+            if not isinstance(greet, dict):
+                return None
+            res = greet.get("result")
+            if (greet.get("jsonrpc") != "2.0" or greet.get("id") != 0 or not isinstance(res, dict)
+                    or any(res.get(k) != identity[k] for k in identity)):
+                return None
+            reply_line, _ = _recv_line(sock, pending, 12000000, deadline)
+        envelope = json.loads(reply_line)
+        if (not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0"
+                or envelope.get("id") != 1 or "error" in envelope):
+            return None
+        reply = envelope.get("result")
+        if not isinstance(reply, dict) or reply.get("status") != "ok":
+            return None
+        reply = {k: v for k, v in reply.items() if k != "status"}
+        verify(store, current, files, reply, query)
+    except ERRORS:
+        return None
+    projection.hits += 1
+    projection.scanned += reply["scanned"]
+    projection.bytes += reply["bytes"]
+    return reply["rows"] if kind == "ref" else reply
+
+
 class Session:
     def __init__(self, projection, store, write):
         self.store = store
@@ -487,6 +611,8 @@ class LedgerProjection:
     def execute(self, store, query, commit=None):
         if self.warning or (commit and (not store.ledger.WRITES_ENABLED or not self.native)) or (not self.native and query["kind"] != "ref"):
             return None
+        if commit is None and (result := _daemon_query(self, store, query)) is not None:
+            return result
         with ExitStack() as stack:
             try:
                 session = Session(self, store, commit is not None)

@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, readdirSync, unlinkSync, watch } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 
 import {
@@ -27,6 +26,7 @@ import {
   shouldSplitLaneBatch,
   type Frame,
 } from "./daemon-lanes.ts";
+import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import { workerProcess } from "./daemon-worker.ts";
 
@@ -43,7 +43,7 @@ type Respond = (
   socketCwd?: string,
 ) => Promise<string>;
 function splitBatch(items: unknown[]) {
-  return shouldSplitLaneBatch(items) || items.some(isServiceRpc);
+  return shouldSplitLaneBatch(items) || items.some(isServiceRpc) || items.some(isLedgerRpc);
 }
 
 function responder(
@@ -181,6 +181,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
       runtime,
       events,
       services: new DaemonRuntimeServices(undefined, process.env.AO_DAEMON_STATE_STORE),
+      ledger: new DaemonLedgerSessions(),
       config,
       port,
       lane2MaxWorkers,
@@ -254,6 +255,7 @@ type ListenArgs = {
   runtime: string;
   events: EventBus;
   services: RuntimeServices;
+  ledger: DaemonLedgerSessions;
   config: { delay: number; durable: boolean };
   port?: number | undefined;
   lane2MaxWorkers: number;
@@ -314,6 +316,7 @@ async function listen(args: ListenArgs): Promise<number> {
   } finally {
     stop();
     args.services.close();
+    args.ledger.close();
     process.off("uncaughtException", uncaught);
     process.off("SIGHUP", stop);
     process.off("SIGTERM", stop);
@@ -339,6 +342,8 @@ async function runServer(
   async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal) {
     const serviceReply = handleServiceRpc(args.services, batch);
     if (serviceReply !== undefined) return serviceReply;
+    const ledgerReply = handleLedgerRpc(args.ledger, batch);
+    if (ledgerReply !== undefined) return ledgerReply;
     pending++;
     try {
       return classifyLane(batch) === "slow-io"
