@@ -1,5 +1,6 @@
 {
   "entry": [
+    "src/replay/entry.ts!",
     "src/native.ts!",
     "src/index-store/entry.ts!",
     "src/index-store/fixture.ts",
