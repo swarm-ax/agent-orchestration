@@ -1,0 +1,39 @@
+#!/usr/bin/env node
+(async () => {
+  const { createRequire } = await import('node:module');
+  const { spawnSync } = await import('node:child_process');
+  const { constants } = await import('node:os');
+  const { resolve } = await import('node:path');
+  let target = `${process.platform}-${process.arch}`;
+  if (process.platform === 'linux') {
+    let glibc;
+    try {
+      glibc = process.report?.getReport()?.header?.glibcVersionRuntime;
+    } catch {
+      glibc = undefined;
+    }
+    target += glibc ? '-gnu' : '-musl';
+  }
+  const supported = ['linux-x64-gnu', 'linux-x64-musl', 'linux-arm64-gnu', 'linux-arm64-musl', 'darwin-arm64'];
+  if (!supported.includes(target)) {
+    console.error(`Unsupported platform ${target}; install a supported release from GitHub.`);
+    process.exitCode = 1;
+    return;
+  }
+  const name = `@swarm-ax/agent-orchestration-${target}`;
+  let executable;
+  try {
+    executable = createRequire(resolve(process.argv[1])).resolve(`${name}/bin/orch`);
+  } catch {
+    console.error(`Missing optional package ${name}; reinstall with optional dependencies enabled.`);
+    process.exitCode = 1;
+    return;
+  }
+  const result = spawnSync(executable, process.argv.slice(2), { stdio: 'inherit' });
+  if (result.error) {
+    console.error(`Cannot execute ${name}: ${result.error.message}; reinstall the package.`);
+    process.exitCode = 1;
+  } else {
+    process.exitCode = result.status ?? 128 + (constants.signals[result.signal] || 0);
+  }
+})();

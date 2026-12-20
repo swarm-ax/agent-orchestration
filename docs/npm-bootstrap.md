@@ -176,7 +176,7 @@ Publish the marker within two days instead of renewing again.
 
 After the first successful trusted publish, enable **Require two-factor
 authentication and disallow tokens** in each package's **Publishing
-access** settings. [Trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
+access** settings. Every save in the npm web UI requires a WebAuthn/passkey approval: one approval per package, with no batch or CLI path. [Trusted publisher expiry](https://docs.npmjs.com/trusted-publishers/#trusted-publisher-configuration-expiry)
 
 ## Validate trusted publishing
 
