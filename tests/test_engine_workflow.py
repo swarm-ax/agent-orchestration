@@ -3,8 +3,11 @@
 import ast
 from fnmatch import fnmatchcase
 from pathlib import Path
+import re
 import shlex
 import unittest
+
+from tools import unit_shards
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path("skills/agent-orchestration/scripts")
@@ -41,6 +44,108 @@ def local_imports(path):
                     yield candidate.with_suffix(".py")
                 if (ROOT / candidate / "__init__.py").is_file():
                     yield candidate / "__init__.py"
+
+
+ENGINE_LITERAL = re.compile(r"(?<![\w-])engine/[.\w/-]+")
+
+
+def engine_references(tree):
+    """Collect direct path literals and resolve literal joins rooted at engine."""
+    nodes = list(ast.walk(tree))
+    bindings = {}
+
+    def joined_parts(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value.removeprefix("./")
+        if isinstance(node, ast.Name):
+            return bindings.get(node.id, "")
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return join((node.left, node.right))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in {"Path", "PurePath"}:
+            return join(node.args)
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "joinpath":
+            return join((node.func.value, *node.args))
+        return ""
+
+    def join(parts):
+        return "/".join(filter(None, (joined_parts(part) for part in parts)))
+
+    # Resolve aliases such as ENGINE = ROOT / "engine"; NODE = ENGINE / "node_modules/...".
+    # Only follow simple local names rooted at engine and stop at dynamic suffixes.
+    while True:
+        before = bindings.copy()
+        for node in nodes:
+            if not isinstance(node, ast.Assign):
+                continue
+            value = joined_parts(node.value)
+            if value == "engine" or value.startswith("engine/"):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id not in bindings:
+                        bindings[target.id] = value
+        if bindings == before:
+            break
+
+    for node in nodes:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            yield from ENGINE_LITERAL.findall(node.value)
+        if isinstance(node, (ast.BinOp, ast.Call)):
+            joined = joined_parts(node)
+            if joined.startswith("engine/"):
+                yield joined
+
+
+class EngineUnitInputs(unittest.TestCase):
+    def test_python_engine_paths_are_classified(self):
+        # These references are directory existence checks or synthetic diff paths.
+        probes = {
+            (str(SCRIPTS / "orch_check.py"), "src"),
+            ("tests/test_engine_settings.py", "src"),
+            ("tests/test_daemon_durability.py", "src"),
+            ("tests/test_gate_diff.py", "src/sample.ts"),
+            ("tests/test_unit_shards.py", "src/selection/sample.ts"),
+            ("tests/test_unit_shards.py", "src/pipe/entry.ts"),
+            ("tests/test_unit_shards.py", "src/unknown.ts"),
+            ("tests/test_unit_shards.py", "src/unknown.test.ts"),
+            ("tests/test_unit_shards.py", "src/selection-extra/sample.ts"),
+            ("tests/test_engine_workflow.py", "src/new-module/config.json"),
+            ("tests/test_engine_workflow.py", "other/settings.json"),
+            ("tests/test_engine_workflow.py", "src/config.ts"),
+        }
+        missing = set()
+        for path in unit_shards.git_paths(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",
+                                          "-z", "--", "tests", "tools", "skills"):
+            if not path.endswith(".py") or not (ROOT / path).is_file():
+                continue
+            tree = ast.parse((ROOT / path).read_bytes(), filename=path)
+            references = set(engine_references(tree))
+            if path == str(SCRIPTS / "orch_check.py"):
+                for node in tree.body:
+                    if isinstance(node, ast.Assign) and any(
+                        isinstance(target, ast.Name) and target.id == "ENGINE_CLI_SOURCES" for target in node.targets
+                    ):
+                        references.update("engine" + f"/src/{name}" for name in ast.literal_eval(node.value))
+            for reference in references:
+                real_path = reference.rstrip("/")
+                tests = unit_shards.engine_tests(real_path)
+                if tests is None:
+                    tests = unit_shards.engine_tests(real_path + "/")
+                if not tests and (path, real_path.removeprefix("engine/")) not in probes:
+                    missing.add((path, real_path))
+        self.assertFalse(missing, sorted(missing))
+
+    def test_engine_path_scan_follows_literal_joins(self):
+        tree = ast.parse("""
+from pathlib import Path
+root = Path(__file__).parent / "engine"
+module_dir = root.joinpath("src", "new-module")
+file = module_dir / "config.json"
+Path("engine", "other", "settings.json")
+call("launch ./engine/src/config.ts")
+""")
+        self.assertLessEqual(
+            {"engine/src/new-module/config.json", "engine/other/settings.json", "engine/src/config.ts"},
+            set(engine_references(tree)),
+        )
 
 
 class SuitePaths(unittest.TestCase):

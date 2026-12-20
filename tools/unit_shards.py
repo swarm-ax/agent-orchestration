@@ -3,6 +3,7 @@
 import ast
 from collections import defaultdict
 from importlib.util import resolve_name
+from fnmatch import fnmatchcase
 import json
 import math
 import os
@@ -104,6 +105,10 @@ def module_names(path):
 
 def imports(root, path):
     tree = ast.parse((root / path).read_bytes(), filename=path)
+    loaders = {"_sibling_module", "import_module"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib" and not node.level:
+            loaders.update(alias.asname for alias in node.names if alias.name == "import_module" and alias.asname)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             yield from (alias.name for alias in node.names)
@@ -115,6 +120,26 @@ def imports(root, path):
                 module = resolve_name("." * node.level + module, package)
             yield module
             yield from (f"{module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            argument = node.args[0] if node.args else next(
+                (item.value for item in node.keywords if item.arg == "name"), None
+            )
+            if name in loaders and isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                imported = argument.value
+                if imported.startswith("."):
+                    package = node.args[1] if len(node.args) > 1 else next(
+                        (item.value for item in node.keywords if item.arg == "package"), None
+                    )
+                    if isinstance(package, ast.Constant) and isinstance(package.value, str):
+                        imported = resolve_name(imported, package.value)
+                    elif isinstance(package, ast.Name) and package.id == "__package__":
+                        local = module_names(path)[0]
+                        imported = resolve_name(imported, local if Path(path).name == "__init__.py"
+                                                else local.rpartition(".")[0])
+                    else:
+                        continue
+                yield imported
 
 
 def affected_tests(root, changed, sources, data_sources=()):
@@ -174,8 +199,188 @@ def documentation_path(path):
             and not relative.name.lower().startswith("changelog"))
 
 
-DATA_ROOTS = ("engine", ".swarmready")
-FRAGMENT_TESTS = {"test_repo", "test_repo_pr_guards"}
+FRAGMENT_TESTS = {
+    "test_repo.TestRealRepo.test_check_passes_on_this_tree",
+    "test_repo.TestRelease.test_missing_or_invalid_fragments_block_publish",
+    "test_repo.TestRelease.test_release_uses_highest_bump_and_builds_one_deterministic_entry",
+    "test_repo_lint.RepoLintTests.test_aggregate_guard_activates_when_fragments_exist",
+    "test_repo_pr_guards.TestBaseGuard.test_checks_require_exactly_one_new_valid_fragment",
+    "test_repo_pr_guards.TestBaseGuard.test_changelog_pointer_headings_in_committed_fragments",
+    "test_repo_pr_guards.TestBaseGuard.test_existing_fragments_cannot_be_edited_or_removed",
+    "test_repo_pr_guards.TestBaseGuard.test_exact_mechanical_release_skips_pr_body_but_tampering_fails",
+}
+SCRIPT_ROOT = "skills/agent-orchestration/scripts/"
+# Audit CLI and file-based entry points before adding a script here. Importers
+# discovered by the graph are added to these entry-point tests.
+LEAF_SCRIPTS = {
+    SCRIPT_ROOT + "orch_runtime_evidence.py": {
+        "test_runtime_evidence",
+        "test_output_contract.OrchContract.test_compact_output_is_bounded_and_ends_with_one_decision",
+        "test_repo_output_contract.RepoContract.test_behaviour_case_runtime_evidence",
+    },
+    SCRIPT_ROOT + "orch_slice_resolver.py": {"test_slice_resolver"},
+}
+
+# Test the entry points that use each input, including subprocess callers of
+# the Python bridges. Directory entries end in "/" and match whole components.
+CLI_TESTS = {"test_engine_settings", "test_launch_brief", "test_receipt_cli",
+             "test_review_shadow", "test_daemon_durability", "test_behaviour"}
+DAEMON_TESTS = {"test_daemon_durability"}
+PROJECTION_TESTS = {"test_projection_vectors", "test_projection_recovery", "test_runtime_evidence",
+                    "test_concurrency_contract", "test_concurrency_recovery"}
+NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery"}
+ENGINE_INPUTS = {
+    "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
+    "contracts/": {"test_engine_contracts", "test_orch_sequential", "test_daemon_durability"},
+    "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow"},
+    "node_modules/": NODE_TESTS,
+    "package.json": NODE_TESTS,
+    "pnpm-lock.yaml": NODE_TESTS,
+    "pnpm-workspace.yaml": NODE_TESTS,
+    "tsconfig.json": NODE_TESTS,
+    "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
+    "tooling/projection-parity.ts": {"test_projection_vectors", "test_runtime_evidence"},
+    "tooling/projection-queries.ts": {"test_projection_vectors", "test_runtime_evidence"},
+    "src/projection/": PROJECTION_TESTS | DAEMON_TESTS,
+    "src/index-store/": PROJECTION_TESTS | DAEMON_TESTS | {"test_index_settings"},
+    "src/brief.ts": {"test_launch_brief", "test_behaviour"},
+    "src/native.ts": CLI_TESTS | DAEMON_TESTS | {"test_engine_oracle"},
+    "src/assets-path.ts": DAEMON_TESTS,
+    "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS,
+    **{f"src/{name}.ts": CLI_TESTS for name in (
+        "cli", "contracts", "dispatcher", "encode-page", "encoding",
+        "exit-status", "main", "review-projection", "reviews",
+    )},
+    **{f"src/{name}.ts": DAEMON_TESTS for name in (
+        "daemon", "daemon-checkout", "daemon-client", "daemon-events", "daemon-frames", "daemon-group",
+        "daemon-http", "daemon-lanes", "daemon-path", "daemon-pool", "daemon-rpc", "daemon-runtime-services",
+        "daemon-services-rpc", "daemon-settings", "daemon-worker",
+    )},
+    **{f"src/{name}.ts": {"test_launch_brief", "test_receipt_cli", "test_behaviour"} for name in (
+        "receipt", "receipt-archive", "receipt-digest", "receipt-head",
+    )},
+    # The Python daemon durability fixture starts the daemon's TypeScript worker.
+    **{f"src/{name}/": DAEMON_TESTS for name in ("singleflight", "state-store", "wakeup")},
+}
+ENGINE_STANDALONE = {
+    ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
+    "tooling/guard/", "tooling/parity/",
+    *{f"src/{name}/" for name in (
+        "decision-projection", "pipe", "plan-catalog", "replay", "review-pack", "routing",
+        "rule-cards", "selection", "session-ctx",
+    )},
+    *{f"src/{name}.ts" for name in (
+        "ctx-cli", "lifecycle-events", "lifecycle-hook-cli", "lifecycle-projection", "lifecycle-sanitize",
+        "tools-cli", "tools-cli-diff", "tools-cli-reviewers", "tools-cli-spec",
+    )},
+    *{f"tooling/{name}.ts" for name in (
+        "added-comments", "check-runtime", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
+        "daemon-client-benchmark", "daemon-client-probe", "daemon-fixture", "decode-envelope",
+        "expect-rule-cases", "function-limits", "js-allowlist", "ledger-bench", "line-headroom", "max-lines",
+        "native-build", "oxlint-config-guard", "projection-benchmark", "regex-rule",
+        "run-tests", "socket-temp",
+    )},
+    "tooling/cross/", "tooling/test-timing/", "tooling/function-limits.json",
+    *{f"src/{name}.test.ts" for name in (
+        "brief", "brief.process", "cli.process", "contracts", "ctx-cli", "ctx-cli.process",
+        "daemon-checkout.process", "daemon-cwd.process", "daemon-events", "daemon-events.process",
+        "daemon-group", "daemon-group.process", "daemon-http.process", "daemon-keepalive.process",
+        "daemon-lanes", "daemon-lanes.process", "daemon-parity.process", "daemon-services",
+        "daemon-services-rpc", "daemon.process", "dispatcher", "lifecycle-events",
+        "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-projection", "receipt",
+        "reviews", "tools-cli", "tools-cli.process", "tools-cli-reviewers.process",
+    )},
+    *{f"tooling/{name}.test.ts" for name in (
+        "added-comments-refactor", "added-comments.process", "ao-guards.process", "check-runtime",
+        "compiler-compare", "compiler-compare.process", "daemon-client-native.process",
+        "guardrails.process", "max-lines", "native-rpc.process", "oxlint-config-guard.process", "socket-temp",
+    )},
+}
+# Use individual cases where a broad test module mostly reads synthetic inputs.
+RELEASE_TESTS = {
+    "test_repo.TestRealRepo.test_check_passes_on_this_tree",
+    "test_repo.TestRelease.test_release_uses_highest_bump_and_builds_one_deterministic_entry",
+    "test_repo_pr_guards.TestBaseGuard.test_direct_version_and_changelog_edits_are_rejected_even_with_fragment",
+    "test_repo_pr_guards.TestBaseGuard.test_exact_mechanical_release_skips_pr_body_but_tampering_fails",
+    "test_repo_output_contract.RepoContract.test_release_contract",
+}
+BOARD_VERSION_TESTS = {
+    "test_plan_items.PlanItems.test_board_repeats_version_notice_until_explicit_acknowledgement",
+    "test_plan_items.PlanItems.test_board_auto_acknowledges_only_quiet_updates",
+}
+SKILL_PREFIX = "skills/agent-orchestration/"
+SKILL_REPLAY_TESTS = {
+    f"test_repo_output_contract.RepoContract.test_behaviour_case_{name}" for name in (
+        "activation_near_miss", "queue_after_review", "queue_from_linked_issue", "quota_mid_run",
+        "resolve_plan_direction", "review_before_land", "route_owner_decision", "stalled_at_phase_boundary",
+        "ui_repo_preference", "unsupported_target",
+    )
+}
+GATE_STORY_TESTS = {
+    "test_gate_diff", "test_gate_fuzz", "test_gate_combine",
+    "test_repo_output_contract.RepoContract.test_gate_diff_contract",
+    "test_repo_output_contract.RepoContract.test_gate_fuzz_contract",
+}
+
+
+def engine_tests(path):
+    """Return mapped tests, an empty set for TS-only inputs, or None for unknown paths."""
+    if not path.startswith("engine/"):
+        return None
+    relative = path.removeprefix("engine/")
+    for item, tests in ENGINE_INPUTS.items():
+        if relative == item or (item.endswith("/") and relative.startswith(item)):
+            return tests
+    if (relative in ENGINE_STANDALONE
+            or any(relative.startswith(item) for item in ENGINE_STANDALONE if item.endswith("/"))):
+        return set()
+    return None
+
+
+def mapped_tests(path):
+    if path.startswith("engine/"):
+        return engine_tests(path)
+    if path == SKILL_PREFIX + "SKILL.md":
+        return RELEASE_TESTS | BOARD_VERSION_TESTS | SKILL_REPLAY_TESTS | {
+            "test_behaviour.ReplayTests.test_bump_excludes_only_the_version_from_the_instruction_hash",
+            "test_behaviour.ReplayTests.test_adjacent_contradiction_fails_replay",
+            "test_behaviour.ReplayTests.test_mutating_real_queue_decision_fails_replay",
+            "test_gate_diff.GateDiff.test_runtime_documents_require_replay",
+            "test_orch_ledger_history.TestHistoryCommand.test_history_groups_new_and_archived_legacy_rows_by_skill_version",
+            "test_output_contract.OrchContract.test_every_subcommand_has_a_contract_case",
+            "test_output_contract.OrchContract.test_compact_output_is_bounded_and_ends_with_one_decision",
+            "test_repo_output_contract.RepoContract.test_check_pr_contract",
+            "test_repo_pr_guards.TestBaseGuard.test_skill_pr_accepts_the_template_suite_cpu_report",
+            "test_repo_unreadable.TestPythonFloor.test_python_floor_rejects_stale_declarations",
+            "test_workflow_load",
+        }
+    if path == ".claude-plugin/plugin.json":
+        return RELEASE_TESTS | {
+            "test_gate_diff.GateDiff.test_advisory_replay_checks_committed_staged_and_untracked_paths",
+            "test_repo_unreadable.TestReleaseUnreadableFiles.test_non_utf8_version_file_is_named_by_check_and_release",
+        }
+    relative = Path(path)
+    if relative.parent == Path(SKILL_PREFIX + "references") and fnmatchcase(relative.name, "changelog*.md"):
+        return RELEASE_TESTS | BOARD_VERSION_TESTS | {
+            "test_gate_diff.GateDiff.test_runtime_documents_require_replay",
+            "test_repo.TestRealRepo.test_one_time_backfill_accepts_only_the_reviewed_changelog",
+            "test_repo.TestRelease.test_release_rotates_only_over_the_limit_and_still_passes_check",
+            "test_repo_pr_guards.TestBaseGuard.test_archive_edits_are_release_owned",
+            "test_repo_pr_guards.TestBaseGuard.test_committed_rotation_requires_the_exact_archive",
+        }
+    if relative.parent == Path("tests/fixtures/gate-stories") and relative.suffix == ".json":
+        tests = set(GATE_STORY_TESTS)
+        if relative.name == "projection-retro.json":
+            tests.add("test_gate_projection.ProjectionStories."
+                      "test_retro_toggle_and_crash_preserve_permission_attempt_exit_and_action")
+        if relative.stem in {"rebased-resolves", "finding-adjudication", "candidate-manifest-bind"}:
+            tests.add("test_repo_output_contract.RepoContract.test_behaviour_contract")
+        if relative.name.startswith(("input-", "target-")):
+            tests.update({"test_gate_target.PrintedRetries", "test_gate_target.Consumers"})
+        return tests
+    if fragment_path(path):
+        return FRAGMENT_TESTS
+    return None
 
 
 def fragment_path(path):
@@ -183,11 +388,13 @@ def fragment_path(path):
 
 
 def shared_unit_path(path):
-    """Include CLI modules even when only some of their callers appear in static imports."""
-    return (path in SHARED or
-            (path.startswith("skills/") and "scripts" in Path(path).parts[:-1]) or
-            not (test_file(path) or source_module(path) or documentation_path(path)
-                 or fragment_path(path) or path.partition("/")[0] in DATA_ROOTS))
+    """Require the complete matrix for shared or unclassified inputs."""
+    if path in SHARED:
+        return True
+    if path.startswith("skills/") and "scripts" in Path(path).parts[:-1]:
+        return path not in LEAF_SCRIPTS
+    return not (test_file(path) or source_module(path) or documentation_path(path)
+                or mapped_tests(path) is not None or path.startswith(".swarmready/"))
 
 
 def data_consumers(root, sources, folders):
@@ -214,8 +421,11 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
     if any(map(shared_unit_path, changed)):
         return matrix(count)
     code = {path for path in changed if test_file(path) or source_module(path)}
-    folders = {path.partition("/")[0] for path in changed}.intersection(DATA_ROOTS)
-    test_modules = set(FRAGMENT_TESTS) if any(map(fragment_path, changed)) else set()
+    folders = {".swarmready"} if any(path.startswith(".swarmready/") for path in changed) else set()
+    selectors = {name for path in changed for name in mapped_tests(path) or ()}
+    leaves = code & LEAF_SCRIPTS.keys()
+    for path in leaves:
+        selectors.update(LEAF_SCRIPTS[path])
     if code or folders:
         sources = {
             path for path in git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z",
@@ -223,16 +433,24 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
             if (path.endswith(".py") and not path.startswith("tests/fixtures/") and (root / path).is_file())
         }
         consumers = data_consumers(root, sources, folders) if folders else set()
-        tests = affected_tests(root, code, sources, consumers)
+        tests = affected_tests(root, code - leaves, sources, consumers | leaves)
         if tests is None:
             return matrix(count)
-        test_modules.update(name for path in tests for name in module_names(path))
-    if not test_modules:
+        selectors.update(module_names(path)[-1] for path in tests)
+    if not selectors:
         return []
     assignments, _ = suite_weights.partition(estimates, count, ruff_ids=ruff_ids)
-    selected = {index for name, index in assignments.items()
-                if any(name.startswith(module + ".") for module in test_modules)}
-    return [f"{index + 1}/{count}" for index in sorted(selected)] or matrix(count)
+    selected = set()
+    matched = set()
+    for name, index in assignments.items():
+        while name:
+            if name in selectors:
+                selected.add(index)
+                matched.add(name)
+            name = name.rpartition(".")[0]
+    if matched != selectors:
+        return matrix(count)
+    return [f"{index + 1}/{count}" for index in sorted(selected)]
 
 
 def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
