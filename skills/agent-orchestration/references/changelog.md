@@ -1,5 +1,12 @@
 # Orchestrator changelog
 
+## 0.124.0
+
+- Add standalone helpers to compile and look up compact rule cards and summarize changelog entries within a semantic version range.
+- Add a standalone declarative pipeline executor, preflight repair planner, and effort ceiling evaluator.
+- Add a standalone mechanical review sieve and semantic diff pack library.
+- Opt into one corrected candidate after the review limit with `post_cap_fix_review: once`. Recover the exact reviewer and range across retries. The default remains `never`.
+
 ## 0.123.1
 
 - Use one decision for selection, dispatch verification, landing and review plans. Isolate reminder failures and suggest counterexample tests after findings or regressions.
