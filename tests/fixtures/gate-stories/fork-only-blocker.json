@@ -56,6 +56,8 @@
             },
             "checkout_head": "{H}",
             "patch_id": "407648ae49b3f7209a29bd83c269d7685cd88d62:395b31b775e8d98ea56379720497892529ad9f9f76512057593c65d8909797ea",
+            "charge_v1": 1,
+            "version_target": ["main", "{B}", "origin"],
             "exact_run": true,
             "ref_identity": {
               "version": 1,
@@ -129,6 +131,8 @@
             "result": "clean",
             "checkout_head": "{H1}",
             "patch_id": "1ee3b29ccbc4430560067ba1084ac6886d7f647e:c11e744fe8865b5d3ba5ea2660b502d3dd9f06e8cc59df39956988c87490ea40",
+            "charge_v1": 1,
+            "version_target": ["main", "{B}", "origin"],
             "exact_run": true,
             "ref_identity": {
               "version": 1,

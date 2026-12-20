@@ -345,7 +345,7 @@ def _live_signal(core, a, preflight, assets):
 
 
 def status_digest(core, review, *, correction=None):
-    metadata = {"host_id", "idempotency_key", "skill_version", "exact_run", "ref_shadow", "_ledger_order"}
+    metadata = {"host_id", "idempotency_key", "skill_version", "exact_run", "ref_shadow", "_ledger_order", "checkout_head"}
     fields = {key: value for key, value in review.items() if key not in metadata}
     return core._landing_fingerprint({"review": fields, "correction": correction})
 

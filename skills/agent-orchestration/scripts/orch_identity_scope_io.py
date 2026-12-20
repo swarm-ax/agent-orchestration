@@ -208,6 +208,8 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         )
     )
     patch_id = row.get("patch_id") if isinstance(row.get("patch_id"), str) else None
+    if not patch_id and isinstance(row.get("budget_key"), str):
+        patch_id = row["budget_key"]
     preserved_from = row.get("preserved_from") if isinstance(row.get("preserved_from"), str) else None
     cap_decision = row.get("cap_decision") if isinstance(row.get("cap_decision"), str) else (
         row.get("decision") if row.get("event") == "review-cap" and isinstance(row.get("decision"), str) else None
@@ -226,10 +228,12 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
     has_disputed_authorship = bool(row.get("disputed_authorship") or row.get("author_conflict"))
     has_other_obligation = bool(row.get("obligation") or row.get("disappearing_obligation") or row.get("obligations"))
     meta: dict[str, object] = {}
+    if row.get("charge_v1") == 1:
+        meta["charge_v1"] = 1
     if upgraded_by_correction:
         meta["correction"] = effective_key
-    if row.get("candidate_sha256") and isinstance(row.get("checkout_head"), str):
-        meta["candidate_parent"] = row["checkout_head"]
+    if row.get("candidate_sha256") and isinstance(row.get("candidate_parent"), str):
+        meta["candidate_parent"] = row["candidate_parent"]
     if row.get("dirty") is True:
         meta["dirty"] = True
     if row.get("is_foreign_clean") is True or row.get("foreign_clean") is True:

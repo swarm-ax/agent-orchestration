@@ -99,11 +99,23 @@ def capture(core, a, root, base, result, counts):
         raise ValueError("use a tree SHA only for a full clean review; otherwise commit and rerun "
                          "review-round with --head COMMIT_SHA")
     evidence = core._sibling_module("orch_review_inputs").review_evidence(core, a.evidence, a.report)
+    return {"base": base, "head": tree, "dirty": True, "_candidate": True, "evidence": evidence}
+
+
+def bind_staged(core, root, record, previous):
+    if previous:
+        if not (isinstance(previous.get("candidate_parent"), str) and core.COMMIT_SHA.fullmatch(previous["candidate_parent"])
+                and isinstance(previous.get("candidate_sha256"), str) and len(previous["candidate_sha256"]) == 64):
+            raise ValueError("record a committed review with a new --run-id and --head COMMIT_SHA")
+        return
+    parent = core._review_commit(root, "HEAD")
+    if not parent or core._git(root, "--no-replace-objects", "write-tree") != (0, record["head"] + "\n"):
+        raise ValueError("stage the reviewed tree and rerun review-round with its git write-tree SHA")
     try:
-        _, _, digest = _manifest(root, base, tree)
+        _, _, digest = _manifest(root, record["base"], record["head"])
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         raise ValueError("restore the reviewed tree and blobs and rerun review-round") from exc
-    return {"base": base, "head": tree, "dirty": True, "candidate_sha256": digest, "evidence": evidence}
+    record.update(candidate_parent=parent, candidate_sha256=digest)
 
 
 class _ParentCountError(ValueError):
@@ -125,7 +137,7 @@ def commit_action(core, a, root, row):
 def pending_action(core, a, root, rows, base, head):
     if not rows or not (row := rows[-1]).get("candidate_sha256"):
         return None
-    if (row.get("base") != base or row.get("checkout_head") != head or not core._review_row_shape(row)
+    if (row.get("base") != base or row.get("candidate_parent") != head or not core._review_row_shape(row)
             or core._review_commit(root, "HEAD") != head):
         return None
     diff = ("--no-replace-objects", "diff", "--cached", "--quiet", "--ignore-submodules=none")
@@ -138,9 +150,9 @@ def pending_action(core, a, root, rows, base, head):
 def _mismatch(core, row, base, head, tree, parent, digest):
     if row.get("base") != base:
         return "review base differs from the landing base"
-    if row.get("checkout_head") == head:
+    if row.get("candidate_parent") == head:
         return "recorded at the landing head instead of its parent"
-    if row.get("checkout_head") != parent:
+    if row.get("candidate_parent") != parent:
         return "commit parent differs from the reviewed checkout HEAD"
     if row.get("head") != tree:
         return "committed tree differs from the reviewed tree"

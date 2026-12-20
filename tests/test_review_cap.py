@@ -107,6 +107,13 @@ class ReviewCapTests(RetroWorkspace):
             self.assertEqual(rc, expected, out)
         record = ("review-round", *args, "--run-id", "final", "--reviewer", "pool-a:gpt-6-2-sol@high",
                   "--implementer", "claude-sonnet-5-5", "--evidence", "tests:passed")
+        state = self.root / "forge.json"
+        state.write_text(json.dumps(dict(base=base, head=head, base_ref="main", target="PR-7")))
+        before = self.ledger.read_bytes()
+        rc, out = self.orch(*record, "--base", base, "--forge-state", state, "--result", "clean")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("--head missing", out)
+        self.assertEqual(self.ledger.read_bytes(), before)
         rc, out = self.orch(*record, "--base", head, "--head", base, "--result", "clean")
         self.assertEqual(rc, 1, out)
         # The target contains this --head, so review-round checks --base against the fetched default tip, as main does.

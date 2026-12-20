@@ -420,11 +420,12 @@ class IdentityLandingTests(ReviewCheckout, RetroWorkspace):
         checkout.mkdir()
         self.git("init", "-q", cwd=checkout)
         base = self.review_commit(checkout, "base")
-        self.review_commit(checkout, "head")
+        head = self.review_commit(checkout, "head")
         self.git("remote", "add", "origin", "https://example.invalid/team/t3-abcdef12.git", cwd=checkout)
         self.git("update-ref", "refs/remotes/origin/main", base, cwd=checkout)
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=checkout)
         rc, out = self.orch("review-round", "--repo-dir", checkout, "--repo", "short", "--ref", "PR-85",
+                            "--base", base, "--head", head, "--evidence", "test:ok",
                             "--run-id", "finding", "--result", "findings", "--finding-class", "security")
         self.assertEqual(rc, 0, out)
         for risk in ("low", "medium", "high"):

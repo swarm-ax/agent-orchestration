@@ -6,7 +6,7 @@ import subprocess
 from typing import NamedTuple
 
 _COMMIT_SHA = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})")
-_COMMIT_FIELDS = ("base", "head", "old_base", "old_head", "delta_from", "checkout_head")
+_COMMIT_FIELDS = ("base", "head", "old_base", "old_head", "delta_from", "candidate_parent")
 
 
 def _safe_base_tip(base_tip: str | None) -> str | None:

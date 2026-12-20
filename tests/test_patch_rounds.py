@@ -34,7 +34,7 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         self.advance("new work")
         [(base, merged)] = behaviour.fixture_automatic_merges(self.checkout, self.env, self.base, self.head, 1)
         self.assertIn("round: 2/3", self.record("merged", merged, base=base))
-        self.assertIn("round: 2/3", self.record("repeat", self.head))
+        self.assertIn("round: 2/3", self.record("repeat", merged, base=base))
         (self.checkout / "extra.txt").write_text("extra\n")
         self.git("add", "extra.txt")
         self.git("commit", "--amend", "--no-edit", "-q")
@@ -184,3 +184,74 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         self.assertEqual(rows[-1]["preserved_from"], previous)
         cap = orch._sibling_module("orch_review_cap")
         self.assertEqual(cap.ordinary_rounds([rows[0], rows[-1]]), 2)
+
+    def test_raw_predecessor_conflict_overrides_equal_fingerprint(self):
+        self.record("old", self.head)
+        rows = list(map(json.loads, self.ledger.read_text().strip().split("\n")))
+        self.git("checkout", "-q", "--detach", self.base)
+        target = self.advance("target conflict")
+        self.git("update-ref", "refs/remotes/origin/main", target)
+        self.git("commit", "--allow-empty", "-qm", "advance")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", tip)
+        head = self.advance("after")
+        patch = orch._review_patch_id(self.checkout, tip, head)
+        rows[-1].update(base=target, patch_id=patch[0].decode() + ":" + patch[1].hex())
+        rows[-1].pop("charge_v1", None)
+        self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertIn("round: 2/3", self.record("resolution", head, base=tip))
+        self.assertIn("round: 2/3", self.record("resolution", head, base=tip))
+        self.assertEqual(self.patches()[0], self.patches()[1])
+
+    def test_two_preserved_rebases_then_change_and_revert(self):
+        self.assertIn("round: 1/3", self.record("first", self.head))
+        for suffix in ("one", "two"):
+            self.base, fixed = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head, suffix=suffix)
+            self.head = self.git("rev-parse", fixed + "^")
+            self.git("reset", "--hard", self.head)
+            self.scope()
+            self.assertIn("round: 1/3", self.record(suffix, self.head))
+        original = (self.checkout / "index.txt").read_text().rstrip("\n")
+        self.assertIn("round: 2/3", self.record("changed", self.advance("new")))
+        self.assertIn("round: 3/3", self.record("returned", self.advance(original)))
+        self.assertIn("round: 3/3", self.record("returned", self.head))
+
+    def test_checkout_telemetry_is_not_range_evidence(self):
+        self.scope()
+        old = self.head
+        current = self.advance("current")
+        self.record("current", current)
+        unrelated = self.git("commit-tree", current + "^{tree}", "-m", "unrelated")
+        rows = list(map(json.loads, self.ledger.read_text().strip().split("\n")))
+        for checkout, telemetry in ((self.base, old), (old, unrelated), (unrelated, {"invalid": True})):
+            self.git("checkout", "-q", "--detach", checkout)
+            rows[-1]["checkout_head"] = telemetry
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.assertIn("round: 1/3", self.record("current", current))
+            self.assertIn("action: land now", self.land())
+
+    def test_missing_historical_objects_hold_without_spend(self):
+        self.record("prior", self.head)
+        rows = list(map(json.loads, self.ledger.read_text().strip().split("\n")))
+        rows[-1]["head"] = "a" * 40
+        self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        before = self.ledger.read_bytes()
+        out = self.record("next", self.head, rc=1)
+        self.assertIn("missing reviewed commits", out)
+        self.assertIn(f"git -C {self.checkout} fetch origin refs/heads/main", out)
+        self.assertIn("retry orch.py review-round", out)
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_criss_cross_predecessor_holds_without_spend(self):
+        self.record("prior", self.head)
+        rows = list(map(json.loads, self.ledger.read_text().strip().split("\n")))
+        tree = self.head + "^{tree}"
+        side = self.git("commit-tree", tree, "-p", self.base, "-m", "side")
+        left = self.git("commit-tree", tree, "-p", side, "-p", self.head, "-m", "left")
+        right = self.git("commit-tree", tree, "-p", self.head, "-p", side, "-m", "right")
+        rows[-1].update(base=left, head=right)
+        self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        before = self.ledger.read_bytes()
+        out = self.record("next", self.head, rc=1)
+        self.assertIn(f"missing unique merge-base for {left} {right}", out)
+        self.assertEqual(self.ledger.read_bytes(), before)

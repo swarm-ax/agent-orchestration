@@ -491,6 +491,8 @@ def gate_import_self_tests():
     )
     cases = [
         ("no gate modules", {}, ()),
+        ("version boundary", {"orch_gate_version": "import orch_gate_version_io\n"},
+         (("orch_gate_version", 1, "import orch_gate_version_io"),)),
         ("pure import matrix", {
             contract: "from dataclasses import dataclass\nfrom collections.abc import Callable\n",
             rule: f"import re\nfrom {contract} import dataclass\n",

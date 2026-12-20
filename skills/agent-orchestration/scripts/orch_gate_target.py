@@ -435,6 +435,8 @@ def _resolve_target(core, a, root, assets, state):
     base = core._review_commit(root, supplied) if explicit and supplied else None
     ref = core._opt_str(a, "ref") or ""
     state = state or _review_state(core, a, head, ref)
+    if getattr(a, "_coordinates", None) and state and _forge_base(core, state):
+        a._snapshot_tip = _forge_base(core, state)
     item = core.ForgeItem.parse(state.get("target") or ref)
     names = _remote_names(root)
     matches = tuple(core._checkout_forge_remotes(root, item.repo, "\n".join(names))) if item else ()

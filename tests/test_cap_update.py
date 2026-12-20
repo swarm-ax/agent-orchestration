@@ -591,7 +591,7 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.route()
         with self.ledger.open("a") as stream:
             print(json.dumps(dict(event="complete", role="implementer", repo="example", ref=self.ref,
-                                  checkout_head=self.head, run_id="other", model="vendor/engine-b")), file=stream)
+                                  head=self.head, checkout_head="corrupted", run_id="other", model="vendor/engine-b")), file=stream)
         self.assert_no_reviewer()
         self.land(rc=3)
 

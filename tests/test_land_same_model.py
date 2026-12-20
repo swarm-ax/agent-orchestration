@@ -54,6 +54,10 @@ class SameModelReview(ReceiptFixture, unittest.TestCase):
                          "--effective", "pool-a:engine-a@high", "--provider", "pool-a", "--model", "engine-a",
                          "--effort", "high", "--complexity", "standard", "--risk", "high", "--ref", self.ref,
                          "--repo-dir", str(self.checkout), *repo_args)
+                if repo_args:
+                    with self.ledger.open("a") as stream:
+                        print(json.dumps(dict(event="complete", role="implementer", run_id="worker",
+                                              repo="alternate", ref=self.ref, head=self.head)), file=stream)
                 report = self.record("worker", self.head, reviewer="pool-a:engine-z@high", rc=3 if repo_args else 0)
                 if repo_args:
                     self.assertIn('--repo-name "$CANONICAL_PROJECT"', report)

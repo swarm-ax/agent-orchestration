@@ -24,8 +24,8 @@ def dropped_base_merge(core, root, base, old_merges, new_merges):
         return False
 
 
-def _review_patch_id(core, root, base, head, *, files=None):
-    if not core._review_commit(root, base) or not core._review_commit(root, head):
+def _review_patch_id(core, root, base, head, *, files=None, verified=False, evidence=None):
+    if not verified and (not core._review_commit(root, base) or not core._review_commit(root, head)):
         return None
     try:
         diff = subprocess.run(
@@ -34,8 +34,10 @@ def _review_patch_id(core, root, base, head, *, files=None):
              "--submodule=short", "--ignore-submodules=none", base, head, "--"],
             cwd=root, capture_output=True, check=True,
         ).stdout
+        if evidence is not None:
+            evidence["diff"] = "nonempty" if diff else "empty"
         # Stable patch IDs normally ignore whitespace. Verbatim mode retains it.
-        out = subprocess.run(["git", "patch-id", "--verbatim"], input=diff, cwd=root,
+        out = subprocess.run(["git", "--no-replace-objects", "patch-id", "--verbatim"], input=diff, cwd=root,
                              capture_output=True, check=True).stdout.split()
     except (OSError, subprocess.CalledProcessError):
         return None

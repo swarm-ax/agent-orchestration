@@ -688,8 +688,8 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
         self.assertEqual(self.rows()[0]["repo"], "app")
         self.assertIn("round: 1/3", out)
         rc, out = self.orch(*args[:-1], "review-2", "--repo", "monorepo")
-        self.assertEqual(rc, 3, out)
-        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("round: 1/1", out)  # Checkout telemetry cannot join app to monorepo.
         self.assertIn("round: 1/1", self.orch(*args[:2], "PR-10", *args[3:-1], "review-2", "--repo", "monorepo")[1])
         self.assertEqual(self.orch(*args, "--repo", "./app")[0], 1)
 

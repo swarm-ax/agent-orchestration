@@ -398,7 +398,9 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
     )
     projection = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=row["repo"])
     adjacent = projection and projection.count_view.dedup_slots
-    record_patch(core, repo_dir, row, [] if adjacent and adjacent[-1].unresolved else rounds)
+    earlier = [] if adjacent and adjacent[-1].unresolved else rounds
+    if decision or not budget.capped:
+        record_patch(core, repo_dir, row, earlier, command_args, retry, ordinary=not decision, options=options)
     if not decision:
         if budget.capped:
             ref = recorded_ref(rounds, decision, row["ref"])
@@ -450,19 +452,45 @@ def cap_rebase_receipt(row):
     return row.get("cap_decision") == "land" and (row.get("scope") == "range-diff" or row.get("full_rebase") is True)
 
 
-def record_patch(core, root, row, earlier):
-    """Keep both whitespace-sensitive identity components from the reviewed PR range."""
+def record_patch(core, root, row, earlier, args, retry, *, ordinary, options):
     if row.get("dirty") is not False or not row.get("base") or not row.get("head"):
         return
-    base = core._landing_preflight._landing_merge_base(core, root, row["base"], row["head"])
-    if not base or not (patch := core._review_patch_id(root, base, row["head"])):
+    evidence = {}
+    patch = core._review_patch_id(root, row["base"], row["head"], verified=True, evidence=evidence)
+    if patch:
+        row["patch_id"] = patch[0].decode("ascii") + ":" + patch[1].hex()
+    if not ordinary:
         return
-    row["patch_id"] = patch[0].decode("ascii") + ":" + patch[1].hex()
+    row["charge_v1"] = 1
+    if not patch:
+        row["version_diff"] = evidence.get("diff", "unreadable")
+        row["budget_key"] = f"range:{row['base']}..{row['head']}"
+    target = getattr(args, "_review_target", None)
+    bridge = core._sibling_module("orch_gate_version_io")
+    observation = bridge.VersionObservation(core, root, row["ref"], target)
     prior = next((r for r in reversed(earlier) if not r.get("cap_decision")), {})
-    if (prior.get("patch_id") and prior.get("base") and prior.get("head") and prior["base"] != base
-            and prior["patch_id"] != row["patch_id"]
-            and core._sibling_module("orch_cap_update")._matches_clean_update(core, root, prior, base, row["head"])):
-        row["preserved_from"] = prior["patch_id"]
+    observation.load_objects(row, prior)
+    new = observation.current(row, args._coordinates, getattr(args, "_snapshot_tip", None))
+    if isinstance(new, observation.v.Unavailable):
+        raise ValueError(f"missing {new.missing} for {' '.join(new.endpoints)}; {new.recovery}; retry {retry(row, ())}")
+    if new.target:
+        row["version_target"] = [new.target.ref, new.target.tip, new.target.remote]
+    if new.source.kind == "snapshot":
+        row["version_source"] = new.source.kind
+    if new.supplied != row["base"]:
+        row["supplied_base"] = new.supplied
+    key = prior.get("patch_id") or prior.get("budget_key")
+    if not (key and prior.get("base") and prior.get("head")):
+        return
+    result = observation.compare(prior, new)
+    if result.error:
+        if options.get("round_counting") == "review":
+            return
+        error = result.error
+        raise ValueError(f"missing {error.missing} for {' '.join(error.endpoints)}; {error.recovery}; retry {retry(row, ())}")
+    if result.kind != "patch-changed":
+        row["charge_v1"] = 0
+        row["preserved_from"] = key
 
 
 def numbered_rounds(rows, options):
@@ -471,10 +499,10 @@ def numbered_rounds(rows, options):
     count = 0
     for row in rows:
         if not row.get("cap_decision"):
-            patch = row.get("patch_id")
+            patch = row.get("patch_id") or row.get("budget_key")
             if not isinstance(patch, str) or not patch:
                 patch = None
-            if (options.get("round_counting") == "review" or not previous or not patch
+            if (options.get("round_counting") == "review" or row.get("charge_v1") == 1 or not previous or not patch
                     or (patch != previous and row.get("preserved_from") != previous)):
                 count += 1
             previous = patch

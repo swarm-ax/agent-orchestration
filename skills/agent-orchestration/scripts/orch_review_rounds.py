@@ -148,8 +148,6 @@ def _review_row_shape(core, row):
     def sha(value):
         return isinstance(value, str) and core.COMMIT_SHA.fullmatch(value)
 
-    if row.get("checkout_head") is not None and not sha(row["checkout_head"]):
-        return False
     resolves = row.get("resolves", [])
     if not isinstance(resolves, list) or not all(isinstance(run, str) and core._runs.key(run) for run in resolves):
         return False
@@ -242,7 +240,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
         event, run_id = record["event"], record["run_id"]
-        names = core._repo_identity.checkout_identity(core, repo_dir, base_tip=None, aliases=aliases)
+        revision = record.get("base") if record.get("_candidate") else record.get("head")
+        names = core._repo_identity.checkout_identity(core, repo_dir, base_tip=None, aliases=aliases, revision=revision or "HEAD")
         names.add(record["repo"])
         core._repo_identity.ref_rows(core, path, record["ref"], names, repo_dir, None, strict=True)
         names.update(core._alias_repo(name, aliases) for name in tuple(names))
@@ -256,7 +255,9 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             return len(rows), record, (ci_lines, failed_checks, ci_fixes), (None, 0, None), False, False
         previous = rows[n - 1] if n <= len(rows) else {}
         earlier = rows[:n - 1]
-        if not previous.get("checkout_head") and (checkout_head := _review_commit(core, repo_dir, "HEAD")):
+        if record.pop("_candidate", False):
+            core._sibling_module("orch_review_candidate").bind_staged(core, repo_dir, record, previous)
+        elif not previous.get("checkout_head") and (checkout_head := _review_commit(core, repo_dir, "HEAD")):
             record["checkout_head"] = checkout_head
         requested = None
         if rebase_from is not None or merge_from is not None:
@@ -579,6 +580,7 @@ def _review_result(core, a):
 
 
 def review_round_cmd(core, a):
+    a._coordinates = core._sibling_module("orch_gate_version").Coordinates(a.base, a.head)
     core._begin(a)
     return _load_selection(core, a) or _review_round(core, a)
 
@@ -693,6 +695,9 @@ def _review_round(core, a):
         return 1
     except ValueError as exc:
         return _report_review_record_error(core, exc)
+    if not written and recorded.get("candidate_sha256"):
+        core._action("candidate already recorded for this reviewer run")
+        return 0
     _store_imported_report(core, a, assets, aliases, repo, repo_dir, ref, written, path)
     return _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit,
                              n, recorded, row, retry, ci, report, fix_round)

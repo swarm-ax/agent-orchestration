@@ -28,7 +28,7 @@ def ref_rows(core, path, ref, names, repo_dir, events, *, strict=False):
     import os
     import subprocess
 
-    fields = ("base", "head", "delta_from", "old_base", "old_head", "checkout_head")
+    fields = ("base", "head", "delta_from", "old_base", "old_head")
     rows = [(pos, row) for pos, row in core._ledger.backend(path).iter_entries(strict=strict)
             if (events is None or row.get("event") in events)
             and any(isinstance(value := row.get(field), str) and core.COMMIT_SHA.fullmatch(value) for field in fields)
@@ -60,7 +60,7 @@ class IdentityNames(set):
         self.inferred = set()
 
 
-def checkout_identity(core, repo_dir, *, base_tip, aliases, include_inferred=False):
+def checkout_identity(core, repo_dir, *, base_tip, aliases, include_inferred=False, revision="HEAD"):
     """Collect the names this checkout declared in its policy history."""
     import os
     import subprocess
@@ -82,7 +82,7 @@ def checkout_identity(core, repo_dir, *, base_tip, aliases, include_inferred=Fal
             undeclared = not head_policy["parsed"].get("Repo-name")
         except ValueError:
             pass
-    revisions = ["HEAD"] + ([base_tip] if base_tip else [])
+    revisions = [revision] + ([base_tip] if base_tip else [])
     try:
         log = subprocess.run(["git", "--no-replace-objects", "log", "-G", "Repo-name", "--format=%H %P", *revisions,
                               "--", ".agents/orchestration.md", "AGENTS.md"], cwd=repo_dir,
