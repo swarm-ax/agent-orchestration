@@ -120,17 +120,20 @@ def resolve_review_model(catalog, value, *, accept_norm=False):
     return None
 
 
-def _is_ambiguous_fallback(catalog, name):
-    stripped = re.sub(r"\s*@\s*\S+$", "", name.strip())
-    if norm_ambiguous(catalog, stripped):
-        return True
-    parts = re.split(r"[:/]", stripped, maxsplit=1)
-    return len(parts) == 2 and norm_ambiguous(catalog, parts[1])
+def _is_ambiguous_fallback(core, catalog, name):
+    assets_models = core._sibling_module("orch_assets_models")
+    base = re.sub(r"\s*@\s*\S+$", "", name.strip())
+    stripped = assets_models.model_snapshot_base(base.casefold().removesuffix("-latest"))
+    return any(
+        norm_ambiguous(catalog, spelling)
+        for candidate in (base, stripped)
+        for spelling in assets_models.model_spellings(candidate)
+    )
 
 
 def receipt_author_model(core, catalog, name):
     model = resolve_review_model(catalog, name, accept_norm=True)
-    if model is not None or not isinstance(name, str) or _is_ambiguous_fallback(catalog, name):
+    if model is not None or not isinstance(name, str) or _is_ambiguous_fallback(core, catalog, name):
         return model
     return core.resolve_implementer(catalog, name)
 

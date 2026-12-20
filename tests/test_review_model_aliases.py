@@ -145,6 +145,28 @@ class ReviewModelAliases(ReceiptFixture, unittest.TestCase):
         self.assertIsNone(models_mod.receipt_author_model(orch, rank0_collision, "qwen2-5-coder"))
         self.assertIsNone(models_mod.receipt_author_model(orch, rank0_collision, "pool-a:qwen2-5-coder@high"))
 
+    def test_receipt_author_rejects_nested_and_suffix_stripped_norm_collisions(self):
+        models_mod = orch._sibling_module("orch_review_models")
+        dashed = {"id": "qwen2-5-coder", "family": "other"}
+        underscore = {"id": "qwen2_5-coder", "family": "other"}
+        colliding = {"models": [underscore, dashed]}
+        unambiguous = {"models": [dashed]}
+        for candidate in (
+            "vendor/qwen2-5-coder",
+            "vendor/region/qwen2-5-coder",
+            "qwen2-5-coder-latest",
+            "qwen2-5-coder-20260101",
+            "vendor/region/qwen2-5-coder-latest@high",
+        ):
+            with self.subTest(candidate=candidate):
+                row = {"event": "implementation", "model": candidate, "family": "other",
+                       "provider": "pool-a", "effort": "high"}
+                self.assertIsNone(models_mod.receipt_author_model(orch, colliding, candidate))
+                self.assertIsNone(models_mod.receipt_model(orch, colliding, row))
+                self.assertIs(models_mod.receipt_author_model(orch, unambiguous, candidate), dashed)
+                if "@" not in candidate:
+                    self.assertIs(models_mod.receipt_model(orch, unambiguous, row), dashed)
+
     def test_attested_receipts_roundtrip_verbatim_and_read_legacy_norm(self):
         self.add_models(
             {"id": "qwen2_5-coder", "name": "Qwen 2.5 Coder", "family": "qwen"},
