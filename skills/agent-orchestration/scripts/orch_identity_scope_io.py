@@ -293,7 +293,7 @@ def _gather_evidence_with_remotes(
     assets = core._asset_view(raw_assets) if raw_assets is not None else {}
     aliases = core._repo_aliases(assets) if assets else {}
     commits = {sha for row in raw_rows for sha in loc_io.extract_row_commits(row)}
-    present = loc_io.batch_check_present_commits(repo_dir, commits) if (repo_dir and commits) else frozenset()
+    present = loc_io.batch_check_present_commits(repo_dir, commits, core=core) if (repo_dir and commits) else frozenset()
     if repo_dir:
         canon_req = core._alias_repo(repo_name, aliases) if isinstance(repo_name, str) and repo_name.strip() else None
         needs_history = (canon_req is None) or any(

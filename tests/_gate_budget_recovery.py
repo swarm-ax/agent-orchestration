@@ -8,8 +8,6 @@ import shutil
 import tempfile
 from unittest.mock import patch
 
-from tests._isolation import run_orch
-from tests._orch_test_support import ORCH
 from tests.test_gate_budget_stories import AV, C, E, FIX, INPUT, PATH, SELECT, Replay, b, moves, orch
 
 LAND = "land-check --repo checkout --repo-name checkout "+AV
@@ -23,36 +21,35 @@ def replay_spend():
     for family in ("P", "D", "M"):
         with tempfile.TemporaryDirectory() as tmp:
             r = Replay(Path(tmp).resolve(), family)
-            with patch.object(orch, "_git", r.cached_git):
-                prefixes = r.histories(["EX-7", "test/checkout#41", "#41", "test/checkout#5", PATH+"#5",
-                                        "#5", "feature/login", C, "https://forge.example/test/./checkout/pull/41"])
-                bounds = f"--base {r.base} --head {r.final}"
-                for name, writer, request in (
-                    ("owner", "test/checkout#41", "test/checkout#41"), ("bare", "#41", "#41"),
-                    ("local", "feature/login", "feature-login"), ("owner5", "test/checkout#5", C),
-                    ("full5", PATH+"#5", "#41"), ("short5", "#5", C), ("refSw", "EX-7", C),
-                    ("lost", "https://forge.example/test/./checkout/pull/41", C),
-                ):
-                    r.restore(prefixes[writer])
-                    r.call(request, SELECT+" --repo checkout --repo-dir checkout", name+"S")
-                    r.call(request, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", name+"R")
-                    r.call(request, f"land-check --repo checkout {AV} {bounds}", name+"L")
-                r.restore(prefixes[PATH+"#5"])
-                for number in (7, 8):
-                    r.call(f"#{number}", f"review-round --repo-dir checkout --repo-name zzz {bounds} --run-id z{number} --result clean {E}", f"zzz{number}", "zzz")
-                r.call(C, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", "afterZ")
-                r.call(C, f"land-check --repo checkout {AV} {bounds}", "afterZL")
-                policies = r.ws / "pools.yaml"
-                base_policy = (INPUT / "pools.yaml").read_text()
-                for root in ("checkout", "wt-abc"):
-                    if root == "wt-abc":
-                        r.rename()
-                    for limit in (2, 3):
-                        for old, new in (("checkout", "other"), ("other", "checkout")):
-                            policies.write_text(base_policy+f"preferences: {{review: {{max_rounds: {limit}}}, ledger: {{repo_aliases: {{{old}: {new}}}}}}}\n")
-                            r.assets = {"preferences": {"ledger": {"repo_aliases": {old: new}}}}
-                            r.restore(prefixes["EX-7"])
-                            r.call("EX-7", SELECT+f" --repo other --repo-dir {root}", f"alias{old}{limit}", "other")
+            prefixes = r.histories(["EX-7", "test/checkout#41", "#41", "test/checkout#5", PATH+"#5",
+                                    "#5", "feature/login", C, "https://forge.example/test/./checkout/pull/41"])
+            bounds = f"--base {r.base} --head {r.final}"
+            for name, writer, request in (
+                ("owner", "test/checkout#41", "test/checkout#41"), ("bare", "#41", "#41"),
+                ("local", "feature/login", "feature-login"), ("owner5", "test/checkout#5", C),
+                ("full5", PATH+"#5", "#41"), ("short5", "#5", C), ("refSw", "EX-7", C),
+                ("lost", "https://forge.example/test/./checkout/pull/41", C),
+            ):
+                r.restore(prefixes[writer])
+                r.call(request, SELECT+" --repo checkout --repo-dir checkout", name+"S")
+                r.call(request, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", name+"R")
+                r.call(request, f"land-check --repo checkout {AV} {bounds}", name+"L")
+            r.restore(prefixes[PATH+"#5"])
+            for number in (7, 8):
+                r.call(f"#{number}", f"review-round --repo-dir checkout --repo-name zzz {bounds} --run-id z{number} --result clean {E}", f"zzz{number}", "zzz")
+            r.call(C, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", "afterZ")
+            r.call(C, f"land-check --repo checkout {AV} {bounds}", "afterZL")
+            policies = r.ws / "pools.yaml"
+            base_policy = (INPUT / "pools.yaml").read_text()
+            for root in ("checkout", "wt-abc"):
+                if root == "wt-abc":
+                    r.rename()
+                for limit in (2, 3):
+                    for old, new in (("checkout", "other"), ("other", "checkout")):
+                        policies.write_text(base_policy+f"preferences: {{review: {{max_rounds: {limit}}}, ledger: {{repo_aliases: {{{old}: {new}}}}}}}\n")
+                        r.assets = {"preferences": {"ledger": {"repo_aliases": {old: new}}}}
+                        r.restore(prefixes["EX-7"])
+                        r.call("EX-7", SELECT+f" --repo other --repo-dir {root}", f"alias{old}{limit}", "other")
             rows.update(r.results)
     return rows
 
@@ -239,8 +236,8 @@ def replay_targets():
 
 def _bulk_reject(case, r, mr_url, set_digest, snapshot):
     for flags in (("--dry-run",), ("--expect", set_digest)):
-        status, out = run_orch(orch, ORCH, ["correct-identity", "--repo-dir", "checkout", "--ledger",
-                                            "ledger.jsonl", "--ref", mr_url, "--bulk", *flags], r.ws, r.env)
+        status, out = r.run(["correct-identity", "--repo-dir", "checkout", "--ledger",
+                             "ledger.jsonl", "--ref", mr_url, "--bulk", *flags])
         case.assertEqual(status, 1, out)
         case.assertEqual(r.ledger.read_bytes(), snapshot)
 
@@ -257,20 +254,20 @@ def _bulk_interrupted(case, r, corr, gitlab, mr_url, prefix, digests, set_digest
             "--ref", mr_url, "--bulk", "--expect", set_digest]
     r.restore(prefix)
     with patch.object(store_mod.JsonlStore, "_write", partial_write):
-        status, out = run_orch(orch, ORCH, argv, r.ws, r.env)
+        status, out = r.run(argv)
     case.assertEqual(status, 1, out)
     partial = r.ledger.read_bytes()
     case.assertEqual(len(partial.splitlines()) - len(prefix.splitlines()), 1)
     partial_bindings = corr.load_bindings(orch, str(r.ledger))
     case.assertEqual(partial_bindings.get(digests[0]), ("pr", gitlab, "7"))
     case.assertIsNone(partial_bindings.get(digests[1]))
-    status, out = run_orch(orch, ORCH, argv, r.ws, r.env)
+    status, out = r.run(argv)
     case.assertEqual(status, 0, out)
     resumed = r.ledger.read_bytes()
     case.assertEqual(len(resumed.splitlines()) - len(partial.splitlines()), 2)
     for d in digests:
         case.assertEqual(corr.load_bindings(orch, str(r.ledger)).get(d), ("pr", gitlab, "7"))
-    status, out = run_orch(orch, ORCH, argv, r.ws, r.env)
+    status, out = r.run(argv)
     case.assertEqual(status, 0, out)
     case.assertEqual(r.ledger.read_bytes(), resumed)
 
@@ -281,12 +278,11 @@ def verify_bulk_stories(case):
     mr_url, issue_url, shorthand = f"https://{gitlab}/-/merge_requests/7", f"https://{gitlab}/-/issues/7", gitlab + "#7"
 
     def run_bulk(r, *extra):
-        return run_orch(orch, ORCH, ["correct-identity", "--repo-dir", "checkout", "--ledger", "ledger.jsonl", *extra],
-                        r.ws, r.env)
+        return r.run(["correct-identity", "--repo-dir", "checkout", "--ledger", "ledger.jsonl", *extra])
 
     with tempfile.TemporaryDirectory() as tmp:
         r = Replay(Path(tmp).resolve(), "M", fixed_label=True)
-        status, help_text = run_orch(orch, ORCH, ["correct-identity", "--help"], r.ws, r.env)
+        status, help_text = r.run(["correct-identity", "--help"])
         case.assertEqual(status, 0)
         case.assertIn("--bulk", help_text)
         case.assertIn("--expect", help_text)

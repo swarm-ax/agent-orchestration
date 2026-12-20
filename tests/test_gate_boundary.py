@@ -9,6 +9,7 @@ its string literals may name a landing module or helper.
 """
 
 import ast
+from functools import cache
 from pathlib import Path
 import re
 import unittest
@@ -131,19 +132,25 @@ def reached(sources, module, names):
     return {key: node for key, node in seen.items() if node is not None}
 
 
-def admit_callers(sources):
+@cache
+def module_callers(module, tree):
     callers = set()
-    for module in sources.modules():
-        tree = sources.tree(module)
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            found = set(references(node))
-            if (TARGET, "admit") in found or (module == TARGET and node.name != "admit" and (None, "admit") in found):
-                callers.add(f"{module}.{node.name}")
-        if any(isinstance(node, ast.ImportFrom) and node.module == TARGET for node in ast.walk(tree)):
-            callers.add(module)
-    return callers
+    nodes = list(ast.walk(tree))
+    if any(isinstance(node, ast.ImportFrom) and node.module == TARGET for node in nodes):
+        callers.add(module)
+    if module != TARGET and not any(isinstance(node, ast.Constant) and node.value == TARGET for node in nodes):
+        return frozenset(callers)
+    for node in nodes:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        found = set(references(node))
+        if (TARGET, "admit") in found or (module == TARGET and node.name != "admit" and (None, "admit") in found):
+            callers.add(f"{module}.{node.name}")
+    return frozenset(callers)
+
+
+def admit_callers(sources):
+    return {caller for module in sources.modules() for caller in module_callers(module, sources.tree(module))}
 
 
 def command_violations(sources):
