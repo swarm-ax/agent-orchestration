@@ -678,6 +678,23 @@ def _expand_available(core, a):
     """`--available @path`: read pairs from a file (T3 `orchestrator_capabilities` JSON, or comma/newline-separated pairs
     with `#` comments) into `a.available` for every command. Returns the unreadable path, else None."""
     raw = getattr(a, "available", None)
+    previous = getattr(a, "previous_discovery", None)
+    if getattr(a, "cmd", None) == "check" and (previous is not None or (raw or "").startswith("@")):
+        capabilities = core._sibling_module("orch_capabilities")
+        try:
+            if not (raw or "").startswith("@"):
+                raise capabilities.DiscoveryUsageError("(use --available @discovery.json with --previous-discovery)")
+            snapshot = capabilities.load_discovery(raw[1:].lstrip())
+            a.available = ",".join(capabilities.discovery_pairs(
+                snapshot, provider_allowed=lambda provider: _t3_child_capability(provider) == "supported",
+            ))
+            payload, _ = capabilities._discovery_payload(snapshot)
+            a.capabilities_discovery = isinstance(payload.get("providers"), list)
+            if previous is not None:
+                a.discovery_drift = capabilities.diff_discovery(capabilities.load_discovery(previous), snapshot)
+        except capabilities.DiscoveryUsageError as exc:
+            return str(exc)
+        return None
     if not isinstance(raw, str) or not raw.startswith("@"):
         return None
     path = raw[1:].lstrip()

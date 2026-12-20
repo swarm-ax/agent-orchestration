@@ -3,13 +3,15 @@
 The betting grid limits drift on long clean runs while detecting a burst
 of mismatches. Each bet uses the same null.
 
-Part 2b will add probe --capabilities, check --available @discovery.json,
-and a select advisory.
+D2b (#541) uses live dispatch and failure evidence (#1202), exposes active
+quarantines in probe --capabilities and selection advisories, and compares
+captures in check --available @discovery.json.
 """
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from importlib.util import module_from_spec, spec_from_file_location
+import json
 from pathlib import Path
 
 _spec = spec_from_file_location("orch_sequential", Path(__file__).with_name("orch_sequential.py"))
@@ -131,6 +133,17 @@ def capability_state(rows, *, as_of=None):
     return state
 
 
+def quarantines(core, path, *, as_of, checks=None, strata=None):
+    """Use the shared ledger projections, replaying failures first on timestamp ties."""
+    reader = core._sibling_module("orch_selection_history")
+    if checks is None:
+        checks = reader.ranking_rows(core, path, strict=True)
+    backlog = reader.ranking_rows(core, path, backlog=True, strict=True)
+    rows = (row for source, events in ((backlog, ("failure", "friction")), (checks, ("dispatch-check",)))
+            for _, row in source if row["event"] in events and (strata is None or _stratum(row) in strata))
+    return capability_state(rows, as_of=as_of)
+
+
 def is_quarantined(state, harness, provider, field):
     """Check an active quarantine without changing replay state."""
     return (harness, provider, field) in state
@@ -159,12 +172,51 @@ def _options(record, *keys, item_key=None):
     return None
 
 
+class DiscoveryUsageError(ValueError):
+    """An unreadable or invalid discovery input."""
+
+
+def load_discovery(path):
+    """Read a local JSON capture, accepting a bare array of model entries."""
+    if not path.strip():
+        raise DiscoveryUsageError("@")
+    try:
+        snapshot = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise DiscoveryUsageError(path) from exc
+    except (ValueError, RecursionError) as exc:
+        raise DiscoveryUsageError(f"{path} (not valid JSON)") from exc
+    if not isinstance(snapshot, (dict, list)):
+        raise DiscoveryUsageError(f"{path} (expected a JSON object or array)")
+    return snapshot
+
+
+def discovery_pairs(snapshot, *, provider_allowed):
+    """Convert a capture into the provider:model offers accepted by check."""
+    payload, outer = _discovery_payload(snapshot)
+    providers = payload.get("providers")
+    models, _ = _discovery(snapshot)
+    if isinstance(providers, list):
+        allowed = {entry.get("providerInstanceId") or entry.get("id") for entry in providers
+                   if isinstance(entry, Mapping) and _capability_label(entry.get("providerInstanceId") or entry.get("id"))
+                   and provider_allowed(entry)}
+        return [pair for pair in models if pair.partition(":")[0] in allowed]
+    provider = _capability_label(payload.get("provider") or outer.get("provider")) or "codex"
+    return [f"{provider}:{model}" for model in models]
+
+
+def _discovery_payload(snapshot):
+    outer = _mapping(snapshot)
+    payload = outer.get("discovery", snapshot)
+    return ({"models": payload} if isinstance(payload, list) else _mapping(payload)), outer
+
+
 def _discovery(snapshot):
-    payload = _mapping(snapshot.get("discovery", snapshot))
+    payload, snapshot = _discovery_payload(snapshot)
     fields = _mapping(payload.get("fields", snapshot.get("fields")))
     if "providers" in payload:
         groups = [
-            (provider.get("providerInstanceId"), provider.get("models"))
+            (provider.get("providerInstanceId") or provider.get("id"), provider.get("models"))
             for provider in payload["providers"] if isinstance(provider, Mapping)
         ] if isinstance(payload["providers"], list) else []
     else:

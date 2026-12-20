@@ -259,6 +259,19 @@ def _catalog_hygiene(core, catalog, loaded_assets, now, avail_str):
     return lineage, warnings
 
 
+def _discovery_drift_lines(core, drift):
+    lines = []
+    for field, entries in drift.items():
+        label = field.replace("_", " ")
+        for entry in entries:
+            if isinstance(entry, dict):
+                before = ", ".join(entry["before"] or []) if entry["before"] is not None else "unreported"
+                after = ", ".join(entry["after"] or []) if entry["after"] is not None else "unreported"
+                entry = f"{entry['model']} ({before or 'none'} -> {after or 'none'})"
+            lines.append(f"advisory: discovery {label}: {core._show_entry(entry)}")
+    return core._capped(lines)
+
+
 def check(core, a):
     core._begin(a)
     now = core.get_now(core._opt_str(a, "now"))
@@ -317,6 +330,8 @@ def check(core, a):
     lineage_items, hygiene_warnings = _catalog_hygiene(core, c, loaded_assets, now, avail_str)
     items += lineage_items
     for line in _check_note_lines(core, items):
+        print(line)
+    for line in _discovery_drift_lines(core, getattr(a, "discovery_drift", {})):
         print(line)
     for note in core._capped([*harness_notes, *core._assets_check.model_policy_notes(core, c, loaded_assets, ap), *hygiene_warnings]):
         print("warning: " + note)
