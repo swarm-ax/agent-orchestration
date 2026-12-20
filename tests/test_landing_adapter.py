@@ -549,3 +549,11 @@ if operation in ("status", "queue"):
         self.review("dirty", "pool-b", "engine-b")
         self.assertIn("dirty tree", self.execute("merge", rc=3))
         self.assertNotIn("merge", self.operations())
+
+    def test_keyed_merge_implicit_target(self):
+        (self.root / "status-enabled").touch()
+        for _ in range(2):
+            out = self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                           "--adapter", str(self.adapter), "--operation", "merge", "--idempotency-key", "merge")
+            self.assertEqual(out.splitlines()[-1], "merged")
+        self.assertEqual(self.operations().count("merge"), 1)

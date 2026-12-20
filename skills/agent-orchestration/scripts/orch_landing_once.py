@@ -200,6 +200,11 @@ def revalidate_settled(core, a, previous):
     """A cached effect can describe only its original forge item and range."""
     preflight = core._landing_preflight
     try:
+        approved = a._approved_range
+        target = approved.get("target") if isinstance(approved, dict) else None
+        if not isinstance(target, str) or not core.ForgeItem.parse(target):
+            raise ValueError("restore the canonical forge target in the recorded operation")
+        a.target = target
         preflight._validate_adapter(a, core._default_repo_dir(a.repo or "."))
         live = preflight._landing_forge_call(core, a, "read")
         if preflight._effect_coordinates(live) == a._approved_range:

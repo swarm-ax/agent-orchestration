@@ -153,3 +153,45 @@ class CapCoordinates(ReceiptFixture, unittest.TestCase):
                 if not replay:
                     self.land(rc=3)
             self.cli(*record, "--head", self.head, "--from-report", "report.md")
+
+
+class HistoricalCoverage(ReceiptFixture, unittest.TestCase):
+    def check_source(self, result):
+        from tools import behaviour
+        self.review_limit(4)
+        self.scope()
+        self.record("a1", self.head)
+        source = self.head
+        if result:
+            self.advance("intervening change")
+            flags = ["--finding-class", "security"] if result == "findings" else []
+            self.record("b", self.head, *flags, result=result)
+            self.git("reset", "--hard", source)
+            self.git("commit", "--amend", "-m", "Restore original patch")
+        else:
+            self.git("commit", "--amend", "-m", "Equivalent rewrite")
+        self.head = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(source, self.head)
+        self.assertEqual(self.git("rev-parse", source + "^{tree}"), self.git("rev-parse", "HEAD^{tree}"))
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        if result:
+            self.land(rc=3)
+        old = f"{self.base}..{self.head}"
+        self.base, self.head = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head, separate_fix=False)
+        self.range = ["--base", self.base, "--head", self.head]
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref, *self.range,
+                 "--run-id", "c", "--result", "clean", "--evidence", "checks:green", "--rebase-from", old,
+                 "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high", rc=1 if result else 0)
+        self.land(rc=3 if result else 0)
+
+    def test_security_finding_breaks_carry(self):
+        self.check_source("findings")
+
+    def test_clean_change_breaks_carry(self):
+        self.check_source("clean")
+
+    def test_unbroken_source_carries(self):
+        self.check_source(None)

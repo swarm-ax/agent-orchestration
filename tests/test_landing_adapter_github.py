@@ -553,3 +553,24 @@ else:
         self.assertIn("trusted executable adapter", self.github_gate("--receipt", str(self.receipt),
                                                                     "--operation", "merge", *options, rc=3))
         self.assertNotIn('"PUT"', self.github_calls.read_text())
+
+    def check_keyed_queue(self, *options, host="forge.example"):
+        self.install_github_double(host=host)
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status={"closed": False, "closingIssuesReferences": {
+            "nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}})
+        for _ in range(2):
+            out = self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                           "--adapter", "github", "--operation", "merge", "--idempotency-key", "queue", *options)
+            self.assertEqual(out.splitlines()[-1], "queued")
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_keyed_queue_implicit_target(self):
+        self.check_keyed_queue()
+
+    def test_keyed_queue_mixed_case_target(self):
+        self.ref = "github.com/team/example#7"
+        self.git("remote", "set-url", "origin", "git@github.com:team/example.git")
+        self.ledger.unlink()
+        self.scope()
+        self.review("cross", "pool-b", "engine-b")
+        self.check_keyed_queue("--target", "github.com/Team/Example#7", host="github.com")

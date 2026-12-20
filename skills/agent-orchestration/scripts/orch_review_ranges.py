@@ -384,7 +384,7 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
         return rc == 0 and len(paired) == len(commits.splitlines())
 
     matching, exact, equivalent_ranges, text_ranges, last_range, invalid_match = _matching_review_ranges(
-        core, bound, (base, head), rebase_errors, matches_range, text_only_delta, merge_ranges, options, historical,
+        core, bound, (base, head), rebase_errors, matches_range, text_only_delta, merge_ranges, options,
     )
 
     def merge_prefix(row):
@@ -409,10 +409,10 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
     )
 
 
-def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, text_only_delta, merge_ranges, options, historical):
+def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, text_only_delta, merge_ranges, options):
     merge_heads = {sha for _, sha in merge_ranges}
     matching, exact, equivalent_ranges = [], [], set()
-    carried = None if merge_ranges or historical else _ordered_coverage(target, bound, matches_range, rebase_errors)
+    carried = None if merge_ranges else _ordered_coverage(target, bound, matches_range, rebase_errors)
     text_ranges = set()
     last_range = invalid_match = None
     for n, row in bound:

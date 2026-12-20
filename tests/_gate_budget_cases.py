@@ -131,12 +131,19 @@ def route_contract(case, layout, root, ref):
     return
 
 
+HEAD_REQUIRED = {"M_y010", "M_y011", "M_wl1", "M_wp1"}
+
+
 def required(group, key):
     """Return the changed contract only. All other cells keep exact main parity."""
     layout, case = key.split("_", 1)
     prime = layout.endswith("p")
     root = "wt-abc" if prime else "checkout"
     ref = "EX-7" if layout.startswith("P") else C
+    if key in HEAD_REQUIRED:
+        # Execution logs the gate hold and its friction event. Planning is read-only.
+        plan = case in ("y011", "wp1")
+        return 0 if plan else 3, '--head "$REVIEW_HEAD" with the current PR SHA', 0 if plan else 2
     if layout in ("M", "Mp"):
         if case in ("change", "newAsk"):
             return 3, 'ask the owner to run orch.py review-round --cap', 0
@@ -257,6 +264,8 @@ def target_decision(key, row, expected, actual):
 
 def activated(group, key):
     """Keep the pre-flip oracle intact for unchanged and deferred decisions."""
+    if key in HEAD_REQUIRED:
+        return True
     if not required(group, key):
         return False
     layout, case = key.split("_", 1)
