@@ -1,0 +1,5 @@
+{"id":"1","decision":"review","output":{"ok":true},"calls":1,"bytes":10,"duration_ms":100}
+{"id":"2","result":"pass","output":{"ok":true},"calls":1,"bytes":20,"duration_ms":200}
+{"id":"3","decision":"land","output":{"ok":true}}
+{"id":"4","outcome":"success","output":{"ok":true}}
+{"id":"5","output":{"ok":true}}

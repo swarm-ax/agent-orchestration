@@ -1,0 +1,5 @@
+{"event":"select-receipt","repo":"example-repository","ref":"example-branch","run_id":"example-run","host_id":"example-host","note":"synthetic secret","role":"reviewer"}
+{"event":"review-round","repo":"example-repository","run_id":"example-run","prompt":"synthetic prompt","outcome":"pass"}
+{"event":"land-check","ref":"example-branch","path":"/example/private","decision":"land"}
+{"event":"complete","url":"https://example.invalid/private","outcome":"success"}
+{"event":"friction","category":"warning","note":"synthetic note"}
