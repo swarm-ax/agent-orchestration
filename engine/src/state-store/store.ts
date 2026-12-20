@@ -130,8 +130,8 @@ function rollbackQuietly(db: DatabaseSync): void {
 
 function assertNotThenable(value: unknown): void {
   if (
-    typeof value === "object" &&
     value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
     "then" in value &&
     typeof value.then === "function"
   )
@@ -146,7 +146,7 @@ function initializeSchema(db: DatabaseSync, nowMs: number): void {
     if (existing === undefined) {
       const existingTable = db
         .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta' AND name NOT LIKE 'sqlite_%' LIMIT 1",
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta' AND substr(name, 1, 7) != 'sqlite_' LIMIT 1",
         )
         .get();
       if (existingTable !== undefined)

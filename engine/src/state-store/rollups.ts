@@ -79,41 +79,40 @@ function readBigIntSum(
 ): number {
   const stmt = db.prepare(sql);
   stmt.setReadBigInts(true);
-  const raw = stmt.get(...params)?.total ?? 0n;
-  if (typeof raw !== "bigint") throw new RangeError(`Unsafe ${name} aggregate`);
-  if (raw > BigInt(Number.MAX_SAFE_INTEGER) || raw < BigInt(Number.MIN_SAFE_INTEGER))
+  let total = 0n;
+  for (const row of stmt.iterate(...params)) {
+    const raw = row.delta;
+    if (typeof raw !== "bigint") throw new RangeError(`Unsafe ${name} delta`);
+    total += raw;
+  }
+  if (total > BigInt(Number.MAX_SAFE_INTEGER) || total < BigInt(Number.MIN_SAFE_INTEGER))
     throw new RangeError(`${name} overflows safe integer`);
-  return Number(raw);
+  return Number(total);
 }
 
 function readBalanceInTx(db: DatabaseSync, streamName?: string, kind?: string): number {
   if (streamName !== undefined && kind !== undefined)
     return readBigIntSum(
       db,
-      "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE stream = ? AND kind = ?",
+      "SELECT delta FROM backlog_events WHERE stream = ? AND kind = ?",
       [streamName, kind],
       "backlog balance",
     );
   if (streamName !== undefined)
     return readBigIntSum(
       db,
-      "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE stream = ?",
+      "SELECT delta FROM backlog_events WHERE stream = ?",
       [streamName],
       "backlog balance",
     );
   if (kind !== undefined)
     return readBigIntSum(
       db,
-      "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events WHERE kind = ?",
+      "SELECT delta FROM backlog_events WHERE kind = ?",
       [kind],
       "backlog balance",
     );
-  return readBigIntSum(
-    db,
-    "SELECT COALESCE(SUM(delta), 0) AS total FROM backlog_events",
-    [],
-    "backlog balance",
-  );
+  return readBigIntSum(db, "SELECT delta FROM backlog_events", [], "backlog balance");
 }
 
 export function getRollupCursor(store: StateReader | StateStore, streamName: string): number {

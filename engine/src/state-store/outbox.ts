@@ -138,7 +138,7 @@ export function claimOutboxBatch(
         updatedAtMs: nowMs,
       });
     }
-    return claimed;
+    return claimed.toSorted((left, right) => left.seq - right.seq);
   });
 }
 

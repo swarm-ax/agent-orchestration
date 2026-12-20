@@ -83,6 +83,17 @@ void test("rejects bad schema versions and deleted meta row on existing database
     (err: unknown) => err instanceof Error && err.message.includes("metadata row is missing"),
   );
   assert.throws(() => openStateReader(path));
+
+  const wildcardPath = makeTempDbPath(t);
+  const raw = openStateStore(wildcardPath);
+  raw.db.exec(
+    "DELETE FROM meta; DROP TABLE idempotency_receipts; DROP TABLE pending_gates; DROP TABLE active_slots; DROP TABLE provider_runtime_state; DROP TABLE evidence_outbox; DROP TABLE selection_rollup; DROP TABLE backlog_events; DROP TABLE rollup_cursors; CREATE TABLE sqliteXuser(id INTEGER)",
+  );
+  raw.close();
+  assert.throws(
+    () => openStateStore(wildcardPath),
+    (err: unknown) => err instanceof Error && err.message.includes("sqliteXuser"),
+  );
 });
 
 void test("tx rolls back errors, ignores throwing ROLLBACK, rejects async callbacks, and enforces depth 1", (t) => {
@@ -129,6 +140,18 @@ void test("tx rolls back errors, ignores throwing ROLLBACK, rejects async callba
   );
   assert.equal(getProviderRuntimeState(store, "async-p"), undefined);
   assert.throws(() => store.read(async () => Promise.resolve(1)), TypeError);
+  assert.throws(
+    () =>
+      store.tx((db) => {
+        db.prepare(
+          "INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms) VALUES (?, ?, ?)",
+        ).run("fn-thenable", "{}", 16);
+        const prop = "th" + "en";
+        return Object.defineProperty(() => undefined, prop, { value: () => undefined });
+      }),
+    TypeError,
+  );
+  assert.equal(getProviderRuntimeState(store, "fn-thenable"), undefined);
 
   store.db.exec(
     "CREATE TRIGGER fail_state_insert BEFORE INSERT ON provider_runtime_state BEGIN SELECT RAISE(ROLLBACK, 'forced rollback'); END",
@@ -336,6 +359,23 @@ void test("outbox supports idempotent enqueue, lease reclaim, claimToken fencing
     for (let i = 0; i < 1050; i++) stmt.run(`bulk-${i}`);
   });
   assert.equal(claimOutboxBatch(store, 600, 1100, 500).length, 1050);
+
+  const orderedPath = makeTempDbPath(t);
+  const orderedStore = openStateStore(orderedPath);
+  t.after(() => orderedStore.close());
+  orderedStore.tx((db) => {
+    const stmt = db.prepare(
+      `INSERT INTO evidence_outbox(event_key, kind, payload_json, status, attempts,
+         next_attempt_at_ms, claim_token, lease_expires_at_ms, created_at_ms, updated_at_ms, last_error)
+       VALUES (?, 'order', '{}', 'pending', 0, ?, NULL, NULL, 0, 0, NULL)`,
+    );
+    stmt.run("ord-1", 10);
+    stmt.run("ord-2", 0);
+  });
+  assert.deepEqual(
+    claimOutboxBatch(orderedStore, 20, 2, 100).map((entry) => entry.seq),
+    [1, 2],
+  );
 });
 
 void test("rollups reject safe-integer overflow without advancing cursor and isolate backlog streams", (t) => {
@@ -440,4 +480,39 @@ void test("rollups reject safe-integer overflow without advancing cursor and iso
   );
   assert.equal(getBacklogBalance(store, "stream-c"), 0);
   assert.equal(getRollupCursor(store, "stream-c"), 0);
+
+  const { store: altStore } = openTempStore(t);
+  const alternating = Array.from({ length: 2050 }, (_, index) => ({
+    seq: index + 1,
+    eventKey: `alt-${index}`,
+    kind: `k-${index}`,
+    delta: index % 2 === 0 ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER,
+    payloadJson: "{}",
+    createdAtMs: index,
+  }));
+  assert.deepEqual(applyBacklogEvents(altStore, "s", alternating, 500), {
+    applied: 2050,
+    skipped: 0,
+    cursor: 2050,
+  });
+  assert.equal(getBacklogBalance(altStore, "s"), 0);
+  assert.deepEqual(
+    applyBacklogEvents(
+      altStore,
+      "s",
+      [
+        {
+          seq: 2051,
+          eventKey: "alt-after",
+          kind: "k-after",
+          delta: 1,
+          payloadJson: "{}",
+          createdAtMs: 2051,
+        },
+      ],
+      501,
+    ),
+    { applied: 1, skipped: 0, cursor: 2051 },
+  );
+  assert.equal(getBacklogBalance(altStore, "s"), 1);
 });
