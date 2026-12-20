@@ -1,4 +1,4 @@
-"""Keep the native workflow's opt-out aligned with its Python entry points."""
+"""Keep workflow path filters aligned with their Python entry points."""
 
 import ast
 from fnmatch import fnmatchcase
@@ -8,7 +8,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path("skills/agent-orchestration/scripts")
-WORKFLOW = (ROOT / ".github/workflows/native-engine.yml").read_text()
 
 
 def local_imports(path):
@@ -44,16 +43,24 @@ def local_imports(path):
                     yield candidate / "__init__.py"
 
 
-class NativeWorkflow(unittest.TestCase):
-    def test_suite_paths_cover_python_dependencies(self):
-        commands = WORKFLOW.replace("\\\n", " ")
-        suites = [line for line in commands.splitlines() if "unittest" in line]
-        self.assertTrue(suites)
-        pending = {Path("engine/tooling/bridge_checks.py"), Path("engine/bridge.py")}
-        for suite in suites:
-            args = shlex.split(suite)
-            self.assertIn("unittest", args)
-            targets = [arg for arg in args[args.index("unittest") + 1:] if not arg.startswith("-")]
+class SuitePaths(unittest.TestCase):
+    def check_suite(self, workflow, roots, required):
+        commands = (ROOT / workflow).read_text().replace("\\\n", " ")
+        diff = commands.split("HEAD --", 1)[1].splitlines()[0]
+        patterns = shlex.split(diff)
+        pending = set()
+        for line in commands.splitlines():
+            if "python3 " not in line:
+                continue
+            args = shlex.split(line.split("python3 ", 1)[1])
+            if args[0] == "-I":
+                pending.add(Path(args[1]))
+                continue
+            self.assertEqual(args[0], "-m", line)
+            if args[1] == "venv":
+                continue
+            targets = args[2:] if args[1] == "unittest" else args[1:]
+            targets = [arg for arg in targets if not arg.startswith("-")]
             self.assertTrue(targets)
             for target in targets:
                 self.assertRegex(target, r"^tests\.\w+")
@@ -62,16 +69,32 @@ class NativeWorkflow(unittest.TestCase):
                     module = module.parent
                 self.assertTrue(module.name, target)
                 pending.add(module.with_suffix(".py"))
-        paths = {Path("tests/__init__.py")}
+        self.assertLessEqual(roots, {str(path) for path in pending})
+        if "engine/" in required:
+            pending.add(Path("engine/bridge.py"))
+        paths = {Path("tests/__init__.py"), workflow}
         while pending:
             path = pending.pop()
             paths.add(path)
             pending.update(set(local_imports(path)) - paths)
 
-        diff = commands.split("HEAD --", 1)[1].splitlines()[0]
-        patterns = shlex.split(diff)
-        missing = sorted(str(path) for path in paths if not any(
+        missing = {str(path) for path in paths if not any(
             fnmatchcase(str(path), pattern + "*" if pattern.endswith("/") else pattern)
             for pattern in patterns
-        ))
-        self.assertFalse(missing, missing)
+        )}
+        missing.update(({f"{SCRIPTS}/"} | required) - set(patterns))
+        self.assertFalse(missing, sorted(missing))
+
+    def test_native_dependencies(self):
+        self.check_suite(
+            Path(".github/workflows/native-engine.yml"),
+            {"engine/tooling/bridge_checks.py", "tests/test_engine_oracle.py"},
+            {"engine/", "tests/fixtures/", "skills/agent-orchestration/SKILL.md"},
+        )
+
+    def test_concurrency_dependencies(self):
+        self.check_suite(
+            Path(".github/workflows/concurrency.yml"),
+            {"tests/test_concurrency_contract.py", "tests/test_concurrency_recovery.py", "tests/_projected_load.py"},
+            set(),
+        )

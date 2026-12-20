@@ -55,36 +55,9 @@ jobs:
             'scripts/worktree-setup.sh' \
             'skills/agent-orchestration/assets/' \
             'skills/agent-orchestration/catalog.yaml' \
-            'skills/agent-orchestration/scripts/orch.py' \
-            'skills/agent-orchestration/scripts/orch_assets.py' \
-            'skills/agent-orchestration/scripts/orch_assets_models.py' \
-            'skills/agent-orchestration/scripts/orch_assets_yaml.py' \
-            'skills/agent-orchestration/scripts/orch_board.py' \
-            'skills/agent-orchestration/scripts/orch_brief_bridge.py' \
-            'skills/agent-orchestration/scripts/orch_cli.py' \
-            'skills/agent-orchestration/scripts/orch_command_dispatcher.py' \
-            'skills/agent-orchestration/scripts/orch_core*.py' \
-            'skills/agent-orchestration/scripts/orch_dispatch_select.py' \
-            'skills/agent-orchestration/scripts/orch_gate_identity_refs.py' \
-            'skills/agent-orchestration/scripts/orch_gate_identity_runs.py' \
-            'skills/agent-orchestration/scripts/orch_group.py' \
-            'skills/agent-orchestration/scripts/orch_harness.py' \
-            'skills/agent-orchestration/scripts/orch_hook.py' \
-            'skills/agent-orchestration/scripts/orch_idempotency.py' \
-            'skills/agent-orchestration/scripts/orch_identity_shadow_router.py' \
-            'skills/agent-orchestration/scripts/orch_json.py' \
-            'skills/agent-orchestration/scripts/orch_ledger*' \
-            'skills/agent-orchestration/scripts/orch_native_entry.py' \
-            'skills/agent-orchestration/scripts/orch_projection.py' \
-            'skills/agent-orchestration/scripts/orch_receipt_bridge.py' \
-            'skills/agent-orchestration/scripts/orch_review_inputs.py' \
-            'skills/agent-orchestration/scripts/orch_review_range_evidence.py' \
-            'skills/agent-orchestration/scripts/orch_review_ranges.py' \
-            'skills/agent-orchestration/scripts/orch_review_shadow.py' \
-            'skills/agent-orchestration/scripts/orch_runtime_*' \
-            'skills/agent-orchestration/scripts/orch_store.py' \
-            'skills/agent-orchestration/scripts/orch_usage.py' \
-            'skills/agent-orchestration/scripts/orch_usage_reports.py' \
+            'skills/agent-orchestration/SKILL.md' \
+            'skills/agent-orchestration/scripts/' \
+            'tests/fixtures/' \
             'tests/__init__.py' \
             'tests/_engine_sandbox.py' \
             'tests/_isolation.py' \
