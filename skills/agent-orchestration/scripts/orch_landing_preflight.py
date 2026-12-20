@@ -430,6 +430,8 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
         )
     decision: LandingDecision = dict(version=1, decision="land", **coordinates, base=a.base, ledger_repo=repo,
                                      policy=core._landing_fingerprint(inputs), evidence=core._landing_fingerprint(evidence))
+    if waived := evidence.get("waived_verification"):
+        decision["waived_verification"] = waived
     if use_queue:
         decision["queue"] = True
     suffix = action.removeprefix("land now")

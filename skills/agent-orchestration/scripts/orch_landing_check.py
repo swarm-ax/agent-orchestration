@@ -256,6 +256,7 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
             inputs.update(hold_hours=hold_hours, followups=[fu for fu, _ in fus], landing_action=action)
         receipt_evidence = {
             "selected": selected, "rounds": evidence.rows,
+            **({"waived_verification": waived} if (waived := gate.inputs.get("waived_verification")) else {}),
             "attestations": [approval.attested[id(row)] for row in approval.ready if id(row) in approval.attested],
         }
         if evidence.chain:
@@ -342,6 +343,7 @@ def _landing_rows(core, policy, strict, names, *, legacy, hold_only=False):
 
     def included(row):
         return (not hold_only or core._repo_identity.matches_row(core, row, policy.trusted_names, policy.aliases)
+                or "unexecuted" in row
                 or core._review_outcome(row, policy.options["max_rounds"], policy.options) not in ("clean", "nonblocking"))
 
     rows = core._review_rows(
@@ -471,6 +473,12 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
             )
             accepted, blocked = core._review_ranges._review_decisions(core, reviews, options)
             ready = _budget_ready(core, rows, accepted, vars(a).get("_limit_run"), cap_recovery)
+            if any("unexecuted" in row for row in classified):
+                if result := core._sibling_module("orch_review_verification").check_landing(
+                    core, a, preflight, policy, classified, accepted,
+                    model_catalog, author_for, range_author_runs, head, _review_exception_matches, rebase_errors):
+                    return result
+                ready = [row for row in ready if "unexecuted" not in row]
             if inherited_findings or blocked:
                 verified = [row for n, row in enumerate(classified, 1) if n not in rebase_errors]
                 return _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited_findings, cap_recovery,
@@ -489,7 +497,7 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
             core._action(f"hold landing; {cap_recovery or exc}")
             return 3
         return gate.hold("review-evidence", f"hold landing; {cap_recovery or exc}")
-    if reviews and not ready and not policy.required and policy.signal == "none":
+    if reviews and not ready and not policy.required and policy.signal == "none" and not gate.inputs.get("waived_verification"):
         command = core._review_fix_command(a, repo_dir, repo, ref, core._opt_str(a, "base"), head)
         return gate.hold("review-identity", f"hold landing; obtain an independent review and record it with {command}")
     gate.inputs.update(rows=rows, reviewed_head=head)
@@ -582,6 +590,7 @@ def _landing_review_approval(
         try:
             catalog = catalog if catalog is not None else core.load_catalog_with_local(cpath, ap)
             approvals = core._preference(policy.approval_assets, "review.authorized_exceptions")
+            approvals = core._sibling_module("orch_review_verification").applicable_approvals(approvals, gate.inputs)
             verified_rows = [row for n, row in enumerate(evidence.rows, 1) if n not in evidence.rebase_errors]
             qualifying = _landing_receipt(
                 core, a, policy.repo, policy.ref, policy.ledger_path, policy.aliases, catalog, assets,
@@ -621,7 +630,7 @@ def _qualifying_review(core, rows, ready, catalog, author, author_family, *, sam
         same_family = family == author_family
         reviewer = core.resolve_implementer(catalog, row["model"]) if family else None
         review_policy = core._sibling_module("orch_review_policy")
-        if (not review_policy.fresh_context_eligible(author_model, reviewer)
+        if ("unexecuted" in row or not review_policy.fresh_context_eligible(author_model, reviewer)
                 or (review_policy.same_model(author_model, reviewer) and row["model"] != reviewer["id"])
                 or (same_family and row.get("relation") != "same-family")
                 or (same_family and (same_family_range is None or row.get("role") != "reviewer"))
@@ -706,9 +715,7 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
         for row in approvals:
             if not _authorized_review_exception(core, row):
                 continue
-            matched = (core._alias_repo(row["repo"], aliases) == repo and
-                       core._refs.shadow_match(row, row["ref"] in approval_refs, "exception", repo, aliases=aliases)
-                       and (row["base"], row["head"]) == (base, head))
+            matched = _review_exception_matches(core, row, repo, approval_refs | ({a.ref} if "verification" in row else set()), aliases, base, head)
             if legacy_item and not legacy and row["ref"] != ref:
                 core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
                     core, reader="exception", raw_assets=raw_assets if raw_assets is not None else assets,
@@ -739,12 +746,13 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
                      f"with the current offers; record a review from outside {author_family} at {head}, or rerun on quota recovery")
 
 
+def _review_exception_matches(core, row, repo, refs, aliases, base, head):
+    return (core._alias_repo(row["repo"], aliases) == repo and (row["base"], row["head"]) == (base, head)
+            and core._refs.shadow_match(row, row["ref"] in refs, "exception", repo, aliases=aliases))
+
+
 def _authorized_review_exception(core, row):
-    return (isinstance(row, dict) and set(row) == {"repo", "ref", "base", "head", "approval"}
-            and all(isinstance(value, str) for value in row.values())
-            and core._typed_process_field("Repo-name", row["repo"]) and core._valid_policy_ref(row["ref"])
-            and core.COMMIT_SHA.fullmatch(row["base"]) and core.COMMIT_SHA.fullmatch(row["head"])
-            and core._review_report(row["approval"]))
+    return core._sibling_module("orch_review_verification").valid_waiver(core, row)
 
 
 def _valid_attestation(core, a, evidence, signal, policy, assets, catalog, ap, repo, review, head, *,

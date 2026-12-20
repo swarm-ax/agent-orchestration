@@ -148,6 +148,8 @@ def _review_row_shape(core, row):
     def sha(value):
         return isinstance(value, str) and core.COMMIT_SHA.fullmatch(value)
 
+    if "unexecuted" in row and not core._sibling_module("orch_review_report").valid_unexecuted(row["unexecuted"]):
+        return False
     resolves = row.get("resolves", [])
     if not isinstance(resolves, list) or not all(isinstance(run, str) and core._runs.key(run) for run in resolves):
         return False
@@ -211,7 +213,7 @@ def _merge_request(core, repo_dir, record, command_args):
     return requested
 
 
-_EVIDENCE = ("base", "head", "delta_from", "scope", "old_base", "old_head", "result", "finding_classes")
+_EVIDENCE = ("base", "head", "delta_from", "scope", "old_base", "old_head", "result", "finding_classes", "unexecuted")
 
 
 def _round_evidence(row):
@@ -389,7 +391,7 @@ def _record_review_ci(core, args, row, emit):
 
 
 def _resolution_issue(core, source, target, n, options):
-    if source.get("result") == "clean":
+    if source.get("result") == "clean" or (target.get("result") == "clean" and target.get("unexecuted")):
         return None
     result = target.get("result")
     if result in ("regression", "design-gap"):
@@ -408,14 +410,15 @@ def _resolution_issue(core, source, target, n, options):
 
 
 def _resolution_source_ready(core, row, n, options):
-    return (bool(row.get("base")) and row.get("dirty") is False and row.get("role") != "implementer"
+    return (bool(row.get("base")) and "unexecuted" not in row and row.get("dirty") is False and row.get("role") != "implementer"
             and _review_row_shape(core, row) and _review_outcome(core, row, n, options) in ("clean", "nonblocking"))
 
 
 def _resolution_target(core, row):
     run = row.get("run_id")
     return (isinstance(run, str) and core._runs.key(run) and row.get("base")
-            and row.get("dirty") is False and row.get("result") in REVIEW_RESULTS[1:] and _review_row_shape(core, row))
+            and row.get("dirty") is False and (row.get("result") in REVIEW_RESULTS[1:] or row.get("unexecuted"))
+            and _review_row_shape(core, row))
 
 
 def _review_resolution_rows(core, rows, options, implementer_runs, repo_dir):
@@ -567,7 +570,7 @@ def _repeat_report_import(core, a):
 
 def _review_result(core, a):
     if not a.from_report:
-        return a.result, _review_finding_counts(a.finding_class)
+        return a.result, _review_finding_counts(a.finding_class), []
     if a.result is not None or a.finding_class:
         raise ValueError("use --from-report or --result and --finding-class")
     report = core._sibling_module("orch_review_report")
@@ -674,7 +677,7 @@ def _review_round(core, a):
         if a.self_review:
             row.update(event="self-review", role="implementer")
         else:
-            result, counts = _review_result(core, a)
+            result, counts, unexecuted = _review_result(core, a)
             identity, review_catalog = _review_identity(core, a, ap)
             row.update(event="review-round", role="reviewer", **identity)
             row.update(core._review_range(a, repo_dir, result, counts))
@@ -684,6 +687,8 @@ def _review_round(core, a):
                 row["result"] = result
             if counts:
                 row["finding_classes"] = counts
+            if unexecuted:
+                row["unexecuted"] = unexecuted
             if a.resolves:
                 row["resolves"] = list(dict.fromkeys(a.resolves))
         n, recorded, ci, report, written, fix_round = _record_review(
@@ -697,10 +702,14 @@ def _review_round(core, a):
         return 1
     except ValueError as exc:
         return _report_review_record_error(core, exc)
-    if not written and recorded.get("candidate_sha256"):
+    if not written and recorded.get("candidate_sha256") and not recorded.get("unexecuted"):
         core._action("candidate already recorded for this reviewer run")
         return 0
     _store_imported_report(core, a, assets, aliases, repo, repo_dir, ref, written, path)
+    if recorded.get("unexecuted"):
+        verification = core._sibling_module("orch_review_verification")
+        return verification.hold(core, a, gate, repo_dir, repo, ref,
+                                 recorded.get("base"), recorded.get("head"), [recorded], options)
     return _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit,
                              n, recorded, row, retry, ci, report, fix_round)
 
