@@ -166,9 +166,9 @@ _EXPORTS = (
         'check',
     )),
     ("_policy_parser_module", "orch_policy_parser", (
-        '_base_policy_reader',
         '_parse_models_field',
     ), (
+        '_base_policy_reader',
         '_default_repo_dir',
         '_locate_repo_policy',
         '_parse_policy_bullets',

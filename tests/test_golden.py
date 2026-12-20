@@ -344,7 +344,15 @@ def run_case(argv):
             base, _ = fixture_checkout(Path(tmp), git_env)
             fixture_target(Path(tmp), git_env, base)
         real = [revisions.get(x, x).replace("<TMP>", tmp).replace("<REPO>", REPO_ROOT) for x in argv]
-        rc, stdout = run_orch(orch, ORCH, real, tmp, env)
+        git = orch._git
+
+        def fixture_git(cwd, *args):
+            if args == ("rev-parse", "--show-toplevel") and os.fspath(cwd) == tmp and not Path(tmp, ".git").exists():
+                return 128, ""
+            return git(cwd, *args)
+
+        with patch.object(orch, "_git", fixture_git):
+            rc, stdout = run_orch(orch, ORCH, real, tmp, env)
         # On Python 3.14 argparse can use the unittest module as the in-process program name.
         unittest_prog = re.escape(os.path.basename(sys.executable) + " -m unittest")
         stdout = re.sub(rf"(?m)^{unittest_prog} (?=\S+: error:)", "orch.py ", stdout)

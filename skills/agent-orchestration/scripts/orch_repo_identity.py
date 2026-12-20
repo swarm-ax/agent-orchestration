@@ -84,9 +84,7 @@ def checkout_identity(core, repo_dir, *, base_tip, aliases, include_inferred=Fal
             pass
     revisions = [revision] + ([base_tip] if base_tip else [])
     try:
-        log = subprocess.run(["git", "--no-replace-objects", "log", "-G", "Repo-name", "--format=%H %P", *revisions,
-                              "--", ".agents/orchestration.md", "AGENTS.md"], cwd=repo_dir,
-                             capture_output=True, text=True, check=False, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+        log = core._sibling_module("orch_identity_locality_io").repo_name_log(core, repo_dir, revisions)
     except OSError:
         log = None
     if log is not None and log.returncode == 0:
