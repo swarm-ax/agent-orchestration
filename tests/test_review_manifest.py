@@ -105,6 +105,39 @@ class ManifestHelperTests(RetroWorkspace):
         finally:
             os.chmod(secret, stat.S_IRUSR | stat.S_IWUSR)
 
+    def test_filemode_false_still_detects_chmod_both_directions(self):
+        self.git("config", "core.filemode", "false")
+        os.chmod(self.root / "keep.txt", 0o755)
+        (self.root / "extra.txt").write_text("edited\n", encoding="utf-8")
+        wt_plus = manifest.working_tree_entries(self.root, self.base)
+        self.assertIn((b"keep.txt", b"100755", manifest.hashlib.sha256(b"base-keep\n").digest()), wt_plus)
+        wt_plus_digest = manifest.working_tree_manifest(self.root, self.base)
+        self.git("add", "-A")
+        self.git("commit", "-m", "commit under filemode false without chmod +x")
+        head_plus = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(wt_plus_digest, manifest.committed_manifest(self.root, self.base, head_plus))
+        self.git("update-index", "--chmod=+x", "keep.txt")
+        self.git("commit", "--amend", "--no-edit")
+        self.assertEqual(wt_plus_digest, manifest.committed_manifest(self.root, self.base, self.git("rev-parse", "HEAD")))
+
+        self.git("reset", "--hard", self.base)
+        self.git("update-index", "--chmod=+x", "exec.sh")
+        self.git("commit", "-m", "make exec executable in base")
+        exec_base = self.git("rev-parse", "HEAD")
+        self.git("config", "core.filemode", "false")
+        os.chmod(self.root / "exec.sh", 0o644)
+        (self.root / "extra2.txt").write_text("edited\n", encoding="utf-8")
+        wt_minus = manifest.working_tree_entries(self.root, exec_base)
+        self.assertIn((b"exec.sh", b"100644", manifest.hashlib.sha256(b"#!/bin/sh\necho hi\n").digest()), wt_minus)
+        wt_minus_digest = manifest.working_tree_manifest(self.root, exec_base)
+        self.git("add", "-A")
+        self.git("commit", "-m", "commit under filemode false without chmod -x")
+        head_minus = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(wt_minus_digest, manifest.committed_manifest(self.root, exec_base, head_minus))
+        self.git("update-index", "--chmod=-x", "exec.sh")
+        self.git("commit", "--amend", "--no-edit")
+        self.assertEqual(wt_minus_digest, manifest.committed_manifest(self.root, exec_base, self.git("rev-parse", "HEAD")))
+
     def test_fails_closed_on_unmerged_index(self):
         self.git("checkout", "-q", "-b", "side")
         (self.root / "keep.txt").write_text("side\n", encoding="utf-8")
@@ -244,6 +277,80 @@ class DirtyManifestBindingTests(RetroWorkspace):
         rc, out = self.land()
         self.assertEqual(rc, 3, out)
         self.assertNotIn("land now", out)
+
+        self.ledger.unlink()
+        self.git("reset", "--hard", self.head, cwd=self.repo)
+        (self.repo / "app.txt").write_text("reviewed\n", encoding="utf-8")
+        rc, out = self.review("r1")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.review("bad", "--finding-class", "other", result="findings")
+        self.assertEqual(rc, 0, out)
+        self.git("commit", "-am", "reviewed", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("later dirty review has unresolved findings", out)
+        self.assertNotIn("land now", out)
+
+        self.ledger.unlink()
+        self.git("reset", "--hard", self.head, cwd=self.repo)
+        (self.repo / "app.txt").write_text("reviewed\n", encoding="utf-8")
+        rc, out = self.review("r1")
+        self.assertEqual(rc, 0, out)
+        rc, out = self.review("bad-uncertain", "--finding-class", "other", result="findings")
+        self.assertEqual(rc, 0, out)
+        rows = self.rows()
+        for row in rows:
+            if row.get("run_id") == "bad-uncertain":
+                row.pop("candidate_manifest_sha256", None)
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.git("commit", "-am", "reviewed", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 3, out)
+        self.assertIn("later dirty review has unresolved findings", out)
+        self.assertNotIn("land now", out)
+
+        self.ledger.unlink()
+        self.git("reset", "--hard", self.head, cwd=self.repo)
+        (self.repo / "app.txt").write_text("buggy\n", encoding="utf-8")
+        rc, out = self.review("bad-first", "--finding-class", "other", result="findings")
+        self.assertEqual(rc, 0, out)
+        (self.repo / "app.txt").write_text("fixed\n", encoding="utf-8")
+        rc, out = self.review("clean-after-fix")
+        self.assertEqual(rc, 0, out)
+        self.git("commit", "-am", "fixed", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: land now", out)
+
+    def test_cli_filemode_false_holds_when_chmod_not_committed(self):
+        for direction in ("+x", "-x"):
+            with self.subTest(direction=direction):
+                self.ledger.unlink(missing_ok=True)
+                self.git("reset", "--hard", self.base, cwd=self.repo)
+                (self.repo / "z.txt").unlink(missing_ok=True)
+                if direction == "-x":
+                    self.git("update-index", "--chmod=+x", "app.txt", cwd=self.repo)
+                    os.chmod(self.repo / "app.txt", 0o755)
+                    self.git("commit", "-m", "exec base", cwd=self.repo)
+                    base = self.git("rev-parse", "HEAD", cwd=self.repo)
+                    self.git("update-ref", "refs/remotes/origin/main", base, cwd=self.repo)
+                else:
+                    base = self.base
+                self.git("config", "core.filemode", "false", cwd=self.repo)
+                os.chmod(self.repo / "app.txt", 0o755 if direction == "+x" else 0o644)
+                (self.repo / "z.txt").write_text("added\n", encoding="utf-8")
+                self.git("add", "z.txt", cwd=self.repo)
+                label = "plus" if direction == "+x" else "minus"
+                rc, out = self.orch(
+                    "review-round", "--repo-dir", self.repo, "--ref", "EX-936", "--run-id", f"r-{label}",
+                    "--base", base, "--head", base, "--evidence", "checks:passed", "--result", "clean",
+                )
+                self.assertEqual(rc, 0, out)
+                self.git("commit", "-m", "commit z only", cwd=self.repo)
+                rc, out = self.land("--base", base)
+                self.assertEqual(rc, 3, out)
+                self.assertIn("manifest not applied: committed tree differs from the reviewed working tree", out)
+                self.assertNotIn("land now", out)
 
     def test_delta_only_chain_without_full_pass_cannot_reach_clean_or_land(self):
         (self.repo / "app.txt").write_text("step-1\n", encoding="utf-8")

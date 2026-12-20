@@ -223,6 +223,8 @@ class HotPathCost(unittest.TestCase):
                  "model": "claude-sonnet-5-5", "result": "clean", "cap_decision": "land"},
                 {**pinned, "event": "review-round", "run_id": "rebased", "result": "clean", "cap_decision": "land",
                  "full_rebase": True},
+                {**pinned, "event": "review-round", "run_id": "dirty-clean", "result": "clean",
+                 "dirty": True, "candidate_manifest_sha256": "f" * 64},
             ]
             with ledger.open("a", encoding="utf-8") as stream:
                 stream.writelines(json.dumps(row) + "\n" for row in cap_rows)

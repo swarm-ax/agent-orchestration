@@ -353,7 +353,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                 core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
                 aliases, implementer_runs, command_args, retry, requested,
             )
-            if not previous and effective.get("dirty") is True and effective.get("result") == "clean":
+            if not previous and effective.get("dirty") is True:
                 core._sibling_module("orch_review_manifest").attach_manifest(core, repo_dir, effective)
             reporting = core._sibling_module("orch_review_identity_reporting")
             failed_checks, ci_fixes = reporting._record_review_ci(core, command_args, effective, ci_lines.append)

@@ -173,11 +173,11 @@ def working_tree_entries(root, base):
     if _git_bytes(root, "ls-files", "--unmerged", "-z"):
         raise ManifestError("unmerged index entries cannot be bound")
     raw = _git_bytes(
-        root, "diff-index", "--raw", "-z", "--no-abbrev", "--no-renames",
+        root, "-c", "core.filemode=true", "diff-index", "--raw", "-z", "--no-abbrev", "--no-renames",
         "--ignore-submodules=none", base_sha, "--",
     )
     cached = _git_bytes(
-        root, "diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames",
+        root, "-c", "core.filemode=true", "diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames",
         "--ignore-submodules=none", base_sha, "--",
     )
     base_info = {}
@@ -262,9 +262,8 @@ def range_manifest(root, base, head, *, dirty=False):
 
 def attach_manifest(core, root, record):
     base, head = record.get("base"), record.get("head")
-    if (record.get("dirty") is not True or record.get("result") != "clean"
-            or record.get("candidate_sha256") or record.get("delta_from")
-            or record.get("resolves") or "unexecuted" in record
+    if (record.get("dirty") is not True or record.get("candidate_sha256")
+            or record.get("delta_from") or record.get("resolves")
             or core._has_range_diff(record) or not base or not head):
         return
     if core._review_commit(root, "HEAD") != head:
@@ -276,6 +275,34 @@ def attach_manifest(core, root, record):
         return
     if wt_digest != head_digest:
         record["candidate_manifest_sha256"] = wt_digest
+
+
+def _dirty_row_blocks_manifest(core, row):
+    if row.get("dirty") is not True or row.get("candidate_sha256"):
+        return False
+    nonblocking = core._sibling_module("orch_review_policy").REVIEW_NONBLOCKING_CLASSES
+    classes = row.get("finding_classes") or {}
+    return (
+        "unexecuted" in row
+        or row.get("result") != "clean"
+        or row.get("cap_decision") == "close-and-redesign"
+        or not isinstance(classes, dict)
+        or any(kind not in nonblocking for kind in classes)
+    )
+
+
+def _blocked_by_dirty_review(core, rows, index, base, digest):
+    for other_index, other in enumerate(rows):
+        if other_index == index or not _dirty_row_blocks_manifest(core, other):
+            continue
+        if other.get("base") not in (None, base):
+            continue
+        if other_index > index:
+            return "later dirty review has unresolved findings"
+        other_digest = other.get("candidate_manifest_sha256")
+        if not valid_digest(other_digest) or hmac.compare_digest(other_digest, digest):
+            return "unresolved dirty review findings on this candidate"
+    return None
 
 
 def _manifest_mismatch(core, row, base, head, digest):
@@ -303,6 +330,7 @@ def _manifest_mismatch(core, row, base, head, digest):
 def bind_manifest(core, root, rows, base, head):
     """Project matching dirty-tree manifest rows onto the target commit in memory."""
     bound = list(rows)
+    clean_reason = None
     if core._git(root, "--no-replace-objects", "merge-base", "--is-ancestor", base, head)[0] != 0:
         reason = "landing base is not an ancestor of landing head"
     else:
@@ -314,9 +342,16 @@ def bind_manifest(core, root, rows, base, head):
             reason = None
             for i, row in enumerate(rows):
                 if "candidate_manifest_sha256" in row and not row.get("candidate_sha256"):
-                    reason = _manifest_mismatch(core, row, base, head, digest)
-                    if not reason:
+                    row_reason = _manifest_mismatch(core, row, base, head, digest)
+                    if not row_reason:
+                        row_reason = _blocked_by_dirty_review(core, rows, i, base, digest)
+                    if not row_reason:
                         bound[i] = dict(row, head=head, dirty=False, _manifest_bound=True)
-    if reason and rows and "candidate_manifest_sha256" in rows[-1] and bound == rows:
-        print(f"manifest not applied: {reason}")
+                    else:
+                        reason = row_reason
+                        if row.get("result") == "clean":
+                            clean_reason = row_reason
+    display = clean_reason or reason
+    if display and rows and any("candidate_manifest_sha256" in row for row in rows) and bound == rows:
+        print(f"manifest not applied: {display}")
     return bound
