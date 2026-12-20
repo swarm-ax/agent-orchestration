@@ -28,6 +28,20 @@ class ReviewCapTests(RetroWorkspace):
                 self.assertEqual(rc, 3, out)
                 self.assertIn("action: run orch.py review-round --cap --ref PR-7", out)
 
+    def test_cached_selection_rechecks_spend_without_repeating_the_write(self):
+        self.seed_rounds(0)
+        args = ("select", "--complexity", "standard", "--risk", "low", "--available", "pool-a:gpt-6-2-sol",
+                "--ref", "PR-7", "--idempotency-key", "select-once")
+        rc, out = self.orch(*args)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.orch(*args), (rc, out))
+        self.seed_rounds()
+        before = self.ledger.read_bytes()
+        rc, out = self.orch(*args)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("review-round --cap", out)
+        self.assertEqual(self.ledger.read_bytes(), before)
+
     def test_default_escalation_cap_routes_to_review_policy(self):
         self.seed_rounds()
         with self.ledger.open("a") as stream:

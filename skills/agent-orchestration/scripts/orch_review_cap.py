@@ -47,6 +47,38 @@ def history(core, path, repo, ref, assets, entries=None):
     return rounds, decision, final
 
 
+def revalidate_key(core, args, invoke, previous):
+    """Never repeat the stored mutation. A manual landing preflight has no external effect."""
+    if args.cmd == "land-check":
+        if vars(args).get("clear_followup"):
+            return previous
+        args._revalidate_only = True
+        result = invoke(args)
+        return result if result["status"] else previous
+    import io
+    from contextlib import redirect_stdout
+
+    output = io.StringIO()
+    with redirect_stdout(output), core._refs.change_input(core, args):
+        ap = core._opt_str(args, "assets") or core.def_assets()
+        path = core._opt_str(args, "ledger") or core.def_ledger(ap)
+        assets = core._assets_at(ap)
+        root, repo, options = context(core, args, assets)
+        router = core._sibling_module("orch_identity_shadow_router")
+        hold = router.admission_hold(core, repo=repo, path=path, reader="cap")
+        if not hold and args.cmd in ("select", "dispatch-check") and not core._opt_bool(args, "final_review"):
+            rounds, decision, _ = history(core, path, repo, args.ref, assets)
+            if decision or ordinary_budget(core, rounds, options).capped:
+                hold = cap_action(core, args, args.ref, repo, options, root, decision.get("decision"))
+        if not hold:
+            return previous
+        core._action(hold)
+    text = output.getvalue()
+    if core._opt_bool(args, "json"):
+        text = core._sibling_module("orch_json").command_output(args, 3, text)
+    return {"status": 3, "stdout": text, "stderr": ""}
+
+
 def recorded_ref(rounds, decision, fallback):
     if transferred := next((row.get("_transferred") for row in rounds if row.get("_transferred")), None):
         return transferred
@@ -176,7 +208,7 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
                     bind(core._runs.claim(decision, core._opt_str(a, "selection"), decision.get("worker_run") or run,
                                          core._opt_str(a, "base"), core._opt_str(a, "head"), now.isoformat(timespec="seconds")))
                 return None
-        elif not decision and ordinary_rounds(rounds, options) < options["max_rounds"]:
+        elif not decision and not ordinary_budget(core, rounds, options).capped:
             return None
         canonical = recorded_ref(rounds, decision, ref)
         checkout = root if core._opt_str(a, "repo_dir") else None
@@ -269,13 +301,14 @@ def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
         rounds, decision, final = history(core, path, repo, ref, assets)
+        budget = ordinary_budget(core, rounds, options)
         core._sibling_module("orch_identity_shadow_router").observe_decision(
-            core, "cap_decide", active_allow=bool(decision or ordinary_rounds(rounds, options) >= options["max_rounds"]),
+            core, "cap_decide", active_allow=bool(decision or budget.capped),
             path=path, repo=repo, ref=ref, repo_dir=root,
         )
         ref = recorded_ref(rounds, decision, ref)
-        count = ordinary_rounds(rounds, options)
-        if not decision and count < options["max_rounds"]:
+        count = budget.count
+        if not decision and not budget.capped:
             core._action(_resume_regular_review(core, a, root, repo, ref, count, options["max_rounds"]))
             return 3
         if not a.close_and_redesign and final.get("cap_decision") == "land" and a.head and a.head != final["head"]:
@@ -337,16 +370,17 @@ def _resume_regular_review(core, a, root, repo, ref, count, maximum):
 
 def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, names, aliases, options):
     rounds, decision, final = history(core, path, row["repo"], row["ref"], assets)
+    budget = ordinary_budget(core, rounds, options)
     core._sibling_module("orch_identity_shadow_router").observe_decision(
         core, "validate_new_round",
-        active_allow=(bool(decision) or ordinary_rounds(rounds, options) < options["max_rounds"]),
+        active_allow=(bool(decision) or not budget.capped),
         path=path, repo=row["repo"], ref=row["ref"], repo_dir=repo_dir,
     )
     projection = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=row["repo"])
     adjacent = projection and projection.count_view.dedup_slots
     record_patch(core, repo_dir, row, [] if adjacent and adjacent[-1].unresolved else rounds)
     if not decision:
-        if ordinary_rounds(rounds, options) >= options["max_rounds"]:
+        if budget.capped:
             ref = recorded_ref(rounds, decision, row["ref"])
             raise ValueError(cap_action(core, command_args, ref, row["repo"], options, command_args.repo_dir))
         return rounds, decision, final
@@ -425,6 +459,17 @@ def numbered_rounds(rows, options):
                 count += 1
             previous = patch
         yield count, row
+
+
+def ordinary_budget(core, rounds, options):
+    """Apply the pure budget rule to the history admitted by Scope."""
+    import sys
+    sys.modules.setdefault("orch_gate_contract", core._sibling_module("orch_gate_contract"))
+    rule = core._sibling_module("orch_gate_rule_budget")
+    answer = rule.evaluate_budget(rule.c.Spend(ordinary_rounds(rounds, options), options["max_rounds"]))
+    if not isinstance(answer, rule.c.Budget):
+        raise ValueError("repair Review-options.max_rounds and retry")
+    return answer
 
 
 def ordinary_rounds(rows, options=None):
@@ -615,12 +660,14 @@ def _accepted_update(core, a, preflight, policy, rounds, final, base, head):
 def landing_recovery(core, a, preflight, policy, entries):
     rounds, decision, final = history(core, policy.ledger_path, policy.repo, policy.ref, policy.assets, entries)
     router = core._sibling_module("orch_identity_shadow_router")
+    budget = ordinary_budget(core, rounds, policy.options)
     router.observe_decision(
         core, "landing_recovery",
-        active_allow=(not decision and ordinary_rounds(rounds, policy.options) < policy.options["max_rounds"]),
+        active_allow=(not decision and not budget.capped),
         path=policy.ledger_path, repo=policy.repo, ref=policy.ref, repo_dir=preflight.repo_dir,
     )
-    if not decision and ordinary_rounds(rounds, policy.options) < policy.options["max_rounds"]:
+    limit = policy.options["max_rounds"]
+    if not decision and not budget.capped:
         return None, None, None
     ref = recorded_ref(rounds, decision, policy.ref)
     root, repo = preflight.repo_dir, policy.repo
@@ -629,6 +676,23 @@ def landing_recovery(core, a, preflight, policy, entries):
     if decision.get("decision") in ("ask", "close-and-redesign") or (decision and not final):
         return gate.hold("review-cap", f"hold landing; {pending}"), None, None
     if not final:
+        last = next((row for n, row in numbered_rounds(rounds, policy.options)
+                     if n == limit and not row.get("cap_decision")), {})
+        observed = (core._review_commit(root, a.base or ""), core._review_commit(root, a.head or "HEAD"))
+        if last.get("candidate_sha256") and all(observed):
+            last, = core._sibling_module("orch_review_candidate").bind_candidate(core, root, [last], *observed)
+        run = core._runs.key(last.get("run_id"))
+        if (decision or budget.count != limit or not run or last.get("result") != "clean"
+                or last.get("dirty") is not False or last.get("delta_from") or core._has_range_diff(last)
+                or not all(observed) or _reviewed_range(last) != observed):
+            projection = router.ensure_bundle(core, reader="landing_rows")
+            if (projection and not core._opt_bool(a, "plan") and core._suspicious_repo(core._repo_key(root))
+                    and not any(it.entry.cap_decision for it in projection.snapshot.candidates)):
+                gate.last_reason = "review-evidence"
+                core._action(f"hold landing; {pending}")
+                return 3, None, None
+            return gate.hold("review-cap", f"hold landing; {pending}"), None, None
+        a._limit_run = run
         return None, pending, None
     if final["cap_decision"] != "land":
         close = close_cap_command(core, a, ref, repo, root)

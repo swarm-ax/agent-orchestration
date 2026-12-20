@@ -411,8 +411,8 @@ def observe_gate_core(
         obs_findings = list(findings)
         if has_findings and not obs_findings:
             obs_findings.append(gc.Obligation(gc.Key(gc.ObligationKind.FINDING, ("review",), ("findings",)), "reviewer", 0))
-        cov = (gc.Verified() if coverage_ok else gc.Problem(gc.GateFailure.MISSING, gc.Fact.HEAD)) if op is gc.Operation.LAND else gc.Inapplicable()
-        ext = (gc.Verified() if external_ok else gc.Problem(gc.GateFailure.FAILED)) if op is gc.Operation.LAND else gc.Inapplicable()
+        cov = gc.CheckFacts() if coverage_ok else None
+        ext = gc.CheckFacts() if external_ok else None
         if spend_lim <= 0:
             decision = gc.Denied(gc.Blocker.LIMIT)
         else:
@@ -421,7 +421,7 @@ def observe_gate_core(
                 findings=tuple(obs_findings), checkout="shadow", remote="shadow",
                 coverage=cov, external=ext, controlling=tuple(controlling),
             )
-            decision = gate_core.combine(gate_core.evaluate_gate(op, obs))
+            decision = gate_core.combine(op, obs)
         shadow_allow = isinstance(decision, gc.Continue)
         state.gate_decisions.append({
             "operation": operation, "decision_type": type(decision).__name__,
