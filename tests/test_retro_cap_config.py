@@ -39,24 +39,23 @@ class TestRetroCapConfig(_OrchCliFixture):
             self.assertIn(fragment, actions[0])
         self.assertEqual(self.ledger.read_bytes(), before)
 
-    def test_unknown_key_in_either_source_blocks_all_commands(self):
-        for source in ("assets", "policy"):
-            with self.subTest(source=source):
-                if source == "assets":
-                    self.write_assets("  retro: {max_groups_per_day: 1, cap_exempt_severty: off}\n")
-                    expected = "preferences.retro"
+    def test_unknown_assets_key_blocks_all_commands(self):
+        self.write_assets("  retro: {max_groups_per_day: 1, cap_exempt_severty: off}\n")
+        for args, flags in self.commands():
+            with self.subTest(command=args):
+                if args == ("check",):
+                    self.assert_rejected(args, flags, "preferences.retro",
+                                         "rename unknown key 'cap_exempt_severty' to 'cap_exempt_severity'")
                 else:
-                    self.write_assets()
-                    self.write_policy('{"max_groups_per_day": 1, "cap_exempt_severty": "off"}')
-                    expected = "Retro"
-                for args, flags in self.commands():
-                    with self.subTest(command=args):
-                        if source == "assets" and args == ("check",):
-                            self.assert_rejected(args, flags, expected,
-                                                 "rename unknown key 'cap_exempt_severty' to 'cap_exempt_severity'")
-                        else:
-                            self.assert_rejected(args, flags, expected, "'cap_exempt_severty'",
-                                                 "valid keys", "cap_exempt_severity", "max_groups_per_day")
+                    self.assert_rejected(args, flags, "preferences.retro", "'cap_exempt_severty'",
+                                         "valid keys", "cap_exempt_severity", "max_groups_per_day")
+
+    def test_unknown_repo_key_warns_without_disabling_known_keys(self):
+        self.write_policy('{"max_groups_per_day": 1, "cap_exempt_severty": "off"}')
+        self.seed_at_cap()
+        out = self.cli("retro-check", "--repo", "demo-app")
+        self.assertIn("unknown policy key 'Retro.cap_exempt_severty' ignored", out)
+        self.assertIn("action: retro already running", out)
 
     def test_invalid_assets_exemption_blocks_even_with_a_valid_policy_override(self):
         self.write_policy('{"cap_exempt_severity": "high"}')

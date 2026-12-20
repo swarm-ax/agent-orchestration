@@ -8,10 +8,15 @@ Use `--repo-dir DIR` on any command that accepts a checkout. For repository name
 
 Use one `- Key: value` bullet per field. Follow the [example](#example), then run `orch.py policy --check`.
 
+### Skill compatibility
+
+Unknown keys in JSON option objects warn and are ignored. Invalid values for known keys still fail validation.
+
 ### Typed fields
 
 | Field | Grammar | Effect and validation (`orch.py policy --check`) |
 |---|---|---|
+| `Skill-version` | `>=X.Y.Z`, optional | Set to the first release that enforces a stricter requirement. An older or unavailable installed version holds `land-check`, `review-round`, and `dispatch-check`. Read-only commands such as `policy` and `scope` warn. Follow the update instruction in the diagnostic. |
 | `Merge-queue` | `on` or `off` | Omit for [adapter detection](#landing-adapter). Set `on` for a queue that tests the merged result or `off` for direct landing. |
 | `Merged-result check` | JSON array of command arguments | Default unset. Run the command in a temporary directory containing the merged tree when the target has moved. |
 | `Merged-result env` | JSON array of environment variable names | Defaults to `[]`. Pass additional caller variables to the merged-result command; list only values safe to expose to candidate code. |

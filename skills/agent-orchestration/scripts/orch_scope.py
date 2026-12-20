@@ -136,6 +136,7 @@ def _scope_author(core, a, root, base, head):
 def scope_cmd(core, a):
     core._begin(a)
     root = core._opt_str(a, "repo") or os.getcwd()
+    core._sibling_module("orch_policy").report_compatibility(core, root)
     base = core._opt_str(a, "base")
     if (route := _scope_route(core, a, root)) is not None:
         return route
