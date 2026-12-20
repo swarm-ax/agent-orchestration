@@ -345,7 +345,7 @@ def materialize(store, files, rows, query):
             if stream.read(len(data)) != data:
                 raise Fallback("Stale row")
         entry = json.loads(data.decode())
-        if not isinstance(entry, dict) or entry.get("event") in ("usage", "quota-sample"):
+        if not isinstance(entry, dict) or entry.get("event") in ("usage", "quota-sample", "runtime-evidence"):
             raise Fallback("Invalid decision")
         if query["kind"] == "ref" and store.ledger._ledger_ref_key(entry.get("ref")) != query["key"]:
             raise Fallback("Invalid ref")

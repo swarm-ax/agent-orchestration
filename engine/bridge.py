@@ -123,6 +123,16 @@ def exit_signal(number, frame):
     os._exit(128 + number)
 
 
+def _terminate_own_group(number, frame):
+    if hasattr(os, "killpg") and os.getpgrp() == os.getpid():
+        signal.signal(number, signal.SIG_IGN)
+        try:
+            os.killpg(os.getpid(), signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(128 + number)
+
+
 def main():
     if hasattr(signal, "SIGRTMIN"):
         for number in range(signal.SIGRTMIN, signal.SIGRTMAX + 1):
@@ -138,6 +148,8 @@ def main():
         print(json.dumps(assets["daemon_settings"](data)))
         return
     if sys.argv[1:2] == ["--serve"]:
+        if hasattr(os, "getpgrp") and os.getpgrp() == os.getpid():
+            signal.signal(signal.SIGTERM, _terminate_own_group)
         dispatcher = runpy.run_path(str(script))["_implementation"].command_dispatcher()
         dispatcher.core._assets._worker_cache = {}
         if sys.argv[2:] == ["--durable"]:

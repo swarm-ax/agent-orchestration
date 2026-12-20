@@ -32,11 +32,6 @@
       "name": "@swarm-ax/agent-orchestration-darwin-arm64",
       "os": ["darwin"],
       "cpu": ["arm64"]
-    },
-    {
-      "name": "@swarm-ax/agent-orchestration-darwin-x64",
-      "os": ["darwin"],
-      "cpu": ["x64"]
     }
   ],
   "trusted_publisher": {

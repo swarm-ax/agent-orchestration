@@ -86,7 +86,7 @@ export function indexLine(
     if (key !== null) sql.usage.run(hash(key), id, offset + start, end - start);
     return 1;
   }
-  if (row.event === "quota-sample") return 0;
+  if (row.event === "quota-sample" || row.event === "runtime-evidence") return 0;
   if (source.stream === "usage") throw new ScannerRequired("Decision in usage stream");
   const ref = text(row.ref);
   const role = text(row.role);

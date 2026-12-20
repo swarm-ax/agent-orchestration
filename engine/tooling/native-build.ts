@@ -21,7 +21,6 @@ const targets = {
   "linux-arm64-gnu": "aarch64-linux-gnu.2.34",
   "linux-arm64-musl": "aarch64-linux-musl",
   "darwin-arm64": "aarch64-macos",
-  "darwin-x64": "x86_64-macos",
 };
 
 type Target = keyof typeof targets;
@@ -80,7 +79,7 @@ function verifyHeader(path: string, target: Target): void {
   if (target.startsWith("darwin")) {
     valid =
       data.readUInt32LE(0) === 0xfeedfacf &&
-      data.readUInt32LE(4) === (arm ? 0x0100000c : 0x01000007) &&
+      data.readUInt32LE(4) === 0x0100000c &&
       data.readUInt32LE(12) === 2; // MH_EXECUTE
   } else {
     valid =

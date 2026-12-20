@@ -13,7 +13,7 @@ from tools import npm_bootstrap as bootstrap, npm_publish as publish
 from tests import test_npm_bootstrap, test_npm_publish
 
 FIXTURE = Path(__file__).parent / "fixtures/npm_consumer/packages.json"
-GOLDEN = FIXTURE.parent.parent / "npm-main-5edffdf3.txt"
+GOLDEN = FIXTURE.parent.parent / "npm-default-output.txt"
 
 
 def default_output():
@@ -153,12 +153,12 @@ class ConsumerTests(unittest.TestCase):
                 patch.object(bootstrap.NpmCommand, "read", side_effect=tags), \
                 patch.object(bootstrap, "environment", return_value=None), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(bootstrap.main(["--apply"]), 0)
-        self.assertIn("14 writes + 8 trust reads", out.getvalue())
-        self.assertEqual(actions[:7], [("list", n) for n in names[:3]] + [("publish", n) for n in names[3:]])
-        self.assertEqual(actions[7:11], [("view", n + "@0.0.0") for n in names[3:]])
-        self.assertEqual(actions[11:21], [(op, n) for op in ("deprecate", "trust") for n in names[2:]])
-        self.assertEqual(actions[-5:], [("list", n) for n in names[2:]])
-        self.assertEqual(len(actions), 35)
+        self.assertIn("11 writes + 7 trust reads", out.getvalue())
+        self.assertEqual(actions[:6], [("list", n) for n in names[:3]] + [("publish", n) for n in names[3:]])
+        self.assertEqual(actions[6:9], [("view", n + "@0.0.0") for n in names[3:]])
+        self.assertEqual(actions[9:17], [(op, n) for op in ("deprecate", "trust") for n in names[2:]])
+        self.assertEqual(actions[-4:], [("list", n) for n in names[2:]])
+        self.assertEqual(len(actions), 28)
 
     def test_overrides(self):
         args = ["--manifest-path", str(FIXTURE), "--tag-prefix", "alt-v*",
@@ -341,6 +341,7 @@ class RealNpmTests(unittest.TestCase):
                 manifest = home / "packages.json"
                 data = json.loads(source.read_text())
                 manifest.write_text(json.dumps({**data, "registry": registry.url}))
+                package_count = 1 + len(data["platforms"])
                 args = ["--manifest", str(manifest)]
                 os.environ.update(GITHUB_REF="refs/heads/main", GITHUB_EVENT_NAME="workflow_dispatch",
                                   GITHUB_REPOSITORY=data["trusted_publisher"]["repository"])
@@ -349,12 +350,15 @@ class RealNpmTests(unittest.TestCase):
                 registry.challenge = not index
                 if index:
                     self.assertEqual(bootstrap.main(["--apply", *args]), 1)
-                    self.assertEqual(registry.writes, ["publish"] * 7)
+                    self.assertEqual(registry.writes, ["publish"] * package_count)
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     self.assertEqual(bootstrap.main(["--apply", *args]), 0, output.getvalue())
                 if not index:
                     self.assertIn("need: npm-2fa " + registry.url + "auth", output.getvalue())
-                self.assertEqual(registry.writes, ["publish"] * 7 + ["deprecate"] * 7 + ["trust"] * 7)
+                self.assertEqual(
+                    registry.writes,
+                    ["publish"] * package_count + ["deprecate"] * package_count + ["trust"] * package_count,
+                )
                 if not index:
                     self.resume_live_batch(registry, args)
                 registry.writes.clear()
@@ -369,7 +373,7 @@ class RealNpmTests(unittest.TestCase):
                     doc["dist-tags"] = {"latest": "1.2.4"}
                     doc["time"][bootstrap.PLACEHOLDER] = "2020-01-01T00:00:00Z"
                 self.assertEqual(bootstrap.main(["--apply", "--renew-trust", *args]), 0)
-                self.assertEqual(registry.writes, ["publish"] * 7)
+                self.assertEqual(registry.writes, ["publish"] * package_count)
 
     def resume_live_batch(self, registry, args):
         names = list(test_npm_bootstrap.NAMES)
@@ -383,4 +387,11 @@ class RealNpmTests(unittest.TestCase):
             entries[0]["permissions"].append("createStagedPackage")
         registry.writes.clear()
         self.assertEqual(bootstrap.main(["--apply", *args]), 0)
-        self.assertEqual(registry.writes, ["publish"] * 4 + ["deprecate"] * 5 + ["trust"] * 5)
+        missing_placeholders = len(names) - 3
+        pending_configurations = len(names) - 2
+        self.assertEqual(
+            registry.writes,
+            ["publish"] * missing_placeholders
+            + ["deprecate"] * pending_configurations
+            + ["trust"] * pending_configurations,
+        )

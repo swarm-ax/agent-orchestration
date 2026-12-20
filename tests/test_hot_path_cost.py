@@ -201,8 +201,11 @@ class HotPathCost(unittest.TestCase):
             ledger = work / "ledger.jsonl"
             pinned = {"ref": "capped-item", "repo": "example", "ts": performance.NOW, "base": "a" * 40, "head": "b" * 40}
             cap_rows = [
+                {"event": "runtime-evidence", "id": "event-1", "kind": "npm-need", "version": "1",
+                 "target": "linux", "evidence": "fixture"},
                 {**pinned, "event": "gate", "gate": "review-round", "reason": "continue"},
                 {**pinned, "event": "report"},
+                {**pinned, "event": "model-snapshot", "provider": "pool-a", "model": "model-a"},
                 {"event": "identity-correction", "row_digest": "0" * 64, "identity": {}},
                 {**pinned, "event": "review-round", "run_id": "fix", "result": "clean",
                  "patch_id": "c" * 40 + ":" + "d" * 64, "preserved_from": "a" * 40 + ":" + "b" * 64,
@@ -243,7 +246,8 @@ class HotPathCost(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = Path(tmp) / "ledger.jsonl"
             events = ("friction", "failure", "complete", "select", "filing", "retro-upstream", "review-round", "review-cap",
-                      "escalate", "gate", "dispatch", "dispatch-exempt", "dispatch-hold")
+                      "escalate", "gate", "dispatch", "dispatch-exempt", "dispatch-hold", "model-open",
+                      "model-rollback", "model-snapshot", "model-drift", "capability-quarantine", "effort-promotion")
             fixture = [{"event": event, "ts": performance.NOW, "ref": "item", "repo": "example"} for event in events]
             fixture[0].update(signature="cap:escalate:implementer", source="escalate")
             ledger.write_text("".join(json.dumps(row) + "\n" for row in fixture), encoding="utf-8")

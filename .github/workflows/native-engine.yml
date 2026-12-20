@@ -134,6 +134,6 @@ jobs:
           trap 'rm -rf -- "$scratch"' EXIT
           export HOME="$scratch" ZIG_GLOBAL_CACHE_DIR="$scratch/zig"
           zig version
-          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64 darwin-x64; do
+          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
             node tooling/native-build.ts "$target" "$scratch/orch-$target"
           done

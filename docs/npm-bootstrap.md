@@ -54,15 +54,15 @@ Both planning and applying inspect existing trust before any writes.
 Without reuse, allow one prompt per write and one per trust read.
 These single-pass counts exclude login, separate plans and retries.
 
-| Seven-package operation | npm writes | Trust reads | Maximum prompts |
+| Six-package operation | npm writes | Trust reads | Maximum prompts |
 | --- | ---: | ---: | ---: |
-| Fresh `--apply` | 21 | 7 | 28 |
-| Resume the pre-batching state (4 publishes, 5 deprecations, 5 trust creations) | 14 | 8 | 22 |
-| `--apply --renew-trust`, seven matching unvalidated entries | 14 | 14 | 28 |
-| Fresh `--apply --skip-trust` | 14 | 0 | 14 |
-| Add trust after `--skip-trust` | 7 | 14 | 21 |
+| Fresh `--apply` | 18 | 6 | 24 |
+| Resume after two full configurations and a third publish (3 publishes, 4 deprecations, 4 trust creations) | 11 | 7 | 18 |
+| `--apply --renew-trust`, six matching unvalidated entries | 12 | 12 | 24 |
+| Fresh `--apply --skip-trust` | 12 | 0 | 12 |
+| Add trust after `--skip-trust` | 6 | 12 | 18 |
 
-A fresh run writes seven publishes, seven deprecations and seven trust
+A fresh run writes six publishes, six deprecations and six trust
 creations. A validated entry needs only the initial trust read.
 
 ## Settings
@@ -78,7 +78,7 @@ outside that context. Put registry credentials in the user config and set
 the target registry in the manifest.
 
 The shared manifest is `engine/npm/packages.json`. It defines the
-`@swarm-ax/agent-orchestration` wrapper with bin `orch`, six platform package
+`@swarm-ax/agent-orchestration` wrapper with bin `orch`, five platform package
 names and their selectors, and the GitHub trusted publisher target
 `swarm-ax/agent-orchestration`, `npm-publish.yml`, and `npm-release`.
 
@@ -143,8 +143,7 @@ The first real release will replace `latest`.
 
 `0.0.0-stage` is an inert placeholder from the earlier stage-publish
 trust setup. It reserved the name while the staged configuration was
-being established. The `darwin-x64` package also lists this harmless
-version alongside the regular `0.0.0` reservation. A fresh second-consumer
+being established. A fresh second-consumer
 apply held while its stage placeholder propagated. Rerun the same command.
 If the hold says to wait about four minutes first, do so.
 
@@ -160,17 +159,17 @@ listed. The npm CLI provides no expiry field. Use `--apply --renew-trust`
 no more than two days before the first OIDC publish. This explicitly
 acknowledges the renewal action and replaces matching publisher entries
 by ID, then verifies their replacements. If any publisher differs from
-the target, the bootstrap holds the batch before writing. For seven
-already claimed and deprecated packages with seven matching unvalidated entries,
-renewal performs **14 npm writes** (seven revocations and seven creations).
+the target, the bootstrap holds the batch before writing. For six
+already claimed and deprecated packages with six matching unvalidated entries,
+renewal performs **12 npm writes** (six revocations and six creations).
 Each can prompt for 2FA, as can the trust reads. The OIDC marker publish
 belongs to the release workflow.
 
 Use `--apply --skip-trust` to claim and deprecate names and configure the
 GitHub environment while omitting all trust operations. From fresh state,
-it performs **14 npm writes** (seven publishes and seven deprecations),
+it performs **12 npm writes** (six publishes and six deprecations),
 each of which can prompt. The 36-hour guard still applies. A later
-explicit renewal creates the missing trust entries with **seven writes**.
+explicit renewal creates the missing trust entries with **six writes**.
 The guard uses the original placeholder timestamp. After renewal it keeps
 reporting overdue placeholders until a provenanced marker or release exists.
 Publish the marker within two days instead of renewing again.

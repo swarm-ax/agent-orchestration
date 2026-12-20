@@ -16,65 +16,21 @@ import {
   engineVersion,
 } from "./daemon-checkout.ts";
 import * as df from "./daemon-frames.ts";
-import { assets, settings } from "./daemon-rpc.ts";
+import {
+  LanePool,
+  classifyLane,
+  controlFrame,
+  frame,
+  matchesCaller,
+  parseDaemonLimits,
+  settings,
+  shouldSplitLaneBatch,
+  type Frame,
+} from "./daemon-lanes.ts";
 import { workerProcess } from "./daemon-worker.ts";
 import { sqliteCode } from "./projection/sqlite.ts";
 
 type EventBus = import("./daemon-events.ts").EventBus;
-type Frame = {
-  jsonrpc?: unknown;
-  id?: unknown;
-  params?: unknown;
-  method?: unknown;
-  engine_version?: unknown;
-  engine_id?: unknown;
-  scripts_id?: unknown;
-  engine_root?: unknown;
-  cwd?: unknown;
-  assets?: unknown;
-  python?: unknown;
-  context?: unknown;
-};
-function frame(line: string): Frame {
-  try {
-    const value: unknown = JSON.parse(line);
-    if (value !== null && typeof value === "object") return value;
-  } catch {
-    /* The dispatcher reports parse errors. */
-  }
-  return {};
-}
-
-// Python and the loader read these only at startup.
-const startupOnly = ["LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONTZPATH"];
-function sameStartup(context: unknown): boolean {
-  return (
-    df.validContext(context) && startupOnly.every((key) => context.env[key] === process.env[key])
-  );
-}
-
-function matchesCaller(request: Frame, python: string | undefined): boolean {
-  return (
-    request.engine_version === engineVersion &&
-    request.engine_id === engineId &&
-    request.scripts_id === scriptsId &&
-    request.engine_root === engineRoot &&
-    (request.context === undefined ||
-      (request.assets !== undefined &&
-        python !== undefined &&
-        request.python === python &&
-        sameStartup(request.context))) &&
-    (request.cwd === undefined || df.validCwd(request.cwd)) &&
-    (request.assets === undefined || request.assets === assets())
-  );
-}
-
-function controlFrame(request: Frame) {
-  return (
-    request.jsonrpc === "2.0" &&
-    (request.method === "daemon.hello" || request.method === "daemon.health")
-  );
-}
 
 type Respond = (
   line: string,
@@ -88,9 +44,10 @@ type Respond = (
 function responder(
   path: string,
   worker: ReturnType<typeof workerProcess>,
+  lanePool: LanePool,
   timer: NodeJS.Timeout,
   events: EventBus,
-  dispatch: (line: string, batch: unknown) => Promise<string>,
+  dispatch: (line: string, batch: unknown, signal?: AbortSignal) => Promise<string>,
 ): Respond {
   return async (line, context, skew = false, request = frame(line), signal, budget, socketCwd) => {
     const header = { jsonrpc: "2.0", id: request.id ?? null };
@@ -98,7 +55,14 @@ function responder(
       return JSON.stringify({ ...header, error: { code: -32001, message: "VERSION_SKEW" } });
     if (Array.isArray(request) && request.length > 0) {
       timer.refresh();
-      const reply = await df.dispatchBatch(line, request, context, socketCwd, dispatch);
+      const reply = await df.dispatchBatch(
+        line,
+        request,
+        context,
+        socketCwd,
+        (itemLine, item) => dispatch(itemLine, item, signal),
+        shouldSplitLaneBatch(request),
+      );
       events.committed(request, reply);
       return reply;
     }
@@ -124,6 +88,7 @@ function responder(
         pid: process.pid,
         worker_pid: worker.child.pid,
         worker_alive: worker.alive(),
+        lane2_workers: lanePool.workerCount,
         fallbacks:
           request.method === "daemon.health"
             ? existsSync(counter)
@@ -134,7 +99,7 @@ function responder(
       return "id" in request ? JSON.stringify({ ...header, result }) : "";
     }
     const callerCwd = df.validCwd(request.cwd) ? request.cwd : socketCwd;
-    const reply = await dispatch(df.withCwd(context, callerCwd) + "\t" + line, request);
+    const reply = await dispatch(df.withCwd(context, callerCwd) + "\t" + line, request, signal);
     events.committed(request, reply);
     return reply;
   };
@@ -171,22 +136,11 @@ async function serve(
 
 export async function daemon(seconds?: string, httpPort?: string): Promise<number> {
   const config = await settings(true);
-  const idle = Number(seconds ?? config.idle);
-  const port = httpPort === undefined ? config.port : Number(httpPort);
-  if (
-    port !== undefined &&
-    (!Number.isInteger(port) ||
-      port < 0 ||
-      port > 65535 ||
-      (httpPort !== undefined && String(port) !== httpPort))
-  )
-    throw new Error(
-      "Invalid HTTP port; action: set --http-port or preferences.daemon.http_port to an integer from 0 to 65535",
-    );
-  if (!Number.isSafeInteger(idle) || idle <= 0 || idle > 2147483)
-    throw new Error(
-      "Invalid idle seconds; action: set --idle-seconds or preferences.daemon.idle_exit_seconds to an integer from 1 to 2147483",
-    );
+  const { idle, port, lane2MaxWorkers, lane2TimeoutMs } = parseDaemonLimits(
+    config,
+    seconds,
+    httpPort,
+  );
   const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
   const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
   const path = socketPath();
@@ -213,7 +167,16 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     // Only the socket lock holder may retire a crashed instance's discovery file.
     for (const file of [runtime, runtime + ".tmp"])
       if (lstatSync(file, { throwIfNoEntry: false })) unlinkSync(file);
-    return await listen({ path, idle, runtime, events, config, port });
+    return await listen({
+      path,
+      idle,
+      runtime,
+      events,
+      config,
+      port,
+      lane2MaxWorkers,
+      lane2TimeoutMs,
+    });
   } finally {
     lock.close();
   }
@@ -283,14 +246,22 @@ type ListenArgs = {
   events: EventBus;
   config: { delay: number; durable: boolean };
   port?: number | undefined;
+  lane2MaxWorkers: number;
+  lane2TimeoutMs: number;
 };
 async function listen(args: ListenArgs): Promise<number> {
   const { config } = args;
+  const lanePool = new LanePool({
+    maxWorkers: args.lane2MaxWorkers,
+    timeoutMs: args.lane2TimeoutMs,
+    durable: config.durable,
+  });
   const clients = new Set<Socket>();
   const server = createServer();
   const sources = new AbortController();
   const stop = () => {
     args.events.close();
+    void lanePool.close();
     sources.abort();
     if (!server.listening) return;
     server.close();
@@ -322,10 +293,13 @@ async function listen(args: ListenArgs): Promise<number> {
     watchSources(sources.signal, stop);
     const dispatcher = workerProcess(stop, config);
     try {
-      await runServer(server, dispatcher, clients, stop, sources.signal, args);
+      await runServer(server, dispatcher, lanePool, clients, stop, sources.signal, args);
     } finally {
       dispatcher.close();
-      if (dispatcher.alive()) await once(dispatcher.child, "exit");
+      await Promise.all([
+        lanePool.close(),
+        dispatcher.alive() ? once(dispatcher.child, "exit") : Promise.resolve(),
+      ]);
     }
   } finally {
     stop();
@@ -340,6 +314,7 @@ async function listen(args: ListenArgs): Promise<number> {
 async function runServer(
   server: ReturnType<typeof createServer>,
   dispatcher: ReturnType<typeof workerProcess>,
+  lanePool: LanePool,
   clients: Set<Socket>,
   stop: () => void,
   signal: AbortSignal,
@@ -349,10 +324,12 @@ async function runServer(
   const timer = setTimeout(() => {
     if (pending === 0) stop();
   }, idle * 1000);
-  async function dispatch(line: string, batch: unknown) {
+  async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal) {
     pending++;
     try {
-      return await dispatcher.dispatch(line, batch);
+      return classifyLane(batch) === "slow-io"
+        ? await lanePool.dispatch(line, batch, reqSignal)
+        : await dispatcher.dispatch(line, batch);
     } finally {
       if (--pending === 0) timer.refresh();
     }
@@ -367,7 +344,7 @@ async function runServer(
     stop();
     return false;
   }
-  const respond = responder(path, dispatcher, timer, events, dispatch);
+  const respond = responder(path, dispatcher, lanePool, timer, events, dispatch);
   server.on("connection", (socket) => {
     clients.add(socket);
     socket.once("close", () => clients.delete(socket));

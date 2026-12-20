@@ -93,6 +93,7 @@ type BriefRequest = {
   >;
   publishMode?: "draft+hold" | "ready+hold" | "queue-on-publish";
   review?: Review | null;
+  adjudicated?: string[];
 };
 type CheckRequest = { mode: "check"; text: string; role?: Role };
 
@@ -317,6 +318,16 @@ function partitionHeader(header: readonly string[], role: Role) {
   return { zoneA, zoneB, zoneC };
 }
 
+const reachabilityRule =
+  "REACHABILITY BAR: Block only on defects reachable in real operation, untrusted external boundaries, or CI checks (real|ci). Classify synthetic fault-injection, physically impossible inputs, or minor style edges as follow-up or accepted-risk (contrived).";
+
+function adjudicatedBlock(items?: readonly string[]): string[] {
+  const clean = items?.map((item) => item.trim()).filter(Boolean) ?? [];
+  return clean.length
+    ? [`ADJUDICATED (DO NOT RE-LITIGATE):\n${clean.map((item) => `- ${item}`).join("\n")}`]
+    : [];
+}
+
 function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const verification = req.policy.Verification?.trim() ?? "";
   const inputs = authoredSections(req, verification || undefined);
@@ -345,6 +356,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
       req.role === "reviewer"
         ? "REPORT: Start with VERDICT. Report the reviewed head, findings, verification evidence, and review passes when applicable."
         : `REPORT: Put STATUS: DONE | BLOCKED | INCOMPLETE | ESCALATE on the first line. Report changes, exact verification evidence, doc-review passes when applicable, and commit/PR. Include ## Obstacles / not verified. ${receiptInstructions} Link the originating conversation when launched as a new conversation. On non-notifying surfaces, use the harness continuation tool to update the coordinator at PR open, landing or ejection, block, and completion when its conversation ID is available.`,
+      ...(req.role === "reviewer" ? [reachabilityRule] : []),
       "IF BLOCKED: Stop before irreversible work with STATUS: BLOCKED. For a quota-blocked peer, tell the coordinator BLOCKED-ON-PEER <thread> <reset time or unknown> with the error and remaining work. If scope or risk exceeds the brief, stop with STATUS: ESCALATE and report ASSESSMENT (rubric rescore), Goal, Findings, and Attempts.",
       // Zone B: semi-static per item/batch
       ...workspace.map(({ name, text }) => `${name}: ${text.trim()}`),
@@ -357,7 +369,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
       ...dynamicInputs.map(({ name, text }) => `${name}: ${text.trim()}`),
       `SELECTION: ${req.selection}`,
       ...phase,
-      ...(req.review ? reviewSections(req.review) : []),
+      ...(req.review ? [...reviewSections(req.review), ...adjudicatedBlock(req.adjudicated)] : []),
     ].join("\n\n") + "\n";
   return { brief, brief_sha: createHash("sha256").update(brief).digest("hex") };
 }
