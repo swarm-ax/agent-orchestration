@@ -5,10 +5,26 @@ from pathlib import Path
 import sys
 
 from tests.test_land_receipts import ReceiptFixture
+from tests.test_merge_update_226 import restore_template
 
 
 class LandingAdapterFixture(ReceiptFixture):
+    ref = "forge.example/team/example#7"
+
     def setUp(self):
+        restore_template(self, LandingAdapterFixture)
+        self.target = json.loads(self.forge.read_text())
+        self.adapter.chmod(0o700)
+
+    def _init_workspace(self, root):
+        super()._init_workspace(root)
+        self.forge = self.root / "forge.json"
+        self.calls = self.root / "calls.jsonl"
+        self.receipt = self.root / "receipt.json"
+        self.live_attestation = self.root / "live-attestation.json"
+        self.adapter = self.root / "adapter"
+
+    def _build_template(self):
         super().setUp()
         old_head = self.head
         policy = self.policy.read_text().split("- Surface:", 1)[0]
@@ -20,14 +36,8 @@ class LandingAdapterFixture(ReceiptFixture):
         self.git("cherry-pick", old_head)
         self.head = self.git("rev-parse", "HEAD")
         self.range = ["--base", self.base, "--head", self.head]
-        self.ref = "forge.example/team/example#7"
         self.git("remote", "set-url", "origin", "git@forge.example:team/example.git")
         self.target = dict(repo="forge.example/team/example", target=self.ref, base=self.base, base_ref="main", head=self.head)
-        self.forge = self.root / "forge.json"
-        self.calls = self.root / "calls.jsonl"
-        self.receipt = self.root / "receipt.json"
-        self.live_attestation = self.root / "live-attestation.json"
-        self.adapter = self.root / "adapter"
         self.adapter.write_text(f"#!{sys.executable}\n" + """
 import json
 from pathlib import Path
@@ -64,7 +74,6 @@ else:
                            expected_base_ref=target["base_ref"], expected_head=target["head"])
     Path("applied").write_text(operation)
 """)
-        self.adapter.chmod(0o700)
         self.set_forge()
         self.git("update-ref", "refs/remotes/origin/main", self.base)
         self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
