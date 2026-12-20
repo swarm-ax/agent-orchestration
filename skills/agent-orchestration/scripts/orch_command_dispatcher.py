@@ -194,7 +194,8 @@ class CommandDispatcher:
             except SystemExit as exc:
                 if exc.code == 0:
                     return {"jsonrpc": "2.0", "id": request_id,
-                            "result": {"status": 0, "stdout": stdout.getvalue(), "stderr": stderr.getvalue()}}
+                            "result": {"status": 0, "stdout": stdout.getvalue(), "stderr": stderr.getvalue(),
+                                       "writes": False}}
                 message = stderr.getvalue()
             except self.core._EmptyPathOption as exc:
                 message = f"{exc.args[1]} requires a non-empty path"
