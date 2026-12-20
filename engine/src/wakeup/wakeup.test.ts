@@ -64,6 +64,32 @@ void test("only completions from the expected group count toward early closure",
   assert.equal(coalescer.push(other)?.reason, "group-complete");
 });
 
+void test("cancelling a group disables early closure and keeps completions in the batch", () => {
+  const coalescer = new WakeupCoalescer();
+  coalescer.expectGroup("review", ["one"]);
+  assert.equal(coalescer.cancelGroup("review"), true);
+  assert.equal(coalescer.cancelGroup("review"), false);
+  const completion = { ...event("one", "completion"), expectedGroup: "review" };
+  assert.equal(coalescer.push(completion), undefined);
+  assert.deepEqual(coalescer.poll(20_100), { reason: "expired", events: [completion] });
+});
+
+void test("the group cap evicts the oldest registration and updates existing groups in place", () => {
+  const coalescer = new WakeupCoalescer({ maxGroups: 2 });
+  coalescer.expectGroup("first", ["original"]);
+  coalescer.expectGroup("second", ["two"]);
+  coalescer.expectGroup("first", ["one"]);
+  coalescer.expectGroup("third", ["three"]);
+
+  const first = { ...event("one", "completion"), expectedGroup: "first" };
+  const second = { ...event("two", "completion"), expectedGroup: "second" };
+  const third = { ...event("three", "completion"), expectedGroup: "third" };
+  assert.equal(coalescer.cancelGroup("first"), false);
+  assert.equal(coalescer.push(first), undefined);
+  assert.deepEqual(coalescer.push(second), { reason: "group-complete", events: [first, second] });
+  assert.deepEqual(coalescer.push(third), { reason: "group-complete", events: [third] });
+});
+
 void test("a duplicate ID keeps the first event in the batch", () => {
   const coalescer = new WakeupCoalescer({ windowMs: 10 });
   const first = event("same");
@@ -89,6 +115,9 @@ void test("coalescer rejects invalid options, events, groups, and poll timestamp
     assert.throws(() => new WakeupCoalescer({ maxPending: value }), {
       message: "maxPending must be a positive integer",
     });
+    assert.throws(() => new WakeupCoalescer({ maxGroups: value }), {
+      message: "maxGroups must be a positive integer",
+    });
   }
   const coalescer = new WakeupCoalescer();
   const valid = event("valid");
@@ -98,6 +127,7 @@ void test("coalescer rejects invalid options, events, groups, and poll timestamp
   assert.throws(() => coalescer.push({ ...valid, atMs: Number.NaN }), RangeError);
   assert.throws(() => coalescer.poll(Number.POSITIVE_INFINITY), RangeError);
   assert.throws(() => coalescer.expectGroup("", ["id"]), TypeError);
+  assert.throws(() => coalescer.cancelGroup(" "), TypeError);
   assert.throws(() => coalescer.expectGroup("review", []), RangeError);
   assert.throws(() => coalescer.expectGroup("review", [" "]), TypeError);
   assert.equal(coalescer.poll(30_000), undefined);

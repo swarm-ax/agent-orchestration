@@ -17,6 +17,7 @@ export interface WakeupBatch {
 export interface WakeupCoalescerOptions {
   readonly windowMs?: number;
   readonly maxPending?: number;
+  readonly maxGroups?: number;
 }
 
 function requireText(value: string, field: string): void {
@@ -43,19 +44,28 @@ function validateEvent(event: WakeupEvent): void {
 export class WakeupCoalescer {
   readonly #windowMs: number;
   readonly #maxPending: number;
+  readonly #maxGroups: number;
   readonly #pending = new Map<string, WakeupEvent>();
   readonly #groups = new Map<string, Set<string>>();
   #windowStartMs: number | undefined;
 
-  constructor({ windowMs = 20_000, maxPending = 256 }: WakeupCoalescerOptions = {}) {
+  constructor({
+    windowMs = 20_000,
+    maxPending = 256,
+    maxGroups = 256,
+  }: WakeupCoalescerOptions = {}) {
     if (!Number.isInteger(windowMs) || windowMs <= 0) {
       throw new RangeError("windowMs must be a positive integer");
     }
     if (!Number.isInteger(maxPending) || maxPending <= 0) {
       throw new RangeError("maxPending must be a positive integer");
     }
+    if (!Number.isInteger(maxGroups) || maxGroups <= 0) {
+      throw new RangeError("maxGroups must be a positive integer");
+    }
     this.#windowMs = windowMs;
     this.#maxPending = maxPending;
+    this.#maxGroups = maxGroups;
   }
 
   expectGroup(group: string, ids: Iterable<string>): void {
@@ -63,7 +73,16 @@ export class WakeupCoalescer {
     const remaining = new Set(ids);
     if (remaining.size === 0) throw new RangeError("group must have expected IDs");
     for (const id of remaining) requireText(id, "expected ID");
+    if (!this.#groups.has(group) && this.#groups.size >= this.#maxGroups) {
+      const oldest = this.#groups.keys().next().value;
+      if (oldest !== undefined) this.#groups.delete(oldest);
+    }
     this.#groups.set(group, remaining);
+  }
+
+  cancelGroup(group: string): boolean {
+    requireText(group, "group");
+    return this.#groups.delete(group);
   }
 
   push(event: WakeupEvent): WakeupBatch | undefined {
