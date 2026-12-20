@@ -15,12 +15,14 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from tests._isolation import isolate_module, run_cli  # noqa: E402
+from tests._orch_test_support import smoke_each_command  # noqa: E402
 from tests._ruff import requires_ruff  # noqa: E402
 from tests.test_output_contract import (  # noqa: E402
     CHECK_FINAL, ORCH_FINAL, REPO, REPO_ROOT, Case, assert_contract, assert_help, load_module, run,
 )
 
 setUpModule = isolate_module
+behaviour_cli = smoke_each_command()
 
 
 class RepoContract(unittest.TestCase):
@@ -89,13 +91,13 @@ class RepoContract(unittest.TestCase):
         if selected and selected[0] == "case":
             case = next(case for case in cases if case["id"] == selected[1])
             status = behaviour.replay_case(case, root / behaviour.SKILL_PATH,
-                                           root / behaviour.FIXTURES / "inputs", run_cli)
+                                           root / behaviour.FIXTURES / "inputs", behaviour_cli)
             results = [(name, status if name == selected[1] else result) for name, result in results]
         elif selected and selected[0] == "workflow":
             workflow = next(item for item in workflows if selected[1] in item["steps"])
             with patch.object(behaviour, "load_happy_paths", return_value=[workflow]), \
                  patch.object(behaviour, "load_budgets", return_value=budgets):
-                actual = {row[0]: row for row in behaviour.replay_happy_paths(root, run_cli)}
+                actual = {row[0]: row for row in behaviour.replay_happy_paths(root, behaviour_cli)}
             expected = set(workflow["steps"]) if behaviour.workflow_available(root, workflow) else set()
             self.assertEqual(set(actual), expected)
             outcomes = [actual.get(row[0], row) for row in outcomes]
@@ -114,7 +116,7 @@ class RepoContract(unittest.TestCase):
                  patch.object(self.repo, "pr_recovery_scenario", return_value=recovery), \
                  patch.object(self.repo, "suite_cpu_warning_scenario", return_value=suite_cpu), \
                  patch.object(self.repo, "load_behaviour", return_value=behaviour):
-                rc = self.repo.cmd_behaviour(args, out=lines.append, cli=run_cli)
+                rc = self.repo.cmd_behaviour(args, out=lines.append, cli=behaviour_cli)
             return rc, lines
 
         return Case(["behaviour"], 1, CHECK_FINAL,
