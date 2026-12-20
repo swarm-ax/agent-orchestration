@@ -409,6 +409,63 @@ class TestQuotaPace(unittest.TestCase):
                 self.assertNotIn("advisory: quota pacing ", out)
                 self.assertIn("action: dispatch provider-a/", out)
 
+    def test_orchestrator_default_promotes_only_when_pace_guard_is_inactive(self):
+        args = ("--role", "orchestrator", "--coordination", "0")
+        prefs = {"orchestrator": {"defaults": {"provider-a": "high"}}}
+        for pace, effort in ((True, "low"), (False, "high")):
+            with self.subTest(pace=pace):
+                rc, out = self.select(self.RESERVE, command_args=args,
+                                      preferences={**prefs, "select": {"pace_aware": pace}})
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"action: launch the orchestrator on provider-a/{self.MODEL} @ {effort}", out)
+
+    def test_special_pool_policies_keep_the_orchestrator_default(self):
+        args = ("--role", "orchestrator", "--coordination", "0")
+        prefs = {"orchestrator": {"defaults": {"provider-a": "high"}}}
+        for fields in ({"policy": "spend-first"}, {"policy": "ending"}, {"manual_reset": True}):
+            with self.subTest(fields=fields):
+                rc, out = self.select({**self.RESERVE, **fields}, command_args=args, preferences=prefs)
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"action: launch the orchestrator on provider-a/{self.MODEL} @ high", out)
+
+    def test_queued_reviewer_override_cannot_weaken_independence(self):
+        other = "gpt-6-2-sol"
+        pairs = [f"provider-a:{self.MODEL}", f"provider-b:{other}"]
+        args = ("--role", "reviewer", "--implementer", self.MODEL, "--repo", "example/demo")
+        target = {"provider": "provider-b", "model": {"id": other},
+                  "reset_dt": orch.get_now(self.EXTRA["resets_at"]), "confirmed_short_reset": True}
+        pools = (self.RESERVE, {"id": "provider-b", "policy": "preserve", "status": "ok"})
+        with mock.patch.object(orch, "_short_reset_target", return_value=target):
+            rc, out = self.select(*pools, pairs=pairs, command_args=args, complexity="standard")
+            self.assertEqual(rc, 0, out)
+            self.assertIn("action: queue only this step", out)
+            rc, out = self.select(*pools, pairs=pairs, complexity="standard",
+                                  command_args=(*args, "--override", f"provider-a:{self.MODEL}@high", "--reason", "quota"))
+            self.assertEqual(rc, 1, out)
+            self.assertIn("target would weaken reviewer independence", out)
+
+    def test_t4_low_pool_has_a_wait_advisory_without_over_pace(self):
+        for pace in (True, False):
+            with self.subTest(pace=pace):
+                low = {**self.RESERVE, "status": "low", "used_percent": 5}
+                rc, out = self.select(low, complexity="frontier", fail_on_low=True,
+                                      preferences={"select": {"pace_aware": pace}})
+                self.assertEqual(rc, 3, out)
+                self.assertIn("advisory: earliest T4 quota reset 2026-11-27T02:31:00", out)
+
+    def test_t4_no_pick_names_earliest_known_reset_and_defer(self):
+        later = {**self.EXTRA, "id": "subscription-c", "resets_at": "2026-11-20T23:00:00Z"}
+        slow = {**self.RESERVE, "status": "low"}
+        for pools, reset in (
+            ((later, self.EXTRA, slow), "2026-11-20T22:00:00"),
+            ((slow,), "2026-11-27T02:31:00"),
+        ):
+            with self.subTest(pools=pools):
+                rc, out = self.select(*pools, complexity="frontier", fail_on_low=True)
+                self.assertEqual(rc, 3, out)
+                self.assertIn(f"advisory: earliest T4 quota reset {reset}", out)
+                self.assertIn("run orch.py defer", out)
+
     def test_pace_margin_pct_boundary_at_vs_above_margin(self):
         reset_10d = "2026-11-25T21:00:00Z"
         in_pace = {"id": "provider-b", "policy": "normal", "status": "ok",

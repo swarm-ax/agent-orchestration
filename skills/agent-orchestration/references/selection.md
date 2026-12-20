@@ -79,6 +79,24 @@ extra rounds and severe rate.
 
 ### Quota pacing
 
+**Over pace.** `preferences.select.pace_aware` defaults to `true`. A valid active probe window is over pace
+when its percentage used exceeds the percentage elapsed by more than `preferences.select.pace_margin_pct`
+(default `10` percentage points). The settings can be overridden per repository.
+For over-pace normal and preserve pools, selection favors the lowest rated effort meeting the floor
+or a better-positioned pool. An automatic orchestrator ladder keeps that starting effort even when
+`preferences.orchestrator.defaults` recommends a higher one. Escalation skips an emergency proposal on an
+over-pace pool while an in-pace non-emergency offer meets the floor. If `select` advises waiting for a T4 reset,
+run `orch.py defer` with the selection inputs and the item reference to queue a retry.
+
+**Override.** When task evidence warrants a different eligible rung, rerun
+`orch.py select` with the role and task inputs plus `--override P:M@E --reason TEXT`.
+For reviewer selection, including final review, pass the full discovery list with `--available` so
+`select` can enforce reviewer independence. Use an eligible provider instance, model and rated effort
+that meets the role's tier. The receipt records the reason and the original pick when discovery yields one.
+Follow the `action:` line to dispatch and bind the observed run with `orch.py dispatch-check --selection ID`.
+
+*Done when* the selection receipt records the override and `dispatch-check` confirms the selected rung.
+
 Run `orch.py history --pacing [--now ISO]` to see projections from current probe readings.
 Set `preferences.quota.pacing` to `advisory` (default) to keep current rankings and show at most one surplus advisory,
 `legacy` for the original binary pacing alone, or `on` to apply the projected reserve and surplus to ranking.

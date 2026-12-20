@@ -230,6 +230,7 @@ def window_pace_state(core, p, g, now, *, margin_pct=DEFAULT_PACE_MARGIN_PCT):
     if not p or p.get("manual_reset") is True or p.get("pay_per_use"):
         return None, False
     worst = None
+    latest_reset = None
     valid = False
     for scope, w in _pacing_windows(core, p, g):
         if scope.get("unprobed"):
@@ -248,6 +249,8 @@ def window_pace_state(core, p, g, now, *, margin_pct=DEFAULT_PACE_MARGIN_PCT):
         valid = True
         elapsed_pct = 100 * (duration - remaining) / duration
         excess = used - elapsed_pct
+        if excess > margin_pct:
+            latest_reset = max(latest_reset, reset) if latest_reset else reset
         if excess > margin_pct and (worst is None or excess > worst["excess"]):
             worst = {
                 "window": label,
@@ -256,12 +259,45 @@ def window_pace_state(core, p, g, now, *, margin_pct=DEFAULT_PACE_MARGIN_PCT):
                 "excess": excess,
                 "margin_pct": margin_pct,
             }
+    if worst:
+        worst["reset_dt"] = latest_reset
     return worst, valid
 
 
 def window_over_pace(core, p, g, now, *, margin_pct=DEFAULT_PACE_MARGIN_PCT):
     """Return the worst active window exceeding elapsed share by more than `margin_pct`, or None."""
     return window_pace_state(core, p, g, now, margin_pct=margin_pct)[0]
+
+
+def floor_wait_reset(core, ctx, avail, floors, tier, *, max_effort=None, exclude_coordinator=False,
+                     review_author=None, fail_on_low=False):
+    catalog, assets, now = ctx.catalog, ctx.assets, ctx.now
+    floor = floors[tier]
+    _, _, _, exhausted = core.exhausted_tier_candidates(
+        catalog=catalog, assets=assets, available=avail, tier=tier, floor=floor, now=now,
+        max_effort=max_effort, exclude_coordinator=exclude_coordinator, review_author=review_author,
+    )
+    emergency = core._emergency_efforts(catalog)
+    resets = [row["reset_dt"] for row in exhausted if row["reset_dt"] and
+              row["model"]["cost"] != "emergency" and row["effort"] not in emergency]
+    enabled, margin = pace_aware_settings(core, assets)
+    if fail_on_low:
+        rows, _, _ = core.rank_candidates(
+            avail, ctx, floor=floor, floors=floors, order="discovery", max_effort=max_effort,
+            exclude_coordinator=exclude_coordinator, review_author=review_author, emergency="exclude",
+        )
+        for row in rows:
+            if row["status"] != "low":
+                continue
+            pool = core._provider_config(assets, row["provider"])
+            group = core.model_group(pool, core._harness_mid(row), row["model"])
+            over = window_over_pace(core, pool, group, now, margin_pct=margin) if enabled else None
+            reset = over["reset_dt"] if over else _concrete_reset(
+                core, now, *(window.get("resets_at") for _, window in _pacing_windows(core, pool, group)),
+            )
+            if reset:
+                resets.append(reset)
+    return min(resets, default=None)
 
 
 def _quota_pace(core, p, g, now):

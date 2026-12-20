@@ -294,7 +294,11 @@ class _ArgumentParser(argparse.ArgumentParser):
 
     def parse_known_args(self, args=None, namespace=None):
         self._input_args = list(sys.argv[1:] if args is None else args)
-        return super().parse_known_args(self._input_args, namespace)
+        parsed, extras = super().parse_known_args(self._input_args, namespace)
+        if (getattr(self, "_command", None) == "select" and not extras
+                and parsed.available is None and parsed.override is None and parsed.reason is None):
+            self.error("the following arguments are required: --available (or --override P:M@E --reason TEXT)")
+        return parsed, extras
 
     def _check_value(self, action, value):
         if action.choices is None or value in action.choices:

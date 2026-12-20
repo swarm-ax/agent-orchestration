@@ -150,6 +150,7 @@ def receipt_row(core, a, assets, now, repo, result, run_id, rubric):
             row["usable_review_families"] = a.usable_review_families
         if cycle := core._opt_str(a, "review_cycle"):
             row["cycle"] = cycle
+    row.update(result.get("override_metadata", {}))
     if surface_rule := core._opt_str(a, "surface_rule"):
         row["surface_rule"] = surface_rule
     return row
