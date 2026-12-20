@@ -34,8 +34,8 @@ class TestBoardIssueFlow(unittest.TestCase):
                          capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
-    def board(self, *flags, repo=REPO):
-        rc, out = self.cli("board", "--forge-repo", repo, "--now", NOW, *flags)
+    def board(self, *flags, repo=REPO, now=NOW):
+        rc, out = self.cli("board", "--forge-repo", repo, "--now", now, *flags)
         self.assertEqual(rc, 0, out)
         return out
 
@@ -77,8 +77,21 @@ print(json.dumps({[issue("17", body="Priority: P1", labels=("P3",)),
         stub.chmod(0o755)
         with patch.dict("os.environ", {"PATH": str(self.root)}):
             out = self.board("--reconcile", repo="team/project")
-        self.assertIn("gh api --hostname github.com --paginate", out)
-        self.assertIn("repos/team/project/issues", out)
+        self.assertIn("gh api graphql --hostname github.com --paginate", out)
+        self.assertIn("repo:team/project is:issue (is:open OR updated:>=2026-12-13)", out)
+        self.assertNotIn("--slurp", out)
+
+    def test_forge_failure_backs_off_then_retries(self):
+        adapter = self.root / "forge"
+        calls = self.root / "calls"
+        adapter.write_text(f"#!/bin/sh\necho called >> '{calls}'\nexit 1\n")
+        adapter.chmod(0o755)
+        flags = ("--reconcile", "--forge-adapter", str(adapter))
+        self.assertIn(f"issue flow {REPO}: unavailable", self.board(*flags))
+        self.assertIn(f"issue flow {REPO}: unavailable", self.board(*flags, now="2026-12-20T12:00:30Z"))
+        self.assertEqual(calls.read_text().splitlines(), ["called"])
+        self.assertIn(f"issue flow {REPO}: unavailable", self.board(*flags, now="2026-12-20T12:01:01Z"))
+        self.assertEqual(calls.read_text().splitlines(), ["called", "called"])
 
     def test_growth_preference_validation(self):
         for value in ("0", "-1", "true", "1.5", '"3"', "null"):
@@ -89,20 +102,28 @@ print(json.dumps({[issue("17", body="Priority: P1", labels=("P3",)),
                 self.assertIn("preferences.board.issue_growth_days: expected positive integer", out)
         self.assertEqual(orch._BOARD_OPTIONS["issue_growth_days"][0], 3)
 
-    def test_github_transport_excludes_pull_requests_and_reads_all_pages(self):
-        old = dict(issue("08"), number=1, labels=[{"name": "priority/P3"}])
-        recent = dict(issue("16", closed="19"), number=2)
-        pull = dict(issue("17"), number=3, pull_request={})
+    def test_github_transport_reads_bounded_pages_without_pull_requests(self):
+        old = {"__typename": "Issue", "number": 1, "state": "OPEN", "createdAt": issue("08")["created_at"],
+               "labels": {"nodes": [{"name": "priority/P3"}]}}
+        recent = {"__typename": "Issue", "number": 2, "state": "CLOSED", "createdAt": issue("16")["created_at"],
+                  "closedAt": issue("16", closed="19")["closed_at"]}
+        pull = {"__typename": "PullRequest", "number": 3, "state": "OPEN", "createdAt": issue("17")["created_at"]}
+        pages = [json.dumps({"data": {"repository": {"openIssues": {"totalCount": 1}},
+                                     "search": {"issueCount": 3, "nodes": nodes,
+                                                "pageInfo": {"hasNextPage": more}}}})
+                 for nodes, more in (([old, pull], True), ([recent], False))]
         stub = self.root / "gh"
         calls = self.root / "gh-calls"
         stub.write_text(f"""#!/usr/bin/env python3
 import sys
-if sys.argv[1:3] != ["api", "--hostname"]:
+if sys.argv[1:3] != ["api", "graphql"]:
     sys.exit(1)
-assert "--paginate" in sys.argv and "--slurp" in sys.argv
+assert "--paginate" in sys.argv and "--slurp" not in sys.argv
+assert "search=repo:team/project is:issue (is:open OR updated:>=2026-12-13)" in sys.argv
+assert any("openIssues: issues(states: OPEN)" in arg for arg in sys.argv)
 with open({str(calls)!r}, "a") as handle:
     handle.write("called\\n")
-print({json.dumps([[old, pull], [recent]])!r})
+print({''.join(pages)!r})
 """)
         stub.chmod(0o755)
         with patch.dict("os.environ", {"PATH": str(self.root) + ":/usr/bin"}):

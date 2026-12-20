@@ -17,7 +17,15 @@ import shlex
 import subprocess
 
 _CACHE_KEY = "_board_issue_flow"
+_FAILURE_BACKOFF_SECONDS = 60
 _PRIORITY_LABEL = re.compile(r"(?:priority[\s:/_-]+)?(p[0-3])", re.I)
+_GITHUB_ISSUE_FLOW_QUERY = (
+    "query($owner: String!, $name: String!, $search: String!, $endCursor: String) { "
+    "repository(owner: $owner, name: $name) { openIssues: issues(states: OPEN) { totalCount } } "
+    "search(type: ISSUE_ADVANCED, query: $search, first: 100, after: $endCursor) { "
+    "issueCount pageInfo { hasNextPage endCursor } nodes { __typename ... on Issue { "
+    "number state createdAt closedAt body labels(first: 100) { nodes { name } } } } } }"
+)
 
 
 def repository(core, value):
@@ -52,39 +60,59 @@ def _repositories(core, a, records, options):
     return repos - {None}
 
 
-def _github_command(repo):
+def _github_command(repo, since):
     host, _, slug = repo.partition("/")
     if host == "github.com" and slug.count("/") == 1:
-        return ["gh", "api", "--hostname", host, "--paginate", "--slurp",
-                f"repos/{slug}/issues?state=all&per_page=100"]
+        owner, name = slug.split("/")
+        search = f"repo:{slug} is:issue (is:open OR updated:>={since.date().isoformat()})"
+        return ["gh", "api", "graphql", "--hostname", host, "--paginate",
+                "-f", f"query={_GITHUB_ISSUE_FLOW_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}",
+                "-f", f"search={search}"]
     return None
 
 
+def _github_issue_pages(output):
+    decoder = json.JSONDecoder()
+    issues, more, open_total = {}, True, None
+    while output := output.lstrip():
+        page, end = decoder.raw_decode(output)
+        output = output[end:]
+        if not more or page.get("errors"):
+            return None
+        data = page["data"]
+        search = data["search"]
+        if not 0 <= search["issueCount"] <= 1000:
+            return None
+        more = search["pageInfo"]["hasNextPage"]
+        open_total = data["repository"]["openIssues"]["totalCount"]
+        for node in search["nodes"]:
+            if node["__typename"] == "Issue":
+                labels = node.get("labels", {}).get("nodes", [])
+                issues[node["number"]] = {
+                    "created_at": node["createdAt"], "closed_at": node.get("closedAt"),
+                    "state": node["state"].lower(), "body": node.get("body"),
+                    "labels": [label["name"] for label in labels],
+                }
+    if more or open_total != sum(issue["state"] == "open" for issue in issues.values()):
+        return None
+    return issues.values()
+
+
 def _fetch(repo, adapter, since, now, timeout):
-    command = [adapter] if adapter else _github_command(repo)
+    command = [adapter] if adapter else _github_command(repo, since)
     if not command:
         return None
     request = {"operation": "issue-flow", "repo": repo, "since": since.isoformat(), "until": now.isoformat()}
     stdin = {"input": json.dumps(request)} if adapter else {"stdin": subprocess.DEVNULL}
     response = subprocess.run(command, **stdin, text=True, capture_output=True, timeout=timeout, check=True,
                               env={**os.environ, "GH_PROMPT_DISABLED": "1"})
-    payload = json.loads(response.stdout)
-    if not isinstance(payload, list):
-        return None
     if adapter:
-        return payload
-    if not payload or any(not isinstance(page, list) for page in payload):
+        payload = json.loads(response.stdout)
+        return payload if isinstance(payload, list) else None
+    try:
+        return _github_issue_pages(response.stdout)
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
-    issues = {}
-    for page in payload:
-        for node in page:
-            if not isinstance(node, dict) or type(node.get("number")) is not int:
-                return None
-            if "pull_request" not in node:
-                labels = node.get("labels")
-                issues[node["number"]] = {**node, "labels": [label.get("name") for label in labels
-                                                             if isinstance(label, dict)] if isinstance(labels, list) else []}
-    return issues.values()
 
 
 def _priority(fields, node):
@@ -156,21 +184,25 @@ def _observation(core, forge, path, repo, cached, a, now, options, since, days):
         return summary
     if not (a.reconcile or options["reconcile"]):
         return None
+    adapter = core._opt_str(a, "forge_adapter")
+    if (cached.get("failed") is True and cached.get("adapter") == adapter and stamp
+            and 0 <= (now - stamp).total_seconds() < min(ttl, _FAILURE_BACKOFF_SECONDS)):
+        return None
     try:
-        adapter = core._opt_str(a, "forge_adapter")
         issues = _fetch(repo, adapter, since, now, options["forge_timeout_seconds"])
         summary = _summarize_issue_flow(core, issues, now)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return None
-    if summary is not None and ttl:
-        _save(core, forge, path, repo, {"ts": now.isoformat(), "days": days, "summary": summary})
+        summary = None
+    if ttl:
+        entry = {"days": days, "summary": summary} if summary is not None else {"failed": True, "adapter": adapter}
+        _save(core, forge, path, repo, {**entry, "ts": now.isoformat()})
     return summary
 
 
 def _manual(repo, since):
     query = ("query the forge for open issues and issues created or closed since "
              f"{since.isoformat()} (exclude pull requests)")
-    if command := _github_command(repo):
+    if command := _github_command(repo, since):
         query += f" with {shlex.join(command)}"
     return f"issue flow {repo}: unavailable | {query}"
 
