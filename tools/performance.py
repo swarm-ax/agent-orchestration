@@ -22,13 +22,20 @@ import unittest
 from zipfile import ZipFile
 
 if __package__:
-    from . import suite_weights
+    from . import performance_workers, suite_weights
 else:
     from importlib.util import module_from_spec, spec_from_file_location
 
-    _weights_spec = spec_from_file_location("suite_weights", Path(__file__).with_name("suite_weights.py"))
-    suite_weights = module_from_spec(_weights_spec)
-    _weights_spec.loader.exec_module(suite_weights)
+    def _load_sibling(name):
+        spec = spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    performance_workers = _load_sibling("performance_workers")
+    suite_weights = _load_sibling("suite_weights")
+
+run_suite = performance_workers.run_suite
 
 try:
     from resource import RUSAGE_CHILDREN, getrusage
@@ -589,22 +596,29 @@ def suite_shard(suite, index, count, *, weights=None):
     return ProfiledSuite(test for name, test in cases if assignments[name] == index - 1)
 
 
-def run_suite(root, index, count, *, full=False):
-    # A distinct interpreter includes discovery, import and shutdown costs for this shard.
-    argv = [sys.executable, "-I", __file__, str(index), str(count)]
-    env = dict(os.environ)
-    env.pop("AO_SUITE_CI_TIMINGS", None)
-    scratch = tempfile.TemporaryDirectory(prefix="ao-suite-")
-    try:
-        env["TMPDIR"] = scratch.name
-        result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
-    finally:
-        scratch.cleanup()
-    if result.returncode:
-        if full:
-            print(result.stderr, file=sys.stderr, end="")
-        raise ValueError("unit tests failed")
-    return json.loads(result.stdout)
+def run_profiled_tests(suite, stream):
+    result = unittest.TextTestRunner(stream=stream, resultclass=TimedResult).run(suite)
+    if not result.wasSuccessful():
+        print(stream.getvalue(), file=sys.stderr, end="")
+        return None
+    return {"count": result.testsRun, "timings": result.timings, "fixtures": suite.fixtures}
+
+
+def profile_worker():
+    names = json.load(sys.stdin)
+    selected = set(names)
+    stream = io.StringIO()
+    with contextlib.redirect_stdout(stream):
+        tests = unittest.defaultTestLoader.discover("tests")
+        suite = ProfiledSuite(test for test in test_cases(tests) if test.id() in selected)
+        if [test.id() for test in suite] != names:
+            print("unit worker discovery differs from the selected tests", file=sys.stderr)
+            return 1
+        result = run_profiled_tests(suite, stream)
+    if result is None:
+        return 1
+    print(json.dumps(result))
+    return 0
 
 
 def profile_suite(index, count, weights_path=None):
@@ -615,11 +629,17 @@ def profile_suite(index, count, weights_path=None):
         cases = list(test_cases(discovered))
         weights = suite_weights.partition_weights(Path(__file__).with_name("suite-weights.json"))
         suite = suite_shard(discovered, index, count, weights=weights)
-        result = unittest.TextTestRunner(stream=stream, resultclass=TimedResult).run(suite)
-    if not result.wasSuccessful():
-        print(stream.getvalue(), file=sys.stderr)
+        batches = suite_weights.worker_batches(list(suite), weights) if count > 1 and getrusage is not None else []
+        if len(batches) > 1:
+            result = performance_workers.run_profile_workers(batches)
+        else:
+            result = run_profiled_tests(suite, stream)
+    if result is None:
         return 1
-    timings = {name: round(cpu, 6) for _, cpu, name in result.timings}
+    # Reaping the workers accounts for their CPU and their own reaped children once.
+    elapsed_cpu = suite_cpu() - cpu
+    rows = result["timings"]
+    timings = {name: round(cpu, 6) for _, cpu, name in rows}
     if weights_path is not None:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=weights_path.parent,
                                          delete=False) as output:
@@ -633,15 +653,15 @@ def profile_suite(index, count, weights_path=None):
                 tmp.unlink(missing_ok=True)
     print(json.dumps({
         "timings": timings,
-        "cpu": suite_cpu() - cpu,
+        "cpu": elapsed_cpu,
         "metric": "suite CPU" if getrusage is not None else "parent CPU",
-        "count": result.testsRun,
+        "count": result["count"],
         "discovered": len(cases),
         "missing_weights": sum(case.id() not in weights for case in cases),
-        "test_cpu": sum(cpu for _, cpu, _ in result.timings),
-        "fixtures": sorted(suite.fixtures, reverse=True),
-        "slow_wall": sorted(result.timings, reverse=True)[:5],
-        "slow_cpu": sorted(result.timings, key=lambda timing: timing[1], reverse=True)[:5],
+        "test_cpu": sum(cpu for _, cpu, _ in rows),
+        "fixtures": sorted(result["fixtures"], reverse=True),
+        "slow_wall": sorted(rows, reverse=True)[:5],
+        "slow_cpu": sorted(rows, key=lambda timing: timing[1], reverse=True)[:5],
     }))
     return 0
 
@@ -763,6 +783,8 @@ if __name__ == "__main__":
             sys.exit(f"error: cannot refresh weights: {exc}")
         print(f"recorded {count} CI test weights; review tools/suite-weights.json")
         sys.exit(0)
+    if sys.argv[1:] == ["--suite-worker"]:
+        sys.exit(profile_worker())
     if sys.argv[1:] == ["--list-test-markers"]:
         cases = test_cases(unittest.defaultTestLoader.discover("tests"))
         print(json.dumps([[case.id(), suite_weights.requires_ruff(case)] for case in cases]))

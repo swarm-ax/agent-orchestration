@@ -88,3 +88,21 @@ def partition(ordered, count, *, ruff_ids=()):
         assignments[name] = shard
         loads[shard] += weight
     return assignments, loads
+
+
+def worker_batches(tests, weights):
+    """Balance module groups by CPU estimate while preserving fixture order."""
+    if not tests:
+        return []
+    costs = estimates(weights, (test.id() for test in tests))
+    modules = {}
+    for test in tests:
+        module = type(test).__module__
+        modules[module] = modules.get(module, 0.0) + costs[test.id()]
+    ordered = dict(sorted(modules.items(), key=lambda item: (-item[1], item[0])))
+    slots = min(2, len(ordered))
+    assignments, _ = partition(ordered, slots)
+    batches = [[] for _ in range(slots)]
+    for test in tests:
+        batches[assignments[type(test).__module__]].append(test.id())
+    return [batch for batch in batches if batch]
