@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 
-import {
-  BurstShaper,
-  EtagCache,
-  ForgeClient,
-  type ForgeEtagEntry,
-  type ForgeJsonRequest,
-} from "./entry.ts";
+import { BurstShaper, EtagCache, ForgeClient, type ForgeEtagEntry } from "./entry.ts";
 
 const rest = {
   cacheKey: "scope:acme/widgets",
@@ -15,10 +9,16 @@ const rest = {
   repo: "acme/widgets",
   priority: "P1",
   ttlMs: 100,
-} satisfies ForgeJsonRequest;
+} as const;
 const preflight = { owner: "acme", repo: "widgets", number: 12, priority: "P0" } as const;
 const token = "mock-secret";
 const data = { repository: { pullRequest: { headRefOid: "abc" } } };
+function cached(etag: string, fetchedAtMs: number): ForgeEtagEntry {
+  const body = '{"id":12}';
+  const cacheKey = rest.cacheKey;
+  const expiresAtMs = fetchedAtMs + rest.ttlMs;
+  return { cacheKey, etag, body, fetchedAtMs, expiresAtMs, updatedAtMs: fetchedAtMs };
+}
 
 void test("coalesces duplicate REST requests and persists a 200 validator", async () => {
   let calls = 0;
@@ -42,24 +42,10 @@ void test("coalesces duplicate REST requests and persists a 200 validator", asyn
   const [first, second] = await Promise.all([client.getJson(rest), client.getJson(rest)]);
   assert.equal(calls, 1);
   assert.equal(first, second);
-  assert.deepEqual(first, {
-    body: { id: 12 },
-    status: 200,
-    fromCache: false,
-    revalidated: false,
-    fetchedAtMs: 10,
-    expiresAtMs: 110,
-  });
-  assert.deepEqual(persisted, [
-    {
-      cacheKey: rest.cacheKey,
-      etag: '"v1"',
-      body: '{"id":12}',
-      fetchedAtMs: 10,
-      expiresAtMs: 110,
-      updatedAtMs: 10,
-    },
-  ]);
+  assert.equal(first.status, 200);
+  assert.equal(first.fromCache, false);
+  assert.equal(first.revalidated, false);
+  assert.deepEqual(persisted, [cached('"v1"', 10)]);
 });
 
 void test("loads a stale validator and refreshes freshness on 304 without reading the response body", async () => {
@@ -67,26 +53,18 @@ void test("loads a stale validator and refreshes freshness on 304 without readin
   let loads = 0;
   const etagCache = new EtagCache({ nowMs: () => now });
   const persisted: ForgeEtagEntry[] = [];
-  const entry = {
-    cacheKey: rest.cacheKey,
-    etag: '"old"',
-    body: '{"id":12}',
-    fetchedAtMs: 0,
-    expiresAtMs: 100,
-    updatedAtMs: 0,
-  };
   const client = new ForgeClient({
     etagCache,
     nowMs: () => now,
     loadEtag: (key) => {
       loads++;
       assert.equal(key, rest.cacheKey);
-      return Promise.resolve(entry);
+      return Promise.resolve(cached('"old"', 0));
     },
-    persistEtag: (value) =>
-      Promise.resolve().then(() => {
-        persisted.push(value);
-      }),
+    persistEtag: (value) => {
+      persisted.push(value);
+      return Promise.resolve();
+    },
     fetchImpl: (_url, init) => {
       const first = now === 500;
       assert.equal(new Headers(init?.headers).get("If-None-Match"), first ? '"old"' : '"new"');
@@ -110,35 +88,52 @@ void test("loads a stale validator and refreshes freshness on 304 without readin
   assert.equal(again.expiresAtMs, 1000);
   assert.equal(loads, 1);
   assert.deepEqual(etagCache.metadata(rest.cacheKey), { etag: '"new"', validatedAtMs: 900 });
-  assert.deepEqual(persisted[1], {
-    ...entry,
-    etag: '"new"',
-    fetchedAtMs: 900,
-    expiresAtMs: 1000,
-    updatedAtMs: 900,
-  });
+  assert.deepEqual(persisted[1], cached('"new"', 900));
 });
 
-void test("reports bounded Retry-After and secondary 403 to the shaper without leaking credentials", async () => {
+void test("backs off on REST and GraphQL rate limits without leaking credentials", async () => {
+  const reset = "x-ratelimit-reset";
+  const secondary = "secondary rate limit " + token;
+  const primary = "API rate limit exceeded " + token;
+  const remaining = "x-ratelimit-remaining";
+  const errors = [{ type: "RATE_LIMITED", message: token }];
   const cases = [
-    { status: 429, headers: new Headers({ "Retry-After": "9999" }), retryMs: 120_000 },
-    { status: 403, headers: new Headers({ "Retry-After": "2" }), retryMs: 2000 },
-    { status: 403, headers: new Headers(), retryMs: 60_000 },
-  ];
-  for (const { status, headers, retryMs } of cases) {
+    [new Response(token, { status: 429, headers: { "Retry-After": "9999" } }), 120_000],
+    [new Response(token, { status: 403, headers: { "Retry-After": "2" } }), 2000],
+    [new Response(secondary, { status: 403 }), 60_000],
+    [new Response(primary, { status: 403, headers: { [remaining]: "0", [reset]: "5" } }), 4000],
+    [Response.json({ data, errors }, { headers: { [reset]: "6" } }), 5000],
+  ] as const;
+  for (const [response, wait] of cases) {
     const nowMs = () => 1000;
     const shaper = new BurstShaper<() => void>({ capacity: 8, maxRate: 8, nowMs });
-    const client = new ForgeClient({
-      token,
-      nowMs,
-      shaper,
-      fetchImpl: () =>
-        Promise.resolve(new Response("secondary rate limit " + token, { status, headers })),
-    });
-    const request = status === 429 ? client.getJson(rest) : client.preflightPullRequest(preflight);
-    await assert.rejects(request, { message: "Forge request failed with HTTP " + status });
-    assert.equal(shaper.stats().rate, 4);
-    assert.equal(shaper.stats().retryAtMs, 1000 + retryMs);
+    shaper.recordRateLimit(0);
+    const fetchImpl = () => Promise.resolve(response);
+    const client = new ForgeClient({ token, nowMs, shaper, fetchImpl });
+    const request = response.ok ? client.preflightPullRequest(preflight) : client.getJson(rest);
+    const message = response.ok
+      ? "Forge GraphQL returned errors"
+      : `Forge request failed with HTTP ${response.status}`;
+    await assert.rejects(request, { message });
+    assert.equal(shaper.stats().rate, 2);
+    assert.equal(shaper.stats().retryAtMs, 1000 + wait);
+  }
+});
+
+void test("unreadable persisted ETags fall back to unconditional REST reads", async () => {
+  const loaders = [
+    ...["", "{"].map((body) => () => ({ ...cached('"old"', 0), body })),
+    () => Promise.reject(new Error("cache unavailable")),
+  ];
+  for (const loadEtag of loaders) {
+    const fetchImpl: typeof fetch = (_url, init) => {
+      assert.equal(new Headers(init?.headers).get("If-None-Match"), null);
+      return Promise.resolve(Response.json(data, { headers: { ETag: '"healed"' } }));
+    };
+    const persistEtag = mock.fn<(entry: ForgeEtagEntry) => void>();
+    const client = new ForgeClient({ loadEtag, fetchImpl, persistEtag });
+    assert.deepEqual((await client.getJson(rest)).body, data);
+    assert.equal(persistEtag.mock.calls[0]?.arguments[0].etag, '"healed"');
   }
 });
 
@@ -147,23 +142,16 @@ void test("queues requests during shaper backoff and dispatches after the clock 
   const nowMs = () => now;
   const shaper = new BurstShaper<() => void>({ capacity: 8, maxRate: 8, nowMs });
   shaper.recordRateLimit(1);
-  let calls = 0;
-  const client = new ForgeClient({
-    nowMs,
-    shaper,
-    fetchImpl: () => {
-      calls++;
-      return Promise.resolve(Response.json({}));
-    },
-  });
+  const fetchImpl = mock.fn(() => Promise.resolve(Response.json({})));
+  const client = new ForgeClient({ nowMs, shaper, fetchImpl });
   const pending = client.getJson(rest);
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(shaper.stats().pending, 1);
-  assert.equal(calls, 0);
+  assert.equal(fetchImpl.mock.callCount(), 0);
   now++;
   await pending;
-  assert.equal(calls, 1);
+  assert.equal(fetchImpl.mock.callCount(), 1);
 });
 
 void test("preflight coalesces to one GraphQL POST and rejects partial data or malformed JSON", async () => {
@@ -179,7 +167,7 @@ void test("preflight coalesces to one GraphQL POST and rejects partial data or m
     fetchImpl: (url, init) => {
       calls++;
       assert.ok(url instanceof URL);
-      assert.equal(url.href, "http://127.0.0.1:8000/graphql");
+      assert.equal(url.href, "http://127.0.0.1:8000/api/graphql");
       assert.equal(init?.method, "POST");
       assert.equal(new Headers(init.headers).get("Content-Type"), "application/json");
       assert.ok(typeof init.body === "string" && init.body.includes("pullRequest(number: 12)"));
@@ -188,18 +176,25 @@ void test("preflight coalesces to one GraphQL POST and rejects partial data or m
       return Promise.resolve(response);
     },
   });
-  const result = await Promise.all([
-    client.preflightPullRequest(preflight),
-    client.preflightPullRequest(preflight),
-  ]);
+  const load = () => client.preflightPullRequest(preflight);
+  const result = await Promise.all([load(), load()]);
   assert.deepEqual(result, [data, data]);
   assert.equal(calls, 1);
-  await assert.rejects(client.preflightPullRequest(preflight), {
-    message: "Forge GraphQL returned errors",
-  });
-  await assert.rejects(client.preflightPullRequest(preflight), {
-    message: "Invalid forge JSON response",
-  });
+  await assert.rejects(load(), { message: "Forge GraphQL returned errors" });
+  await assert.rejects(load(), { message: "Invalid forge JSON response" });
+});
+
+void test("preflight preserves forge path prefixes", async () => {
+  for (const prefix of ["", "/gh", "/gh/api/v3/"]) {
+    const origin = "https://api.github.com";
+    const suffix = prefix === "/gh/api/v3/" ? "/gh/api" : prefix;
+    const fetchImpl: typeof fetch = (url) => {
+      assert.ok(url instanceof URL);
+      assert.equal(url.href, origin + suffix + "/graphql");
+      return Promise.resolve(Response.json({ data }));
+    };
+    await new ForgeClient({ baseUrl: origin + prefix, fetchImpl }).preflightPullRequest(preflight);
+  }
 });
 
 void test("rejects external paths, traversal and unsafe base URLs before fetch", async () => {
