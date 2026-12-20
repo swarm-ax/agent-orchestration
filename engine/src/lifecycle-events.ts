@@ -188,8 +188,8 @@ function extractRawFields(
           : {
               eventName: payload.type ?? payload.event,
               sessionId: payload.thread_id ?? payload.session_id,
-              toolKeys: ["call_name", "tool"],
-              reasonKeys: ["message", "reason", "error"],
+              toolKeys: ["call_name", "tool", "tool_name"],
+              reasonKeys: ["message", "reason", "error", "trigger"],
             }
         : {
             eventName: payload.event ?? payload.kind,

@@ -405,6 +405,10 @@ void test("protects POSIX spaced paths, Windows forward-slash paths, and UNC pat
   const pathSamples = [
     "/opt/my app/secret",
     "/var/log/my file.log",
+    "/ private/a",
+    "///opt/private/a",
+    "/ /a",
+    "prefix:///opt/private/a",
     "C:/Users/alice/private",
     "D:/foo/bar",
     String.raw`\\server\share\secret`,
@@ -440,16 +444,18 @@ void test("rejects impossible calendar dates and accepts valid leap dates", () =
   assert.equal(leap.event.ts, "2024-02-29T12:00:00Z");
 });
 
-void test("preserves legacy Codex message->reason->error priority while validating aliases", () => {
+void test("preserves legacy Codex message->reason->error->trigger priority and validates tool_name/trigger aliases", () => {
   const res = receiveLifecycleHook(
     {
       type: "tool_call_failed",
       thread_id: "thr-prio",
       call_name: "shell",
       tool: "fallback-tool",
+      tool_name: "last-tool",
       message: "msg-first",
       reason: "reason-second",
       error: "error-third",
+      trigger: "trigger-fourth",
     },
     {},
   );
@@ -457,6 +463,29 @@ void test("preserves legacy Codex message->reason->error priority while validati
   assert.equal(res.event.harness, "codex");
   assert.equal(res.event.tool, "shell");
   assert.equal(res.event.reason, "msg-first");
+
+  const fallbackTool = receiveLifecycleHook(
+    { type: "tool_call_failed", thread_id: "demo", tool_name: "shell" },
+    {},
+  );
+  assert.equal(fallbackTool.ok, true);
+  assert.equal(fallbackTool.event.tool, "shell");
+
+  const fallbackTrigger = receiveLifecycleHook(
+    { type: "tool_call_failed", thread_id: "demo", trigger: "retry" },
+    {},
+  );
+  assert.equal(fallbackTrigger.ok, true);
+  assert.equal(fallbackTrigger.event.reason, "retry");
+
+  for (const bad of [
+    { type: "tool_call_failed", thread_id: "demo", tool_name: 42 },
+    { type: "tool_call_failed", thread_id: "demo", trigger: 42 },
+  ]) {
+    const rejected = receiveLifecycleHook(bad, {});
+    assert.equal(rejected.ok, false);
+    assert.equal(rejected.status, "fallback");
+  }
 });
 
 void test("rejects wrong types in recognized optional fields while tolerating unknown keys", () => {

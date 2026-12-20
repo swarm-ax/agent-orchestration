@@ -23,7 +23,7 @@ const keyValueSecret = pythonRegex(
 );
 const posixHomePath = pythonRegex(String.raw`/(?:home|Users)/[^/\s]+`);
 const windowsHomePath = pythonRegex(String.raw`[A-Za-z]:\\Users\\[^\\\s]+`);
-const posixAbsolutePath = pythonRegex(String.raw`(?:^|[\s=:"',;(])/[^/\s]`);
+const posixAbsolutePath = pythonRegex(String.raw`(?:^|[\s="',;(])/+\s*\S|:/(?!/)\s*\S|///\s*\S`);
 const windowsDrivePath = pythonRegex(String.raw`\b[A-Za-z]:[\\/]`);
 const windowsUncPath = pythonRegex(String.raw`\\\\[^\s\\]+\\[^\s\\]+`);
 const posixUncPath = pythonRegex(String.raw`(?:^|[\s="',;(])//[^\s/\\]+[/\\][^\s/\\]+`);
