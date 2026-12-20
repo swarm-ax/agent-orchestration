@@ -10,7 +10,8 @@ import unittest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-from tests._isolation import isolate_module, run_cli  # noqa: E402
+from tests._isolation import isolate_module
+from tests._orch_test_support import run_module_smoke  # noqa: E402
 
 setUpModule = isolate_module
 
@@ -20,6 +21,8 @@ NOW = "2026-11-20T21:00:00Z"
 
 
 class RetroWorkspace(unittest.TestCase):
+    cli_runner = run_module_smoke
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -31,7 +34,7 @@ class RetroWorkspace(unittest.TestCase):
 
     def orch(self, *args, cwd=None, now=NOW):
         clock = () if args[0] == "policy" else ("--now", now)
-        p = run_cli(ORCH, *map(str, args), "--assets", str(self.assets), *clock,
+        p = self.cli_runner(ORCH, *map(str, args), "--assets", str(self.assets), *clock,
                     cwd=cwd or self.root, capture_output=True, text=True, check=False)
         return p.returncode, p.stdout + p.stderr
 

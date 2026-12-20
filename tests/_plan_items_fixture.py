@@ -9,13 +9,15 @@ import tempfile
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-from tests._isolation import run_cli  # noqa: E402
+from tests._orch_test_support import run_module_smoke  # noqa: E402
 
 ORCH = REPO_ROOT / "skills/agent-orchestration/scripts/orch.py"
 NOW = "2026-11-20T21:00:00Z"
 HEADER = "# Sample plan\n\n## Current state\n\n"
 
 class PlanItemsFixture:
+    cli_runner = run_module_smoke
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -27,7 +29,7 @@ class PlanItemsFixture:
         self.plan.write_text(HEADER, encoding="utf-8")
 
     def run_orch(self, command, *args, now=NOW, want=0, env=None, input=None, cwd=None):
-        p = run_cli(ORCH, command, *map(str, args), "--assets", str(self.assets), "--now", now,
+        p = self.cli_runner(ORCH, command, *map(str, args), "--assets", str(self.assets), "--now", now,
                     cwd=cwd or self.root, env=env, capture_output=True, text=True, input=input)
         self.assertEqual(p.returncode, want, p.stdout + p.stderr)
         self.assertEqual(p.stderr, "")
