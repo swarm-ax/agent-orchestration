@@ -35,11 +35,17 @@ def extract_row_commits(row: dict) -> tuple[str, ...]:
     return tuple(commits)
 
 
-def batch_check_present_commits(repo_dir: str, commits) -> frozenset[str]:
+def batch_check_present_commits(repo_dir: str, commits, *, core=None) -> frozenset[str]:
     """Batch-check recorded full commits locally with replacements and lazy fetch disabled."""
     unique = sorted({c.lower() for c in commits if isinstance(c, str) and _COMMIT_SHA.fullmatch(c)})
     if not unique or not repo_dir:
         return frozenset()
+    if core is not None:
+        return core._git_read(repo_dir, ("present", tuple(unique)), lambda: _present(repo_dir, unique))
+    return _present(repo_dir, unique)
+
+
+def _present(repo_dir, unique):
     try:
         proc = subprocess.run(
             ["git", "--no-replace-objects", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
@@ -61,6 +67,14 @@ def batch_check_present_commits(repo_dir: str, commits) -> frozenset[str]:
     )
 
 
+def repo_name_log(core, repo_dir, revisions):
+    return core._git_read(repo_dir, ("name-log", tuple(revisions)), lambda: subprocess.run(
+        ["git", "--no-replace-objects", "log", "-G", "Repo-name", "--format=%H %P",
+         *revisions, "--", ".agents/orchestration.md", "AGENTS.md"],
+        cwd=repo_dir, capture_output=True, text=True, check=False, env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+    ))
+
+
 def read_committed_repo_name_history(core, repo_dir: str, *, base_tip: str | None = None, aliases=None) -> CommittedRepoHistory:
     """Collect current authoritative and committed historical Repo-name declarations, excluding inferred basenames."""
     alias_map = aliases if isinstance(aliases, dict) else {}
@@ -78,15 +92,7 @@ def read_committed_repo_name_history(core, repo_dir: str, *, base_tip: str | Non
     proc = None
     for rev_args in (revisions, ["HEAD"]) if safe_tip else (revisions,):
         try:
-            proc = subprocess.run(
-                ["git", "--no-replace-objects", "log", "-G", "Repo-name", "--format=%H %P",
-                 *rev_args, "--", ".agents/orchestration.md", "AGENTS.md"],
-                cwd=repo_dir,
-                capture_output=True,
-                text=True,
-                check=False,
-                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
-            )
+            proc = repo_name_log(core, repo_dir, rev_args)
         except OSError:
             proc = None
             break
@@ -172,7 +178,7 @@ def gather_locality_evidence(
     assets = core._asset_view(raw_assets) if raw_assets is not None else {}
     aliases = core._repo_aliases(assets) if assets else {}
     commits = {sha for row in rows for sha in extract_row_commits(row)}
-    present = batch_check_present_commits(repo_dir, commits)
+    present = batch_check_present_commits(repo_dir, commits, core=core)
     history = read_committed_repo_name_history(core, repo_dir, base_tip=base_tip, aliases=aliases)
     fetch_endpoints = read_effective_fetch_remotes(core, repo_dir)
     authoritative = []

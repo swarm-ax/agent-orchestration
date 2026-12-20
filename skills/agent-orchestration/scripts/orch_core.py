@@ -1,5 +1,6 @@
 """Shared setup, command handlers and core compatibility exports."""
 from contextlib import redirect_stdout
+from contextvars import ContextVar
 import argparse as argparse
 import sys as sys
 import hashlib as hashlib
@@ -485,7 +486,39 @@ def _glob_re(glob, *, subtree=True):
     return re.compile("".join(out) + r"\Z")
 
 
+_git_cache = ContextVar("git_cache", default=None)
+
+
+def _git_read(root, query, read):
+    """Share immutable read results only inside this CLI invocation."""
+    cache = _git_cache.get()
+    if cache is None:
+        return read()
+    key = (os.path.realpath(root or "."), os.getenv("GIT_DIR"), os.getenv("GIT_WORK_TREE"), query)
+    if key not in cache:
+        cache[key] = read()
+    return cache[key]
+
+
 def _git(root, *argv):
+    """Memoize known reads, run worktree probes live and invalidate before possible writes."""
+    args = argv[1:] if argv[:1] == ("--no-replace-objects",) else argv
+    if (args[:1] in (("rev-parse",), ("merge-base",))
+            or args[:2] in (("cat-file", "-t"), ("remote", "get-url"), ("config", "--get"), ("config", "--get-all"))
+            or args == ("remote",)
+            or (args[:2] == ("symbolic-ref", "--quiet") and len(args) == 3)):
+        return _git_read(root, ("text", argv), lambda: _run_git(root, *argv))
+    if args and args[0] in ("diff", "status", "rev-list", "ls-files", "for-each-ref"):
+        return _run_git(root, *argv)
+    if args[:2] == ("--no-optional-locks", "status"):
+        return _run_git(root, *argv)
+    cache = _git_cache.get()
+    if cache is not None:
+        cache.clear()
+    return _run_git(root, *argv)
+
+
+def _run_git(root, *argv):
     try:
         p = subprocess.run(["git", *argv], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     except OSError as exc:
@@ -578,7 +611,18 @@ def main(argv=None):
             with redirect_stdout(sys.stderr):
                 return _empty_path_error(exc)
         return _empty_path_error(exc)
-    return command_dispatcher().cli(parsed)
+    token = _git_cache.set(_new_git_cache())
+    try:
+        return command_dispatcher().cli(parsed)
+    finally:
+        _git_cache.reset(token)
+        parent = _git_cache.get()
+        if parent is not None:
+            parent.clear()
+
+
+def _new_git_cache():
+    return {}
 
 
 def _empty_path_error(exc):
