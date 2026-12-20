@@ -690,6 +690,12 @@ def landing_recovery(core, a, preflight, policy, entries):
     limit = policy.options["max_rounds"]
     if not decision and not budget.capped:
         return None, None, None
+    gate = preflight.gate
+
+    def hold_cap(reason, action, *, record=True):
+        detail = f"reason={reason} rounds={budget.count}/{limit}"
+        return gate.hold("review-cap", action, record=record, detail=detail), None, None
+
     ref = recorded_ref(rounds, decision, policy.ref)
     root, repo = preflight.repo_dir, policy.repo
     pending = cap_action(core, a, ref, repo, policy.options, root, decision.get("decision"))
@@ -702,18 +708,20 @@ def landing_recovery(core, a, preflight, policy, entries):
                 correction.validate(core, a, policy.ledger_path, root, policy.assets, policy.options, final, cycle, landing=True)
             if decision and not final:
                 pending = correction.pending(core, a, root, repo, ref, cycle)
-                return preflight.gate.hold("review-cap", f"hold landing; {pending}", record=False), None, None
+                return hold_cap("post-cap-correction-pending", f"hold landing; {pending}", record=False)
             if not decision:
                 pending = "run " + cap_command(core, a, ref, repo, root, "--base", a.base, "--head", a.head)
         except ValueError as exc:
-            return preflight.gate.hold("review-cap", f"hold landing; {exc}", record=False), None, None
+            return hold_cap("post-cap-correction-invalid", f"hold landing; {exc}", record=False)
     elif decision.get("cap_v1"):
-        return preflight.gate.hold("review-cap", correction.DISABLED, record=False), None, None
+        return hold_cap("post-cap-correction-disabled", correction.DISABLED, record=False)
     elif not final and decision.get("decision") == "final-review":
         pending = core._sibling_module("orch_cap_update").recover_pin(core, a, root, repo, ref, decision, pending)
-    gate = preflight.gate
     if decision.get("decision") in ("ask", "close-and-redesign") or (decision and not final):
-        return gate.hold("review-cap", f"hold landing; {pending}"), None, None
+        reason = {"ask": "post-cap-policy-hold", "close-and-redesign": "close-and-redesign"}.get(
+            decision.get("decision"), "cap-reached-final-review-needed",
+        )
+        return hold_cap(reason, f"hold landing; {pending}")
     if not final:
         last = next((row for n, row in reversed(list(numbered_rounds(rounds, policy.options)))
                      if n == limit and not row.get("cap_decision")), {})
@@ -730,26 +738,30 @@ def landing_recovery(core, a, preflight, policy, entries):
                 gate.last_reason = "review-evidence"
                 core._action(f"hold landing; {pending}")
                 return 3, None, None
-            return gate.hold("review-cap", f"hold landing; {pending}"), None, None
+            reason = ("cap-reached-final-review-needed" if policy.options.get("on_cap", "final-review") == "final-review"
+                      else "cap-decision-needed")
+            return hold_cap(reason, f"hold landing; {pending}")
         a._limit_run = run
         return None, pending, None
     if final["cap_decision"] != "land":
         close = close_cap_command(core, a, ref, repo, root)
-        return gate.hold("review-cap", f"hold landing; run {close}"), None, None
+        return hold_cap("final-review-failed", f"hold landing; run {close}")
     head = core._review_commit(root, core._opt_str(a, "head") or "")
     base = core._review_commit(root, core._opt_str(a, "base")) or preflight.local_tip
     if not head:
         retry = core._land_check_command(a, *(("--plan",) if a.plan else ()), omit=("head",))
-        return gate.hold("review-cap", f'hold landing; run {retry} --head "$REVIEW_HEAD" with the current PR SHA'), None, None
+        return hold_cap("post-cap-head-missing", f'hold landing; run {retry} --head "$REVIEW_HEAD" with the current PR SHA')
     if preflight.target_tip:
         base = core._landing_preflight._landing_merge_base(core, root, preflight.target_tip, head)
         if not base:
             command = core.shlex.join(("git", "-C", root, "fetch", "--all"))
-            return gate.hold("review-cap", f"hold landing; run {command} and restore a unique merge base"), None, None
+            return hold_cap("post-cap-merge-base-unavailable", f"hold landing; run {command} and restore a unique merge base")
     if base and (base, head) != _reviewed_range(final):
         try:
-            if hold := core._sibling_module("orch_cap_update").patch_hold(core, a, root, repo, ref, final, base, head):
-                return gate.hold("review-cap", f"hold landing; {hold}"), None, None
+            update = core._sibling_module("orch_cap_update")
+            if blocked := update.patch_hold_detail(core, a, root, repo, ref, final, base, head):
+                reason, action = blocked
+                return hold_cap(reason, f"hold landing; {action}")
             verified = _accepted_update(core, a, preflight, policy, rounds, final, base, head)
             if verified:
                 a.base = base
@@ -759,5 +771,6 @@ def landing_recovery(core, a, preflight, policy, entries):
         except (OSError, ValueError) as exc:
             action = (str(exc) if isinstance(exc, ValueError) else
                       "restore ledger and catalog access, then run " + core._land_check_command(a))
-        return gate.hold("review-cap", f"hold landing; {action}"), None, None
+            return hold_cap("post-cap-update-blocked", f"hold landing; {action}")
+        return hold_cap("post-cap-base-update", f"hold landing; {action}")
     return None, None, final
