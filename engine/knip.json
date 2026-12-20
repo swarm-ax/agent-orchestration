@@ -7,6 +7,7 @@
     "src/state-store/entry.ts!",
     "src/session-ctx/entry.ts!",
     "src/plan-catalog/entry.ts!",
+    "src/review-pack/entry.ts!",
     "src/rule-cards/entry.ts!",
     "src/lifecycle-hook-cli.ts!",
     "tooling/guard/pre-tool-use.mjs!",
