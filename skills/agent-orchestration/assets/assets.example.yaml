@@ -189,6 +189,7 @@ preferences:
     forge_cache_ttl_seconds: 1800  # reuse forge results (0 disables caching)
     forge_batch_size: 100  # refs per repo query and maximum inclusive range length
     forge_timeout_seconds: 10  # timeout per forge query
+    issue_growth_days: 3  # consecutive complete UTC days of positive net issue inflow before advising
     nudge_timezone: UTC  # day boundary for board --nudge and all-plans tick claims
     thread_id_max_chars: 200  # maximum conversation ID length for item, routing, and batch tick
     state_prefixes:  # add local labels to the relevant group

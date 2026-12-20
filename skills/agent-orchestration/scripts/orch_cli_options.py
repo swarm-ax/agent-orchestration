@@ -466,7 +466,8 @@ def _plan_and_snapshot_options(core, n, p):
         p.add_argument("--publish", metavar="FILE", help="atomically write the JSON board to a local file")
         p.add_argument("--repo", metavar="DIR", help="checkout policy, or OWNER/REPO filter with --json (use --repo-dir for a checkout)")
         p.add_argument("--reconcile", action="store_true", help="check refs against the forge")
-        p.add_argument("--forge-repo", metavar="OWNER/REPO", help="reconcile issues and signature markers in this repository")
+        p.add_argument("--forge-repo", metavar="HOST/REPO", help="scope issue flow to a forge repository (OWNER/REPO also works for GitHub)")
+        p.add_argument("--forge-adapter", metavar="EXECUTABLE", help="JSON adapter for issue flow during reconciliation")
         p.add_argument("--ledger", metavar="FILE", help="use a local decision ledger")
         p.add_argument("--nudge", action="store_true", help="claim daily nudges for delivery by the caller")
     if n == "tick":
