@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -46,10 +46,16 @@ void test("oxlint diagnostics enforce function limits and modified switch comple
   assert.equal(diagnostics.filter((item) => /f22/u.test(item.message)).length, 1);
   assert.equal(checkLimits(diagnostics).length, 2);
   assert.match(checkLimits(diagnostics).join(), /Split the function/u);
-  const cliRoot = mkdtempSync(join(process.cwd(), "limit-fixture-"));
+  const cliRoot = mkdtempSync(join(tmpdir(), "limit-fixture-"));
+  cpSync(join(process.cwd(), "tooling"), join(cliRoot, "tooling"), { recursive: true });
+  cpSync(join(process.cwd(), "package.json"), join(cliRoot, "package.json"));
+  symlinkSync(join(process.cwd(), "node_modules"), join(cliRoot, "node_modules"));
   t.after(() => rmSync(cliRoot, { recursive: true, force: true }));
   writeFileSync(join(cliRoot, "fixture.ts"), `function tooLong() { ${"foo(); ".repeat(76)} }`);
-  const cli = spawnSync(process.execPath, ["tooling/function-limits.ts"], { encoding: "utf8" });
+  const cli = spawnSync(process.execPath, ["tooling/function-limits.ts"], {
+    cwd: cliRoot,
+    encoding: "utf8",
+  });
   assert.equal(cli.status, 1, cli.stderr);
   assert.match(cli.stderr, /fixture\.ts.*Split the function/u);
 });
@@ -71,14 +77,18 @@ void test("headroom warns only above ninety percent", (t) => {
 });
 
 void test("regex plugin detects literals and constructors", (t) => {
-  const dir = mkdtempSync(join(process.cwd(), "src/regex-fixture-"));
+  const dir = mkdtempSync(join(tmpdir(), "regex-fixture-"));
+  cpSync(join(process.cwd(), ".oxlintrc.json"), join(dir, ".oxlintrc.json"));
+  cpSync(join(process.cwd(), "tooling"), join(dir, "tooling"), { recursive: true });
+  symlinkSync(join(process.cwd(), "node_modules"), join(dir, "node_modules"));
+  mkdirSync(join(dir, "src"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = join(dir, "fixture.ts");
+  const file = join(dir, "src", "fixture.ts");
   writeFileSync(file, "export const a = /x/; export const b = new RegExp('x');\n");
   const result = spawnSync(
     process.execPath,
     ["node_modules/oxlint/bin/oxlint", "-f", "json", file],
-    { encoding: "utf8" },
+    { cwd: dir, encoding: "utf8" },
   );
   assert.equal(result.status, 1, result.stderr);
   const diagnostics = (JSON.parse(result.stdout) as { diagnostics: Array<{ code: string }> })
@@ -88,7 +98,10 @@ void test("regex plugin detects literals and constructors", (t) => {
   const clean = spawnSync(
     process.execPath,
     ["node_modules/oxlint/bin/oxlint", "-f", "json", file],
-    { encoding: "utf8" },
+    { cwd: dir, encoding: "utf8" },
   );
   assert.equal(clean.status, 0, clean.stderr);
+  const cleanDiagnostics = (JSON.parse(clean.stdout) as { diagnostics: Array<{ code: string }> })
+    .diagnostics;
+  assert.equal(cleanDiagnostics.filter((item) => item.code === "parity(no-raw-regex)").length, 0);
 });
