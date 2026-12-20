@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 ENTRY = Path(__file__).with_name("performance.py")
+WORKER_ROOT_ENV = "AO_SUITE_WORKER_ROOT"
 
 
 def run_suite(root, index, count, *, full=False):
@@ -20,6 +21,7 @@ def run_suite(root, index, count, *, full=False):
     scratch = tempfile.TemporaryDirectory(prefix="ao-suite-")
     try:
         env["TMPDIR"] = scratch.name
+        env[WORKER_ROOT_ENV] = str(Path(scratch.name).parent)
         result = subprocess.run(argv, cwd=root, capture_output=True, text=True, env=env)
     finally:
         scratch.cleanup()
@@ -32,15 +34,19 @@ def run_suite(root, index, count, *, full=False):
 
 def run_profile_workers(batches):
     argv = [sys.executable, "-I", str(ENTRY), "--suite-worker"]
+    worker_env = dict(os.environ)
+    worker_root = worker_env.pop(WORKER_ROOT_ENV, None)
 
     def run_worker(task):
         scratch, names = task
-        env = {**os.environ, "TMPDIR": scratch, "TEMP": scratch, "TMP": scratch}
+        env = {**worker_env, "TMPDIR": scratch, "TEMP": scratch, "TMP": scratch}
         return subprocess.run(argv, input=json.dumps(names), capture_output=True, text=True, env=env)
 
     with contextlib.ExitStack() as scratch_dirs:
-        tasks = [(scratch_dirs.enter_context(tempfile.TemporaryDirectory(prefix="ao-suite-worker-")), names)
-                 for names in batches]
+        tasks = [
+            (scratch_dirs.enter_context(tempfile.TemporaryDirectory(prefix="ao-w-", dir=worker_root)), names)
+            for names in batches
+        ]
         with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
             workers = list(pool.map(run_worker, tasks))
     if any(worker.returncode for worker in workers):

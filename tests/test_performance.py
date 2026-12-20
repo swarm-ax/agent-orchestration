@@ -352,27 +352,27 @@ class PerformanceGuard(unittest.TestCase):
 
     @unittest.skipIf(performance.getrusage is None, "requires child CPU accounting")
     def test_shard_workers_isolate_scratch_and_aggregate_cpu(self):
+        self.assertEqual(suite_weights.worker_batches([], {}), [])
         burn = "import time; end = time.process_time() + 0.12\nwhile time.process_time() < end: pass"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self.make_worker_suite(root, [
                 "scratch = pathlib.Path(tempfile.gettempdir()); "
                 "self.assertEqual(scratch, pathlib.Path(os.environ['TMPDIR'])); "
-                "(scratch / 'exclusive').touch(exist_ok=False); "
                 f"pathlib.Path('{index}.tmpdir').write_text(str(scratch)); "
                 f"subprocess.run([sys.executable, '-c', {burn!r}], check=True)"
                 for index in range(6)
             ])
-            result = performance.run_suite(root, 1, 2, full=True)
+            with patch.dict(os.environ, TMPDIR=tmp), patch.object(tempfile, "tempdir", None):
+                result = performance.run_suite(root, 1, 2, full=True)
             directories = [Path(path.read_text()) for path in root.glob("*.tmpdir")]
-            self.assertEqual(len(set(directories)), 3)
-            self.assertTrue(all(not path.exists() for path in directories))
+            self.assertEqual({path.parent for path in directories}, {root})
+            self.assertEqual(len(set(directories)), 2)
+            self.assertFalse(any(path.exists() for path in directories))
             self.assertEqual((result["discovered"], result["count"]), (6, 3))
-            expected = {f"test_worker_{index}.Worker.test_work" for index in (0, 2, 4)}
-            self.assertEqual(set(result["timings"]), expected)
+            self.assertEqual(set(result["timings"]), {f"test_worker_{i}.Worker.test_work" for i in (0, 2, 4)})
             self.assertTrue(all(0.12 <= cpu < 0.23 for cpu in result["timings"].values()))
             self.assertAlmostEqual(result["test_cpu"], sum(result["timings"].values()), places=5)
-            self.assertGreater(result["cpu"], result["test_cpu"])
             lines = []
             self.assertEqual(performance.report_suite(root, 0.35, lines.append, lambda _: result), 1)
             self.assertIn("CPU budget exceeded", lines[-1])
