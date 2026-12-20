@@ -6,6 +6,7 @@
     "src/index-store/fixture.ts",
     "src/state-store/entry.ts!",
     "src/selection/entry.ts!",
+    "src/routing/entry.ts!",
     "src/session-ctx/entry.ts!",
     "src/plan-catalog/entry.ts!",
     "src/review-pack/entry.ts!",
