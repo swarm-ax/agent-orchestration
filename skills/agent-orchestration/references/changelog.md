@@ -1,5 +1,18 @@
 # Orchestrator changelog
 
+## 0.118.0
+
+- Clarify retrospective privacy and untrusted issue handling.
+- Report capability quarantines in model evidence views and compare versioned discovery snapshots offline (Part of #541).
+- Add zero-token harness lifecycle hook receiver (`engine/src/lifecycle-events.ts`, `engine/src/lifecycle-sanitize.ts`, `engine/src/lifecycle-hook-cli.ts`) emitting closed `reason_category` + deterministic 16-hex `reason_hash` (zero raw free-form error text), with `AO_HOOKS=0` kill switch, byte-bounded chunked stdin reading, and fail-open snapshot fallback (read-only lifecycle projection replay lands in follow-up slice 1b).
+- Reduce test suite CPU by running repeated orchestration commands in process while retaining command-line smoke coverage.
+- Skip advisory gate replay when only recognized unrelated files have changed.
+- Narrow pull request unit selection for engine, configuration, and release fragment changes.
+- Group Ruff-dependent unit cases on the first shard so CI installs Ruff once.
+- Run Linux native CI cross-builds concurrently, reuse host coverage for identical inputs, and cache build dependencies.
+- Run process tests concurrently and use portable temporary directories for daemon fixtures.
+- Reduce redundant TypeScript workflow runs and reuse the pnpm store on trusted events.
+
 ## 0.117.0
 
 - Retire Intel macOS native builds and npm packages. macOS releases target Apple silicon.
