@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -8,7 +17,7 @@ import { fileURLToPath } from "node:url";
 const engine = fileURLToPath(new URL("../../", import.meta.url));
 const oxlint = join(engine, "node_modules/oxlint/bin/oxlint");
 void test("timing rules, aliases and the behaviour scenario", (t) => {
-  const dir = mkdtempSync(join(engine, "timing-fixtures-"));
+  const dir = mkdtempSync(join(tmpdir(), "timing-fixtures-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const files: string[] = [];
   const add = (name: string, source: string) => {
@@ -95,8 +104,11 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
 }
 
 void test("exemptions suppress only matching findings and warn when invalid or stale", (t) => {
-  const dir = mkdtempSync(join(engine, "timing-exempt-"));
-  const root = join(engine, "tooling/test-timing/exemptions");
+  const dir = mkdtempSync(join(tmpdir(), "timing-exempt-"));
+  cpSync(join(engine, "tooling"), join(dir, "tooling"), { recursive: true });
+  cpSync(join(engine, "package.json"), join(dir, "package.json"));
+  symlinkSync(join(engine, "node_modules"), join(dir, "node_modules"));
+  const root = join(dir, "tooling/test-timing/exemptions");
   mkdirSync(root, { recursive: true });
   const fragments = mkdtempSync(join(root, "test-"));
   t.after(() => {
@@ -108,7 +120,7 @@ void test("exemptions suppress only matching findings and warn when invalid or s
   writeFileSync(exempt, "setTimeout(() => {}, 10);\n");
   writeFileSync(unmatched, "setTimeout(() => {}, 10);\n");
   const item = {
-    path: relative(engine, exempt),
+    path: relative(dir, exempt),
     rule: "no-real-time-sleeps",
     line: 1,
     request: "EX-1",
@@ -117,7 +129,7 @@ void test("exemptions suppress only matching findings and warn when invalid or s
   writeFileSync(join(fragments, "stale.json"), JSON.stringify({ ...item, line: 2 }));
   writeFileSync(join(fragments, "invalid.json"), "{}");
   const result = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
-    cwd: engine,
+    cwd: dir,
     encoding: "utf8",
   });
   assert.equal(result.status, 0, result.stderr);

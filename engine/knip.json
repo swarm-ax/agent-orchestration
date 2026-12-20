@@ -9,6 +9,7 @@
     "src/plan-catalog/entry.ts!",
     "src/review-pack/entry.ts!",
     "src/pipe/entry.ts!",
+    "src/singleflight/entry.ts!",
     "src/rule-cards/entry.ts!",
     "src/lifecycle-hook-cli.ts!",
     "tooling/guard/pre-tool-use.mjs!",

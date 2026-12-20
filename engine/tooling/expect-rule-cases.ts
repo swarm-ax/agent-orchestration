@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,11 +12,11 @@ type Diagnostic = { filename: string; code: string };
 
 const engine = fileURLToPath(new URL("../", import.meta.url));
 
-function lint(paths: string[], status: number, config: string): Map<string, string[]> {
+function lint(paths: string[], status: number, config: string, cwd: string): Map<string, string[]> {
   const result = spawnSync(
     process.execPath,
     ["node_modules/oxlint/bin/oxlint", "-c", config, "--deny-warnings", "-f", "json", ...paths],
-    { cwd: engine, encoding: "utf8" },
+    { cwd, encoding: "utf8" },
   );
   if (result.error) throw result.error;
   assert.equal(result.status, status, result.stdout + result.stderr);
@@ -30,18 +31,25 @@ function lint(paths: string[], status: number, config: string): Map<string, stri
 }
 
 export function expectRuleCases(t: TestContext, rules: RuleCases, config = ".oxlintrc.json"): void {
-  const root = mkdtempSync(join(engine, "src", "rule-probe-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspace = mkdtempSync(join(tmpdir(), "rule-probe-"));
+  cpSync(join(engine, "tooling"), join(workspace, "tooling"), { recursive: true });
+  cpSync(join(engine, ".oxlintrc.json"), join(workspace, ".oxlintrc.json"));
+  symlinkSync(join(engine, "node_modules"), join(workspace, "node_modules"));
+  cpSync(join(engine, "package.json"), join(workspace, "package.json"));
+  cpSync(join(engine, "tsconfig.json"), join(workspace, "tsconfig.json"));
+  cpSync(join(engine, "src"), join(workspace, "src"), { recursive: true });
+  const root = join(workspace, "src", "rule-probe");
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
   const writeFixture = ({ files, reportedIn }: Fixture, dir: string) => {
     const paths = Object.entries(files).map(([name, source]) => {
       const file = join(dir, name);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, source);
-      return relative(engine, file);
+      return relative(workspace, file);
     });
     return {
       paths,
-      target: relative(engine, join(dir, reportedIn ?? Object.keys(files)[0] ?? "")),
+      target: relative(workspace, join(dir, reportedIn ?? Object.keys(files)[0] ?? "")),
     };
   };
   const valid: string[] = [];
@@ -59,8 +67,8 @@ export function expectRuleCases(t: TestContext, rules: RuleCases, config = ".oxl
       expected.push({ code, file: target });
     }
   }
-  assert.equal(lint(valid, 0, config).size, 0);
-  const findings = lint(invalid, 1, config);
+  assert.equal(lint(valid, 0, config, workspace).size, 0);
+  const findings = lint(invalid, 1, config, workspace);
   for (const { code, file } of expected) {
     const codes = findings.get(file) ?? [];
     assert.ok(codes.includes(code), `${file}: expected ${code}; got ${codes.join(", ")}`);
