@@ -94,7 +94,7 @@ class PackCases:
         return lines
 
     def test_check(self):
-        self.assertEqual(len(self.invoke("check")), 7)
+        self.assertEqual(len(self.invoke("check")), len(self.names))
         self.assertFalse(self.reads or self.writes)
 
     def test_partial_failure(self):
@@ -108,7 +108,7 @@ class PackCases:
         for self.failure in ("E401", "E403", "E404", "ENEEDAUTH"):
             self.assertIn("--renew-trust", self.invoke(expected=1)[0])
         self.fail_at = None
-        self.assertEqual(len(self.invoke()), 7)
+        self.assertEqual(len(self.invoke()), len(self.names))
         self.assertCountEqual(self.writes, self.names)
 
     def test_stored_before_error(self):
@@ -124,15 +124,15 @@ class PackCases:
             self.registry[self.names[-1]] = self.record("wrong")
             self.assertIn("integrity mismatch", self.invoke("verify", 1)[-1])
             self.registry = {name: self.record(name) for name in self.names}
-            self.assertEqual(len(self.invoke("verify")), 7)
+            self.assertEqual(len(self.invoke("verify")), len(self.names))
             lock.assert_not_called()
             self.assertFalse(self.writes)
 
     def test_resume(self):
         self.registry[self.names[0]] = self.record(self.names[0])
-        self.assertEqual(len(self.invoke()), 7)
+        self.assertEqual(len(self.invoke()), len(self.names))
         self.assertCountEqual(self.writes, self.names[1:])
-        self.assertCountEqual(self.reads[-7:], self.names)
+        self.assertCountEqual(self.reads[-len(self.names):], self.names)
         self.writes.clear()
         self.invoke()
         self.assertFalse(self.writes)

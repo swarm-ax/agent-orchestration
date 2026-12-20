@@ -62,7 +62,7 @@ native linker is missing. Use `pnpm setup:cross` and put Zig 0.16.0 on `PATH`
 before replacing `native` with a cross target:
 
 - `linux-x64-gnu`, `linux-x64-musl`, `linux-arm64-gnu`, `linux-arm64-musl`
-- `darwin-arm64`, `darwin-x64`
+- `darwin-arm64`
 
 Keep the compiler and cross-runtime packs on the same version. The build
 isolates compiler state and uses a disposable Zig cache by default. Set
