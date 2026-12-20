@@ -619,6 +619,75 @@ class DirtyManifestBindingTests(RetroWorkspace):
         self.assertEqual(rc, 0, out)
         self.assertIn("action: land now", out)
 
+    def test_leading_colon_dir_with_fifo_not_masked_by_non_colon_ignore_rule(self):
+        for label, gitignore in (("sub_bare", "sub\n"), ("sub_slash", "sub/\n")):
+            with self.subTest(rule=label):
+                self.ledger.unlink(missing_ok=True)
+                self.git("reset", "--hard", self.head, cwd=self.repo)
+                (self.repo / ".gitignore").write_text(gitignore, encoding="utf-8")
+                self.git("add", ".gitignore", cwd=self.repo)
+                colon_dir = self.repo / ":sub"
+                colon_dir.mkdir(exist_ok=True)
+                fifo = colon_dir / "f"
+                os.mkfifo(fifo)
+                try:
+                    (self.repo / "app.txt").write_text(f"edited-{label}\n", encoding="utf-8")
+                    rc, out = self.review(f"r-colon-{label}")
+                    self.assertEqual(rc, 0, out)
+                    row = next(r for r in self.rows() if r["event"] == "review-round")
+                    self.assertTrue(row["dirty"])
+                    self.assertNotIn("candidate_manifest_sha256", row)
+                finally:
+                    fifo.unlink(missing_ok=True)
+                    colon_dir.rmdir()
+                self.git("commit", "-am", "tested", cwd=self.repo)
+                rc, out = self.land("--base", self.base)
+                self.assertEqual(rc, 3, out)
+                self.assertNotIn("land now", out)
+
+    def test_leading_colon_dir_truly_ignored_prunes_cleanly(self):
+        self.git("reset", "--hard", self.head, cwd=self.repo)
+        (self.repo / ".gitignore").write_text(":sub\n", encoding="utf-8")
+        self.git("add", ".gitignore", cwd=self.repo)
+        colon_dir = self.repo / ":sub"
+        colon_dir.mkdir(exist_ok=True)
+        fifo = colon_dir / "f"
+        os.mkfifo(fifo)
+        try:
+            (self.repo / "app.txt").write_text("edited-colon-ignored\n", encoding="utf-8")
+            rc, out = self.review("r-colon-ignored")
+            self.assertEqual(rc, 0, out)
+            row = next(r for r in self.rows() if r["event"] == "review-round")
+            self.assertTrue(manifest.valid_digest(row.get("candidate_manifest_sha256")))
+        finally:
+            fifo.unlink(missing_ok=True)
+            colon_dir.rmdir()
+        self.git("commit", "-am", "tested", cwd=self.repo)
+        rc, out = self.land("--base", self.base)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: land now", out)
+
+    def test_ignored_paths_handles_standard_and_negated_rules_and_rejects_ambiguous_output(self):
+        (self.repo / ".gitignore").write_text(".venv/\nnode_modules/\nsub/*\n!sub/f\n", encoding="utf-8")
+        for name in (".venv", "node_modules", "sub"):
+            (self.repo / name).mkdir(exist_ok=True)
+        self.assertEqual(
+            manifest._ignored_paths(self.repo, [b".venv", b"node_modules", b"sub", b"sub/f"]),
+            {b".venv", b"node_modules"},
+        )
+        fake = subprocess.CompletedProcess([], 0, stdout=b"sub\0", stderr=b"")
+        with mock.patch.object(manifest.subprocess, "run", return_value=fake):
+            with self.assertRaises(manifest.ManifestError):
+                manifest._ignored_paths(self.repo, [b"sub"])
+        fake_unexpected = subprocess.CompletedProcess([], 0, stdout=b"./other\0", stderr=b"")
+        with mock.patch.object(manifest.subprocess, "run", return_value=fake_unexpected):
+            with self.assertRaises(manifest.ManifestError):
+                manifest._ignored_paths(self.repo, [b"sub"])
+        fake_unterminated = subprocess.CompletedProcess([], 0, stdout=b"./sub", stderr=b"")
+        with mock.patch.object(manifest.subprocess, "run", return_value=fake_unterminated):
+            with self.assertRaises(manifest.ManifestError):
+                manifest._ignored_paths(self.repo, [b"sub"])
+
 
 class ManifestReceiptPolicyTests(ReceiptFixture, unittest.TestCase):
     def test_binding_preserves_scope_and_cross_family_requirements(self):

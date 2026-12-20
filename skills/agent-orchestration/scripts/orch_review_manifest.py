@@ -74,12 +74,19 @@ def _tracked_index_paths(root):
 def _ignored_paths(root, rel_paths):
     if not rel_paths:
         return set()
+    prefixed = []
+    expected = set()
+    for path in rel_paths:
+        if not path or path.startswith((b"/", b"./")) or b"\0" in path:
+            raise ManifestError("ambiguous path passed to git check-ignore")
+        prefixed.append(b"./" + path)
+        expected.add(path)
     try:
         proc = subprocess.run(
             ["git", "--no-replace-objects", "check-ignore", "--no-index", "--stdin", "-z"],
             cwd=root,
             env=_git_env(),
-            input=b"\0".join(rel_paths) + b"\0",
+            input=b"\0".join(prefixed) + b"\0",
             capture_output=True,
         )
     except OSError as exc:
@@ -88,7 +95,17 @@ def _ignored_paths(root, rel_paths):
         raise ManifestError("git check-ignore reported an error")
     if proc.returncode == 1 or not proc.stdout:
         return set()
-    return set(proc.stdout.removesuffix(b"\0").split(b"\0"))
+    if not proc.stdout.endswith(b"\0"):
+        raise ManifestError("incomplete git check-ignore output")
+    ignored = set()
+    for entry in proc.stdout[:-1].split(b"\0"):
+        if not entry.startswith(b"./"):
+            raise ManifestError("unexpected git check-ignore output")
+        unprefixed = entry[2:]
+        if unprefixed not in expected:
+            raise ManifestError("unexpected git check-ignore output")
+        ignored.add(unprefixed)
+    return ignored
 
 
 def _scan_untracked_hazards(root, root_bytes, tracked_paths):
