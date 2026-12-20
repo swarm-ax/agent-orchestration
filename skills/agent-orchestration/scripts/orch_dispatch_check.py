@@ -387,10 +387,16 @@ def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo
                 row["exact_run"] = True
         if binding and binding["executed"] is not None:
             row["executed_model"] = binding["executed"]
+    dedup_keys = tuple(key for key in row if key != "ts") if request else ()
+    if harness := _dispatch_value(gate_inputs["harness"]):
+        row["harness"] = harness
+    # Attribute failures to the requested route, even when a different provider answered.
+    provider = gate_inputs["expected"]["provider"]
+    row.update(provider=provider, provider_instance=provider)
     retry = "restore ledger access and rerun the same check"
     recorded = True
     try:
-        core._append_ledger(a.ledger or core.def_ledger(ap), row, tuple(key for key in row if key != "ts") if request else ())
+        core._append_ledger(a.ledger or core.def_ledger(ap), row, dedup_keys)
     except (OSError, UnicodeError):
         recorded = False
     if result == "mismatch":
