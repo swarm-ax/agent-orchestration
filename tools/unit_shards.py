@@ -25,6 +25,7 @@ SHARED = {
     ".github/workflows/validate.yml",
     "tools/ci_weights.py",
     "tools/performance.py",
+    "tools/performance_workers.py",
     "tools/repo.py",
     "tools/repo_common.py",
     suite_weights.SUITE_WEIGHTS,
