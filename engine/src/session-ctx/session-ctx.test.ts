@@ -3,6 +3,7 @@ import {
   chmodSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -218,6 +219,28 @@ void test("file-store recovers stale locks while preserving live and fresh locks
   utimesSync(lockPath, past, past);
   assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 1);
   assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
+  assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".reclaim")).length, 0);
+
+  bindContext(storeDir, item);
+  const reclaimPath = `${lockPath}.reclaim`;
+  writeFileSync(lockPath, `${findDeadPid()}\n`, { mode: 0o600 });
+  const staleIno = statSync(lockPath, { bigint: true }).ino;
+  writeFileSync(reclaimPath, `${process.pid}\n`, { mode: 0o600 });
+  assert.throws(() => bindContext(storeDir, item), SessionContextError);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 0);
+  assert.equal(statSync(lockPath, { bigint: true }).ino, staleIno);
+  const replacementTmp = join(storeDir, "replacement.lock");
+  writeFileSync(replacementTmp, `${process.pid}\n`, { mode: 0o600 });
+  renameSync(replacementTmp, lockPath);
+  const freshIno = statSync(lockPath, { bigint: true }).ino;
+  assert.notEqual(freshIno, staleIno);
+  assert.throws(() => bindContext(storeDir, item), SessionContextError);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 0);
+  assert.equal(statSync(lockPath, { bigint: true }).ino, freshIno);
+  unlinkSync(reclaimPath);
+  assert.throws(() => bindContext(storeDir, item), SessionContextError);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 0);
+  assert.equal(statSync(lockPath, { bigint: true }).ino, freshIno);
 });
 
 void test("file-store rejects symlinks, loose permissions, and mismatched sessionId", (t) => {

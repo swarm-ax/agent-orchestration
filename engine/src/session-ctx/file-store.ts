@@ -135,65 +135,99 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-function isLockStale(lockPath: string): boolean {
-  const stat = lstatOrNull(lockPath);
-  if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return false;
+type LockHandle = { readonly path: string; readonly dev: bigint; readonly ino: bigint };
+
+function lstatIdentity(path: string): LockHandle | null {
+  try {
+    const stat = lstatSync(path, { bigint: true });
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+    return { path, dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    if (errnoCode(error) === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function sameIdentity(left: LockHandle, right: LockHandle): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+function releaseLock(lock: LockHandle): void {
+  const current = lstatIdentity(lock.path);
+  if (current !== null && sameIdentity(current, lock)) unlinkQuietly(lock.path);
+}
+
+function inspectStaleLock(lockPath: string): LockHandle | null {
+  const seen = lstatIdentity(lockPath);
+  if (seen === null) return null;
   let fd: number | undefined;
   try {
     fd = openSync(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
-    const fstat = fstatSync(fd);
-    if (!fstat.isFile()) return false;
-    if (fstat.size <= MAX_LOCK_BYTES) {
+    const fstat = fstatSync(fd, { bigint: true });
+    if (!fstat.isFile() || fstat.dev !== seen.dev || fstat.ino !== seen.ino) return null;
+    if (fstat.size <= BigInt(MAX_LOCK_BYTES)) {
       const pid = parseLockPid(readFileSync(fd, "utf8"));
-      if (pid !== null) return !isProcessAlive(pid);
+      if (pid !== null) return isProcessAlive(pid) ? null : seen;
     }
-    return Date.now() - fstat.mtimeMs > STALE_LOCK_MS;
+    return Date.now() - Number(fstat.mtimeMs) > STALE_LOCK_MS ? seen : null;
   } catch {
-    return false;
+    return null;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
 }
 
-function openLockExclusive(lockPath: string): string | null {
+function openLockExclusive(lockPath: string): LockHandle | null {
   let fd: number | undefined;
+  let created: LockHandle | undefined;
   try {
     fd = openSync(
       lockPath,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
       FILE_MODE,
     );
+    const stat = fstatSync(fd, { bigint: true });
+    created = { path: lockPath, dev: stat.dev, ino: stat.ino };
     writeFileSync(fd, `${process.pid}\n`, "utf8");
     closeSync(fd);
     fd = undefined;
-    return lockPath;
+    return created;
   } catch (error) {
     if (fd !== undefined) {
       closeSync(fd);
-      unlinkQuietly(lockPath);
+      if (created !== undefined) releaseLock(created);
     }
     if (errnoCode(error) === "EEXIST") return null;
     throw error;
   }
 }
 
-function tryAcquireLock(target: string): string | null {
+function tryAcquireLock(target: string): LockHandle | null {
   const lockPath = `${target}.lock`;
   const acquired = openLockExclusive(lockPath);
   if (acquired !== null) return acquired;
-  if (!isLockStale(lockPath)) return null;
-  unlinkQuietly(lockPath);
+  const stale = inspectStaleLock(lockPath);
+  if (stale === null) return null;
+  const reclaim = openLockExclusive(`${lockPath}.reclaim`);
+  if (reclaim === null) return null;
+  try {
+    const current = inspectStaleLock(lockPath);
+    if (current === null || !sameIdentity(current, stale)) return null;
+    unlinkQuietly(lockPath);
+  } finally {
+    releaseLock(reclaim);
+  }
   return openLockExclusive(lockPath);
 }
 
 function withSessionLock<T>(target: string, fn: () => T): T {
-  const lockPath = tryAcquireLock(target);
-  if (lockPath === null)
+  const lock = tryAcquireLock(target);
+  if (lock === null)
     throw new SessionContextError(`Context file is locked by another operation: ${target}`);
   try {
     return fn();
   } finally {
-    unlinkQuietly(lockPath);
+    releaseLock(lock);
   }
 }
 
@@ -261,8 +295,8 @@ export function clearContext(dir: string, sessionId: string): boolean {
 }
 
 function pruneSingleEntry(entryPath: string, safeNow: number): boolean {
-  const lockPath = tryAcquireLock(entryPath);
-  if (lockPath === null) return false;
+  const lock = tryAcquireLock(entryPath);
+  if (lock === null) return false;
   try {
     const stat = lstatOrNull(entryPath);
     if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return false;
@@ -276,7 +310,7 @@ function pruneSingleEntry(entryPath: string, safeNow: number): boolean {
     unlinkQuietly(entryPath);
     return true;
   } finally {
-    unlinkQuietly(lockPath);
+    releaseLock(lock);
   }
 }
 
