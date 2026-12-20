@@ -1,0 +1,229 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+
+import { runToolsCli } from "./tools-cli.ts";
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "orch-tools-cli-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return {
+    root,
+    write: (name: string, contents: string) => {
+      const path = join(root, name);
+      writeFileSync(path, contents);
+      return path;
+    },
+  };
+}
+
+function capture(t: TestContext) {
+  const stdout = t.mock.method(console, "log", () => {});
+  const stderr = t.mock.method(console, "error", () => {});
+  return (command: Parameters<typeof runToolsCli>[0], ...args: string[]) => {
+    stdout.mock.resetCalls();
+    stderr.mock.resetCalls();
+    const status = runToolsCli(command, args);
+    return {
+      status,
+      stdout: stdout.mock.calls.map((call) => call.arguments.join(" ")).join("\n"),
+      stderr: stderr.mock.calls.map((call) => call.arguments.join(" ")).join("\n"),
+    };
+  };
+}
+
+void test("rule compiles Markdown cards and filters by harness and branch", (t) => {
+  const { root, write } = fixture(t);
+  write(
+    "cards.md",
+    "# Cards\n\n## Topic\nGeneral rule.\n\n## Special\n<!-- orch:card topic=topic harness=engine branch=main -->\nSpecific rule.\n",
+  );
+  const run = capture(t);
+  const result = run(
+    "rule",
+    "topic",
+    "--refs-dir",
+    root,
+    "--harness",
+    "engine",
+    "--branch",
+    "main",
+    "--json",
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const cards = JSON.parse(result.stdout) as { body: string }[];
+  assert.equal(cards[0]?.body, "Specific rule.");
+  assert.ok(run("rule", "topic", "--refs-dir", root).stdout.includes("General rule."));
+  assert.equal(run("rule", "missing", "--refs-dir", root, "--json").stdout, "[]");
+});
+
+void test("rule diff-version reads the requested interval and rejects malformed SemVer", (t) => {
+  const { write } = fixture(t);
+  const changelog = write(
+    "changes.md",
+    "# Changes\n\n## 1.1.0\n- New rule\n\n## 1.0.0\n- Old rule\n",
+  );
+  const run = capture(t);
+  const result = run("rule", "diff-version", "1.0.0..1.1.0", "--changelog", changelog, "--json");
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.includes("New rule"));
+  assert.ok(!result.stdout.includes("Old rule"));
+  for (const range of ["1.0.0...1.1.0", "1.1.0..1.0.0", "latest", "v1..2.0.0"]) {
+    const invalid = run("rule", "diff-version", range, "--changelog", changelog);
+    assert.equal(invalid.status, 2);
+    assert.ok(invalid.stderr.includes("action: see rule diff-version --help"));
+  }
+});
+
+function patch(added: string): string {
+  return [
+    "diff --git a/src/file.ts b/src/file.ts",
+    "--- a/src/file.ts",
+    "+++ b/src/file.ts",
+    "@@ -1 +1,2 @@",
+    " const original = 1;",
+    "+" + added,
+    "",
+  ].join("\n");
+}
+
+void test("review-pack reports sieve outcomes and attaches a pack with repeated high-risk globs", (t) => {
+  const { write } = fixture(t);
+  const run = capture(t);
+  const clean = write("clean.diff", patch("export const added = 2;"));
+  const range = write("range.diff", "1:  abc1234 = 1:  def5678 prior change\n");
+  const result = run(
+    "review-pack",
+    "--diff",
+    clean,
+    "--high-risk",
+    "other/**",
+    "--high-risk",
+    "src/**",
+    "--range-diff",
+    range,
+    "--json",
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const { sieve, pack } = JSON.parse(result.stdout) as {
+    sieve: { pass: boolean };
+    pack: { summary: { highRisk: number }; coverage: unknown[] };
+  };
+  assert.equal(sieve.pass, true);
+  assert.equal(pack.summary.highRisk, 1);
+  assert.equal(pack.coverage.length, 1);
+  const blocked = run(
+    "review-pack",
+    "--diff",
+    write("debug.diff", patch("debugger;")),
+    "--sieve-only",
+    "--json",
+  );
+  assert.equal(blocked.status, 1, blocked.stderr);
+  const findings = JSON.parse(blocked.stdout) as {
+    pass: boolean;
+    blockers: { line: number; file: string }[];
+  };
+  assert.equal(findings.pass, false);
+  assert.equal(findings.blockers[0]?.file, "src/file.ts");
+  assert.equal(findings.blockers[0].line, 2);
+  const empty = run("review-pack", "--diff", write("empty.diff", ""), "--sieve-only", "--json");
+  assert.equal(empty.status, 1, empty.stderr);
+  assert.ok(empty.stdout.includes("empty-diff"));
+});
+
+void test("review-pack handles quoted paths and hunk lines that resemble file headers", (t) => {
+  const { write } = fixture(t);
+  const run = capture(t);
+  const diff = write(
+    "quoted.diff",
+    [
+      'diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"',
+      '--- "a/src/caf\\303\\251.ts"',
+      '+++ "b/src/caf\\303\\251.ts"',
+      "@@ -1 +1,2 @@",
+      "--- previous",
+      "+++ next",
+      "+debugger;",
+      "",
+    ].join("\n"),
+  );
+  const result = run("review-pack", "--diff", diff, "--sieve-only", "--json");
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stdout.includes("src/café.ts"));
+});
+
+void test("pipe prints the validated template order and refuses execution", (t) => {
+  const { write } = fixture(t);
+  const run = capture(t);
+  const result = run(
+    "pipe",
+    "@post-impl",
+    "--params",
+    '{"repo":"example"}',
+    "--idempotency-key",
+    "abc",
+    "--max-output-bytes",
+    "2048",
+    "--dry-run",
+    "--json",
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const plan = JSON.parse(result.stdout) as {
+    template: string;
+    idempotencyKey: string;
+    steps: { id: string }[];
+  };
+  assert.equal(plan.template, "@post-impl");
+  assert.equal(plan.idempotencyKey, "abc");
+  assert.deepEqual(
+    plan.steps.map(({ id }) => id),
+    ["handback", "failure", "scope", "select", "pack"],
+  );
+  const refused = run("pipe", "@post-impl");
+  assert.equal(refused.status, 2);
+  assert.ok(refused.stderr.includes("rerun with --dry-run"));
+  assert.equal(run("pipe", "@post-impl", "--dry-run", "--max-output-bytes", "2").status, 2);
+  const local = write(
+    "local.json",
+    '{"steps":[{"id":"later","operation":"next","after":["first"]},{"id":"first","operation":"start"}]}',
+  );
+  const localPlan = run("pipe", local, "--dry-run");
+  assert.equal(localPlan.status, 0, localPlan.stderr);
+  assert.ok(localPlan.stdout.indexOf("first") < localPlan.stdout.indexOf("later"));
+  for (const invalid of [
+    "null",
+    '{"steps":[{"id":"x"}]}',
+    '{"steps":[{"id":"x","operation":"read","after":"y"}]}',
+    '{"steps":[{"id":"x","operation":"read","after":["x"]}]}',
+  ]) {
+    assert.equal(run("pipe", write("invalid.json", invalid), "--dry-run").status, 2);
+  }
+});
+
+void test("invalid flags, missing operands and unsafe file inputs exit 2", (t) => {
+  const { root, write } = fixture(t);
+  const run = capture(t);
+  const alias = join(root, "linked.diff");
+  symlinkSync(write("target.diff", patch("export const added = 2;")), alias);
+  for (const result of [
+    run("rule"),
+    run("rule", "topic", "--harness"),
+    run("rule", "topic", "--unknown"),
+    run("rule", "topic", "--max-tokens", "1.5"),
+    run("review-pack"),
+    run("review-pack", "--base", "deadbee"),
+    run("review-pack", "--base", "HEAD", "--head", "deadbee"),
+    run("review-pack", "--diff", alias),
+    run("review-pack", "--diff", root),
+    run("pipe", "--dry-run"),
+    run("pipe", "@post-impl", "--dry-run", "--params", "[]"),
+  ]) {
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.includes("action: see"));
+  }
+});

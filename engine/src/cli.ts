@@ -14,6 +14,10 @@ async function nodeMain(): Promise<number | undefined> {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
+  if (command === "rule" || command === "review-pack" || command === "pipe") {
+    const { runToolsCli } = await import("./tools-cli.ts");
+    return runToolsCli(command, args);
+  }
   if (command === "daemon") {
     if (process.env.AO_NO_DAEMON === "1") return 0;
     try {
