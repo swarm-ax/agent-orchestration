@@ -48,6 +48,9 @@ def ref_rows(core, path, ref, names, repo_dir, events, *, strict=False):
             if any(isinstance(value := row.get(field), str) and value in present for field in fields) and isinstance(row.get("repo"), str):
                 names.add(core._repo_key(row["repo"]))
     core._refs.checkout_names(names)
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "checkout", rows, path=path, ref=ref, repo_dir=repo_dir,
+    )
     return rows
 
 
@@ -121,4 +124,7 @@ def checkout_identity(core, repo_dir, *, base_tip, aliases, include_inferred=Fal
         if common and common.returncode == 0:
             path = os.path.realpath(os.path.join(repo_dir, common.stdout.strip()))
             infer(os.path.dirname(path) if os.path.basename(path).startswith(".") else path)
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "checkout_identity", active_allow=bool(names), repo_dir=repo_dir,
+    )
     return names

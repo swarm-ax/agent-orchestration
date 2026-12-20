@@ -56,8 +56,11 @@ def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None):
     commits = original.keys() | current.keys()
     scope = core._sibling_module("orch_scope")
     cap = core._sibling_module("orch_review_cap")
-    rows = scope._scope_receipts(core, path, repo, ref, aliases, legacy=False, ref_key=cap.cap_ref_key,
-                                 events=("implementation", "review-round", "select", "complete", "self-review"))
+    rows = list(scope._scope_receipts(core, path, repo, ref, aliases, legacy=False, ref_key=cap.cap_ref_key,
+                                      events=("implementation", "review-round", "select", "complete", "self-review")))
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "cap_update", rows, path=path, repo=repo, ref=ref, repo_dir=root,
+    )
     models = {final["implementer"]}
     scoped = {}
     for row in rows:

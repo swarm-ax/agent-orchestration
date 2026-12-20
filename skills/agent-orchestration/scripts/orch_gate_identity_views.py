@@ -10,7 +10,7 @@ FAILED_COMPONENTS = frozenset((
     "legacy_item_refs", "linked_issue", "live_links", "live_preflight", "local_id",
     "none", "numbering_domain", "path", "plan_ref_switch", "pr_target",
     "prefix", "project", "range", "repo_transfers", "repository",
-    "review", "route", "shorthand", "unknown",
+    "review", "route", "shadow_observer", "shorthand", "unknown",
 ))
 MISMATCH_DECISIONS = frozenset((
     "distinct", "missing_project", "no_candidate", "outside_no_locality", "same",
@@ -35,19 +35,27 @@ MISMATCH_REASONS = frozenset((
     "obligation", "ok", "outside_no_locality", "owner_edge_unresolved", "pin", "possible_blocker",
     "possible_spend_at_limit", "project_mismatch", "r25_two_remote_exception", "range_drift", "range_mismatch",
     "rangeless_denial_only", "refsw_collision", "repo_mismatch", "same", "same_path", "scope_digest_mismatch",
-    "self_link", "shadow_mismatch", "split_opposite_kinds", "stacked_child", "stale_file", "target_drift",
+    "self_link", "shadow_error", "shadow_mismatch", "split_opposite_kinds", "stacked_child", "stale_file", "target_drift",
     "target_mismatch", "truncated_prefix_denial", "unknown", "unlike_labels_no_locality", "unrelated_projects",
     "unresolved_contradictory", "unresolved_label_conflict", "unresolved_missing_proof", "unresolved_move_hold",
     "unvalidated_output", "unverified_ref", "unverified_remote", "unverified_target", "verified",
     "verified_linked_issue", "verified_owner_edge", "verified_plan_binding", "verified_transfer", "wrong_project",
 ))
 MISMATCH_READERS = frozenset((
-    "cap", "count_view", "dispatch", "kind", "land-check", "land_check",
+    "attempt", "attempt_rows", "attestation", "author", "binding", "cap", "cap-update",
+    "cap_decide", "cap_update", "checkout", "checkout_identity", "containment",
+    "count_view", "dispatch", "dispatch_hold", "escalation", "exception",
+    "finding_total", "gate_core", "kind", "land-check", "land_check",
+    "landing_adapter", "landing_followups", "landing_once", "landing_preflight",
+    "landing_recovery", "landing_repo_identity", "landing_rows", "launch",
     "legacy_item_refs", "linked_issue", "linked_issue_recheck", "matrix",
-    "orch_gate_identity_scope", "orch_gate_identity_views", "orch_identity_scope_io",
-    "owner_legacy_ref", "permission_view", "plan_ref_switch", "review-cap",
-    "review-round", "review_cap", "review_round", "rounds", "scope",
-    "scope_boundary", "select", "unknown",
+    "merge_review", "moved", "one_call_evidence", "orch_gate_identity_scope",
+    "orch_gate_identity_views", "orch_identity_scope_io", "owner_legacy_ref",
+    "peers", "permission_view", "plan_ref_switch", "queue_receipt",
+    "range_evidence", "repo_transfers", "review-cap", "review-round",
+    "review_cap", "review_reporting", "review_round", "rounds", "scope",
+    "scope_boundary", "select", "selected-review", "selection_history",
+    "selection_receipts", "self-review", "unknown", "validate_new_round",
 ))
 _HEX_CHARS = frozenset("0123456789abcdefABCDEF")
 _SUMMARY_FALLBACKS = frozenset(("unknown_diagnostic", "redacted"))
@@ -405,6 +413,14 @@ def _merge_slot_group(slots: list[dict]) -> dict:
 
 
 def _dedup_review_slots(snapshot, *, runs_mod, eval_legacy) -> tuple[tuple[DedupSlot, ...], tuple[str, ...], tuple[str, ...], frozenset[str], bool]:
+    """Deduplicate review-round rows in ledger order while preserving unresolved taint.
+
+    Conservative bound for indirect uncertain links: given A (SAME, r1), U (uncertain, r2
+    amending A), and W (uncertain, r3 amending U), U attaches directly to A's proven slot
+    (tainting A) without registering U's digest in the proven index, so W forms a separate
+    unresolved slot. Possible spend charges 2 (conservative upper bound) and PermissionView
+    grants zero permission because both slots remain unresolved/tainted.
+    """
     proven_rows, unres_rows = [], []
     for idx, item in enumerate(snapshot.candidates):
         if getattr(item, "edge_kind", None) == "linked_issue":

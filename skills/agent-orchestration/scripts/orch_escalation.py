@@ -664,9 +664,19 @@ def escalate_cmd(core, a):
             return 0
     aliases = core._repo_aliases(assets)
     explicit_repo = _escalation_repo(core, a, aliases) if core._opt_str(a, "repo_name") else None
+    esc_repo = explicit_repo or review_repo
+    router = core._sibling_module("orch_identity_shadow_router")
+    change = core._refs.current_change()
     done = sum(1 for _, e in core._ledger.backend(ledger_path).iter_entries()
-               if e.get("event") == "escalate" and isinstance(e.get("ref"), str) and core._clean_ref(e["ref"]) == ref and core._entry_role(e) == role
-               and (not explicit_repo or core._alias_repo(e.get("repo"), aliases) == explicit_repo))
+               if e.get("event") == "escalate" and isinstance(e.get("ref"), str) and core._entry_role(e) == role
+               and router.compare_row(
+                   change, e,
+                   core._clean_ref(e["ref"]) == ref and (not explicit_repo or core._alias_repo(e.get("repo"), aliases) == explicit_repo),
+                   "escalation", esc_repo, aliases=aliases,
+               ))
+    router.observe_decision(
+        core, "escalation", active_allow=(done < cap), path=ledger_path, repo=esc_repo, ref=ref,
+    )
     if done >= cap:
         return _report_cap(core, a, ledger_path, now, role, ref, cap, review_repo, cap_action)
 

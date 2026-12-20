@@ -61,6 +61,9 @@ def record(core, a, gate, result, run_id, rubric):
     if repo is None:
         raise ValueError("rerun select with --repo <canonical name> or set Repo-name in the repository policy")
     row = receipt_row(core, a, gate.assets, gate.now, repo, result, run_id, rubric)
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "selection_receipts", active_allow=True, path=gate.path, repo=repo, ref=core._opt_str(a, "ref"),
+    )
     append(core, gate.path, row)
     action = result["action"].replace("; mark it provisional (log --provisional)", "")
     separator = "=" if run_id.startswith("-") else " "
@@ -186,6 +189,9 @@ def lookup(core, selection, assets, path, now):
     bound = next((row for row in rows if row.get("event") == "select" and "worker_run" in row), None)
     if not bound and _stale(core, receipt, now, _ttl(core, assets)):
         raise ValueError("receipt expired or dated in the future; rerun select with a fresh --run-id")
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "selection_receipts", active_allow=True, path=path, repo=receipt.get("repo"), ref=receipt.get("ref"),
+    )
     return receipt, bound
 
 

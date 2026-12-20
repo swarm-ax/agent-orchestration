@@ -34,6 +34,9 @@ def save_queued_receipt(core, a, decision, enqueued_at=None):
 
 
 def queue_with_github(core, a, current, live, decision, attestation, land):
+    core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+        core, a, reader="queue_receipt", current=current, recheck_live=live, active_allow=True,
+    )
     module = core._sibling_module("orch_landing")
     module.check_adapter_pending(live)
     try:
@@ -76,6 +79,9 @@ def _recover_queue_status(core, a, current, confirmation):
 
 
 def queue_with_executable(core, a, current, live, saved, decision, attestation):
+    core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+        core, a, reader="queue_receipt", current=current, recheck_live=live, active_allow=True,
+    )
     module = core._sibling_module("orch_landing")
     receipt = os.path.realpath(os.path.expanduser(a.receipt))
     attempt = _attempt_path(a, current)
@@ -135,6 +141,9 @@ def queue_status(core, a):
                            for key in ("head", "base_tip"))):
             raise ValueError("pass the queue receipt for this item with --receipt FILE")
         state = dict(saved, base=saved["base_tip"])
+        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+            core, a, reader="queue_receipt", current=state, active_allow=True,
+        )
         outstanding = a.adapter != "github" and os.path.exists(_attempt_path(a, state))
         result = core._landing_forge_call(a, "status", state)
         status = result.get("status") if isinstance(result, dict) else None

@@ -480,6 +480,9 @@ def dispatch_check_cmd(core, a):
         else:
             check = _check_dispatch(core=core, a=a, ap=ap, assets=assets, now=now, harness=core._CURRENT_HARNESS,
                                     run=a.worker_run)
+        core._sibling_module("orch_identity_shadow_router").observe_decision(
+            core, "dispatch", active_allow=(check[0] != "mismatch"), path=path, repo=repo, ref=a.ref,
+        )
         if a.final_review and check[0] != "mismatch":
             inputs = check[-1] or {}
             run = inputs["binding"]["run"] if receipt else a.worker_run or inputs.get("observed_run")

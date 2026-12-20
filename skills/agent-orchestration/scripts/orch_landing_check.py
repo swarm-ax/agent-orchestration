@@ -327,6 +327,9 @@ def _one_call_evidence_keys(core, a, policy):
     def joined_key(_, label):
         return joined(label)
 
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "one_call_evidence", active_allow=bool(issues), path=path, repo=policy.repo, ref=policy.ref,
+    )
     return (pr_key, joined_key if issues else pr_key), issues
 
 
@@ -345,11 +348,15 @@ def _landing_rows(core, a, policy, strict, names, *, key, pr_key, legacy, hold_o
         return (not hold_only or core._repo_identity.matches_row(core, row, policy.trusted_names, policy.aliases)
                 or core._review_outcome(row, policy.options["max_rounds"], policy.options) not in ("clean", "nonblocking"))
 
-    return core._review_rows(
+    rows = core._review_rows(
         policy.ledger_path, policy.repo, key(ref) if key else ref, aliases=policy.aliases, strict=strict, ref_key=key,
         validate=policy.required, legacy=legacy,
         defer_range_diff_validation=True, names=names, row_filter=included,
     )
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "landing_rows", rows, require_same=not hold_only, path=policy.ledger_path, repo=policy.repo, ref=ref,
+    )
+    return rows
 
 
 def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _LandingPolicy,
@@ -589,6 +596,10 @@ def _landing_review_approval(
             gate.hold("review-required")
             core._action(f"hold landing; {cap_recovery or exc}")
             return 3
+    core._sibling_module("orch_identity_shadow_router").observe_gate_core(
+        core, operation="land", active_allow=True, path=policy.ledger_path, repo=policy.repo, ref=policy.ref,
+        repo_dir=preflight.repo_dir, raw_assets=policy.raw_assets, assets_path=preflight.assets_path,
+    )
     return _LandingReviewApproval(catalog=catalog, attested=attested, qualifying=qualifying, ready=ready)
 
 
@@ -765,6 +776,9 @@ def _valid_attestation(core, a, evidence, signal, policy, assets, catalog, ap, r
                  and bool(review.get("report")) and evidence.get("report") == review["report"])
     if valid and signal.startswith("status:review/cross-family/"):
         valid = core._sibling_module("orch_landing_policy").valid_status(core, evidence, review, head)
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "attestation", active_allow=bool(valid), path=ledger_path, repo=repo, ref=ref,
+    )
     if valid:
         return {"signal": evidence, "reviewer": reviewer_attempt, "implementer": implementer_attempt}
     return None

@@ -439,6 +439,9 @@ def _finish_launch_dispatch(
     if parsed["compiled"] and run_resume is None:
         bridge = core._sibling_module("orch_brief_bridge")
         ref = core._opt_str(a, "ref") or phase_ref or slug
+        core._sibling_module("orch_identity_shadow_router").observe_decision(
+            core, "launch", active_allow=True, path=gate.path, ref=ref, repo_dir=repo_dir,
+        )
         try:
             meta, repo = bridge.compile_payload(core, a, gate, policy, parsed, repo_dir or os.getcwd(),
                                                 ref, f"{prov}:{h_mid}@{cand['effort']}", header_lines)

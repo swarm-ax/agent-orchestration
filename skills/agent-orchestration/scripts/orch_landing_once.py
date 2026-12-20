@@ -60,6 +60,18 @@ def _github_landing_state(core, a, *, reviewed=None):
     )
     if change := core._refs.current_change():
         change.github_pull(a.target)
+        router = core._sibling_module("orch_identity_shadow_router")
+        if reviewed is None:
+            router.configure_context(
+                core, operation="land", target=a.target, head=head,
+                linked_issue_live_links=tuple(issues) if isinstance(issues, (list, tuple)) else None,
+                linked_issue_live_source="github",
+            )
+            router._record_reader(router._state(change), "landing_adapter")
+        else:
+            router.observe_landing_execution(
+                core, a, reader="landing_adapter", active_allow=(status not in ("removed", "closed")),
+            )
     if status in ("queued", "merged"):
         if reviewed is not None and issues != a._linked_issues:
             raise ValueError("forge linked issues changed while checking the reviewed range")
@@ -140,6 +152,9 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate):
             raise module.LandingRetry("forge range or linked issues changed before execution")
         if a.adapter != "github":
             _adapter_admission(core, a, live, reviewed=current)
+        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+            core, a, reader="landing_once", current=current, recheck_live=live, active_allow=True,
+        )
         operation = "queue" if use_queue else "merge"
         if use_queue:
             module.check_adapter_pending(live)

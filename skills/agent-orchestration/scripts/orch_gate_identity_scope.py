@@ -656,7 +656,33 @@ def project_scope(modules: ScopeModules, request: ScopeRequest, entries: Sequenc
     req_kind = _effective_request_kind(modules, kind_mod.classify_row(c, req_row_eval, aliases=alias_map, proven_domain=opts.proven_domain, native_issue_syntax=request.native_issue_syntax), request, opts.proven_domain)
     cand_kinds = {idx: kind_mod.classify_row(c, e.row, aliases=alias_map, proven_domain=opts.proven_domain, native_issue_syntax=e.native_issue_syntax) for idx, e in enumerate(stream)}
     transfers = opts.transfers if opts.transfers is not None else moves.TransferMapResult(valid=True, transfers=(), errors=())
-    ctx = {"opts": opts, "request": request, "direct_info": direct_info, "scoped_indices": scoped_indices, "parent_witnesses": parent_witnesses, "locality_by_idx": locality_by_idx, "cand_kinds": cand_kinds, "alias_map": alias_map, "resolved_project": resolved_project, "req_kind": req_kind, "req_auth": req_auth, "req_path": req_path, "req_ver": req_ver, "transfers": transfers, "eff_remotes": opts.effective_fetch_remotes or merged_ev.checkout_identities, "verified_cands": verified_cands, "plan_indices": plan_indices, "plan_refsw": plan_refsw, "owner_match": owner_match, "owner_hits": owner_hits, "owner_invalid": owner_match is not None and opts.owner_validation is not None and not opts.owner_validation.valid, "issue_blockers": issue_blockers, "issue_hits": issue_hits, "req_row_eval": req_row_eval, "all_rows": tuple(e.row for e in stream)}
+    ctx = {
+        "opts": opts,
+        "request": request,
+        "direct_info": direct_info,
+        "scoped_indices": scoped_indices,
+        "parent_witnesses": parent_witnesses,
+        "locality_by_idx": locality_by_idx,
+        "cand_kinds": cand_kinds,
+        "alias_map": alias_map,
+        "resolved_project": resolved_project,
+        "req_kind": req_kind,
+        "req_auth": req_auth,
+        "req_path": req_path,
+        "req_ver": req_ver,
+        "transfers": transfers,
+        "eff_remotes": opts.effective_fetch_remotes or merged_ev.checkout_identities,
+        "verified_cands": verified_cands,
+        "plan_indices": plan_indices,
+        "plan_refsw": plan_refsw,
+        "owner_match": owner_match,
+        "owner_hits": owner_hits,
+        "owner_invalid": owner_match is not None and opts.owner_validation is not None and not opts.owner_validation.valid,
+        "issue_blockers": issue_blockers,
+        "issue_hits": issue_hits,
+        "req_row_eval": req_row_eval,
+        "all_rows": tuple(e.row for e in stream),
+    }
     items = [_classify_stream_entry(modules, idx, entry, ctx) for idx, entry in enumerate(stream)]
     return _finalize_snapshot(modules, request, resolved_project, manual_res, items, plan_refsw=_sanitize_edge_result(modules, plan_refsw), linked_issue=_sanitize_edge_result(modules, linked_issue), owner_match=_sanitize_edge_result(modules, owner_match), verified_cands=verified_cands, reader=opts.reader)
 

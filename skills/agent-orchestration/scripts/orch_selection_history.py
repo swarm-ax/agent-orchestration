@@ -367,7 +367,7 @@ class _RankingRows(list):
                             if segments and len(self) == sum(count for count, _ in segments) else None)
 
 
-def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False):
+def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path=None):
     if legacy:
         def compact_rows():
             for pos, row in rows:
@@ -381,6 +381,10 @@ def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False):
         rows = _RankingRows(rows, summary) if since is None and usage is None else _within_window(core, rows, since)
     if usage is not None:
         usage.update(summary.usage)
+    if path is not None and since is None and usage is None and (change := core._refs.current_change()) and change.admission:
+        router = core._sibling_module("orch_identity_shadow_router")
+        router.configure_context(core, cached_rows=rows, ledger_path=path)
+        router._record_reader(router._state(change), "selection_history")
     return rows
 
 
@@ -403,7 +407,7 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
             _summarize(core, (line.encode("utf-8") for _, _, line in store.lines()), summary)
             if backlog:
                 return _within_window(core, summary.rows, since)
-            return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
+            return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
         with core._ledger._ledger_snapshot(path, binary=True) as (archives, active):
             for archive in archives:
                 entry = _archive_summary(core, archive, archives_before.get(archive), summary)
@@ -418,12 +422,12 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
         if backlog:
             raise
         summary = _LedgerSummary(usage_until, backlog)
-        return _ledger_read_result(core, core._ledger.backend(path).iter_entries(strict=strict), summary, since, usage, legacy=True)
+        return _ledger_read_result(core, core._ledger.backend(path).iter_entries(strict=strict), summary, since, usage, legacy=True, path=path)
     except OSError:
         if backlog or strict:
             raise
         # Keep rows already read, as the general ledger reader does.
-        return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
+        return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
     if enabled and cache_writes and (active_after is not active_before or archives_after != archives_before):
         with suppress(OSError, ValueError, RecursionError):
             payload = {"version": version, "archives": archives_after, "active": active_after}
@@ -433,4 +437,4 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
             core._atomic_text(cache_path, data + "\n", mode=0o600)
     if backlog:
         return _within_window(core, summary.rows, since)
-    return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
+    return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
