@@ -13,6 +13,7 @@ import zipfile
 CI_NETWORK_TIMEOUT = 60
 MAX_ZIP_LOG_BYTES = 512 * 1024 * 1024
 MAX_VM_FACTOR = 1.55
+MIN_COMPARABLE_TESTS = 10
 
 
 def extract_archive_logs(data):
@@ -53,15 +54,14 @@ def parse_shards(log):
 
 
 def normalize_shards(shards, previous):
-    """Center observed/predicted CPU ratios without flattening heavier shards."""
+    """Center median per-test CPU ratios without flattening heavier shards."""
     ratios = {}
     totals = [math.fsum(shard.values()) for shard in shards]
     for index, shard in enumerate(shards):
-        matched = [name for name in shard if previous.get(name, 0) > 0]
-        observed = math.fsum(shard[name] for name in matched)
-        if observed:
-            predicted = math.fsum(previous[name] for name in matched)
-            ratios[index] = observed / predicted
+        samples = [weight / previous[name] for name, weight in shard.items()
+                   if previous.get(name, 0) > 0]
+        if len(samples) >= MIN_COMPARABLE_TESTS and (ratio := median(samples)) > 0:
+            ratios[index] = ratio
     if len(ratios) < 2:
         return {name: weight for shard in shards for name, weight in shard.items()}
 

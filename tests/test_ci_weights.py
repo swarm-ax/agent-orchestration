@@ -48,23 +48,40 @@ class CITimings(unittest.TestCase):
             self.assertEqual(performance.report_suite(tmp, 90, lambda _: None, lambda _: result), 0)
 
     def test_normalization_preserves_cpu_and_relative_predicted_load(self):
-        shards = [{"a": 15, "new": 3}, {"b": 20}, {"c": 8}, {"uncalibrated": 12}, {"zero": 0}]
-        previous = {"a": 10, "b": 20, "c": 10, "zero": 0}
+        previous = {f"{group}{i}": cost for group, cost in (("a", 10), ("b", 20), ("c", 10))
+                    for i in range(10)}
+        shards = [{f"{group}{i}": cost for i in range(10)}
+                  for group, cost in (("a", 15), ("b", 20), ("c", 8))]
+        shards[0]["new"] = 3
+        shards.append({"uncalibrated": 12, "zero": 0})
         weights = ci_weights.normalize_shards(shards, previous)
-        self.assertAlmostEqual(sum(weights.values()), 58)
-        self.assertAlmostEqual(weights["b"], 2 * weights["a"])
-        self.assertAlmostEqual(weights["a"], weights["c"])
-        self.assertAlmostEqual(weights["new"], weights["a"] / 5)
+        self.assertAlmostEqual(sum(weights.values()), sum(sum(shard.values()) for shard in shards))
+        self.assertAlmostEqual(weights["b0"], 2 * weights["a0"])
+        self.assertAlmostEqual(weights["a0"], weights["c0"])
+        self.assertAlmostEqual(weights["new"], weights["a0"] / 5)
         self.assertEqual(weights["uncalibrated"], 12)
         self.assertEqual(weights["zero"], 0)
 
     def test_normalization_limits_outliers_and_needs_comparable_shards(self):
-        shards = [{"a": 1}, {"b": 10}, {"c": 10}]
-        weights = ci_weights.normalize_shards(shards, dict.fromkeys("abc", 10))
-        self.assertAlmostEqual(weights["a"] / weights["b"], 0.155)
-        self.assertAlmostEqual(sum(weights.values()), 21)
-        for previous in ({}, {"a": 10}):
-            self.assertEqual(ci_weights.normalize_shards(shards, previous), {"a": 1, "b": 10, "c": 10})
+        shards = [{f"{group}{i}": cost for i in range(10)}
+                  for group, cost in (("a", 1), ("b", 10), ("c", 10))]
+        raw = {name: cost for shard in shards for name, cost in shard.items()}
+        weights = ci_weights.normalize_shards(shards, dict.fromkeys(raw, 10))
+        self.assertAlmostEqual(weights["a0"] / weights["b0"], 0.155)
+        self.assertAlmostEqual(sum(weights.values()), 210)
+        for previous in ({}, shards[0]):
+            self.assertEqual(ci_weights.normalize_shards(shards, previous), raw)
+
+    def test_isolated_cpu_growth_and_eight_test_shards_keep_measured_weights(self):
+        baseline = [{f"{group}{i}": 5.0 for i in range(count)}
+                    for group, count in (("a", 10), ("b", 10), ("c", 10), ("small", 8))]
+        previous = {name: cost for shard in baseline for name, cost in shard.items()}
+        shards = [dict(shard) for shard in baseline]
+        shards[0]["a0"] *= 2
+        shards[-1] = dict.fromkeys(shards[-1], 90.3 / 8)
+        raw = {name: cost for shard in shards for name, cost in shard.items()}
+        self.assertEqual(ci_weights.normalize_shards(shards, previous), raw)
+        self.assertEqual(ci_weights.normalize_shards(shards, {}), raw)
 
     def test_refresh_is_atomic_when_run_has_missing_or_extra_tests(self):
         with tempfile.TemporaryDirectory() as tmp:

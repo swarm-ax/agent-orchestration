@@ -15,7 +15,32 @@ SCRIPTS = Path("skills/agent-orchestration/scripts")
 
 
 def local_imports(path):
-    tree = ast.parse((ROOT / path).read_text())
+    return python_imports(path, ast.parse((ROOT / path).read_text()))
+
+
+def command_handler_modules(tree, call):
+    """Resolve orch_core's dispatcher through its literal command table."""
+    for function in tree.body:
+        if not isinstance(function, ast.FunctionDef) or function.name != "_run_command_body":
+            continue
+        nodes = list(ast.walk(function))
+        if call not in nodes:
+            continue
+        assignments = {node for node in nodes if isinstance(node, ast.Name) and node.id == "module"
+                       and isinstance(node.ctx, ast.Store)}
+        template = ast.parse('module, separator, handler = _COMMAND_HANDLERS[a.cmd].rpartition(".")').body[0]
+        if len(assignments) != 1 or not any(ast.dump(node) == ast.dump(template) for node in nodes):
+            break
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and ast.dump(node.targets[0]) == ast.dump(ast.Name(
+                id="_COMMAND_HANDLERS", ctx=ast.Store(),
+            )):
+                return {module for value in ast.literal_eval(node.value).values()
+                        if (module := value.rpartition(".")[0])}
+    raise AssertionError("Cannot resolve orch_core.py command handler modules")
+
+
+def python_imports(path, tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -24,13 +49,21 @@ def local_imports(path):
             if node.level:
                 package = ".".join((*path.parts[:-node.level], package)).rstrip(".")
             names = [package, *(f"{package}.{alias.name}" for alias in node.names)]
-        elif isinstance(node, ast.Call) and path.parts[0] in ("engine", "tests"):
+        elif isinstance(node, ast.Call):
             loader = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-            if loader == "_sibling_module":
-                yield SCRIPTS / (ast.literal_eval(node.args[0]) + ".py")
-            if loader not in ("import_module", "__import__"):
+            if loader not in ("_sibling_module", "import_module", "__import__"):
                 continue
-            names = [ast.literal_eval(node.args[0])]
+            argument = node.args[0] if node.args else None
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                names = [argument.value]
+            elif (path == SCRIPTS / "orch_core.py" and loader == "_sibling_module"
+                  and isinstance(argument, ast.Name) and argument.id == "module"):
+                names = command_handler_modules(tree, node)
+            else:
+                raise AssertionError(f"{path}:{node.lineno}: {loader} requires a literal module name")
+            if loader == "_sibling_module":
+                yield from (SCRIPTS / f"{name}.py" for name in names)
+                continue
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if node.value.endswith(".py") and node.value.split("/")[-1].startswith("orch"):
                 yield SCRIPTS / node.value.split("/")[-1]
@@ -168,6 +201,12 @@ call("launch ./engine/src/config.ts")
 
 
 class SuitePaths(unittest.TestCase):
+    def test_computed_imports_in_scripts_fail_closed(self):
+        for loader in ("_sibling_module", "import_module"):
+            with self.subTest(loader=loader), self.assertRaisesRegex(AssertionError, "requires a literal module name"):
+                tree = ast.parse(f'{loader}("orch_" + "slice_resolver")')
+                list(python_imports(SCRIPTS / "orch_core.py", tree))
+
     def check_suite(self, workflow, roots, required, *, extra_commands=(), narrow_scripts=False):
         commands = (ROOT / workflow).read_text().replace("\\\n", " ")
         diff = commands.split("HEAD --", 1)[1].splitlines()[0]

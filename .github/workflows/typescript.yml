@@ -229,6 +229,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_review_shadow.py' \
             'skills/agent-orchestration/scripts/orch_review_verification.py' \
             'skills/agent-orchestration/scripts/orch_risk_paths.py' \
+            'skills/agent-orchestration/scripts/orch_runtime_evidence.py' \
             'skills/agent-orchestration/scripts/orch_runtime_signals.py' \
             'skills/agent-orchestration/scripts/orch_scope.py' \
             'skills/agent-orchestration/scripts/orch_selection_history.py' \
