@@ -143,6 +143,129 @@ class PlansStateAndByRefTests(unittest.TestCase):
         self.assertIn("preferences.plans.state", check.stdout + check.stderr)
         self.assertIn("preferences.plans.overlap", check.stdout + check.stderr)
 
+    def test_malformed_markers_fail_closed(self) -> None:
+        self.plan.write_text(
+            "\n".join([
+                "# Sample plan",
+                "",
+                "## Current state",
+                "<!-- orch:items:start -->",
+                "| ID | Item | State | PR / issue | Needs owner | After | Note | Updated |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| a | First | pending | #10 | no | | | |",
+                "<!-- orch:items:broken -->",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        res_ready = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertNotEqual(res_ready.returncode, 0)
+        self.assertIn("malformed orch:items marker", res_ready.stdout + res_ready.stderr)
+
+        res_lookup = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "#10", "--json", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(res_lookup.returncode, 0)
+        self.assertIn("malformed orch:items marker", res_lookup.stdout + res_lookup.stderr)
+
+    def test_overlap_hold_blocks_dispatch_reservation(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+            "| b | Second | pending | #42 | no | | | |",
+        ])
+        _write_assets(self.assets, state="markdown", overlap="hold")
+        blocked = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("overlap (hold)", blocked.stdout + blocked.stderr)
+
+        _write_assets(self.assets, state="markdown", overlap="advisory")
+        allowed = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+
+    def test_atomic_by_ref_update_single_multi_and_missing(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | org/repo#42 | no | | | |",
+            "| b | Second | pending | other/repo#42 | no | | | |",
+            "| c | Third | pending | #99 | no | | | |",
+        ])
+        multi = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "#42", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(multi.returncode, 0)
+        self.assertIn("a, b", multi.stdout + multi.stderr)
+
+        missing = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "#999", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(missing.returncode, 0)
+
+        single = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "org/repo#42", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertEqual(single.returncode, 0, single.stdout + single.stderr)
+        self.assertIn("| a | First | done |", self.plan.read_text(encoding="utf-8"))
+
+    def test_markdown_links_extract_url_for_lookup_and_overlap(self) -> None:
+        _write_plan(self.plan, [
+            "| linked | Linked PR | pending | [#42](https://github.com/org/repo/pull/42) | no | | | |",
+            "| plain | Plain ref | pending | org/repo#42 | no | | | |",
+            "| other | Other repo | pending | [#42](https://github.com/other/repo/issues/42) | no | | | |",
+        ])
+        res = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "org/repo#42", "--json", "--assets", str(self.assets),
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        data = json.loads(res.stdout).get("data", {})
+        self.assertEqual([m["id"] for m in data["matches"]], ["linked", "plain"])
+
+        ready = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(ready.returncode, 0, ready.stderr + ready.stdout)
+        self.assertIn("overlap (advisory): org/repo#42 shared by linked, plain", ready.stdout)
+        self.assertNotIn("other/repo#42", ready.stdout)
+
+    def test_critical_path_handles_1100_item_chain_iteratively(self) -> None:
+        rows = [
+            f"| n{i} | Item {i} | pending | | no | {'n' + str(i - 1) if i > 0 else ''} | | |"
+            for i in range(1100)
+        ]
+        _write_plan(self.plan, rows)
+        res = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("ready: n0 Item 0", res.stdout)
+
+    def test_structured_mode_keeps_catalog_in_sync_across_item_update(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+        ])
+        _write_assets(self.assets, state="structured", overlap="advisory")
+        cli = ROOT / "engine" / "src" / "cli.ts"
+        init = subprocess.run(
+            ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(init.returncode, 0, init.stderr + init.stdout)
+
+        upd = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertEqual(upd.returncode, 0, upd.stderr + upd.stdout)
+        self.assertIn("| done |", self.plan.read_text(encoding="utf-8"))
+
+        after = subprocess.run(
+            ["node", str(cli), "plan", "sync", "--file", str(self.plan), "--json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(after.returncode, 0, after.stderr + after.stdout)
+        self.assertEqual(json.loads(after.stdout)["status"], "synced")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ import { parseTable } from "./boundary.ts";
 type FileStat = ReturnType<typeof stat>;
 export type ReadBytes = (path: string) => Buffer;
 export type IndexedEntry = { name: string; kind: "plan" | "other" | "invalid" };
+type LockIdentity = { readonly path: string; readonly dev: bigint; readonly ino: bigint };
 
 function stat(path: string) {
   return lstatSync(path, { bigint: true });
@@ -25,6 +26,38 @@ function stat(path: string) {
 
 function fingerprint(info: FileStat): string {
   return [info.dev, info.ino, info.size, info.mtimeNs, info.mode].join(":");
+}
+
+/**
+ * Acquire a cooperative exclusive lockfile for projection replaces.
+ * Unlinks only when the lockfile still matches the inode created by this call.
+ * Note: OS rename is not compare-and-swap against arbitrary uncooperative editors,
+ * so cooperative writers should serialize on this lock and expect fail-closed errors
+ * when bytes or stat diverge before rename.
+ */
+function acquireReplaceLock(targetPath: string): LockIdentity {
+  const lockPath = `${targetPath}.items.cas.lock`;
+  let fd: number;
+  try {
+    fd = openSync(lockPath, "wx", 0o600);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST")
+      throw new Error(`Plan file is locked by another writer (${lockPath}); retry sync`);
+    throw error;
+  }
+  try {
+    const info = lstatSync(lockPath, { bigint: true });
+    return { path: lockPath, dev: info.dev, ino: info.ino };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function releaseReplaceLock(lock: LockIdentity): void {
+  const current = lstatSync(lock.path, { bigint: true, throwIfNoEntry: false });
+  if (current !== undefined && current.dev === lock.dev && current.ino === lock.ino) {
+    rmSync(lock.path, { force: true });
+  }
 }
 
 export function readStable(
@@ -47,6 +80,7 @@ export function replaceChecked(
   bytes: Buffer,
   readBytes: ReadBytes,
 ): void {
+  const lock = acquireReplaceLock(path);
   const temporary = mkdtempSync(join(dirname(path), ".orch-plan-"));
   const staged = join(temporary, "projection");
   try {
@@ -72,6 +106,7 @@ export function replaceChecked(
     }
   } finally {
     rmSync(temporary, { recursive: true, force: true });
+    releaseReplaceLock(lock);
   }
 }
 

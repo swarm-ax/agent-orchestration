@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { parseTable } from "./boundary.ts";
 import {
   computeReadyPlan,
@@ -183,4 +184,100 @@ void test("Markdown round-trip, concurrent prose + item edits and rollback prese
   assert.equal(rollback.status, "deferred");
   assert.equal(catalog.update("plan.md", { B: item({ state: "done" }) }).status, "deferred");
   assert.ok(readFileSync(file, "utf8").includes("| B | Second | pending |"));
+});
+
+void test("Markdown links extract destination URLs for lookup and overlap detection", () => {
+  const state: PlanState = {
+    linked: item({
+      state: "pending",
+      item: "Linked PR",
+      prIssue: "[#42](https://github.com/org/repo/pull/42)",
+    }),
+    plain: item({ state: "pending", item: "Plain ref", prIssue: "org/repo#42" }),
+    other: item({
+      state: "pending",
+      item: "Other repo",
+      prIssue: "[#42](https://github.com/other/repo/issues/42)",
+    }),
+  };
+
+  assert.deepEqual(
+    lookupByRef(state, "org/repo#42").matches.map((match) => match.id),
+    ["linked", "plain"],
+  );
+  assert.deepEqual(findOverlaps(state, ["linked", "plain", "other"], "advisory"), [
+    { key: "org/repo#42", items: ["linked", "plain"] },
+  ]);
+});
+
+void test("computeReadyPlan handles 1,500-item chain iteratively without stack overflow", () => {
+  const count = 1500;
+  const order: string[] = [];
+  const state: PlanState = {};
+  for (let i = 0; i < count; i += 1) {
+    const id = `n${i}`;
+    order.push(id);
+    state[id] = item({
+      state: "pending",
+      item: `Step ${i}`,
+      ...(i > 0 ? { after: `n${i - 1}` } : {}),
+    });
+  }
+  const result = computeReadyPlan(state, order, "off");
+  assert.deepEqual(
+    result.ready.map((entry) => entry.id),
+    ["n0"],
+  );
+  assert.equal(result.ready[0]?.criticalPath, count - 1);
+  assert.equal(result.hasCycle, false);
+});
+
+void test("replaceChecked fails closed on interleaved atomic write and lock contention", async (t) => {
+  const { root, db, file } = temporary(t);
+  const initial = [
+    "# Plan",
+    "",
+    "## Current state",
+    "<!-- orch:items:start -->",
+    "| ID | Item | State | Needs owner |",
+    "| --- | --- | --- | --- |",
+    "| A | First | pending | no |",
+    "<!-- orch:items:end -->",
+    "## Notes",
+    "before",
+    "",
+  ].join("\n");
+  writeFileSync(file, initial);
+
+  const { readStable, replaceChecked } = await import("./files.ts");
+  const base = readStable(file, readFileSync);
+  const tempWrite = join(root, "editor.tmp");
+  const editorText = initial.replace("before", "concurrent atomic editor write");
+  let interleaved = false;
+  assert.throws(
+    () =>
+      replaceChecked(file, base, Buffer.from(initial.replace("pending", "done")), (path) => {
+        if (!interleaved) {
+          interleaved = true;
+          writeFileSync(tempWrite, editorText);
+          renameSync(tempWrite, file);
+        }
+        return readFileSync(path);
+      }),
+    pythonRegex("Markdown changed (?:while being read|before projection replace)", "i"),
+  );
+  assert.equal(readFileSync(file, "utf8"), editorText);
+
+  const lockPath = `${file}.items.cas.lock`;
+  writeFileSync(lockPath, "held");
+  try {
+    const freshBase = readStable(file, readFileSync);
+    assert.throws(
+      () => replaceChecked(file, freshBase, Buffer.from(editorText), readFileSync),
+      pythonRegex("locked by another writer", "i"),
+    );
+  } finally {
+    rmSync(lockPath, { force: true });
+  }
+  assert.equal(db.endsWith(".sqlite"), true);
 });

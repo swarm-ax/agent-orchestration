@@ -87,6 +87,7 @@ const commandFields = {
     db: { flag: "--db", type: "string" },
     mode: { flag: "--mode", type: "string" },
     rollback: { flag: "--rollback", type: "boolean" },
+    resumeStructured: { flag: "--resume-structured", type: "boolean" },
     json,
   },
   schema: {

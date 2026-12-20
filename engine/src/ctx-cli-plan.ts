@@ -101,7 +101,15 @@ export async function planSyncCommand(options: Options): Promise<{ output: strin
   assertWellFormedNoNul(file, "--file");
   if (!file.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
   const path = join(realpathSync(dirname(file)), basename(file));
-  const mode = options.rollback === true ? "markdown" : (option(options, "mode") ?? "structured");
+  const rollback = options.rollback === true;
+  const resume = options["resume-structured"] === true;
+  if (rollback && resume)
+    throw new SessionContextError("Pass only one of --rollback or --resume-structured");
+  const mode = rollback
+    ? "markdown"
+    : resume
+      ? "structured"
+      : (option(options, "mode") ?? "structured");
   if (mode !== "structured" && mode !== "markdown")
     throw new SessionContextError("--mode must be structured or markdown");
   const dbPath = resolveCatalogDb(path, option(options, "db"));
@@ -111,9 +119,15 @@ export async function planSyncCommand(options: Options): Promise<{ output: strin
     const result =
       mode === "markdown"
         ? catalog.enterMarkdownRollback(basename(path))
-        : catalog.sync(basename(path));
+        : resume
+          ? catalog.resumeStructured(basename(path))
+          : catalog.sync(basename(path));
     const payload = { file: path, db: dbPath, mode, ...result };
-    const code = mode === "structured" && result.status === "deferred" ? 2 : 0;
+    const ok =
+      mode === "markdown"
+        ? result.status === "deferred" && result.reason === "Markdown rollback is active"
+        : result.status === "synced";
+    const code = ok ? 0 : 2;
     if (options.json === true) return { output: canonicalJson(payload) + "\n", code };
     if (result.status === "synced") return { output: `synced: ${path}\n`, code };
     return { output: `${result.status} (${mode}): ${result.reason}\n`, code };

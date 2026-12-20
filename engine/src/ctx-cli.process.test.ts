@@ -250,4 +250,21 @@ void test("plan lookup, ready and sync expose by-ref queries, critical-path orde
   assert.equal(rolledBack.status, "deferred");
   assert.equal(rolledBack.mode, "markdown");
   assert.ok(rolledBack.reason.includes("rollback"));
+
+  const resumed = JSON.parse(
+    output("plan", "sync", "--file", path, "--db", db, "--resume-structured", "--json"),
+  ) as { status: string; mode: string };
+  assert.equal(resumed.status, "synced");
+  assert.equal(resumed.mode, "structured");
+
+  // Diverged table causes --rollback to exit 2 (rejected, not false-pass 0).
+  const validText = readFileSync(path, "utf8");
+  writeFileSync(path, validText.replace("Standalone", "Manual edit"));
+  const rejectedDiverged = run("plan", "sync", "--file", path, "--db", db, "--rollback", "--json");
+  assert.equal(rejectedDiverged.status, 2);
+
+  // Malformed marker causes --rollback to exit 2 (rejected, not false-pass 0).
+  writeFileSync(path, validText.replace("<!-- orch:items:end -->", "<!-- orch:items:broken -->"));
+  const rejectedMalformed = run("plan", "sync", "--file", path, "--db", db, "--rollback", "--json");
+  assert.equal(rejectedMalformed.status, 2);
 });

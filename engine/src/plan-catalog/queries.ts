@@ -42,6 +42,7 @@ const repoNumberRef = pythonRegex(String.raw`^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#
 const prNumberRef = pythonRegex(String.raw`^pr[-#\s]?([0-9]+)$`, "i");
 const hashNumberRef = pythonRegex(String.raw`^#([0-9]+)$`);
 const refSeparator = pythonRegex(String.raw`[,;\s]+`);
+const markdownLink = pythonRegex(String.raw`\[[^\]]*\]\((https?://[^)\s]+)\)`);
 
 function stripTrailingPunctuation(raw: string): string {
   let end = raw.length;
@@ -80,7 +81,16 @@ export function normalizeRef(input: string): NormalizedRef | undefined {
 
 function extractRefs(prIssue: string): NormalizedRef[] {
   const result: NormalizedRef[] = [];
-  for (const part of prIssue.split(refSeparator)) {
+  let remainder = prIssue;
+  while (true) {
+    const match = markdownLink.exec(remainder);
+    if (match === null || match[1] === undefined) break;
+    const normalized = normalizeRef(match[1]);
+    if (normalized !== undefined) result.push(normalized);
+    remainder =
+      remainder.slice(0, match.index) + " " + remainder.slice(match.index + match[0].length);
+  }
+  for (const part of remainder.split(refSeparator)) {
     const normalized = normalizeRef(part);
     if (normalized !== undefined) result.push(normalized);
   }
@@ -136,34 +146,37 @@ export function lookupByRef(
 }
 
 function computeCriticalHeights(state: PlanState, ids: readonly string[]): Map<string, number> {
-  const dependents = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const idSet = new Set(ids);
+  const openChildren = new Map<string, number>(ids.map((id) => [id, 0]));
+  const parents = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const isOpen = (id: string): boolean => !isTerminal(state[id]?.fields.state?.value.trim() ?? "");
+
   for (const id of ids) {
     const item = state[id];
     if (!item) continue;
-    for (const dep of splitIds(item.fields.after?.value ?? "")) {
-      const list = dependents.get(dep);
-      if (list) list.push(id);
+    const childOpen = isOpen(id);
+    for (const dep of new Set(splitIds(item.fields.after?.value ?? ""))) {
+      if (!idSet.has(dep)) continue;
+      parents.get(id)?.push(dep);
+      if (childOpen) openChildren.set(dep, (openChildren.get(dep) ?? 0) + 1);
     }
   }
-  const memo = new Map<string, number>();
-  const visiting = new Set<string>();
-  const height = (id: string): number => {
-    const cached = memo.get(id);
-    if (cached !== undefined) return cached;
-    if (visiting.has(id)) return 0;
-    visiting.add(id);
-    let best = 0;
-    for (const child of dependents.get(id) ?? []) {
-      const childState = state[child]?.fields.state?.value.trim() ?? "";
-      if (isTerminal(childState)) continue;
-      best = Math.max(best, 1 + height(child));
+
+  const heights = new Map<string, number>(ids.map((id) => [id, 0]));
+  const queue = ids.filter((id) => (openChildren.get(id) ?? 0) === 0);
+  for (const id of queue) {
+    const childOpen = isOpen(id);
+    const childHeight = heights.get(id) ?? 0;
+    for (const parent of parents.get(id) ?? []) {
+      if (childOpen) {
+        heights.set(parent, Math.max(heights.get(parent) ?? 0, 1 + childHeight));
+        const remaining = (openChildren.get(parent) ?? 1) - 1;
+        openChildren.set(parent, remaining);
+        if (remaining === 0) queue.push(parent);
+      }
     }
-    visiting.delete(id);
-    memo.set(id, best);
-    return best;
-  };
-  for (const id of ids) height(id);
-  return memo;
+  }
+  return heights;
 }
 
 function addToGroup(map: Map<string, Set<string>>, key: string, value: string): void {
