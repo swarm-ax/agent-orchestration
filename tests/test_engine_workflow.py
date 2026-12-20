@@ -2,6 +2,7 @@
 
 import ast
 from fnmatch import fnmatchcase
+import json
 from pathlib import Path
 import re
 import shlex
@@ -33,6 +34,10 @@ def local_imports(path):
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if node.value.endswith(".py") and node.value.split("/")[-1].startswith("orch"):
                 yield SCRIPTS / node.value.split("/")[-1]
+            if re.fullmatch(r"orch_\w+", node.value):
+                sibling = SCRIPTS / f"{node.value}.py"
+                if (ROOT / sibling).is_file():
+                    yield sibling
             continue
         else:
             continue
@@ -163,12 +168,12 @@ call("launch ./engine/src/config.ts")
 
 
 class SuitePaths(unittest.TestCase):
-    def check_suite(self, workflow, roots, required):
+    def check_suite(self, workflow, roots, required, *, extra_commands=(), narrow_scripts=False):
         commands = (ROOT / workflow).read_text().replace("\\\n", " ")
         diff = commands.split("HEAD --", 1)[1].splitlines()[0]
         patterns = shlex.split(diff)
         pending = set()
-        for line in commands.splitlines():
+        for line in [*commands.splitlines(), *extra_commands]:
             if "python3 " not in line:
                 continue
             args = shlex.split(line.split("python3 ", 1)[1])
@@ -201,7 +206,13 @@ class SuitePaths(unittest.TestCase):
             fnmatchcase(str(path), pattern + "*" if pattern.endswith("/") else pattern)
             for pattern in patterns
         )}
-        missing.update(({f"{SCRIPTS}/"} | required) - set(patterns))
+        missing.update(required - set(patterns))
+        if narrow_scripts:
+            script_paths = {str(path) for path in paths if path.parent == SCRIPTS}
+            script_patterns = {pattern for pattern in patterns if pattern.startswith(f"{SCRIPTS}/")}
+            self.assertEqual(script_patterns, script_paths)
+        else:
+            self.assertIn(f"{SCRIPTS}/", patterns)
         self.assertFalse(missing, sorted(missing))
 
     def test_native_dependencies(self):
@@ -209,6 +220,17 @@ class SuitePaths(unittest.TestCase):
             Path(".github/workflows/native-engine.yml"),
             {"engine/tooling/bridge_checks.py", "tests/test_engine_oracle.py"},
             {"engine/", "tests/fixtures/", "skills/agent-orchestration/SKILL.md"},
+            narrow_scripts=True,
+        )
+
+    def test_typescript_dependencies(self):
+        package = json.loads((ROOT / "engine/package.json").read_text())
+        self.check_suite(
+            Path(".github/workflows/typescript.yml"),
+            {"tests/test_projection_vectors.py", "tests/test_projection_recovery.py"},
+            {"engine/", "tests/fixtures/"},
+            extra_commands=package["scripts"]["test"].split("&&"),
+            narrow_scripts=True,
         )
 
     def test_concurrency_dependencies(self):

@@ -25,10 +25,10 @@ class CITimings(unittest.TestCase):
     def test_log_parses_each_shard_and_rejects_duplicates(self):
         from tools import performance
 
-        self.assertEqual(ci_weights.parse_log('unit 1 suite-weights-json: {"a":1}\nunit 2 suite-weights-json: {"b":2}\n'),
-                         {'a': 1, 'b': 2})
+        self.assertEqual(ci_weights.parse_shards('unit 1 suite-weights-json: {"a":1}\nunit 2 suite-weights-json: {"b":2}\n'),
+                         [{'a': 1}, {'b': 2}])
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            ci_weights.parse_log('suite-weights-json: {"a":1}\nsuite-weights-json: {"a":2}')
+            ci_weights.parse_shards('suite-weights-json: {"a":1}\nsuite-weights-json: {"a":2}')
         with tempfile.TemporaryDirectory() as tmp:
             weights = Path(tmp) / 'tools/suite-weights.json'
             weights.parent.mkdir()
@@ -46,6 +46,25 @@ class CITimings(unittest.TestCase):
             self.assertEqual(performance.report_suite(tmp, 90, lambda _: None, lambda _: result), 0)
             weights.unlink()
             self.assertEqual(performance.report_suite(tmp, 90, lambda _: None, lambda _: result), 0)
+
+    def test_normalization_preserves_cpu_and_relative_predicted_load(self):
+        shards = [{"a": 15, "new": 3}, {"b": 20}, {"c": 8}, {"uncalibrated": 12}, {"zero": 0}]
+        previous = {"a": 10, "b": 20, "c": 10, "zero": 0}
+        weights = ci_weights.normalize_shards(shards, previous)
+        self.assertAlmostEqual(sum(weights.values()), 58)
+        self.assertAlmostEqual(weights["b"], 2 * weights["a"])
+        self.assertAlmostEqual(weights["a"], weights["c"])
+        self.assertAlmostEqual(weights["new"], weights["a"] / 5)
+        self.assertEqual(weights["uncalibrated"], 12)
+        self.assertEqual(weights["zero"], 0)
+
+    def test_normalization_limits_outliers_and_needs_comparable_shards(self):
+        shards = [{"a": 1}, {"b": 10}, {"c": 10}]
+        weights = ci_weights.normalize_shards(shards, dict.fromkeys("abc", 10))
+        self.assertAlmostEqual(weights["a"] / weights["b"], 0.155)
+        self.assertAlmostEqual(sum(weights.values()), 21)
+        for previous in ({}, {"a": 10}):
+            self.assertEqual(ci_weights.normalize_shards(shards, previous), {"a": 1, "b": 10, "c": 10})
 
     def test_refresh_is_atomic_when_run_has_missing_or_extra_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
