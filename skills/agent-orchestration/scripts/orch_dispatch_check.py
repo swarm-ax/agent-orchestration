@@ -473,15 +473,12 @@ def dispatch_check_cmd(core, a):
                 core._action(hold)
                 return 3
         loaded = receipts.lookup(core, a.selection, assets, path, now) if a.selection is not None else None
-        role = loaded[0]["role"] if loaded else a.role or "implementer"
-        repo = loaded[0]["repo"] if loaded else None
-        if loaded and loaded[0].get("base") and loaded[0].get("head"):
-            a.final_review = True
+        cap = core._sibling_module("orch_review_cap")
+        role, repo = cap.dispatch_context(a, loaded)
         if a.final_review and (not loaded or (loaded[0].get("base"), loaded[0].get("head")) != (a.base, a.head)):
             core._sibling_module("orch_review_inputs").resolve_dispatch_base(core, a)
         if loaded and (loaded[0].get("base"), loaded[0].get("head")) != (a.base, a.head):
             raise ValueError("run " + receipts.retry_dispatch(core, a, loaded[0]))
-        cap = core._sibling_module("orch_review_cap")
         if role == "orchestrator":
             _, project, _ = cap.context(core, a, assets, repo)
             router = core._sibling_module("orch_identity_shadow_router")
@@ -518,7 +515,15 @@ def dispatch_check_cmd(core, a):
                 core._action(hold)
                 return 3
         elif receipt:
-            receipts.bind(core, path, receipt, a.ref, now, check)
+            with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+                if cap.refresh_locked_scope(core) and role == "orchestrator":
+                    if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
+                        core._action(hold)
+                        return 3
+                if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo):
+                    core._action(hold)
+                    return 3
+                receipts.bind(core, path, receipt, a.ref, now, check)
     except core._harness_config().ProviderConfigurationError:
         raise
     except (OSError, ValueError) as exc:

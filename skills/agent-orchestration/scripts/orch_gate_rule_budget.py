@@ -1,4 +1,4 @@
-"""Ordinary spend projection for contract tests."""
+"""Ordinary spend projection for admission and contract tests."""
 
 import orch_gate_contract as c
 

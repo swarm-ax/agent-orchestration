@@ -123,7 +123,7 @@ class AtomicReaderInventoryCoverageTests(unittest.TestCase):
                 self.assertIn(marker, text, f"{filename} missing {marker}")
         # Row 11: gate contract/core/budget rule staged in router without breaking pure imports.
         router_text = (SCRIPTS / "orch_identity_shadow_router.py").read_text(encoding="utf-8")
-        self.assertIn("evaluate_gate", router_text)
+        self.assertIn("gate_core.combine(op, obs)", router_text)
         self.assertIn("combine", router_text)
 
     def test_pure_identity_modules_registered_in_repo_gate_imports_nit9(self):
@@ -528,10 +528,10 @@ class PreFlipFixesVerificationTests(unittest.TestCase):
                 )
                 obs = gc.GateObservation(
                     spend=gc.Spend(1, 2), family="openai", eligible_families=("openai",),
-                    findings=(), checkout="c", remote="r", coverage=gc.Verified(), external=gc.Verified(),
+                    findings=(), checkout="c", remote="r", coverage=gc.CheckFacts(), external=gc.CheckFacts(),
                     controlling=ctrl,
                 )
-                dec = gate_core.combine(gate_core.evaluate_gate(gc.Operation.LAND, obs))
+                dec = gate_core.combine(gc.Operation.LAND, obs)
                 self.assertIsInstance(dec, gc.GateHold)
                 self.assertEqual(dec.failure, gc.GateFailure.IDENTITY)
 

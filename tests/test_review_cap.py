@@ -28,6 +28,31 @@ class ReviewCapTests(RetroWorkspace):
                 self.assertEqual(rc, 3, out)
                 self.assertIn("action: run orch.py review-round --cap --ref PR-7", out)
 
+    def test_cached_selection_rechecks_spend_without_repeating_the_write(self):
+        self.seed_rounds(0)
+        args = ("select", "--complexity", "standard", "--risk", "low", "--available", "pool-a:gpt-6-2-sol",
+                "--ref", "PR-7", "--idempotency-key", "select-once")
+        rc, out = self.orch(*args)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.orch(*args), (rc, out))
+        self.seed_rounds()
+        before = self.ledger.read_bytes()
+        rc, out = self.orch(*args)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("review-round --cap", out)
+        self.assertEqual(self.ledger.read_bytes(), before)
+
+    def test_cached_orchestrator_is_exempt_from_worker_cap(self):
+        self.seed_rounds(0)
+        args = ("select", "--role", "orchestrator", "--coordination", "1", "--complexity", "standard", "--risk", "low",
+                "--available", "pool-a:gpt-6-2-sol", "--ref", "PR-7")
+        keyed = (*args, "--idempotency-key", "orch-once")
+        first = self.orch(*keyed)
+        self.assertEqual(first[0], 0, first)
+        self.seed_rounds()
+        self.assertEqual(self.orch(*args)[0], 0)
+        self.assertEqual(self.orch(*keyed), first)
+
     def test_default_escalation_cap_routes_to_review_policy(self):
         self.seed_rounds()
         with self.ledger.open("a") as stream:

@@ -256,3 +256,39 @@ class SourceProperties(unittest.TestCase):
                 row = {"repo": "checkout", "ref": "https:-bad-.-checkout-pull-41"}
                 self.assertFalse(orch._refs.shadow_match(row, admitted, "cap", "checkout"))
             self.assertIn(("cap", "unresolved", True), change.source_observations)
+
+
+class LimitReceiptTests(unittest.TestCase):
+    def recovery(self, **changes):
+        from unittest.mock import Mock, patch
+
+        cap = orch._sibling_module("orch_review_cap")
+        row = dict(ref="EX-7", run_id="last", result="clean", dirty=False, base="B", head="H")
+        row.update(changes)
+        policy = Namespace(ledger_path="unused", repo="checkout", ref="EX-7", assets={}, options={"max_rounds": 1})
+        preflight = Namespace(repo_dir=".", gate=Mock())
+        args = Namespace(base="B", head="H")
+        with (patch.object(cap, "history", return_value=([row], {}, {})),
+              patch.object(cap, "cap_action", return_value="cap"),
+              patch.object(orch, "_review_commit", lambda root, rev: rev)):
+            result = cap.landing_recovery(orch, args, preflight, policy, ())
+        return result[0], vars(args).get("_limit_run")
+
+    def test_limit_requires_clean_full_review_of_observed_range(self):
+        self.assertIsNone(self.recovery()[0])
+        for mutation in (dict(result="findings"), dict(dirty=True), dict(delta_from="B"),
+                         dict(head="OLD"), dict(base="OTHER"), dict(run_id=None), dict(old_head="OLD")):
+            with self.subTest(mutation=mutation):
+                self.assertIsNotNone(self.recovery(**mutation)[0])
+
+    def test_limit_requires_eligible_run(self):
+        from unittest.mock import patch
+
+        landing = orch._sibling_module("orch_landing_check")
+        stopped, run = self.recovery()
+        self.assertIsNone(stopped)
+        old, last = dict(run_id="older"), dict(run_id="last")
+        with patch.object(orch._review_ranges, "ready_reviews", lambda rows, accepted: rows):
+            with self.assertRaisesRegex(ValueError, "cap"):
+                landing._budget_ready(orch, [old], (), run, "cap")
+            self.assertEqual(landing._budget_ready(orch, [old, last], (), run, "cap"), [last])
