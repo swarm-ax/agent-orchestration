@@ -61,29 +61,80 @@ class ReleasePullNoticesTests(unittest.TestCase):
         self.assertFalse(repo_release.is_breaking_release(
             self.tmp, None, {"previous_release": ("v1.9.0", "abc")}, "1.10.0"
         ))
-        with patch.object(
-            repo_release, "git_output",
+        with patch(
+            "tools.repo_release_notices.git_output",
             return_value="---\nbump: major\n---\n\n- Breaking change.\n",
         ):
             self.assertTrue(repo_release.is_breaking_release(
-                self.tmp, None, {"head": "deadbeef", "plan": ("2.0.0", {}, ["changes/break.md"])}
+                self.tmp, lambda *a, **k: (0, ""), {"head": "deadbeef", "plan": ("2.0.0", {}, ["changes/break.md"])}
             ))
-        with patch.object(
-            repo_release, "git_output",
+        with patch(
+            "tools.repo_release_notices.git_output",
             return_value="---\nbump: patch\n---\n\n- Fix non-breaking wording.\n",
         ):
             self.assertFalse(repo_release.is_breaking_release(
-                self.tmp, None, {"head": "deadbeef", "plan": ("1.0.1", {}, ["changes/fix.md"])}
+                self.tmp, lambda *a, **k: (0, ""), {"head": "deadbeef", "plan": ("1.0.1", {}, ["changes/fix.md"])}
             ))
+
+    def test_is_breaking_release_handles_malformed_shapes(self):
+        self.assertFalse(repo_release.is_breaking_release(self.tmp, None, {"previous_release": 123}, "2.0.0"))
+        self.assertFalse(repo_release.is_breaking_release(self.tmp, None, {"previous_release": []}, "2.0.0"))
+        self.assertFalse(repo_release.is_breaking_release(
+            self.tmp, lambda *a, **k: (0, ""), {"head": "deadbeef", "plan": ("2.0.0", {}, None)}, "2.0.0"
+        ))
+        self.assertFalse(repo_release.is_breaking_release(self.tmp, None, {"plan": ("2.0.0",)}, "2.0.0"))
+
+    def test_resume_and_competing_release_paths_detect_major_from_commit(self):
+        self._write_assets("active-only")
+        self._write_plan("active", "owner-active", "in progress")
+        resume_state = {"version": "2.0.0", "candidate_commit": "abc123", "plan": None, "steps": [], "problems": [], "notes": []}
+        lines = []
+        with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}), \
+                patch.object(repo_release, "release_state", return_value=resume_state), \
+                patch("tools.repo_release_notices.git_output", return_value="v1.9.0\n"):
+            rc = repo_release.cmd_release(self.tmp, publish=True, run=lambda *a, **k: (0, ""), out=lines.append)
+        self.assertEqual(rc, 0)
+        self.assertIn("release notice: owner-active", lines)
+
+        competing_state = {"branch": "main", "resume": "python3 tools/repo.py release --publish", "previous_release": ("v2.0.0", "othercut")}
+        competing_lines = []
+        with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}), \
+                patch.object(repo_release, "publish_landed_release", return_value=True), \
+                patch.object(repo_release, "deferred_release_fragments", return_value=""), \
+                patch.object(repo_release, "retire_queue_release"), \
+                patch.object(repo_release, "clear_queue_release"), \
+                patch("tools.repo_release_notices.git_output", return_value="v1.9.0\n"):
+            rc = repo_release.finish_queue_release(
+                self.tmp, lambda *a, **k: (0, ""), competing_state, "2.0.0", "winsha", "base",
+                competing_lines.append, False,
+                active={"url": "https://example.invalid/pr/1"},
+                obsolete_pr={"mergeQueueEntry": None},
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("release notice: owner-active", competing_lines)
 
     def test_breaking_release_filters_to_strictly_active_plans_even_for_notify_all(self):
         self._write_plan("active", "owner-active", "in progress")
         self._write_plan("idle", "owner-idle", "pending")
         self._write_plan("done", "owner-done", "done")
         self._write_plan("closed", "owner-closed", "in progress", extra="<!-- orch:closed 2026-12-01 -->\n")
-        (self.plans / "snapshot-only.threads.json").write_text(
-            json.dumps({"owner_thread": "owner-snap", "threads": []}),
+        snapshot_path = self.plans / "snapshot-only.threads.json"
+        snapshot_path.write_text(
+            json.dumps({
+                "repo": "snapshot-only",
+                "owner_thread": "owner-snap",
+                "threads": [{
+                    "id": "owner-snap",
+                    "ref": "snap-1",
+                    "role": "orchestrator",
+                    "state": "running",
+                }],
+            }),
             encoding="utf-8",
+        )
+        self.assertEqual(
+            orch._owning_thread({"span": None}, orch._read_snapshot(snapshot_path), 120),
+            "owner-snap",
         )
         for mode, expected in (
             ("active-only", {"owner-active"}),
