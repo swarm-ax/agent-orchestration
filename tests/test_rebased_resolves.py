@@ -18,13 +18,17 @@ class RebasedResolves(ReceiptFixture, unittest.TestCase):
         self.record("finding", self.head, "--finding-class", "security", result="findings")
         return self.head
 
-    def rebase(self, head):
+    def advance_target(self):
         self.git("checkout", "--detach", self.base)
         (self.checkout / "upstream.txt").write_text("upstream change\n", encoding="utf-8")
         self.git("add", "upstream.txt")
         self.git("commit", "-m", "upstream change")
         base = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", base)
+        return base
+
+    def rebase(self, head):
+        base = self.advance_target()
         self.git("cherry-pick", f"{self.base}..{head}")
         return base, self.git("rev-parse", "HEAD")
 
@@ -52,6 +56,43 @@ class RebasedResolves(ReceiptFixture, unittest.TestCase):
         self.assertEqual(next(row["resolves"] for row in rows if row.get("run_id") == "resolved"), ["finding"])
         self.assertTrue(self.land(risk="low").endswith("action: land now\n"))
 
+    def follow_review(self, args, run):
+        report = self.root / "review.md"
+        report.write_text("VERDICT: clean\n", encoding="utf-8")
+        values = {"$REVIEW_REPORT_FILE": str(report), "$REVIEW_RUN_ID": run,
+                  "$REVIEWER": "pool-b:engine-b@high", "$IMPLEMENTER": "engine-a", "$REVIEW_EVIDENCE": "checks:green"}
+        return self.cli("review-round", *(values.get(arg, arg) for arg in args))
+
+    def resolve_from_landing(self, base, head):
+        self.range = ["--base", base, "--head", head]
+        self.cli("scope", "--repo", str(self.checkout), *self.range, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        held = self.land(risk="low", rc=3)
+        actions = [line for line in held.splitlines() if line.startswith("action:")]
+        self.assertEqual(len(actions), 1, held)
+        self.assertIn("--resolves finding", actions[0])
+        command = shlex.split(actions[0].split("orch.py ", 1)[1])
+        self.assertEqual(command[0], "review-round")
+        self.assertTrue(self.follow_review(command[1:], "resolved").endswith("action: review complete\n"))
+        self.assertTrue(self.land(risk="low").endswith("action: land now\n"))
+
+    def test_follow_landing_after_patch_preserving_squash(self):
+        original = self.advance("Second patch commit")
+        self.finding()
+        base = self.advance_target()
+        self.git("cherry-pick", "--no-commit", f"{self.base}..{original}")
+        self.git("commit", "-m", "Squash the patch")
+        head = self.git("rev-parse", "HEAD")
+        self.resolve_from_landing(base, head)
+
+    def test_follow_landing_after_automatic_target_merge(self):
+        original = self.finding()
+        base = self.advance_target()
+        self.git("checkout", "--detach", original)
+        self.git("merge", "--no-ff", "-m", "Merge target", base)
+        head = self.git("rev-parse", "HEAD")
+        self.resolve_from_landing(base, head)
+
     def test_unpaired_rewrite_has_one_executable_full_review_retry(self):
         base, _ = self.rebase(self.finding())
         self.git("reset", "--hard", base)
@@ -64,11 +105,7 @@ class RebasedResolves(ReceiptFixture, unittest.TestCase):
         held = self.record("rewritten", head, "--resolves", "finding", "--rebase-from",
                            f"{self.base}..{self.head}", base=base, rc=1)
         self.assert_full_retry(held, base, head)
-        report = self.root / "review.md"
-        report.write_text("VERDICT: clean\n", encoding="utf-8")
-        values = {"$REVIEW_REPORT_FILE": str(report), "$REVIEW_RUN_ID": "rewritten",
-                  "$REVIEWER": "pool-b:engine-b@high", "$IMPLEMENTER": "engine-a", "$REVIEW_EVIDENCE": "checks:green"}
-        self.assertTrue(self.cli("review-round", *(values.get(arg, arg) for arg in command)).endswith("action: review complete\n"))
+        self.assertTrue(self.follow_review(command, "rewritten").endswith("action: review complete\n"))
 
     def test_missing_old_commit_requests_recovery_without_writing_a_review(self):
         old_head = self.finding()

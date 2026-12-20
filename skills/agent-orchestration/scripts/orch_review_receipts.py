@@ -168,19 +168,20 @@ def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, histo
         source = prior["base"], prior["head"]
         if source == examined or source in covered:
             continue
-        rebased_full = not delta and not core._has_range_diff(row) and source[0] != examined[0]
-        if not rebased_full and (observation.preserves(source, examined)
-                                 or (not delta and observation.preserves(examined, source))):
+        if observation.preserves(source, examined) or (not delta and observation.preserves(examined, source)):
             continue
         if not delta and blocks_landing(core, prior, m, options):
             if source[0] == examined[0] and deltas._same_tree_successor(core, repo_dir, source[1], examined[1]):
                 continue
+            merge_review = core._sibling_module("orch_merge_review")
+            if merge_review._automatic_merge(core, repo_dir, source, examined):
+                continue
             if merge_sources is None:
-                merge_sources = core._sibling_module("orch_merge_review")._reviewed_merge_sources(core, repo_dir, examined, history)
+                merge_sources = merge_review._reviewed_merge_sources(core, repo_dir, examined, history)
             if source in merge_sources or (row.get("result") == "clean"
                                            and _full_review_after_target_merges(core, repo_dir, source, examined)):
                 continue
-        if rebased_full:
+        if not delta and not core._has_range_diff(row) and source[0] != examined[0]:
             inputs = core._sibling_module("orch_review_inputs")
             result = inputs.rebased_resolution(core, repo_dir, source, examined)
             if result is True:
@@ -189,8 +190,6 @@ def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, histo
                 inputs.require_full_review(core, repo_dir, row, command_args, "resolve unpaired ranges")
             if result is not None:
                 raise ValueError(inputs.rebased_resolution_recovery(result))
-            if observation.preserves(source, examined) or observation.preserves(examined, source):
-                continue
         run = prior["run_id"]
         command = retry(prior, [run], fix=True)
         raise ValueError(f"--resolves {shlex.quote(run)} is outside review {row['run_id']}'s range; verify the fixes in a review of "

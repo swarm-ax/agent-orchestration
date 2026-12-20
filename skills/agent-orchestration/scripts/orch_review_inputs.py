@@ -125,9 +125,15 @@ def rebased_resolution_recovery(result):
 
 def rebased_resolution_action(core, a, repo_dir, repo, ref, current, priors):
     """Print one route for a full review of the current range."""
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, ref)
+    merge_review = core._sibling_module("orch_merge_review")
     paired = True
     for prior in priors:
-        result = rebased_resolution(core, repo_dir, (prior["base"], prior["head"]), current)
+        source = prior["base"], prior["head"]
+        if (observation.preserves(source, current) or observation.preserves(current, source)
+                or merge_review._automatic_merge(core, repo_dir, source, current)):
+            continue
+        result = rebased_resolution(core, repo_dir, source, current)
         if result is False or result is None:
             paired = False
         elif result is not True:
