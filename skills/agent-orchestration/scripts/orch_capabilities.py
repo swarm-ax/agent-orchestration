@@ -3,13 +3,16 @@
 The betting grid limits drift on long clean runs while detecting a burst
 of mismatches. Each bet uses the same null.
 
-Part 2b will add probe --capabilities, check --available @discovery.json,
-and a select advisory.
+D2b (#541) uses live dispatch and failure evidence (#1202), exposes active
+quarantines in probe --capabilities and selection advisories, and compares
+captures in check --available @discovery.json.
 """
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from importlib.util import module_from_spec, spec_from_file_location
+import json
+from itertools import chain
 from pathlib import Path
 
 _spec = spec_from_file_location("orch_sequential", Path(__file__).with_name("orch_sequential.py"))
@@ -69,7 +72,7 @@ def _observations(row):
     elif row.get("event") == "failure":
         fields = _evidence_names(row.get("mismatches")) | _evidence_names(row.get("missing"))
         for field in CAPABILITY_FIELDS:
-            if field in fields or row.get("field") == field:
+            if field in fields or field in (row.get("field"), row.get("capability_field")):
                 yield field, 1
     elif row.get("event") == "friction" and row.get("failure_class") in ("tool", "unknown"):
         field = row.get("capability_field")
@@ -131,6 +134,24 @@ def capability_state(rows, *, as_of=None):
     return state
 
 
+def capability_failure(row):
+    """Identify attributable failures worth retaining in the selection summary."""
+    return _stratum(row) is not None and any(_observations(row))
+
+
+def quarantines(core, path, *, as_of, entries=None, strata=None):
+    """Replay the selection summary, with failures before checks on timestamp ties."""
+    if entries is None:
+        reader = core._sibling_module("orch_selection_history")
+        entries = reader.ranking_rows(core, path, strict=True)
+    failures, checks = [], []
+    for _, row in entries:
+        event = row["event"]
+        if event in ("dispatch-check", "failure", "friction") and (strata is None or _stratum(row) in strata):
+            (checks if event == "dispatch-check" else failures).append(row)
+    return capability_state(chain(failures, checks), as_of=as_of)
+
+
 def is_quarantined(state, harness, provider, field):
     """Check an active quarantine without changing replay state."""
     return (harness, provider, field) in state
@@ -159,23 +180,83 @@ def _options(record, *keys, item_key=None):
     return None
 
 
+class DiscoveryUsageError(ValueError):
+    """An unreadable or invalid discovery input."""
+
+
+def load_discovery(path, *, text=None, allow_pairs=False):
+    """Read a discovery capture, or signal a legacy pairs file when allowed."""
+    if not path.strip():
+        raise DiscoveryUsageError("@")
+    if text is None:
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError) as exc:
+            raise DiscoveryUsageError(path) from exc
+    try:
+        snapshot = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        if allow_pairs and Path(path).suffix.casefold() != ".json" and text.lstrip()[:1] not in ("{", "["):
+            return None
+        raise DiscoveryUsageError(f"{path} (not valid JSON)") from exc
+    if not isinstance(snapshot, (dict, list)):
+        raise DiscoveryUsageError(f"{path} (expected a JSON object or array)")
+    payload, _ = _discovery_payload(snapshot)
+    if isinstance(payload.get("providers"), list):
+        return snapshot
+    models = _model_entries(payload)
+    if models is None or any(_model_label(entry) is None for entry in models):
+        raise DiscoveryUsageError(f"{path} (expected a discovery payload with a providers or models list)")
+    return snapshot
+
+
+def discovery_pairs(snapshot, *, provider_allowed):
+    """Convert a capture into the provider:model offers accepted by check."""
+    payload, outer = _discovery_payload(snapshot)
+    providers = payload.get("providers")
+    models, _ = _discovery(snapshot)
+    if isinstance(providers, list):
+        allowed = {entry.get("providerInstanceId") or entry.get("id") for entry in providers
+                   if isinstance(entry, Mapping) and _capability_label(entry.get("providerInstanceId") or entry.get("id"))
+                   and provider_allowed(entry)}
+        return [pair for pair in models if pair.partition(":")[0] in allowed]
+    provider = _capability_label(payload.get("provider") or outer.get("provider")) or "codex"
+    return [f"{provider}:{model}" for model in models]
+
+
+def _discovery_payload(snapshot):
+    outer = _mapping(snapshot)
+    payload = outer.get("discovery", snapshot)
+    return ({"models": payload} if isinstance(payload, list) else _mapping(payload)), outer
+
+
+def _model_entries(payload):
+    return next((items for items in (
+        _mapping(payload.get("result")).get("data"), payload.get("data"), payload.get("models"),
+    ) if isinstance(items, list)), None)
+
+
+def _model_label(entry):
+    record = _mapping(entry)
+    return _capability_label(record.get("id") or record.get("model") if record else entry)
+
+
 def _discovery(snapshot):
-    payload = _mapping(snapshot.get("discovery", snapshot))
+    payload, snapshot = _discovery_payload(snapshot)
     fields = _mapping(payload.get("fields", snapshot.get("fields")))
-    if "providers" in payload:
-        groups = [
-            (provider.get("providerInstanceId"), provider.get("models"))
-            for provider in payload["providers"] if isinstance(provider, Mapping)
-        ] if isinstance(payload["providers"], list) else []
+    providers = payload.get("providers")
+    if isinstance(providers, list):
+        groups = [(provider.get("providerInstanceId") or provider.get("id"), provider.get("models"))
+                  for provider in providers if isinstance(provider, Mapping)]
     else:
-        groups = [(None, _mapping(payload.get("result", payload)).get("data", payload.get("models")))]
+        groups = [(None, _model_entries(payload))]
     models = {}
     for provider, entries in groups:
         if not isinstance(entries, (list, tuple)):
             continue
         for entry in entries:
             record = _mapping(entry)
-            model = _capability_label(record.get("id") or record.get("model") if record else entry)
+            model = _model_label(entry)
             if model and record.get("hidden") is not True:
                 name = f"{provider}:{model}" if _capability_label(provider) else model
                 efforts = _options(record, "efforts", "supportedReasoningEfforts", item_key="reasoningEffort")

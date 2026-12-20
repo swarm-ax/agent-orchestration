@@ -678,7 +678,12 @@ def _expand_available(core, a):
     """`--available @path`: read pairs from a file (T3 `orchestrator_capabilities` JSON, or comma/newline-separated pairs
     with `#` comments) into `a.available` for every command. Returns the unreadable path, else None."""
     raw = getattr(a, "available", None)
+    check = getattr(a, "cmd", None) == "check"
+    previous = getattr(a, "previous_discovery", None) if check else None
     if not isinstance(raw, str) or not raw.startswith("@"):
+        if previous is not None:
+            a.available_file_flag = "--previous-discovery"
+            return f"{previous} (requires --available @discovery.json)"
         return None
     path = raw[1:].lstrip()
     if not path:
@@ -688,6 +693,8 @@ def _expand_available(core, a):
             text = fh.read()
     except (OSError, UnicodeDecodeError):
         return path or raw
+    if check:
+        return _expand_check_discovery(core, a, path, text, previous)
     looks_json = text.lstrip()[:1] in ("{", "[")
     try:
         data = json.loads(text)
@@ -702,5 +709,39 @@ def _expand_available(core, a):
         a.available = ",".join(pairs)
         a.capabilities_discovery = True
         return None
-    a.available = ",".join(x.strip() for ln in text.splitlines() for x in ln.partition("#")[0].split(",") if x.strip())
+    a.available = _available_pairs_text(text)
+    return None
+
+
+def _available_pairs_text(text):
+    return ",".join(x.strip() for line in text.splitlines() for x in line.partition("#")[0].split(",") if x.strip())
+
+
+def _expand_check_discovery(core, a, path, text, previous):
+    capabilities = core._sibling_module("orch_capabilities")
+
+    def pairs(snapshot, source):
+        offers = capabilities.discovery_pairs(snapshot, provider_allowed=lambda p: _t3_child_capability(p) == "supported")
+        payload, _ = capabilities._discovery_payload(snapshot)
+        t3 = isinstance(payload.get("providers"), list)
+        if t3 and not offers:
+            raise capabilities.DiscoveryUsageError(f"{source} (capabilities JSON lists no provider that can run a child task)")
+        return offers, t3
+
+    flag = "--available"
+    try:
+        snapshot = capabilities.load_discovery(path, text=text, allow_pairs=previous is None)
+        if snapshot is None:
+            a.available = _available_pairs_text(text)
+        else:
+            offers, a.capabilities_discovery = pairs(snapshot, path)
+            a.available = ",".join(offers)
+        if previous is not None:
+            flag = "--previous-discovery"
+            baseline = capabilities.load_discovery(previous)
+            pairs(baseline, previous)
+            a.discovery_drift = capabilities.diff_discovery(baseline, snapshot)
+    except capabilities.DiscoveryUsageError as exc:
+        a.available_file_flag = flag
+        return str(exc)
     return None
