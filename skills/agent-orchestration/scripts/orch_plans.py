@@ -748,3 +748,160 @@ def _board_paths(core, pdir, names):
     for n in sorted(markdown | snapshots):
         yield n, os.path.join(pdir, n + ".md") if n in markdown else None, (
             os.path.join(pdir, n + core._THREAD_SNAPSHOT) if n in snapshots else None)
+
+
+_REF_URL_RE = re.compile(r"^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$", re.I)
+_REF_REPO_NUM_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")
+_REF_PR_NUM_RE = re.compile(r"^pr[-#\s]?([0-9]+)$", re.I)
+_REF_HASH_NUM_RE = re.compile(r"^#([0-9]+)$")
+_REF_SPLIT_RE = re.compile(r"[,;\s]+")
+
+
+def _plans_state_mode(core, assets):
+    value = core._preference(assets, "plans.state", "markdown")
+    return value if value in ("markdown", "structured") else "markdown"
+
+
+def _plans_overlap_mode(core, assets):
+    value = core._preference(assets, "plans.overlap", "advisory")
+    return value if value in ("off", "advisory", "hold") else "advisory"
+
+
+def _normalize_plan_ref(raw):
+    token = raw.strip().rstrip(".,;:)]}>")
+    if not token or token in ("-", "—"):
+        return None
+    if match := _REF_URL_RE.match(token):
+        repo, num = match.group(1).lower(), match.group(2)
+        return ("repo_number", repo, num, f"{repo}#{num}")
+    if match := _REF_REPO_NUM_RE.match(token):
+        repo, num = match.group(1).lower(), match.group(2)
+        return ("repo_number", repo, num, f"{repo}#{num}")
+    if match := _REF_PR_NUM_RE.match(token):
+        num = match.group(1)
+        return ("number", "", num, f"#{num}")
+    if match := _REF_HASH_NUM_RE.match(token):
+        num = match.group(1)
+        return ("number", "", num, f"#{num}")
+    low = token.lower()
+    return ("literal", "", low, low)
+
+
+def _extract_plan_refs(ref_text):
+    refs = []
+    for part in _REF_SPLIT_RE.split(ref_text or ""):
+        normalized = _normalize_plan_ref(part)
+        if normalized is not None:
+            refs.append((normalized, part.strip().rstrip(".,;:)]}>")))
+    return refs
+
+
+def _plan_refs_match(query, candidate):
+    q_kind, q_repo, q_val, _ = query
+    c_kind, c_repo, c_val, _ = candidate
+    if q_kind == "repo_number":
+        if c_kind == "repo_number":
+            return q_repo == c_repo and q_val == c_val
+        return c_kind == "number" and q_val == c_val
+    if q_kind == "number":
+        return c_kind in ("number", "repo_number") and q_val == c_val
+    return c_kind == "literal" and q_val == c_val
+
+
+def _lookup_items_by_ref(rows, ref):
+    query = _normalize_plan_ref(ref)
+    if query is None:
+        return []
+    matches = []
+    for row in rows:
+        hit = next((raw for candidate, raw in _extract_plan_refs(row.get("ref", ""))
+                    if _plan_refs_match(query, candidate)), None)
+        if hit is None and query[0] == "literal" and row.get("id", "").lower() == query[2]:
+            hit = row["id"]
+        if hit is not None:
+            matches.append({**row, "matched_ref": hit})
+    return matches
+
+
+def _critical_path_order(rows, ready_rows, options):
+    by_id = {row["id"]: row for row in rows if row.get("id")}
+    dependents = {item_id: [] for item_id in by_id}
+    for item_id, row in by_id.items():
+        for dep in row.get("after", ()):
+            if dep in dependents:
+                dependents[dep].append(item_id)
+
+    heights, depths = {}, {}
+    visiting_h, visiting_d = set(), set()
+
+    def height(item_id):
+        if item_id in heights:
+            return heights[item_id]
+        if item_id in visiting_h:
+            return 0
+        visiting_h.add(item_id)
+        best = 0
+        for child in dependents.get(item_id, ()):
+            if _state_kind(by_id[child].get("state", ""), options) == "done":
+                continue
+            best = max(best, 1 + height(child))
+        visiting_h.discard(item_id)
+        heights[item_id] = best
+        return best
+
+    def depth(item_id):
+        if item_id in depths:
+            return depths[item_id]
+        if item_id in visiting_d:
+            return 0
+        visiting_d.add(item_id)
+        best = 0
+        for dep in by_id.get(item_id, {}).get("after", ()):
+            if dep in by_id:
+                best = max(best, 1 + depth(dep))
+        visiting_d.discard(item_id)
+        depths[item_id] = best
+        return best
+
+    for item_id in by_id:
+        height(item_id)
+        depth(item_id)
+
+    original = {row["id"]: idx for idx, row in enumerate(ready_rows)}
+    return sorted(
+        ready_rows,
+        key=lambda row: (-heights.get(row["id"], 0), -depths.get(row["id"], 0), original.get(row["id"], 0)),
+    )
+
+
+def _open_item_overlaps(rows, options):
+    by_key = {}
+    repo_keys_by_num = {}
+    order = {}
+    for idx, row in enumerate(rows):
+        item_id = row.get("id", "")
+        if not item_id or _state_kind(row.get("state", ""), options) == "done":
+            continue
+        order.setdefault(item_id, idx)
+        for normalized, _ in _extract_plan_refs(row.get("ref", "")):
+            kind, _, num, key = normalized
+            by_key.setdefault(key, set()).add(item_id)
+            if kind == "repo_number":
+                repo_keys_by_num.setdefault(num, set()).add(key)
+
+    merged = {}
+    for key, item_ids in by_key.items():
+        if match := _REF_HASH_NUM_RE.match(key):
+            qualified = repo_keys_by_num.get(match.group(1))
+            if qualified:
+                for repo_key in qualified:
+                    merged.setdefault(repo_key, set()).update(item_ids)
+                continue
+        merged.setdefault(key, set()).update(item_ids)
+
+    overlaps = []
+    for key in sorted(merged):
+        item_ids = merged[key]
+        if len(item_ids) > 1:
+            overlaps.append((key, sorted(item_ids, key=lambda item_id: order.get(item_id, 0))))
+    return overlaps

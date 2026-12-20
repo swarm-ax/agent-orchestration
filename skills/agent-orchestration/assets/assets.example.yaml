@@ -179,6 +179,8 @@ preferences:
     expire_after_days: 7  # days after the later of recording or scheduled date (0 disables)
   plans:
     warn_blocked_without_friction: true  # advise when a blocked item has no friction or failure in its current window
+    state: markdown  # markdown | structured (opt-in CAS-backed Markdown state; markdown rolls back)
+    overlap: advisory  # off | advisory | hold (warn or hold when open items share a ref/target)
   board:
     close_after_days: 2  # days after completion before suggesting plan close
     stale_hours: 24  # age marking an active plan stale

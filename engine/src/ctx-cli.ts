@@ -3,7 +3,6 @@ import {
   closeSync,
   lstatSync,
   openSync,
-  readFileSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -14,6 +13,12 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
+import {
+  planLookupCommand,
+  planReadyCommand,
+  planSyncCommand,
+  readPlanTable,
+} from "./ctx-cli-plan.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import {
   assertAbsolutePosixPath,
@@ -65,6 +70,23 @@ const commandFields = {
     planFile,
     archive: { flag: "--archive", type: "string" },
     dryRun: { flag: "--dry-run", type: "boolean" },
+    json,
+  },
+  "plan-lookup": {
+    file: { flag: "--file", type: "string", required: true },
+    ref: { flag: "--ref", type: "string", required: true },
+    json,
+  },
+  "plan-ready": {
+    file: { flag: "--file", type: "string", required: true },
+    overlap: { flag: "--overlap", type: "string" },
+    json,
+  },
+  "plan-sync": {
+    file: { flag: "--file", type: "string", required: true },
+    db: { flag: "--db", type: "string" },
+    mode: { flag: "--mode", type: "string" },
+    rollback: { flag: "--rollback", type: "boolean" },
     json,
   },
   schema: {
@@ -200,23 +222,10 @@ function publishArchive(path: string, jsonl: string): void {
   }
 }
 
-async function readPlan(operand: string) {
-  assertWellFormedNoNul(operand, "<plan.md>");
-  if (!operand.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
-  const path = join(realpathSync(dirname(operand)), basename(operand));
-  const { readStable } = await import("./plan-catalog/files.ts");
-  const { parseTable } = await import("./plan-catalog/boundary.ts");
-  const { importTable } = await import("./plan-catalog/projection.ts");
-  const { nextClock } = await import("./plan-catalog/crdt.ts");
-  const table = parseTable(readStable(path, readFileSync).bytes);
-  if (!table) throw new SessionContextError("Add an Items table inside Current state");
-  return { path, state: importTable(table, nextClock("markdown-import", 0)) };
-}
-
 async function planCommand(name: Command, operand: string, options: Options) {
   const { buildHandoffCapsule, evaluateContextKnee, planCompaction } =
     await import("./plan-catalog/compaction.ts");
-  const { path, state } = await readPlan(operand);
+  const { path, state } = await readPlanTable(operand);
   const { hot, archiveCount, archiveJsonl } = planCompaction(state);
   if (name === "plan-compact") {
     const archive = archivePath(path, option(options, "archive"));
@@ -307,6 +316,16 @@ export async function runCtxCli(group: "ctx" | "plan" | "schema", args: string[]
     if (group === "ctx") {
       const result = contextCommand(name as Command, values, now);
       console.log(values.json === true ? canonicalJson(result) : JSON.stringify(result, null, 2));
+    } else if (name === "plan-lookup") {
+      process.stdout.write(await planLookupCommand(values));
+    } else if (name === "plan-ready") {
+      const { output, code } = await planReadyCommand(values);
+      process.stdout.write(output);
+      return code;
+    } else if (name === "plan-sync") {
+      const { output, code } = await planSyncCommand(values);
+      process.stdout.write(output);
+      return code;
     } else if (operand !== undefined) {
       if (group === "schema") console.log(schemaOutput(operand, values, now));
       else process.stdout.write(await planCommand(name as Command, operand, values));

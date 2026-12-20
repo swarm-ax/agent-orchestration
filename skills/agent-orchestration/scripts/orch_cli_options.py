@@ -416,6 +416,7 @@ def _failure_and_item_options(core, n, p):
         p.add_argument("--source", metavar="THREAD", help=argparse.SUPPRESS)
         p.add_argument("--failure-class", choices=(*core.VALID_FAILURE_CLASSES, "none"), help=argparse.SUPPRESS)
         p.add_argument("--skip", metavar="ID", action="append", default=[], help=argparse.SUPPRESS)
+        p.add_argument("--by-ref", metavar="REF", help="look up plan items matching a PR/issue ref or ID without grepping Markdown")
 
 
 def _plan_and_snapshot_options(core, n, p):

@@ -186,3 +186,68 @@ void test("Markdown projection restores exact mode under a restrictive umask", (
   assert.equal(result.status, 0, result.stderr);
   assert.equal(statSync(path).mode & 0o7777, 0o2775);
 });
+
+void test("plan lookup, ready and sync expose by-ref queries, critical-path order, overlap and rollback", (t) => {
+  const root = temporary(t);
+  const path = join(root, "wave.md");
+  const db = join(root, "wave.sqlite");
+  writeFileSync(
+    path,
+    [
+      "# Wave",
+      "## Current state",
+      "| ID | Item | State | PR / issue | After | Needs owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| leaf | Standalone | pending | org/repo#42 |  | no |",
+      "| head | Chain head | pending | #42 |  | no |",
+      "| tail | Chain tail | pending | #99 | head | no |",
+      "",
+      "## Notes",
+      "keep me",
+      "",
+    ].join("\n"),
+  );
+
+  const lookup = JSON.parse(
+    output("plan", "lookup", "--file", path, "--ref", "PR-42", "--json"),
+  ) as { normalized: string; matches: Array<{ id: string }> };
+  assert.equal(lookup.normalized, "#42");
+  assert.deepEqual(
+    lookup.matches.map((match) => match.id),
+    ["leaf", "head"],
+  );
+
+  const ready = JSON.parse(
+    output("plan", "ready", "--file", path, "--overlap", "advisory", "--json"),
+  ) as {
+    ready: Array<{ id: string }>;
+    overlaps: Array<{ key: string; items: string[] }>;
+    blockedByOverlap: boolean;
+  };
+  assert.deepEqual(
+    ready.ready.map((entry) => entry.id),
+    ["head", "leaf"],
+  );
+  assert.deepEqual(ready.overlaps, [{ key: "org/repo#42", items: ["leaf", "head"] }]);
+  assert.equal(ready.blockedByOverlap, false);
+
+  const held = run("plan", "ready", "--file", path, "--overlap", "hold", "--json");
+  assert.equal(held.status, 2);
+  assert.equal((JSON.parse(held.stdout) as { blockedByOverlap: boolean }).blockedByOverlap, true);
+
+  const synced = JSON.parse(output("plan", "sync", "--file", path, "--db", db, "--json")) as {
+    status: string;
+    mode: string;
+  };
+  assert.equal(synced.status, "synced");
+  assert.equal(synced.mode, "structured");
+  assert.ok(readFileSync(path, "utf8").includes("<!-- orch:items:start -->"));
+  assert.ok(readFileSync(path, "utf8").includes("keep me"));
+
+  const rolledBack = JSON.parse(
+    output("plan", "sync", "--file", path, "--db", db, "--rollback", "--json"),
+  ) as { status: string; mode: string; reason: string };
+  assert.equal(rolledBack.status, "deferred");
+  assert.equal(rolledBack.mode, "markdown");
+  assert.ok(rolledBack.reason.includes("rollback"));
+});
