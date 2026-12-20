@@ -12,9 +12,9 @@ review_family = _models.review_family
 DEFAULT_REVIEW_RESULT = "findings"
 REVIEW_RESULTS = ("clean", "findings", "regression", "design-gap")
 REVIEW_BLOCKING_CLASSES = ("regression-vs-base", "security", "data-loss")
-REVIEW_CAP_BLOCKING_CLASSES = (*REVIEW_BLOCKING_CLASSES, "false-pass", "hang")
+REVIEW_CAP_BLOCKING_CLASSES = (*REVIEW_BLOCKING_CLASSES, "false-pass", "hang", "ci-fail")
 REVIEW_NONBLOCKING_CLASSES = ("follow-up", "accepted-risk")
-REVIEW_FINDING_CLASSES = (*REVIEW_BLOCKING_CLASSES, *REVIEW_NONBLOCKING_CLASSES, "false-pass", "hang", "other")
+REVIEW_FINDING_CLASSES = (*REVIEW_BLOCKING_CLASSES, *REVIEW_NONBLOCKING_CLASSES, "false-pass", "hang", "ci-fail", "other")
 
 
 def _valid_finding_classes(core, counts):
@@ -82,6 +82,8 @@ def _review_options(core, assets, policy):
     global_requirement = core._process_option(project, "cross_family_high_risk",
                                          core._preference(assets, "review.cross_family_high_risk"), False, valid_cross_family_high_risk)
     return {
+        "block_other_in_delta": project.get("block_other_in_delta", False),
+        "max_orchestrator_hard_adjudications": project.get("max_orchestrator_hard_adjudications", 2),
         "followup_target": core._process_option(project, "followup_target", core._preference(assets, "review.followup_target"), None, valid_followup_target),
         "chain_automatic_merges": project.get("chain_automatic_merges", True),
         "post_cap_fix_review": project.get("post_cap_fix_review", core._preference(assets, "review.post_cap_fix_review", "never")),
@@ -121,8 +123,12 @@ def same_family_allowed(required, options, explicit, families, family, *, usable
 
 def _review_outcome(core, record, rounds, options):
     result = record.get("result")
-    counts = record.get("finding_classes")
-    blocking = isinstance(counts, dict) and any(kind in counts for kind in REVIEW_CAP_BLOCKING_CLASSES)
+    counts = core._sibling_module("orch_review_adjudicate").projected(record, options)
+    delta = record.get("scope") == "delta" or record.get("delta_from")
+    blocking = isinstance(counts, dict) and (
+        any(kind in counts for kind in REVIEW_CAP_BLOCKING_CLASSES)
+        or (delta and options.get("block_other_in_delta") is True and "other" in counts)
+    )
     final = record.get("cap_decision")
     if final == "close-and-redesign":
         return "redesign"

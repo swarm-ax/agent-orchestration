@@ -11,10 +11,11 @@ from time import time_ns
 
 _COMMON_FIELDS = ("event", "repo", "ref", "ref_identity", "ts", "exact_run")
 _FIELDS = {
+    "ReviewFindingAdjudicated": None,
     "capacity": ("provider", "model", "step", "until", "run_id"),
     "select": ("provider", "model", "effort", "effective", "complexity", "risk", "run_id", "worker_run", "executed_model", "verified"),
     "review-round": ("run_id", "patch_id", "charge_v1", "version_target", "budget_key", "version_diff", "preserved_from", "delta_from", "implementer", "implementer_run", "implementer_effort",
-                     "model", "complexity", "risk", "result", "finding_classes", "scope", "base", "head", "red_ci", "cap_decision", "full_rebase", "cap_cycle", "cap_selection", "unexecuted", "provider", "effort"),
+                     "model", "complexity", "risk", "result", "finding_classes", "items", "adjudication_ids", "scope", "base", "head", "red_ci", "cap_decision", "full_rebase", "cap_cycle", "cap_selection", "unexecuted", "provider", "effort"),
     "review-cap": ("decision", "base", "head", "worker_run", "selection", "cycle", "cap_v1", "spend_run", "candidate", "fix_origin"),
     "escalate": ("from", "to", "run_id", "cause"),
     "complete": ("outcome", "effective", "run_id", "provider", "model", "effort",
@@ -29,7 +30,7 @@ _FIELDS = {
     "quota-sample": None,
 }
 # Bump when parsing, summarization, or the cached entry layout changes.
-_SUMMARY_FORMAT = 24
+_SUMMARY_FORMAT = 25
 MODEL_EVENTS = ("model-open", "model-rollback", "model-snapshot", "model-drift",
                 "capability-quarantine", "effort-promotion")
 _MODEL_VIEW_EVENTS = (*MODEL_EVENTS, "usage")

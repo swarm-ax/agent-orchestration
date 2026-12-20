@@ -103,7 +103,7 @@ def _review_rows(core, path, repo, ref=None, *, event="review-round", aliases=No
         matched = core._runs.historical(matched, evidence=_round_evidence, candidate=candidate)
     for (pos, row_ref), row in matched:
         remember_round(core, rounds, row_ref, pos, row, validate, defer_range_diff_validation)
-    return list(rounds.values())
+    return core._sibling_module("orch_review_adjudicate").attach(core, path, list(rounds.values()))
 
 
 def remember_round(core, rounds, row_ref, pos, row, validate=False, defer_range_diff_validation=False):
@@ -213,7 +213,7 @@ def _merge_request(core, repo_dir, record, command_args):
     return requested
 
 
-_EVIDENCE = ("base", "head", "delta_from", "scope", "old_base", "old_head", "result", "finding_classes", "unexecuted")
+_EVIDENCE = ("base", "head", "delta_from", "scope", "old_base", "old_head", "result", "finding_classes", "unexecuted", "items")
 
 
 def _round_evidence(row):
@@ -306,7 +306,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             if record.get("risk") == "high":
                 effective["risk"] = "high"
             implementer_runs = (_review_author_runs(core, path, record["ref"], names, aliases, strict=True)
-                                if explicit or _has_range_diff(effective) else set())
+                                if explicit or getattr(command_args, "adjudicate", None) or _has_range_diff(effective) else set())
             if explicit and core._runs.key(run_id) in implementer_runs:
                 raise ValueError(f"implementer run {run_id} cannot record --resolves; "
                                  f"request an independent review and record with {retry(effective, explicit)}")
@@ -352,10 +352,16 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             if result != "clean":
                 # A null map lets a later call classify this round with the same ID.
                 effective.setdefault("finding_classes", None)
+        adjudicate = core._sibling_module("orch_review_adjudicate")
+        outcomes = adjudicate.prepare_adjudications(core, command_args, path, repo_dir, effective, previous, options,
+                                      snapshot, implementer_runs, retry) if event == "review-round" else []
         report = _report_inputs(core, path, record, effective, previous, aliases, assets, snapshot)
         written = effective != previous
         if written:
+            adjudicate.emit(core, path, outcomes, now)
             _append_review(core, path, effective, previous, added, now)
+            if outcomes:
+                effective["_adjudications"] = outcomes
         fix_round = bool(event == "review-round" and not previous and earlier
                          and earlier[-1].get("result") in ("findings", "regression"))
         return n, effective, (ci_lines, failed_checks, ci_fixes), report, written, fix_round
@@ -387,7 +393,7 @@ def _append_review(core, path, effective, previous, added, now):
     if previous and added:
         effective["resolves_added"] = added
         effective["resolves_amended_at"] = now.isoformat(timespec="seconds")
-    core._append_ledger(path, {k: v for k, v in effective.items() if k != "idempotency_key"})
+    core._append_ledger(path, {k: v for k, v in effective.items() if k not in ("idempotency_key", "_adjudications")})
 
 
 def _resolution_issue(core, source, target, n, options):
@@ -402,7 +408,7 @@ def _resolution_issue(core, source, target, n, options):
     if not _valid_finding_classes(core, counts):
         return "unclassified findings require a clean independent review"
     if set(counts).intersection(REVIEW_BLOCKING_CLASSES):
-        remaining = source.get("finding_classes")
+        remaining = core._sibling_module("orch_review_adjudicate").projected(source, options)
         if (source.get("result") != "findings" or not _valid_finding_classes(core, remaining)
                 or not set(remaining).issubset(REVIEW_NONBLOCKING_CLASSES)):
             return "blocking findings require a clean verdict or findings with only follow-up or accepted-risk"
@@ -568,7 +574,7 @@ def _repeat_report_import(core, a):
     )
 
 
-def _review_result(core, a):
+def _review_result(core, a, items):
     if not a.from_report:
         return a.result, _review_finding_counts(a.finding_class), []
     if a.result is not None or a.finding_class:
@@ -577,7 +583,8 @@ def _review_result(core, a):
     try:
         return report.review_report_result(
             a.from_report, _review_finding_counts, REVIEW_RESULTS, REVIEW_FINDING_CLASSES,
-            REVIEW_NONBLOCKING_CLASSES, REVIEW_CAP_BLOCKING_CLASSES,
+            REVIEW_NONBLOCKING_CLASSES, REVIEW_CAP_BLOCKING_CLASSES, items=items,
+            parse_items=core._sibling_module("orch_review_adjudicate").parse_items,
         )
     except report.BlockingReportError as exc:
         resolves = "; omit --resolves while blocking findings remain" if a.resolves else ""
@@ -605,7 +612,7 @@ def _round_policy(core, a, target, root, aliases, repo, assets):
 
 
 def _review_round(core, a):
-    receipt_fields = (a.result, a.reviewer, a.implementer, a.report, a.finding_class,
+    receipt_fields = (getattr(a, "adjudicate", None), a.result, a.reviewer, a.implementer, a.report, a.finding_class,
                       a.rebase_from is not None, a.merge_from is not None, a.evidence, a.dirty, a.resolves, a.from_report,
                       core._opt_str(a, "forge_state"))
     review_fields = (*receipt_fields, a.base, a.head, a.delta_from)
@@ -677,7 +684,10 @@ def _review_round(core, a):
         if a.self_review:
             row.update(event="self-review", role="implementer")
         else:
-            result, counts, unexecuted = _review_result(core, a)
+            items = []
+            result, counts, unexecuted = _review_result(core, a, items)
+            if items:
+                row["items"] = items
             identity, review_catalog = _review_identity(core, a, ap)
             row.update(event="review-round", role="reviewer", **identity)
             row.update(core._review_range(a, repo_dir, result, counts))

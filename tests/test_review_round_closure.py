@@ -421,7 +421,6 @@ class ReviewRoundClosure(ReceiptFixture, unittest.TestCase):
             ("findings", "regression-vs-base", "remaining findings: regression-vs-base"),
             ("findings", "false-pass", "remaining findings: false-pass"),
             ("findings", "hang", "remaining findings: hang"),
-            ("findings", "other", "blocking findings require"),
         ):
             with self.subTest(result=result, kind=kind):
                 classes = ("--finding-class", "follow-up", "--finding-class", kind) if kind else ()
@@ -431,6 +430,9 @@ class ReviewRoundClosure(ReceiptFixture, unittest.TestCase):
                 self.assertIn(reason, out)
         self.assertEqual(len(self.review_rows()), 1)
         self.assertIn("original", self.land(rc=3))
+        self.record("attempt", current, "--delta-from", previous, "--finding-class", "other",
+                    "--resolves", "original", result="findings")
+        self.assertEqual(self.review_rows()[-1]["resolves"], ["original"])
 
     def test_nonblocking_resolution_requires_policy_and_range_coverage(self):
         self.advance_policy('- Repo-name: example\n- Review-options: {"block_followups_before_cap": true}\n')

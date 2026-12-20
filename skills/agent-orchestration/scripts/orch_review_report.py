@@ -7,15 +7,17 @@ class BlockingReportError(ValueError):
     pass
 
 
-def review_report_result(path, finding_counts, results, classes_allowed, nonblocking, blocking):
+def review_report_result(path, finding_counts, results, classes_allowed, nonblocking, blocking, *, items=None, parse_items=None):
     headers = {}
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as stream:
             for line in stream:
                 key, sep, value = line.partition(":")
+                if key.split()[:1] == ["ITEMS"] and (not sep or key != "ITEMS"):
+                    raise ValueError("use ITEMS: F1:class[:reach] at the start of a line")
                 if key.split()[:1] == ["UNEXECUTED"] and (not sep or key != "UNEXECUTED"):
                     raise ValueError("use UNEXECUTED: item, item at the start of a line")
-                if key not in ("VERDICT", "FINDINGS", "UNEXECUTED"):
+                if key not in ("VERDICT", "FINDINGS", "ITEMS", "UNEXECUTED"):
                     continue
                 if key in headers:
                     raise ValueError(f"use one {key}: line in --from-report")
@@ -43,6 +45,8 @@ def review_report_result(path, finding_counts, results, classes_allowed, nonbloc
     if not counts:
         counts = {k: v for k, v in (("other", severity.get("important", 0)),
                                      ("follow-up", severity.get("nit", 0))) if v}
+    if "ITEMS" in headers:
+        items.extend(parse_items(headers["ITEMS"], counts, classes_allowed))
     if result == "clean" and any(k not in nonblocking for k in counts):
         raise ValueError("use FINDINGS: with only follow-up or accepted-risk for VERDICT: clean")
     if result == "findings" and not counts:

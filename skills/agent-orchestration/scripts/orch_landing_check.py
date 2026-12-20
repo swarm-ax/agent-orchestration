@@ -120,6 +120,10 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
     gate, prepared = preflight.gate, preflight.prepared
     assets, available, catalog = policy.assets, evidence.available, approval.catalog
     qualifying = approval.qualifying
+    if block := core._sibling_module("orch_review_adjudicate").missing_block(core, evidence.rows, prepared):
+        print(block)
+        return gate.hold("adjudications", "hold landing; add the Orchestrator adjudications block above to the PR body "
+                         "and rerun " + core._land_check_command(a))
     check_followups = a.risk == "high" or (prepared is not None and policy.required)
 
     if qualifying and "exception" in qualifying:
