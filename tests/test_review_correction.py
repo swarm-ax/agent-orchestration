@@ -120,7 +120,9 @@ class CorrectionTransactions(ReceiptFixture, unittest.TestCase):
 
     def test_first_selection_reserves_and_recovery_dispatches_it(self):
         self.select("chosen")
+        before = self.ledger.read_bytes()
         out = self.land(rc=3)
+        self.assertEqual(before, self.ledger.read_bytes())
         self.assertIn("dispatch-check --final-review", out)
         self.assertIn("--selection chosen", out)
         self.assertNotIn("orch.py select ", out)

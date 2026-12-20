@@ -174,7 +174,7 @@ def dispatch_correction(core, a, root, repo, ref, path, assets, rounds, cycle, r
         return cap._filter_authors(core, a, assets, root, repo, ref, authors)
     if not bind:
         return None
-    if not run or (cycle.facts.fix_origin and not selection):
+    if not run or ((cycle.facts.fix_origin or slot.get("selection")) and not selection):
         return pending(core, a, root, repo, ref, cycle)
     if selection:
         receipt, bound = core._sibling_module("orch_selection_receipts").lookup(core, selection, assets, path, now)

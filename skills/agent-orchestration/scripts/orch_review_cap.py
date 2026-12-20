@@ -608,7 +608,8 @@ def selected_review(core, path, aliases, row, final, root, a, assets, options, *
         usable_families = core._review_families(
             core._usable_review_models(catalog, assets, offers, core.get_now(core._opt_str(a, "now")), floor=floor),
         )
-    ids, blocked = update.exclusions(core, catalog, authors, required, options, core._project_options(root), families, usable_families=usable_families)
+    policy = a._review_target.policy if final.get("cap_cycle") else core._project_options(root)
+    ids, blocked = update.exclusions(core, catalog, authors, required, options, policy, families, usable_families=usable_families)
     ok = reviewer["id"] not in ids and core.review_family(reviewer) not in blocked
     core._sibling_module("orch_identity_shadow_router").observe_decision(
         core, "selected-review", active_allow=ok, path=path, repo=row["repo"], ref=row["ref"], repo_dir=root,
@@ -701,12 +702,13 @@ def landing_recovery(core, a, preflight, policy, entries):
                 correction.validate(core, a, policy.ledger_path, root, policy.assets, policy.options, final, cycle, landing=True)
             if decision and not final:
                 pending = correction.pending(core, a, root, repo, ref, cycle)
-            elif not decision:
+                return preflight.gate.hold("review-cap", f"hold landing; {pending}", record=False), None, None
+            if not decision:
                 pending = "run " + cap_command(core, a, ref, repo, root, "--base", a.base, "--head", a.head)
         except ValueError as exc:
-            return preflight.gate.hold("review-cap", f"hold landing; {exc}"), None, None
+            return preflight.gate.hold("review-cap", f"hold landing; {exc}", record=False), None, None
     elif decision.get("cap_v1"):
-        return preflight.gate.hold("review-cap", correction.DISABLED), None, None
+        return preflight.gate.hold("review-cap", correction.DISABLED, record=False), None, None
     elif not final and decision.get("decision") == "final-review":
         pending = core._sibling_module("orch_cap_update").recover_pin(core, a, root, repo, ref, decision, pending)
     gate = preflight.gate

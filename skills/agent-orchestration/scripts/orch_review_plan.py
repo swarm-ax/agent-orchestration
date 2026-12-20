@@ -36,7 +36,7 @@ class _PlanGate:
         self.replan = False
         self.action = None
 
-    def hold(self, reason, action=None):
+    def hold(self, reason, action=None, *, record=False):
         self.action = action
         return 3
 
