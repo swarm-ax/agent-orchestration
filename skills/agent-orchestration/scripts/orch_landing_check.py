@@ -117,9 +117,9 @@ def _land_one_call(core, a):
             print(str(settled))
             result = 0
     lines = output.getvalue().splitlines()
-    if lines and lines[-1] in ("queued", "merged") and result == 0:
+    if lines and ((lines[-1] in ("queued", "merged") and result == 0) or (result == 3 and "preferences.review.repo_transfers" in lines[-1])):
         print(output.getvalue(), end="")
-        return 0
+        return result
     detail = lines.pop().removeprefix("action: ").removeprefix("hold landing; ") if lines else "landing preflight failed"
     for line in lines:
         print(line)
@@ -485,6 +485,13 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
         if not cap_recovery and (core._opt_bool(a, "plan") or core._preference(policy.assets, "review.chain_plan") == "advisory"):
             core._sibling_module("orch_review_plan").review_advisory(core, gate, preflight.replay, exc)
         _set_review_recovery(a, exc, cap_recovery)
+        projection = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="landing_rows")
+        if projection and not core._opt_bool(a, "plan") and (
+                (projection.snapshot.request.target and projection.snapshot.unresolved_items and not projection.snapshot.same_items)
+                or (cap_recovery and core._suspicious_repo(core._repo_key(repo_dir)) and not any(it.entry.cap_decision for it in projection.snapshot.candidates))):
+            gate.last_reason = "review-evidence"
+            core._action(f"hold landing; {cap_recovery or exc}")
+            return 3
         return gate.hold("review-evidence", f"hold landing; {cap_recovery or exc}")
     if reviews and not ready and not policy.required and policy.signal == "none":
         command = core._review_fix_command(a, repo_dir, repo, ref, core._opt_str(a, "base"), head)

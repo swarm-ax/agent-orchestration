@@ -209,6 +209,21 @@ class _ArgumentParser(argparse.ArgumentParser):
         return matches
 
     def _normalize_checkout(self, parsed):
+        if parsed.cmd == "escalate":
+            # argparse expands --repo to --repo-name. Preserve a directory separately from the label.
+            tokens = iter(self._input_args)
+            for token in tokens:
+                flag, equals, value = token.partition("=")
+                if flag not in ("--repo", "--repo-name"):
+                    continue
+                value = value if equals else next(tokens)
+                if flag == "--repo" and os.path.isdir(os.path.expanduser(value)):
+                    parsed.repo = os.path.expanduser(value)
+                    parsed._checkout_option = True
+                    if parsed.repo_name == value:
+                        parsed.repo_name = None
+                else:
+                    parsed.repo_name = value
         if self._has_checkout_alias:
             parsed._checkout_option = True  # --repo is this command's checkout; omitted means cwd
         directory = getattr(parsed, "repo", None)
@@ -217,6 +232,8 @@ class _ArgumentParser(argparse.ArgumentParser):
         for_landing = parsed.cmd == "land-check"
         board_json = parsed.cmd == "board" and parsed.json
         if not board_json and (normalized := _checkout_directory(directory, for_landing=for_landing)):
+            if for_landing:
+                parsed._identity_checkout = directory
             parsed.repo = normalized
             parsed._repo_spelling = directory
             return
@@ -255,6 +272,8 @@ class _ArgumentParser(argparse.ArgumentParser):
             parsed.repo = directory = selectors[-1][3]
         index, end, flag, value = selectors[-1]
         if normalized := _checkout_directory(directory, for_landing=for_landing):
+            if for_landing:
+                parsed._identity_checkout = directory
             parsed.repo = normalized
             parsed._repo_spelling = directory
             return

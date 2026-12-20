@@ -296,12 +296,13 @@ class JsonlStore(StorageBackend):
                 yield pos, row
 
     def attempt_rows(self, ref, role, *, strict):
+        if self.ledger._refs and (change := self.ledger._refs.current_change()) and change.admission:
+            change.core._sibling_module("orch_identity_shadow_router").ensure_bundle(
+                change.core, reader="attempt_rows", path=self.path, ref=ref,
+            )
+            return self.iter_entries(strict=strict)
         projection = self.projection()
         rows = projection.execute(self, dict(kind="attempt", ref=ref, role=role)) if projection else None
-        if self.ledger._refs and (change := self.ledger._refs.current_change()) and change.admission:
-            change.core._sibling_module("orch_identity_shadow_router").observe_rows(
-                change.core, "attempt_rows", rows if isinstance(rows, list) else None, path=self.path, ref=ref,
-            )
         return rows if rows is not None else self.iter_entries(strict=strict)
 
     def query_window(self, since, until, *, shard=None):
@@ -444,6 +445,21 @@ class JsonlStore(StorageBackend):
             return result
 
     def _write(self, target, rows, mode, limit, paired):
+        change = self.ledger._refs and self.ledger._refs.current_change()
+        guarded = ("review-round", "review-cap", "implementation", "escalate", "select", "select-receipt", "dispatch-check")
+        binding = change and change.args.cmd == "dispatch-check" and any(
+            r.get("event") in ("select", "review-cap", "gate") for r in rows)
+        if binding or (change and change.admission and any(r.get("event") in guarded for r in rows)):
+            change.core._sibling_module("orch_identity_admission").validate_effect(change.core)
+        self._write_rows(target, rows, mode, limit, paired)
+        if binding:
+            # The binding precedes the dispatch result. Advance only our own ledger cursor under the lock.
+            state = change.core._sibling_module("orch_identity_shadow_router")._state(change)
+            if state.bundle:
+                path, root, assets, (_, stamps) = state.effects["revision"]
+                state.effects["revision"] = path, root, assets, (self.stream_revision(path), stamps)
+
+    def _write_rows(self, target, rows, mode, limit, paired):
         order = self._reserve(mode) if mode else None
         host = self._host_id()
         lines = (self.ledger._encode_event({**({k: v for k, v in row.items() if k != "host_id"} if host is None else row),

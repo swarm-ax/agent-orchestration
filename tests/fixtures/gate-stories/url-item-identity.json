@@ -19,7 +19,7 @@
     },
     {
       "event": "land-check",
-      "expect": {"rc": 0, "action": "land now"}
+      "expect": {"rc": 3, "action": "hold landing"}
     },
     {
       "event": "land-check",
@@ -41,7 +41,7 @@
     {
       "event": "land-check",
       "ref": "https://review.example.org/#/c/101/",
-      "expect": {"rc": 0, "action": "land now"}
+      "expect": {"rc": 3, "action": "hold landing"}
     },
     {
       "event": "land-check",
@@ -63,7 +63,7 @@
     {
       "event": "land-check",
       "ref": "https://jira.example/secure/ViewIssue.jspa?key=ABC-101",
-      "expect": {"rc": 0, "action": "land now"}
+      "expect": {"rc": 3, "action": "hold landing"}
     },
     {
       "event": "land-check",

@@ -106,6 +106,10 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
         identity = core._load_repo_policy(repo_dir, check_fs=False, decode_errors="strict", base_tip=identity_tip)
         loaded = {"parsed": target.policy, "invalid": bool(target.error), "identity": identity["parsed"]}
     except ValueError as exc:
+        if str(exc).startswith(("use the same canonical forge item", "make the forge adapter return a canonical repo", "unsupported nonnumeric target")):
+            gate.last_reason = "preflight"
+            core._action(f"hold landing; {exc}")
+            return 3
         return gate.hold("preflight", f"hold landing; {exc}")
     item = prepared.item if prepared is not None else None
     return _LandingInputs(
@@ -162,10 +166,23 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
     base_tip = preflight.prepared.state["base"] if preflight.prepared is not None else preflight.local_tip
     core._sibling_module("orch_identity_shadow_router").configure_context(
         core, operation="land", repo_dir=preflight.repo_dir, raw_assets=raw_assets,
-        assets_path=preflight.assets_path, base=core._opt_str(a, "base"), head=core._opt_str(a, "head"),
+        assets_path=preflight.assets_path, base=core._opt_str(a, "base"), head=core._opt_str(a, "head") or core._review_commit(preflight.repo_dir, "HEAD"),
         base_tip=base_tip, ledger_path=core._opt_str(a, "ledger") or core.def_ledger(preflight.assets_path),
     )
     name, src = _landing_repo_identity(core, preflight)
+    router = core._sibling_module("orch_identity_shadow_router")
+    options = core._review_options(assets, policy)
+    router.configure_context(core, require_implementation=bool(options["cross_family_high_risk"]) and a.risk == "high",
+                             spend_limit=options["max_rounds"], round_counting=options["round_counting"])
+    if hold := router.admission_hold(core, repo=requested_repo or name, path=core._opt_str(a, "ledger") or core.def_ledger(preflight.assets_path), reader="landing_repo_identity"):
+        core._action(hold)
+        if core._opt_bool(a, "plan") and (bundle := router.ensure_bundle(core)) and any(
+                it.reason_code == "label_conflict" for it in bundle.snapshot.unresolved_items):
+            return 0
+        return 3
+    bundle = router.ensure_bundle(core, reader="landing_repo_identity")
+    if bundle and not name:
+        name = bundle.snapshot.resolved_project
     _observe_landing_repo(core, preflight, name, src)
     if requested_repo and not name:
         rc, inside = core._git(preflight.repo_dir, "rev-parse", "--is-inside-work-tree")
@@ -325,13 +342,25 @@ def _live_signal(core, a, preflight, assets):
     return signal, attestation, adapter_attestation
 
 
-def status_digest(core, review):
-    metadata = {"host_id", "idempotency_key", "skill_version", "exact_run", "ref_identity", "ref_shadow"}
-    return core._landing_fingerprint({key: value for key, value in review.items() if key not in metadata})
+def status_digest(core, review, *, correction=None):
+    metadata = {"host_id", "idempotency_key", "skill_version", "exact_run", "ref_shadow", "_ledger_order"}
+    fields = {key: value for key, value in review.items() if key not in metadata}
+    return core._landing_fingerprint({"review": fields, "correction": correction})
 
 
 def valid_status(core, evidence, review, head):
     statuses = evidence.get("statuses")
+    correction = None
+    if core._refs.current_change():
+        bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="attestation")
+        if bundle is None:
+            return False
+        matches = [it.entry for it in bundle.snapshot.same_items if it.entry.event == "review-round"
+                   and core._runs.same(it.entry.run_id, review.get("run_id"))
+                   and (it.entry.base, it.entry.head) == (review.get("base"), review.get("head"))]
+        if len(matches) != 1:
+            return False
+        correction = matches[0].metadata.get("correction")
     if not isinstance(statuses, list) or review.get("role") != "reviewer":
         return False
     for status in statuses:
@@ -343,5 +372,5 @@ def valid_status(core, evidence, review, head):
                 and status.get("producer") == evidence.get("posted_by")
                 and core._runs.same(status.get("run_id"), review.get("run_id"))
                 and review.get("family") and review.get("relation") == "cross-family"
-                and status.get("description") == "v1 review=" + status_digest(core, review))
+                and status.get("description") == "v2 review=" + status_digest(core, review, correction=correction))
     return False

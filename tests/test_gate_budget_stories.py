@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from tests._gate_budget_cases import C, PATH, TYPED, moves, pairs, required
+from tests._gate_budget_cases import C, PATH, TYPED, activated, moves, pairs, required, target_decision
 from tests._isolation import isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
 from tools import behaviour as b, gate_diff
@@ -65,7 +65,18 @@ class Replay:
         before = self.ledger.read_bytes() if self.ledger.exists() else b""
         calls = self.ws / "calls"
         calls.unlink(missing_ok=True)
-        status, output = run_orch(orch, ORCH, argv, self.ws, self.env)
+        router = orch._sibling_module("orch_identity_shadow_router")
+        project_scope = router.ensure_bundle
+        projected = []
+
+        def observe(*args, **kwargs):
+            bundle = project_scope(*args, **kwargs)
+            if bundle and not projected:
+                projected.append(bundle.count_view.lower_display_count)
+            return bundle
+
+        with patch.object(router, "ensure_bundle", observe):
+            status, output = run_orch(orch, ORCH, argv, self.ws, self.env)
         if case is None:
             if status:
                 raise AssertionError((argv, output))
@@ -87,6 +98,8 @@ class Replay:
         assert key not in self.results, key
         self.results[key] = [status, action, cap.ordinary_rounds(rounds), len(after.splitlines()) - len(entries)]
 
+        if case.endswith(("Cap", "Select", "Bind", "Record", "Land")) and projected:
+            self.results[key][2] = projected[0]
         if "--full" in argv:
             self.results[key].append([line.replace(str(self.ws), "<ws>") for line in output.splitlines()
                                       if "--target" in line or "correct-identity" in line or "unsupported" in line])
@@ -453,8 +466,10 @@ def replay_boundaries():
             bounds = f"--base {r.base} --head {r.head}"
             r.call(ref, f"{scope} {bounds}")
             r.call(ref, f"{review} {bounds} --run-id first")
+            first = r.ledger.read_bytes()
+            r.ledger.unlink()
             r.call(ref, f"{review} {bounds} --repo-name other --run-id second")
-            prefix = r.ledger.read_bytes()
+            prefix = first + r.ledger.read_bytes()
             r.rename()
             for label, flag in (("manual", ""), ("plan", " --plan"), ("explicit", " --repo-name checkout")):
                 r.restore(prefix)
@@ -648,18 +663,6 @@ def contract(group, key, row):
     return expected, actual
 
 
-def target_decision(key, row, expected, actual):
-    if key in ("M_exact", "M_mixed", "M_opposed"):
-        expected.update(reads=["read"], receipt=key != "M_opposed")
-        actual.update(reads=row[5], receipt=row[6])
-    elif key != "M_opaque":
-        target = {"M_bitbucket": "bitbucket.org/team/checkout", "M_ghe": "ghe.example/team/checkout",
-                  "M_gitea": "gitea.example/team/checkout", "M_routeOnly": "gitlab.example/test/checkout"}[key]
-        expected["canonical"] = True
-        actual["canonical"] = any(f"--target '{target}#41'" in line and '--ref "$CHANGE_REQUEST_URL"' in line
-                                  for line in row[4])
-
-
 PINS = json.loads((FIX.parent / "gate-budget-contracts.json").read_text())
 
 
@@ -671,9 +674,17 @@ class BudgetStories(unittest.TestCase):
         self.assertEqual(set(actual), set(baseline))
         for key, observed in actual.items():
             with self.subTest(case=key):
-                self.assertEqual(observed, baseline[key])
                 expected, before = contract(group, key, baseline[key])
                 pin = PINS[group][key]
+                if activated(group, key):
+                    self.assertTrue(expected, key)
+                    self.assertEqual(contract(group, key, observed)[1], expected, key)
+                    if group == "routes" and key == "M_matching":
+                        self.assertEqual(observed[4:], [["read"], True])
+                    elif group not in ("targets", "transfers"):
+                        self.assertEqual(observed[4:], baseline[key][4:], key)
+                    continue
+                self.assertEqual(observed, baseline[key], key)
                 if not expected:
                     self.assertEqual(pin, observed, key)
                     continue
@@ -762,7 +773,7 @@ class BudgetStories(unittest.TestCase):
                 status, _, count, delta = rows[layout+"_"+name+"S"]
                 self.assertEqual((status, count, delta), (3, 2, 0))
             self.assertTrue(rows[layout+"_concurrentL"][1].startswith(
-                "action: hold landing; run orch.py review-round --cap --ref 'forge.example/team/alpha#41'"))
+                "action: hold landing; record a full review of "))
         self.verify("moves", rows)
 
 

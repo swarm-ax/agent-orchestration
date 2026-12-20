@@ -161,7 +161,7 @@ class LandingStaleBase(LandingAdapterFixture, unittest.TestCase):
         tip = self.set_base_policy(self.policy.read_text())
         self.git("update-ref", "refs/remotes/origin/main", tip)
         self.assertEqual(self.git("merge-base", tip, self.head), self.base)
-        self.ref = "PR-2"
+        self.ref = "EX-2"
         self.record("review-on-tip", self.head, base=tip, reviewer=None)
         result = self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref,
                           "--risk", "low", "--base", tip, "--head", self.head, rc=3)
@@ -224,7 +224,7 @@ class LandingStaleBase(LandingAdapterFixture, unittest.TestCase):
 
     def test_canonical_ref_falls_back_to_origin_but_requires_a_remote(self):
         self.git("remote", "set-url", "origin", "https://other.example/team/example.git")
-        self.assertIn("land now", self.land())
+        self.assertIn("record scope", self.land(rc=3))
         self.git("remote", "remove", "origin")
         result = self.land(rc=3)
         action = result.splitlines()[-1]

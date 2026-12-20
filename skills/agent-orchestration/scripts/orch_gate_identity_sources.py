@@ -190,6 +190,9 @@ def derive(c, row, decode, clean, *, raw=None, position=None, digest=None):
         and (data.get("kind") != "unverified" or type(data.get("version")) is not int
              or data.get("version") != 1)
     )
+    if stored and decoded and decoded[0] == "local" and clean(decoded[2]) != label:
+        malformed_versioned = True
+        decoded = None
     if malformed_versioned:
         code = fail.MALFORMED
     if invalid:

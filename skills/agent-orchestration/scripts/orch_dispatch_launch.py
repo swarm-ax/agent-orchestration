@@ -418,8 +418,15 @@ def _finish_launch_dispatch(
     ts_tag = now.astimezone(timezone.utc).strftime("%Y%m%d%H%M")
     request_id = f"launch-{slug}-{prov}-{h_mid}-{cand['effort']}-{ts_tag}"
     repo_base = os.path.basename((repo_dir or os.getcwd()).rstrip("/\\")) or "unknown"
+    admission_repo = None
     if parsed["compiled"] or core._sibling_module("orch_instance_limits").configured_caps(core, assets):
-        repo_base = core._log_repo(None, core._repo_aliases(assets), repo_dir) or repo_base
+        admission_repo = core._log_repo(None, core._repo_aliases(assets), repo_dir)
+        repo_base = admission_repo or repo_base
+    if not parsed["compiled"] and core._opt_str(a, "ref"):
+        if policy.get("Repo-name") or core._git(repo_dir, "rev-parse", "--git-common-dir")[0] == 0:
+            admission_repo = admission_repo or core._log_repo(None, core._repo_aliases(assets), repo_dir)
+        else:
+            admission_repo = None
     phase_ref = None
     if role == "orchestrator":
         phase_ref = (core._opt_str(a, "ref") if parsed["compiled"] else None) or "orch-" + hashlib.sha256(request_id.encode()).hexdigest()[:24]
@@ -436,12 +443,16 @@ def _finish_launch_dispatch(
         header_lines.append("fallback: use tick --managed with the plan's thread snapshot; see references/supervision.md")
     message = "\n".join(header_lines) + "\n\n" + parsed["brief_text"]
     selection_id = None
+    ref = core._opt_str(a, "ref") or phase_ref or slug
+    router = core._sibling_module("orch_identity_shadow_router")
+    router.configure_context(core, repo_dir=repo_dir, repo_name=admission_repo)
+    if hold := router.admission_hold(core, repo=admission_repo, path=gate.path, reader="launch"):
+        _cleanup_stale_payload(out_path)
+        core._action(hold)
+        return 3
     if parsed["compiled"] and run_resume is None:
         bridge = core._sibling_module("orch_brief_bridge")
-        ref = core._opt_str(a, "ref") or phase_ref or slug
-        core._sibling_module("orch_identity_shadow_router").observe_decision(
-            core, "launch", active_allow=True, path=gate.path, ref=ref, repo_dir=repo_dir,
-        )
+        router.observe_decision(core, "launch", active_allow=True, path=gate.path, repo=admission_repo, ref=ref, repo_dir=repo_dir)
         try:
             meta, repo = bridge.compile_payload(core, a, gate, policy, parsed, repo_dir or os.getcwd(),
                                                 ref, f"{prov}:{h_mid}@{cand['effort']}", header_lines)

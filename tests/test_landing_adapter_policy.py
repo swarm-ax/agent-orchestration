@@ -72,7 +72,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
                 self.write_legacy_policy(followup_ref=ref)
                 self.assertIn("associate pending review", self.prepare(rc=3))
                 self.write_legacy_policy({item: {"repo": "example", "ref": ref}}, followup_ref=ref)
-                self.assertIn("run the cross-family review", self.prepare("--available", "pool-b:engine-b", rc=3))
+                self.assertIn("record scope --base", self.prepare("--available", "pool-b:engine-b", rc=3))
 
     def test_gitlink_bumps_match_directory_and_descendant_risk_globs(self):
         self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},vendor/tool")
@@ -134,7 +134,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
             row.pop("ref_identity", None)
             row.pop("ref_shadow", None)
         self.ledger.write_text("".join(json.dumps(row) + "\n" for row in legacy))
-        self.assertIn("run cross", self.land())
+        self.assertIn("record scope", self.land(rc=3))
         self.assertIn("record scope", self.prepare(rc=3))
 
     def test_pr_url_scope_and_association_share_default_ports_and_tabs(self):
@@ -162,7 +162,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
         self.git("restore", "--", ".agents/orchestration.md")
         self.set_forge(base=self.base)
         result = self.prepare("--repo-name", "candidate", rc=3)
-        self.assertIn("map candidate to example", result)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', result)
         self.prepare()
         self.assertEqual(json.loads(self.receipt.read_text())["ledger_repo"], "example")
         self.execute("merge")

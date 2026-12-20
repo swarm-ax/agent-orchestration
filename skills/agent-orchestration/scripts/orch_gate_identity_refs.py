@@ -282,6 +282,7 @@ class Change:
     def __init__(self, core, args):
         self.core = core
         self.args = args
+        self.argv_options = dict(vars(args))
         self.input_hold = None
         self.raw = (core._opt_str(args, "target") if args.cmd == "land-check" else None) or core._opt_str(args, "ref")
         # The parser marks a command whose --repo is the checkout (metavar DIR). Elsewhere --repo
@@ -477,18 +478,18 @@ def _observe_sources(change, namespace, row, reader, decoded, decode):
 
 
 def shadow_match(row, admitted, reader, namespace, *, aliases=None, target=None):
-    """Return exactly the original predicate, even for malformed or ambiguous history."""
+    """Use the command snapshot for admission. Retain legacy diagnostics for comparison."""
     change = _current.get()
     if not change or not change.raw or not change.admission:
         return admitted
     if (not row.get("ref") and "ref_identity" not in row) or row.get("event") == "gate":
-        return admitted
+        return False
     if row.get("component") == change.core._ledger.SKILL_COMPONENT:
-        return admitted
+        return False
     decoded, item = target or change.target(namespace)
     observation = (namespace, reader, decoded) if target is None else None
     prior = change.historical_key(row, observation=observation)
-    change.core._sibling_module("orch_identity_shadow_router").compare_row(
+    allowed = change.core._sibling_module("orch_identity_shadow_router").compare_row(
         change, row, admitted, reader, namespace, aliases=aliases,
         pre_derived_request=change.source_requests.get(namespace),
         decoded_prior=prior,
@@ -499,7 +500,7 @@ def shadow_match(row, admitted, reader, namespace, *, aliases=None, target=None)
     old = "same" if admitted else "distinct"
     if answer == "unresolved" and not admitted:
         if not item or item != _candidate_number(change.core, row):
-            return admitted
+            return allowed
     if answer != old:
         diff = {"reader": reader, "current": old, "shadow": answer}
         if diff not in change.differences:
@@ -515,4 +516,4 @@ def shadow_match(row, admitted, reader, namespace, *, aliases=None, target=None)
                     label = f"{name}#{item}" if name else "unverified"
                 print(f"advisory: {change.core._shown(label, 160)} ({reader}) current={old} shadow={answer}")
             change.differences.append(diff)
-    return admitted
+    return allowed

@@ -358,6 +358,7 @@ class BulkIdentityCorrections(ReceiptFixture, unittest.TestCase):
         self.assertNotIn(f"included: {correction.digest(cap_other)}", out)
 
         h1 = self.head
+        self.ledger.unlink()
         h2 = self.advance("later unrelated commit")
         mr_h1 = self._proven_row(mr_flat, run_id="a1", extra=dict(base=self.base, head=h1))
         other_h2 = self._proven_row(SHORTHAND, run_id="b1", extra=dict(base=self.base, head=h2))

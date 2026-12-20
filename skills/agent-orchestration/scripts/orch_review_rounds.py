@@ -123,8 +123,8 @@ def _review_author_runs(core, path, ref, names, aliases, *, strict, roles=("impl
         and (("implementer" in roles and row.get("event") == "self-review") or (
             row.get("event") in ("complete", "select") and core._entry_role(row) in roles
         ))
-        and core._repo_identity.matches_row(core, row, names, aliases)
-        and core._refs.shadow_match(row, key(row.get("ref")) == ref_key, "author", row.get("repo"), aliases=aliases)
+        and core._refs.shadow_match(row, core._repo_identity.matches_row(core, row, names, aliases)
+                                    and key(row.get("ref")) == ref_key, "author", row.get("repo"), aliases=aliases)
     }
 
 
@@ -638,6 +638,10 @@ def _review_round(core, a):
         core._action("pass --repo-name with the canonical repository name")
         return 1
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
+    router = core._sibling_module("orch_identity_shadow_router")
+    if hold := router.admission_hold(core, repo=repo, path=path, reader="review-round"):
+        core._action(hold)
+        return 3
     now = core.get_now(core._opt_str(a, "now"))
     gate = core._Gate(a, "review-round", a.ref, assets=assets, repo=repo, now=now)
     try:

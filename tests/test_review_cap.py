@@ -2,7 +2,6 @@
 
 import json
 import shlex
-import unittest
 
 from tests._isolation import isolate_module
 from tests.test_retro_stack import RetroWorkspace
@@ -179,11 +178,11 @@ class ReviewCapTests(RetroWorkspace):
     def test_final_review_routes_stale_base_to_full_review(self):
         self.seed_rounds()
         base, head = self.checkout()
-        rounds = self.rows()
+        rounds = [dict(row, ref="EX-7") for row in self.rows()]
         rounds[-1].update(base=base, head=head, dirty=False)
         self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rounds))
         self.assets.write_text("preferences: {review: {cross_family_high_risk: true}}\n")
-        ref = ("--ref", "PR-7")
+        ref = ("--ref", "EX-7")
         author = ("--author", "pool-b:claude-sonnet-5-5@high", "--author-role", "implementer")
         identity = ("--reviewer", "pool-a:gpt-6-2-sol@high", "--implementer", "claude-sonnet-5-5")
         land = ("land-check", *ref, "--repo", self.root, "--risk", "high")
@@ -223,7 +222,7 @@ class ReviewCapTests(RetroWorkspace):
 
         snapshot = self.plans / "cap.threads.json"
         snapshot.write_text(json.dumps({"repo": "app", "threads": [
-            {"id": "worker", "role": "reviewer", "ref": "PR-7", "state": "idle", "review_rounds": 4},
+            {"id": "worker", "role": "reviewer", "ref": "EX-7", "state": "idle", "review_rounds": 4},
         ]}))
         self.assertNotIn("exceed cap", self.orch("tick", snapshot)[1])
 
@@ -316,9 +315,7 @@ class ReviewCapTests(RetroWorkspace):
                 self.assertEqual(rc, 0, out)
                 self.assertEqual([(r["ref"], r["head"]) for r in self.rows()], [(first, self.head), (second, self.other)])
 
-    @unittest.expectedFailure
-    def test_url_ref_reuse_needs_the_ref_identity_layer(self):
-        """Known failure, owned by #908: only its ref resolution equates PR-7 with the pull URL."""
+    def test_url_ref_reuse_cannot_reassign_the_turn(self):
         self._reuse_checkout()
         rc, out = self._reuse("PR-7", "https://github.com/org/app/pull/7", other_head=True)
         self.assertEqual(rc, 1, out)

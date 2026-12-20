@@ -79,13 +79,11 @@ action: hold landing; run the cross-family review, then clear it with orch.py fo
 === land-check --repo <TMP>/review-tree --ref PR-2 --risk low --ledger <TMP>/evidence.jsonl --now 2026-11-20T21:00:00Z --base <REVIEW_BASE>
 rc: 3
 advisory: PR-2 (checkout) current=same shadow=unresolved
-review evidence: stale <REVIEW_BASE>..<REVIEW_PRIOR>
-action: hold landing; re-review the delta <REVIEW_PRIOR>..<REVIEW_HEAD> and record with orch.py review-round --repo-dir <TMP>/review-tree --repo review-tree --ref PR-2 --base <REVIEW_BASE> --head <REVIEW_HEAD> --delta-from <REVIEW_PRIOR> --ledger <TMP>/evidence.jsonl --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID" --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"
+action: hold landing; record a full review of <REVIEW_BASE>..<REVIEW_HEAD> for ledger repository review-tree; if already recorded under another name, ask the owner to decide whether to map that name to review-tree in preferences.ledger.repo_aliases
 === land-check --repo <TMP>/review-tree --ref PR-2 --risk low --ledger <TMP>/evidence.jsonl --now 2026-11-20T21:00:00Z --base <REVIEW_BASE> --full
 rc: 3
 advisory: PR-2 (checkout) current=same shadow=unresolved
-review evidence: stale <REVIEW_BASE>..<REVIEW_PRIOR>
-action: hold landing; re-review the delta <REVIEW_PRIOR>..<REVIEW_HEAD> and record with orch.py review-round --repo-dir <TMP>/review-tree --repo review-tree --ref PR-2 --base <REVIEW_BASE> --head <REVIEW_HEAD> --delta-from <REVIEW_PRIOR> --ledger <TMP>/evidence.jsonl --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID" --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"
+action: hold landing; record a full review of <REVIEW_BASE>..<REVIEW_HEAD> for ledger repository review-tree; if already recorded under another name, ask the owner to decide whether to map that name to review-tree in preferences.ledger.repo_aliases
 === land-check --repo <TMP>/review-tree --ref PR-2 --risk low --ledger <TMP>/evidence.jsonl --now 2026-11-20T21:00:00Z --base <REVIEW_PRIOR>
 rc: 3
 target stale: run git -C <TMP>/review-tree fetch origin main
@@ -106,9 +104,7 @@ advisory: run git fetch origin immediately before land-check to verify the curre
 action: land now
 === land-check --repo <TMP>/review-tree --ref PR-2 --risk low --ledger <TMP>/evidence.jsonl --now 2026-11-20T21:00:00Z --base <REVIEW_BASE> --head <REVIEW_PRIOR> --risk high --assets <REPO>/tests/fixtures/behaviour/inputs/receipts.yaml
 rc: 3
-advisory: PR-2 (checkout) current=same shadow=unresolved
-action: hold landing; record scope --base <REVIEW_BASE> --ref PR-2 --author P:M@E --author-role ROLE at <REVIEW_PRIOR>
+action: hold landing; name the canonical project and run orch.py land-check --repo <TMP>/review-tree --ref PR-2 --risk high --base <REVIEW_BASE> --head <REVIEW_PRIOR> --ledger <TMP>/evidence.jsonl --assets <REPO>/tests/fixtures/behaviour/inputs/receipts.yaml --repo-name "$CANONICAL_PROJECT"
 === land-check --repo <TMP>/review-tree --ref PR-2 --risk low --ledger <TMP>/evidence.jsonl --now 2026-11-20T21:00:00Z --base <REVIEW_BASE> --head <REVIEW_PRIOR> --risk high --assets <REPO>/tests/fixtures/behaviour/inputs/receipts.yaml --full
 rc: 3
-advisory: PR-2 (checkout) current=same shadow=unresolved
-action: hold landing; record scope --base <REVIEW_BASE> --ref PR-2 --author P:M@E --author-role ROLE at <REVIEW_PRIOR>
+action: hold landing; name the canonical project and run orch.py land-check --repo <TMP>/review-tree --ref PR-2 --risk high --base <REVIEW_BASE> --head <REVIEW_PRIOR> --ledger <TMP>/evidence.jsonl --assets <REPO>/tests/fixtures/behaviour/inputs/receipts.yaml --repo-name "$CANONICAL_PROJECT"

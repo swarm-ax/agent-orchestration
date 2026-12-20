@@ -74,11 +74,15 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
             with self.subTest(short=short):
                 self.ledger.write_text("".join(json.dumps(
                     {**row, "ref": short} if row.get("event") in ("review-round", "scope") else row) + "\n" for row in original))
+                if short == "team-example#7":
+                    self.assertIn("action: pass the receipt", self.prepare())
+                    continue
                 self.assertIn("select --role reviewer", self.prepare(rc=3))
                 self.review("cross", "pool-b", "engine-b")
                 self.assertEqual([row["ref"] for row in map(json.loads, self.ledger.read_text().splitlines())
                                   if row["event"] == "review-round"], [short, self.ref])
-                self.assertIn("action: pass the receipt to land-check --receipt FILE", self.prepare())
+                self.assertIn("select --role reviewer", self.prepare(rc=3))
+                self.assertFalse(self.receipt.exists())
 
     def test_legacy_host_spellings_hold_with_the_origin_and_clear_command(self):
         for host in ("github.com", "gitlab.example.com"):
@@ -314,7 +318,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
         self.scope()
         self.review("new-item", "pool-b", "engine-b")
         self.write_legacy_policy(followup_ref="#7")
-        self.assertIn("followups --done '#7'", self.prepare(rc=3))
+        self.assertIn("unsupported nonnumeric target", self.prepare(rc=3))
 
     def test_delta_chain_resolves_all_predecessors_and_holds_for_late_findings(self):
         self.review_limit(8)

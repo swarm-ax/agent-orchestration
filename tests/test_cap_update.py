@@ -62,6 +62,8 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.pin_review("setup-")
 
     def pin_review(self, prefix=""):
+        if not prefix and self.ref != "EX-7":
+            self.ledger.unlink(missing_ok=True)
         self.scope()
         self.review_limit(1)
         self.record(prefix + "initial", self.head, result="findings")
@@ -215,19 +217,28 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.merge_update(False, scope=False)
         self.route()
 
+    def test_unproven_short_and_canonical_updates_require_correction(self):
+        self.git("remote", "set-url", "origin", "https://github.com/org/example.git")
+        for first, second in (("PR-756", "github.com/org/example#756"), ("github.com/org/example#756", "PR-756")):
+            with self.subTest(first=first):
+                self.ref = first
+                self.pin_review()
+                self.ref = second
+                self.assertIn("orch.py correct-identity", self.land(rc=3))
+
     def test_short_final_canonical_update(self):
-        self.mixed_refs("PR-756", "github.com/org/example#756")
+        self.mixed_refs("https://github.com/org/example/pull/756", "github.com/org/example#756")
 
     def test_canonical_final_short_update(self):
-        self.mixed_refs("github.com/org/example#756", "PR-756")
+        self.mixed_refs("github.com/org/example#756", "https://github.com/org/example/pull/756")
 
     def test_implementer_run_cannot_review_under_a_different_alias(self):
         self.git("remote", "set-url", "origin", "https://github.com/org/example.git")
-        self.ref = "PR-756"
+        self.ref = "https://github.com/org/example/pull/756"
         self.pin_review()
         self.ref = "github.com/org/example#756"
         self.merge_update(False, scope=False)
-        author = dict(event="complete", repo="example", ref="PR-756", role="implementer",
+        author = dict(event="complete", repo="example", ref="https://github.com/org/example/pull/756", role="implementer",
                       run_id="impl-dup", model="engine-a")
         with self.ledger.open("a") as stream:
             print(json.dumps(author), file=stream)
@@ -236,9 +247,9 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.assertIn("select --role reviewer", self.cli(*land, rc=3))
 
     def test_late_implementer_receipt_invalidates_review_across_aliases(self):
-        self.mixed_refs("PR-756", "github.com/org/example#756")
+        self.mixed_refs("https://github.com/org/example/pull/756", "github.com/org/example#756")
         with self.ledger.open("a") as stream:
-            print(json.dumps(dict(event="complete", repo="example", ref="PR-756", role="implementer",
+            print(json.dumps(dict(event="complete", repo="example", ref="https://github.com/org/example/pull/756", role="implementer",
                                   run_id="run-api", model="engine-a")), file=stream)
         self.assertIn("select --role reviewer", self.land(rc=3))
 
@@ -469,9 +480,10 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.git("remote", "set-url", "origin", "https://github.com/org/example.git")
         self.ref = "github.com/org/example#781"
         self.pin_review()
-        self.intermediate_author("PR-781")
+        self.intermediate_author("https://github.com/org/example/pull/781")
 
     def test_cleaned_scope_excludes_author_on_raw_pr_url(self):
+        self.git("remote", "set-url", "origin", "https://github.com/org/example.git")
         self.ref = "https://github.com/Org/Example/pull/781"
         self.pin_review()
         self.intermediate_author(self.ref)

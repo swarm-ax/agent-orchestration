@@ -125,7 +125,10 @@ class RunIdentity(unittest.TestCase):
     def test_exact_run_marker_does_not_change_attestation_digest(self):
         policy = orch._sibling_module("orch_landing_policy")
         row = {"run_id": "turn", "result": "clean"}
-        self.assertEqual(policy.status_digest(orch, row), policy.status_digest(orch, dict(row, exact_run=True)))
+        digest = policy.status_digest(orch, row)
+        self.assertEqual(digest, policy.status_digest(orch, dict(row, exact_run=True)))
+        self.assertNotEqual(digest, policy.status_digest(orch, dict(row, ref_identity={"kind": "local"})))
+        self.assertNotEqual(digest, policy.status_digest(orch, row, correction=("forge", "example", "42")))
 
     def test_failed_paired_write_does_not_claim_cap(self):
         receipts = orch._sibling_module("orch_selection_receipts")

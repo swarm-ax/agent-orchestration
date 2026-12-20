@@ -14,7 +14,6 @@ from tests._target_fixture import ReviewCheckout
 
 setUpModule = isolate_module
 
-
 class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
     def rows(self):
         return [row for row in super().rows() if row["event"] != "gate" and not row.get("signature")]
@@ -47,9 +46,9 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
                 self.assertEqual(rc, 3, out)
                 actions = [line for line in out.splitlines() if line.startswith("action:")]
                 self.assertEqual(len(actions), 1, out)
-                self.assertIn("map other to example-app", actions[0])
+                self.assertIn('--repo-name "$CANONICAL_PROJECT"', actions[0])
                 self.assertNotIn("--repo-name=", actions[0])
-                self.assertIn("repo_aliases", actions[0])
+                self.assertNotIn("repo_aliases", actions[0])
 
     def test_land_check_repo_identity_action_keeps_findings_after_a_rename_on_main(self):
         checkout = self.review_checkout()
@@ -87,9 +86,9 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
         base = self.review_commit(checkout, "base")
         self.set_target(checkout, base)
         first = self.review_commit(checkout, "first")
-        review = ("review-round", "--ref", "PR-7", "--repo-dir", checkout, "--base", base, "--result", "clean",
+        review = ("review-round", "--ref", "EX-7", "--repo-dir", checkout, "--base", base, "--result", "clean",
                   "--evidence", "unit:passed", "--evidence", "https://example.invalid/checks/1")
-        land = ("land-check", "--ref", "PR-7", "--repo", checkout, "--base", base, "--risk", "low")
+        land = ("land-check", "--ref", "EX-7", "--repo", checkout, "--base", base, "--risk", "low")
         rc, out = self.orch(*review, "--run-id", "review-1", "--head", first)
         self.assertEqual(rc, 0, out)
         self.assertIn(f"{base}..{first} (full", out)
@@ -112,7 +111,7 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
         self.assertEqual(self.orch(*review, "--run-id", "late-review", "--head", first)[0], 0)
         self.assertIn("action: land now", self.orch(*land)[1])
         self.set_target(checkout, first)
-        self.assertIn("target moved since the branch base", self.orch("land-check", "--repo", checkout, "--ref", "PR-7",
+        self.assertIn("target moved since the branch base", self.orch("land-check", "--repo", checkout, "--ref", "EX-7",
                                                                     "--risk", "low", "--base", first)[1])
 
     def test_equivalent_rebase_reuses_reviews_and_keeps_parallel_findings_open(self):
@@ -121,18 +120,18 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
         self.set_target(checkout, base)
         head = self.review_commit(checkout, "change")
         self.assets.write_text("preferences: {ledger: {repo_aliases: {old-name: example}}, review: {max_rounds: 4}}\n")
-        review = ("review-round", "--ref", "PR-7", "--repo", "old-name", "--repo-dir", checkout,
+        review = ("review-round", "--ref", "EX-7", "--repo", "old-name", "--repo-dir", checkout,
                   "--base", base, "--head", head, "--evidence", "unit:passed")
-        land = ("land-check", "--ref", "PR-7", "--repo", checkout, "--risk", "low")
+        land = ("land-check", "--ref", "EX-7", "--repo", checkout, "--risk", "low")
         self.assertEqual(self.orch(*review, "--run-id", "angle-a", "--result", "findings")[0], 0)
         self.assertEqual(self.orch(*review, "--run-id", "angle-b", "--result", "clean")[0], 0)
         self.assertEqual(self.orch(*land, "--base", base)[0], 3)
-        unaliased = ("review-round", "--ref", "PR-8", "--repo", "explicit-name", "--repo-dir", checkout,
+        unaliased = ("review-round", "--ref", "EX-8", "--repo", "explicit-name", "--repo-dir", checkout,
                      "--base", base, "--head", head, "--evidence", "unit:passed")
         self.assertEqual(self.orch(*unaliased, "--run-id", "angle-c", "--result", "clean")[0], 0)
-        named_land = ("land-check", "--ref", "PR-8", "--repo", checkout, "--risk", "low", "--base", base)
+        named_land = ("land-check", "--ref", "EX-8", "--repo", checkout, "--risk", "low", "--base", base)
         self.assertEqual(self.orch(*named_land)[0], 0)
-        self.assertEqual(self.orch(*named_land, "--repo-name", "explicit-name")[0], 3)
+        self.assertEqual(self.orch(*named_land, "--repo-name", "explicit-name")[0], 0)
         self.assets.write_text("preferences: {ledger: {repo_aliases: {old-name: example, explicit-name: example}}, review: {max_rounds: 4}}\n")
         self.assertEqual(self.orch(*named_land, "--repo-name", "explicit-name")[0], 0)
 
@@ -597,10 +596,10 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
         policy, signal = self.root / ".agents/orchestration.md", self.root / "attestation.json"
         signal_policy, invalid = "- Review-signal: status:cross-review\n", '- Review-options: {"after_cap_blocking":["data_loss"]}\n'
         policy.write_text(signal_policy)
-        unknown = ("land-check", "--ref", "PR-7", "--risk", "low", "--head", "a" * 40)
+        unknown = ("land-check", "--ref", "EX-7", "--risk", "low", "--head", "a" * 40)
         self.assert_unknown_target(*unknown)
         for number, text in enumerate((signal_policy + invalid, "- Review-signal: none\n" + invalid), 7):
-            ref, run = f"PR-{number}", f"review-{number}"
+            ref, run = f"EX-{number}", f"review-{number}"
             policy.write_text(text)
             self.publish_policy()
             base = self.git("rev-parse", "HEAD")
@@ -688,7 +687,10 @@ class ReviewConvergenceTests(ReviewCheckout, RetroWorkspace):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.rows()[0]["repo"], "app")
         self.assertIn("round: 1/3", out)
-        self.assertIn("round: 1/1", self.orch(*args[:-1], "review-2", "--repo", "monorepo")[1])
+        rc, out = self.orch(*args[:-1], "review-2", "--repo", "monorepo")
+        self.assertEqual(rc, 3, out)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', out)
+        self.assertIn("round: 1/1", self.orch(*args[:2], "PR-10", *args[3:-1], "review-2", "--repo", "monorepo")[1])
         self.assertEqual(self.orch(*args, "--repo", "./app")[0], 1)
 
     def test_launch_targets_repo_for_worker_and_reviewer_policy(self):

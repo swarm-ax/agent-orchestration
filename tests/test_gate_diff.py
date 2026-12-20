@@ -571,7 +571,7 @@ class GateObservationReview(unittest.TestCase):
         cls.report_event, cls.landing_event = story["events"][-2:]
         cls.advisory = "advisory: example#7 (checkout) current=same shadow=unresolved"
         assert cls.advisory in cls.landing["output"]
-        assert cls.landing["ledger_delta"] == []
+        assert [(row["event"], row["reason"]) for row in cls.landing["ledger_delta"]] == [("gate", "review-findings")]
 
     def assert_divergence(self, event, before, after, field):
         warnings, errors = gates.compare_story(self.path, {"events": [event]}, [before], [after], "rule.py")

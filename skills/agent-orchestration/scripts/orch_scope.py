@@ -63,11 +63,12 @@ def _scope_receipts(core, path, repo, ref, aliases, legacy, *, events=("implemen
     expected = ref_key(core, ref) if ref_key else ref
     repo_names = names if names is not None else {repo}
     for _, row in core._ledger.backend(path).iter_entries(strict=True):
-        if row.get("event") not in events or not core._repo_identity.matches_row(core, row, repo_names, aliases):
+        if row.get("event") not in events:
             continue
+        named = core._repo_identity.matches_row(core, row, repo_names, aliases)
         label = row.get("ref")
         actual = ref_key(core, label) if ref_key else (core._ledger_ref_key(label) if legacy else label)
-        if core._refs.shadow_match(row, actual == expected, "scope", repo, aliases=aliases):
+        if core._refs.shadow_match(row, named and actual == expected, "scope", repo, aliases=aliases):
             yield {**row, "ref": ref} if legacy or ref_key else row
 
 
@@ -117,6 +118,11 @@ def _scope_author(core, a, root, base, head):
            "effort": effective[2], "family": core.review_family(model)}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+        router = core._sibling_module("orch_identity_shadow_router")
+        router.configure_context(core, base=base, head=head, repo_dir=root, assets_path=ap)
+        if hold := router.admission_hold(core, repo=repo, path=path, reader="scope"):
+            core._action(hold)
+            return 3
         previous = _implementation_receipt(core, path, repo, ref, aliases, base, head)
         if previous and any(previous.get(key) != value for key, value in row.items()):
             raise ValueError("use the original effective author for this range or reconcile its scope receipt")
@@ -153,7 +159,8 @@ def scope_cmd(core, a):
                 rc, status = core._git(root, "status", "--porcelain=v1", "--untracked-files=no")
                 if rc or status:
                     raise ValueError("record the implementation receipt from a clean tracked tree")
-            _scope_author(core, a, root, mb, head)
+            if held := _scope_author(core, a, root, mb, head):
+                return held
         except (OSError, UnicodeError):
             core._action("restore access to the implementation ledger")
             return 1

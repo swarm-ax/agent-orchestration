@@ -529,6 +529,11 @@ def _selection_hold(core, a, gate, ref, history):
     if ref:
         cap = core._sibling_module("orch_review_cap")
         role = core._opt_str(a, "role") or ("reviewer" if core._opt_str(a, "implementer") else DEFAULT_SELECT_ROLE)
+        if role == "orchestrator":
+            _, repo, _ = cap.context(core, a, core._assets_at(gate.ap))
+            router = core._sibling_module("orch_identity_shadow_router")
+            if hold := router.admission_hold(core, repo=repo, path=gate.path, reader="select"):
+                return hold
         if role in cap.WORKERS or core._opt_bool(a, "final_review"):
             hold = cap.dispatch_hold(core, a, gate.path, core._assets_at(gate.ap), ref, role, entries=history[1]())
             router = core._sibling_module("orch_identity_shadow_router")

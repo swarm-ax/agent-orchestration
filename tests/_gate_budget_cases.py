@@ -94,6 +94,8 @@ def other_contract(group, case):
     if group == "projects":
         return
     if group == "spend":
+        if case == "ownerL":
+            return 3, 'name the canonical project and run orch.py land-check', 0
         if case.startswith("refSw"):
             return 3, ('orch.py review-round --cap --repo-dir checkout --repo-name "$CANONICAL_PROJECT" --ref EX-7 '
                        '--base 5a1d0a29b397bb477ce3ddd313112ac7cf0fc792 --head 55575566e0fa49798859754afd4abe823ef4d36c '
@@ -146,20 +148,28 @@ def required(group, key):
         return boundary_contract(case)
     if group == "routes":
         return route_contract(case, layout, root, ref)
-    if group not in ("pairs", "controls"):
+    if group not in ("pairs", "controls") and key != "M_escalateother":
         return other_contract(group, case)
     if group == "pairs":
         if case.startswith("fresh"):
-            if case.endswith("SoloL"):
+            if case.endswith("SoloL") or case in {
+                    "freshLocalFromL", "fresh3FromL", "fresh5FromL", "fresh7FromL", "fresh8FromL"}:
                 return 3, "action: hold landing; record a full review of ", 2
             if case.endswith("L") and not prime:
                 return 0, "action: land now", 0
             return
         for name, _, a, b_ref in pairs():
             if case.startswith((name+"From", name+"To")):
-                ref = a if case.startswith(name+"To") else b_ref
+                ref = (b_ref if case.startswith(name+"To") else a).replace("ssh://git@", "ssh://")
                 break
     if group == "controls":
+        if (prime and case == "rnL") or key == "Mp_xbase":
+            return 3, "action: hold landing; run orch.py review-round --cap", 0
+        if (layout in ("Fk", "D", "Dp", "Pp") and case == "xbase"
+                or key in ("Pp_xClean", "Pp_xClean0", "Dp_xClean0")):
+            return 3, 'name the canonical project and run orch.py land-check', 0
+        if layout in ("Fk", "D") and case == "xClean0":
+            return 3, "orch.py correct-identity --repo-dir", 0
         if case in ("rnF2u", "rnF2us", "rnF2c"):
             if case.endswith(("u", "us")) and layout != "Mp":
                 return 3, 'name the canonical project and run orch.py land-check', 0
@@ -231,3 +241,28 @@ def target_contract(case):
     if case == "opaque":
         return 3, "unsupported", 0
     return 3, '--ref "$CHANGE_REQUEST_URL"', 0
+
+
+def target_decision(key, row, expected, actual):
+    if key in ("M_exact", "M_mixed", "M_opposed"):
+        expected.update(reads=["read"], receipt=key != "M_opposed")
+        actual.update(reads=row[5], receipt=row[6])
+    elif key != "M_opaque":
+        target = {"M_bitbucket": "bitbucket.org/team/checkout", "M_ghe": "ghe.example/team/checkout",
+                  "M_gitea": "gitea.example/team/checkout", "M_routeOnly": "gitlab.example/test/checkout"}[key]
+        expected["canonical"] = True
+        actual["canonical"] = any(f"--target '{target}#41'" in line and '--ref "$CHANGE_REQUEST_URL"' in line
+                                  for line in row[4])
+
+
+def activated(group, key):
+    """Keep the pre-flip oracle intact for unchanged and deferred decisions."""
+    if not required(group, key):
+        return False
+    layout, case = key.split("_", 1)
+    if layout in ("M", "Mp") and case in {
+        "change", "newAsk", "gB", "gH", "gLink", "gK", "gKr", "gK2", "gNamed",
+        "gPlan", "xClean0", "y000", "y010", "y001", "y011", "wl0", "wl1", "wp0", "wp1",
+    }:
+        return False
+    return group in {"moves", "pairs", "transfers", "controls", "locality", "routes", "spend", "boundaries", "edges", "targets"}

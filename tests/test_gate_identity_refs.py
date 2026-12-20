@@ -188,6 +188,9 @@ class RefIdentity(unittest.TestCase):
         args = Namespace(cmd="review-round", ref=repo + "#7")
         with refs.change_input(orch, args), patch.object(refs, "_decode", wraps=refs._decode) as decode, \
                 patch.object(orch._forge, "fetch_repositories", return_value=[("upstream", repo)]):
+            orch._sibling_module("orch_identity_shadow_router").configure_context(orch, shadow_rows=[row], fetch_remotes=[repo])
+            orch._sibling_module("orch_identity_shadow_router").ensure_bundle(orch, repo="example")
+            decode.reset_mock()
             for _ in range(20):
                 self.assertTrue(refs.shadow_match(row, True, "review-round", "example"))
             self.assertEqual(decode.call_count, 21)
@@ -227,7 +230,7 @@ class ChangeLedger(ReceiptFixture, unittest.TestCase):
                 self.ref = template.format(101)
                 self.scope()
                 self.assertIn("round: 1/3", self.record("a1", self.head))
-                self.assertIn("action: land now", self.land())
+                self.assertIn("action: hold landing", self.land(rc=3))
                 self.ref = template.format(202)
                 self.assertIn("action: hold landing", self.land(rc=3))
                 self.advance(f"change {index}")
@@ -322,6 +325,11 @@ class ChangeLedger(ReceiptFixture, unittest.TestCase):
         self.git("remote", "set-url", "origin", "https://github.com/new/example.git")
         self.record("first", self.head, "--finding-class", "security", result="findings")
         self.ref = "github.com/new/example#7"
+        before = self.ledger.read_bytes()
+        held = self.record("next", self.head, "--finding-class", "security", result="findings", rc=3)
+        self.assertIn('"github.com/old/example": "github.com/new/example"', held)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.git("remote", "add", "previous", "https://github.com/old/example.git")
         self.record("next", self.head, "--finding-class", "security", result="findings")
         original, amendment, next_round = self.rows("review-round")
         self.assertEqual(original["ref_identity"], amendment["ref_identity"])
@@ -334,6 +342,11 @@ class ChangeLedger(ReceiptFixture, unittest.TestCase):
         self.record("first", self.head, result="findings")
         self.git("remote", "set-url", "origin", "https://github.com/a/b-example.git")
         self.ref = "https://github.com/a/b-example/pull/7"
+        before = self.ledger.read_bytes()
+        held = self.record("second", self.head, result="findings", rc=3)
+        self.assertIn('"github.com/a-b/example": "github.com/a/b-example"', held)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.git("remote", "add", "previous", "https://github.com/a-b/example.git")
         self.record("second", self.head, result="findings")
         first, second = self.rows("review-round")
         self.assertEqual(first["ref"], second["ref"])
@@ -372,12 +385,12 @@ class ChangeLedger(ReceiptFixture, unittest.TestCase):
             self.head = self.git("rev-parse", "HEAD")
         self.ref = "github.com/team/example#7"
         self.range = ["--base", self.base, "--head", self.head]
-        fresh = self.record("fresh", self.head, rc=1)
-        self.assertIn("review-round --cap", fresh)
-        self.assertEqual(fresh.count("shadow=unresolved"), 1)
+        before = self.ledger.read_bytes()
+        fresh = self.record("fresh", self.head, rc=3)
+        self.assertIn("orch.py correct-identity --repo-dir", fresh)
         self.assertIn("action: hold landing", self.land(risk="low", rc=3))
         self.assertEqual(len(self.rows("review-round")), 3)
-        self.assertIn({"reader": "cap", "current": "same", "shadow": "unresolved"}, self.rows("gate")[-1]["ref_shadow"])
+        self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_security_blocker_in_fork_only_checkout(self):
         self.git("remote", "set-url", "origin", "https://github.com/me/example.git")
@@ -524,7 +537,9 @@ class ChangeLedger(ReceiptFixture, unittest.TestCase):
                 self.assertNotIn("ref_shadow", row, flags)
                 if name == "other":
                     self.assertNotIn("ref_identity", row)
-        self.assertIn("map other to example", result.stdout)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', result.stdout)
+        self.assertIn("verified projects: example", result.stdout)
+        self.assertEqual(rows, [])
 
     def test_selection_cannot_borrow_an_unrelated_checkout(self):
         self.git("remote", "set-url", "origin", "https://github.com/me/unrelated.git")
@@ -543,10 +558,17 @@ class ChangeLedger(ReceiptFixture, unittest.TestCase):
         self.configure_target("- Repo-name: old-name\n")
         self.record("blocker", self.head, "--finding-class", "security", result="findings")
         self.configure_target("- Repo-name: new-name\n")
-        self.advance("new patch")
-        output = self.record("fresh", self.head)
-        self.assertEqual([row["repo"] for row in self.rows("review-round")], ["old-name", "new-name"])
-        self.assertNotIn("shadow=distinct", output)
+        before = self.ledger.read_bytes()
+        (self.checkout / "index.txt").write_text("new patch\n")
+        self.git("commit", "-qam", "new patch")
+        self.head = self.git("rev-parse", "HEAD")
+        refused = self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                           "--author", "pool-a:engine-a@high", "--author-role", "orchestrator", rc=3)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', refused)
+        output = self.record("fresh", self.head, rc=3)
+        self.assertIn('--repo-name "$CANONICAL_PROJECT"', output)
+        self.assertIn("verified projects: new-name", output)
+        self.assertEqual(self.ledger.read_bytes(), before)
 
     def test_alias_keeps_security_history_across_project_rename(self):
         self.configure_target("- Repo-name: old-name\n")

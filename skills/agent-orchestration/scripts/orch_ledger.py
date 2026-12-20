@@ -552,9 +552,9 @@ _entry_role = lambda e: e.get("role") if e.get("role") in (*VALID_ROLES, "unknow
 def _ledger_attempt(path, repo, ref, role, aliases, *, strict=False):
     current = {}
     for _, row in backend(path).attempt_rows(ref, role, strict=strict):
-        if row.get("event") not in ("select", "complete") or _entry_role(row) != role or _alias_repo(row.get("repo"), aliases) != repo:
+        if row.get("event") not in ("select", "complete") or _entry_role(row) != role:
             continue
-        match = row.get("ref") == ref
+        match = _alias_repo(row.get("repo"), aliases) == repo and row.get("ref") == ref
         if not (_refs.shadow_match(row, match, "attempt", repo, aliases=aliases) if _refs else match):
             continue
         if row["event"] == "select":

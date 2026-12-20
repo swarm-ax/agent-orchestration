@@ -42,13 +42,13 @@ def _confirm_admission(core, a, status, head, branch, reviewed=None):
     admitted = reviewed or _read_admission(core, a)
     requested = core._opt_str(a, "head")
     if not requested or head == requested.lower():
-        if (head, branch) == (admitted.get("head"), admitted.get("base_ref")):
-            if reviewed:
-                _save_admission(core, a, reviewed)
-            raise _LandingSettled(status)
         if reviewed is None:
             a._observed_landing = (status, head)
             return
+        if (head, branch) == (admitted.get("head"), admitted.get("base_ref")):
+            core._sibling_module("orch_identity_admission").validate_effect(core, live=reviewed)
+            _save_admission(core, a, reviewed)
+            raise _LandingSettled(status)
     root = core._default_repo_dir(a.repo or ".")
     a._landing_recovery = core._review_fix_command(a, root, a.repo_name, a.target, head=head)
     raise ValueError(f"{status} head {head} on {branch} does not match the admitted reviewed range")
@@ -155,6 +155,7 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate):
         core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
             core, a, reader="landing_once", current=current, recheck_live=live, active_allow=True,
         )
+        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
         operation = "queue" if use_queue else "merge"
         if use_queue:
             module.check_adapter_pending(live)
