@@ -148,7 +148,7 @@ def required(group, key):
         return boundary_contract(case)
     if group == "routes":
         return route_contract(case, layout, root, ref)
-    if group not in ("pairs", "controls"):
+    if group not in ("pairs", "controls") and key != "M_escalateother":
         return other_contract(group, case)
     if group == "pairs":
         if case.startswith("fresh"):

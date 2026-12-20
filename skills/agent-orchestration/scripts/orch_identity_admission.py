@@ -84,6 +84,8 @@ def decide_admission(core, *, repo, path, reader):
     snap = bundle.snapshot
     config = change.argv_options
     root = config.get("_identity_checkout") or config.get("repo_dir") or (config.get("repo") if config.get("_checkout_option") else None) or change.root
+    if change.args.cmd == "launch":
+        root = router._state(change).context.get("repo_dir") or root
     ledger = config.get("ledger") or path
     catalog = config.get("catalog") or core.DEF_CATALOG
     if landing and snap.request.target and snap.unresolved_items and config.get("forge_state") and not snap.same_items and not change.raw.lower().startswith("github.com/"):
@@ -219,8 +221,8 @@ def validate_effect(core, *, live=None):
         return
     state = router._state(change)
     if not state.bundle:
-        if router.ensure_bundle(core) is None:
-            raise ValueError("restore access to the review ledger and repeat the command")
+        if hold := decide_admission(core, repo=None, path=None, reader="scope"):
+            raise ValueError(hold)
         return
     path, root, assets, original = state.effects["revision"]
     current = revision(core, path, root, assets)

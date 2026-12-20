@@ -482,6 +482,12 @@ def dispatch_check_cmd(core, a):
         if loaded and (loaded[0].get("base"), loaded[0].get("head")) != (a.base, a.head):
             raise ValueError("run " + receipts.retry_dispatch(core, a, loaded[0]))
         cap = core._sibling_module("orch_review_cap")
+        if role == "orchestrator":
+            _, project, _ = cap.context(core, a, assets, repo)
+            router = core._sibling_module("orch_identity_shadow_router")
+            if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
+                core._action(hold)
+                return 3
         if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo, verifying=a.final_review):
             core._action(hold)
             return 3
@@ -518,8 +524,12 @@ def dispatch_check_cmd(core, a):
     except (OSError, ValueError) as exc:
         core._action(str(exc) if isinstance(exc, ValueError) else "restore ledger access and rerun dispatch-check")
         return 1
-    rc, decision = _dispatch_result(core=core, a=a, ap=ap, assets=assets, now=now, check=check, ref=a.ref,
-                                    repo=receipt["repo"] if receipt else None)
+    try:
+        rc, decision = _dispatch_result(core=core, a=a, ap=ap, assets=assets, now=now, check=check, ref=a.ref,
+                                        repo=receipt["repo"] if receipt else None)
+    except ValueError as exc:
+        core._action(str(exc))
+        return 3
     if rc == 0 and (stored := getattr(a, "adopted_run", None)):
         print(f"recorded turn: {stored}; pass this exact spelling to later --run-id and --complete-event flags")
     core._action(decision)

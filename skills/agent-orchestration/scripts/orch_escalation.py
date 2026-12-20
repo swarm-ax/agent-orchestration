@@ -527,10 +527,9 @@ def _escalation_write_error(core, path):
     return 1
 
 
-def _review_cap_action(core, a, assets, ref, path, entries):
+def _review_cap_action(core, a, assets, ref, path, entries, repo):
     cap = core._sibling_module("orch_review_cap")
     root = core._default_repo_dir(core._opt_str(a, "repo"))
-    repo = _escalation_repo(core, a, core._repo_aliases(assets))
     options = core._review_options(assets, core._project_options(root))
     rounds, decision, _ = cap.history(core, path, repo, ref, assets, entries)
     capped = bool(decision) or cap.ordinary_rounds(rounds, options) >= options["max_rounds"]
@@ -629,14 +628,17 @@ def escalate_cmd(core, a):
     assets = core._ranking_context(
         catalog, assets, now, role=role, complexity=core._opt_str(a, "complexity"), risk=core._opt_str(a, "risk"), notes=grant_notes,
     ).assets
+    router = core._sibling_module("orch_identity_shadow_router")
+    project = _escalation_repo(core, a, core._repo_aliases(assets))
+    router.configure_context(core, repo_dir=core._opt_str(a, "repo"), repo_name=project)
+    if hold := router.admission_hold(core, repo=project, path=ledger_path, reader="escalation"):
+        core._action(hold)
+        return 3
     target = _approved_target(core, inputs, assets, catalog, now, fix, grant_notes,
                               exclude_coordinator=role == "orchestrator")
     if isinstance(target, int):
         return target
-    router = core._sibling_module("orch_identity_shadow_router")
-    if not core._opt_str(a, "repo_name"):
-        router.ensure_bundle(core, reader="escalation", path=ledger_path, repo_dir=core._opt_str(a, "repo"))
-    review_repo, capped, cap_action = _review_cap_action(core, a, assets, ref, ledger_path, entries)
+    review_repo, capped, cap_action = _review_cap_action(core, a, assets, ref, ledger_path, entries, project)
     if capped and role in ("implementer", "reviewer"):
         eprefs = core._escalation_prefs(assets)
         router.observe_escalation(
