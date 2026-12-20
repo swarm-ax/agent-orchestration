@@ -180,15 +180,22 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
         result = evaluate(assets, record_followups)
     if exclusions is not None:
         result["quota_reason_mask"] = {reason: len(pools) for reason, pools in exclusions.items()}
-    if candidate := result.get("candidate"):
+
+    def selection_notes(_decision):
+        notes = list((result.get("candidate") or {}).get("tier_advisories", ()))
+        if note_pending and result["kind"] != "error":
+            stale = sum(core._expired_followup(fu, assets, now)
+                        for fu in (assets or {}).get("followups") or [] if isinstance(fu, dict))
+            if stale:
+                notes.append(f"note: {stale} stale follow-up(s); run orch.py followups --stale")
+            reporting = core._sibling_module("orch_projection_reporting")
+            notes.extend(reporting.pending_approval_notes(core, catalog, assets, evaluate, core._review_discovery(a)))
+        return tuple(notes)
+
+    if note_pending:
+        result["selection_notes"] = selection_notes
+    elif candidate := result.get("candidate"):
         result["lines"].extend(candidate.get("tier_advisories", []))
-    if note_pending and result["kind"] != "error":
-        stale = sum(core._expired_followup(fu, assets, now)
-                    for fu in (assets or {}).get("followups") or [] if isinstance(fu, dict))
-        if stale:
-            result["lines"].append(f"note: {stale} stale follow-up(s); run orch.py followups --stale")
-    if note_pending and result["kind"] != "error":
-        result["lines"].extend(_pending_approval_notes(core, catalog, assets, evaluate, core._review_discovery(a)))
     return result
 
 
@@ -215,34 +222,6 @@ def _select_with_instance_caps(core, a, assets, limits, caps, pick, record):
 
     return {**baseline, "kind": "queue_step", "lines": [], "action": limits.queue_action(core, a, hit),
             "candidate": None, "provider": None, "resume_iso": None}
-
-
-def _pending_approval_notes(core, catalog, assets, evaluate, available=None):
-    approvals = core._approval_lists(assets)
-    pending = [
-        (key, entry, target, until) for key, entries in approvals.items()
-        for entry, target, until, _ in core._approval_entries(catalog, key, entries)
-        if target is not None and isinstance(until, str) and "bound" not in entry
-    ]
-    if not pending:
-        return []
-
-    baseline = evaluate(assets, False)
-    notes = []
-    for key, entry, target, until in pending:
-        standing = {field: value for field, value in entry.items() if field not in ("until", "backstop")}
-        snapshot = copy(assets)
-        snapshot.update(preferences={**core._assets._preference_container(assets), key: [*approvals[key], standing]})
-        alternative = evaluate(snapshot, False)
-        if (alternative["rc"], alternative["action"]) != (baseline["rc"], baseline["action"]):
-            shown = target
-            if available is not None:
-                offered = {part.strip() for pair in available for part in (pair.partition(":")[0], pair.partition(":")[2])}
-                base = target.removesuffix(":*").partition("@")[0]
-                if base not in offered:
-                    shown = "for a discovered offer"
-            notes.append(f"note: {key} {shown} ({until}) is pending; run probe to pin its reset, then rerun select")
-    return core._capped(dict.fromkeys(notes))
 
 
 def _select_available_implementer(core, a, catalog, assets, now, ap, assets_exists, record_followups, lines, detail, floors, avail, tier, prefer_family, fallback_mode, below_tier_mode, ref_arg, cands, notes, native_review):
@@ -389,12 +368,15 @@ def _select_available_implementer(core, a, catalog, assets, now, ap, assets_exis
 def _floor_wait_advisory(core, result, ctx, avail, floors, tier, **eligibility):
     if result.get("candidate") or result.get("resume_iso") or result["rc"] not in (2, 3, 4) or tier != "T4":
         return result
-    quota = core._sibling_module("orch_dispatch_quota")
-    if reset := quota.floor_wait_reset(core, ctx, avail, floors, tier, **eligibility):
-        when = reset.isoformat(timespec="seconds")
-        result["lines"].append(
-            f"advisory: earliest {tier} quota reset {when}; run orch.py defer with the selection inputs and --ref to queue a retry"
-        )
+
+    def reminder(_decision):
+        quota = core._sibling_module("orch_dispatch_quota")
+        if reset := quota.floor_wait_reset(core, ctx, avail, floors, tier, **eligibility):
+            when = reset.isoformat(timespec="seconds")
+            return f"earliest {tier} quota reset {when}; run orch.py defer with the selection inputs and --ref to queue a retry"
+        return None
+
+    result["floor_reminder"] = reminder
     return result
 
 
@@ -699,22 +681,21 @@ def _override_selection(core, a, ctx, baseline):
 
 
 def select(core, a):
+    reporting = core._sibling_module("orch_projection_reporting")
     core._begin(a)
     core._project_options()
     try:
         a._override_has_discovery = core._opt_str(a, "available") is not None
         _override_args(core, a)
     except ValueError as exc:
-        core._action(str(exc))
-        return 1
+        return reporting.stop(core, str(exc), 1)
     if core._opt_str(a, "available") is None:
-        core._action("pass --available with discovered provider:model pairs and rerun select")
-        return 2
+        return reporting.stop(core, "pass --available with discovered provider:model pairs and rerun select", 2)
     try:
         plan = core._selection_plan(a)
     except (OSError, ValueError) as exc:
-        core._action(str(exc) if type(exc) is ValueError else "restore the selection plan and its receipts")
-        return 1
+        return reporting.stop(
+            core, str(exc) if type(exc) is ValueError else "restore the selection plan and its receipts", 1)
     if core._selection_owner_answer(a, plan[0] if plan else None):
         return 0
     receipts = core._sibling_module("orch_selection_receipts")
@@ -727,63 +708,32 @@ def select(core, a):
             with core._file_lock(path + ".reviews.lock"):
                 return _select_with_history(core, a, plan, receipts, gate, ref)
         except OSError:
-            core._action("restore ledger access and rerun select")
-            return 1
+            return reporting.stop(core, "restore ledger access and rerun select", 1)
     return _select_with_history(core, a, plan, receipts, gate, ref)
 
 
 def _select_with_history(core, a, plan, receipts, gate, ref):
+    reporting = core._sibling_module("orch_projection_reporting")
     history = core._ranking_history(a, gate.ap, strict=bool(ref))
     try:
         if hold := _selection_hold(core, a, gate, ref, history):
-            core._action(hold)
-            return 3
+            return reporting.stop(core, hold)
         run_id, rubric = receipts.selection_inputs(core, a, gate.path)
     except (OSError, ValueError) as exc:
-        core._action(str(exc) if type(exc) is ValueError else "restore ledger access and rerun select")
-        return 1
+        return reporting.stop(
+            core, str(exc) if type(exc) is ValueError else "restore ledger access and rerun select", 1)
     tracked = bool(run_id or ref or plan)
     a._route_approvals = True
     res = _eval_select(core=core, a=a, record_followups=tracked, manual_reset=True, note_pending=True, gate=gate,
                        history=history, collect_quota=bool(run_id))
-    if res["rc"] == 0 and res.get("candidate") and not res.get("in_place"):
-        if run_id:
-            try:
-                res["action"] = receipts.record(core, a, gate, res, run_id, rubric)
-            except (OSError, ValueError) as exc:
-                core._action(str(exc) if type(exc) is ValueError else "restore ledger access and rerun select")
-                return 1
-        elif ref:
-            try:
+    projection = core._sibling_module("orch_gate_projection")
+    decision = projection.project_select(res["kind"], res["rc"], bool(res.get("candidate")), res.get("in_place"), run_id)
+    if decision.permission:
+        try:
+            if decision.attempt:
+                res["action"] = receipts.record(core, a, gate, res, decision.attempt, rubric)
+            elif ref:
                 receipts.record_floor(core, a, gate)
-            except (OSError, ValueError) as exc:
-                core._action(str(exc) if type(exc) is ValueError else "restore ledger access and rerun select")
-                return 1
-    if rule := core._opt_str(a, "surface_rule"):
-        print(f"surface: {core._rule_surface(rule)} ({rule})")
-    res = core._sibling_module("orch_coordinator_routing").selection(core, a, res)
-    pacing_prefix = core._sibling_module("orch_quota_pacing").ADVISORY_PREFIX
-    pacing_shown = False
-    for line in res["lines"]:
-        if line.startswith(pacing_prefix):
-            if pacing_shown:
-                continue
-            pacing_shown = True
-        print(line)
-    if (not ref
-            and any(line.startswith(("followup recorded:", "followup updated:")) and "] current-task (" in line
-                    for line in res["lines"])
-            and next(core._checkout_forge_remotes(core._default_repo_dir(), None), None) is not None):
-        print("note: pass --ref ITEM once the item exists")
-    if res["kind"] in ("stage", "queue_step", "hold", "ask", "gate", "stop"):
-        gate.retry_after = res.get("resume_iso")
-        followups = core._gate_resume_entries(gate.ap, ref, gate.retry_after)
-        reason = res["kind"] if res["kind"] != "stop" else "stop-" + str(res["rc"])
-        if tracked:
-            gate.hold(reason, followups=followups)
-        core._selection_action(a, plan, res["action"])
-    else:
-        if tracked and res["rc"] == 0:
-            gate.passed()
-        core._action(res["action"])
-    return res["rc"]
+        except (OSError, ValueError) as exc:
+            return reporting.stop(core, str(exc) if type(exc) is ValueError else "restore ledger access and rerun select", 1)
+    return reporting.render_selection(core, a, plan, gate, ref, tracked, res, decision)

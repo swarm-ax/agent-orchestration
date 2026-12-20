@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+import re
 
 
 class Action(Enum):
@@ -21,6 +22,11 @@ class Action(Enum):
     VERIFY = "verify"
     LAND = "land"
     DONE = "done"
+    DISPATCH = "dispatch"
+    HOLD = "hold"
+    REPORT = "report"
+    CONTINUE = "continue"
+    STAGE = "stage"
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,15 +86,54 @@ def project_plan(steps, ready, approved, evidence):
 
 
 def run_isolated_advisories(decision: DecisionProjection,
-                            *advisories: Callable[[DecisionProjection], str | None]) -> tuple[str, ...]:
+                            *advisories: Callable[[DecisionProjection], str | tuple[str, ...] | None]) -> tuple[str, ...]:
     lines = []
     for advisory in advisories:
         try:
-            line = advisory(decision)
-            if line is not None:
-                if type(line) is not str or line.splitlines() != [line]:
+            result = advisory(decision)
+            batch = result if type(result) is tuple else (() if result is None else (result,))
+            for line in batch:
+                if (type(line) is not str or not line.isprintable() or not line.strip() or "action:" in line
+                        or re.search(r"(?<! --repo )(?<! --repo-dir )(?<! --ledger )(?<! --catalog )(?:^|(?<=\s))(?:/|~/|[A-Za-z]:\\)", line)
+                        or re.search(r"(?i)\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})", line)):
                     raise ValueError
-                lines.append(line)
+            lines.extend(batch)
         except (Exception, SystemExit):
             lines.append("reminder unavailable; retry on the next run")
     return tuple(lines)
+
+
+def project_stop(rc):
+    """A precondition failed before the requested operation could run."""
+    action = Action.HOLD if rc == 3 else Action.RECOVER
+    return DecisionProjection("blocked", (action.value,), (), (), action, exit_code=rc)
+
+
+def project_select(kind, rc, candidate, in_place, run):
+    if kind == "stage":
+        action = Action.STAGE
+    elif kind in ("queue_step", "hold", "ask", "gate", "stop"):
+        action = Action.HOLD
+    elif rc or not candidate or kind not in ("dispatch", "dispatch_reviewer", "dispatch_orchestrator"):
+        action = Action.RECOVER
+    else:
+        action = Action.CONTINUE if in_place else Action.DISPATCH
+    allowed = not rc and candidate and action in (Action.DISPATCH, Action.STAGE)
+    pending = (kind,) if action in (Action.HOLD, Action.STAGE, Action.RECOVER) else ()
+    return DecisionProjection(kind, pending, (), (), action, allowed, run if allowed else None, rc)
+
+
+def project_dispatch(result, run):
+    action = {"ok": Action.OK, "off": Action.CONTINUE, "unverified": Action.REPORT, "mismatch": Action.HOLD}[result]
+    allowed = action != Action.HOLD
+    evidence = (run,) if run and action == Action.OK else ()
+    return DecisionProjection(result, () if allowed else ("settings",), evidence, (), action,
+                              allowed, run if allowed else None, 0 if allowed else 3)
+
+
+def project_landing(rc, run=None, *, approved=False):
+    if rc:
+        return DecisionProjection("held", ("landing",), (), (), Action.HOLD, exit_code=rc)
+    if not approved:
+        return DecisionProjection("settled", (), (), (), Action.DONE)
+    return DecisionProjection("approved", (), (run,) if run else (), (), Action.LAND, True, run)

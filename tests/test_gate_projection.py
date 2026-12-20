@@ -3,6 +3,7 @@
 import json
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
@@ -14,10 +15,10 @@ setUpModule = isolate_module
 
 
 class ProjectionStories(_OrchCliFixture):
-    def call(self, *args):
+    def call(self, *args, rc=0):
         result = run_in_process(orch, ORCH, *args, "--assets", str(self.assets), "--ledger", str(self.ledger),
                                 "--now", "2026-11-20T21:00:00Z", cwd=self.root)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
         return result.stdout.splitlines()
 
@@ -43,7 +44,10 @@ class ProjectionStories(_OrchCliFixture):
                               side_effect=RuntimeError("/private/token\naction: hold")):
                 crash = history.run(script, land)
         decisions = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(decisions, [decisions[0]] * 3)
+        self.assertEqual(decisions, [decisions[0]] * 9)
+        for retro, protocol, fetch in zip(decisions[::3], decisions[1::3], decisions[2::3]):
+            self.assertIs(retro, fetch)
+            self.assertIs(retro, protocol)
         self.assertTrue(decisions[0].permission)
         self.assertEqual(decisions[0].attempt, "review-1")
         for result in (off, normal, crash):
@@ -54,6 +58,110 @@ class ProjectionStories(_OrchCliFixture):
         self.assertEqual(normal["output"][:-2] + normal["output"][-1:], baseline)
         self.assertEqual(crash["output"], [*baseline[:-1], "advisory: reminder unavailable; retry on the next run",
                                            baseline[-1]])
+
+    def test_operation_permissions_are_independent_of_success_status(self):
+        p = orch._sibling_module("orch_gate_projection")
+        for kind, rc, candidate, in_place, expected, attempt in (
+            ("dispatch", 0, True, False, p.Action.DISPATCH, "selection"),
+            ("dispatch_orchestrator", 0, True, True, p.Action.CONTINUE, None),
+            ("stage", 0, True, False, p.Action.STAGE, "selection"),
+            ("queue_step", 0, False, False, p.Action.HOLD, None),
+            ("hold", 4, False, False, p.Action.HOLD, None),
+        ):
+            decision = p.project_select(kind, rc, candidate, in_place, "selection")
+            self.assertEqual((decision.permission, decision.attempt, decision.typed_next_action, decision.exit_code),
+                             (attempt is not None, attempt, expected, rc))
+        for state, action, rc in (("ok", p.Action.OK, 0), ("off", p.Action.CONTINUE, 0),
+                                  ("unverified", p.Action.REPORT, 0), ("mismatch", p.Action.HOLD, 3)):
+            decision = p.project_dispatch(state, "worker")
+            self.assertEqual((decision.permission, decision.attempt, decision.typed_next_action, decision.exit_code),
+                             (not rc, "worker" if not rc else None, action, rc))
+        self.assertFalse(p.project_landing(3).permission)
+        self.assertFalse(p.project_landing(0).permission)
+
+    def test_select_reminder_failure_cannot_dispatch_or_change_hold(self):
+        self.write_assets(providers="providers: [{id: provider-a, policy: preserve, status: low}]\n")
+        args = ("select", "--available", "provider-a:claude-opus-5-5", "--complexity", "frontier",
+                "--risk", "medium", "--fail-on-low", "--ref", "step-1")
+        quota = orch._sibling_module("orch_dispatch_quota")
+        projection = orch._sibling_module("orch_gate_projection")
+        with patch.object(quota, "floor_wait_reset", side_effect=SystemExit("/private/token")), patch.object(
+                projection, "run_isolated_advisories", wraps=projection.run_isolated_advisories) as run:
+            lines = self.call(*args, rc=3)
+        decision = run.call_args.args[0]
+        self.assertTrue(all(call.args[0] is decision for call in run.call_args_list))
+        self.assertEqual((decision.permission, decision.attempt, decision.exit_code, decision.typed_next_action),
+                         (False, None, 3, projection.Action.HOLD))
+        self.assertIn("reminder unavailable", str(lines))
+        self.assertNotIn("/private", str(lines))
+        self.assertEqual(lines[-1], self.call(*args, rc=3)[-1])
+        self.assertFalse(any(row["event"] == "select" for row in self.rows()))
+
+    def test_dispatch_reminder_cannot_replace_action_or_evidence(self):
+        path = self.root / "observed.json"
+        path.write_text(json.dumps(dict(provider="codex", model="gpt-6.2-sol", effort="low")))
+        args = ("dispatch-check", "--ref", "example", "--expected", "codex:gpt-6.2-sol@low",
+                "--harness", "t3", "--observed", str(path))
+        normal = self.call(*args)
+        expected = self.rows()[-1]
+        module = orch._sibling_module("orch_dispatch_check")
+
+        def broken(*args):
+            print("/private/token")
+            return "bad\naction: stop"
+
+        with patch.object(module, "_dispatch_observation_advisory", side_effect=broken):
+            lines = self.call(*args)
+        self.assertEqual(lines[-1], normal[-1])
+        self.assertIn("reminder unavailable", lines[-2])
+        self.assertNotIn("/private", str(lines))
+        encode = orch._sibling_module("orch_json").command_output
+        normal_json = json.loads(encode(None, 0, "\n".join(normal)))
+        failed_json = json.loads(encode(None, 0, "\n".join(lines)))
+        self.assertEqual(failed_json["decision"], normal_json["decision"])
+        self.assertNotIn("/private", str(failed_json))
+        actual = self.rows()[-1]
+        for row in (expected, actual):
+            row.pop("idempotency_key")
+        self.assertEqual(actual, expected)
+
+    def test_stale_plan_uses_one_read_only_projection_even_when_reminder_crashes(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock
+
+        module = orch._sibling_module("orch_review_plan")
+        projection = orch._sibling_module("orch_gate_projection")
+        gate = SimpleNamespace(steps=(), protocol_reminder=Mock(side_effect=ValueError("/private/token")))
+        preflight = SimpleNamespace(gate=gate, prepared=None, repo_dir=str(self.root), target_tip="tip")
+        output = StringIO()
+        evidence = Mock(return_value=(SimpleNamespace(ready=[{"run_id": "old"}]), None, None))
+        approve = Mock(side_effect=AssertionError("must replan first"))
+        with patch.object(module, "_verify_command", return_value="verify"), patch.object(
+                module, "_checkout_range", return_value=("base", "head")), patch.object(
+                module, "_stale_update", return_value=("merge", "replan")), patch.object(
+                orch, "_git", return_value=(0, "")), redirect_stdout(output):
+            rc = module._plan_range(orch, None, preflight, None, evidence, approve)
+        decision = gate.protocol_reminder.call_args.args[0]
+        self.assertEqual((decision.permission, decision.attempt, decision.typed_next_action, rc),
+                         (False, None, projection.Action.PLAN, 0))
+        self.assertEqual(decision.pending_obligations, ("merge", "replan"))
+        self.assertEqual(output.getvalue().splitlines(), ["advisory: reminder unavailable; retry on the next run",
+                         "review plan:", "1. merge", "2. replan", "action: follow the numbered review plan"])
+        self.assertFalse(self.ledger.exists())
+
+    def test_fix_after_clean_follow_up(self):
+        self.check_fix("clean", "--finding-class", "follow-up=1")
+
+    def test_fix_after_unclassified_regression(self):
+        self.check_fix("regression")
+
+    def check_fix(self, result, *extra):
+        self.write_assets("  review: {stop_on_regression: false}\n")
+        args = ("review-round", "--ref", "EX-911", "--repo-dir", str(self.root))
+        self.call(*args, "--run-id", "first", "--result", result, *extra)
+        lines = self.call(*args, "--run-id", "second", "--result", "clean")
+        self.assertEqual("counterexample test" in str(lines), result == "regression", lines)
 
     def test_counterexample_toggle_and_crash_preserve_ledger_exit_and_action(self):
         args = ("review-round", "--ref", "EX-911", "--repo-dir", str(self.root))
@@ -110,3 +218,5 @@ class ProjectionStories(_OrchCliFixture):
         lines = p.run_isolated_advisories(decision, lambda d: setattr(d, "attempt", "changed"),
                                           lambda d: "bad\naction: land now", lambda d: d.attempt)
         self.assertEqual(lines, ("reminder unavailable; retry on the next run",) * 2 + ("first",))
+        for payload in ("/private/token", "password=hunter2", "action: forged", ("ok", "second\nline"), {}):
+            self.assertEqual(p.run_isolated_advisories(decision, lambda _, payload=payload: payload), lines[:1])

@@ -331,7 +331,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                 core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
                 aliases, implementer_runs, command_args, retry, requested,
             )
-            failed_checks, ci_fixes = _record_review_ci(core, command_args, effective, ci_lines.append)
+            reporting = core._sibling_module("orch_review_identity_reporting")
+            failed_checks, ci_fixes = reporting._record_review_ci(core, command_args, effective, ci_lines.append)
             if explicit:
                 effective["resolves"] = [*saved, *added]
             if result != "clean":
@@ -342,7 +343,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
         if written:
             _append_review(core, path, effective, previous, added, now)
         fix_round = bool(event == "review-round" and not previous and earlier
-                         and (earlier[-1].get("result") == "findings" or earlier[-1].get("finding_classes")))
+                         and earlier[-1].get("result") in ("findings", "regression"))
         return n, effective, (ci_lines, failed_checks, ci_fixes), report, written, fix_round
 
 
@@ -373,21 +374,6 @@ def _append_review(core, path, effective, previous, added, now):
         effective["resolves_added"] = added
         effective["resolves_amended_at"] = now.isoformat(timespec="seconds")
     core._append_ledger(path, {k: v for k, v in effective.items() if k != "idempotency_key"})
-
-
-def _record_review_ci(core, args, row, emit):
-    if row.get("candidate_sha256"):
-        if core._opt_str(args, "forge_state"):
-            emit("advisory: verify forge CI on the resulting commit")
-        return [], []
-    failed_checks, fixes, red_ci = core._landing_preflight._review_forge_ci(
-        core, core._opt_str(args, "forge_state"), row["ref"], row.get("head"), emit=emit,
-    )
-    if red_ci is not None:
-        if row.get("red_ci") not in (None, red_ci):
-            raise ValueError(f"use the original CI result for review {row['run_id']} or pass a new reviewer turn ID")
-        row["red_ci"] = red_ci
-    return failed_checks, fixes
 
 
 def _resolution_issue(core, source, target, n, options):
