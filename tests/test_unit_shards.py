@@ -280,9 +280,64 @@ class UnitShards(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path), self.all_shards)
 
-    def test_engine_changes_follow_references_through_test_helpers(self):
-        self.write("tools/leaf.py", 'ENGINE = ROOT / "engine"')
-        self.assertEqual(self.selected(Path("engine", "src/sample.ts").as_posix()), ["1/3"])
+    def test_engine_inputs_use_only_mapped_modules(self):
+        with patch.object(unit_shards, "ENGINE_INPUTS", {"contracts/": {"test_alpha.Alpha.test_first"}}):
+            self.assertEqual(self.selected("engine/contracts/vectors.json"), ["1/3"])
+            self.assertEqual(self.selected("engine/contracts/vectors.json", "tests/test_beta.py"), ["1/3", "2/3"])
+        self.assertEqual(unit_shards.engine_tests("engine/npm/packages.json"),
+                         {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow",
+                          "test_repo_output_contract"})
+        self.assertIn("test_behaviour", unit_shards.engine_tests("engine/node_modules/.bin/node"))
+        self.assertNotIn("test_behaviour", unit_shards.engine_tests("engine/tooling/projection-parity.ts"))
+
+    def test_engine_paths_without_python_consumers_are_explicit(self):
+        self.assertEqual(self.selected(Path("engine", "src/selection/sample.ts").as_posix()), [])
+        for path in ("engine/src/unknown.ts", "engine/src/unknown.test.ts",
+                     "engine/src/selection-extra/sample.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(self.selected(path, "tests/test_alpha.py"), self.all_shards)
+
+    def test_metadata_and_gate_fixtures_use_audited_modules(self):
+        for path, modules in (
+            (".claude-plugin/plugin.json", unit_shards.RELEASE_TESTS),
+            ("skills/agent-orchestration/references/changelog-archive-1.md", unit_shards.RELEASE_TESTS),
+            ("tests/fixtures/gate-stories/new.json", unit_shards.GATE_STORY_TESTS),
+        ):
+            with self.subTest(path=path):
+                self.assertLessEqual(modules, unit_shards.mapped_tests(path))
+                with patch.object(unit_shards, "mapped_tests", return_value={"test_alpha"}):
+                    self.assertEqual(self.selected(path), ["1/3"])
+        self.assertIn("test_gate_target.Consumers", unit_shards.mapped_tests("tests/fixtures/gate-stories/target-new.json"))
+        self.assertIn("test_repo_output_contract.RepoContract.test_behaviour_contract",
+                      unit_shards.mapped_tests("tests/fixtures/gate-stories/rebased-resolves.json"))
+
+    def test_board_acknowledgement_tests_are_selected_for_skill_and_changelogs(self):
+        self.write("tests/board_helper.py", 'def ack(): return run("board", "--ack-version", "2.0.0")')
+        self.write("tests/test_alpha.py", 'from tests.board_helper import ack\nack()')
+        self.sources.add("tests/board_helper.py")
+        self.assertEqual(self.selected("skills/agent-orchestration/SKILL.md"), self.all_shards)
+        for path in ("skills/agent-orchestration/references/changelog.md",
+                     "skills/agent-orchestration/references/changelog-archive-1.md"):
+            with self.subTest(path=path):
+                self.assertIn("test_plan_items", unit_shards.mapped_tests(path))
+                with patch.object(unit_shards, "mapped_tests", return_value=set()):
+                    self.assertEqual(self.selected(path), ["1/3"])
+
+    def test_python_engine_references_require_the_static_guard(self):
+        guard = "test_engine_workflow.EngineUnitInputs.test_python_engine_paths_are_classified"
+        self.ids = [*self.ids, guard]
+        self.write("tools/suite-weights.json", json.dumps({**self.weights, guard: 1}))
+        self.write("tests/test_alpha.py", 'INPUT = Path("engine", "rotation.ts")')
+        self.assertEqual(self.selected("tests/test_alpha.py"), ["1/4", "3/4"])
+
+    def test_root_engine_manifests_require_every_shard(self):
+        for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"):
+            with self.subTest(name=name):
+                self.assertEqual(self.selected(f"engine/{name}"), self.all_shards)
+
+    def test_missing_mapped_module_runs_all_even_when_another_module_is_found(self):
+        with patch.object(unit_shards, "ENGINE_INPUTS", {"contracts/": {"test_alpha", "test_missing"}}):
+            self.assertEqual(self.selected("engine/contracts/vectors.json"), self.all_shards)
 
     def test_swarmready_changes_select_its_consumers(self):
         config = Path(".swarmready", "config.json").as_posix()
@@ -293,19 +348,44 @@ class UnitShards(unittest.TestCase):
         ids = ["test_repo.Rules.test_check", "test_repo_pr_guards.Guards.test_check"]
         self.ids = [*self.ids, *ids]
         self.write("tools/suite-weights.json", json.dumps({**self.weights, **dict.fromkeys(ids, 1)}))
-        self.assertEqual(self.selected("changes/update.md", "docs/design.md"), ["3/5", "4/5"])
+        with patch.object(unit_shards, "FRAGMENT_TESTS", set(ids)):
+            self.assertEqual(self.selected("changes/update.md", "docs/design.md"), ["3/5", "4/5"])
+            self.assertEqual(self.selected("changes/update.md", Path("engine", "src/pipe/entry.ts").as_posix()),
+                             ["3/5", "4/5"])
 
     def test_docs_only_runs_no_shards(self):
         self.assertEqual(self.selected("README.md", "skills/example/references/design.md"), [])
 
     def test_policy_and_data_markdown_run_all_shards(self):
-        for path in (".agents/orchestration.md", "AGENTS.md",
-                     "skills/agent-orchestration/references/changelog-archive-1.md"):
+        for path in (".agents/orchestration.md", "AGENTS.md"):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path), self.all_shards)
 
     def test_shard_policy_changes_run_all_shards(self):
         self.assertEqual(self.selected("tools/versions.json"), self.all_shards)
+
+    def test_audited_leaf_reaches_cli_and_transitive_literal_importers(self):
+        script = unit_shards.SCRIPT_ROOT + "orch_slice_resolver.py"
+        helper = "tools/leaf.py"
+        self.write(script, "")
+        self.write(helper, 'core._sibling_module("orch_slice_resolver")')
+        self.write("tests/test_alpha.py", 'from importlib import import_module as load\n'
+                   'load(".leaf", package="tools")\n')
+        self.sources.add(script)
+        with patch.dict(unit_shards.LEAF_SCRIPTS, {script: {"test_beta"}}):
+            self.assertEqual(self.selected(script), ["1/3", "2/3"])
+            (self.root / script).unlink()
+            self.assertEqual(self.selected(script), ["1/3", "2/3"])
+
+    def test_literal_module_loads_with_attribute_and_bare_calls(self):
+        self.write("tests/test_alpha.py", 'importlib.import_module("tools.leaf")')
+        self.write("tests/test_beta.py", 'import_module(name="tools.leaf")')
+        self.assertEqual(self.selected("tools/leaf.py"), ["1/3", "2/3"])
+
+    def test_core_and_unknown_scripts_keep_full_matrix(self):
+        for name in ("orch.py", "orch_core.py", "orch_cli.py", "orch_policy.py", "orch_selection_history.py",
+                     "orch_unknown.py"):
+            self.assertEqual(self.selected(unit_shards.SCRIPT_ROOT + name, "tests/test_beta.py"), self.all_shards)
 
     def test_dynamically_loaded_script_covers_cli_tests_with_a_static_importer(self):
         script = "skills/example/scripts/orch_mod.py"
