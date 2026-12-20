@@ -124,11 +124,7 @@ def same_family_allowed(required, options, explicit, families, family, *, usable
 def _review_outcome(core, record, rounds, options):
     result = record.get("result")
     counts = core._sibling_module("orch_review_adjudicate").projected(record, options)
-    delta = record.get("scope") == "delta" or record.get("delta_from")
-    blocking = isinstance(counts, dict) and (
-        any(kind in counts for kind in REVIEW_CAP_BLOCKING_CLASSES)
-        or (delta and options.get("block_other_in_delta") is True and "other" in counts)
-    )
+    blocking = isinstance(counts, dict) and any(kind in counts for kind in REVIEW_CAP_BLOCKING_CLASSES)
     final = record.get("cap_decision")
     if final == "close-and-redesign":
         return "redesign"

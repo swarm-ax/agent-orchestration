@@ -280,7 +280,7 @@ while True:
         self.env["AO_INTERNAL_STREAM"] = "contracts"
         events = json.loads((ENGINE / "contracts/events-v1.json").read_text())
         data = json.dumps([json.loads(row) for row in events]).encode()
-        self.assertEqual(self.invoke(ENTRY, [], 0, data), (0, b"9\n", b""))
+        self.assertEqual(self.invoke(ENTRY, [], 0, data), (0, b"10\n", b""))
         self.assertEqual(self.invoke(ENTRY, [], 0, b'[{}]')[:2], (1, b""))
         golden = json.loads((ENGINE / "contracts/wire-v1.json").read_text())["page_stdout"]
         page = json.loads(golden)

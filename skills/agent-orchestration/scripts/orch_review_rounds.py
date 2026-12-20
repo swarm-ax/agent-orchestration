@@ -295,6 +295,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             raise ValueError(message)
         effective = dict(previous) if previous and added else {**previous, **record}
         snapshot = None
+        outcomes = []
         if event == "review-round":
             if previous.get("cap_cycle") or options.get("post_cap_fix_review") == "once":
                 target = core._sibling_module("orch_gate_target").gather(core, command_args, repo_dir, assets)
@@ -341,6 +342,11 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                 snapshot = cap.validate_new_round(
                     core, path, effective, assets, command_args, repo_dir, retry, names, aliases, options,
                 )
+            adjudicate = core._sibling_module("orch_review_adjudicate")
+            outcomes = adjudicate.prepare_adjudications(
+                core, command_args, path, repo_dir, effective, previous, options, snapshot, implementer_runs, retry)
+            if outcomes:
+                effective["_adjudications"] = outcomes
             core._sibling_module("orch_review_receipts").validate_review_evidence(
                 core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
                 aliases, implementer_runs, command_args, retry, requested,
@@ -352,16 +358,12 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             if result != "clean":
                 # A null map lets a later call classify this round with the same ID.
                 effective.setdefault("finding_classes", None)
-        adjudicate = core._sibling_module("orch_review_adjudicate")
-        outcomes = adjudicate.prepare_adjudications(core, command_args, path, repo_dir, effective, previous, options,
-                                      snapshot, implementer_runs, retry) if event == "review-round" else []
         report = _report_inputs(core, path, record, effective, previous, aliases, assets, snapshot)
         written = effective != previous
         if written:
-            adjudicate.emit(core, path, outcomes, now)
-            _append_review(core, path, effective, previous, added, now)
             if outcomes:
-                effective["_adjudications"] = outcomes
+                adjudicate.emit(core, path, outcomes, now)
+            _append_review(core, path, effective, previous, added, now)
         fix_round = bool(event == "review-round" and not previous and earlier
                          and earlier[-1].get("result") in ("findings", "regression"))
         return n, effective, (ci_lines, failed_checks, ci_fixes), report, written, fix_round

@@ -185,6 +185,7 @@ def prepare_adjudications(core, args, path, root, row, previous, options, snapsh
             limit = 2
         prior = {d["adjudication_id"]: d for old in snapshot[0] for d in old.get("_adjudications", ())}
         outcomes, refs = [], []
+        has_hard = False
         for spec in requests:
             item = next((i for i in row["items"] if i["finding_id"] == spec["finding_id"]), None)
             kind = spec["original_class"]
@@ -195,7 +196,8 @@ def prepare_adjudications(core, args, path, root, row, previous, options, snapsh
             if kind != "other":
                 if row.get("cap_decision") or snapshot[1] or cap.ordinary_rounds([*snapshot[0], row], options) >= options["max_rounds"]:
                     raise ValueError("hard downgrade at cap or final-review requires --needs-owner or a fix")
-                refs.append(spec["evidence_ref"])
+                has_hard = True
+            refs.append(spec["evidence_ref"])
             data = dict(**item, repo=row["repo"], ref=row["ref"], round_run_id=run,
                         actor_run_id=run, actor_model=row.get("model") or "unknown", actor_role="orchestrator",
                         fencing_token=row.get("head") or run)
@@ -203,7 +205,7 @@ def prepare_adjudications(core, args, path, root, row, previous, options, snapsh
             data["adjudication_id"] = identifier(data, row)
             prior[data["adjudication_id"]] = data
             outcomes.append(data)
-        if refs and sum(
+        if has_hard and sum(
                 d["original_class"] != "other" and d["actor_role"] == "orchestrator" for d in prior.values()) > limit:
             raise ValueError(f"hard adjudication limit {limit} reached; fix findings or request --needs-owner")
         if not verify_proofs(root, row.get("head"), refs):
