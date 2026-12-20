@@ -1,0 +1,229 @@
+import { pythonRegex } from "../parity/regex.ts";
+import { scalarColumns } from "./crdt.ts";
+import type { Scalar } from "./crdt.ts";
+
+const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
+const cellEscape = pythonRegex(String.raw`\\([\\|])`);
+const legacyTitle = pythonRegex("^(?:what|change)$", "i");
+const currentHeading = pythonRegex(
+  String.raw`^ {0,3}##[ 	]+Current state(?:\s*\([^)]*\))?:?(?:[ 	]+#+)?[ 	]*$`,
+  "i",
+);
+const sectionHeading = pythonRegex(String.raw`^ {0,3}#{1,2}[ 	]`);
+const markerPrefix = pythonRegex(String.raw`<!--\s*orch:items\b`);
+const itemId = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
+const separatorCell = pythonRegex("^:?-+:?$");
+
+export const startMarker = "<!-- orch:items:start -->";
+export const endMarker = "<!-- orch:items:end -->";
+export const special = {
+  threads: "Threads",
+  harnesses: "Thread harnesses",
+  rejected: "Rejected decisions",
+};
+export type Key = Scalar | keyof typeof special | "id";
+export type Column = { raw: string; name: string; key?: Key };
+type Line = { text: string; offset: number; eol: string };
+export type Table = {
+  source: string;
+  start: number;
+  end: number;
+  eol: string;
+  columns: Column[];
+  separator: string[];
+  rows: Map<string, string[]>;
+};
+
+export function fail(reason: string): never {
+  throw new Error(`Invalid Items table: ${reason}`);
+}
+
+function linesOf(source: string): Line[] {
+  let offset = 0;
+  const parts = source.split("\n");
+  return parts.map((part, i) => {
+    const newline = i < parts.length - 1;
+    const eol = newline ? (part.endsWith("\r") ? "\r\n" : "\n") : "";
+    const line = { text: eol === "\r\n" ? part.slice(0, -1) : part, offset, eol };
+    offset += part.length + Number(newline);
+    return line;
+  });
+}
+
+function visibleLines(lines: Line[]): string[] {
+  let fence = "";
+  return lines.map(({ text }) => {
+    const marker = fenceLine.exec(text);
+    if (fence) {
+      if (marker?.[1]?.startsWith(fence) === true && (marker[2]?.trim() ?? "") === "") fence = "";
+      return "";
+    }
+    if (!marker) return text;
+    fence = marker[1] ?? "";
+    return "";
+  });
+}
+
+export function cells(text: string): string[] {
+  const row = text.trim();
+  if (!row.startsWith("|") || !row.endsWith("|")) return [];
+  const parts: string[] = [];
+  let start = 1;
+  let escaped = false;
+  for (let i = start; i < row.length; i += 1) {
+    const ch = row[i];
+    if (ch === "|" && !escaped) {
+      parts.push(row.slice(start, i));
+      start = i + 1;
+    }
+    escaped = ch === "\\" && !escaped;
+  }
+  return start === row.length ? parts : [];
+}
+
+export function decode(raw: string): string {
+  return raw.trim().split(cellEscape).join("");
+}
+
+export const names = new Map<string, Key>([
+  ...Object.entries({ ...scalarColumns, ...special, id: "ID" }).map(
+    ([key, value]) => [value.toLowerCase(), key as Key] as const,
+  ),
+  ["item id", "id"],
+  ["status", "state"],
+  ["ref", "prIssue"],
+  ["pr", "prIssue"],
+  ["issue", "prIssue"],
+  ["notes", "note"],
+  ["depends on", "after"],
+  ["updated at", "updated"],
+  ["thread", "threads"],
+]);
+
+function header(text: string): Column[] {
+  const rawCells = cells(text);
+  const labels = rawCells.map(decode);
+  const legacy =
+    !labels.some((name) => names.get(name.toLowerCase()) === "id") &&
+    labels.some((name) => legacyTitle.test(name));
+  return rawCells.map((raw, i) => {
+    const name = labels[i] ?? "";
+    let key = names.get(name.toLowerCase());
+    if (legacy && key === "item") key = "id";
+    if (legacy && legacyTitle.test(name)) key = "item";
+    return key === undefined ? { raw, name } : { raw, name, key };
+  });
+}
+
+function section(visible: string[]): [number, number] | undefined {
+  const headings = visible.flatMap((line, i) => (currentHeading.test(line) ? [i] : []));
+  if (headings.length > 1) fail("multiple Current state sections");
+  const start = headings[0];
+  if (start === undefined) return undefined;
+  const end = visible.findIndex((line, i) => i > start && sectionHeading.test(line));
+  return [start, end === -1 ? visible.length : end];
+}
+
+function candidates(visible: string[], start: number, end: number): number[] {
+  const found: number[] = [];
+  for (let i = start + 1; i < end; i += 1) {
+    if (visible[i - 1]?.trimStart().startsWith("|") === true) continue;
+    const columns = header(visible[i] ?? "");
+    if (columns.some(({ key }) => key === "id") && columns.some(({ key }) => key === "state"))
+      found.push(i);
+  }
+  return found;
+}
+
+function markers(visible: string[]): { starts: number[]; ends: number[] } {
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const [i, line] of visible.entries()) {
+    if (!markerPrefix.test(line)) continue;
+    if (line.trim() === startMarker) starts.push(i);
+    else if (line.trim() === endMarker) ends.push(i);
+    else fail("malformed marker");
+  }
+  return { starts, ends };
+}
+
+function readRows(
+  visible: string[],
+  first: number,
+  end: number,
+  columns: Column[],
+): Map<string, string[]> {
+  const rows = new Map<string, string[]>();
+  const idIndex = columns.findIndex(({ key }) => key === "id");
+  for (const line of visible.slice(first, end)) {
+    const row = cells(line);
+    if (row.length !== columns.length) fail("row width differs from header");
+    const id = decode(row[idIndex] ?? "");
+    if (!itemId.test(id)) fail(`invalid item ID ${JSON.stringify(id)}`);
+    if (rows.has(id)) fail(`duplicate item ID ${id}`);
+    rows.set(id, row);
+  }
+  return rows;
+}
+
+function readLayout(visible: string[], top: number, sectionEnd: number) {
+  const columns = header(visible[top] ?? "");
+  const keys = columns.map(({ name, key }) => key ?? `custom:${name}`);
+  if (columns.some(({ name }) => !name) || new Set(keys).size !== keys.length)
+    fail("ambiguous column headers");
+  const separator = cells(visible[top + 1] ?? "");
+  if (
+    separator.length !== columns.length ||
+    !separator.every((cell) => separatorCell.test(cell.trim()))
+  )
+    fail("invalid separator");
+  let bottom = top + 2;
+  while (bottom < sectionEnd && visible[bottom]?.trimStart().startsWith("|") === true) bottom += 1;
+  return { columns, separator, bottom };
+}
+
+function validateBounds(
+  starts: number[],
+  ends: number[],
+  top: number,
+  bottom: number,
+  span: [number, number],
+): boolean {
+  const marked = starts.length + ends.length > 0;
+  if (
+    marked &&
+    (starts.length !== 1 ||
+      ends.length !== 1 ||
+      starts[0] !== top - 1 ||
+      ends[0] !== bottom ||
+      top - 1 <= span[0] ||
+      bottom >= span[1])
+  )
+    fail("markers must wrap only the Items table inside Current state");
+  return marked;
+}
+
+export function parseTable(bytes: Buffer): Table | undefined {
+  const source = bytes.toString("utf8");
+  if (!Buffer.from(source).equals(bytes)) fail("invalid UTF-8");
+  const lines = linesOf(source);
+  const visible = visibleLines(lines);
+  const { starts, ends } = markers(visible);
+  const span = section(visible);
+  const found = span ? candidates(visible, ...span) : [];
+  if (found.length > 1) fail("multiple Items tables");
+  const top = found[0];
+  if (top === undefined && starts.length + ends.length === 0) return undefined;
+  if (top === undefined || !span) fail("markers require an Items table inside Current state");
+  const { columns, separator, bottom } = readLayout(visible, top, span[1]);
+  const marked = validateBounds(starts, ends, top, bottom, span);
+  return {
+    source,
+    start: lines[marked ? top - 1 : top]?.offset ?? fail("missing table start"),
+    end: lines[marked ? bottom + 1 : bottom]?.offset ?? source.length,
+    eol: lines[top]?.eol ?? fail("missing header"),
+    columns,
+    separator,
+    rows: readRows(visible, top + 2, bottom, columns),
+  };
+}
