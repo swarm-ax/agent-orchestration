@@ -1,5 +1,4 @@
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,6 +73,29 @@ class StageTests(unittest.TestCase):
         result = subprocess.run(['node', str(self.out / 'bin/orch')], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Missing optional package', result.stderr)
+
+    @unittest.skipUnless(shutil.which('node'), 'node unavailable')
+    def test_launcher_through_symlink(self):
+        target = subprocess.check_output(['node', '-p', "process.platform+'-'+process.arch+(process.platform==='linux'?(process.report.getReport().header.glibcVersionRuntime?'-gnu':'-musl'):'')"], text=True).strip()
+        name = 'agent-orchestration-' + target
+        if name not in self.names:
+            self.skipTest('unsupported test host')
+        wrapper = self.root / 'lib/node_modules/@swarm-ax/agent-orchestration'
+        (wrapper / 'bin').mkdir(parents=True)
+        shutil.copy2(npm_stage.ROOT / 'engine/npm/bin/orch', wrapper / 'bin/orch')
+        platform = wrapper / 'node_modules/@swarm-ax' / name
+        (platform / 'bin').mkdir(parents=True)
+        (platform / 'package.json').write_text('{}')
+        shutil.copy2(self.assets / name, platform / 'bin/orch')
+        link = self.root / 'bin/orch'
+        link.parent.mkdir()
+        link.symlink_to('../lib/node_modules/@swarm-ax/agent-orchestration/bin/orch')
+        result = subprocess.run([str(link), 'hello', 'two words'], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout), (7, 'hello\ntwo words\n'), result.stderr)
+        script = "Object.defineProperty(process,'platform',{value:'win32'}); require(process.argv[1])"
+        result = subprocess.run(['node', '-e', script, str(link)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('Unsupported platform', result.stderr)
 
     @unittest.skipUnless(shutil.which('node'), 'node unavailable')
     def test_unsupported(self):

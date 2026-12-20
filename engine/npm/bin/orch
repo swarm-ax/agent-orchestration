@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 (async () => {
   const { createRequire } = await import('node:module');
+  const { realpathSync } = await import('node:fs');
   const { spawnSync } = await import('node:child_process');
   const { constants } = await import('node:os');
   const { resolve } = await import('node:path');
@@ -23,7 +24,7 @@
   const name = `@swarm-ax/agent-orchestration-${target}`;
   let executable;
   try {
-    executable = createRequire(resolve(process.argv[1])).resolve(`${name}/bin/orch`);
+    executable = createRequire(realpathSync(resolve(process.argv[1]))).resolve(`${name}/bin/orch`);
   } catch {
     console.error(`Missing optional package ${name}; reinstall with optional dependencies enabled.`);
     process.exitCode = 1;
