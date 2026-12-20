@@ -147,8 +147,7 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate):
             if (head, branch, issues) != (current["head"], current["base_ref"], a._linked_issues):
                 raise module.LandingRetry("forge range or linked issues changed before execution")
         live = core._landing_preflight._landing_forge_call(core, a, "read", attestation=None if is_status else attestation)
-        if (not core._landing_preflight._same_forge_range(live, current)
-                or any(live.get(key) != current.get(key) for key in ("merge_queue", "linked_issues"))):
+        if not core._landing_preflight._same_forge_range(live, current):
             raise module.LandingRetry("forge range or linked issues changed before execution")
         if a.adapter != "github":
             _adapter_admission(core, a, live, reviewed=current)
@@ -195,3 +194,27 @@ def _save_admission(core, a, current):
         core._atomic_text(a._admission_path, json.dumps(admission) + "\n", mode=0o600)
     except OSError:
         print("advisory: restore ledger write access to remember the admitted reviewed head")
+
+
+def revalidate_settled(core, a, previous):
+    """A cached effect can describe only its original forge item and range."""
+    preflight = core._landing_preflight
+    try:
+        approved = a._approved_range
+        target = approved.get("target") if isinstance(approved, dict) else None
+        if not isinstance(target, str) or not core.ForgeItem.parse(target):
+            raise ValueError("restore the canonical forge target in the recorded operation")
+        a.target = target
+        preflight._validate_adapter(a, core._default_repo_dir(a.repo or "."))
+        live = preflight._landing_forge_call(core, a, "read")
+        if preflight._effect_coordinates(live) == a._approved_range:
+            return previous
+        error = "forge range changed since the recorded operation"
+    except ValueError as exc:
+        error = str(exc)
+    retry = (preflight._fresh_receipt(core, a) if a.receipt else
+             core._land_check_command(a, omit=("base", "head")))
+    text = f"action: hold landing; {error}; verify the previous outcome before running {retry}\n"
+    if core._opt_bool(a, "json"):
+        text = core._sibling_module("orch_json").command_output(a, 3, text)
+    return {"status": 3, "stdout": text, "stderr": ""}

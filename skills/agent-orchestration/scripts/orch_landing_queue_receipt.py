@@ -87,7 +87,7 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation):
     followup = "run the status command above"
     with core._file_lock(attempt + ".lock"):
         latest = core._read_json(receipt)
-        valid_latest = isinstance(latest, dict) and dict(latest, base_tip=current["base"]) == saved
+        valid_latest = isinstance(latest, dict) and latest == saved
         observed_cur = dict(latest, base=latest.get("base_tip", current["base"])) if isinstance(latest, dict) else current
         core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
             core, a, reader="queue_receipt", current=observed_cur, recheck_live=live, active_allow=valid_latest,
@@ -106,6 +106,10 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation):
                 os.unlink(attempt)
         elif confirmation:
             raise module.LandingRetry("no unresolved queue attempt for this receipt and head")
+        live = core._landing_forge_call(a, "read")
+        if not core._landing_preflight._same_forge_range(live, current):
+            raise module.LandingRetry("forge range changed before queue submission")
+        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
         module.check_adapter_pending(live)
         # Record the attempt before calling an adapter that can write and then lose its response.
         core._atomic_text(attempt, "queue\n", mode=0o600, transient=True)

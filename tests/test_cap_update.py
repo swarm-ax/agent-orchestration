@@ -3,7 +3,6 @@
 import json
 from pathlib import Path
 import shlex
-import subprocess
 import unittest
 from unittest import mock
 
@@ -14,16 +13,6 @@ from tests.test_land_receipts import INPUTS, ReceiptFixture
 from tests import test_merge_update_226
 
 setUpModule = isolate_module
-
-
-class CleanUpdate(unittest.TestCase):
-    def test_merge_tree_error_rejects_even_a_matching_tree(self):
-        update = orch._sibling_module("orch_cap_update")
-        final = {"base": "a" * 40, "head": "b" * 40}
-        tree = "c" * 40
-        for rc in (1, 128, 129):
-            with self.subTest(rc=rc), mock.patch.object(orch, "_git", side_effect=[(rc, tree), (0, tree)]):
-                self.assertFalse(update._matches_clean_update(orch, ".", final, "d" * 40, "e" * 40))
 
 
 class LockedBudget(ReceiptFixture, unittest.TestCase):
@@ -351,16 +340,17 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
     def manual_merge(self):
         _, base, _, head = self.range
         self.git("checkout", "--detach", base)
-        upstream = self.long.read_text() + "upstream line\n"
-        self.long.write_text(upstream)
-        self.git("commit", "-am", "Target update")
+        upstream = self.checkout / "upstream.txt"
+        upstream.write_text(base)
+        self.git("add", "upstream.txt")
+        self.git("commit", "-m", "Target update")
         tip = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", tip)
         self.git("checkout", "--detach", head)
-        with self.assertRaises(subprocess.CalledProcessError) as conflict:
-            self.git("merge", "--no-ff", "-m", "Merge target", tip)
-        self.assertEqual(conflict.exception.returncode, 1)
-        self.long.write_text(upstream.replace("line 0", "feature line"))
+        self.long.write_text("temporary edit")
+        self.git("commit", "-am", "Intermediate change")
+        self.git("merge", "--no-ff", "--no-commit", tip)
+        self.git("checkout", head, "--", "long.txt")
         self.git("add", "long.txt")
         self.git("commit", "--no-edit")
         merged = self.git("rev-parse", "HEAD")
@@ -604,3 +594,55 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.assertIn("independent reviewer", self.cli("--harness", "t3", *args, rc=3))
         self.advance_policy('- Repo-name: example\n- Review-options: {"by_harness":{"t3":{"cross_family_high_risk":false}}}\n', base=self.range[1])
         self.assertIn("dispatch reviewer", self.cli("--harness", "t3", *args))
+
+    def test_full_update_followup_and_explicit_head_on_selection_import(self):
+        self.merge_update(False, scope=False)
+        review, land = self.bind_update()
+        report = self.root / review[review.index("--from-report") + 1]
+        report.write_text("VERDICT: findings\nFINDINGS: follow-up=1\n")
+        missing = review.copy()
+        pos = missing.index("--head")
+        del missing[pos:pos + 2]
+        before = self.ledger.read_bytes()
+        from tests.test_gate_version import disable_verbatim
+        path = self.env["PATH"]
+        origin = self.git("remote", "get-url", "origin")
+
+        def reject_missing():
+            for shim in (False, True):
+                if shim:
+                    disable_verbatim(self)
+                for remote in (origin, "https://forge.example/fork/example.git", "."):
+                    self.git("remote", "set-url", "origin", remote)
+                    self.cli(*missing, rc=1)
+                    self.assertEqual(self.ledger.read_bytes(), before)
+                self.env["PATH"] = path
+            self.git("remote", "set-url", "origin", origin)
+
+        reject_missing()
+        self.cli(*land, rc=3)
+        report.write_text("VERDICT: findings\nFINDINGS: regression-vs-base=1\n")
+        self.assertIn("--close-and-redesign", self.cli(*review, rc=1))
+        self.cli(*land, rc=3)
+        report.write_text("VERDICT: findings\nFINDINGS: follow-up=1\n")
+        self.assertIn("follow-up", self.cli(*review))
+        before = self.ledger.read_bytes()
+        reject_missing()
+        self.assertIn("land now", self.cli(*land))
+        rows = [json.loads(line) for line in self.ledger.read_bytes().split(b"\n") if line]
+        self.assertEqual([row.get("full_rebase") for row in rows if row.get("cap_decision")], [None, True])
+
+    def test_conflict_with_matching_patch_holds_for_redesign(self):
+        self.git("checkout", "--detach", self.base)
+        self.long.write_text(self.long.read_text() + "upstream line\n")
+        self.git("commit", "-am", "Target update")
+        tip = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", tip)
+        self.long.write_text(self.long.read_text().replace("line 0", "feature line"))
+        self.git("checkout", self.head, "--", "index.txt")
+        self.git("commit", "-am", "Keep PR changes")
+        head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", tip, "--head", head]
+        self.assertEqual(orch._review_patch_id(self.checkout, self.base, self.head),
+                         orch._review_patch_id(self.checkout, tip, head))
+        self.assertIn("--close-and-redesign", self.land(rc=3))

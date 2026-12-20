@@ -321,7 +321,9 @@ def _landing_delta_reviews(core, rows, matching, options, rebase_errors, *, reco
 def _needs_pending_delta(evidence, eligible, pending):
     if not eligible:
         return True
-    n, row, _ = pending
+    n, row, runs = pending
+    if runs and all(evidence.core._runs.key(prior.get("run_id")) in runs for _, prior in eligible):
+        return _delta_diff_status(evidence.core, evidence.repo_dir, row["delta_from"], row["head"]) == 0
     # Keep the fix command for a qualifying wider review when a same-head fix cannot qualify.
     return (evidence.qualifies_fix is not None
             and all(prior.get("delta_from") and prior.get("resolves") and not evidence.qualifies(m, prior)

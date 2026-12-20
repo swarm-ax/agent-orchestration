@@ -1,18 +1,6 @@
 """Patch identity and independent authorship for a review after the cap."""
 
 
-def _matches_clean_update(core, root, final, base, head):
-    try:
-        rc, merged = core._git(root, "--no-replace-objects", "merge-tree", "--write-tree",
-                               "--merge-base=" + final["base"], base, final["head"])
-        if rc or not core.COMMIT_SHA.fullmatch(merged.strip()):
-            return False
-        rc, recorded = core._git(root, "--no-replace-objects", "rev-parse", f"{head}^{{tree}}")
-        return rc == 0 and merged.strip() == recorded.strip()
-    except UnicodeError:
-        return False
-
-
 def patch_hold(core, a, root, repo, ref, final, base, head):
     cap = core._sibling_module("orch_review_cap")
     if (base and head and base != final["base"] and core._review_commit(root, base) == base
@@ -21,12 +9,16 @@ def patch_hold(core, a, root, repo, ref, final, base, head):
                                    "--risk", core._opt_str(a, "risk") or "high", "--head", head,
                                    preserve=("assets", "catalog", "ledger", "available"))
         return f"the supplied base includes the reviewed head, so recover the full range with {retry}"
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, root, ref)
+    result = observation.transition(final, base, head)
+    if result.error:
+        retry = cap.cap_command(core, a, ref, repo, root, "--base", base, "--head", head)
+        return f"missing {result.error.missing} for {' '.join(result.error.endpoints)}; {result.error.recovery}; retry {retry}"
+    if result.kind == "base-update-preserving-patch" and result.head_moved:
+        return None
     before, after = {}, {}
     original = core._review_patch_id(root, final["base"], final["head"], files=before)
     current = core._review_patch_id(root, base, head, files=after)
-    if (original and current and base != final["base"] and head != final["head"]
-            and (original == current or _matches_clean_update(core, root, final, base, head))):
-        return None
     close = cap.close_cap_command(core, a, ref, repo, root)
     if original != current:
         changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
@@ -102,3 +94,61 @@ def exclusions(core, catalog, models, required, options, policy, families, *, us
               else usable_families if len(author_families) == 1 else usable_families | author_families)
     return ids, {family for family in author_families
                  if not review.same_family_allowed(required, options, explicit, exposed, family, usable_families=usable)}
+
+
+def pin_range(core, a, root, repo, ref, assets, decision):
+    current = _current_range(core, a, root, ref, assets)
+    if not current:
+        cap = core._sibling_module("orch_review_cap")
+        retry = cap.cap_command(core, a, ref, repo, root)
+        core._action(f'run {retry} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" with the current PR range')
+    elif decision and current[0] != decision["base"]:
+        hold = patch_hold(core, a, root, decision["repo"], ref, decision, *current)
+        if hold:
+            core._action(hold)
+            return None
+    return current
+
+
+def _current_range(core, a, root, ref, assets):
+    witness = a._coordinates
+    if not all(value and core.COMMIT_SHA.fullmatch(value.lower()) for value in (witness.base, witness.head)):
+        return None
+    start, head = witness.base.lower(), witness.head.lower()
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, root, ref)
+    row = dict(base=start, head=head)
+    observation.load_objects(row, {})
+    current = observation.read(row, observation.v.VersionSource("manual", head))
+    if isinstance(current, observation.v.Unavailable) or current.base == head:
+        return None
+    target = core._sibling_module("orch_gate_target").gather(core, a, root, assets)
+    if target.tip and observation.git("merge-base", "--is-ancestor", current.base, target.tip)[0]:
+        return None
+    return current.base, head
+
+
+def claim_final_range(core, a, root, decision, run, now):
+    """Bind an explicitly selected preserved range before spending the final review."""
+    base, head = core._opt_str(a, "base"), core._opt_str(a, "head")
+    selection = core._opt_str(a, "selection")
+    if (selection and base and head and not decision.get("worker_run")
+            and base != decision["base"] and head != decision["head"]):
+        hold = patch_hold(core, a, root, decision["repo"], decision["ref"], decision, base, head)
+        if hold:
+            raise ValueError(hold)
+        decision = dict(decision, base=base, head=head)
+    return core._runs.claim(decision, selection, decision.get("worker_run") or run,
+                            base, head, now.isoformat(timespec="seconds"))
+
+
+def require_coordinates(core, args, row, retry):
+    core._sibling_module("orch_review_inputs").review_head(core, args._coordinates.head)
+    if not args._coordinates.base:
+        raise ValueError("record the complete final range with " + retry(row, ()))
+
+
+def recover_pin(core, a, root, repo, ref, decision, pending):
+    if decision.get("worker_run") or not a.head or not a.base or a.base == decision["base"]:
+        return pending
+    cap = core._sibling_module("orch_review_cap")
+    return "run " + cap.cap_command(core, a, ref, repo, root, "--base", a.base, "--head", a.head)

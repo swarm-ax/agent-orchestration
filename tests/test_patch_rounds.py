@@ -199,6 +199,8 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
         rows[-1].update(base=target, patch_id=patch[0].decode() + ":" + patch[1].hex())
         rows[-1].pop("charge_v1", None)
         self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.range = ["--base", tip, "--head", head]
+        self.assertNotIn("land now", self.land(rc=3))
         self.assertIn("round: 2/3", self.record("resolution", head, base=tip))
         self.assertIn("round: 2/3", self.record("resolution", head, base=tip))
         self.assertEqual(self.patches()[0], self.patches()[1])
@@ -213,7 +215,9 @@ class PatchRounds(ReceiptFixture, unittest.TestCase):
             self.assertIn("round: 1/3", self.record(suffix, self.head))
         original = (self.checkout / "index.txt").read_text().rstrip("\n")
         self.assertIn("round: 2/3", self.record("changed", self.advance("new")))
-        self.assertIn("round: 3/3", self.record("returned", self.advance(original)))
+        self.advance(original)
+        self.assertNotIn("land now", self.land(rc=3))
+        self.assertIn("round: 3/3", self.record("returned", self.head))
         self.assertIn("round: 3/3", self.record("returned", self.head))
 
     def test_checkout_telemetry_is_not_range_evidence(self):

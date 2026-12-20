@@ -38,6 +38,10 @@ def execute(core, args, invoke):
             if "result" not in receipt:
                 raise ValueError("inspect the interrupted mutation and its receipt before retrying with a fresh key")
             result = receipt["result"]
+            if result["status"] == 0 and args.cmd == "land-check" and receipt.get("forge_range"):
+                args._approved_range = receipt["forge_range"]
+                if core._opt_str(args, "operation"):
+                    return core._sibling_module("orch_landing_once").revalidate_settled(core, args, result)
             if (result.get("status") == 0 and args.cmd in ("select", "dispatch-check", "review-round", "land-check")
                     and core._opt_str(args, "ref") and not core._opt_str(args, "operation")):
                 return core._sibling_module("orch_review_cap").revalidate_key(core, args, invoke, result)
@@ -105,6 +109,8 @@ def _record_mutation(core, args, invoke, path, receipt):
         result = invoke(args)
     finally:
         core._ledger._outputs = previous
+    if approved := vars(args).get("_observed_range"):
+        receipt["forge_range"] = approved
     receipt.update(result=result, streams=sorted(streams),
                    files=[{"path": name, "transient": files[name]} for name in sorted(files)])
     core._atomic_text(path, json.dumps(receipt), mode=0o600)

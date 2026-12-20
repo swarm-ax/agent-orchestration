@@ -258,8 +258,6 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
             "selected": selected, "rounds": evidence.rows,
             "attestations": [approval.attested[id(row)] for row in approval.ready if id(row) in approval.attested],
         }
-        if vars(a).get("_revalidate_only"):
-            return 0
         if evidence.chain:
             receipt_evidence["merge_chain"] = evidence.chain
         return core._finish_landing(

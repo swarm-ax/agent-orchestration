@@ -246,7 +246,8 @@ def _inherited_delta_findings(core, bound, groups, rebase_errors, matches_range,
             continue
         # A full review supersedes earlier findings. Only blocking findings carry forward.
         for source, cutoff, established, skipped in coverage:
-            matches = (examined == source and not ready) if skipped else matches_range(examined, source)
+            matches = (examined == source and not ready) if skipped else (
+                matches_range(examined, source) or (not ready and matches_range(source, examined)))
             if not matches:
                 continue
             reviewed = rows_by_number.get(cutoff, {})

@@ -1,13 +1,25 @@
 """Review transitions require verified Git evidence even with matching hashes."""
 
+import json
+import shlex
+import shutil
 import unittest
 from dataclasses import replace
 from unittest.mock import Mock
 
 from tests._isolation import isolate_module
 from tests._orch_test_support import orch
+from tests.test_land_receipts import ReceiptFixture
 
 setUpModule = isolate_module
+
+
+def disable_verbatim(fixture):
+    shim = fixture.root / "git"
+    shim.write_text('#!/bin/sh\ncase " $* " in *" patch-id --verbatim "*) exit 129;; esac\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n')
+    shim.chmod(0o700)
+    fixture.env["PATH"] = str(fixture.root) + ":" + fixture.env["PATH"]
 
 
 class VersionEvidenceTests(unittest.TestCase):
@@ -67,8 +79,152 @@ class VersionEvidenceTests(unittest.TestCase):
         self.obs.merge_base = Mock(return_value=self.new.base)
         for kind in ("live", "snapshot"):
             source = self.v.VersionSource(kind, "read-1")
-            observed = self.obs.adapter_range(self.v.Coordinates(self.new.base, self.new.head), source)
+            row = {"patch_id": "same", "version_diff": "nonempty"}
+            observed = self.obs.adapter_range(self.v.Coordinates(self.new.base, self.new.head), source, row)
+            self.assertEqual((observed.patch, observed.diff), ("same", "nonempty"))
             self.assertEqual(observed.source, source)
             self.assertEqual(observed.target.tip, self.new.base)
             wrong = self.obs.adapter_range(self.v.Coordinates(self.new.base, self.old.head), source)
             self.assertIn("--head " + self.new.head, wrong.recovery)
+
+    def test_linear_fix_missing_with_equal_merge_sets(self):
+        core = Mock()
+        core._git.side_effect = [(0, "")] * 5 + [(0, "1: abc = 1: def kept\n2: aaa < -: ------- fix\n")]
+        with self.assertRaisesRegex(ValueError, "dropped commits"):
+            orch._sibling_module("orch_review_inputs").range_diff_pair(
+                core, ".", (self.old.base, self.old.head), (self.new.base, self.new.head))
+
+    def test_retarget_does_not_replay(self):
+        self.obs.read = Mock(return_value=replace(self.old, target=self.v.VersionTarget("old", self.old.base, None)))
+        self.obs.replay = Mock()
+        result = self.obs.compare({"run_id": "run"}, replace(
+            self.new, target=self.v.VersionTarget("main", self.new.base, None)))
+        self.assertEqual(result.kind, "patch-changed")
+        self.obs.replay.assert_not_called()
+
+
+class CapCoordinates(ReceiptFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.review_limit(1)
+        self.ref = "forge.example/team/example#7"
+        self.common = ["--ref", self.ref, "--repo-dir", str(self.checkout)]
+
+    def test_foreign_cap_does_not_pin_and_missing_head_never_uses_checkout(self):
+        self.scope()
+        with self.ledger.open("a") as ledger:
+            print(json.dumps(dict(event="review-cap", repo="foreign", ref="forge.example/team/foreign#7",
+                                  decision="close-and-redesign")), file=ledger)
+        self.record("ordinary", self.head, result="findings")
+        self.advance("fix")
+        cap = ["review-round", "--cap", *self.common]
+        before = self.ledger.read_bytes()
+        self.cli(*cap, "--base", self.base, rc=3)
+        self.assertEqual(self.ledger.read_bytes(), before)
+        self.cli(*cap, *self.range)
+        rows = [json.loads(line) for line in self.ledger.read_bytes().split(b"\n") if line]
+        self.assertEqual(rows[-1]["head"], self.head)
+
+    def test_missing_verbatim_patch_support_cannot_fill_head(self):
+        disable_verbatim(self)
+        self.check_explicit_head()
+
+    def test_final_import_and_replay_require_explicit_head(self):
+        self.check_explicit_head()
+
+    def check_explicit_head(self):
+        self.scope()
+        self.record("ordinary", self.head, result="findings")
+        self.cli("review-round", "--cap", *self.common, *self.range)
+        self.cli("dispatch-check", "--final-review", *self.common, "--role", "reviewer",
+                 "--expected", "pool-b:engine-b@high", "--worker-run", "final")
+        state = self.root / "state.json"
+        state.write_text(json.dumps(dict(target=self.ref, base=self.base, base_ref="main", head=self.head)))
+        (self.root / "report.md").write_text("VERDICT: clean\n")
+        record = ["review-round", *self.common, "--run-id", "final", "--base", self.base, "--forge-state", str(state),
+                  "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--evidence", "checks:green"]
+        for replay in (False, True):
+            for remote in ("https://forge.example/team/example.git", "https://forge.example/fork/example.git", "."):
+                self.git("remote", "set-url", "origin", remote)
+                before = self.ledger.read_bytes()
+                for result in (["--from-report", "report.md"], ["--result", "clean"]):
+                    self.cli(*record, *result, rc=1)
+                self.assertEqual(before, self.ledger.read_bytes())
+                if not replay:
+                    self.land(rc=3)
+            self.cli(*record, "--head", self.head, "--from-report", "report.md")
+
+
+class HistoricalCoverage(ReceiptFixture, unittest.TestCase):
+    def check_source(self, result):
+        from tools import behaviour
+        self.review_limit(4)
+        self.scope()
+        self.record("a1", self.head)
+        source = self.head
+        if result:
+            self.advance("intervening change")
+            flags = ["--finding-class", "security"] if result == "findings" else []
+            self.record("b", self.head, *flags, result=result)
+            self.git("reset", "--hard", source)
+            self.git("commit", "--amend", "-m", "Restore original patch")
+        else:
+            self.git("commit", "--amend", "-m", "Equivalent rewrite")
+        self.head = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(source, self.head)
+        self.assertEqual(self.git("rev-parse", source + "^{tree}"), self.git("rev-parse", "HEAD^{tree}"))
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        if result:
+            self.land(rc=3)
+        old = f"{self.base}..{self.head}"
+        self.base, self.head = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head, separate_fix=False)
+        self.range = ["--base", self.base, "--head", self.head]
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref, *self.range,
+                 "--run-id", "c", "--result", "clean", "--evidence", "checks:green", "--rebase-from", old,
+                 "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high", rc=1 if result else 0)
+        self.land(rc=3 if result else 0)
+
+    def test_security_finding_breaks_carry(self):
+        self.check_source("findings")
+
+    def test_clean_change_breaks_carry(self):
+        self.check_source("clean")
+
+    def test_unbroken_source_carries(self):
+        self.check_source(None)
+
+    def check_uncontained_target_base_row(self, result):
+        from tools import behaviour
+        self.review_limit(4)
+        self.scope()
+        self.record("a1", self.head)
+        self.git("commit", "--amend", "-m", "Equivalent rewrite")
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        old = f"{self.base}..{self.head}"
+        self.base, self.head = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head, separate_fix=False)
+        self.range = ["--base", self.base, "--head", self.head]
+        self.git("checkout", "-q", "--detach", self.base)
+        (self.checkout / "sibling.txt").write_text("uncontained branch\n")
+        self.git("add", "sibling.txt")
+        self.git("commit", "-qm", "Sibling change")
+        other = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", self.head)
+        flags = ["--finding-class", "security"] if result == "findings" else []
+        self.record("other", other, *flags, result=result, base=self.base)
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref, *self.range,
+                 "--run-id", "c", "--result", "clean", "--evidence", "checks:green", "--rebase-from", old,
+                 "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high", rc=1)
+        self.land(rc=3)
+
+    def test_uncontained_target_base_finding_breaks_carry(self):
+        self.check_uncontained_target_base_row("findings")
+
+    def test_uncontained_target_base_clean_breaks_carry(self):
+        self.check_uncontained_target_base_row("clean")

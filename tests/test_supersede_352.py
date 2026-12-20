@@ -157,7 +157,10 @@ class SupersedeReview(ReceiptFixture, unittest.TestCase):
         middle = self.git("rev-parse", "HEAD")
         self.cli("scope", "--repo", str(self.checkout), "--base", middle_base, "--ref", self.ref,
                  "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
-        self.record("first-rebase", middle, "--rebase-from", f"{self.base}..{current}", base=middle_base)
+        before = self.ledger.read_bytes()
+        held = self.record("first-rebase", middle, "--rebase-from", f"{self.base}..{current}", base=middle_base, rc=1)
+        self.assertIn("review other dropped commits with a full review", held)
+        self.assertEqual(self.ledger.read_bytes(), before)
         self.record("late", original, "--finding-class", "security", result="findings")
         self.record("full-middle", middle, base=middle_base)
         self.git("reset", "--hard", middle_base)

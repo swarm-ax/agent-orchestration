@@ -50,6 +50,9 @@ class VersionObservation:
                         objects[oid + "^{tree}"] = "tree"
         if self.target and isinstance(self.target.tip, str) and self.core.COMMIT_SHA.fullmatch(self.target.tip):
             objects[self.target.tip] = "commit"
+        objects = {key: kind for key, kind in objects.items() if key not in self.objects}
+        if not objects:
+            return
         try:
             result = subprocess.run(
                 ["git", "--no-replace-objects", "cat-file", "--batch-check=%(objectname) %(objecttype)"],
@@ -104,7 +107,7 @@ class VersionObservation:
             return self.unknown("ort replay tree", *ends)
         return self.v.VersionReplay(True, conflict=True) if rc else self.v.VersionReplay(True, tree)
 
-    def adapter_range(self, witness, source):
+    def adapter_range(self, witness, source, row=None):
         """Use only a validated adapter observation already bound to the admitted subject."""
         target = self.target
         head, tip = target.head, target.tip
@@ -119,7 +122,7 @@ class VersionObservation:
                                   or self.merge_base(witness.base.lower(), head) != base)):
             return self.v.Unavailable("matching reviewed range", (base, head),
                                       f"review the adapter range and pass --base {base} --head {head}")
-        return self.read({"base": tip, "head": head}, source, supplied=witness.base,
+        return self.read({**(row or {}), "base": tip, "head": head}, source, supplied=witness.base,
                          target=self.v.VersionTarget(target.branch, tip, target.remote), resolved=base)
 
     def current(self, row, witness, snapshot_tip):
@@ -128,7 +131,7 @@ class VersionObservation:
         if target and target.tip and target.branch and target.head == row["head"] and target.reviewable:
             observed = self.v.VersionTarget(target.branch, target.tip, target.remote)
         if observed and observed.tip == snapshot_tip:
-            return self.adapter_range(witness, self.v.VersionSource("snapshot", row["run_id"]))
+            return self.adapter_range(witness, self.v.VersionSource("snapshot", row["run_id"]), row)
         return self.read(row, self.v.VersionSource("manual", row["run_id"]),
                          supplied=witness.base, target=observed, resolved=row["base"])
 
@@ -143,6 +146,19 @@ class VersionObservation:
         old = self.read(prior, v.VersionSource("historical", prior["run_id"]),
                         target=v.VersionTarget(*target) if target else None)
         replay = None
-        if isinstance(old, v.VersionFacts) and old.base != new.base:
+        if (isinstance(old, v.VersionFacts) and old.base != new.base
+                and not (old.target and new.target and old.target.ref != new.target.ref)):
             replay = self.replay(old, new)
         return v.classify_version(old, new, replay)
+
+    def preserves(self, source, target):
+        result = self.transition(dict(base=source[0], head=source[1]), *target)
+        return result.kind in ("identical", "base-update-preserving-patch")
+
+    def transition(self, prior, base, head):
+        current = {"base": base, "head": head}
+        self.load_objects(current, prior)
+        new = self.read(current, self.v.VersionSource("manual", head))
+        if isinstance(new, self.v.Unavailable):
+            return self.v.VersionComparison("unknown", error=new)
+        return self.compare({"run_id": prior["head"], **prior}, new)

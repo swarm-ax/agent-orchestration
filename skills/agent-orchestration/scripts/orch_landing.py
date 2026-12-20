@@ -219,14 +219,12 @@ def github_landing(request, merge_method):
         if any(state[key] != request[field] for key, field in (
                 ("repo", "repo"), ("base", "expected_base"), ("base_ref", "expected_base_ref"),
                 ("head", "expected_head"))):
-            reason = "forge range changed before execution"
-            raise ValueError(reason if request.get("one_call") else reason + "; rerun land-check --write-receipt")
+            raise LandingRetry("forge range changed before execution")
         if operation == "queue":
             step = "read the PR node ID"
             return _enqueue(host, slug, number, request, pull["node_id"])
-        result = _gh(host, "-X", "PUT", resource + "/merge", "-f", f"sha={request['expected_head']}",
-                     "-f", f"merge_method={merge_method}")
-        complete = result.get("merged") is True
+        raise ValueError("GitHub direct merge cannot condition on the target tip; use the repository merge queue "
+                         "or rerun land-check with --adapter pointing to a target-conditional executable")
     except (OSError, UnicodeError, subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
         if operation == "queue":
             raise LandingRetry(f"GitHub enqueue pre-check failed ({step}): {_command_error(exc)}") from None
@@ -234,10 +232,7 @@ def github_landing(request, merge_method):
             raise ValueError(f"GitHub queue status failed: {_command_error(exc)}") from None
         if operation == "read":
             raise LandingRetry(f"GitHub pre-check failed ({step}): {_command_error(exc)}") from None
-        complete = False
-    if not complete:
-        raise ValueError(f"check GitHub's {operation} operation before retrying")
-    return None
+        raise LandingRetry(f"GitHub merge pre-check failed ({step}): {_command_error(exc)}") from None
 
 
 def _enqueue(host, slug, number, request, node_id):

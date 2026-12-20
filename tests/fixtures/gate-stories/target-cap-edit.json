@@ -8,6 +8,6 @@
     {"event": "scope", "expect": {"rc": 0}},
     {"event": "report", "run": "first", "result": "findings", "args": ["--finding-class", "regression-vs-base"], "expect": {"rc": 0}},
     {"event": "dispatch", "role": "implementer", "run": "fix", "cwd": "checkout", "expect": {"rc": 3}},
-    {"event": "follow", "command": "review-round", "expect": {"rc": 0, "decision": "close-and-redesign"}, "known_actual": {"decision": "final-review"}}
+    {"event": "cap", "expect": {"rc": 0, "decision": "close-and-redesign"}, "known_actual": {"decision": "final-review"}}
   ]
 }

@@ -1,6 +1,5 @@
 """Validate scope evidence and finding resolutions before recording a review."""
 
-from functools import cache
 import shlex
 
 
@@ -154,12 +153,12 @@ def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, histo
         covered = set()
     blocks_landing = core._sibling_module("orch_review_policy").blocks_landing
     merge_sources = None
-    patch_id = cache(lambda span: core._review_patch_id(repo_dir, *span))
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, row["ref"])
     for m, prior in resolutions:
         source = prior["base"], prior["head"]
         if source == examined or source in covered:
             continue
-        if (current_patch := patch_id(examined)) and patch_id(source) == current_patch:
+        if observation.preserves(source, examined) or (not delta and observation.preserves(examined, source)):
             continue
         if not delta and blocks_landing(core, prior, m, options):
             if source[0] == examined[0] and deltas._same_tree_successor(core, repo_dir, source[1], examined[1]):
@@ -196,8 +195,8 @@ def empty_delta_resolution_action(core, args, repo_dir, row, targets, options, v
     covered.update(pending)
     covered.update(source for source in sources - covered
                    if source[0] == base and core._review_deltas._same_tree_successor(core, repo_dir, source[1], head))
-    if sources - covered and (patch := core._review_patch_id(repo_dir, *current)):
-        covered.update(source for source in sources - covered if core._review_patch_id(repo_dir, *source) == patch)
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, row["ref"])
+    covered.update(source for source in sources - covered if observation.preserves(source, current))
     resolves = [target["run_id"] for target in blocking if (target["base"], target["head"]) in covered]
     full = core._review_fix_command(args, repo_dir, row["repo"], row["ref"], *current, resolves=resolves)
     prefix = "".join(f"{step}; then " for step in advice)
