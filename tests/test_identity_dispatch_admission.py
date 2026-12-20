@@ -57,6 +57,21 @@ class DispatchAdmission(unittest.TestCase):
         self.assertIn(expected, out.getvalue())
         self.assertEqual(self.path.read_bytes(), before)
 
+    def test_update_conflict_on_unverified_subject(self):
+        cap = orch._sibling_module("orch_review_cap")
+        base, head = "a" * 40, "b" * 40
+        for ref in ("#41", "forge.example/test/checkout#41", "EX-7"):
+            with self.subTest(ref=ref):
+                _write_jsonl(self.path, [dict(event="select", role="reviewer", repo="example", ref=ref,
+                                             cycle="cyc-1", run_id="sel-existing", worker_run="w-existing",
+                                             base=base, head=head)])
+                args = Namespace(cmd="dispatch-check", role="reviewer", repo_name="example", ref=ref,
+                                 final_review=True, selection="sel-other", ledger=str(self.path), assets=str(self.assets))
+                with orch._refs.change_input(orch, args), redirect_stdout(io.StringIO()):
+                    hold = cap._update_conflict(orch, str(self.path), "example", {}, {"cycle": "cyc-1"},
+                                                args.selection, "w-other", base, head)
+                self.assertEqual(hold, "rerun dispatch-check --final-review with --selection=sel-existing and --worker-run=w-existing")
+
     def test_moved(self):
         _git(self.checkout, "remote", "set-url", "origin", f"https://{NEW}.git")
         for args in (self.escalate + ["--repo-name", "alpha"], self.select + ["--run-id", "orch-sel-1"], self.dispatch):

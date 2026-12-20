@@ -13,6 +13,14 @@ setUpModule = isolate_module
 
 
 class ManualIdentity(ReceiptFixture, unittest.TestCase):
+    def test_manual_mixed_case_claims(self):
+        for index, ref in enumerate(("GitHub.com/Org/Repo#43", "Org/Repo#44")):
+            with self.subTest(ref=ref):
+                self.ref = ref
+                self.scope()
+                self.record(f"review-{index}", self.head)
+                self.assertIn("action: land now", self.land(risk="low"))
+
     def test_manual_invalid_hash_cannot_supply_clean_review(self):
         for index, repo in enumerate(("forge.example/test/./checkout", "forge.example:99999/test/checkout",
                                       "forge.example/test//checkout")):
@@ -248,6 +256,16 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
         self.assertIn("legacy_item_refs in base assets.yaml", self.cli("check", rc=1))
         self.assertIn("legacy_item_refs in base assets.yaml", self.prepare(rc=3))
         self.assertIn("action: land now", self.land())
+
+    def test_manual_followup_uses_resolved_checkout_project(self):
+        self.ledger.unlink()
+        self.configure_target(self.base_policy().replace("- Repo-name: example\n", ""))
+        self.git("remote", "rename", "origin", "upstream")
+        self.scope()
+        self.review("manual", "pool-b", "engine-b")
+        self.git("remote", "rename", "upstream", "origin")
+        self.write_legacy_policy({self.ref: {"repo": "checkout", "ref": "PR-7"}}, followup_ref="PR-7")
+        self.assertIn("run the cross-family review", self.land("--available", "pool-b:engine-b", rc=3))
 
     def test_manual_followup_rejects_harness_owner_override(self):
         self.write_legacy_policy({self.ref: {"repo": "example", "ref": "PR-7"}}, followup_ref="PR-7")

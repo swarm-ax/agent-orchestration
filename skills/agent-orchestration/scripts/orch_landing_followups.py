@@ -137,8 +137,13 @@ def _forge_landing_followups(core, a, followups, item: ForgeItem, policy):
     router = core._sibling_module("orch_identity_shadow_router")
     bundle = router.ensure_bundle(core, reader="landing_followups", repo=repo, path=policy.ledger_path)
     owner = bundle.snapshot.owner_match if bundle else None
-    linked = bundle.snapshot.linked_issue if bundle else None
+    linked = vars(a).get("_linked_issues", ())
     validation = edges.validate_legacy_item_refs(core, policy.raw_assets, aliases=policy.aliases)
+    if owner and owner.reason_code == "missing_project" and not bundle.snapshot.request.target:
+        owner = edges.resolve_legacy_owner_edge(
+            core._sibling_module("orch_gate_contract"), validation, target=item.ref,
+            expected_project=repo, aliases=policy.aliases, reader="landing_followups",
+        )
     admission = core._sibling_module("orch_identity_admission")
     for followup in followups:
         if not _is_land_followup(followup):

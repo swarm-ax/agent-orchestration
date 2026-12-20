@@ -24,16 +24,30 @@ def _manual_claim(core, change):
         return True
     if "@" in name.partition("/")[0]:
         name = core._landing_remote_repo(name)
-    return bool(core._refs._repository(name))
+    if not name:
+        return False
+    first, _, path = name.partition("/")
+    return bool(core._refs._repository(f"{first.lower()}/{path}"))
 
 
 def followup_scope(core, edges, item, owner, linked, label, repo, aliases):
-    if label == item.ref or (linked and linked.granted and linked.edge and label == linked.edge.issue_target):
+    if label == item.ref:
         return "canonical"
     if owner and owner.matched and edges.match_legacy_owner_edge(
             core._sibling_module("orch_gate_contract"), owner.edge, consumer="followup",
             candidate_repo=repo, candidate_ref=label, aliases=aliases).matched:
         return "canonical"
+    if linked:
+        issues = core._sibling_module("orch_gate_identity_issue_edges")
+        url = issues._issue_parse_web_url(label)
+        for authority, path, number, target, key in issues._issue_parse_live_links(linked)[1]:
+            if key[0] != item.policy_key[0]:
+                continue
+            spelling = label.lower() if authority == "github.com" else label
+            if spelling == target or spelling in issues._issue_flattened_spellings(authority, path, number):
+                return "canonical"
+            if url == (authority, path, "issues", number):
+                return "possible"
     # Alternate spellings can require owner confirmation, never authorize a followup.
     target = edges._edge_canonical_target(item.ref.casefold(), allow_opaque=True)
     if not target:

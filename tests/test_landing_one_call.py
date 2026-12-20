@@ -252,6 +252,22 @@ else:
         self.assertIn("CI failed again", self.last(check))
         self.assertEqual(self.enqueues(), 2)
 
+    def test_pending_linked_issue_followups_block_one_call(self):
+        self.set_forge(linked_issues=[ISSUE])
+        with self.adapter.open("a") as adapter:
+            adapter.write('    if operation == "status": print(json.dumps({"status": "not admitted"}))\n')
+        for label, action in ((ISSUE, "run the cross-family review"),
+                              ("https://forge.example/team/example/issues/17", "associate pending review"),
+                              ("https:-forge.example-team-example-issues-17", "run the cross-family review")):
+            with self.subTest(label=label):
+                if label != ISSUE:
+                    self.issue_ledger()
+                self.write_legacy_policy(followup_ref=label)
+                result = self.one_call("--available", "pool-b:engine-b", adapter=str(self.adapter))
+                self.assertEqual(result.returncode, 3, result.stdout)
+                self.assertIn(action, self.last(result))
+                self.assertNotIn("merge", self.operations())
+
     def test_f5_malformed_linked_issues_hold(self):
         adapter = self.root / "adapter2"
         adapter.write_text(f"#!{sys.executable}\n" + """
