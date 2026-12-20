@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from tests._identity_shadow_r2_cases import R2ReviewFixesTests as R2ReviewFixesTests
 from tests._isolation import isolate_module, run_cli
 from tests._orch_test_support import ORCH, orch
 from tools import repo_gate_imports
@@ -749,8 +750,8 @@ class PreFlipFixesVerificationTests(unittest.TestCase):
             edges_mod = orch._sibling_module("orch_gate_identity_edges")
             with patch.object(edges_mod, "match_legacy_owner_edge", wraps=edges_mod.match_legacy_owner_edge) as edge_spy:
                 router.observe_legacy_owner(
-                    orch, reader="landing_check", raw_assets=raw_assets, item=orch.ForgeItem.parse(f"{REPO}#41"),
-                    repo="checkout", aliases={}, consumer="authorized_exception", active_matched=True,
+                    orch, reader="exception", raw_assets=raw_assets, item=orch.ForgeItem.parse(f"{REPO}#41"),
+                    repo="checkout", aliases={}, consumer="approval_ref", active_matched=True,
                     candidate_repo="checkout", candidate_ref="EX-41",
                     candidate_range=(base, head), request_range=(base, head),
                 )

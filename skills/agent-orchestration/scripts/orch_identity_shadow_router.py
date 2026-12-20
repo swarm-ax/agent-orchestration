@@ -13,6 +13,22 @@ import sys
 
 
 _LIVE_ADAPTER_SOURCES = frozenset(("adapter", "github"))
+_LANDING_FINDING_REASONS = frozenset((
+    "review-findings", "followup-association", "followup-clear-conflict",
+    "followup-clear-assets", "followup-clear-missing", "followup-arguments",
+))
+_LANDING_COVERAGE_REASONS = frozenset((
+    "review-evidence", "missing-range", "stale-base", "review-required", "review-identity",
+    "review-ledger", "implementation-ledger", "merge-chain-ledger", "target-stale",
+    "target-tip-unknown", "checkout-unreadable", "risk-evidence",
+))
+_LANDING_EXTERNAL_REASONS = frozenset((
+    "signal-policy", "signal-target", "adapter-signal", "signal-status", "adapter-attestation",
+    "forge-attestation", "review-attestation", "attestation-family", "receipt-or-forge",
+    "receipt-unwritable", "checks-pending", "preflight", "policy", "legacy-item-refs",
+    "association-scope", "association-policy", "association-repo", "repo-name", "repo-identity",
+    "family-policy", "merge-queue",
+))
 
 
 @dataclass
@@ -38,6 +54,11 @@ def _state(change) -> _CommandScopeState:
     return state
 
 
+def _active_state(core) -> _CommandScopeState | None:
+    change = core._refs.current_change()
+    return _state(change) if (change is not None and change.admission) else None
+
+
 def _record_reader(state: _CommandScopeState, reader: str) -> None:
     if isinstance(reader, str) and reader and reader not in state.readers:
         state.readers.append(reader)
@@ -55,6 +76,17 @@ def _append_mismatch(core, state: _CommandScopeState, *, reader: str, digest: st
     if key not in state.mismatch_keys:
         state.mismatch_keys.add(key)
         (state.errors if is_error else state.mismatches).append(rec)
+
+
+def _record_decision_mismatch(
+    core, state: _CommandScopeState, reader: str, active_allow: bool, shadow_allow: bool,
+    failed_component: str | None, reason: str, *, unresolved_outcome: str = "unresolved",
+) -> None:
+    _append_mismatch(
+        core, state, reader=reader, digest=None, failed_component=failed_component,
+        current="same" if active_allow else "unresolved", shadow="same" if shadow_allow else "unresolved",
+        outcome="same" if shadow_allow else unresolved_outcome, reason=reason,
+    )
 
 
 def _record_shadow_error(core, state: _CommandScopeState, reader: str) -> None:
@@ -77,32 +109,29 @@ def _row_digest(core, row: Mapping) -> str | None:
     return corr.digest(row)
 
 
-def _resolve_repo_name(core, change, ctx: Mapping[str, object], explicit: str | None) -> str | None:
-    for val in (explicit, ctx.get("repo_name"), core._refs.project_name(core, change.args)):
-        if isinstance(val, str) and val.strip():
-            return val.strip()
+def _first_str(*values, strip: bool = False) -> str | None:
+    for val in values:
+        if isinstance(val, str) and (val.strip() if strip else val):
+            return val.strip() if strip else val
     return None
 
 
+def _resolve_repo_name(core, change, ctx: Mapping[str, object], explicit: str | None) -> str | None:
+    return _first_str(explicit, ctx.get("repo_name"), core._refs.project_name(core, change.args), strip=True)
+
+
 def _resolve_assets_path(core, change, ctx: Mapping[str, object], assets_path: str | None) -> str:
-    for val in (assets_path, ctx.get("assets_path")):
-        if isinstance(val, str) and val:
-            return val
-    return core._opt_str(change.args, "assets") or core.def_assets()
+    return _first_str(assets_path, ctx.get("assets_path"), core._opt_str(change.args, "assets")) or core.def_assets()
 
 
 def _resolve_ledger_path(core, change, ctx: Mapping[str, object], path: str | None) -> str | None:
-    for val in (path, ctx.get("ledger_path")):
-        if isinstance(val, str) and val:
-            return val
-    return core._opt_str(change.args, "ledger") or core.def_ledger(_resolve_assets_path(core, change, ctx, None))
+    return _first_str(path, ctx.get("ledger_path"), core._opt_str(change.args, "ledger")) or core.def_ledger(
+        _resolve_assets_path(core, change, ctx, None),
+    )
 
 
 def _resolve_repo_dir(core, change, ctx: Mapping[str, object], repo_dir: str | None) -> str | None:
-    for val in (repo_dir, ctx.get("repo_dir")):
-        if isinstance(val, str) and val:
-            return val
-    return change.root if (change.root and os.path.isdir(change.root)) else None
+    return _first_str(repo_dir, ctx.get("repo_dir")) or (change.root if (change.root and os.path.isdir(change.root)) else None)
 
 
 def _command_operation(change, ctx: Mapping[str, object]) -> str:
@@ -119,10 +148,8 @@ def _command_remotes(change, repo_dir: str | None) -> tuple[str, ...] | None:
 
 def configure_context(core, *, force_refresh: bool = False, **kwargs) -> None:
     """Attach pre-projection context hints to the active Change (refreshing only on explicit drift)."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     for key, value in kwargs.items():
         if value is not None:
             state.context[key] = value
@@ -148,6 +175,8 @@ def ensure_bundle(
         return state.bundle
     try:
         ctx = state.context
+        if ctx.get("shadow_strict_invalid"):
+            raise ValueError("strict shadow ledger stream invalid")
         scope_io = core._sibling_module("orch_identity_scope_io")
         eff_assets_path = _resolve_assets_path(core, change, ctx, assets_path)
         eff_raw_assets = raw_assets if raw_assets is not None else ctx.get("raw_assets")
@@ -279,10 +308,8 @@ def observe_decision(
     repo_dir: str | None = None, raw_assets: Mapping | None = None, assets_path: str | None = None,
 ) -> None:
     """Compare a surface-level allow/hold decision against Scope without altering active control flow."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         bundle = ensure_bundle(core, reader=reader, path=path, repo=repo, ref=ref,
                                repo_dir=repo_dir, raw_assets=raw_assets, assets_path=assets_path)
@@ -292,12 +319,7 @@ def observe_decision(
             shadow_allow = bool(bundle.permission_view.identity_clear and not bundle.count_view.controlling)
         if bool(active_allow) != bool(shadow_allow):
             comp, rsn = _primary_shadow_issue(bundle)
-            _append_mismatch(
-                core, state, reader=reader, digest=None, failed_component=failed_component or comp,
-                current="same" if active_allow else "unresolved",
-                shadow="same" if shadow_allow else "unresolved",
-                outcome="same" if shadow_allow else "unresolved", reason=reason or rsn,
-            )
+            _record_decision_mismatch(core, state, reader, active_allow, bool(shadow_allow), failed_component or comp, reason or rsn)
     except Exception:
         _record_shadow_error(core, state, reader)
 
@@ -308,10 +330,8 @@ def observe_rows(
     repo_dir: str | None = None, raw_assets: Mapping | None = None, assets_path: str | None = None,
 ) -> None:
     """Compare an admitted row collection against ScopeSnapshot / PermissionView (preserving original digests)."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         bundle = ensure_bundle(core, reader=reader, path=path, repo=repo, ref=ref,
                                repo_dir=repo_dir, raw_assets=raw_assets, assets_path=assets_path)
@@ -362,10 +382,8 @@ def observe_gate_core(
     repo_dir: str | None = None, raw_assets: Mapping | None = None, assets_path: str | None = None,
 ) -> None:
     """Stage pure orch_gate_contract / orch_gate_core / orch_gate_rule_budget evaluation in shadow."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         bundle = ensure_bundle(core, reader="gate_core", path=path, repo=repo, ref=ref,
                                repo_dir=repo_dir, raw_assets=raw_assets, assets_path=assets_path)
@@ -394,28 +412,26 @@ def observe_gate_core(
             obs_findings.append(gc.Obligation(gc.Key(gc.ObligationKind.FINDING, ("review",), ("findings",)), "reviewer", 0))
         cov = (gc.Verified() if coverage_ok else gc.Problem(gc.GateFailure.MISSING, gc.Fact.HEAD)) if op is gc.Operation.LAND else gc.Inapplicable()
         ext = (gc.Verified() if external_ok else gc.Problem(gc.GateFailure.FAILED)) if op is gc.Operation.LAND else gc.Inapplicable()
-        obs = gc.GateObservation(
-            spend=gc.Spend(spend_cnt, max(1, spend_lim)), family=safe_family, eligible_families=elig,
-            findings=tuple(obs_findings), checkout="shadow", remote="shadow",
-            coverage=cov, external=ext, controlling=tuple(controlling),
-        )
-        decision = gate_core.combine(gate_core.evaluate_gate(op, obs))
+        if spend_lim <= 0:
+            decision = gc.Denied(gc.Blocker.LIMIT)
+        else:
+            obs = gc.GateObservation(
+                spend=gc.Spend(spend_cnt, spend_lim), family=safe_family, eligible_families=elig,
+                findings=tuple(obs_findings), checkout="shadow", remote="shadow",
+                coverage=cov, external=ext, controlling=tuple(controlling),
+            )
+            decision = gate_core.combine(gate_core.evaluate_gate(op, obs))
         shadow_allow = isinstance(decision, gc.Continue)
         state.gate_decisions.append({
             "operation": operation, "decision_type": type(decision).__name__,
-            "possible_spend": spend_cnt, "spend_limit": max(1, spend_lim),
+            "possible_spend": spend_cnt, "spend_limit": spend_lim,
             "controlling_count": len(controlling), "has_findings": bool(obs_findings),
             "coverage_ok": coverage_ok, "external_ok": external_ok,
             "shadow_allow": shadow_allow, "active_allow": bool(active_allow),
         })
         if bool(active_allow) != shadow_allow:
             comp, rsn = _primary_shadow_issue(bundle)
-            _append_mismatch(
-                core, state, reader="gate_core", digest=None, failed_component=comp,
-                current="same" if active_allow else "unresolved",
-                shadow="same" if shadow_allow else "unresolved",
-                outcome="same" if shadow_allow else "unresolved", reason=rsn,
-            )
+            _record_decision_mismatch(core, state, "gate_core", active_allow, shadow_allow, comp, rsn)
     except Exception:
         _record_shadow_error(core, state, "gate_core")
 
@@ -425,10 +441,8 @@ def observe_escalation(
     active_done: int, cap: int, active_allow: bool, repo_dir: str | None = None, capped: bool = False,
 ) -> None:
     """Project per-role escalation count from Scope and run observe_gate_core for escalate."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         bundle = ensure_bundle(core, reader="escalation", path=path, repo=repo, ref=ref, repo_dir=repo_dir)
         if bundle is None:
@@ -457,15 +471,10 @@ def observe_escalation(
         )
         if bool(active_allow) != shadow_allow or (not capped and possible_done >= cap > active_done):
             comp, rsn = ("item", "possible_spend_at_limit") if (not capped and possible_done >= cap) else _primary_shadow_issue(bundle)
-            _append_mismatch(
-                core, state, reader="escalation", digest=None, failed_component=comp or "item",
-                current="same" if active_allow else "unresolved",
-                shadow="same" if shadow_allow else "unresolved",
-                outcome="same" if shadow_allow else "unresolved", reason=rsn,
-            )
+            _record_decision_mismatch(core, state, "escalation", active_allow, shadow_allow, comp or "item", rsn)
         observe_gate_core(
             core, operation="select", active_allow=active_allow,
-            spend_override=None if capped else (possible_done, max(1, cap)),
+            spend_override=None if capped else (possible_done, cap),
             path=path, repo=repo, ref=ref, repo_dir=repo_dir,
         )
     except Exception:
@@ -477,10 +486,8 @@ def observe_handbacks(
     outcomes, resolve, active_count: int, limit: int,
 ) -> None:
     """Compare per-item early handback count against Scope candidates across alternate spellings."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         bundle = ensure_bundle(core, reader="escalation", path=path, repo=repo, ref=ref)
         if bundle is None or not rung:
@@ -509,12 +516,7 @@ def observe_handbacks(
         )
         state.effects["handback_shadow"] = {"active": active_count, "shadow": shadow_count, "limit": limit}
         if active_count != shadow_count:
-            _append_mismatch(
-                core, state, reader="escalation", digest=None, failed_component="item",
-                current="same" if active_count < limit else "unresolved",
-                shadow="same" if shadow_count < limit else "unresolved",
-                outcome="same" if shadow_count < limit else "unresolved", reason="shadow_mismatch",
-            )
+            _record_decision_mismatch(core, state, "escalation", active_count < limit, shadow_count < limit, "item", "shadow_mismatch")
     except Exception:
         _record_shadow_error(core, state, "escalation")
 
@@ -524,10 +526,8 @@ def observe_selection_receipt_lookup(
     receipt: Mapping | None, bound: Mapping | None, valid: bool, stale: bool, active_allow: bool,
 ) -> None:
     """Observe receipt lookup (uniqueness, validity, expiry) on BOTH allows and denials."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         ref_hint = receipt.get("ref") if isinstance(receipt, Mapping) else (receipts[0].get("ref") if receipts else None)
         repo_hint = receipt.get("repo") if isinstance(receipt, Mapping) else (receipts[0].get("repo") if receipts else None)
@@ -547,12 +547,7 @@ def observe_selection_receipt_lookup(
             comp, rsn = _primary_shadow_issue(bundle)
             if len(shd_receipts) != 1 or len(receipts) != 1:
                 comp, rsn = "duplicate_digest", "duplicate_digest_conflict"
-            _append_mismatch(
-                core, state, reader="selection_receipts", digest=None, failed_component=comp or "item",
-                current="same" if active_allow else "unresolved",
-                shadow="same" if shadow_allow else "unresolved",
-                outcome="same" if shadow_allow else "unresolved", reason=rsn,
-            )
+            _record_decision_mismatch(core, state, "selection_receipts", active_allow, shadow_allow, comp or "item", rsn)
     except Exception:
         _record_shadow_error(core, state, "selection_receipts")
 
@@ -563,10 +558,8 @@ def observe_selection_receipt_bind(
     pre_append: bool = False,
 ) -> None:
     """Observe receipt binding and exact worker replay through Scope before effects."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         bundle = ensure_bundle(core, reader="selection_receipts", path=path, repo=receipt.get("repo"), ref=ref)
         if bundle is None:
@@ -576,7 +569,21 @@ def observe_selection_receipt_bind(
             it for it in bundle.snapshot.items
             if it.entry.event == "select" and sel_id and core._runs.same(it.entry.run_id, sel_id) and it.entry.worker_run
         ]
-        replay_ok = all(core._runs.same(it.entry.worker_run, run) for it in prior_binds)
+        snap_entries = tuple(
+            (it.entry.position, {
+                **({"worker_run": it.entry.worker_run} if it.entry.worker_run else {}),
+                **({"run_id": it.entry.run_id} if it.entry.run_id else {}),
+                **({"exact_run": True} if it.entry.metadata.get("exact_run") is True else {}),
+            })
+            for it in bundle.snapshot.items if it.entry.worker_run or it.entry.run_id
+        )
+        replay_ok = all(
+            core._runs.replays(
+                {"worker_run": it.entry.worker_run, **({"exact_run": True} if it.entry.metadata.get("exact_run") is True else {})},
+                "worker_run", run, snap_entries,
+            ) and not (it.entry.metadata.get("worker") and worker and it.entry.metadata.get("worker") != worker)
+            for it in prior_binds
+        )
         shadow_allow = result != "mismatch" and replay_ok and bundle.permission_view.identity_clear
         state.effects["receipt_bind"] = {
             "prior_binds": len(prior_binds), "replay_ok": replay_ok, "result": result,
@@ -586,12 +593,7 @@ def observe_selection_receipt_bind(
             return
         if bool(active_allow) != shadow_allow:
             comp, rsn = ("item", "mismatch") if not replay_ok else _primary_shadow_issue(bundle)
-            _append_mismatch(
-                core, state, reader="selection_receipts", digest=None, failed_component=comp or "item",
-                current="same" if active_allow else "unresolved",
-                shadow="same" if shadow_allow else "unresolved",
-                outcome="same" if shadow_allow else "unresolved", reason=rsn,
-            )
+            _record_decision_mismatch(core, state, "selection_receipts", active_allow, shadow_allow, comp or "item", rsn)
     except Exception:
         _record_shadow_error(core, state, "selection_receipts")
 
@@ -641,10 +643,8 @@ def observe_landing_execution(
     active_allow: bool = True,
 ) -> None:
     """Observe receipt consumption, one-call execution, adapter status, or queue receipt with drift revalidation."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         cur_base = current.get("base") if isinstance(current, Mapping) and isinstance(current.get("base"), str) else None
         cur_head = current.get("head") if isinstance(current, Mapping) and isinstance(current.get("head"), str) else None
@@ -688,11 +688,8 @@ def observe_landing_execution(
             shadow_ok = False
             comp, rsn = comp or "d1_preflight", "drift"
         if drift or bool(active_allow) != shadow_ok:
-            _append_mismatch(
-                core, state, reader=reader, digest=None, failed_component=comp,
-                current="same" if active_allow else "unresolved",
-                shadow="same" if shadow_ok else "unresolved",
-                outcome="same" if shadow_ok else "unresolved_missing_proof", reason=rsn,
+            _record_decision_mismatch(
+                core, state, reader, active_allow, shadow_ok, comp, rsn, unresolved_outcome="unresolved_missing_proof",
             )
     except Exception:
         _record_shadow_error(core, state, reader)
@@ -709,14 +706,12 @@ def observe_landing_gate(core, a, preflight, policy, rc: int) -> int:
         gate = getattr(pf_obj, "gate", None)
         reason = getattr(gate, "last_reason", None) or ""
         inputs = getattr(gate, "inputs", None) if isinstance(getattr(gate, "inputs", None), dict) else {}
-        has_findings = reason == "review-findings" or bool(inputs.get("blocking_followups"))
-        coverage_ok = reason not in (
-            "review-evidence", "missing-range", "stale-base", "review-required", "review-identity",
-            "review-ledger", "implementation-ledger", "target-stale",
-        )
-        external_ok = (pf_obj is not None or rc == 0) and reason not in (
-            "signal-status", "review-attestation", "attestation-family", "forge-attestation",
-            "receipt-or-forge", "checks-pending", "adapter-attestation", "preflight", "policy", "legacy-item-refs",
+        has_findings = reason in _LANDING_FINDING_REASONS or bool(inputs.get("blocking_followups"))
+        coverage_ok = reason not in _LANDING_COVERAGE_REASONS
+        external_ok = (
+            (pf_obj is not None or rc == 0)
+            and reason not in _LANDING_EXTERNAL_REASONS
+            and (rc == 0 or has_findings or not coverage_ok or not reason)
         )
         observe_gate_core(
             core, operation="land", active_allow=(rc == 0),
@@ -739,10 +734,8 @@ def observe_legacy_owner(
     request_range: tuple[str | None, str | None] | None = None,
 ) -> None:
     """Compare preferences.review.legacy_item_refs validation/matching against pure shadow owner edges."""
-    change = core._refs.current_change()
-    if change is None or not change.admission:
+    if (state := _active_state(core)) is None:
         return
-    state = _state(change)
     try:
         ensure_bundle(core, reader=reader, repo=repo, raw_assets=raw_assets)
         c = core._sibling_module("orch_gate_contract")

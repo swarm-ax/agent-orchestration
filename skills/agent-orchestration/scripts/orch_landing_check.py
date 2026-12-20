@@ -587,7 +587,7 @@ def _landing_review_approval(
                 policy.options, verified_rows, ready, evidence.head, required, signal, available,
                 explicit_cross_family=core._sibling_module("orch_review_policy").explicit_cross_family(core, policy.parsed),
                 approvals=approvals, legacy_item=policy.legacy_item, legacy=item is None, chain=evidence.chain,
-                now=policy.now, emit=(lambda *args: None) if preflight.clearing else print,
+                now=policy.now, emit=(lambda *args: None) if preflight.clearing else print, raw_assets=policy.raw_assets,
             )
         except (OSError, UnicodeError):
             return gate.hold("implementation-ledger", "hold landing; restore access to the implementation ledger and catalog")
@@ -642,7 +642,8 @@ def _qualifying_review(core, rows, ready, catalog, author, author_family, *, sam
 
 
 def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options, rows, ready, head, required, signal,
-                     available, *, approvals, legacy_item, legacy, chain=None, explicit_cross_family=False, now=None, emit=print):
+                     available, *, approvals, legacy_item, legacy, chain=None, explicit_cross_family=False, now=None,
+                     emit=print, raw_assets=None):
     base = core._opt_str(a, "base")
     base = base.lower() if base else base
     reviewed = ((chain["review_base"], chain["review_head"])
@@ -711,9 +712,9 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
                        and (row["base"], row["head"]) == (base, head))
             if legacy_item and not legacy and row["ref"] != ref:
                 core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
-                    core, reader="landing_check", raw_assets=assets, item=core.ForgeItem.parse(ref),
-                    repo=repo, aliases=aliases, consumer="authorized_exception", active_matched=matched,
-                    candidate_repo=row["repo"], candidate_ref=row["ref"],
+                    core, reader="exception", raw_assets=raw_assets if raw_assets is not None else assets,
+                    item=core.ForgeItem.parse(ref), repo=repo, aliases=aliases, consumer="approval_ref",
+                    active_matched=matched, candidate_repo=row["repo"], candidate_ref=row["ref"],
                     candidate_range=(row["base"], row["head"]), request_range=(base, head),
                 )
             if matched:
