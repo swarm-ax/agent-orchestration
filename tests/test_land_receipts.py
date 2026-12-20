@@ -8,10 +8,10 @@ import tempfile
 import unittest
 
 from tests._target_fixture import TargetFixture
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import isolate_module
 from tests.test_behaviour import INPUTS, SKILL, behaviour
 
-from tests._orch_test_support import _Args, orch
+from tests._orch_test_support import _Args, orch, smoke_each_command
 
 setUpModule = isolate_module
 
@@ -27,7 +27,7 @@ class ForgePolicyScope(unittest.TestCase):
 
 
 class ReceiptFixture(TargetFixture):
-    cli_runner = staticmethod(run_cli)
+    cli_runner = staticmethod(smoke_each_command())
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

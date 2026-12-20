@@ -311,8 +311,15 @@ def _hours_ago(hours):
     return (datetime.fromisoformat(CLI_NOW) - timedelta(hours=hours)).isoformat()
 
 
+_module_smoke_runners = {}
+
+
 class _OrchCliFixture(unittest.TestCase):
-    cli_runner = staticmethod(run_cli)
+    def cli_runner(self, *args, **kwargs):
+        module = type(self).__module__
+        if module not in _module_smoke_runners:
+            _module_smoke_runners[module] = smoke_each_command()
+        return _module_smoke_runners[module](*args, **kwargs)
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
