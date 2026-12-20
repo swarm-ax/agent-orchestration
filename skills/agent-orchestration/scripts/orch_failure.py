@@ -75,6 +75,21 @@ TOOL_RE = re.compile(
     _I,
 )
 
+# Generic tool execution errors also cover bad arguments and unavailable local tools.
+# Require a capability rejection before contributing evidence to quarantine.
+_UNSUPPORTED_CAPABILITY = re.compile(
+    r"^(?:(?:this|the) )?model does not support "
+    r"(?P<capability>tool use|tool calling|reasoning effort|service tier)[.!]?$", _I,
+)
+_CAPABILITY_ERRORS = {
+    "unsupported_tool_use": "tool_use", "unsupported_reasoning_effort": "effort",
+    "unsupported_service_tier": "service_tier",
+}
+_CAPABILITY_NAMES = {
+    "tool use": "tool_use", "tool calling": "tool_use",
+    "reasoning effort": "effort", "service tier": "service_tier",
+}
+
 
 RERUN_ACTION_TEXT = (
     "rerun the failed job or command once (references/verification.md); "
@@ -187,6 +202,14 @@ def _failure_evidence(core, message, text):
     excerpt = re.sub(r"(?<![\w.-])[\w.-]+(?:/[\w.-]+)+", "<path>", excerpt)
     return {"error_excerpt": core._shown(excerpt, core.NOTE_MAX),
             "error_hash": hashlib.sha256(text.encode("utf-8", errors="surrogateescape")).hexdigest()}
+
+
+def _capability_failure(cls, text):
+    if cls not in ("tool", "unknown") or AUTH_RE.search(text):
+        return None
+    if match := _UNSUPPORTED_CAPABILITY.fullmatch(text):
+        return _CAPABILITY_NAMES[match["capability"].casefold()]
+    return _CAPABILITY_ERRORS.get(text.casefold())
 
 
 def _refusal_options(core, assets, repo_dir):
@@ -457,6 +480,12 @@ def failure_cmd(core, a):
                "category": FAILURE_CATEGORIES.get(cls, cat), "severity": sev, "component": core._ledger.SKILL_COMPONENT,
                "note": f"Dispatch or worker failure ({cls})", "failure_class": cls, **evidence}
         if write_friction:
+            if core._CURRENT_HARNESS:
+                row["harness"] = core._CURRENT_HARNESS
+            if provider and provider.isprintable() and provider.strip().casefold() not in ("", "unknown", "unverified"):
+                row.update(provider=provider, provider_instance=core._pool_id(assets, provider))
+            if field := _capability_failure(cls, text):
+                row["capability_field"] = field
             core._append_ledger(ledger_path, row, dedup_keys=("event", "repo", "ref", "error_hash"))
     except (core._AssetsReadError, OSError, UnicodeError):
         print("note: failure friction could not be logged; restore read access to assets and write access to the ledger")

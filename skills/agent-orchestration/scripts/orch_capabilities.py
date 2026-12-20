@@ -3,9 +3,8 @@
 The betting grid limits drift on long clean runs while detecting a burst
 of mismatches. Each bet uses the same null.
 
-The current dispatch-check emitter omits harness and omits provider on
-mismatch and unverified rows. The failure command records friction rows.
-D2b Part 2 will wire live emitters after the overlapping gate changes land.
+Part 2b will add probe --capabilities, check --available @discovery.json,
+and a select advisory.
 """
 
 from collections.abc import Mapping
@@ -72,6 +71,10 @@ def _observations(row):
         for field in CAPABILITY_FIELDS:
             if field in fields or row.get("field") == field:
                 yield field, 1
+    elif row.get("event") == "friction" and row.get("failure_class") in ("tool", "unknown"):
+        field = row.get("capability_field")
+        if field in CAPABILITY_FIELDS:
+            yield field, 1
 
 
 def _stratum(row):
@@ -91,7 +94,7 @@ def capability_state(rows, *, as_of=None):
     """
     evidence = []
     for row in rows:
-        if not isinstance(row, Mapping) or row.get("event") not in ("dispatch-check", "failure"):
+        if not isinstance(row, Mapping) or row.get("event") not in ("dispatch-check", "failure", "friction"):
             continue
         if stratum := _stratum(row):
             stamp = _evidence_time(row)

@@ -171,3 +171,83 @@ class CapabilityTests(unittest.TestCase):
                 write([*recovery, tied_failure])
                 state, = json.loads(report(command, "--json"))["capabilities"]
                 self.assertEqual(state["clean_streak"], 1)
+
+
+class LiveCapabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ledger = self.root / "ledger.jsonl"
+        self.assets = self.root / "assets.yaml"
+        self.assets.write_text("preferences: {}\n", encoding="utf-8")
+        (self.root / "AGENTS.md").write_text(
+            "## Orchestration\n- Repo-name: demo-app\n", encoding="utf-8",
+        )
+
+    def cli(self, command, *args, want=0):
+        result = run_in_process(
+            orch, ORCH, "--harness", "t3", command, *args,
+            "--ledger", str(self.ledger), "--now", START.isoformat(), cwd=self.root,
+            env={"AGENT_ORCHESTRATION_ASSETS": str(self.assets)},
+        )
+        self.assertEqual(result.returncode, want, result.stdout + result.stderr)
+        return result.stdout
+
+    def rows(self, event):
+        return [row for row in map(json.loads, self.ledger.read_text().splitlines()) if row["event"] == event]
+
+    def assert_attributed(self, row):
+        self.assertEqual((row["harness"], row["provider"], row["provider_instance"]), ("t3", "pool-a", "pool-a"))
+
+    def assert_model_views(self, *fields):
+        for command in ("board", "history"):
+            data = json.loads(self.cli(command, "--models", "--json"))
+            self.assertEqual([row["field"] for row in data.get("capabilities", [])], list(fields))
+
+    def test_dispatch_evidence_and_recovery(self):
+        def dispatch(*observed, want=0):
+            self.cli("dispatch-check", "--ref", "item", "--repo-name", "demo-app",
+                     "--expected", "pool-a:engine-a@high", *observed, want=want)
+            row = self.rows("dispatch-check")[-1]
+            self.assert_attributed(row)
+            return row
+
+        row = dispatch("--model", "engine-a", "--effort", "high", "--service-tier", "default")
+        self.assertEqual(row["result"], "unverified")
+        self.assertNotIn("effective", row)
+        for _ in range(10):
+            row = dispatch("--provider", "pool-a", "--model", "engine-a", "--effort", "low",
+                           "--service-tier", "default", want=3)
+            self.assertEqual(row["result"], "mismatch")
+            self.assertNotIn("effective", row)
+        key = ("t3", "pool-a", "effort")
+        self.assertEqual(set(CAP.capability_state(self.rows("dispatch-check"))), {key})
+        self.assert_model_views("effort")
+
+        for streak in range(1, 6):
+            row = dispatch("--provider", "pool-a", "--model", "engine-a", "--effort", "high",
+                           "--service-tier", "default", "--worker-run", f"turn-{streak}")
+            self.assertEqual(row["result"], "ok")
+            self.assertEqual(row["effective"], "pool-a:engine-a@high")
+            state = CAP.capability_state(self.rows("dispatch-check"))
+            if streak < 5:
+                self.assertEqual(state[key]["clean_streak"], streak)
+        self.assertEqual(state, {})
+        self.assert_model_views()
+
+    def test_failure_evidence_excludes_unrelated_friction(self):
+        def failure(index, message):
+            self.cli("failure", message, "--ref", f"item-{index}", "--role", "implementer",
+                     "--provider", "pool-a", "--model", "engine-a")
+            self.assert_attributed(self.rows("friction")[-1])
+
+        messages = ("quota exceeded", "ECONNRESET", "tool error: invalid argument",
+                    "user requested documentation and style changes")
+        for index in range(10):
+            for offset, message in enumerate(messages):
+                failure(index * len(messages) + offset, message)
+        self.assertEqual(CAP.capability_state(self.rows("friction")), {})
+        self.assert_model_views()
+        for index in range(10):
+            failure(index, "This model does not support tool use")
+        self.assertEqual(set(CAP.capability_state(self.rows("friction"))), {("t3", "pool-a", "tool_use")})
+        self.assert_model_views("tool_use")
