@@ -9,6 +9,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -157,21 +158,49 @@ function compile(command: "coverage" | "build", args: string[], env: NodeJS.Proc
   console.log(`scriptc ${command}: 0 error diagnostics`);
 }
 
-function main(): void {
-  if (process.platform === "win32") {
-    throw new Error("Windows is not supported; supported platforms are Linux and macOS");
+function buildOptions(args: string[], host: Target) {
+  const [requested, output, flag, receipt, extra] = args;
+  if (
+    extra !== undefined ||
+    (requested === undefined) !== (output === undefined) ||
+    (flag === undefined) !== (receipt === undefined) ||
+    (flag !== undefined && flag !== "--coverage-out" && flag !== "--skip-coverage")
+  ) {
+    throw new Error(
+      "Usage: pnpm check:native or pnpm build:native <native|target> <output> [--coverage-out|--skip-coverage <receipt>]",
+    );
   }
-  const [requested, output, extra] = process.argv.slice(2);
-  if (extra !== undefined || (requested === undefined) !== (output === undefined)) {
-    throw new Error("Usage: pnpm check:native or pnpm build:native <native|target> <output>");
-  }
-  const host = hostTarget();
   const target = requested === undefined || requested === "native" ? host : requested;
   if (!isTarget(target)) {
     throw new Error(
       `Unsupported native target ${target}; choose from ${Object.keys(targets).join(", ")}`,
     );
   }
+  if (
+    (flag === "--coverage-out" && target !== host) ||
+    (flag === "--skip-coverage" && target === host)
+  ) {
+    throw new Error(
+      "Only host builds can write coverage receipts and only cross-builds can reuse them.",
+    );
+  }
+  if (receipt !== undefined && output !== undefined && resolve(receipt) === resolve(output)) {
+    throw new Error("The coverage receipt and executable must have different paths.");
+  }
+  return {
+    target,
+    output,
+    coverageIn: flag === "--skip-coverage" ? receipt : undefined,
+    coverageOut: flag === "--coverage-out" ? receipt : undefined,
+  };
+}
+
+function main(): void {
+  if (process.platform === "win32") {
+    throw new Error("Windows is not supported; supported platforms are Linux and macOS");
+  }
+  const host = hostTarget();
+  const { target, output, coverageIn, coverageOut } = buildOptions(process.argv.slice(2), host);
   const state = mkdtempSync(join(tmpdir(), "ao-scriptc-"));
   try {
     const env: NodeJS.ProcessEnv = {
@@ -187,7 +216,14 @@ function main(): void {
     delete env.SCRIPTC_RUNTIME_PACK;
     env.ZIG_GLOBAL_CACHE_DIR ??= join(state, "zig-global");
     const before = inputDigest();
-    compile("coverage", ["--fail-on", "divergences"], env);
+    if (coverageIn !== undefined) {
+      if (readFileSync(coverageIn, "utf8") !== before + "\n")
+        throw new Error(
+          "Native coverage receipt does not match the current inputs; rebuild the host.",
+        );
+    } else {
+      compile("coverage", ["--fail-on", "divergences"], env);
+    }
     if (output !== undefined) {
       if (target !== host) {
         const require = createRequire(new URL("./cross/package.json", import.meta.url));
@@ -201,6 +237,7 @@ function main(): void {
         throw new Error("Native build inputs changed; rerun the build.");
       copyFileSync(binary, resolve(output));
       chmodSync(resolve(output), 0o755);
+      if (coverageOut !== undefined) writeFileSync(coverageOut, before + "\n", { flag: "wx" });
       console.log(`${target}: ${statSync(binary).size} bytes`);
     } else if (inputDigest() !== before) {
       throw new Error("Native coverage inputs changed; rerun the check.");
