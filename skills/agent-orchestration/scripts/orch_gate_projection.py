@@ -41,7 +41,7 @@ class DecisionProjection:
     exit_code: int = 0
 
 
-def project_scope(files, lines, max_files, max_lines, flagged):
+def project_scope_budget(files, lines, max_files, max_lines, flagged):
     budget = (ProjectionBudget(files, max_files), ProjectionBudget(lines, max_lines))
     over = any(b.limit is not None and b.used > b.limit for b in budget)
     pending = ("justify-or-drop",) if flagged or over else ()

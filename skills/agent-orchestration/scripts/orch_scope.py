@@ -223,7 +223,7 @@ def _report_scope(core, base, mb, max_files, max_lines, expect, changed, head):
     flagged = sorted(set(manifests) | set(outside) | set(stray))
     core._sibling_module("orch_projection_reporting").compare_projection(
         core, "trim" if flagged or over else "ok",
-        lambda p: p.project_scope(files, lines, max_files, max_lines, bool(manifests or outside or stray)),
+        lambda p: p.project_scope_budget(files, lines, max_files, max_lines, bool(manifests or outside or stray)),
     )
     if over and not flagged:
         flagged = sorted(changed, key=lambda p: (-changed[p], p))[:STRAY_TOP]
