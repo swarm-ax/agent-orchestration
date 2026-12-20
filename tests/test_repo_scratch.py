@@ -14,6 +14,31 @@ from tools import behaviour, test_scratch
 
 
 class RepoScratchTests(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("AO_TEST_TMPDIR", None)
+
+    def test_override_then_shared_memory_with_space(self):
+        os.environ.pop("TMPDIR", None)
+        with tempfile.TemporaryDirectory() as root, patch.object(test_scratch, "FAST_TEMP_ROOT", root):
+            shared = Path(root) / "shared"
+            shared.mkdir()
+            os.environ["AO_TEST_TMPDIR"] = str(shared)
+            with test_scratch.test_scratch():
+                self.assertEqual(Path(tempfile.gettempdir()).parent, shared)
+            os.environ["AO_TEST_TMPDIR"] = ""
+            with patch.object(test_scratch, "FAST_TEMP_ROOT", root + "/missing"), \
+                    patch.object(test_scratch, "SHM_ROOT", str(shared)), \
+                    patch("shutil.disk_usage") as usage:
+                usage.return_value.free = 2**30
+                with test_scratch.test_scratch():
+                    self.assertEqual(Path(tempfile.gettempdir()).parent, shared)
+                usage.return_value.free -= 1
+                with test_scratch.test_scratch():
+                    self.assertNotIn("TMPDIR", os.environ)
+
     @unittest.skipUnless(os.name == "posix", "requires POSIX signal delivery")
     def test_sigterm_cleans_the_private_directory(self):
         script = """
@@ -79,7 +104,8 @@ except SystemExit:
             os.environ.pop("TMPDIR", None)
             expected = tempfile.gettempdir()
             for preferred in (missing, blocked):
-                with self.subTest(preferred=preferred), patch.object(test_scratch, "FAST_TEMP_ROOT", preferred):
+                with self.subTest(preferred=preferred), patch.object(test_scratch, "FAST_TEMP_ROOT", preferred), \
+                        patch.object(test_scratch, "SHM_ROOT", missing):
                     with test_scratch.test_scratch():
                         self.assertEqual(tempfile.gettempdir(), expected)
                         self.assertNotIn("TMPDIR", os.environ)
