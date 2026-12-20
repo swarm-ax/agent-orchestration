@@ -1,0 +1,11 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main", "remotes": {"origin": "https://forge.example/test/checkout.git"}},
+  "ref": "forge.example/test/checkout#925",
+  "target_policy": "- Repo-name: checkout\n- Skill-version: >=99.0.0\n",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0, "messages": ["requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "action": "ok"}, "messages": ["requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"]},
+    {"event": "report", "expect": {"rc": 3, "messages": ["hold review-round", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "action": "hold review-round"}, "messages": ["hold review-round", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "run": "review", "result": "clean"},
+    {"event": "dispatch", "role": "implementer", "run": "worker", "expect": {"rc": 3, "action": "hold dispatch", "messages": ["requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"]}, "messages": ["requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"]},
+    {"event": "land-check", "expect": {"rc": 3, "messages": ["hold landing", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "action": "hold landing"}, "messages": ["hold landing", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"]}
+  ]
+}

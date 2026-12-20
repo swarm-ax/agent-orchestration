@@ -1,0 +1,11 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main", "remotes": {"origin": "https://forge.example/test/checkout.git"}},
+  "ref": "forge.example/test/checkout#925",
+  "target_policy": "- Repo-name: checkout\n- Skill-version: >=99.0.0\n",
+  "head_policy": "- Repo-name: checkout\n",
+  "events": [
+    {"event": "report", "expect": {"rc": 3, "messages": ["hold review-round", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "action": "hold review-round"}, "messages": ["hold review-round", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "run": "review", "result": "clean"},
+    {"event": "cap", "messages": ["requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "expect": {"rc": 3, "action": "hold review-round", "messages": ["requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"]}},
+    {"event": "land-check", "expect": {"rc": 3, "messages": ["hold landing", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"], "action": "hold landing"}, "messages": ["hold landing", "requires Skill-version: >=99.0.0", "update agent-orchestration using the original installation method"]}
+  ]
+}

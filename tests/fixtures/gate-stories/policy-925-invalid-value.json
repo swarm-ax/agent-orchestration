@@ -1,0 +1,8 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main", "remotes": {"origin": "https://forge.example/test/checkout.git"}},
+  "ref": "forge.example/test/checkout#925",
+  "target_policy": "- Repo-name: checkout\n- Review-options: {\"post_cap_fix_review\":true}\n",
+  "events": [
+    {"event": "land-check", "expect": {"rc": 3, "messages": ["set Review-options.post_cap_fix_review to \"never\" or \"once\""]}, "messages": ["set Review-options.post_cap_fix_review to \"never\" or \"once\""]}
+  ]
+}

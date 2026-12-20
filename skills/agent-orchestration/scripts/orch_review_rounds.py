@@ -565,38 +565,20 @@ def _load_selection(core, a):
             return 1
 
 
-def _repeat_report_import(core, a):
-    identity = ("selection",) if a.selection else ("run_id", "reviewer")
-    evidence = [flag for value in a.evidence for flag in ("--evidence", value)]
-    return core._orch_command(
-        a, "review-round", "--ref", a.ref, "--from-report", a.from_report, *evidence,
-        *(("--dirty",) if a.dirty else ()),
-        preserve=(*identity, "repo", "repo_dir", "base", "head", "delta_from", "rebase_from", "merge_from",
-                  "implementer", "report", "forge_state", "available", "assets", "catalog", "ledger", "now"),
-    )
-
-
-def _review_result(core, a, items):
-    if not a.from_report:
-        return a.result, _review_finding_counts(a.finding_class), []
-    if a.result is not None or a.finding_class:
-        raise ValueError("use --from-report or --result and --finding-class")
-    report = core._sibling_module("orch_review_report")
-    try:
-        return report.review_report_result(
-            a.from_report, _review_finding_counts, REVIEW_RESULTS, REVIEW_FINDING_CLASSES,
-            REVIEW_NONBLOCKING_CLASSES, REVIEW_CAP_BLOCKING_CLASSES, items=items,
-            parse_items=core._sibling_module("orch_review_adjudicate").parse_items,
-        )
-    except report.BlockingReportError as exc:
-        resolves = "; omit --resolves while blocking findings remain" if a.resolves else ""
-        raise ValueError(f"{exc}{resolves}; then run {_repeat_report_import(core, a)}") from None
-
-
 def review_round_cmd(core, a):
     a._coordinates = core._sibling_module("orch_gate_version").Coordinates(a.base, a.head)
     core._begin(a)
-    return _load_selection(core, a) or _review_round(core, a)
+    root = os.path.expanduser(a.repo_dir) if a.repo_dir is not None else core._default_repo_dir()
+    a._checkout_policy_warnings = set()
+    policy = core._sibling_module("orch_policy")
+    if hold := policy.report_compatibility(core, root, gate=True, seen=a._checkout_policy_warnings):
+        core._action(f"hold review-round; {hold}")
+        return 3
+    try:
+        return _load_selection(core, a) or _review_round(core, a)
+    except core._sibling_module("orch_policy_version").SkillVersionHold as exc:
+        core._action(f"hold review-round; {exc}")
+        return 3
 
 
 def _round_policy(core, a, target, root, aliases, repo, assets):
@@ -652,6 +634,9 @@ def _review_round(core, a):
         return 1
     reader = core._sibling_module("orch_gate_target")
     target = reader.round_target(core, a, repo_dir, assets)
+    if target and target.skill_hold:
+        core._action(f"hold review-round; {target.skill_hold}")
+        return 3
     repo = core._log_repo(a, aliases, repo_dir)
     if not repo:
         core._action("pass --repo-name with the canonical repository name")
@@ -687,7 +672,7 @@ def _review_round(core, a):
             row.update(event="self-review", role="implementer")
         else:
             items = []
-            result, counts, unexecuted = _review_result(core, a, items)
+            result, counts, unexecuted = core._sibling_module("orch_review_report").review_result(core, a, items)
             if items:
                 row["items"] = items
             identity, review_catalog = _review_identity(core, a, ap)
