@@ -154,7 +154,7 @@ class ProductionReportingRetroTests(RetroWorkspace):
         self.assertIn("ok: linked group-one", self.orch(*filing, "--issue", "#11", now=later)[1])
         self.assertEqual(self.rows()[-1]["ts"], first)
         self.assertIn("new --file", self.orch(*filing, "--rows", "2", now=later)[1])
-        self.assertIn("groups: 1 retro group(s)", self.orch(*args, "--dispatch", "#12", now=later)[1])
+        self.assertIn("groups: 0 retro group(s)", self.orch(*args, "--dispatch", "#12", now=later)[1])
 
     def test_retro_releases_reservation_and_rechecks_closed_issues(self):
         self.assets.write_text("preferences: {retro: {max_groups_per_day: 1}}\n")
@@ -212,7 +212,8 @@ class ProductionReportingRetroTests(RetroWorkspace):
                 self.assertEqual(self.ledger.read_bytes(), reservation)
         self.assertIn("ok: linked", self.orch(*base, "--file", "group-one", "--issue", "#11")[1])
         self.assertIn("already linked", self.orch(*base, "--file", "group-two", "--rows", "1", "--severity", "P3")[1])
-        self.assertIn("action: dispatch #11", self.orch("retro-check", "--repo", "app", "--dispatch", "#11")[1])
+        with self.ledger.open("a", encoding="utf-8") as ledger:
+            ledger.write(json.dumps({"event": "dispatch", "repo": "app", "ref": "#11", "ts": NOW}) + "\n")
         self.assertIn("action: hold", self.orch("retro-check", "--repo", "app", "--dispatch", "#12")[1])
         self.assertIn("action: file group-two", self.orch(*base, "--file", "group-two", "--rows", "2", "--severity", "P3")[1])
         self.assertIn("ok: linked", self.orch(*base, "--file", "group-two", "--issue", "#12")[1])

@@ -298,6 +298,7 @@ def _invalid_retro_values(core, assets):
         "bypass_severity": core._preference(assets, "retro.bypass_severity"),
         "gate_manual_clear_ratio": core._preference(assets, "retro.gate_manual_clear_ratio"),
         "gate_min_resolved": core._preference(assets, "retro.gate_min_resolved"),
+        "reservation_hours": core._preference(assets, "retro.reservation_hours"),
         "max_groups_per_day": core._preference(assets, "retro.max_groups_per_day"),
         "min_gap_hours": core._preference(assets, "retro.min_gap_hours"),
     }

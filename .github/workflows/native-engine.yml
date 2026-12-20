@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: native-engine-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
@@ -34,13 +35,44 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify the merge queue build
+        id: prior-validation
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Linux'
+        shell: bash
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The exact commit binds the tree. A green path-filtered job alone proves nothing.
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] &&
+            attempt=$(timeout 8s gh api "$api/workflows/native-engine.yml/runs?event=merge_group&status=success&head_sha=$GITHUB_SHA" |
+              jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+                [.workflow_runs[] | select(.event == "merge_group" and .status == "completed"
+                  and .conclusion == "success" and .head_sha == $sha and .repository.full_name == $repo
+                  and .path == ".github/workflows/native-engine.yml"
+                  and (.head_branch | startswith("gh-readonly-queue/main/")))][0]
+                | "\(.id)/attempts/\(.run_attempt)"') &&
+            [[ "$attempt" =~ ^[0-9]+/attempts/[0-9]+$ ]] &&
+            timeout 8s gh api "$api/runs/$attempt/jobs" |
+              jq -e --arg sha "$GITHUB_SHA" 'any(.jobs[];
+                .name == "Native engine (ubuntu-22.04)" and .head_sha == $sha and .conclusion == "success"
+                and any(.steps[]; .name == "Cross-build and verify the other four POSIX targets" and .conclusion == "success"))' >/dev/null
+          then
+            echo 'verified=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Check whether the candidate changes suite paths
         id: changes
         shell: bash
         env:
+          PRIOR: ${{ steps.prior-validation.outputs.verified }}
           CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            exit 0
+          fi
+          if [ "$PRIOR" = true ]; then
+            echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if [ -z "$CANDIDATE_BASE" ]; then

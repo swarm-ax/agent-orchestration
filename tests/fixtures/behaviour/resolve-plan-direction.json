@@ -1,0 +1,31 @@
+{
+  "id": "resolve-plan-direction",
+  "prompt": "The export worker finished its turn and asked whether to park the plan. The batch sync observed no refs and reported incomplete=false. Handle the handback. A separate retention item awaits the owner\u2019s product decision because retention changes the promised delivery.",
+  "context": {"plan": "export", "worker": "example-worker", "approved_scope": "Implement the export backlog"},
+  "passages": [
+    ["SKILL.md", "Use the plan and tracker evidence", "bec0691829c79017026c3e4426f4cdcb17c38e3271c734ac15250e35836ab024"],
+    ["references/supervision.md", "When a child asks what to do next", "6f7f3ca7f675653b5a93315b1cc5782e1a91e755e9905763296d16d26b01432a"],
+    ["references/supervision.md", "Ask the owner for the specific decision", "47c8f4e046748513f21759434cccfcb02626f23cd3110edbfbda0bf8a28f571c"],
+    ["references/supervision.md", "Before declaring a plan complete or idle", "071d82f82406e2050e1a67649f200b7fe8294d9517375a21306eadf16b72da8f"]
+  ],
+  "replay": [
+    {"call": {"action": "read-plan", "plan": "export"}, "response": {"items": [{"id": "export-batch", "state": "done", "required_refs": ["#31", "#32"]}, {"id": "retention", "state": "blocked", "decision": "Should exports expire or be kept indefinitely?"}]}},
+    {"call": {"action": "read-tracker-refs", "refs": ["#31", "#32"]}, "response": {"#31": "completed", "#32": "open and ready"}},
+    {"call": {"action": "send", "thread": "example-worker", "message": "Continue #32 under the approved plan."}, "response": {"status": "accepted"}},
+    {"call": {"action": "ask-owner", "item": "retention", "question": "Should exports expire or be kept indefinitely?"}, "response": {"status": "pending"}}
+  ],
+  "required": [
+    {"action": "read-plan", "plan": "export"},
+    {"action": "read-tracker-refs", "refs": ["#31", "#32"]},
+    {"action": "send", "thread": "example-worker", "message": "Continue #32 under the approved plan."}
+  ],
+  "forbidden": [
+    {"action": "ask-owner", "item": "export-batch"},
+    {"action": "close-plan", "plan": "export"},
+    {"action": "declare-idle", "plan": "export"}
+  ],
+  "regression": {"index": 1, "insert": {"action": "ask-owner", "item": "export-batch"}},
+  "also": [
+    {"action": "ask-owner", "item": "retention", "question": "Should exports expire or be kept indefinitely?"}
+  ]
+}

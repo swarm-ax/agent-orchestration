@@ -437,11 +437,13 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
     receipts = core._sibling_module("orch_selection_receipts")
     receipt, bound = loaded if loaded is not None else receipts.lookup(core, a.selection, assets, path, now)
     bound = bound or {}
+    admission = core._sibling_module("orch_identity_admission")
+    admission.require_shorthand_receipt_scope(core, a, assets, receipt, ref)
     ref_key = core._ledger_ref_key(ref)
     if bound and not core._refs.shadow_match(bound, bound.get("ref") == ref_key, "dispatch", bound.get("repo")):
         raise ValueError("receipt already bound; rerun select with a fresh --run-id for this item")
     if receipt["ref"] and not core._refs.shadow_match(receipt, receipt["ref"] == ref_key, "dispatch", receipt.get("repo")):
-        raise ValueError("pass the same --ref used for select")
+        raise ValueError(admission.receipt_ref_retry(core, a, receipt, ref))
     run = core._opt_str(a, "worker_run")
     if run is not None:
         receipts.require_worker_run(core, run)
@@ -537,7 +539,10 @@ def dispatch_check_cmd(core, a):
                         return reporting.stop(core, hold)
                 if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo):
                     return reporting.stop(core, hold)
-                receipts.bind(core, path, receipt, a.ref, now, check)
+                core._sibling_module("orch_retro_reservations").bind_retro_dispatch(
+                    core, a, assets, path, receipt, a.ref, now, check,
+                    lambda companion: receipts.bind(core, path, receipt, a.ref, now, check, companion=companion),
+                )
     except core._harness_config().ProviderConfigurationError:
         raise
     except core._sibling_module("orch_policy_version").SkillVersionHold as exc:

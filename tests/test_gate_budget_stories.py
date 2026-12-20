@@ -1,6 +1,5 @@
 """CLI-only admission histories. Restore whole writer prefixes between independent probes."""
 from copy import deepcopy
-from functools import cache
 import json
 import os
 import re
@@ -66,24 +65,22 @@ class Replay:
         (ws / "pools.yaml").write_text((INPUT / "pools.yaml").read_text()+"preferences: {review: {max_rounds: 2}}\n")
         self.base, self.head = b.fixture_checkout(self.root, self.env)
         url = {"M": PATH, "Fk": "forge.example/fork/checkout"}.get(family)
+        self.cache = {}
         self.git("remote", "add", "origin", "https://"+url+".git" if url else ".")
         b.fixture_target(self.root, self.env, self.base, configure=False)
-        git_probe = orch._git
-        cached_probe = cache(git_probe)
-        self.cache = cached_probe
-        owner = current_thread()
-
-        def cached_git(root, *args):
-            probe = cached_probe if current_thread() is owner else git_probe
-            return probe(root, *args)
-
-        self.cached_git = cached_git
         self.assets = {}
         self.results = {}
         self.family = family
 
     def git(self, *args):
+        self.cache.clear()
         return b.fixture_git(self.root, self.env, *args)
+
+    def run(self, argv, cwd=None):
+        """Share reads between probes until this replay writes or moves the checkout."""
+        owner = current_thread()
+        with patch.object(orch, "_new_git_cache", lambda: self.cache if current_thread() is owner else {}):
+            return run_orch(orch, ORCH, argv, cwd or self.ws, self.env)
 
     def restore(self, prefix):
         # Do not carry gate telemetry deduplication across independent invocations.
@@ -108,7 +105,7 @@ class Replay:
             return bundle
 
         with patch.object(router, "ensure_bundle", observe):
-            status, output = run_orch(orch, ORCH, argv, self.ws, self.env)
+            status, output = self.run(argv)
         if case is None:
             if status:
                 raise AssertionError((argv, output))
@@ -155,45 +152,41 @@ class Replay:
         return prefixes
 
     def commit(self, name, message):
-        self.cache.cache_clear()
         (self.root / "index.txt").write_text(message+"\n")
         self.git("commit", "-qam", name)
         return self.git("rev-parse", "HEAD")
 
     def rename(self):
-        self.cache.cache_clear()
+        self.cache.clear()
         self.root = self.root.rename(self.ws / "wt-abc")
 
     def collisions(self, direction=None):
         cases = [(name+way, old, new) for name, layouts, a, b_ref in pairs() if self.family in layouts
                  for way, old, new in (("To", a, b_ref), ("From", b_ref, a))
                  if (direction is None or way == direction) and (a != b_ref or way == "To")]
-        with patch.object(orch, "_git", self.cached_git):
-            prefixes = self.histories(dict.fromkeys(old for _, old, _ in cases))
-            tip = b.fixture_target_advance(self.root, self.env, self.base, self.final)
-            self.git("update-ref", "refs/remotes/origin/main", tip)
-            self.git("rebase", "-q", "--onto", tip, self.base)
-            self.cache.cache_clear()
-            bounds = f"--base {tip} --head {self.git('rev-parse', 'HEAD')}"
-            for project in ("other", "wt-abc"):
-                if project == "wt-abc":
-                    if self.family == "Fk":
-                        break
-                    self.rename()
-                root = self.root.name
-                for case, old, new in cases:
+        prefixes = self.histories(dict.fromkeys(old for _, old, _ in cases))
+        tip = b.fixture_target_advance(self.root, self.env, self.base, self.final)
+        self.git("update-ref", "refs/remotes/origin/main", tip)
+        self.git("rebase", "-q", "--onto", tip, self.base)
+        bounds = f"--base {tip} --head {self.git('rev-parse', 'HEAD')}"
+        for project in ("other", "wt-abc"):
+            if project == "wt-abc":
+                if self.family == "Fk":
+                    break
+                self.rename()
+            root = self.root.name
+            for case, old, new in cases:
+                self.restore(prefixes[old])
+                commands = [
+                    ("S", f"{SELECT} --repo {project} --repo-dir {root}"),
+                    ("R", f"review-round --repo-name {project} --repo-dir {root} {bounds} --run-id r3 --result clean {E}"),
+                    ("L", f"land-check --repo {root} --repo-name {project} {AV} {bounds}"),
+                ]
+                for step, cmd in commands:
+                    self.call(new, cmd, case+step, project)
+                for step, cmd in commands[1:]:
                     self.restore(prefixes[old])
-                    commands = [
-                        ("S", f"{SELECT} --repo {project} --repo-dir {root}"),
-                        ("R", f"review-round --repo-name {project} --repo-dir {root} {bounds} --run-id r3 --result clean {E}"),
-                        ("L", f"land-check --repo {root} --repo-name {project} {AV} {bounds}"),
-                    ]
-                    for step, cmd in commands:
-                        self.call(new, cmd, case+step, project)
-                    for step, cmd in commands[1:]:
-                        self.restore(prefixes[old])
-                        self.call(new, cmd, case+"Solo"+step, project)
-
+                    self.call(new, cmd, case+"Solo"+step, project)
     def final_review(self, ref):
         bounds = f"--base {self.base} --head {self.final}"
         self.call(ref, f"review-round --cap --repo-dir checkout {bounds}")
@@ -263,7 +256,6 @@ class Replay:
             tip = b.fixture_target_advance(self.root, self.env, self.base, self.final)
             self.git("update-ref", "refs/remotes/origin/main", tip)
             self.git("rebase", "-q", "--onto", tip, self.base)
-            self.cache.cache_clear()
             for root in self.directories(prefix):
                 self.foreign(ref, f"--base {tip} --head {self.git('rev-parse', 'HEAD')}", spent, "rnFRb" if prefix else "xoRb")
 
@@ -273,7 +265,7 @@ class Replay:
         yield self.root.name
         if prime:
             self.root = self.root.rename(self.ws / "checkout")
-            self.cache.cache_clear()
+            self.cache.clear()
 
     def foreign(self, ref, bounds, spent, stem):
         root = self.root.name
@@ -388,8 +380,7 @@ def replay_controls():
         for ref in (("EX-7",) if layout.startswith("P") else (C, TYPED)):
             with tempfile.TemporaryDirectory() as tmp:
                 r = Replay(Path(tmp).resolve(), layout.rstrip("p"))
-                with patch.object(orch, "_git", r.cached_git):
-                    r.controls(ref, layout.endswith("p"))
+                r.controls(ref, layout.endswith("p"))
                 rows.update(r.results)
     return rows
 
@@ -475,6 +466,7 @@ def replay_boundaries():
         r = Replay(Path(tmp).resolve(), "M")
         prefix = r.histories(["EX-7"])["EX-7"]
         r.restore(prefix)
+        r.cache.clear()
         b.fixture_target(r.root, r.env, r.second, configure=False)
         child = TYPED.replace("/41", "/42")
         bounds = f"--base {r.second} --head {r.final}"
@@ -530,7 +522,7 @@ def replay_readers():
                 args = ["review-round", "--repo-name", "checkout", "--base", r.base, "--head", r.head,
                         "--run-id", "r1", "--result", "clean", *shlex.split(E), "--ref", ref,
                         "--ledger", "../ledger.jsonl", "--catalog", "../catalog.yaml"]
-                status, output = run_orch(orch, ORCH, args, r.root, r.env)
+                status, output = r.run(args, r.root)
                 assert status == 0, output
                 stream = r.ledger.read_bytes().splitlines()
                 rows.append(json.loads(stream[0]))
@@ -538,6 +530,7 @@ def replay_readers():
                 if index == 0 and case == "own":
                     r.rename()
             if case == "own":
+                r.cache.clear()
                 r.root = r.root.rename(r.ws / "checkout")
             r.results["M_"+case+"1"].append(orch._refs.classify_refs(orch, *rows))
         return r.results
@@ -564,8 +557,8 @@ def replay_legacy():
             digest = orch._sibling_module("orch_identity_corrections").digest(json.loads(r.ledger.read_bytes().splitlines()[0]))
             r.call(github+"#8", f"correct-identity --repo-dir checkout --digest {digest} --dry-run", "name_"+claim)
             if claim == "github.com-me-example":
-                rc, out = run_orch(orch, ORCH, ["correct-identity", "--repo-dir", "checkout", "--ledger", "ledger.jsonl",
-                                               "--dry-run"], r.ws, r.env)
+                rc, out = r.run(["correct-identity", "--repo-dir", "checkout", "--ledger", "ledger.jsonl",
+                                 "--dry-run"])
                 assert rc == 0 and "github.com/me/example#8" in out and "github.com/team/example#8" not in out, out
         r.git("remote", "set-url", "origin", f"https://{gitlab}.git")
         for form in ("mr", "issue", "hash"):

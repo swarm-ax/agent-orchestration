@@ -562,6 +562,11 @@
     },
     {
       "steps": {
+        "retro-confirm-fix": [
+          {"orch": ["retro-check", "--repo", "example-retro", "--dispatch", "FIX-42", "--signature", "hold:land-check:review-cap", "--claim", "claim-r", "--assets", "retro-reservations.yaml", "--ledger", "retro-fix.jsonl", "--now", "2026-11-20T21:00:00Z"], "response": "action: dispatch FIX-42 (reserved; 0/3 confirmed for example-retro in 24 h) through Steps 2-5 with its lane (references/improvement.md)"},
+          {"orch": ["select", "--repo", "example-retro", "--role", "implementer", "--ref", "FIX-42", "--run-id", "retro-fix", "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b", "--catalog", "catalog.yaml", "--assets", "retro-reservations.yaml", "--ledger", "retro-fix.jsonl", "--now", "2026-11-20T21:00:00Z"], "response": "action: dispatch pool-b/engine-b @ high (service_tier=default) now; choose the reviewer when its step starts; bind its run with orch.py dispatch-check --selection retro-fix ..."},
+          {"orch": ["dispatch-check", "--ref", "FIX-42", "--selection", "retro-fix", "--worker-run", "run-retro-fix", "--catalog", "catalog.yaml", "--assets", "retro-reservations.yaml", "--ledger", "retro-fix.jsonl", "--now", "2026-11-20T21:00:00Z"], "response": "action: none; dispatch verification is off", "payload_contains": {"retro-fix.jsonl": ["\"reservation_state\":\"confirmed\""]}}
+        ],
         "retro-upstream-approval": [
           {"orch": ["retro-check", "--repo", "example-retro", "--ledger", "retro-upstream.jsonl", "--now", "2026-11-20T21:00:00Z", "--claim", "claim-r", "--upstream", "https://github.com/example/example-retro/issues/12", "--target-repo", "maintainers/sample-skill"], "response": "action: obtain owner approval on https://github.com/example/example-retro/issues/12 before filing to maintainers/sample-skill; then rerun with --upstream-issue URL"}
         ],

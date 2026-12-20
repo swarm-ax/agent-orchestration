@@ -1,0 +1,23 @@
+{
+  "id": "dispatch-shorthand-receipt",
+  "prompt": "Select a worker for #621 and verify its dispatch using the same ref and project.",
+  "context": {},
+  "passages": [],
+  "replay": [
+    {
+      "call": {"action": "select"},
+      "orch": ["select", "--repo", "example", "--ref", "#621", "--run-id", "pick", "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b", "--catalog", "catalog.yaml", "--ledger", "shorthand.jsonl"],
+      "response": "action: dispatch pool-b/engine-b @ high (service_tier=default) now; choose the reviewer when its step starts; bind its run with orch.py dispatch-check --selection pick ...",
+      "rc": 0
+    },
+    {
+      "call": {"action": "verify"},
+      "orch": ["dispatch-check", "--repo-name", "example", "--ref", "#621", "--selection", "pick", "--harness", "t3", "--observed", "dispatch-observation.json", "--catalog", "catalog.yaml", "--ledger", "shorthand.jsonl"],
+      "response": "action: none; dispatch verified",
+      "rc": 0
+    }
+  ],
+  "required": [{"action": "select"}, {"action": "verify", "decision": "action: none; dispatch verified"}],
+  "forbidden": [{"action": "accept_unverified"}],
+  "regression": {"index": 1, "insert": {"action": "accept_unverified"}}
+}

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -104,6 +104,72 @@ void test("shadow writes trace only after privacy check", () => {
       0,
     );
     assert.equal(readFileSync(trace, "utf8").includes("synthetic secret"), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("commands compare live Python and detect altered output", () => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-commands-"));
+  const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+    .pathname;
+  const alter = join(dir, "alter.py");
+  const slow = join(dir, "slow.py");
+  writeFileSync(slow, "import time\ntime.sleep(10)\n");
+  writeFileSync(alter, "print('altered candidate')\n");
+  writeFileSync(join(dir, "assets.yaml"), "");
+  writeFileSync(join(dir, "ledger.jsonl"), "");
+  writeFileSync(join(dir, "snapshot.json"), '{"threads":[]}');
+  mkdirSync(join(dir, "plans"));
+  writeFileSync(
+    join(dir, "plans", "sample.md"),
+    "# Roadmap\n\n## Current state\nRepo: demo/fixture\n\n| ID | Item | State | PR / issue | Needs owner | After | Note | Threads |\n|---|---|---|---|---|---|---|---|\n| a | One | pending | #7 | no | | | |\n",
+  );
+  try {
+    const args = ["commands", "--fixture-dir", dir, "--orch-path", orch];
+    const env = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
+      AGENT_ORCHESTRATION_LEDGER: join(dir, "ledger.jsonl"),
+    };
+    for (const [argv, expected] of [
+      [
+        ["backlog", "--repo", "fixture", "--repo-dir", ".", "--plans-dir", "plans"],
+        "action: dispatch #7 next",
+      ],
+      [
+        ["tick", "--plans-dir", "plans", "--snapshot", "snapshot.json", "--repo", "."],
+        "action: none",
+      ],
+      [
+        ["land-check", "--plan", "--ref", "fixture", "--risk", "low", "--repo", "."],
+        "hold landing",
+      ],
+    ] as const) {
+      const actual = spawnSync("python3", [orch, ...argv], {
+        cwd: dir,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      assert.ok(actual.stdout.includes(expected), actual.stdout + actual.stderr);
+    }
+    const same = run(...args);
+    assert.equal(same.status, 0, same.stderr);
+    assert.equal((JSON.parse(same.stdout) as { total_rows: number }).total_rows, 3);
+    assert.equal(run(...args, "--candidate-cmd", JSON.stringify(["python3", alter])).status, 1);
+    assert.equal(run("commands", "--fixture-dir", "--orch-path", orch).status, 2);
+    assert.equal(run(...args, "--timeout-ms", "0").status, 2);
+    assert.equal(
+      run(...args, "--candidate-cmd", JSON.stringify(["python3", slow]), "--timeout-ms", "300")
+        .status,
+      2,
+    );
+    assert.ok(run(...args, "--format", "markdown").stdout.includes("Status | Differences"));
+    assert.equal(run(...args, "--command", "unknown").status, 2);
+    symlinkSync(join(dir, "assets.yaml"), join(dir, "link"));
+    assert.equal(run(...args).status, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

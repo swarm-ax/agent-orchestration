@@ -2,12 +2,29 @@
 
 from contextlib import contextmanager
 import os
+import shutil
 import signal
 import tempfile
 import threading
 
 
 FAST_TEMP_ROOT = "/run/agent-test-tmp"
+SHM_ROOT = "/dev/shm"
+
+
+def _private_test_scratch():
+    for root in (os.getenv("AO_TEST_TMPDIR"), FAST_TEMP_ROOT, SHM_ROOT):
+        if not root:
+            continue
+        try:
+            if root == SHM_ROOT:
+                if shutil.disk_usage(root).free < 2**30:
+                    continue
+                if hasattr(os, "ST_NOEXEC") and os.statvfs(root).f_flag & os.ST_NOEXEC:
+                    continue
+            return tempfile.TemporaryDirectory(prefix="ao-test-", dir=root)
+        except OSError:
+            continue
 
 
 def _exit_on_sigterm(signum, _frame):
@@ -22,11 +39,7 @@ def test_scratch():
         yield
         return
 
-    scratch = None
-    try:
-        scratch = tempfile.TemporaryDirectory(prefix="ao-test-", dir=FAST_TEMP_ROOT)
-    except OSError:
-        pass
+    scratch = _private_test_scratch()
     if scratch is None:
         yield
         return

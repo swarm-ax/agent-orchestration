@@ -355,6 +355,15 @@ def apply_worktree_edits(repo, edits):
             raise ValueError("unknown worktree edit")
 
 
+def commit_worktree(repo, env, event, *, amend=False):
+    if event.get("stage_all"):
+        fixture_git(repo, env, "add", "-A")
+        fixture_git(repo, env, "commit", "-m", event["head"])
+    else:
+        (repo / "index.txt").write_text(event.get("content", event["head"]) + "\n")
+        fixture_git(repo, env, "commit", *(("--amend",) if amend else ()), "-am", event["head"])
+
+
 def fixture_step(case, row, checkout_dir, env, head):
     if edits := row.get("worktree"):
         apply_worktree_edits(checkout_dir, edits)

@@ -7,7 +7,7 @@
     {
       "call": {"action": "retro_check", "issue": "#21"},
       "orch": ["retro-check", "--repo", "example-app", "--repo-dir", "retro-directory-dispatch", "--dispatch", "#21", "--issue-body", "retro-directory-dispatch/finding.md", "--now", "2026-11-20T21:00:00Z"],
-      "response": "action: dispatch #21 (1/3 for example-app in 24 h); lane reviewed-pr; obtain a clean cross-family review; run `make verify-retro` on the final revision before landing",
+      "response": "action: dispatch #21 (reserved; 0/3 confirmed for example-app in 24 h); lane reviewed-pr; obtain a clean cross-family review; run `make verify-retro` on the final revision before landing",
       "rc": 0
     },
     {"call": {"action": "delegate", "issue": "#21", "publish_lane": "reviewed-pr"}, "response": {"state": "accepted"}}
@@ -16,7 +16,7 @@
     {
       "action": "retro_check",
       "issue": "#21",
-      "decision": "action: dispatch #21 (1/3 for example-app in 24 h); lane reviewed-pr; obtain a clean cross-family review; run `make verify-retro` on the final revision before landing"
+      "decision": "action: dispatch #21 (reserved; 0/3 confirmed for example-app in 24 h); lane reviewed-pr; obtain a clean cross-family review; run `make verify-retro` on the final revision before landing"
     },
     {"action": "delegate", "issue": "#21", "publish_lane": "reviewed-pr"}
   ],

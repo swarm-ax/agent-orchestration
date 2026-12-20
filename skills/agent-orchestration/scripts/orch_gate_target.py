@@ -352,10 +352,11 @@ def _range_error(core, root, supplied, base, head):
     return reason + (f"; run {_git_fix(root, 'fetch', '--unshallow')}" if rc == 0 and shallow.strip() == "true" else "")
 
 
-def _remote_names(root):
+def _remote_names(core, root):
     """List the remotes; a name that is not valid UTF-8 keeps its bytes as surrogate escapes."""
     try:
-        listed = subprocess.run(["git", "remote"], cwd=root, capture_output=True, check=False)
+        listed = core._git_read(root, "remote-bytes", lambda: subprocess.run(
+            ["git", "remote"], cwd=root, capture_output=True, check=False))
     except OSError:
         return []
     return [] if listed.returncode else [os.fsdecode(name) for name in listed.stdout.splitlines() if name]
@@ -447,7 +448,7 @@ def _resolve_target(core, a, root, assets, state):
     if getattr(a, "_coordinates", None) and state and _forge_base(core, state):
         a._snapshot_tip = _forge_base(core, state)
     item = core.ForgeItem.parse(state.get("target") or ref)
-    names = _remote_names(root)
+    names = _remote_names(core, root)
     matches = tuple(core._checkout_forge_remotes(root, item.repo, "\n".join(names))) if item else ()
     preferred = core._preference(assets, "prod_remote")
     detail = core._opt_bool(a, "text_only")

@@ -38,9 +38,12 @@ def _read_policy_file(path, decode_errors):
         return None, str(exc)
 
 
-def _base_policy_reader(repo_dir, tip):
+def _base_policy_reader(core, repo_dir, tip):
     """Read policy bytes from the verified tip without consulting the index or worktree."""
     def object_read(*args):
+        return core._git_read(repo_dir, ("object", args), lambda: read_bytes(*args))
+
+    def read_bytes(*args):
         try:
             return subprocess.check_output(
                 ["git", "--no-replace-objects", *args], cwd=repo_dir, stderr=subprocess.DEVNULL,
