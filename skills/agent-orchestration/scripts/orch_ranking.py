@@ -424,7 +424,8 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
         orig_effort, orig_score, orig_emerg, downshifted = row["effort"], row["score"], is_emerg, None
         pace_aware_pen = False
         windows = None
-        if has_over_pace and over is not None and row["policy"] in ("normal", "preserve") and not manual_reset:
+        row["pace_aware_over"] = over is not None and row["policy"] in ("normal", "preserve") and not manual_reset
+        if row["pace_aware_over"]:
             if fixed_effort is None and floor > 0:
                 lower = core.best_effort(row["model"], effective_floor, row["blocked_efforts"], max_effort=max_effort)
                 if lower and core.EFFORT_ORDER.get(lower[0], 99) < core.EFFORT_ORDER.get(row["effort"], 99):
@@ -433,7 +434,6 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
                     downshifted_map[(row["pair"], row["model"]["id"], row["effort"])] = downshifted
                     is_emerg = row["model"]["cost"] == "emergency" or row["effort"] in emergency_efforts
             pace_aware_pen = tier_pacing is not None or has_in_pace_peer
-        row["pace_aware_over"] = over is not None
         row["emergency"] = is_emerg
         if config:
             row["calibration_options"] = config

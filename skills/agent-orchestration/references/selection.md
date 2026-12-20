@@ -90,9 +90,10 @@ run `orch.py defer` with the selection inputs and the item reference to queue a 
 
 **Override.** When task evidence warrants a different eligible rung, rerun
 `orch.py select` with the role and task inputs plus `--override P:M@E --reason TEXT`.
-Use an eligible provider instance, model and rated effort that meets the role's tier. The receipt records the
-reason and the original pick when discovery is supplied and yields a pick. Follow the `action:` line to dispatch
-and bind the observed run with `orch.py dispatch-check --selection ID`.
+For reviewer selection, including final review, pass the full discovery list with `--available` so
+`select` can enforce reviewer independence. Use an eligible provider instance, model and rated effort
+that meets the role's tier. The receipt records the reason and the original pick when discovery yields one.
+Follow the `action:` line to dispatch and bind the observed run with `orch.py dispatch-check --selection ID`.
 
 *Done when* the selection receipt records the override and `dispatch-check` confirms the selected rung.
 

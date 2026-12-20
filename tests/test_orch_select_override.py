@@ -84,6 +84,16 @@ class TestSelectOverride(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn(f"action: dispatch pool-a/{self.MODEL} @ high", out)
 
+    def test_review_override_requires_discovery(self):
+        for flags in (("--role", "reviewer", "--implementer", self.MODEL),
+                      ("--implementer", self.MODEL), ("--final-review",)):
+            with self.subTest(flags=flags):
+                rc, out = self.select(*flags, "--reason", "known workload", available=False,
+                                      target=f"pool-a:{self.MODEL}@high")
+                self.assertEqual(rc, 1, out)
+                self.assertIn("requires --available", out)
+                self.assertNotIn("override recorded", out)
+
     def test_rejects_invalid_or_unpaired_options(self):
         for target, flags, hint in (
             (None, ("--reason", "because"), "both --override"),

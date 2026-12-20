@@ -75,7 +75,7 @@ def _selection_options(core, n, p):
         p.add_argument("--complexity", choices=list(core.TIER))
         p.add_argument("--risk", choices=["low", "medium", "high"])
         p.add_argument("--coordination", type=int, choices=[0, 1, 2])
-        p.add_argument("--available", help="discovered P:M pairs (required without override)")
+        p.add_argument("--available", help="discovered P:M pairs (required for reviews or without override)")
         p.add_argument("--override", metavar="P:M@E", help="record a rung override (with --reason)")
         p.add_argument("--reason", metavar="TEXT", help="why the override is needed")
         p.add_argument("--ui", action="store_true", help=argparse.SUPPRESS)

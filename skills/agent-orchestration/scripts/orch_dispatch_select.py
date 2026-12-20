@@ -594,9 +594,12 @@ def _override_args(core, a):
         raise usage_error("rerun select with --override P:M@E using a provider, model, and valid effort")
     if core._opt_str(a, "phase"):
         raise usage_error("rerun select without --phase and --current to record a new dispatch override")
-    a._selection_override = (*parsed, reason.strip())
     if core._opt_str(a, "available") is None:
+        if (core._opt_str(a, "role") == "reviewer" or core._opt_str(a, "implementer")
+                or core._opt_bool(a, "final_review")):
+            raise usage_error("reviewer override requires --available; rerun select with the full discovered provider:model offers")
         a.available = f"{parsed[0]}:{parsed[1]}"
+    a._selection_override = (*parsed, reason.strip())
     if core._opt_str(a, "run_id") is None:
         a.run_id = "auto"
 
@@ -663,7 +666,15 @@ def _override_selection(core, a, ctx, baseline):
     suffix, stage = "", None
     if role == "reviewer":
         pick = reviewer._pick_reviewer(core, [candidate], (), author, floors[tier])
-        if not pick or (baseline.get("reviewer_stage") or 6) < pick[0]:
+        best_stage = baseline.get("reviewer_stage")
+        if best_stage is None:
+            eligible, _, _ = core.rank_candidates(
+                avail, ctx, floor=floors[tier], floors=floors, task_tier=tier, order="discovery",
+                fail_on_low=bool(a.fail_on_low), review_author=author,
+            )
+            best = reviewer._pick_reviewer(core, eligible, (), author, floors[tier])
+            best_stage = best[0] if best else None
+        if not pick or best_stage is None or best_stage < pick[0]:
             return reject("target would weaken reviewer independence")
         stage = pick[0]
         suffix = reviewer._reviewer_action_suffix(core, pick, author, False)

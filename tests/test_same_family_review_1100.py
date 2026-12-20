@@ -220,6 +220,23 @@ class Issue1100ReviewRoundAndLandCheck(ReceiptFixture, unittest.TestCase):
             lines.append(f"harnesses: {{t3: {{preferences: {{review: {{cross_family_high_risk: {json.dumps(harness_pref)}}}}}}}}}")
         Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
 
+    def test_reviewer_override_respects_high_risk_cross_family_policy(self):
+        for policy in (True, "strict"):
+            with self.subTest(policy=policy):
+                self.configure_target(f'- Repo-name: example\n- High risk: index.txt\n'
+                                      f'- Review-options: {{"cross_family_high_risk": {json.dumps(policy)}}}\n')
+                self.scope()
+                args = (
+                    "select", "--role", "reviewer", "--ref", self.ref,
+                    "--repo-dir", str(self.checkout), *self.range, "--complexity", "standard",
+                    "--risk", "high", "--implementer", "engine-a",
+                    "--override", "pool-a:engine-a@high", "--reason", "quota", "--now", self.NOW,
+                )
+                missing = self.cli(*args, rc=1)
+                self.assertIn("requires --available", missing)
+                offered = self.cli(*args, "--available", "pool-a:engine-a,pool-b:engine-b", rc=1)
+                self.assertIn("target is absent from eligible --available routes", offered)
+
     def test_gap4_review_round_and_land_check_accept_same_model_fresh_context(self):
         self.configure_target('- Repo-name: example\n- Review-options: {"cross_family_high_risk": true}\n')
         self._write_exhausted_other_family_assets()
