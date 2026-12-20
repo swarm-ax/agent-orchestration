@@ -60,7 +60,7 @@ export function computeGraphDepth(
     depth.set(id, parent.depth);
     const item = state[id];
     if (item && !needsOwner(item) && satisfied(parent.after, complete)) {
-      const status = item.fields.state?.value ?? "";
+      const status = item.fields.state?.value.trim() ?? "";
       if (isTerminal(status)) complete.add(id);
       else if (readyState.test(status)) eligible.add(id);
     }

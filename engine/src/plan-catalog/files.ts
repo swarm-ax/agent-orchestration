@@ -1,5 +1,6 @@
 import {
   closeSync,
+  fchmodSync,
   fsyncSync,
   lstatSync,
   mkdtempSync,
@@ -23,7 +24,7 @@ function stat(path: string) {
 }
 
 function fingerprint(info: FileStat): string {
-  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.mode].join(":");
 }
 
 export function readStable(
@@ -37,7 +38,7 @@ export function readStable(
   const after = stat(path);
   if (!after.isFile() || stamp !== fingerprint(after) || BigInt(bytes.length) !== before.size)
     throw new Error("Markdown changed while being read");
-  return { bytes, stamp, mode: Number(before.mode & 0o777n) };
+  return { bytes, stamp, mode: Number(before.mode & 0o7777n) };
 }
 
 export function replaceChecked(
@@ -49,7 +50,14 @@ export function replaceChecked(
   const temporary = mkdtempSync(join(dirname(path), ".orch-plan-"));
   const staged = join(temporary, "projection");
   try {
-    writeFileSync(staged, bytes, { mode: base.mode, flush: true });
+    const fd = openSync(staged, "wx", 0o600);
+    try {
+      writeFileSync(fd, bytes);
+      fchmodSync(fd, base.mode);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
     const current = readStable(path, readBytes);
     if (current.stamp !== base.stamp || !current.bytes.equals(base.bytes))
       throw new Error("Markdown changed before projection replace");

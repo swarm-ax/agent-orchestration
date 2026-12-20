@@ -102,15 +102,21 @@ export class PlanCatalog {
       .run(name, JSON.stringify(snapshot));
   }
 
-  #stage(name: string, delta?: PlanState): ProjectionStatus | undefined {
+  #stage(name: string, delta?: PlanState, resume = false): ProjectionStatus | undefined {
     const existing = this.#get(name);
     const known = existing?.digest ?? "";
     try {
-      if (existing?.rollback !== undefined) return deferred(known, "Markdown rollback is active");
+      if (existing?.rollback !== undefined && !resume)
+        return deferred(known, "Markdown rollback is active");
       const file = readStable(join(this.root, name), this.#readBytes);
+      const full = digest(file.bytes);
+      if (existing?.rollback !== undefined && full !== existing.rollback)
+        return deferred(
+          known,
+          "Markdown changed during rollback; reconcile before enabling structured mode",
+        );
       const table = readTable(file.bytes);
       const current = tableDigest(table);
-      const full = digest(file.bytes);
       const snapshot = existing ?? {
         state: importTable(table, nextClock("markdown-import", 0)),
         order: [...table.rows.keys()],
@@ -127,6 +133,7 @@ export class PlanCatalog {
       if (delta !== undefined) snapshot.state = mergePlanState(snapshot.state, delta);
       snapshot.order = [...new Set([...table.rows.keys(), ...Object.keys(snapshot.state).sort()])];
       snapshot.pending = prepare(snapshot, table, full);
+      delete snapshot.rollback;
       if (snapshot.pending.target === full) {
         snapshot.digest = snapshot.pending.digest;
         delete snapshot.pending;
@@ -163,9 +170,9 @@ export class PlanCatalog {
     return synced(snapshot.digest);
   }
 
-  #apply(name: string, delta?: PlanState): ProjectionStatus {
+  #apply(name: string, delta?: PlanState, resume = false): ProjectionStatus {
     try {
-      const staged = transaction(this.#db, () => this.#stage(name, delta));
+      const staged = transaction(this.#db, () => this.#stage(name, delta, resume));
       if (staged) return staged;
       return transaction(this.#db, () => {
         const snapshot = this.#get(name);
@@ -216,24 +223,6 @@ export class PlanCatalog {
   }
 
   resumeStructured(input: string): ProjectionStatus {
-    const name = fileName(input);
-    try {
-      const result = transaction(this.#db, () => {
-        const snapshot = this.#get(name);
-        if (snapshot?.rollback === undefined) return undefined;
-        const { bytes } = readStable(join(this.root, name), this.#readBytes);
-        if (digest(bytes) !== snapshot.rollback)
-          return deferred(
-            snapshot.digest,
-            "Markdown changed during rollback; reconcile before enabling structured mode",
-          );
-        delete snapshot.rollback;
-        this.#write(name, snapshot);
-        return undefined;
-      });
-      return result ?? this.sync(name);
-    } catch (error) {
-      return deferred(this.#get(name)?.digest ?? "", reasonOf(error));
-    }
+    return this.#apply(fileName(input), undefined, true);
   }
 }
