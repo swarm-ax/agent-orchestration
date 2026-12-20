@@ -100,6 +100,15 @@ void test("schema shows bound values, offers help and rejects unknown commands a
   assert.equal(run("ctx", "prune", "--dir", alias + "/").status, 2);
 });
 
+void test("existing plan commands and group help still reach the Python CLI", () => {
+  for (const action of [[], ["close"], ["reopen"]]) {
+    const help = output("plan", ...action, "--help");
+    assert.ok(help.includes("usage: orch.py plan"));
+    assert.ok(help.includes("{close,reopen}"));
+    assert.ok(help.includes("--note NOTE"));
+  }
+});
+
 function writePlan(root: string): string {
   const path = join(root, "example.md");
   writeFileSync(

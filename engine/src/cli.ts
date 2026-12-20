@@ -6,7 +6,11 @@ import { main } from "./main.ts";
 async function nodeMain(): Promise<number | undefined> {
   if (process.platform === "win32") return main();
   const [command, ...args] = process.argv.slice(2);
-  if (command === "ctx" || command === "schema" || command === "plan") {
+  if (
+    command === "ctx" ||
+    command === "schema" ||
+    (command === "plan" && (args[0] === "capsule" || args[0] === "compact"))
+  ) {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
