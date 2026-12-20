@@ -33,6 +33,8 @@ const MAX_CONTEXT_BYTES = 256 * 1024;
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
 const PRIVATE_MASK = 0o077;
+const STALE_LOCK_MS = 30_000;
+const MAX_LOCK_BYTES = 64;
 
 function errnoCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
@@ -113,20 +115,75 @@ function unlinkQuietly(path: string): void {
   }
 }
 
-function tryAcquireLock(target: string): string | null {
-  const lockPath = `${target}.lock`;
+function parseLockPid(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 10) return null;
+  for (let i = 0; i < trimmed.length; i++) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 48 || code > 57) return null;
+  }
+  const pid = Number(trimmed);
+  return Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff ? pid : null;
+}
+
+function isProcessAlive(pid: number): boolean {
   try {
-    const fd = openSync(
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return errnoCode(error) !== "ESRCH";
+  }
+}
+
+function isLockStale(lockPath: string): boolean {
+  const stat = lstatOrNull(lockPath);
+  if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return false;
+  let fd: number | undefined;
+  try {
+    fd = openSync(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const fstat = fstatSync(fd);
+    if (!fstat.isFile()) return false;
+    if (fstat.size <= MAX_LOCK_BYTES) {
+      const pid = parseLockPid(readFileSync(fd, "utf8"));
+      if (pid !== null) return !isProcessAlive(pid);
+    }
+    return Date.now() - fstat.mtimeMs > STALE_LOCK_MS;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function openLockExclusive(lockPath: string): string | null {
+  let fd: number | undefined;
+  try {
+    fd = openSync(
       lockPath,
       constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
       FILE_MODE,
     );
+    writeFileSync(fd, `${process.pid}\n`, "utf8");
     closeSync(fd);
+    fd = undefined;
     return lockPath;
   } catch (error) {
+    if (fd !== undefined) {
+      closeSync(fd);
+      unlinkQuietly(lockPath);
+    }
     if (errnoCode(error) === "EEXIST") return null;
     throw error;
   }
+}
+
+function tryAcquireLock(target: string): string | null {
+  const lockPath = `${target}.lock`;
+  const acquired = openLockExclusive(lockPath);
+  if (acquired !== null) return acquired;
+  if (!isLockStale(lockPath)) return null;
+  unlinkQuietly(lockPath);
+  return openLockExclusive(lockPath);
 }
 
 function withSessionLock<T>(target: string, fn: () => T): T {

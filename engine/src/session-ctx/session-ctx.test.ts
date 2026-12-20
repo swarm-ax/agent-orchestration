@@ -7,6 +7,7 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -174,6 +175,49 @@ void test("file-store persists atomically with 0700/0600 modes and isolates sess
   assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
   assert.equal(clearContext(storeDir, "sess-b"), true);
   assert.equal(clearContext(storeDir, "sess-b"), false);
+});
+
+function findDeadPid(): number {
+  for (let pid = 999_999; pid > 100_000; pid--) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return pid;
+    }
+  }
+  throw new Error("Could not find an unused PID");
+}
+
+void test("file-store recovers stale locks while preserving live and fresh locks", (t) => {
+  const root = makeTempDir(t);
+  const storeDir = join(root, "ctx");
+  const item = makeContext({ sessionId: "sess-stale", expiresAtMs: NOW + 1000 });
+  const path = bindContext(storeDir, item);
+  const lockPath = `${path}.lock`;
+  const past = new Date(Date.now() - 60_000);
+
+  writeFileSync(lockPath, `${process.pid}\n`, { mode: 0o600 });
+  utimesSync(lockPath, past, past);
+  assert.throws(() => bindContext(storeDir, item), SessionContextError);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 0);
+
+  writeFileSync(lockPath, `${findDeadPid()}\n`, { mode: 0o600 });
+  bindContext(storeDir, item);
+  assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
+  writeFileSync(lockPath, `${findDeadPid()}\n`, { mode: 0o600 });
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 1);
+  assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
+
+  bindContext(storeDir, item);
+  writeFileSync(lockPath, "", { mode: 0o600 });
+  assert.throws(() => bindContext(storeDir, item), SessionContextError);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 0);
+  utimesSync(lockPath, past, past);
+  bindContext(storeDir, item);
+  writeFileSync(lockPath, "", { mode: 0o600 });
+  utimesSync(lockPath, past, past);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 1);
+  assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
 });
 
 void test("file-store rejects symlinks, loose permissions, and mismatched sessionId", (t) => {
