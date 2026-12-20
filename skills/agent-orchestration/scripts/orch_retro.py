@@ -420,9 +420,10 @@ def _retro_dispatch(core, a, repo, ledger_path, now, cfg, events, policy, assets
 
 
 def _release_dispatch(core, a, path, now, ref, latest, reservations):
-    row = next((row for row in reversed(tuple(latest.values())) if row["ref"] == ref
-                and row.get("claim") == a.claim
-                and (not a.signature or row.get("signature") == a.signature)), None)
+    matches = (row for row in reversed(tuple(latest.values())) if row["ref"] == ref
+               and row.get("claim") == a.claim
+               and (not a.signature or row.get("signature") == a.signature))
+    row = max(matches, key=lambda row: reservations.active(core, row, now), default=None)
     if row is None:
         core._action("pass the reservation's --dispatch ref and its --claim if it has one")
         return 1

@@ -87,6 +87,32 @@ class ReservationCLI(RetroWorkspace):
         self.assertIn("action: dispatch fix-4 (reserved; 1/3 confirmed", self.dispatch("fix-4")[1])
         self.assertEqual(self.states().count(("fix-3", "confirmed")), 1)
 
+    def test_confirmed_fix_rebinds_after_the_cap_window(self):
+        self.assets.write_text("preferences: {dispatch: {verify: off}, retro: {max_groups_per_day: 1}}\n")
+        self.dispatch("fix-1")
+        self.select_fix("fix-1", "selection-first")
+        self.assertEqual(self.bind("fix-1", "selection-first")[0], 0)
+
+        later = "2026-11-22T09:00:00Z"
+        self.select_fix("fix-1", "selection-retry", now=later)
+        rc, out = self.bind("fix-1", "selection-retry", now=later)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.states(), [("fix-1", "reserved"), ("fix-1", "confirmed")])
+        self.assertIn("action: dispatch fix-2 (reserved; 0/1 confirmed", self.dispatch("fix-2", now=later)[1])
+
+    def test_release_without_signature_prefers_the_live_reservation(self):
+        first = ("--signature", "hold:land-check:review-cap")
+        second = ("--signature", "hold:land-check:checks-pending")
+        for signature in (first, second):
+            self.assertIn("action: dispatch fix-1", self.dispatch("fix-1", *signature)[1])
+            self.assertIn("released dispatch reservation", self.dispatch("fix-1", *signature, "--release")[1])
+        self.assertIn("action: dispatch fix-1", self.dispatch("fix-1", *first)[1])
+
+        rc, out = self.dispatch("fix-1", "--release")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.states()[-2:], [("fix-1", "reserved"), ("fix-1", "released")])
+        self.assertEqual(self.rows()[-1]["signature"], first[1])
+
     def test_expiry_includes_boundary_and_an_old_receipt_cannot_confirm_replacement(self):
         signature = ("--signature", "hold:land-check:review-cap")
         self.dispatch("fix-1", *signature, "--claim", "claim-one")

@@ -135,12 +135,12 @@ def _confirmation(core, a, assets, path, receipt, ref, now):
                                preserve=("repo_dir", "assets", "ledger"))
     if row is None:
         raise ValueError(f"hold dispatch; run {retry} to obtain a reservation, then select a fresh receipt")
+    if row["ref"] == ref_key and row["reservation_state"] == "confirmed":
+        return None
     if row["ref"] != ref_key and active(core, row, now):
         raise ValueError(f"hold dispatch; {row['ref']} owns this cause; run {retry} after its reservation ends")
     if row["ref"] != ref_key or not active(core, row, now):
         raise ValueError(f"hold dispatch; run {retry} to renew the reservation, then select a fresh receipt")
-    if row["reservation_state"] == "confirmed":
-        return None
     reservation_pos = next(pos for pos, entry in entries if entry is row)
     if receipt_pos < reservation_pos:
         next_command = core._orch_command(
