@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { test } from "node:test";
+
+import { buildReviewPack, runReviewSieve, type ReviewFile, type ReviewLine } from "./entry.ts";
+
+const scope = { base: "dfb8e275", head: "b51d27c" };
+
+function added(line: number, text: string): ReviewLine {
+  return { kind: "add", line, text };
+}
+
+function changed(path: string, ...lines: ReviewLine[]): ReviewFile {
+  return { path, hunks: [{ header: "@@ -1 +1 @@", lines }] };
+}
+
+void test("sieve passes clean and metadata-only changes and reports missing scope and diff", () => {
+  assert.deepEqual(
+    runReviewSieve({
+      ...scope,
+      files: [changed("src/worker.ts", added(1, "export const ready = true;"))],
+    }),
+    { pass: true, blockers: [], warnings: [] },
+  );
+  assert.equal(runReviewSieve({ ...scope, files: [{ path: "image.png" }] }).pass, true);
+  const result = runReviewSieve({ ...scope, base: " ", files: [] });
+  assert.equal(result.pass, false);
+  assert.deepEqual(
+    result.blockers.map(({ rule }) => rule),
+    ["missing-scope", "empty-diff"],
+  );
+});
+
+void test("sieve reports added conflict syntax and accepts Markdown setext underlines", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "docs/example.md",
+        added(4, "Heading"),
+        added(5, "======="),
+        { kind: "context", line: 10, text: "<<<<<<< HEAD" },
+        added(11, "======="),
+        added(13, ">>>>>>> feature"),
+        { kind: "delete", line: 20, text: "<<<<<<< HEAD" },
+      ),
+      changed("src/worker.ts", added(2, "<<<<<<< HEAD")),
+    ],
+  });
+  assert.equal(result.pass, false);
+  assert.deepEqual(
+    result.blockers.map(({ file, line, rule, severity }) => [file, line, rule, severity]),
+    [
+      ["docs/example.md", 11, "conflict-marker", "blocker"],
+      ["docs/example.md", 13, "conflict-marker", "blocker"],
+      ["src/worker.ts", 2, "conflict-marker", "blocker"],
+    ],
+  );
+});
+
+void test("sieve checks debug code in added production lines with exact locations", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/worker.ts",
+        { kind: "delete", line: 1, text: "debugger;" },
+        { kind: "context", line: 1, text: "debugger;" },
+        added(2, "if (waiting) debugger;"),
+        added(3, 'console.log("debug");'),
+        added(4, 'const help = "debugger;";'),
+        added(5, "// debugger;"),
+        added(6, "/*"),
+        added(7, "debugger;"),
+        added(8, "*/"),
+        added(9, 'console.log("report"); // review-sieve: allow-debug'),
+      ),
+      changed("service.py", added(7, "    breakpoint()"), added(8, "    pdb.set_trace()")),
+      changed("engine/src/cli.ts", added(4, 'console.log("Usage");')),
+      changed("engine/src/worker.test.ts", added(1, "debugger;")),
+      changed("src/__fixtures__/worker.ts", added(1, "debugger;")),
+      changed("docs/setup.md", added(4, "console.log('example');")),
+    ],
+  });
+  assert.equal(result.pass, false);
+  assert.deepEqual(
+    result.blockers.map(({ file, line, rule }) => [file, line, rule]),
+    [
+      ["src/worker.ts", 2, "debug-leftover"],
+      ["src/worker.ts", 3, "debug-leftover"],
+      ["service.py", 7, "debug-leftover"],
+      ["service.py", 8, "debug-leftover"],
+    ],
+  );
+});
+
+void test("sieve reports caller checks and runs extensions in order", () => {
+  const called: string[] = [];
+  const input = { ...scope, files: [{ path: "worker.ts" }] };
+  const result = runReviewSieve({
+    ...input,
+    mergeTreeConflicts: ["src/worker.ts"],
+    receiptPresent: false,
+    extraChecks: [
+      ({ head }) => {
+        called.push(head);
+        return [{ rule: "first", message: "First extension.", severity: "warning" }];
+      },
+      () => {
+        called.push("second");
+        return [{ rule: "second", message: "Second extension.", severity: "blocker" }];
+      },
+    ],
+  });
+  assert.deepEqual(called, [scope.head, "second"]);
+  assert.equal(result.pass, false);
+  assert.deepEqual(
+    result.blockers.map(({ rule }) => rule),
+    ["merge-tree-conflict", "receipt", "second"],
+  );
+  assert.deepEqual(
+    result.warnings.map(({ rule }) => rule),
+    ["first"],
+  );
+  assert.equal(
+    runReviewSieve({ ...input, receiptPresent: true, receiptError: "Invalid receipt." }).blockers[0]
+      ?.message,
+    "Invalid receipt.",
+  );
+});
+
+void test("pack partitions review files and preserves source and destination high-risk paths", () => {
+  const result = buildReviewPack({
+    ...scope,
+    highRiskGlobs: ["sensitive/**"],
+    files: [
+      { path: "src/worker.ts" },
+      { path: "src/worker.test.ts" },
+      { path: "docs/design.md" },
+      ...["package-lock.json", "Cargo.lock", "uv.lock", "yarn.lock"].map((path) => ({ path })),
+      changed("pnpm-lock.yaml", added(1, "lockfile contents")),
+      { path: "new.ts", previousPath: "old.ts", similarity: 100 },
+      { path: "edited.ts", previousPath: "old-edited.ts", similarity: 99 },
+      { path: "moved.yml", previousPath: ".github/workflows/check.yml", similarity: 100 },
+      { path: "tools/pinned-rules.json", previousPath: "rules.json", similarity: 100 },
+      { path: "packages/auth/uv.lock" },
+      { path: ".hidden/security/Cargo.lock" },
+      { path: "sensitive/pnpm-lock.yaml" },
+    ],
+  });
+  assert.deepEqual(
+    result.sections.tests.map(({ path }) => path),
+    ["src/worker.test.ts"],
+  );
+  assert.deepEqual(
+    result.sections.docs.map(({ path }) => path),
+    ["docs/design.md"],
+  );
+  assert.deepEqual(
+    result.sections.collapsed.map(({ reason }) => reason),
+    ["lockfile", "lockfile", "lockfile", "lockfile", "lockfile", "unchanged-rename"],
+  );
+  assert.deepEqual(
+    result.sections.production.filter(({ highRisk }) => highRisk).map(({ path }) => path),
+    [
+      "moved.yml",
+      "tools/pinned-rules.json",
+      "packages/auth/uv.lock",
+      ".hidden/security/Cargo.lock",
+      "sensitive/pnpm-lock.yaml",
+    ],
+  );
+  assert.ok(result.sections.collapsed.every((file) => !("hunks" in file)));
+  assert.equal(result.summary.production, 7);
+  assert.equal(result.summary.highRisk, 5);
+  assert.ok(result.markdown.includes('".github/workflows/check.yml" → "moved.yml"'));
+});
+
+void test("pack extracts bounded TypeScript and Python declarations from added and context lines", () => {
+  const result = buildReviewPack({
+    ...scope,
+    files: [
+      changed(
+        "worker.ts",
+        { kind: "context", line: 6, text: "export async function run() {" },
+        added(7, "type Work = string;"),
+        added(8, "interface Task {"),
+        { kind: "delete", line: 9, text: "class Retired {" },
+      ),
+      changed("worker.py", added(2, "async def run():"), added(5, "class Job:")),
+      changed(
+        "large.js",
+        ...Array.from({ length: 100 }, (_, index) =>
+          added(index + 1, "export const " + "x".repeat(300)),
+        ),
+      ),
+    ],
+  });
+  assert.deepEqual(result.skeleton.slice(0, 5), [
+    { file: "worker.ts", line: 6, declaration: "export async function run() {" },
+    { file: "worker.ts", line: 7, declaration: "type Work = string;" },
+    { file: "worker.ts", line: 8, declaration: "interface Task {" },
+    { file: "worker.py", line: 2, declaration: "async def run():" },
+    { file: "worker.py", line: 5, declaration: "class Job:" },
+  ]);
+  assert.equal(result.skeleton.length, 80);
+  assert.equal(result.skeleton[5]?.declaration.length, 180);
+});
+
+void test("pack tags Git range-diff entries and delta hunks and supplies review report headers", () => {
+  const result = buildReviewPack({
+    ...scope,
+    files: [],
+    rangeDiffLabels: { "15c2297": "F1" },
+    rangeDiffLines: [
+      "1:  15c2297 ! 1:  b51d27c Work",
+      "    @@ sample (new)",
+      "    -+old",
+      "    ++new",
+      "2:  1234567 = 2:  9876543 Unchanged",
+      "3:  ccccccc < -:  ------- Removed",
+      "    @@ removed",
+      "-:  ------- > 3:  aaaaaaa New",
+    ],
+  });
+  assert.deepEqual(result.coverage, [
+    { marker: "[FIX FOR F1]", revision: "b51d27c", hunks: ["@@ sample (new)"] },
+    { marker: "[UNCHANGED]", revision: "9876543", hunks: [] },
+    { marker: "[NEW]", revision: "aaaaaaa", hunks: [] },
+  ]);
+  assert.ok(result.markdown.includes("[FIX FOR F1] @@ sample (new)"));
+  assert.deepEqual(result.verdictTemplate.split("\n"), [
+    "VERDICT: clean|findings",
+    "FINDINGS: CLASS=COUNT ...",
+    "ITEMS: F1:<class>:<real|ci|contrived> ...",
+  ]);
+});
+
+void test("pack truncates complete UTF-8 rows without dropping high-risk names", () => {
+  const files = [
+    changed("普通.ts", added(1, "😀".repeat(300))),
+    { path: "security/秘密.ts", previousPath: "security/以前.ts", similarity: 100 },
+    { path: ".github/workflows/build.yml" },
+  ];
+  const input = { ...scope, files, maxBytes: 450 };
+  const pack = buildReviewPack(input);
+  assert.deepEqual(pack, buildReviewPack(input));
+  assert.ok(Buffer.byteLength(pack.markdown) <= input.maxBytes);
+  assert.ok(pack.markdown.includes("security/秘密.ts"));
+  assert.ok(pack.markdown.includes("security/以前.ts"));
+  assert.ok(pack.markdown.includes(".github/workflows/build.yml"));
+  assert.ok(!pack.markdown.includes("😀"));
+  assert.ok(pack.markdown.includes("Omitted "));
+  assert.ok(pack.markdown.endsWith("review pack rows.\n"));
+  const floor = buildReviewPack({ ...input, maxBytes: 0 });
+  assert.ok(floor.markdown.includes("security/秘密.ts"));
+  assert.ok(floor.markdown.includes("security/以前.ts"));
+  assert.ok(floor.markdown.includes(".github/workflows/build.yml"));
+  assert.ok(floor.markdown.includes("Omitted "));
+});
