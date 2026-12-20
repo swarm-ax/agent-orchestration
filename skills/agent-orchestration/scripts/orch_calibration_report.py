@@ -243,18 +243,7 @@ def _model_residuals(fit, module):
     return stats
 
 
-def models_history_report(core, a, assets_path):
-    path = core._opt_str(a, "ledger") or core.def_ledger(assets_path)
-    raw_now = core._opt_str(a, "now")
-    now = core.get_now() if raw_now is None else core._ts({"ts": raw_now}, require_offset=True)
-    if now is None:
-        core._action("pass an ISO timestamp with UTC offset for --now")
-        return 1
-    assets = core._assets_at(assets_path, validate="providers")
-    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, assets_path)
-    rows = core._sibling_module("orch_selection_history").ranking_rows(core, path)
-    module = core._sibling_module("orch_calibration")
-    fit = core._sibling_module("orch_calibration_cache").selection_fit(core, module, path, rows, catalog, assets, now)
+def model_lineage_lines(core, catalog, module, fit):
     residuals = _model_residuals(fit, module)
     models = sorted((m for m in catalog.get("models") or [] if isinstance(m, dict) and m.get("id")), key=lambda m: m["id"])
     lineage_lines, hint_lines = [], []
@@ -292,7 +281,4 @@ def models_history_report(core, a, assets_path):
                 f"near {core._shown(sid, 80)} ({score_s:g}, residual {delta:+.1%}, n={n}); "
                 f"non-binding, add replaces: {core._shown(sid, 80)} only if it supersedes it"
             )
-    for line in core._capped([*lineage_lines, *hint_lines]):
-        print(line)
-    print(f"ok: {len(models)} catalog model(s); {len(hint_lines)} sibling hint(s)")
-    return 0
+    return [*lineage_lines, *hint_lines]

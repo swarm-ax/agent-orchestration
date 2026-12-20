@@ -390,6 +390,11 @@ def _usage_history(core, a, ledger, role, last, assets_path):
 def history_cmd(core, a):
     core._begin(a)
     ap = core._opt_str(a, "assets") or core.def_assets()
+    if core._opt_bool(a, "models") and not core._opt_bool(a, "check"):
+        return core._sibling_module("orch_model_views").model_report(core, a, ap)
+    if core._opt_bool(a, "all") or core._opt_bool(a, "json"):
+        core._action("pass --models with --all or --json")
+        return 1
     try:
         assets = core._assets_at(ap)
         errors = list(core._provider_choice_errors(ap, assets))
@@ -406,8 +411,6 @@ def history_cmd(core, a):
     if core._opt_bool(a, "check"):
         core._action("pass --calibration with --check")
         return 1
-    if core._opt_bool(a, "models"):
-        return core._sibling_module("orch_calibration_report").models_history_report(core, a, ap)
     if core._opt_bool(a, "pacing"):
         pacing = core._sibling_module("orch_quota_pacing")
         return pacing.history_report(core, core._assets_at(ap, validate="providers"),

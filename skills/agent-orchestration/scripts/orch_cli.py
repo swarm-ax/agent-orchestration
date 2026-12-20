@@ -29,7 +29,7 @@ CLI_DESCRIPTION = """  orch.py check     [--available provider:model[,...]] [--c
   orch.py digest   --from codex --input FILE | --from t3 --run-id ID [--state-db FILE]
   orch.py export-sessions --from t3 --out FILE [--state-db FILE]
   orch.py usage     --from SOURCE (--run-id ID --role R [--input FILE] | --sessions DIR [--since ISO] | --input FILE) | orch.py runtime-evidence [options]
-  orch.py history   [--usage | --context | --gates [--since ISO] | --models] [--ref ITEM] [--last N] [--role implementer|reviewer|orchestrator [--by model,effort]] [--ledger F] [--assets F] [--catalog F]
+  orch.py history   [--usage | --context | --gates [--since ISO] | --models [--all] [--json] [--now ISO]] [--ref ITEM] [--last N] [--role implementer|reviewer|orchestrator [--by model,effort]] [--ledger F] [--assets F] [--catalog F]
   orch.py escalate  --role R --ref ITEM --current P:M@E --cause rework|findings|status --available ... (see escalate --help)
   orch.py exhaust   <provider> "<quota error message>" [--group G | --model M]
                     [--self --coordination 0|1|2 --available ... [--schedule ID] | --role orchestrator --coordination 0|1|2 --available ...
@@ -52,7 +52,7 @@ CLI_DESCRIPTION = """  orch.py check     [--available provider:model[,...]] [--c
   orch.py review-round --ref ITEM [--run-id ID --result RESULT --base SHA --head SHA --evidence RESULT | --self --run-id ID | --text-only]
   orch.py prod-check --target PATH_OR_HOST [--landed | --active-incident ID | --plan-exception] [--revision SHA] [--remote NAME] [--observation-until ISO]
   orch.py report    --event ID --kind update|ack|resource-release|no-reply [--conversation-language TAG]
-  orch.py board     [--mine THREAD] [--plans-dir DIR] [--publish F] [--json] [--repo DIR] [--assets F] [--now ISO]
+  orch.py board     [--models [--all]] [--mine THREAD] [--plans-dir DIR] [--publish F] [--json] [--repo DIR] [--assets F] [--now ISO]
 Exit codes (only the final `action:` line carries the decision):
   0  ok;  1  validation or invocation error
   2  no candidate meets the required tier (select / exhaust with selection args), no reviewer is usable, or no higher rung (escalate)
