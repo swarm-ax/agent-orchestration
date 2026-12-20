@@ -1,0 +1,41 @@
+{
+  "topology": {
+    "merge_base": "B",
+    "head": "H",
+    "target": "refs/remotes/origin/main"
+  },
+  "ref": "EX-936-bind",
+  "events": [
+    {
+      "event": "report",
+      "run": "r1",
+      "result": "clean",
+      "worktree": [
+        {"write": "index.txt", "content": "reviewed dirty\n"}
+      ],
+      "expect": {
+        "rc": 0,
+        "mode": "full, dirty tree",
+        "result": "clean",
+        "action": "review the committed range from a clean tree before landing"
+      }
+    },
+    {
+      "event": "commit",
+      "head": "H1",
+      "stage_all": true,
+      "expect": {
+        "rc": 0,
+        "action": "ok"
+      }
+    },
+    {
+      "event": "land-check",
+      "expect": {
+        "rc": 0,
+        "action": "land now",
+        "used": "r1"
+      }
+    }
+  ]
+}

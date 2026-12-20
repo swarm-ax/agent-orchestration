@@ -1,0 +1,89 @@
+{
+  "topology": {
+    "merge_base": "B",
+    "head": "H",
+    "target": "refs/remotes/origin/main",
+    "commits": {
+      "P": {"parent": "B", "policy": "- Repo-name: checkout\n"}
+    }
+  },
+  "ref": "EX-936-delta",
+  "initial_rows": [
+    {
+      "event": "review-round",
+      "repo": "checkout",
+      "ref": "EX-936-delta",
+      "run_id": "delta-1",
+      "role": "reviewer",
+      "base": "{B}",
+      "head": "{H}",
+      "delta_from": "{P}",
+      "dirty": false,
+      "result": "clean",
+      "provider": "pool-b",
+      "model": "engine-b",
+      "effort": "high",
+      "implementer": "engine-a",
+      "family": "family-b",
+      "author_family": "family-a",
+      "relation": "cross-family",
+      "evidence": ["checks:green"],
+      "exact_run": true,
+      "ts": "2026-11-20T21:00:00+00:00"
+    }
+  ],
+  "events": [
+    {
+      "event": "land-check",
+      "expect": {
+        "rc": 3,
+        "action": "hold landing"
+      }
+    },
+    {
+      "event": "commit",
+      "head": "H1",
+      "expect": {
+        "rc": 0,
+        "action": "ok"
+      }
+    },
+    {
+      "event": "report",
+      "run": "delta-2",
+      "result": "clean",
+      "args": ["--delta-from", "{H}"],
+      "expect": {
+        "rc": 1,
+        "action": "record the review of {H} first with clean-tree evidence on this base, or record a full review with orch.py review-round --repo-dir checkout --repo checkout --ref EX-936-delta --base {B} --head {H1} --catalog catalog.yaml --ledger ledger.jsonl --from-report \"$REVIEW_REPORT_FILE\" --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"",
+        "ledger_delta": []
+      }
+    },
+    {
+      "event": "land-check",
+      "expect": {
+        "rc": 3,
+        "action": "hold landing",
+        "text": "hold landing; re-review the full range {B}..{H1}"
+      }
+    },
+    {
+      "event": "report",
+      "run": "full-1",
+      "result": "clean",
+      "expect": {
+        "rc": 0,
+        "action": "review complete",
+        "mode": "full"
+      }
+    },
+    {
+      "event": "land-check",
+      "expect": {
+        "rc": 0,
+        "action": "land now",
+        "used": "full-1"
+      }
+    }
+  ]
+}

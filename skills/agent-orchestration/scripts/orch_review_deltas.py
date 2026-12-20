@@ -282,10 +282,30 @@ def _linear_delta(core, repo_dir, start, end):
             and all(len(commit) == 2 for commit in commits))
 
 
+def _has_full_coverage(rows, base, head, *, errors=(), verified_range_diffs=False):
+    covered = set()
+    for n, row in rows:
+        if n in errors or row.get("dirty") is not False or row.get("_implementer_run") or row.get("role") == "implementer":
+            continue
+        examined = row.get("base"), row.get("head")
+        if not examined[0] or not examined[1] or examined[0] == examined[1]:
+            continue
+        if any(key in row for key in ("scope", "old_base", "old_head")):
+            if (row.get("old_base"), row.get("old_head")) in covered or (
+                verified_range_diffs and covered and row.get("scope") in ("range-diff", "merge-resolution")
+            ):
+                covered.add(examined)
+        elif delta := row.get("delta_from"):
+            if (examined[0], delta) in covered:
+                covered.add(examined)
+        else:
+            covered.add(examined)
+    return (base, head) in covered
+
+
 def _has_delta_predecessor(rows, n, row, errors):
-    return any(m < n and m not in errors and prior.get("base") == row["base"]
-               and prior.get("head") == row["delta_from"] and prior.get("dirty") is False
-               for m, prior in rows)
+    earlier = [(m, prior) for m, prior in rows if m < n]
+    return _has_full_coverage(earlier, row["base"], row["delta_from"], errors=errors, verified_range_diffs=True)
 
 
 def _landing_delta_reviews(core, rows, matching, options, rebase_errors, *, record_delta=None, repo_dir=None,
