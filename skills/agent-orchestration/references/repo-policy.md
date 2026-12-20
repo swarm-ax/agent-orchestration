@@ -141,7 +141,7 @@ or times out. A process that detaches between snapshots can escape detection.
 
 ### Adapter contract
 
-- **GitHub**: use `--adapter github` with an authenticated `gh`, a canonical
+- **GitHub**: use `--adapter github` with authenticated `gh >= 2.48` (required for `gh api --paginate --slurp`), a canonical
   `HOST/OWNER/REPO#NUMBER`, and an effective review signal of `none`.
   Direct merge defaults to squash and can be set with `--merge-method`. GitHub.com fetch URLs can use SSH over `ssh.github.com:443`.
   The adapter reads the exact base ref at preflight and before merge. GitHub enforces the
