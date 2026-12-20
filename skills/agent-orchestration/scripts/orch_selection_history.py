@@ -20,6 +20,7 @@ _FIELDS = {
     "complete": ("outcome", "effective", "run_id", "provider", "model", "effort",
                  "complexity", "risk", "failure_class"),
     "friction": ("failure_class", "run_id"),
+    "failure": (),
     "stalled-tick": ("classification", "run_id"),
     # Outcome consumers own these payloads. Keep their evidence intact across schema additions.
     "select-receipt": None,
@@ -100,11 +101,20 @@ def _is_ranking_event(event):
     return isinstance(event, str) and (event in _FIELDS or event == "capacity-success")
 
 
+_CAPABILITY_FAILURE_FIELDS = ("event", "ts", "harness", "provider_instance", "provider", "effective",
+                              "field", "capability_field", "failure_class", "mismatches", "missing")
+
+
 def _compact(core, row):
     if not isinstance(row, dict) or not _is_ranking_event(event := row.get("event")):
         return None
     if event == "capacity-success" or (event == "select" and row.get("base") and row.get("role") == "reviewer"):
         return row
+    if event in ("failure", "friction") and any(key in row for key in ("field", "capability_field", "mismatches", "missing")):
+        if core._sibling_module("orch_capabilities").capability_failure(row):
+            return {key: row[key] for key in _CAPABILITY_FAILURE_FIELDS if key in row}
+    if event == "failure":
+        return None
     fields = _FIELDS[event]
     if fields is None:
         return row

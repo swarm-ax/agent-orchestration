@@ -621,8 +621,11 @@ def _run_command_body(a):
         except PauseStateError as exc:
             return _invalid_pause_state(exc)
     if a.cmd != "pause" and (bad := _expand_available(a)):
-        print(f"error: --available file {_show_entry(bad)}" + ("" if bad.endswith(")") else " is not readable"))
-        print(f"error: 1 problem(s); action: fix --available (comma-separated <provider>:<model-id> pairs, or @<readable file>) and rerun {a.cmd}")
+        flag = getattr(a, "available_file_flag", "--available")
+        print(f"error: {flag} file {_show_entry(bad)}" + ("" if bad.endswith(")") else " is not readable"))
+        expected = ("a readable discovery JSON file" if flag == "--previous-discovery"
+                    else "comma-separated <provider>:<model-id> pairs, or @<readable file>")
+        print(f"error: 1 problem(s); action: fix {flag} ({expected}) and rerun {a.cmd}")
         return 1
     _CURRENT_HARNESS = _harness_config().detect_harness(a.current_harness, os.environ,
                                                         getattr(a, "capabilities_discovery", False))

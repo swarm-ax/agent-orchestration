@@ -184,9 +184,10 @@ class LiveCapabilityTests(unittest.TestCase):
         )
 
     def cli(self, command, *args, want=0):
+        ledger_args = ("--ledger", str(self.ledger)) if command != "check" else ()
         result = run_in_process(
-            orch, ORCH, "--harness", "t3", command, *args,
-            "--ledger", str(self.ledger), "--now", START.isoformat(), cwd=self.root,
+            orch, ORCH, "--harness", "t3", command, *args, *ledger_args,
+            "--now", START.isoformat(), cwd=self.root,
             env={"AGENT_ORCHESTRATION_ASSETS": str(self.assets)},
         )
         self.assertEqual(result.returncode, want, result.stdout + result.stderr)
@@ -270,3 +271,94 @@ class LiveCapabilityTests(unittest.TestCase):
                 self.assertEqual(row.get("capability_field"), field)
                 self.assertEqual(row["failure_class"], failure_class)
                 self.assert_attributed(row)
+    def test_discovery_files(self):
+        for name, expected in (("t3", "pool-a:engine-a"), ("codex", "pool-a:engine-a")):
+            snapshot = FIXTURES / f"{name}.json"
+            with self.subTest(name=name):
+                self.assertEqual(self.cli("check", "--available", f"@{snapshot}"),
+                                 self.cli("check", "--available", expected + (",pool-b:engine-a" if name == "t3" else "")))
+        snapshot = self.root / "list.json"
+        snapshot.write_text('[{"id": "engine-a"}]', encoding="utf-8")
+        self.assertEqual(self.cli("check", "--available", f"@{snapshot}"),
+                         self.cli("check", "--available", "codex:engine-a"))
+
+    def test_check_reads_plain_text_pairs(self):
+        pairs = self.root / "pairs.txt"
+        pairs.write_text("# saved offers\npool-a:engine-a, pool-b:engine-b # comment\n", encoding="utf-8")
+        self.assertEqual(self.cli("check", "--available", f"@{pairs}"),
+                         self.cli("check", "--available", "pool-a:engine-a,pool-b:engine-b"))
+
+    def test_invalid_discovery_shapes_and_previous_file_errors(self):
+        snapshot = self.root / "discovery.json"
+        live = FIXTURES / "codex.json"
+        cases = (
+            ({}, "expected a discovery payload"),
+            ({"discovery": {"models": "wrong"}}, "expected a discovery payload"),
+            ({"providers": []}, "no provider that can run a child task"),
+            ({"providers": [{"id": "pool-a", "canRunChildTask": False, "models": ["engine-a"]}]},
+             "no provider that can run a child task"),
+        )
+        for payload, message in cases:
+            with self.subTest(payload=payload):
+                snapshot.write_text(json.dumps(payload), encoding="utf-8")
+                self.assertIn(message, self.cli("check", "--available", f"@{snapshot}", want=1))
+                output = self.cli("check", "--available", f"@{live}", "--previous-discovery", str(snapshot), want=1)
+                self.assertIn(message, output)
+                self.assertIn("action: fix --previous-discovery", output)
+        for source in (self.root / "missing.json", snapshot):
+            snapshot.write_text("{", encoding="utf-8")
+            output = self.cli("check", "--available", f"@{live}", "--previous-discovery", str(source), want=1)
+            self.assertIn(f"error: --previous-discovery file {source}", output)
+            self.assertIn("action: fix --previous-discovery", output)
+
+    def test_invalid_discovery_files(self):
+        snapshot = self.root / "invalid.json"
+        for raw in ("{", "false", "null", '"text"', "[1]"):
+            snapshot.write_text(raw, encoding="utf-8")
+            self.assertIn("fix --available", self.cli("check", "--available", f"@{snapshot}", want=1))
+        for path in ("@", f"@{self.root / 'missing.json'}"):
+            self.assertIn("fix --available", self.cli("check", "--available", path, want=1))
+
+    def test_discovery_drift(self):
+        previous = FIXTURES / "codex.json"
+        live = self.root / "live.json"
+        data = json.loads(previous.read_text())
+        data["discovery"]["result"]["data"][0]["supportedReasoningEfforts"] = [{"reasoningEffort": "low"}]
+        live.write_text(json.dumps(data), encoding="utf-8")
+        output = self.cli("check", "--available", f"@{live}", "--previous-discovery", str(previous))
+        self.assertIn("changed efforts: engine-a", output)
+        self.assertIn("high -> low", output)
+        self.assertEqual(self.cli("check", "--available", f"@{live}", "--previous-discovery", str(live)),
+                         self.cli("check", "--available", f"@{live}"))
+
+    def test_probe_quarantine(self):
+        plain = self.cli("probe")
+        self.assertEqual(self.cli("probe", "--capabilities"), plain)
+        rows = [check(i - 12, True) for i in range(10)] + [check(-1)]
+        self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        self.assertEqual(self.cli("probe"), plain)
+        output = self.cli("probe", "--capabilities")
+        self.assertIn("advisory: t3/pool-a executed_model quarantined", output)
+        self.assertIn("1/5 consecutive verified checks", output)
+
+    def test_select_quarantine(self):
+        args = ("--available", "pool-a:claude-opus-5-5", "--complexity", "standard", "--risk", "low")
+        plain = self.cli("select", *args)
+        for harness, provider in (("codex", "pool-a"), ("t3", "pool-b"), ("t3", "pool-a")):
+            rows = [check(i - 10, True, harness=harness, provider=provider,
+                          event="friction", failure_class="tool", capability_field="executed_model",
+                          component=orch._ledger.SKILL_COMPONENT) for i in range(10)]
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+            history = orch._sibling_module("orch_selection_history")
+            with patch.object(history, "ranking_rows", wraps=history.ranking_rows) as reads:
+                output = self.cli("select", *args)
+            self.assertTrue(reads.called)
+            self.assertFalse(any(call.kwargs.get("backlog") for call in reads.call_args_list))
+            self.assertFalse(Path(f"{self.ledger}.backlog-cache.json").exists())
+            advisory = [line for line in output.splitlines() if line.startswith("advisory: t3/pool-a")]
+            self.assertEqual(len(advisory), int((harness, provider) == ("t3", "pool-a")))
+            self.assertEqual(output.replace(advisory[0] + "\n", "") if advisory else output, plain)
+
+    def test_help_line_limits(self):
+        for command in ("check", "probe"):
+            self.assertLessEqual(len(self.cli(command, "--help").splitlines()), 25)
