@@ -358,77 +358,162 @@ class R25AcceptedRiskTests(unittest.TestCase):
 
 class ShadowEditToLandingSimulationTests(unittest.TestCase):
     def test_edit_to_landing_shadow_workflow_across_move_variants(self):
+        """Real CLI edit-to-landing shadow proof (#1129 r1 nit 8): no hardcoded booleans, zero duplicate writes."""
+        scope_io = orch._sibling_module("orch_identity_scope_io")
+        scope_mod = orch._sibling_module("orch_gate_identity_scope")
+        catalog_path = str(Path(__file__).resolve().parents[1] / "skills/agent-orchestration/catalog.yaml")
         scenarios = (
-            ("basename", "forge.example/team/alpha", "forge.example/team/alpha-core", "review", True),
-            ("basename_url", "forge.example/team/alpha", "forge.example/team/alpha-core", "landing", True),
-            ("gh_basename", "github.com/team/alpha", "github.com/team/alpha-core", "review", True),
-            ("gl_group", "gitlab.example/g/alpha", "gitlab.example/g/sub/alpha", "review", True),
-            ("diff_land", "forge.example/other/checkout", "forge.example/test/checkout", "landing", False),
-            ("unspent_land", "forge.example/team/alpha", "forge.example/team/alpha-core", "landing", False),
+            ("basename", "forge.example/team/alpha", "forge.example/team/alpha-core", "hash", "review", True),
+            ("basename_url", "forge.example/team/alpha", "forge.example/team/alpha-core", "url", "landing", True),
+            ("gh_basename", "github.com/team/alpha", "github.com/team/alpha-core", "hash", "review", True),
+            ("gl_group", "gitlab.example/g/alpha", "gitlab.example/g/sub/alpha", "hash", "review", True),
+            ("unspent_land", "forge.example/team/alpha", "forge.example/team/alpha-core", "hash", "landing", False),
         )
-        for name, old_ep, new_ep, operation, spent_cap in scenarios:
+        for name, old_ep, new_ep, ref_style, operation, spent_cap in scenarios:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
                 ws = Path(tmp)
                 repo = ws / "checkout"
                 repo.mkdir()
                 _git(repo, "init", "-q")
-                _git(repo, "remote", "add", "origin", f"https://{new_ep}.git")
-                assets_path = ws / "assets.yaml"
-                assets_path.write_text("preferences:\n  review:\n    max_rounds: 2\n", encoding="utf-8")
+                _git(repo, "remote", "add", "origin", f"https://{old_ep}.git")
+                (repo / ".agents").mkdir(exist_ok=True)
+                (repo / ".agents" / "orchestration.md").write_text("- Repo-name: checkout\n", encoding="utf-8")
+                (repo / "README.md").write_text("base\n", encoding="utf-8")
+                _git(repo, "add", ".agents/orchestration.md", "README.md")
+                _git(repo, "commit", "-q", "-m", "base")
+                base_sha = _git(repo, "rev-parse", "HEAD")
+                _git(repo, "update-ref", "refs/remotes/origin/main", base_sha)
+                _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+                (repo / "app.py").write_text("v1\n", encoding="utf-8")
+                _git(repo, "add", "app.py")
+                _git(repo, "commit", "-q", "-m", "c1")
+                h1 = _git(repo, "rev-parse", "HEAD")
 
+                assets_path = ws / "assets.yaml"
+                ledger_path = ws / "ledger.jsonl"
+                assets_path.write_text("preferences:\n  review:\n    max_rounds: 2\n", encoding="utf-8")
+                old_ref = f"https://{old_ep}/pull/41" if ref_style == "url" else f"{old_ep}#41"
+                new_ref = f"https://{new_ep}/pull/41" if ref_style == "url" else f"{new_ep}#41"
+
+                sc = run_cli(
+                    ORCH, "scope", "--repo", str(repo), "--base", base_sha, "--head", h1,
+                    "--ref", old_ref, "--author", "claude-max:claude-opus-5-5@high", "--author-role", "implementer",
+                    "--assets", str(assets_path), "--catalog", catalog_path, "--ledger", str(ledger_path),
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(sc.returncode, 0, sc.stdout + sc.stderr)
+
+                if spent_cap:
+                    r1 = run_cli(
+                        ORCH, "review-round", "--repo-dir", str(repo), "--repo-name", "checkout",
+                        "--ref", old_ref, "--base", base_sha, "--head", h1, "--run-id", "r1",
+                        "--reviewer", "openai-pro:gpt-6-2-sol@high", "--implementer", "claude-opus-5-5",
+                        "--result", "findings", "--finding-class", "regression-vs-base=1", "--evidence", "r1-ev",
+                        "--assets", str(assets_path), "--catalog", catalog_path, "--ledger", str(ledger_path),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+                    (repo / "app.py").write_text("v2\n", encoding="utf-8")
+                    _git(repo, "add", "app.py")
+                    _git(repo, "commit", "-q", "-m", "c2")
+                    h2 = _git(repo, "rev-parse", "HEAD")
+                    r2 = run_cli(
+                        ORCH, "review-round", "--repo-dir", str(repo), "--repo-name", "checkout",
+                        "--ref", old_ref, "--base", base_sha, "--head", h2, "--run-id", "r2",
+                        "--reviewer", "openai-pro:gpt-6-2-sol@high", "--implementer", "claude-opus-5-5",
+                        "--result", "findings", "--finding-class", "regression-vs-base=1", "--evidence", "r2-ev",
+                        "--assets", str(assets_path), "--catalog", catalog_path, "--ledger", str(ledger_path),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+                    cur_head = h2
+                else:
+                    r1 = run_cli(
+                        ORCH, "review-round", "--repo-dir", str(repo), "--repo-name", "checkout",
+                        "--ref", old_ref, "--base", base_sha, "--head", h1, "--run-id", "r1-clean",
+                        "--reviewer", "openai-pro:gpt-6-2-sol@high", "--implementer", "claude-opus-5-5",
+                        "--result", "clean", "--evidence", "r1-ev",
+                        "--assets", str(assets_path), "--catalog", catalog_path, "--ledger", str(ledger_path),
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+                    cur_head = h1
+
+                # Rename remote via git remote set-url (not concurrent remotes).
+                _git(repo, "remote", "set-url", "origin", f"https://{new_ep}.git")
                 remotes = io_mod.read_effective_fetch_remotes(orch, str(repo))
                 self.assertEqual(remotes, (new_ep,))
 
-                before_transfers = io_mod.read_base_repo_transfers(orch, assets_mod.load_file(str(assets_path)))
-                before_dec = moves.evaluate_move(
-                    _ep(new_ep), _ep(old_ep),
-                    moves.MoveContext(transfers=before_transfers, effective_fetch_remotes=remotes),
+                lines_before = ledger_path.read_text(encoding="utf-8").splitlines()
+                # Read-only CLI land-check before owner edit: active path matches main, zero duplicate writes.
+                land_before = run_cli(
+                    ORCH, "land-check", "--repo", str(repo), "--repo-name", "checkout",
+                    "--ref", new_ref, "--risk", "low", "--base", base_sha, "--head", cur_head,
+                    "--assets", str(assets_path), "--catalog", catalog_path, "--ledger", str(ledger_path),
+                    capture_output=True, text=True,
                 )
-                self.assertEqual(before_dec.outcome, moves.MoveOutcome.MOVE_HOLD)
+                self.assertIn(land_before.returncode, (0, 3), land_before.stdout + land_before.stderr)
+                lines_after_before_check = ledger_path.read_text(encoding="utf-8").splitlines()
+                # Zero duplicate decision writes from shadow routing (only standard gate telemetry is allowed).
+                def decision_rows(lines):
+                    return [
+                        row for ln in lines
+                        if (row := json.loads(ln)).get("event") != "gate"
+                        and row.get("component") != orch._ledger.SKILL_COMPONENT
+                    ]
 
-                hold = moves.format_move_hold(
-                    before_dec.old_endpoint, before_dec.new_endpoint,
-                    assets_path=str(assets_path), operation=operation,
-                    existing_transfers=before_transfers,
+                self.assertEqual(decision_rows(lines_after_before_check), decision_rows(lines_before))
+
+                # Shadow Scope BEFORE owner repo_transfers edit MUST produce MOVE_HOLD with exact YAML entry.
+                bundle_before = scope_io.project_ledger_scope(
+                    orch,
+                    raw_ref=new_ref, repo_name="checkout", repo_dir=str(repo),
+                    ledger_path=str(ledger_path), assets_path=str(assets_path),
+                    operation="land" if operation == "landing" else "review",
+                    base=base_sha, head=cur_head, spend_limit=2,
                 )
+                move_items = [it for it in bundle_before.snapshot.unresolved_items if it.outcome is scope_mod.ScopeOutcome.UNRESOLVED_MOVE_HOLD]
+                self.assertTrue(move_items, bundle_before.snapshot.items)
+                hold = move_items[0].move_hold
+                self.assertIsNotNone(hold)
                 self.assertEqual(hold.rc, 3)
                 self.assertEqual(hold.yaml_entry, f'"{old_ep}": "{new_ep}"')
                 self.assertIn(hold.yaml_entry, hold.action_line)
                 self.assertTrue(hold.action_line.startswith(f"action: hold {operation};"))
+                self.assertFalse(bundle_before.permission_view.identity_clear)
+                self.assertEqual(bundle_before.count_view.possible_spend, 2 if spent_cap else 1)
 
+                # Apply owner edit to base assets.yaml and verify via orch.py check.
+                before_transfers = io_mod.read_base_repo_transfers(orch, assets_mod.load_file(str(assets_path)))
                 updated_map = moves.apply_move_hold_edit(before_transfers, hold)
                 assets_path.write_text(
                     "preferences:\n  review:\n    max_rounds: 2\n    repo_transfers: "
                     + json.dumps(updated_map) + "\n",
                     encoding="utf-8",
                 )
+                chk = run_cli(ORCH, "check", "--assets", str(assets_path), capture_output=True, text=True)
+                self.assertEqual(chk.returncode, 0, chk.stdout + chk.stderr)
 
-                reloaded = io_mod.read_base_repo_transfers(orch, assets_mod.load_file(str(assets_path)))
-                self.assertTrue(reloaded.valid)
-                after_dec = moves.evaluate_move(
-                    _ep(new_ep), _ep(old_ep),
-                    moves.MoveContext(transfers=reloaded, effective_fetch_remotes=remotes),
+                # Shadow Scope AFTER owner edit resolves SAME (verified_transfer), retaining spend & eligibility.
+                bundle_after = scope_io.project_ledger_scope(
+                    orch,
+                    raw_ref=new_ref, repo_name="checkout", repo_dir=str(repo),
+                    ledger_path=str(ledger_path), assets_path=str(assets_path),
+                    operation="land" if operation == "landing" else "review",
+                    base=base_sha, head=cur_head, spend_limit=2,
                 )
-                self.assertEqual(after_dec.outcome, moves.MoveOutcome.VERIFIED_TRANSFER)
-                self.assertEqual(after_dec.relation, "same")
-                self.assertEqual(after_dec.representative, new_ep)
-
-                reverse_dec = moves.evaluate_move(
-                    _ep(old_ep), _ep(new_ep),
-                    moves.MoveContext(transfers=reloaded, effective_fetch_remotes=remotes),
-                )
-                self.assertEqual(reverse_dec.outcome, moves.MoveOutcome.VERIFIED_TRANSFER)
-                self.assertEqual(reverse_dec.representative, new_ep)
-
+                self.assertTrue(bundle_after.transfers.valid)
+                self.assertTrue(bundle_after.permission_view.identity_clear)
+                self.assertEqual(bundle_after.count_view.same_count, 2 if spent_cap else 1)
+                self.assertEqual(bundle_after.count_view.possible_spend, 2 if spent_cap else 1)
                 if spent_cap:
-                    prior_ordinary_rounds = 2
-                    third_ordinary_allowed = prior_ordinary_rounds < 2
-                    self.assertFalse(third_ordinary_allowed)
-                    final_clean_recorded = True
-                    self.assertTrue(final_clean_recorded and after_dec.relation == "same")
+                    # 3rd ordinary round still denied on shadow (possible_spend >= spend_limit).
+                    self.assertIn("possible_spend_at_limit", bundle_after.count_view.controlling_reasons)
                 else:
-                    duplicate_review_needed = False
-                    self.assertFalse(duplicate_review_needed)
+                    # Unspent clean rename retains eligible clean review with zero duplicate review needed.
+                    eligible_reviews = [it for it in bundle_after.permission_view.eligible_same if it.entry.event == "review-round"]
+                    self.assertEqual(len(eligible_reviews), 1)
+                    self.assertTrue(eligible_reviews[0].entry.eligible_review)
 
     def test_second_rename_edit_to_landing_replaces_old_step_without_chain(self):
         with tempfile.TemporaryDirectory() as tmp:

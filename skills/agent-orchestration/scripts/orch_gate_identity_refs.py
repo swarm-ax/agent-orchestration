@@ -297,6 +297,7 @@ class Change:
         self.source_observations = set()
         self.source_requests = {}
         self.source_history = {}
+        self._scope_state = None
         self.reported = False
         self._target = None
         self.admission = args.cmd in ("review-round", "scope", "land-check", "dispatch-check", "select", "escalate", "launch")
@@ -487,6 +488,11 @@ def shadow_match(row, admitted, reader, namespace, *, aliases=None, target=None)
     decoded, item = target or change.target(namespace)
     observation = (namespace, reader, decoded) if target is None else None
     prior = change.historical_key(row, observation=observation)
+    change.core._sibling_module("orch_identity_shadow_router").compare_row(
+        change, row, admitted, reader, namespace, aliases=aliases,
+        pre_derived_request=change.source_requests.get(namespace),
+        decoded_prior=prior,
+    )
     if prior and decoded and prior[1] in change.checkout_names and decoded[1] in change.checkout_names:
         aliases = {**(aliases or {}), prior[1]: decoded[1], decoded[1]: decoded[1]}
     answer = _compare_refs(change.core, prior, decoded, aliases)

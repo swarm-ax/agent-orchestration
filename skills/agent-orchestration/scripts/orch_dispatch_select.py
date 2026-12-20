@@ -531,6 +531,10 @@ def _selection_hold(core, a, gate, ref, history):
         role = core._opt_str(a, "role") or ("reviewer" if core._opt_str(a, "implementer") else DEFAULT_SELECT_ROLE)
         if role in cap.WORKERS or core._opt_bool(a, "final_review"):
             hold = cap.dispatch_hold(core, a, gate.path, core._assets_at(gate.ap), ref, role, entries=history[1]())
+            router = core._sibling_module("orch_identity_shadow_router")
+            sel_dir = core._opt_str(a, "repo_dir")
+            router.observe_decision(core, "select", active_allow=not hold, path=gate.path, ref=ref, repo_dir=sel_dir)
+            router.observe_gate_core(core, operation="select", active_allow=not hold, path=gate.path, ref=ref, repo_dir=sel_dir)
             if hold:
                 return hold
     # Row 2: a fresh target's High risk rules require an independent reviewer; stale targets only promote.

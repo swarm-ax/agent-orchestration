@@ -633,8 +633,14 @@ def escalate_cmd(core, a):
                               exclude_coordinator=role == "orchestrator")
     if isinstance(target, int):
         return target
+    router = core._sibling_module("orch_identity_shadow_router")
     review_repo, capped, cap_action = _review_cap_action(core, a, assets, ref, ledger_path, entries)
     if capped and role in ("implementer", "reviewer"):
+        eprefs = core._escalation_prefs(assets)
+        router.observe_escalation(
+            core, path=ledger_path, repo=review_repo, ref=core._clean_ref(ref), role=role,
+            active_done=0, cap=eprefs["max"], active_allow=False, repo_dir=core._opt_str(a, "repo"), capped=True,
+        )
         core._action(cap_action)
         return 3
     orch_ignored = ("implementer",) if hasattr(assets, "approval_context") else ("complexity", "risk", "implementer")
@@ -653,20 +659,38 @@ def escalate_cmd(core, a):
         except (OSError, UnicodeError, ValueError):
             core._action("restore ledger access before reading review findings")
             return 1
+    cap = oprefs["max_escalations"] if role == "orchestrator" else eprefs["max"]
     if cause == "findings" and findings < threshold:
+        router.observe_escalation(
+            core, path=ledger_path, repo=review_repo, ref=core._clean_ref(ref), role=role,
+            active_done=0, cap=cap, active_allow=True, repo_dir=core._opt_str(a, "repo"),
+        )
         core._action(f"no escalation (findings below threshold: {findings} < {threshold}); continue on {here}")
         return 0
-    cap = oprefs["max_escalations"] if role == "orchestrator" else eprefs["max"]
     ref = core._clean_ref(ref)
     if role == "implementer" and cause == "status" and not approved:
         if action := _status_handback_action(core, a, inputs, assets, ledger_path, now, ref):
+            router.observe_escalation(
+                core, path=ledger_path, repo=review_repo, ref=ref, role=role,
+                active_done=0, cap=cap, active_allow=True, repo_dir=core._opt_str(a, "repo"),
+            )
             core._action(action)
             return 0
     aliases = core._repo_aliases(assets)
     explicit_repo = _escalation_repo(core, a, aliases) if core._opt_str(a, "repo_name") else None
+    esc_repo = explicit_repo or review_repo
+    change = core._refs.current_change()
     done = sum(1 for _, e in core._ledger.backend(ledger_path).iter_entries()
-               if e.get("event") == "escalate" and isinstance(e.get("ref"), str) and core._clean_ref(e["ref"]) == ref and core._entry_role(e) == role
-               and (not explicit_repo or core._alias_repo(e.get("repo"), aliases) == explicit_repo))
+               if e.get("event") == "escalate" and isinstance(e.get("ref"), str) and core._entry_role(e) == role
+               and router.compare_row(
+                   change, e,
+                   core._clean_ref(e["ref"]) == ref and (not explicit_repo or core._alias_repo(e.get("repo"), aliases) == explicit_repo),
+                   "escalation", esc_repo, aliases=aliases,
+               ))
+    router.observe_escalation(
+        core, path=ledger_path, repo=esc_repo, ref=ref, role=role,
+        active_done=done, cap=cap, active_allow=(done < cap), repo_dir=core._opt_str(a, "repo"),
+    )
     if done >= cap:
         return _report_cap(core, a, ledger_path, now, role, ref, cap, review_repo, cap_action)
 

@@ -104,6 +104,8 @@ def _is_eligible_review_row(row: dict) -> bool:
         return False
     if row.get("result") != "clean":
         return False
+    if row.get("is_foreign_clean") is True or row.get("foreign_clean") is True:
+        return False
     return row.get("dirty") is not True and not _is_blocking_row(row)
 
 
@@ -180,9 +182,25 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
     head = row.get("head") if isinstance(row.get("head"), str) else None
     run_id = row.get("run_id") if isinstance(row.get("run_id"), str) else None
     worker_run = row.get("worker_run") if isinstance(row.get("worker_run"), str) else None
-    amendment_of = row.get("amendment_of") if isinstance(row.get("amendment_of"), str) else None
-    attempt_key = row.get("cycle") if isinstance(row.get("cycle"), str) else (
-        row.get("selection") if isinstance(row.get("selection"), str) else None
+    amendment_of = (
+        row.get("amendment_of") if isinstance(row.get("amendment_of"), str) and row.get("amendment_of") else (
+            row.get("amends") if isinstance(row.get("amends"), str) and row.get("amends") else None
+        )
+    )
+    parent_row_id = (
+        row.get("parent_digest") if isinstance(row.get("parent_digest"), str) and row.get("parent_digest") else (
+            row.get("parent_row_id") if isinstance(row.get("parent_row_id"), str) and row.get("parent_row_id") else amendment_of
+        )
+    )
+    parent_conflict = bool(row.get("parent_conflict"))
+    attempt_key = (
+        row.get("attempt_key") if isinstance(row.get("attempt_key"), str) and row.get("attempt_key") else (
+            row.get("cycle") if isinstance(row.get("cycle"), str) and row.get("cycle") else (
+                row.get("selection") if isinstance(row.get("selection"), str) and row.get("selection") else (
+                    row.get("attempt") if isinstance(row.get("attempt"), str) and row.get("attempt") else None
+                )
+            )
+        )
     )
     patch_id = row.get("patch_id") if isinstance(row.get("patch_id"), str) else None
     preserved_from = row.get("preserved_from") if isinstance(row.get("preserved_from"), str) else None
@@ -195,6 +213,24 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         proof = row["ref_identity"].get("proof")
         if isinstance(proof, dict) and isinstance(proof.get("fetch"), str):
             checkout_id = proof["fetch"]
+    has_pin = bool(
+        row.get("pin")
+        or row.get("pinned")
+        or (row.get("event") == "review-cap" and isinstance(row.get("base"), str) and isinstance(row.get("head"), str))
+    )
+    has_disputed_authorship = bool(row.get("disputed_authorship") or row.get("author_conflict"))
+    has_other_obligation = bool(row.get("obligation") or row.get("disappearing_obligation") or row.get("obligations"))
+    meta: dict[str, object] = {}
+    if row.get("dirty") is True:
+        meta["dirty"] = True
+    if row.get("is_foreign_clean") is True or row.get("foreign_clean") is True:
+        meta["is_foreign_clean"] = True
+    if row.get("exact_run") is True:
+        meta["exact_run"] = True
+    for field_name in ("role", "outcome", "effective", "ts", "worker"):
+        val = row.get(field_name)
+        if isinstance(val, str) and val:
+            meta[field_name] = val
 
     return scope_mod.ScopeEntry(
         row=derived,
@@ -211,17 +247,18 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         worker_run=worker_run,
         amendment_of=amendment_of,
         attempt_key=attempt_key,
-        parent_row_id=amendment_of,
+        parent_row_id=parent_row_id,
+        parent_conflict=parent_conflict,
         patch_id=patch_id,
         preserved_from=preserved_from,
         cap_decision=cap_decision,
         result=result,
         blocking=_is_blocking_row(row),
         eligible_review=_is_eligible_review_row(row),
-        has_pin=bool(row.get("pin") or row.get("pinned")),
-        has_disputed_authorship=bool(row.get("disputed_authorship")),
-        has_other_obligation=bool(row.get("obligation")),
-        metadata={"dirty": True} if row.get("dirty") is True else {},
+        has_pin=has_pin,
+        has_disputed_authorship=has_disputed_authorship,
+        has_other_obligation=has_other_obligation,
+        metadata=meta,
     )
 
 
@@ -232,6 +269,7 @@ def _gather_evidence_with_remotes(
     raw_assets,
     raw_rows: Sequence[dict],
     fetch_remotes: tuple[str, ...],
+    repo_name: str | None = None,
     base_tip: str | None = None,
     lineage_commits: frozenset[str] = frozenset(),
     scoped_relations: frozenset[tuple[str, str]] = frozenset(),
@@ -242,9 +280,25 @@ def _gather_evidence_with_remotes(
     assets = core._asset_view(raw_assets) if raw_assets is not None else {}
     aliases = core._repo_aliases(assets) if assets else {}
     commits = {sha for row in raw_rows for sha in loc_io.extract_row_commits(row)}
-    present = loc_io.batch_check_present_commits(repo_dir, commits) if repo_dir else frozenset()
+    present = loc_io.batch_check_present_commits(repo_dir, commits) if (repo_dir and commits) else frozenset()
     if repo_dir:
-        history = loc_io.read_committed_repo_name_history(core, repo_dir, base_tip=base_tip, aliases=aliases)
+        canon_req = core._alias_repo(repo_name, aliases) if isinstance(repo_name, str) and repo_name.strip() else None
+        needs_history = (canon_req is None) or any(
+            isinstance(r.get("repo"), str) and r["repo"].strip() and core._alias_repo(r["repo"], aliases) != canon_req
+            for r in raw_rows
+        )
+        if needs_history:
+            history = loc_io.read_committed_repo_name_history(core, repo_dir, base_tip=base_tip, aliases=aliases)
+        else:
+            current_auth = None
+            try:
+                raw_cur = core._project_options(repo_dir).get("Repo-name")
+                if isinstance(raw_cur, str) and raw_cur.strip():
+                    current_auth = core._alias_repo(core._repo_key(raw_cur), aliases)
+            except (core._policy_module.PolicyReadError, OSError, ValueError):
+                current_auth = None
+            committed = frozenset((current_auth,)) if current_auth else frozenset()
+            history = loc_io.CommittedRepoHistory(current_auth, committed, frozenset())
     else:
         history = loc_io.CommittedRepoHistory(None, frozenset(), frozenset())
     authoritative: list[str] = []
@@ -302,6 +356,8 @@ def project_ledger_scope(
     current_decisions: Mapping[str, str] | None = None,
     catalog: str = "catalog.yaml",
     load_corrections: bool = True,
+    preloaded_corrections: Mapping | None = None,
+    pre_derived_request=None,
 ) -> ScopeProjectionBundle:
     """Strictly read ledger + assets + git facts and project immutable shadow scope and views."""
     scope_mod = core._sibling_module("orch_gate_identity_scope")
@@ -333,25 +389,29 @@ def project_ledger_scope(
         indexed_rows = tuple(parsed_rows)
 
     corrections = {}
-    if load_corrections and indexed_rows:
+    if preloaded_corrections is not None:
+        corrections = preloaded_corrections
+    elif load_corrections and indexed_rows:
         stream_for_bindings = tuple((idx, row) for idx, (_, row) in enumerate(indexed_rows))
         corrections = core._sibling_module("orch_identity_corrections").bindings(
             core, stream_for_bindings, aliases=aliases,
         )
 
     eff_remotes = _normalize_fetch_remotes(core, repo_dir, fetch_remotes)
-    req_row = derive_request_row(
+    req_row = pre_derived_request if pre_derived_request is not None else derive_request_row(
         core, raw_ref, project=repo_name, fetch_remotes=eff_remotes,
         explicit_checkout=explicit_checkout, position=len(indexed_rows),
     )
+    skip_events = ("identity-correction", "gate", "usage", "quota-sample")
+    skill_component = core._ledger.SKILL_COMPONENT
     scope_entries = tuple(
         build_scope_entry(core, pos, row, corrections=corrections)
         for pos, row in indexed_rows
-        if row.get("event") != "identity-correction"
+        if row.get("event") not in skip_events and row.get("component") != skill_component
     )
     evidence = _gather_evidence_with_remotes(
         core, repo_dir, raw_assets=loaded_assets, raw_rows=[r for _, r in indexed_rows],
-        fetch_remotes=eff_remotes, base_tip=base_tip,
+        fetch_remotes=eff_remotes, repo_name=repo_name, base_tip=base_tip,
         lineage_commits=lineage_commits, scoped_relations=scoped_relations,
     )
     transfers = (

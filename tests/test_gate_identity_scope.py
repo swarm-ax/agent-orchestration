@@ -84,7 +84,8 @@ class ScopePurityAndZeroActiveRefTests(unittest.TestCase):
 
     def test_zero_active_admission_references(self):
         new_modules = ("orch_gate_identity_scope", "orch_gate_identity_views", "orch_identity_scope_io")
-        allowed_files = {f"{name}.py" for name in new_modules}
+        # In PR 4a (shadow routing), only the single shadow-routing adapter bridges active readers to Scope.
+        allowed_files = {f"{name}.py" for name in new_modules} | {"orch_identity_shadow_router.py"}
         for py_file in sorted(SCRIPTS.glob("*.py")):
             if py_file.name in allowed_files:
                 continue

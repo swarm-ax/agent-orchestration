@@ -40,6 +40,7 @@ def history(core, path, repo, ref, assets, entries=None):
                                defer_range_diff_validation=True)
     decision = next((row for _, row in reversed(scoped) if row.get("event") == "review-cap"), {})
     final = next((row for row in rounds if row.get("cap_decision") and core._runs.same(row.get("run_id"), decision.get("worker_run"))), {})
+    core._sibling_module("orch_identity_shadow_router").observe_rows(core, "cap", rounds, path=path, repo=repo, ref=ref)
     return rounds, decision, final
 
 
@@ -174,8 +175,13 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
 
     if final_flag and now is not None:
         with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
-            return check()
-    return check()
+            hold = check()
+    else:
+        hold = check()
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "dispatch_hold", active_allow=(hold is None), path=path, repo=repo, ref=ref, repo_dir=root,
+    )
+    return hold
 
 
 def redesign_rounds(core, path, assets, repo, ref):
@@ -247,6 +253,10 @@ def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
         rounds, decision, final = history(core, path, repo, ref, assets)
+        core._sibling_module("orch_identity_shadow_router").observe_decision(
+            core, "cap_decide", active_allow=bool(decision or ordinary_rounds(rounds, options) >= options["max_rounds"]),
+            path=path, repo=repo, ref=ref, repo_dir=root,
+        )
         ref = recorded_ref(rounds, decision, ref)
         count = ordinary_rounds(rounds, options)
         if not decision and count < options["max_rounds"]:
@@ -311,6 +321,11 @@ def _resume_regular_review(core, a, root, repo, ref, count, maximum):
 
 def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, names, aliases, options):
     rounds, decision, final = history(core, path, row["repo"], row["ref"], assets)
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "validate_new_round",
+        active_allow=(bool(decision) or ordinary_rounds(rounds, options) < options["max_rounds"]),
+        path=path, repo=row["repo"], ref=row["ref"], repo_dir=repo_dir,
+    )
     record_patch(core, repo_dir, row, rounds)
     if not decision:
         if ordinary_rounds(rounds, options) >= options["max_rounds"]:
@@ -468,7 +483,11 @@ def selected_review(core, path, aliases, row, final, root, a, assets, options, *
             core._usable_review_models(catalog, assets, offers, core.get_now(core._opt_str(a, "now")), floor=floor),
         )
     ids, blocked = update.exclusions(core, catalog, authors, required, options, core._project_options(root), families, usable_families=usable_families)
-    return reviewer["id"] not in ids and core.review_family(reviewer) not in blocked
+    ok = reviewer["id"] not in ids and core.review_family(reviewer) not in blocked
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "selected-review", active_allow=ok, path=path, repo=row["repo"], ref=row["ref"], repo_dir=root,
+    )
+    return ok
 
 
 def updated_range_action(core, a, root, repo, ref, final, base, head, *, required=False):
@@ -553,12 +572,26 @@ def _accepted_update(core, a, preflight, policy, rounds, final, base, head):
             policy.required, policy.options, explicit, families, core.review_family(author), usable_families=usable_families)
         if core._qualifying_review([row], [row], catalog, {"model": author["id"]}, core.review_family(author),
                                    same_family_range=(base, head) if same else None):
+            core._sibling_module("orch_identity_shadow_router").observe_decision(
+                core, "cap-update", active_allow=True, path=policy.ledger_path, repo=policy.repo, ref=policy.ref,
+                repo_dir=preflight.repo_dir,
+            )
             return row
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "cap-update", active_allow=False, path=policy.ledger_path, repo=policy.repo, ref=policy.ref,
+        repo_dir=preflight.repo_dir,
+    )
     return None
 
 
 def landing_recovery(core, a, preflight, policy, entries):
     rounds, decision, final = history(core, policy.ledger_path, policy.repo, policy.ref, policy.assets, entries)
+    router = core._sibling_module("orch_identity_shadow_router")
+    router.observe_decision(
+        core, "landing_recovery",
+        active_allow=(not decision and ordinary_rounds(rounds, policy.options) < policy.options["max_rounds"]),
+        path=policy.ledger_path, repo=policy.repo, ref=policy.ref, repo_dir=preflight.repo_dir,
+    )
     if not decision and ordinary_rounds(rounds, policy.options) < policy.options["max_rounds"]:
         return None, None, None
     ref = recorded_ref(rounds, decision, policy.ref)

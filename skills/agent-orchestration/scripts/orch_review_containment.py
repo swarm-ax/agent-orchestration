@@ -94,7 +94,11 @@ def inherited_findings(core, evidence, groups, findings, covers_range, full_revi
                                 and covers_range((row["base"], row["head"]), examined)):
                             continue
                     findings[n] = dict(row, _landing_target=target)
-    return [findings[n] for n in sorted(findings)]
+    result = [findings[n] for n in sorted(findings)]
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "containment", result, repo_dir=evidence.repo_dir,
+    )
+    return result
 
 
 def recovery_commands(core, a, repo_dir, repo, ref, rows, *, fix=False, current=None, verified=()):

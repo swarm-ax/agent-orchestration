@@ -132,6 +132,14 @@ def _landing_repo_identity(core, preflight: _LandingInputs):
     return name, "checkout Repo-name"
 
 
+def _observe_landing_repo(core, preflight: _LandingInputs, name, source):
+    core._sibling_module("orch_identity_shadow_router").observe_decision(
+        core, "landing_repo_identity", active_allow=bool(name), repo=name,
+        repo_dir=preflight.repo_dir, raw_assets=preflight.raw_assets, assets_path=preflight.assets_path,
+    )
+    return name, source
+
+
 def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
     gate, item, loaded = preflight.gate, preflight.item, preflight.loaded
     policy = loaded["parsed"]
@@ -151,14 +159,20 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
     if explicit is not None and not core._typed_process_field("Repo-name", explicit.strip()):
         return gate.hold("repo-name", "hold landing; pass a canonical repository name or alias with --repo-name")
     requested_repo = core._alias_repo(core._repo_key(explicit), aliases) if explicit else None
-    name, _ = _landing_repo_identity(core, preflight)
+    base_tip = preflight.prepared.state["base"] if preflight.prepared is not None else preflight.local_tip
+    core._sibling_module("orch_identity_shadow_router").configure_context(
+        core, operation="land", repo_dir=preflight.repo_dir, raw_assets=raw_assets,
+        assets_path=preflight.assets_path, base=core._opt_str(a, "base"), head=core._opt_str(a, "head"),
+        base_tip=base_tip, ledger_path=core._opt_str(a, "ledger") or core.def_ledger(preflight.assets_path),
+    )
+    name, src = _landing_repo_identity(core, preflight)
+    _observe_landing_repo(core, preflight, name, src)
     if requested_repo and not name:
         rc, inside = core._git(preflight.repo_dir, "rev-parse", "--is-inside-work-tree")
         if rc != 0 or inside.strip() != "true":
             return gate.hold("checkout-unreadable", "hold landing; pass a git checkout with --repo-dir")
         name = core._log_repo(None, aliases, preflight.repo_dir)
     expected_repo = core._alias_repo(name, aliases)
-    base_tip = preflight.prepared.state["base"] if preflight.prepared is not None else preflight.local_tip
     names = core._repo_identity.checkout_identity(core, preflight.repo_dir, base_tip=base_tip, aliases=aliases,
                                                    include_inferred=True)
     names.update([expected_repo] if expected_repo else [])
@@ -190,6 +204,10 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
             return gate.hold("association-policy", "hold landing; repair preferences.review.legacy_item_refs in assets.yaml")
         legacy_item = next((associations[owner_item.ref] for owner_item in by_label.values()
                             if owner_item.policy_key == item.policy_key), None)
+        core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
+            core, reader="legacy_item_refs", raw_assets=raw_assets, item=item, repo=repo,
+            aliases=aliases, consumer="approval_ref", active_valid=True, active_matched=bool(legacy_item),
+        )
         if legacy_item and legacy_item["repo"] != repo:
             return gate.hold("association-repo", "hold landing; use the ledger repository in the owner's legacy item association")
         if legacy_item:

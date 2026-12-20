@@ -233,7 +233,11 @@ def _reviewed_merge_sources(core, repo_dir, current, verified):
     """Follow verified merge edges back from the reviewed tree."""
     base, head = current
     edges = {}
-    for row in _clean_merge_reviews(verified):
+    clean = _clean_merge_reviews(verified)
+    core._sibling_module("orch_identity_shadow_router").observe_rows(
+        core, "merge_review", clean, require_same=True, repo_dir=repo_dir,
+    )
+    for row in clean:
         destination = row["base"], row["head"]
         edges.setdefault(destination, set()).add((row["old_base"], row["old_head"]))
     pending = [destination for destination in edges if destination[0] == base
