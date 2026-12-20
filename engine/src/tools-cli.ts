@@ -4,8 +4,17 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { pythonRegex } from "./parity/regex.ts";
-import { resolveTemplate, validateDag } from "./pipe/entry.ts";
-import type { DagObject } from "./pipe/entry.ts";
+import {
+  DEFAULT_MAX_BATCH_BYTES,
+  DEFAULT_MAX_BATCH_LINE_BYTES,
+  checkPipeKillSwitch,
+  executeBatch,
+  executePipe,
+  parseJsonlBatch,
+  resolveTemplate,
+  validateDag,
+  type DagObject,
+} from "./pipe/executor.ts";
 import { buildReviewPack, runReviewSieve } from "./review-pack/entry.ts";
 import {
   compareSemver,
@@ -38,9 +47,12 @@ const usage = {
     "Exits 1 on sieve blockers and 2 on invalid input.",
   ].join("\n"),
   pipe: [
-    "Usage: pipe <@post-impl|@batch-dispatch|@post-review|spec.json> --dry-run",
-    "            [--params JSON] [--idempotency-key KEY] [--max-output-bytes N] [--json]",
-    "Use --params with templates. --dry-run validates the DAG and prints its execution order.",
+    "Usage: pipe <@post-impl|@batch-dispatch|@post-review|spec.json> [--dry-run]",
+    "            [--params JSON] [--idempotency-key KEY] [--state-db PATH]",
+    "            [--max-output-bytes N] [--json]",
+    "       pipe batch [--file FILE] [--dry-run] [--idempotency-key KEY]",
+    "                  [--state-db PATH] [--max-line-bytes N] [--json]",
+    "Defaults: --max-line-bytes 65536, live execution enabled unless AO_PIPE=0.",
   ].join("\n"),
 };
 
@@ -217,7 +229,68 @@ function reviewPack(args: string[]): number {
   return sieve.pass ? 0 : 1;
 }
 
+function pipeBatch(args: string[]): number {
+  const { values } = parseArgs({
+    args,
+    options: {
+      ...common,
+      file: string,
+      "idempotency-key": string,
+      "state-db": string,
+      "max-line-bytes": string,
+      "dry-run": boolean,
+    },
+  });
+  if (values.help === true) {
+    console.log(usage.pipe);
+    return 0;
+  }
+  const { maxLineBytes } = integer("maxLineBytes", values["max-line-bytes"]);
+  if (maxLineBytes !== undefined && maxLineBytes < 1) {
+    throw new Error("--max-line-bytes expects a positive safe integer");
+  }
+  const input = values.file === undefined ? readBounded(0) : readFile(values.file, "--file");
+  const steps = parseJsonlBatch(input, {
+    maxInputBytes: DEFAULT_MAX_BATCH_BYTES,
+    maxLineBytes: maxLineBytes ?? DEFAULT_MAX_BATCH_LINE_BYTES,
+  });
+  const result = executeBatch(steps, {
+    ...(values["idempotency-key"] === undefined
+      ? {}
+      : { idempotencyKey: values["idempotency-key"] }),
+    ...(values["state-db"] === undefined ? {} : { stateDbPath: values["state-db"] }),
+    ...(values["dry-run"] === true ? { dryRun: true } : {}),
+  });
+  for (const item of result.results) console.log(JSON.stringify(item));
+  return result.exitCode;
+}
+
+function printDryRunPipe(
+  spec: ReturnType<typeof resolveTemplate>,
+  template: string | null,
+  idempotencyKey: string | undefined,
+  maxOutputBytes: number | undefined,
+  json: boolean,
+): number {
+  const steps = validateDag(spec).map(({ id, operation }) => ({ id, operation }));
+  const result = {
+    template,
+    maxIterations: spec.maxIterations ?? 16,
+    idempotencyKey,
+    steps,
+  };
+  const output = JSON.stringify(result, null, json ? undefined : 2);
+  if (
+    maxOutputBytes !== undefined &&
+    new TextEncoder().encode(output + "\n").length > maxOutputBytes
+  )
+    throw new Error("Increase --max-output-bytes to fit the complete dry-run plan");
+  console.log(output);
+  return 0;
+}
+
 function pipe(args: string[]): number {
+  if (args[0] === "batch") return pipeBatch(args.slice(1));
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
@@ -225,6 +298,7 @@ function pipe(args: string[]): number {
       ...common,
       params: string,
       "idempotency-key": string,
+      "state-db": string,
       "max-output-bytes": string,
       "dry-run": boolean,
     },
@@ -234,8 +308,6 @@ function pipe(args: string[]): number {
     return 0;
   }
   const target = operand(positionals, "<template or spec.json>");
-  if (values["dry-run"] !== true)
-    throw new Error("Pipeline execution is unavailable; rerun with --dry-run");
   const { maxOutputBytes } = integer("maxOutputBytes", values["max-output-bytes"]);
   const template = target.startsWith("@") ? target : null;
   if (template === null && values.params !== undefined)
@@ -247,21 +319,29 @@ function pipe(args: string[]): number {
     template === null
       ? readDagSpec(JSON.parse(readFile(target, "<spec.json>")))
       : resolveTemplate(template, params as DagObject);
-  const steps = validateDag(spec).map(({ id, operation }) => ({ id, operation }));
-  const result = {
-    template,
-    maxIterations: spec.maxIterations ?? 16,
-    idempotencyKey: values["idempotency-key"],
-    steps,
-  };
-  const output = JSON.stringify(result, null, values.json === true ? undefined : 2);
-  if (
-    maxOutputBytes !== undefined &&
-    new TextEncoder().encode(output + "\n").length > maxOutputBytes
-  )
-    throw new Error("Increase --max-output-bytes to fit the complete dry-run plan");
-  console.log(output);
-  return 0;
+  if (values["dry-run"] === true)
+    return printDryRunPipe(
+      spec,
+      template,
+      values["idempotency-key"],
+      maxOutputBytes,
+      values.json === true,
+    );
+  checkPipeKillSwitch();
+  if (template !== null) {
+    throw new Error(
+      `Template ${template} cannot run live (uses unmapped operations or fields); pass --dry-run or execute a spec.json / pipe batch with real orch.py commands`,
+    );
+  }
+  const result = executePipe(spec, {
+    ...(values["idempotency-key"] === undefined
+      ? {}
+      : { idempotencyKey: values["idempotency-key"] }),
+    ...(values["state-db"] === undefined ? {} : { stateDbPath: values["state-db"] }),
+    ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
+  });
+  console.log(JSON.stringify(result, null, values.json === true ? undefined : 2));
+  return result.exitCode;
 }
 
 export function runToolsCli(command: keyof typeof usage, args: string[]): number {

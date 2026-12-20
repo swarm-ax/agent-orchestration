@@ -160,7 +160,7 @@ void test("review-pack handles quoted paths and hunk lines that resemble file he
   assert.ok(result.stdout.includes("src/café.ts"));
 });
 
-void test("pipe prints the validated template order and refuses execution", (t) => {
+void test("pipe prints the validated template order in dry-run and supports batch dry-run", (t) => {
   const { write } = fixture(t);
   const run = capture(t);
   const result = run(
@@ -187,9 +187,41 @@ void test("pipe prints the validated template order and refuses execution", (t) 
     plan.steps.map(({ id }) => id),
     ["handback", "failure", "scope", "select", "pack"],
   );
-  const refused = run("pipe", "@post-impl");
-  assert.equal(refused.status, 2);
-  assert.ok(refused.stderr.includes("rerun with --dry-run"));
+  const batchFile = write(
+    "batch.jsonl",
+    '{"id":"s1","operation":"status"}\n{"id":"s2","operation":"check"}\n',
+  );
+  const dryBatch = run("pipe", "batch", "--file", batchFile, "--dry-run", "--json");
+  assert.equal(dryBatch.status, 0, dryBatch.stderr);
+  const batchLines = dryBatch.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { status: string });
+  assert.deepEqual(
+    batchLines.map((line) => line.status),
+    ["dry-run", "dry-run"],
+  );
+  const badBatch = write("bad.jsonl", "not-json\n");
+  assert.equal(run("pipe", "batch", "--file", badBatch, "--dry-run").status, 2);
+  for (const tmpl of ["@post-impl", "@batch-dispatch", "@post-review"]) {
+    const live = run(
+      "pipe",
+      tmpl,
+      ...(tmpl === "@batch-dispatch" ? ["--params", '{"items":[]}'] : []),
+    );
+    assert.equal(live.status, 2, live.stderr);
+    assert.ok(live.stderr.includes("cannot run live"), live.stderr);
+  }
+  const prevKill = process.env.AO_PIPE;
+  process.env.AO_PIPE = "0";
+  try {
+    const killed = run("pipe", "@post-impl");
+    assert.equal(killed.status, 2);
+    assert.ok(killed.stderr.includes("AO_PIPE=0"));
+  } finally {
+    if (prevKill === undefined) delete process.env.AO_PIPE;
+    else process.env.AO_PIPE = prevKill;
+  }
   assert.equal(run("pipe", "@post-impl", "--dry-run", "--max-output-bytes", "2").status, 2);
   const local = write(
     "local.json",
