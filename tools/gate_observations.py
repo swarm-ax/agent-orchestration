@@ -15,6 +15,10 @@ LEDGER_FIELDS = {
     ("ref_identity", "item_kind"): "Records the item classification inside an existing shadow identity.",
 }
 
+CAP_FRICTION_SIGNATURE = re.compile(r"hold:land-check(?:-[a-z0-9_-]+)?:review-cap")
+CAP_FRICTION_DETAIL = re.compile(r": reason=[a-z]+(?:-[a-z]+)* rounds=[0-9]+/[1-9][0-9]*")
+
+
 OUTPUT_FIELD = "shadow advisory output"
 SHADOW_ADVISORY = re.compile(
     r"advisory: [^\r\n]{1,160} "
@@ -24,8 +28,21 @@ SHADOW_ADVISORY = re.compile(
 )
 
 
+def cap_friction_note_change(before, after):
+    signature = before.get("signature")
+    if (before.get("event") != "friction" or not isinstance(signature, str)
+            or not CAP_FRICTION_SIGNATURE.fullmatch(signature) or after.get("signature") != signature):
+        return None
+    for bare, detailed, direction in ((before, after, "added"), (after, before, "removed")):
+        note = detailed["note"]
+        if (bare["note"] == signature and isinstance(note, str) and note.startswith(signature)
+                and CAP_FRICTION_DETAIL.fullmatch(note[len(signature):])):
+            return "review-cap friction note detail", direction
+    return None
+
+
 def ledger_row_changes(before, after, path=()):
-    """Return the presence changes, or None if any other part of the row changed."""
+    """Return recognized telemetry changes, or None if any other part of the row changed."""
     observations = set()
     for key in before.keys() | after.keys():
         field = (*path, key)
@@ -41,7 +58,10 @@ def ledger_row_changes(before, after, path=()):
                 return None
             observations.update(nested)
         elif json.dumps(left, sort_keys=True) != json.dumps(right, sort_keys=True):
-            return None
+            if not path and key == "note" and (change := cap_friction_note_change(before, after)):
+                observations.add(change)
+            else:
+                return None
     return observations
 
 

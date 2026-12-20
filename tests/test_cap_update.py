@@ -415,6 +415,10 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
     def test_extra_file_inside_merge(self):
         self.merge_update(False, evil=True)
         self.assert_redesign("review-check.txt")
+        signature = "hold:land-check:review-cap"
+        row = next(row for row in map(json.loads, self.ledger.read_text().splitlines())
+                   if row.get("signature") == signature)
+        self.assertEqual(row["note"], f"{signature}: reason=post-cap-patch-changed rounds=1/1")
 
     def test_empty_file_inside_merge(self):
         self.merge_update(False, scope=False)
