@@ -14,6 +14,10 @@ async function nodeMain(): Promise<number | undefined> {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
+  if (command === "reviewers") {
+    const { runReviewers } = await import("./tools-cli-reviewers.ts");
+    return runReviewers(args);
+  }
   if (command === "rule" || command === "review-pack" || command === "pipe") {
     const { runToolsCli } = await import("./tools-cli.ts");
     return runToolsCli(command, args);
