@@ -57,6 +57,7 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
   );
   const lines = frames(child.stdout);
   let settled = false;
+  let onExit: (() => void) | undefined;
   let resolveExit!: () => void;
   const exited = new Promise<void>((resolve) => {
     resolveExit = resolve;
@@ -67,15 +68,21 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
     exited,
     async send(frame: string) {
       if (worker.dead) throw new Error("Lane 2 worker stopped");
-      child.stdin.write(frame + "\n");
-      const nextLine = lines.next();
-      nextLine.catch(() => undefined);
-      const reply = await Promise.race([
-        nextLine,
-        exited.then(() => ({ done: true as const, value: undefined })),
-      ]);
-      if (reply.done === true) throw new Error("Lane 2 worker stopped");
-      return reply.value;
+      let rejectExit!: (error: Error) => void;
+      const exitGuard = new Promise<never>((_, reject) => {
+        rejectExit = reject;
+      });
+      onExit = () => rejectExit(new Error("Lane 2 worker stopped"));
+      try {
+        child.stdin.write(frame + "\n");
+        const nextLine = lines.next();
+        nextLine.catch(() => undefined);
+        const reply = await Promise.race([nextLine, exitGuard]);
+        if (reply.done === true) throw new Error("Lane 2 worker stopped");
+        return reply.value;
+      } finally {
+        onExit = undefined;
+      }
     },
     kill(signal: NodeJS.Signals) {
       worker.dead = true;
@@ -86,6 +93,9 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
     if (settled) return;
     settled = true;
     worker.dead = true;
+    const notify = onExit;
+    onExit = undefined;
+    notify?.();
     resolveExit();
   };
   child.stdin.on("error", () => worker.kill("SIGKILL"));
@@ -173,6 +183,10 @@ export class LanePool {
     const created = this.spawnWorker(this.durable);
     created.busy = true;
     this.workers.add(created);
+    void created.exited.finally(() => {
+      created.dead = true;
+      if (this.workers.delete(created)) this.drain();
+    });
     return created;
   }
 
@@ -186,9 +200,8 @@ export class LanePool {
     grace.unref();
     const wait = worker.exited.finally(() => {
       clearTimeout(grace);
-      this.workers.delete(worker);
       this.exiting.delete(wait);
-      this.drain();
+      if (this.workers.delete(worker)) this.drain();
     });
     this.exiting.add(wait);
   }

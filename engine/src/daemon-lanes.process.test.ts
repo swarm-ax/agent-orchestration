@@ -38,8 +38,6 @@ def handle(req):
     rid = req.get("id")
     if method not in ("query", "mutate"):
         res = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
-    elif cmd == "land-check" and method == "query":
-        res = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Use mutate for commands that can write state"}}
     elif cmd == "land-check":
         if "--ignore-sigterm" in argv:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -198,7 +196,33 @@ _implementation = type("I", (), {"command_dispatcher": staticmethod(_D)})()
   await waitAliveGone(event.child_pid);
 });
 
-await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked, enforces permissions, and preserves raw ids", async (t) => {
+await test("real bridge.py enforces query vs mutate permissions for land-check", async (t) => {
+  const { dir, start } = isolate(t);
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+  const denied = await remote(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 40,
+      method: "query",
+      params: {
+        command: "land-check",
+        argv: ["--ref", "PR-1", "--risk", "low", "--available", "codex:gpt-6.2-sol"],
+      },
+    }),
+    undefined,
+    10_000,
+  );
+  assert.ok(
+    (denied ?? "").includes("-32602") &&
+      (denied ?? "").includes("Use mutate for commands that can write state"),
+    denied,
+  );
+});
+
+await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked and preserves raw ids", async (t) => {
   const { dir, start } = setupFake(t);
   const ready = await startReadyServer(t);
   const child = start();
@@ -222,11 +246,6 @@ await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked, enforce
     (await remote('{"jsonrpc":"2.0","id":4,"method":"daemon.health"}')) ?? "{}",
   ) as { result: { lane2_workers: number } };
   assert.equal(healthAfterFast.result.lane2_workers, 0);
-
-  const deniedQuery = await remote(
-    '{"jsonrpc":"2.0","id":40,"method":"query","params":{"command":"land-check"}}',
-  );
-  assert.ok((deniedQuery ?? "").includes("-32602"), deniedQuery);
 
   const slowPromise = remote(
     JSON.stringify({
@@ -345,10 +364,38 @@ await test("SIGTERM-ignoring Lane 2 worker hits SIGKILL fallback without exceedi
     10_000,
   );
   const secondReady = await ready.next();
+  assert.throws(() => process.kill(firstReady.pid, 0), { code: "ESRCH" });
   assert.notEqual(secondReady.pid, firstReady.pid);
-  await waitAliveGone(firstReady.pid);
   assert.ok(((await firstPromise) ?? "").includes("Lane 2 request timed out"));
   assert.ok(((await secondPromise) ?? "").includes(`pid=${secondReady.pid}`));
+});
+
+await test("externally killed idle Lane 2 worker is evicted and replaced when maxWorkers is 1", async (t) => {
+  const { dir, start } = setupFake(t);
+  process.env.AO_LANE2_MAX_WORKERS = "1";
+  process.env.AO_LANE2_TIMEOUT_MS = "5000";
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+
+  const first = JSON.parse(
+    (await remote(
+      '{"jsonrpc":"2.0","id":31,"method":"mutate","params":{"command":"land-check"}}',
+    )) ?? "{}",
+  ) as { result?: { stdout?: string } };
+  assert.ok((first.result?.stdout ?? "").startsWith("pid="), JSON.stringify(first));
+  const idlePid = Number((first.result?.stdout ?? "").slice(4));
+  process.kill(idlePid, "SIGKILL");
+  await waitAliveGone(idlePid);
+
+  const second = JSON.parse(
+    (await remote(
+      '{"jsonrpc":"2.0","id":32,"method":"mutate","params":{"command":"land-check"}}',
+    )) ?? "{}",
+  ) as { result?: { stdout?: string } };
+  assert.ok((second.result?.stdout ?? "").startsWith("pid="), JSON.stringify(second));
+  const nextPid = Number((second.result?.stdout ?? "").slice(4));
+  assert.notEqual(nextPid, idlePid);
 });
 
 await test("saturation rejects malformed id, returns Server busy, and SIGTERM stops active Lane 2 worker and grandchild", async (t) => {

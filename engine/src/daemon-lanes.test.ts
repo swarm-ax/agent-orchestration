@@ -435,3 +435,37 @@ await test("LanePool rejects malformed ids even under saturation and handles not
   );
   assert.ok((await pool.dispatch(rpcLine(req8), req8)).includes("Server shutting down"));
 });
+
+await test("LanePool evicts an idle worker that exits externally when maxWorkers is 1", async () => {
+  const created: ReturnType<typeof fakeWorker>[] = [];
+  const pool = new LanePool({
+    maxWorkers: 1,
+    timeoutMs: 5000,
+    durable: false,
+    spawnWorker: () => {
+      const idx = created.length;
+      const fw = fakeWorker(
+        () =>
+          Promise.resolve(
+            `{"jsonrpc":"2.0","id":${idx + 1},"result":{"status":0,"stdout":"w${idx}","stderr":""}}`,
+          ),
+        idx,
+      );
+      created.push(fw);
+      return fw.worker;
+    },
+  });
+  const req1 = { jsonrpc: "2.0", id: 1, method: "mutate", params: { command: "board" } };
+  assert.ok((await pool.dispatch(rpcLine(req1), req1)).includes('"stdout":"w0"'));
+  assert.equal(pool.workerCount, 1);
+
+  created[0]?.markExited();
+  await flushMicrotasks();
+  assert.equal(pool.workerCount, 0);
+
+  const req2 = { jsonrpc: "2.0", id: 2, method: "mutate", params: { command: "board" } };
+  assert.ok((await pool.dispatch(rpcLine(req2), req2)).includes('"stdout":"w1"'));
+  assert.equal(created.length, 2);
+  assert.equal(pool.workerCount, 1);
+  await pool.close();
+});
