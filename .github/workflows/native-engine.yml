@@ -53,12 +53,34 @@ jobs:
             'engine/' \
             '.nvmrc' \
             'scripts/worktree-setup.sh' \
-            'skills/agent-orchestration/scripts/' \
             'skills/agent-orchestration/assets/' \
             'skills/agent-orchestration/catalog.yaml' \
-            'tests/' \
+            'skills/agent-orchestration/SKILL.md' \
+            'skills/agent-orchestration/scripts/' \
+            'tests/fixtures/' \
+            'tests/__init__.py' \
+            'tests/_engine_sandbox.py' \
+            'tests/_isolation.py' \
+            'tests/_orch_test_support.py' \
+            'tests/_output_contract.py' \
+            'tests/_projection_process.py' \
+            'tests/_target_fixture.py' \
+            'tests/harness_fixture_evidence.py' \
+            'tests/hold_actions.py' \
+            'tests/test_behaviour.py' \
+            'tests/test_command_api.py' \
+            'tests/test_engine_*' \
+            'tests/test_index_*' \
+            'tests/test_land_receipts.py' \
+            'tests/test_merge_update_226.py' \
+            'tests/test_output_contract.py' \
+            'tests/test_projection_*' \
+            'tests/test_retro_stack.py' \
+            'tests/test_review_shadow.py' \
             'tools/behaviour.py' \
-            'tools/performance.py'
+            'tools/performance.py' \
+            'tools/suite_weights.py' \
+            'tools/test_scratch.py'
           then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             echo 'No suite paths changed.'
