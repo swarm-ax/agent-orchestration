@@ -1,5 +1,14 @@
 # Orchestrator changelog
 
+## 0.125.0
+
+- Add engine CLI commands for compact rule lookup and version differences, review packs and sieve checks, and dry-run pipeline validation.
+- Persist REST ETag entries and runtime effort ceilings in the SQLite WAL state store.
+- Add standalone singleflight, conditional ETag caching, and fair-share request shaping.
+- Add standalone wakeup coalescing, ambient probe scheduling, and opt-in autopilot policy evaluators.
+- Record a full review that resolves earlier findings after a verified linear rebase. If the ranges cannot be paired, print one full-review or Git recovery action.
+- Isolate engine tooling test fixtures from parallel source scans.
+
 ## 0.124.0
 
 - Add standalone helpers to compile and look up compact rule cards and summarize changelog entries within a semantic version range.
