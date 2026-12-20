@@ -23,10 +23,13 @@ const keyValueSecret = pythonRegex(
 );
 const posixHomePath = pythonRegex(String.raw`/(?:home|Users)/[^/\s]+`);
 const windowsHomePath = pythonRegex(String.raw`[A-Za-z]:\\Users\\[^\\\s]+`);
-const posixRootPath = pythonRegex(String.raw`\A/(?:[^/\s]+/)*[^/\s]+\Z`);
-const windowsDrivePath = pythonRegex(String.raw`[A-Za-z]:\\[^\s]+`);
+const posixAbsolutePath = pythonRegex(String.raw`(?:^|[\s=:"',;(])/[^/\s]`);
+const windowsDrivePath = pythonRegex(String.raw`\b[A-Za-z]:[\\/]`);
+const windowsUncPath = pythonRegex(String.raw`\\\\[^\s\\]+\\[^\s\\]+`);
+const posixUncPath = pythonRegex(String.raw`(?:^|[\s="',;(])//[^\s/\\]+[/\\][^\s/\\]+`);
+const fileUrl = pythonRegex(String.raw`\bfile://`, "i");
 const isoTimestamp = pythonRegex(
-  String.raw`\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`,
+  String.raw`\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(?:Z|([+-])([0-9]{2}):([0-9]{2}))\Z`,
 );
 
 function replacePattern(value: string, pattern: RegExp, replacement: string): string {
@@ -62,18 +65,47 @@ export function isSensitiveIdentifier(value: string): boolean {
     urlQueryOrFragment.test(value) ||
     posixHomePath.test(value) ||
     windowsHomePath.test(value) ||
-    posixRootPath.test(value) ||
-    windowsDrivePath.test(value)
+    posixAbsolutePath.test(value) ||
+    windowsDrivePath.test(value) ||
+    windowsUncPath.test(value) ||
+    posixUncPath.test(value) ||
+    fileUrl.test(value)
   );
 }
 
-export function redactIdentifierHash(value: string): string {
+function redactIdentifierHash(value: string): string {
   const digest = createHash("sha256").update(value, "utf8").digest("hex").slice(0, 16);
   return `redacted:${digest}`;
 }
 
+export function normalizeSessionId(value: string): string {
+  if (isSensitiveIdentifier(value)) return redactIdentifierHash(value);
+  if (value.startsWith("redacted:") || value.startsWith("raw:")) return `raw:${value}`;
+  return value;
+}
+
 export function isValidIsoTimestamp(value: string): boolean {
-  return isoTimestamp.test(value) && !Number.isNaN(Date.parse(value));
+  const match = isoTimestamp.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  const offHour = match[8] !== undefined ? Number(match[8]) : 0;
+  const offMin = match[9] !== undefined ? Number(match[9]) : 0;
+  if (offHour > 23 || offMin > 59) return false;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return (
+    date.getUTCFullYear() === year &&
+    date.getUTCMonth() === month - 1 &&
+    date.getUTCDate() === day &&
+    !Number.isNaN(Date.parse(value))
+  );
 }
 
 export type LifecycleHarness = "claude" | "codex" | "generic";

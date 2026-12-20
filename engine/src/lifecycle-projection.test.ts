@@ -123,3 +123,24 @@ void test("orders timestamps by canonical instant rather than lexical text", () 
   assert.equal(projection.sessions[0].last_ts, "2026-12-19T10:00:00-05:00");
   assert.equal(projection.signatures[0]?.last_ts, "2026-12-19T10:00:00-05:00");
 });
+
+void test("separates raw redacted-prefixed IDs from derived sensitive session hashes", () => {
+  const sensitive = emit({
+    event: "session.start",
+    session_id: "ghp_1234567890abcdefghijklmnop",
+    ts: "2026-12-19T10:00:00Z",
+  });
+  const spoofedRaw = emit({
+    event: "session.stop",
+    session_id: sensitive.session_id,
+    ts: "2026-12-19T10:05:00Z",
+  });
+  const escapedRaw = emit({
+    event: "session.start",
+    session_id: spoofedRaw.session_id,
+    ts: "2026-12-19T10:06:00Z",
+  });
+  const projection = projectLifecycle([sensitive, spoofedRaw, escapedRaw]);
+  assert.equal(projection.session_count, 3);
+  assert.equal(new Set(projection.sessions.map((s) => s.session_id)).size, 3);
+});

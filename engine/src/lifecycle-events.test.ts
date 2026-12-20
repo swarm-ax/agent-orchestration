@@ -340,8 +340,28 @@ void test("rejects bidi controls in identifiers and strips them from reason", ()
   }
 });
 
-void test("supports Codex native command hooks via --harness codex and model field", () => {
-  const officialFixture = {
+void test("keeps Claude SessionStart with model on claude and supports --harness codex native hooks", () => {
+  const claudeStart = {
+    session_id: "claude-shared-1",
+    hook_event_name: "SessionStart",
+    model: "claude-sonnet-4",
+  };
+  const claudeStop = {
+    session_id: "claude-shared-1",
+    hook_event_name: "Stop",
+  };
+  const claudeProjected = handleLifecycleCliInput(
+    [JSON.stringify(claudeStart), JSON.stringify(claudeStop)].join("\n"),
+    ["--project"],
+    {},
+  );
+  assert.equal("session_count" in claudeProjected && claudeProjected.session_count, 1);
+  if ("session_count" in claudeProjected) {
+    assert.equal(claudeProjected.sessions[0]?.harness, "claude");
+    assert.equal(claudeProjected.sessions[0].state, "stopped");
+  }
+
+  const codexStart = {
     session_id: "codex-native-1",
     transcript_path: "/home/alice/.codex/transcript.jsonl",
     cwd: "/home/alice/repo",
@@ -349,13 +369,20 @@ void test("supports Codex native command hooks via --harness codex and model fie
     model: "gpt-5.4",
     source: "startup",
   };
-
-  const detected = receiveLifecycleHook(officialFixture, {});
-  assert.equal(detected.ok, true);
-  assert.equal(detected.event.harness, "codex");
-  assert.equal(detected.event.kind, "session.start");
-  assert.equal(detected.event.session_id, "codex-native-1");
-  assert.equal(detected.event.ignored_fields, 0);
+  const codexStop = {
+    session_id: "codex-native-1",
+    hook_event_name: "Stop",
+  };
+  const codexProjected = handleLifecycleCliInput(
+    [JSON.stringify(codexStart), JSON.stringify(codexStop)].join("\n"),
+    ["--project", "--harness", "codex"],
+    {},
+  );
+  assert.equal("session_count" in codexProjected && codexProjected.session_count, 1);
+  if ("session_count" in codexProjected) {
+    assert.equal(codexProjected.sessions[0]?.harness, "codex");
+    assert.equal(codexProjected.sessions[0].state, "stopped");
+  }
 
   const forced = receiveLifecycleHook(
     {
@@ -372,6 +399,64 @@ void test("supports Codex native command hooks via --harness codex and model fie
   assert.equal(forced.event.kind, "tool.failure");
   assert.equal(forced.event.tool, "shell");
   assert.equal(forced.event.reason, "command failed");
+});
+
+void test("protects POSIX spaced paths, Windows forward-slash paths, and UNC paths in identifiers", () => {
+  const pathSamples = [
+    "/opt/my app/secret",
+    "/var/log/my file.log",
+    "C:/Users/alice/private",
+    "D:/foo/bar",
+    String.raw`\\server\share\secret`,
+    "//server/share/secret",
+  ];
+  for (const rawPath of pathSamples) {
+    const asSession = receiveLifecycleHook({ event: "session.start", session_id: rawPath }, {});
+    assert.equal(asSession.ok, true);
+    assert.equal(asSession.event.session_id.startsWith("redacted:"), true);
+    assert.equal(asSession.event.session_id.includes(rawPath), false);
+
+    const asTool = receiveLifecycleHook(
+      { event: "tool.failure", session_id: "s-1", tool: rawPath },
+      {},
+    );
+    assert.equal(asTool.ok, false);
+    assert.equal(asTool.status, "fallback");
+    assert.equal(asTool.reason.includes(rawPath), false);
+  }
+});
+
+void test("rejects impossible calendar dates and accepts valid leap dates", () => {
+  for (const badTs of ["2026-02-29T12:00:00Z", "2026-04-31T12:00:00-05:00"]) {
+    const res = receiveLifecycleHook({ event: "session.start", session_id: "d-1", ts: badTs }, {});
+    assert.equal(res.ok, false);
+    assert.equal(res.status, "fallback");
+  }
+  const leap = receiveLifecycleHook(
+    { event: "session.start", session_id: "d-1", ts: "2024-02-29T12:00:00Z" },
+    {},
+  );
+  assert.equal(leap.ok, true);
+  assert.equal(leap.event.ts, "2024-02-29T12:00:00Z");
+});
+
+void test("preserves legacy Codex message->reason->error priority while validating aliases", () => {
+  const res = receiveLifecycleHook(
+    {
+      type: "tool_call_failed",
+      thread_id: "thr-prio",
+      call_name: "shell",
+      tool: "fallback-tool",
+      message: "msg-first",
+      reason: "reason-second",
+      error: "error-third",
+    },
+    {},
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.event.harness, "codex");
+  assert.equal(res.event.tool, "shell");
+  assert.equal(res.event.reason, "msg-first");
 });
 
 void test("rejects wrong types in recognized optional fields while tolerating unknown keys", () => {

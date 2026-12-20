@@ -7,8 +7,8 @@ import {
   isSensitiveIdentifier,
   isValidIsoTimestamp,
   knownKeysByHarness,
+  normalizeSessionId,
   normalizeSignaturePart,
-  redactIdentifierHash,
   sanitizeText,
 } from "./lifecycle-sanitize.ts";
 import type { LifecycleHarness, LifecycleKind } from "./lifecycle-sanitize.ts";
@@ -131,9 +131,7 @@ function detectHarness(
 ): LifecycleHarness {
   if (override !== undefined) return override;
   if (typeof payload.type === "string" || typeof payload.thread_id === "string") return "codex";
-  if (typeof payload.hook_event_name === "string") {
-    return typeof payload.model === "string" ? "codex" : "claude";
-  }
+  if (typeof payload.hook_event_name === "string") return "claude";
   return "generic";
 }
 
@@ -167,6 +165,10 @@ function extractRawFields(
   payload: Record<string, unknown>,
   harness: LifecycleHarness,
 ): FieldResult<RawFields> {
+  const hasNativeEvent =
+    Object.hasOwn(payload, "hook_event_name") &&
+    payload.hook_event_name !== undefined &&
+    payload.hook_event_name !== null;
   const keys =
     harness === "claude"
       ? {
@@ -176,12 +178,19 @@ function extractRawFields(
           reasonKeys: ["error", "reason", "trigger"],
         }
       : harness === "codex"
-        ? {
-            eventName: payload.hook_event_name ?? payload.type ?? payload.event,
-            sessionId: payload.thread_id ?? payload.session_id,
-            toolKeys: ["tool_name", "call_name", "tool"],
-            reasonKeys: ["error", "reason", "message", "trigger"],
-          }
+        ? hasNativeEvent
+          ? {
+              eventName: payload.hook_event_name,
+              sessionId: payload.session_id ?? payload.thread_id,
+              toolKeys: ["tool_name", "call_name", "tool"],
+              reasonKeys: ["error", "reason", "message", "trigger"],
+            }
+          : {
+              eventName: payload.type ?? payload.event,
+              sessionId: payload.thread_id ?? payload.session_id,
+              toolKeys: ["call_name", "tool"],
+              reasonKeys: ["message", "reason", "error"],
+            }
         : {
             eventName: payload.event ?? payload.kind,
             sessionId: payload.session_id ?? payload.session ?? payload.run_id,
@@ -245,9 +254,7 @@ export function receiveLifecycleHook(
 
   const rawSession = validateIdentifier(fields.sessionId, "session_id");
   if (!rawSession.ok) return fallbackResult("fallback", rawSession.reason, snapshotPath);
-  const sessionId = isSensitiveIdentifier(rawSession.value)
-    ? redactIdentifierHash(rawSession.value)
-    : rawSession.value;
+  const sessionId = normalizeSessionId(rawSession.value);
 
   let tool: string | null = null;
   if (fields.tool !== undefined) {
