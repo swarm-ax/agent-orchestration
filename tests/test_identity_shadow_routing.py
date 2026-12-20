@@ -205,6 +205,20 @@ class SingleSnapshotAndFailSafeTests(unittest.TestCase):
             non_gate_before = [r for r in rows_before if '"event": "gate"' not in r and '"event":"gate"' not in r]
             non_gate_after = [r for r in rows_after if '"event": "gate"' not in r and '"event":"gate"' not in r]
             self.assertEqual(non_gate_after, non_gate_before)
+            admission = orch._sibling_module("orch_identity_admission")
+            with orch._ledger.command_settings(orch, args), orch._refs.change_input(orch, args):
+                prior = router.ensure_bundle(orch, path=str(ledger), repo="checkout")
+                admission.validate_effect(orch)
+                self.assertIs(prior, router.ensure_bundle(orch))
+                assets.write_text("preferences: {review: {max_rounds: 1}}\n")
+                with self.assertRaisesRegex(ValueError, "identity evidence changed"):
+                    admission.validate_effect(orch)
+                self.assertEqual(router.ensure_bundle(orch).count_view.spend_limit, 1)
+                _git(repo, "remote", "set-url", "origin", "https://forge.example/new/checkout.git")
+                with self.assertRaisesRegex(ValueError, "identity evidence changed"):
+                    admission.validate_effect(orch)
+                self.assertNotEqual(prior.fetch_remotes, router.ensure_bundle(orch).fetch_remotes)
+                self.assertEqual(ledger.read_text().splitlines(), rows_after)
 
     def test_shadow_observer_failure_never_crashes_active_command_and_records_closed_diagnostic(self):
         with tempfile.TemporaryDirectory() as tmp:

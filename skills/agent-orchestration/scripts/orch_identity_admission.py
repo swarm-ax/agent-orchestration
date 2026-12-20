@@ -79,7 +79,8 @@ def decide_admission(core, *, repo, path, reader):
     verb = "landing" if landing else "review"
     if bundle is None:
         try:
-            core._sibling_module("orch_identity_scope_io").read_scope_rows(core, path)
+            for _ in core._ledger.backend(path).iter_entries(strict=True, validate=True):
+                pass
         except (ValueError, OSError) as error:
             return f"hold {verb}; restore access to the review ledger and repeat the command ({error})"
         return f"hold {verb}; restore access to the review ledger and repeat the command"
@@ -243,9 +244,12 @@ def validate_effect(core, *, live=None):
     policy = state.effects["policy"]
     router.configure_context(core, force_refresh=True)
     updated = router.ensure_bundle(core, reader=before.snapshot.reader, path=path, repo=request.project, repo_dir=root, assets_path=assets)
+
     def evidence(snapshot):
-        return tuple((it.entry.digest, it.outcome, it.denial_only) for it in snapshot.candidates
-                     if it.entry.event in ("implementation", "review-round", "review-cap", "identity-correction"))
+        return tuple((it.entry.digest, it.outcome, it.denial_only, it.entry.metadata.get("correction"))
+                     for it in snapshot.candidates if it.entry.event in (
+                         "implementation", "review-round", "review-cap", "self-review", "select", "complete", "select-receipt",
+                     ))
 
     if (drift or not updated or current[1][1:] != original[1][1:] or policy != state.effects["policy"]
             or evidence(before.snapshot) != evidence(updated.snapshot)
