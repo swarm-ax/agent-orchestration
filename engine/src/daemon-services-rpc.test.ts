@@ -182,6 +182,7 @@ void test("autopilot returns advisory decisions without invoking the forge", asy
     blockingFindings: 0,
     followUpFindings: 0,
     ciGreen: true,
+    crossFamilyVerified: true,
     policyAuthorized: true,
     scopeChanged: false,
     mergeConflicts: false,

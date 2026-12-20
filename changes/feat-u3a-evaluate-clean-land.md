@@ -1,4 +1,4 @@
 ---
 bump: patch
 ---
-Refine `evaluateCleanLand` to allow non-negative integer `followUpFindings`, allow pending CI when `mergeQueueMode` is `"in-queue"` with no failing checks, and require `crossFamilyVerified: true` (#620).
+- Refine `evaluateCleanLand` to accept non-negative follow-up counts and in-queue pending CI checks while failing closed on missing cross-family verification and failing/unknown CI (#620).
