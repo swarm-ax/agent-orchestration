@@ -1,0 +1,19 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-7",
+  "max_rounds": 1,
+  "post_cap_fix_review": "once",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1"}},
+    {"event": "cap", "expect": {"rc": 0, "decision": "final-review", "cycle": "{cycle-1}", "candidate": "ORIGINAL", "review_writes": ["review-cap"]}},
+    {"event": "rebase", "base": "B1", "head": "R", "expect": {"rc": 0}},
+    {"event": "cap", "expect": {"rc": 0, "decision": "final-review", "cycle": "{cycle-1}", "candidate": "ORIGINAL", "review_writes": ["review-cap"]}},
+    {"event": "commit", "head": "H1", "expect": {"rc": 0, "range": "{B1}..{H1}"}},
+    {"event": "cap", "expect": {"rc": 0, "cycle": "{cycle-1}", "candidate": "FIX", "review_writes": ["review-cap"]}},
+    {"event": "rebase", "base": "B2", "head": "R2", "expect": {"rc": 0}},
+    {"event": "cap", "expect": {"rc": 0, "cycle": "{cycle-1}", "candidate": "FIX", "review_writes": ["review-cap"]}},
+    {"event": "commit", "head": "H2", "expect": {"rc": 0}},
+    {"event": "cap", "expect": {"rc": 1, "close_and_redesign": true, "review_writes": []}}
+  ]
+}

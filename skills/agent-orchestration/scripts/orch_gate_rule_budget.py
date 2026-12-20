@@ -1,6 +1,7 @@
 """Pure review budget rules."""
 
 from dataclasses import replace
+from itertools import groupby
 from types import MappingProxyType
 
 import orch_gate_contract as c
@@ -83,6 +84,11 @@ def transition_cap(facts: c.CapFacts, intent: c.CapIntent) -> c.CapResult:
             stored = _active_cap_binding(facts)
             if not isinstance(evidence, c.CapBinding) or evidence.reservation != active:
                 return rejected
+            if facts.witness.run in (evidence.worker, evidence.selection):  # run-identity-exempt: immutable canonical keys
+                return rejected
+            if any(old.reservation != active and (old.worker == evidence.worker or
+                   (old.selection is not None and old.selection == evidence.selection)) for old in facts.bindings):
+                return rejected
             if stored is not None and stored != evidence:
                 return rejected
             return replace(facts, phase=phase, bindings=facts.bindings if stored else (*facts.bindings, evidence))
@@ -100,16 +106,16 @@ def fold_cap(witness: c.CapSpendWitness, history: tuple[c.CapEvidence, ...]) -> 
     """Fold one admitted change in ledger order, retaining the original spend witness."""
     facts = c.CapFacts(witness)
     seen = {}
-    positions = set()
-    for row in sorted(history, key=lambda row: row.position):
+    ordered = sorted(history, key=lambda row: row.position)
+    for _, group in groupby(ordered, key=lambda row: row.position):
+        row = next(group)
+        if any(other != row for other in group):
+            return c.CapRejected(facts, c.CapFailure.CONFLICTING_EVIDENCE)
         if row.receipt in seen:
             if seen[row.receipt] != row.action:
                 return c.CapRejected(facts, c.CapFailure.CONFLICTING_EVIDENCE)
             continue
-        if row.position in positions:
-            return c.CapRejected(facts, c.CapFailure.CONFLICTING_EVIDENCE)
         seen[row.receipt] = row.action
-        positions.add(row.position)
         if isinstance(row.action, c.CapClose):
             facts = replace(facts, closed=True)
             continue
@@ -122,3 +128,28 @@ def fold_cap(witness: c.CapSpendWitness, history: tuple[c.CapEvidence, ...]) -> 
                 return result
         facts = result
     return facts
+
+
+def cap_budget(budget, facts, operation, final_review=False):
+    """Only a pending final selection or exact verdict can advance beyond the limit."""
+    if facts.closed:
+        return c.Stop(c.Blocker.REDESIGN)
+    if not budget.capped or not facts.active:
+        return budget
+    if isinstance(transition_cap(facts, c.CapIntent(c.CapEvent.INSPECT)), c.CapRejected):
+        return c.Problem(c.GateFailure.UNKNOWN, c.Fact.LEDGER)
+    if facts.verdict and not facts.verdict.clean:
+        return c.Stop(c.Blocker.BLOCKING_FINAL)
+    active = _active_cap_binding(facts)
+    consumed = tuple(binding.worker for binding in facts.bindings)
+    attempt = active.worker if active else facts.active.coordinates.head
+    denial = None
+    obligations = ()
+    if operation is c.Operation.SELECT:
+        if not final_review or facts.phase != R:
+            denial = c.Blocker.LIMIT
+    elif not facts.verdict:
+        coords = facts.active.coordinates
+        key = c.Key(c.ObligationKind.COVERAGE, (facts.active.cycle, coords.base, coords.head), (attempt,))
+        obligations = (c.Obligation(key, attempt, 0),)
+    return replace(budget, denial=denial, attempt=attempt, consumed=consumed, obligations=obligations)

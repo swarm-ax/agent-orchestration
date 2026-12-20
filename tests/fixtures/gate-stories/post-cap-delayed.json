@@ -1,0 +1,15 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-7",
+  "max_rounds": 1,
+  "post_cap_fix_review": "once",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1"}},
+    {"event": "commit", "head": "H1", "expect": {"rc": 0, "range": "{B}..{H1}"}},
+    {"event": "cap", "expect": {"rc": 0, "cycle": "{cycle-1}", "candidate": "FIX", "review_writes": ["review-cap"]}},
+    {"event": "commit", "head": "H2", "expect": {"rc": 0}},
+    {"event": "cap", "expect": {"rc": 1, "close_and_redesign": true, "review_writes": [], "ledger_delta": [], "text": "restore PR head {H1} and rerun land-check, or run orch.py review-round --cap --ref EX-7 --repo-name checkout --repo-dir checkout --close-and-redesign --catalog catalog.yaml --ledger ledger.jsonl"}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["review-round"], "review_writes": []}}
+  ]
+}

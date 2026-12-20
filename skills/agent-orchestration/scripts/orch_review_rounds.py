@@ -241,6 +241,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                    command_args, retry):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+        core._sibling_module("orch_review_cap").refresh_locked_scope(core)
         event, run_id = record["event"], record["run_id"]
         revision = record.get("base") if record.get("_candidate") else record.get("head")
         names = core._repo_identity.checkout_identity(core, repo_dir, base_tip=None, aliases=aliases, revision=revision or "HEAD")
@@ -295,6 +296,10 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
         effective = dict(previous) if previous and added else {**previous, **record}
         snapshot = None
         if event == "review-round":
+            if previous.get("cap_cycle") or options.get("post_cap_fix_review") == "once":
+                target = core._sibling_module("orch_gate_target").gather(core, command_args, repo_dir, assets)
+                if target != getattr(command_args, "_review_target", None):
+                    raise ValueError("target changed; fetch the current target and rerun review-round")
             if not previous:
                 effective.update(_review_history_context(core, path, aliases, record, now, catalog, assets, command_args,
                                                          ci_lines.append))
@@ -322,7 +327,16 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             effective["result"] = result
             cap = core._sibling_module("orch_review_cap")
             if previous:
-                snapshot = cap.history(core, path, record["repo"], record["ref"], assets)
+                snapshots = []
+                snapshot = cap.history(core, path, record["repo"], record["ref"], assets, snapshots=snapshots)
+                if previous.get("cap_cycle"):
+                    correction = core._sibling_module("orch_review_correction")
+                    current = correction.policy(core, command_args, repo_dir, assets, options)
+                    if not correction.enabled(current):
+                        raise ValueError(correction.DISABLED)
+                    cap.ordinary_budget(core, snapshot[0], current)
+                    cycle = correction.replay_cycle(core, command_args, repo_dir, record["repo"], record["ref"], snapshot[0], snapshots, current)
+                    correction.validate(core, command_args, path, repo_dir, assets, current, effective, cycle)
             else:
                 snapshot = cap.validate_new_round(
                     core, path, effective, assets, command_args, repo_dir, retry, names, aliases, options,
@@ -582,8 +596,8 @@ def _round_policy(core, a, target, root, aliases, repo, assets):
     checkout = core._project_options(root, strict_review=a.text_only and not fresh) if local else {}
     policy = target.policy if fresh else checkout
     options = _review_options(core, assets, policy)
-    if fresh:
-        # Budget ownership stays with the existing cap path until #910.
+    if fresh and options["post_cap_fix_review"] != "once":
+        # Preserve legacy budget ownership for default configurations until #910.
         budget = _review_options(core, assets, checkout)
         for key in ("max_rounds", "on_cap"):
             options[key] = budget[key]

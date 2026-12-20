@@ -56,6 +56,19 @@ def explicit_cross_family(core, policy):
     return core._map(policy.get("Review-options")).get("cross_family_high_risk") in (True, "strict")
 
 
+def cap_target_options(core, assets, target):
+    """Only the fetched target may override the user's post-cap preference."""
+    import json
+
+    preference = core._preference(assets, "review.post_cap_fix_review", "never")
+    if not core._PROCESS_MAPS["Review-options"]["post_cap_fix_review"](preference):
+        raise ValueError("set preferences.review.post_cap_fix_review to never or once")
+    if "post_cap_fix_review" in target.error:
+        raise ValueError(target.error)
+    policy = target.policy if target.reviewable else json.loads(target.cap_policy)
+    return _review_options(core, assets, policy)
+
+
 def _review_options(core, assets, policy):
     project = core._map(policy.get("Review-options"))
     scoped = core._map(core._map(project.get("by_harness")).get(getattr(assets, "harness", None)))
@@ -71,6 +84,7 @@ def _review_options(core, assets, policy):
     return {
         "followup_target": core._process_option(project, "followup_target", core._preference(assets, "review.followup_target"), None, valid_followup_target),
         "chain_automatic_merges": project.get("chain_automatic_merges", True),
+        "post_cap_fix_review": project.get("post_cap_fix_review", core._preference(assets, "review.post_cap_fix_review", "never")),
         "max_rounds": core._process_option(project, "max_rounds", core._preference(assets, "review.max_rounds"), 3),
         "round_counting": core._process_option(project, "round_counting", core._preference(assets, "review.round_counting"),
                                                "patch", ("patch", "review").__contains__),

@@ -41,7 +41,7 @@ def cap_ref_key(core, ref):
     return key
 
 
-def history(core, path, repo, ref, assets, entries=None):
+def history(core, path, repo, ref, assets, entries=None, *, snapshots=None):
     aliases = core._repo_aliases(assets)
     ref_key = cap_ref_key(core, ref)
     reader = core._sibling_module("orch_selection_history")
@@ -52,8 +52,17 @@ def history(core, path, repo, ref, assets, entries=None):
     scoped = core._runs.historical(scoped, evidence=core._review_rounds._round_evidence)
     rounds = core._review_rows(path, repo, entries=scoped, aliases=aliases, ref_key=lambda value: cap_ref_key(core, value),
                                defer_range_diff_validation=True)
-    decision = next((row for _, row in reversed(scoped) if row.get("event") == "review-cap"), {})
-    final = next((row for row in rounds if row.get("cap_decision") and core._runs.same(row.get("run_id"), decision.get("worker_run"))), {})
+    caps = [row for _, row in scoped if row.get("event") == "review-cap"]
+    if snapshots is not None:
+        snapshots.extend(caps)
+    decision = caps[-1] if caps else {}
+    if any("cap_v1" in row for row in caps):
+        close = next((row for row in caps if row.get("decision") == "close-and-redesign"), None)
+        decision = close or next(row for row in reversed(caps) if "cap_v1" in row)
+    final = {}
+    if not decision.get("cap_v1") or snapshots is None:
+        final = next((row for row in rounds if row.get("cap_decision")
+                      and core._runs.same(row.get("run_id"), decision.get("worker_run"))), {})
     core._sibling_module("orch_identity_shadow_router").observe_rows(core, "cap", rounds, path=path, repo=repo, ref=ref)
     bundle = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=repo)
     if bundle and any(it.reason_code == "verified_transfer" for it in bundle.snapshot.same_items):
@@ -90,6 +99,14 @@ def revalidate_key(core, args, invoke, previous):
             rounds, decision, _ = history(core, path, repo, args.ref, assets)
             if decision or ordinary_budget(core, rounds, options).capped:
                 hold = cap_action(core, args, args.ref, repo, options, root, decision.get("decision"))
+        if not hold and (core._opt_bool(args, "final_review") or args.cmd == "review-round"):
+            correction = core._sibling_module("orch_review_correction")
+            try:
+                with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+                    refresh_locked_scope(core)
+                    hold = correction.revalidate(core, args, root, repo, path, assets, options)
+            except ValueError as exc:
+                hold = str(exc)
         if not hold:
             return previous
         core._action(hold)
@@ -194,7 +211,23 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
         router = core._sibling_module("orch_identity_shadow_router")
         if hold := router.admission_hold(core, repo=repo, path=path, reader="cap"):
             return hold
-        rounds, decision, final = history(core, path, repo, ref, assets, entries)
+        snapshots = []
+        rounds, decision, final = history(core, path, repo, ref, assets, entries, snapshots=snapshots)
+        correction = core._sibling_module("orch_review_correction")
+        if final_flag and role == "reviewer" and decision.get("decision") in (None, "final-review"):
+            current = correction.policy(core, a, root, assets, options)
+            if correction.enabled(current) and ordinary_budget(core, rounds, current).capped:
+                try:
+                    cycle = correction.replay_cycle(core, a, root, repo, ref, rounds, snapshots, current)
+                except ValueError as exc:
+                    return str(exc)
+                decision, final = cycle.slot, cycle.final
+                if final and (a.head == final["head"] or final.get("cap_decision") != "land"):
+                    return correction.pending(core, a, root, repo, ref, cycle)
+                if not final:
+                    return correction.dispatch_correction(core, a, root, repo, ref, path, assets, rounds, cycle, run, now, bind)
+            elif decision.get("cap_v1"):
+                return correction.DISABLED
         if role == "reviewer" and decision.get("decision") == "final-review" and final.get("cap_decision") == "land":
             base, head = core._opt_str(a, "base"), core._opt_str(a, "head")
             if (base and head and base != head and head != final["head"]
@@ -263,7 +296,11 @@ def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)
         return 1
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
-        rounds, decision, final = history(core, path, repo, ref, assets)
+        refresh_locked_scope(core)
+        snapshots = []
+        rounds, decision, final = history(core, path, repo, ref, assets, snapshots=snapshots)
+        correction = core._sibling_module("orch_review_correction")
+        options = correction.policy(core, a, root, assets, options)
         budget = ordinary_budget(core, rounds, options)
         core._sibling_module("orch_identity_shadow_router").observe_decision(
             core, "cap_decide", active_allow=bool(decision or budget.capped),
@@ -274,6 +311,21 @@ def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)
         if not decision and not budget.capped:
             core._action(_resume_regular_review(core, a, root, repo, ref, count, options["max_rounds"]))
             return 3
+        if not a.close_and_redesign and decision.get("decision") in (None, "final-review"):
+            if correction.enabled(options):
+                if not a.base or not a.head:
+                    core._action("run " + cap_command(core, a, ref, repo, root) + ' --base "$REVIEW_BASE" --head "$PR_HEAD" with the current PR range')
+                    return 3
+                cycle = correction.replay_cycle(core, a, root, repo, ref, rounds, snapshots, options)
+                decision, final = cycle.slot, cycle.final
+                if cycle.changed:
+                    core._append_ledger(path, dict(decision, ts=now.isoformat(timespec="seconds")))
+                if not final:
+                    core._action(correction.pending(core, a, root, repo, ref, cycle._replace(changed=False)))
+                    return 0
+            elif decision.get("cap_v1"):
+                core._action(correction.DISABLED)
+                return 3
         if not a.close_and_redesign and final.get("cap_decision") == "land" and a.head and a.head != final["head"]:
             base = a.base or final["base"]
             hold = core._sibling_module("orch_cap_update").patch_hold(core, a, root, repo, ref, final, base, a.head)
@@ -323,7 +375,10 @@ def check_result(core, a, row, decision, final, root, retry):
 
 
 def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, names, aliases, options):
-    rounds, decision, final = history(core, path, row["repo"], row["ref"], assets)
+    snapshots = []
+    rounds, decision, final = history(core, path, row["repo"], row["ref"], assets, snapshots=snapshots)
+    correction = core._sibling_module("orch_review_correction")
+    options = correction.policy(core, command_args, repo_dir, assets, options, target=getattr(command_args, "_review_target", None))
     budget = ordinary_budget(core, rounds, options)
     core._sibling_module("orch_identity_shadow_router").observe_decision(
         core, "validate_new_round",
@@ -333,6 +388,9 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
     projection = core._sibling_module("orch_identity_shadow_router").ensure_bundle(core, reader="cap", path=path, repo=row["repo"])
     adjacent = projection and projection.count_view.dedup_slots
     earlier = [] if adjacent and adjacent[-1].unresolved else rounds
+    if correction.enabled(options) and not decision and not budget.capped:
+        if budget.count + 1 >= options["max_rounds"]:
+            correction.coordinates(core, command_args, repo_dir, row["repo"], row["ref"])
     if decision or not budget.capped:
         record_patch(core, repo_dir, row, earlier, command_args, retry, ordinary=not decision, options=options)
     if not decision:
@@ -341,6 +399,15 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
             raise ValueError(cap_action(core, command_args, ref, row["repo"], options, command_args.repo_dir))
         return rounds, decision, final
     core._sibling_module("orch_cap_update").require_coordinates(core, command_args, row, retry)
+    cycle = None
+    if decision.get("decision") == "final-review":
+        if correction.enabled(options):
+            cycle = correction.replay_cycle(core, command_args, repo_dir, row["repo"], row["ref"], rounds, snapshots, options)
+            decision, final = cycle.slot, cycle.final
+            if not final:
+                correction.validate(core, command_args, path, repo_dir, assets, options, row, cycle)
+        elif decision.get("cap_v1"):
+            raise ValueError(correction.DISABLED)
     if final.get("cap_decision") == "land":
         check_cap_rebase(core, command_args, row, final, rounds, repo_dir)
         if not selected_review(core, path, aliases, row, final, repo_dir, command_args, assets, options):
@@ -348,6 +415,9 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
                                                   final, row["base"], row["head"]))
     else:
         check_result(core, command_args, row, decision, final, repo_dir, retry)
+        if cycle:
+            correction.accept_verdict(core, cycle, row)
+            row.update(cap_cycle=decision["cycle"], cap_selection=decision.get("selection"))
     if core._runs.key(row["run_id"]) in core._review_author_runs(path, row["ref"], names, aliases, strict=True,
                                                  key=lambda label: cap_ref_key(core, label),
                                                  roles=("implementer", "orchestrator")):
@@ -538,7 +608,8 @@ def selected_review(core, path, aliases, row, final, root, a, assets, options, *
         usable_families = core._review_families(
             core._usable_review_models(catalog, assets, offers, core.get_now(core._opt_str(a, "now")), floor=floor),
         )
-    ids, blocked = update.exclusions(core, catalog, authors, required, options, core._project_options(root), families, usable_families=usable_families)
+    policy = a._review_target.policy if final.get("cap_cycle") else core._project_options(root)
+    ids, blocked = update.exclusions(core, catalog, authors, required, options, policy, families, usable_families=usable_families)
     ok = reviewer["id"] not in ids and core.review_family(reviewer) not in blocked
     core._sibling_module("orch_identity_shadow_router").observe_decision(
         core, "selected-review", active_allow=ok, path=path, repo=row["repo"], ref=row["ref"], repo_dir=root,
@@ -607,7 +678,8 @@ def _accepted_update(core, a, preflight, policy, rounds, final, base, head):
 
 
 def landing_recovery(core, a, preflight, policy, entries):
-    rounds, decision, final = history(core, policy.ledger_path, policy.repo, policy.ref, policy.assets, entries)
+    snapshots = []
+    rounds, decision, final = history(core, policy.ledger_path, policy.repo, policy.ref, policy.assets, entries, snapshots=snapshots)
     router = core._sibling_module("orch_identity_shadow_router")
     budget = ordinary_budget(core, rounds, policy.options)
     router.observe_decision(
@@ -621,7 +693,23 @@ def landing_recovery(core, a, preflight, policy, entries):
     ref = recorded_ref(rounds, decision, policy.ref)
     root, repo = preflight.repo_dir, policy.repo
     pending = cap_action(core, a, ref, repo, policy.options, root, decision.get("decision"))
-    if not final and decision.get("decision") == "final-review":
+    correction = core._sibling_module("orch_review_correction")
+    if decision.get("decision") in (None, "final-review") and correction.enabled(policy.options):
+        try:
+            cycle = correction.replay_cycle(core, a, root, repo, ref, rounds, snapshots, policy.options, propose=bool(decision))
+            decision, final = cycle.slot, cycle.final
+            if final and decision.get("cap_v1") and final.get("cap_decision") == "land":
+                correction.validate(core, a, policy.ledger_path, root, policy.assets, policy.options, final, cycle, landing=True)
+            if decision and not final:
+                pending = correction.pending(core, a, root, repo, ref, cycle)
+                return preflight.gate.hold("review-cap", f"hold landing; {pending}", record=False), None, None
+            if not decision:
+                pending = "run " + cap_command(core, a, ref, repo, root, "--base", a.base, "--head", a.head)
+        except ValueError as exc:
+            return preflight.gate.hold("review-cap", f"hold landing; {exc}", record=False), None, None
+    elif decision.get("cap_v1"):
+        return preflight.gate.hold("review-cap", correction.DISABLED, record=False), None, None
+    elif not final and decision.get("decision") == "final-review":
         pending = core._sibling_module("orch_cap_update").recover_pin(core, a, root, repo, ref, decision, pending)
     gate = preflight.gate
     if decision.get("decision") in ("ask", "close-and-redesign") or (decision and not final):

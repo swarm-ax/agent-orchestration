@@ -2,15 +2,17 @@
   "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
   "ref": "EX-7",
   "max_rounds": 1,
-  "known_failure": "#800",
+  "post_cap_fix_review": "once",
   "events": [
     {"event": "scope", "expect": {"rc": 0}},
-    {"event": "report", "run": "initial", "result": "findings", "expect": {"action": "cap", "budget": "1/1"}},
-    {"event": "cap", "expect": {"decision": "final-review"}},
-    {"event": "commit", "head": "H1", "expect": {"range": "{B}..{H1}"}},
-    {"event": "land-check", "expect": {"rc": 3}},
-    {"event": "follow", "command": "select", "run": "update-selection", "expect": {"rc": 0}, "known_actual": {"rc": {"$missing": true}}},
-    {"event": "follow", "command": "dispatch-check", "run": "w1", "expect": {"worker_run": "w1"}, "known_actual": {"worker_run": {"$missing": true}}},
-    {"event": "land-check", "expect": {"rc": 3, "commands": ["review-round", "land-check"]}, "known_actual": {"commands": ["review-round"]}}
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1"}},
+    {"event": "cap", "expect": {"rc": 0, "decision": "final-review", "cycle": "{cycle-1}", "candidate": "ORIGINAL", "review_writes": ["review-cap"], "next": {"select": ["select", "--role", "reviewer", "--final-review", "--repo", "checkout", "--ref", "EX-7", "--repo-dir", "checkout", "--base", "{B}", "--head", "{H}", "--implementer", "engine-a", "--complexity", "hard", "--risk", "high", "--available", "@available-models.txt", "--run-id", "review-{H}-1", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"]}}},
+    {"event": "commit", "head": "H1", "expect": {"rc": 0, "range": "{B}..{H1}"}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["select"], "review_writes": [], "next": {"select": ["select", "--role", "reviewer", "--final-review", "--repo", "checkout", "--ref", "EX-7", "--repo-dir", "<workspace>/checkout", "--base", "{B}", "--head", "{H1}", "--implementer", "engine-a", "--complexity", "hard", "--risk", "low", "--available", "pool-a:engine-a,pool-b:engine-b", "--run-id", "review-{H1}-1", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"]}, "ledger_delta": []}},
+    {"event": "follow", "command": "select", "run": "update-selection", "expect": {"rc": 0, "cycle": "{cycle-1}", "review_writes": ["select-receipt", "review-cap"], "next": {"dispatch-check": ["dispatch-check", "--final-review", "--ref", "EX-7", "--selection=review-{H1}-1", "--repo-dir", "<workspace>/checkout", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl", "--base", "{B}", "--head", "{H1}", "--observed", "review-{H1}-1.json"]}}},
+    {"event": "follow", "command": "dispatch-check", "run": "w1", "expect": {"rc": 0, "worker_run": "w1", "cycle": "{cycle-1}", "review_writes": ["select", "review-cap"]}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["review-round", "land-check"], "review_writes": [], "next": {"review-round": ["review-round", "--repo-name", "checkout", "--ref", "EX-7", "--repo-dir", "<workspace>/checkout", "--base", "{B}", "--head", "{H1}", "--selection", "review-{H1}-1", "--implementer", "engine-a", "--from-report", "$REVIEW_REPORT", "--evidence", "$REVIEW_EVIDENCE", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"], "land-check": ["land-check", "--repo", "<workspace>/checkout", "--repo-name", "checkout", "--ref", "EX-7", "--base", "{B}", "--head", "{H1}", "--risk", "low", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"]}, "text": "hold landing; worker w1; run orch.py review-round --repo-name checkout --ref EX-7 --repo-dir <workspace>/checkout --base {B} --head {H1} --selection review-{H1}-1 --implementer engine-a --from-report \"$REVIEW_REPORT\" --evidence \"$REVIEW_EVIDENCE\" --catalog catalog.yaml --ledger ledger.jsonl; run orch.py land-check --repo <workspace>/checkout --repo-name checkout --ref EX-7 --base {B} --head {H1} --risk low --catalog catalog.yaml --ledger ledger.jsonl", "ledger_delta": []}},
+    {"event": "follow", "command": "review-round", "expect": {"rc": 0, "cap_decision": "land", "cap_cycle": "{cycle-1}", "run_id": "w1"}},
+    {"event": "follow", "command": "land-check", "expect": {"rc": 0, "action": "land now", "used": "w1"}}
   ]
 }

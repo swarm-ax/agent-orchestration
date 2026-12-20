@@ -89,6 +89,16 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
             core._landing_preflight._report_landing_forge_ci(core, prepared.state, gate.path)
         reader = core._sibling_module("orch_gate_target")
         target = reader.gather(core, a, repo_dir, view, state=prepared.state if prepared else None)
+        a._missing_pr_head = not core._opt_str(a, "head") and not prepared
+        a._review_target = target
+        try:
+            cap_options = core._sibling_module("orch_review_policy").cap_target_options(core, view, target)
+        except ValueError as exc:
+            return gate.hold("review-cap", str(exc))
+        if ((target.kind == "head" or a._missing_pr_head)
+                and core._sibling_module("orch_review_correction").enabled(cap_options)):
+            retry = core._land_check_command(replay, "--repo", repo_dir, omit=("repo", "base", "head"))
+            return gate.hold("review-cap", f'hold landing; run {retry} --head "$PR_HEAD" with the current PR SHA', record=False)
         if infer and target.tip and not target.base:
             raise ValueError("pass --base and a checkout containing the head and a unique merge base")
         if (held := reader.admit(core, a, target, gate, replay, repo_dir)) is not None:

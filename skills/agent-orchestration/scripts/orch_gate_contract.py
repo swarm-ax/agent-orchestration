@@ -342,20 +342,6 @@ class CheckFacts(_Record):
 
 
 @dataclass(frozen=True, slots=True)
-class GateObservation(_Record):
-    spend: Spend
-    family: IdentityValue
-    eligible_families: tuple[IdentityValue, ...]
-    findings: tuple[Obligation, ...]
-    checkout: str
-    remote: str
-    coverage: CheckFacts | None
-    external: CheckFacts | None
-    controlling: tuple[Identity, ...] = ()
-    blocking_final: bool = False
-
-
-@dataclass(frozen=True, slots=True)
 class Evaluation(_Record):
     budget: Answer | None
     eligibility: Answer | None
@@ -496,3 +482,19 @@ class CapRejected(_Record):
 
 
 CapResult = CapFacts | CapRejected
+
+
+@dataclass(frozen=True, slots=True)
+class GateObservation(_Record):
+    spend: Spend
+    family: IdentityValue
+    eligible_families: tuple[IdentityValue, ...]
+    findings: tuple[Obligation, ...]
+    checkout: str
+    remote: str
+    coverage: CheckFacts | None
+    external: CheckFacts | None
+    controlling: tuple[Identity, ...] = ()
+    blocking_final: bool = False
+    cap: CapFacts | None = None
+    final_review: bool = False

@@ -184,6 +184,9 @@ def _approval_issues(core, c, loaded_assets, errs):
 
 
 def _preference_errors(core, c, loaded_assets, errs):
+    if not core._PROCESS_MAPS["Review-options"]["post_cap_fix_review"](
+            core._preference(loaded_assets, "review.post_cap_fix_review", "never")):
+        errs.append("set preferences.review.post_cap_fix_review to never or once")
     uif = core._preference(loaded_assets, "ui_fallback")
     if uif is not None and uif not in core.VALID_UI_FALLBACK:
         errs.append(f"assets preferences.ui_fallback: bad value {uif} (expected {'|'.join(core.VALID_UI_FALLBACK)})")

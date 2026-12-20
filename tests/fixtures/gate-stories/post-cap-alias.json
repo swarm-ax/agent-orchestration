@@ -1,0 +1,15 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main", "remotes": {"origin": "https://github.com/test/checkout.git"}},
+  "ref": "github.com/test/checkout#41",
+  "max_rounds": 1,
+  "post_cap_fix_review": "once",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1"}},
+    {"event": "commit", "head": "H1", "expect": {"rc": 0, "range": "{B}..{H1}"}},
+    {"event": "cap", "expect": {"rc": 0, "cycle": "{cycle-1}", "candidate": "FIX", "review_writes": ["review-cap"]}},
+    {"event": "commit", "head": "H2", "expect": {"rc": 0}},
+    {"event": "cap", "expect": {"rc": 1, "close_and_redesign": true, "review_writes": []}, "ref": "https://github.com/test/checkout/pull/41"},
+    {"event": "land-check", "ref": "github.com/test/checkout#41", "expect": {"rc": 3, "commands": ["review-round"], "review_writes": []}}
+  ]
+}

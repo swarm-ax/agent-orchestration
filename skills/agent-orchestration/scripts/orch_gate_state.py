@@ -178,11 +178,11 @@ class _Gate:
             return "resolved-unclassified"
         return "resolved-unchanged" if fingerprint == previous["inputs"] else "resolved-changed"
 
-    def hold(self, reason, action=None, *, followups=()):
+    def hold(self, reason, action=None, *, followups=(), record=True):
         self.last_reason = reason
         detail = (action.removeprefix("hold landing; ").split("; rerun with ", 1)[0]
                   if action and self.gate.startswith("land-check") and reason in ("preflight", "receipt-or-forge") else None)
-        if not vars(self.a).get("_revalidate_only"):
+        if record and not vars(self.a).get("_revalidate_only"):
             self._record(reason, followups, detail=detail)
         if action is not None:
             self.core._action(action)

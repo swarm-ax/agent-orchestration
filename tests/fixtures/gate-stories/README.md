@@ -39,7 +39,7 @@ For an outstanding issue, set `known_failure` on the story and pin each
 affected event's `known_actual` to the failing fields and values. Use dotted
 keys for nested fields and `{"$missing": true}` for an absent field. Only
 identical decisions on both revisions qualify for a pinned failure. Remove the pins and issue
-when the story passes. See [the post-cap case](post-cap-replacement.json).
+when the story passes.
 
 To exercise a new boolean switch, create a new story. Add the switch to `args`
 and declare `"requires": "--new-flag"` on that event. The base runs the same

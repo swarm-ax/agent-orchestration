@@ -1,0 +1,11 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-7",
+  "max_rounds": 1,
+  "post_cap_fix_review": "once",
+  "target_policy": "- Repo-name: checkout\n- Review-options: {\"post_cap_fix_review\":null}\n",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 1, "review_writes": [], "messages": ["Review-options.post_cap_fix_review", "never", "once"]}, "messages": ["Review-options.post_cap_fix_review", "never", "once"]}
+  ]
+}

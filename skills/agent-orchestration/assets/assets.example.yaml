@@ -217,6 +217,7 @@ preferences:
     max_rounds: 3
     round_counting: patch  # review counts each ordinary review
     on_cap: final-review
+    post_cap_fix_review: never  # once reserves one corrected candidate before the final verdict
     chain_plan: off  # advisory prints next commands on review-evidence holds. Use land-check --plan on demand.
     counterexample_advisory: warn  # Set off to skip the test reminder after review findings.
     stop_on_regression: true  # stop on a regression introduced by the previous fix
