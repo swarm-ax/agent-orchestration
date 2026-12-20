@@ -1,10 +1,12 @@
 """Compare observable gate decisions from two archived CLIs on shared Git histories."""
 
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from functools import partial
 import io
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -19,6 +21,8 @@ from .repo_golden import action_parts
 
 STORIES = Path("tests/fixtures/gate-stories")
 SKILL = Path(behaviour.SKILL_PATH)
+RELEASE_FILES = {f"{SKILL.as_posix()}/SKILL.md", f"{SKILL.as_posix()}/references/changelog.md",
+                 ".claude-plugin/plugin.json", "tools/suite-weights.json"}
 REVIEWER = "pool-b:engine-b@high"
 AVAILABLE = "pool-a:engine-a,pool-b:engine-b"
 NON_UTF8_PATH = b"bad-\xff"
@@ -35,14 +39,8 @@ def git(root, *args):
 
 def replay_path(path):
     """Replay for known inputs and unknown paths. Isolated archives omit the engine."""
-    if (path.startswith((f"{SKILL}/", f"{STORIES}/", f"{behaviour.FIXTURES}/"))
-            or path in {"tools/__init__.py", "tools/gate_diff.py", "tools/gate_observations.py",
-                        "tools/behaviour.py", behaviour.HAPPY_PATHS, behaviour.BUDGETS}):
-        return True
-    if path.partition("/")[:2] == ("engine", "/"):
-        return False
-    return not (path == "README.md" or
-                (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
+    return not (path in RELEASE_FILES or path == "README.md" or path.startswith("engine/")
+                or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 
 def replay_needed(root, base):
@@ -720,7 +718,13 @@ def evaluate(root, base, temp, advisory):
     names = git(root, "ls-tree", "-rz", "--name-only", start, "--", str(STORIES))
     base_stories = {os.fsdecode(name): start for name in names.split(b"\0") if name}
     compare = partial(evaluate_story, root, old, new, modules, advisory, base_stories=base_stories)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    workers = min(4, cpu_count, len(stories))
+    # Fork inherits the private package loaded by repo.py in isolated mode.
+    # Platforms without fork keep the existing subprocess-based threaded replay.
+    pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork"))
+            if "fork" in multiprocessing.get_all_start_methods() else ThreadPoolExecutor(max_workers=workers))
+    with pool:
         for lines, failures, observations in pool.map(compare, stories):
             observation_counts.update(observations)
             observation_stories.update(observations.keys())
@@ -773,7 +777,7 @@ def run(root, base, out=print, *, full=False, advisory=False):
     try:
         with tempfile.TemporaryDirectory(prefix="gate-diff-") as folder:
             count, warnings, errors = evaluate(Path(root), base, Path(folder).resolve(), advisory)
-    except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile, BrokenProcessPool) as exc:
         count, warnings, errors = 0, [], [str(exc)]
         if isinstance(exc, subprocess.CalledProcessError) and "rev-parse" in exc.cmd:
             errors = [f"cannot resolve revision {exc.cmd[-1].removesuffix('^{commit}')!r}"]

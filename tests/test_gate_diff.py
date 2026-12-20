@@ -16,6 +16,31 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class GateDiff(unittest.TestCase):
+    def test_process_pool_reports_story_errors_in_fixture_order(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stories = root / gates.STORIES
+            stories.mkdir(parents=True)
+            (stories / "z-last.json").write_text('{"events": []}')
+            (stories / "a-first.json").write_text('{"events": []}')
+            script = root / gates.SKILL / "scripts/orch.py"
+            script.parent.mkdir(parents=True)
+            script.touch()
+            gates.git(root, "init", "-q")
+            gates.git(root, "add", ".")
+            gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "commit", "-qm", "Base")
+
+            result = run_cli(ROOT / "tools/repo.py", "gate-diff", "--root", str(root),
+                             "--base", "HEAD", "--full", capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(result.returncode, 1, result.stdout)
+            lines = result.stdout.splitlines()
+            self.assertEqual(len(lines), 3)
+            self.assertTrue(lines[0].startswith("error: gate-diff: a-first.json: empty history"), lines)
+            self.assertTrue(lines[1].startswith("error: gate-diff: z-last.json: empty history"), lines)
+            self.assertTrue(lines[2].startswith("error: 2 problem(s)"), lines)
+
     def test_advisory_replay_checks_committed_staged_and_untracked_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -33,7 +58,12 @@ class GateDiff(unittest.TestCase):
 
             write(str(Path("engine", "src/sample.ts")))
             write("docs/design.md")
+            write(f"{gates.SKILL}/SKILL.md")
+            write(f"{gates.SKILL}/references/changelog.md")
+            write(".claude-plugin/plugin.json")
+            write("tools/suite-weights.json")
             gates.git(root, "add", "engine")
+            gates.git(root, "add", str(gates.SKILL / "SKILL.md"))
             gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                       "commit", "-qm", "Engine")
             with (patch.object(repo_checks, "run_checks", return_value=repo_checks.Report()),
@@ -46,7 +76,9 @@ class GateDiff(unittest.TestCase):
                 repo_checks.cmd_check(root, base, out=lambda line: None)
                 run.assert_called_once()
                 gates.git(root, "reset", "-q", "HEAD")
-                for name in ("tests/fixtures/gate-stories/new.json", "unknown.txt"):
+                for name in ("tests/fixtures/gate-stories/new.json", "unknown.txt",
+                             ".agents/orchestration.md", f"{gates.SKILL}/references/policy.md",
+                             f"{gates.SKILL}/scripts/fixtures/changelog.md"):
                     path = write(name)
                     self.assertTrue(gates.replay_needed(root, base))
                     path.unlink()
