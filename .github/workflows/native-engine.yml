@@ -27,8 +27,6 @@ jobs:
             event: merge_group
           - os: ubuntu-22.04
             event: schedule
-          - os: ubuntu-22.04
-            event: push
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -40,8 +38,11 @@ jobs:
         id: changes
         shell: bash
         env:
-          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            exit 0
+          fi
           if [ -z "$CANDIDATE_BASE" ]; then
             echo "::warning::Candidate base SHA is missing; running the full suite."
             exit 0
@@ -80,22 +81,46 @@ jobs:
         with:
           package_json_file: engine/package.json
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
         if: steps.changes.outputs.run_suite != 'false'
         with:
           python-version: "3.12"
+      - name: Locate Linux build caches
+        id: cache-paths
+        if: steps.changes.outputs.run_suite != 'false' && runner.os == 'Linux'
+        working-directory: engine
+        run: |
+          store=$(pnpm store path)
+          echo "pnpm-store=$store" >> "$GITHUB_OUTPUT"
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global" >> "$GITHUB_ENV"
+      - name: Restore Linux build caches
+        id: build-cache
+        if: steps.changes.outputs.run_suite != 'false' && runner.os == 'Linux'
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+            ${{ runner.temp }}/native-venv
+            ${{ steps.cache-paths.outputs.pnpm-store }}
+          key: native-ubuntu-22.04-${{ runner.arch }}-python-${{ steps.python.outputs.python-version }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
       - run: bash scripts/worktree-setup.sh
         if: steps.changes.outputs.run_suite != 'false'
       - name: Install cross-build and oracle tools
         if: steps.changes.outputs.run_suite != 'false' && runner.os == 'Linux'
         run: |
-          python3 -m venv "$RUNNER_TEMP/native-tools"
-          "$RUNNER_TEMP/native-tools/bin/pip" install ziglang==0.16.0
+          venv="$RUNNER_TEMP/native-venv"
+          if [ ! -x "$venv/bin/zig" ]; then
+            python3 -m venv "$venv"
+            "$venv/bin/python" -m pip install ziglang==0.16.0
+            zig_path=$(cd "$venv" && find lib -path '*/ziglang/zig' -type f)
+            ln -sfn "../$zig_path" "$venv/bin/zig"
+          fi
+          mkdir -p "$RUNNER_TEMP/native-tools"
           cd "$RUNNER_TEMP/native-tools"
-          ln -s "$PWD/$(find lib -path '*/ziglang/zig' -type f)" "$PWD/bin/zig"
           apt-get download bubblewrap strace
           dpkg-deb -x bubblewrap_*.deb "$PWD"
           dpkg-deb -x strace_*.deb "$PWD"
-          printf '%s\n' "$PWD/bin" "$PWD/usr/bin" >> "$GITHUB_PATH"
+          printf '%s\n' "$venv/bin" "$PWD/usr/bin" >> "$GITHUB_PATH"
       - name: Install pinned cross-target runtime packs
         if: steps.changes.outputs.run_suite != 'false' && runner.os == 'Linux'
         run: pnpm -C engine setup:cross
@@ -111,7 +136,11 @@ jobs:
           export HOME="$scratch"
           (cd engine && scriptc coverage tooling/projection-parity.ts --node-islands off --fail-on divergences)
           (cd engine && scriptc coverage src/index-store/entry.ts --node-islands off --fail-on divergences)
-          (cd engine && node tooling/native-build.ts native "$scratch/orch")
+          coverage=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            coverage=(--coverage-out "$RUNNER_TEMP/native-coverage.digest")
+          fi
+          (cd engine && node tooling/native-build.ts native "$scratch/orch" "${coverage[@]}")
           (cd engine && pnpm test:daemon-native --orch "$scratch/orch")
           printf '{"event":"probe"}' | "$scratch/orch" hook probe
           if printf '[]' | "$scratch/orch" hook probe; then
@@ -124,7 +153,7 @@ jobs:
           ORCH_BIN="$scratch/orch" python3 -m unittest -v tests.test_index_settings tests.test_index_handoff
           ORCH_BIN="$scratch/orch" python3 -m unittest -v tests.test_review_shadow.ReadOnlyLedger \
             tests.test_command_api.TestCommandApi.test_hook_probe
-      - name: Cross-build and verify the other five POSIX targets
+      - name: Cross-build and verify the other four POSIX targets
         if: steps.changes.outputs.run_suite != 'false' && runner.os == 'Linux'
         shell: bash
         working-directory: engine
@@ -132,8 +161,32 @@ jobs:
           export PATH="$PWD/node_modules/.bin:$PATH"
           scratch=$(mktemp -d)
           trap 'rm -rf -- "$scratch"' EXIT
-          export HOME="$scratch" ZIG_GLOBAL_CACHE_DIR="$scratch/zig"
           zig version
+          builds=()
           for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
-            node tooling/native-build.ts "$target" "$scratch/orch-$target"
+            (
+              export HOME="$scratch/$target"
+              mkdir -p "$HOME"
+              node tooling/native-build.ts "$target" "$HOME/orch" \
+                --skip-coverage "$RUNNER_TEMP/native-coverage.digest"
+            ) &
+            builds+=("$!")
           done
+          failed=0
+          for pid in "${builds[@]}"; do
+            wait "$pid" || failed=1
+          done
+          exit "$failed"
+      - name: Save Linux build caches
+        if: >-
+          steps.build-cache.outputs.cache-primary-key != '' &&
+          steps.build-cache.outputs.cache-hit != 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+           (github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'))
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: |
+            ${{ env.ZIG_GLOBAL_CACHE_DIR }}
+            ${{ runner.temp }}/native-venv
+            ${{ steps.cache-paths.outputs.pnpm-store }}
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
