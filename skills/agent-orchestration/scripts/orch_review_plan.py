@@ -59,10 +59,13 @@ def review_advisory(core, gate, a, error):
     replan = getattr(advice, "replan", False)
     if isinstance(gate, _PlanGate):
         gate.steps, gate.replan = steps, replan
-    else:
-        if replan or not steps:
-            steps = (*steps, _plan_command(core, a))
-        _steps(steps)
+        return
+
+    def inline_plan(_decision):
+        commands = (*steps, _plan_command(core, a)) if replan or not steps else steps
+        return ("review plan:", *(f"{number}. {command}" for number, command in enumerate(commands, 1)))
+
+    gate.defer_reminder(inline_plan, prefix="")
 
 
 def _checkout_range(core, a, root):
@@ -138,13 +141,14 @@ def _stale_update(core, a, preflight, target, policy):
 
 
 def _plan_range(core, a, preflight, policy, review_evidence, review_approval):
+    reporting = core._sibling_module("orch_projection_reporting")
     gate = preflight.gate
     retry = _verify_command(core, preflight)
     target = ((a.base, preflight.prepared.state["head"]) if preflight.prepared
               else _checkout_range(core, a, preflight.repo_dir))
     if not target:
-        core._action("pass --base and --head for a committed range with an ancestral base, or use a fetched target")
-        return 1
+        return reporting.stop(
+            core, "pass --base and --head for a committed range with an ancestral base, or use a fetched target", 1)
     root = preflight.repo_dir
     rc, status = core._git(root, "--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=no",
                            "--ignore-submodules=none")
@@ -155,79 +159,69 @@ def _plan_range(core, a, preflight, policy, review_evidence, review_approval):
         if rows and rows[-1].get("candidate_sha256"):
             candidate = core._sibling_module("orch_review_candidate")
             if action := candidate.pending_action(core, a, root, rows, *target):
-                core._action(action)
-                return 0
+                return reporting.stop(core, action, 0)
         resume = core._land_check_command(preflight.replay, "--plan", "--repo", root, omit=("repo",))
-        core._action(f"review {target[0]}..{target[1]} from a clean checkout, then run {resume}")
-        return 0
+        return reporting.stop(
+            core, f"review {target[0]}..{target[1]} from a clean checkout, then run {resume}", 0)
+    projection = core._sibling_module("orch_gate_projection")
     if core._git(root, "--no-replace-objects", "merge-base", "--is-ancestor", *target)[0]:
-        if target[0] == preflight.target_tip and (update := _stale_update(core, a, preflight, target, policy)):
-            _steps(update)
-            core._action("follow the numbered review plan")
-            return 0
-        core._action("pass --base with the merge base of the target tip and the proposed --head, then rerun land-check --plan")
-        return 1
-    evidence, cap_recovery, cap_final = review_evidence(core, a, preflight, policy)
-
-    def observe(active, approval=None):
-        def project(p):
-            ready = None if isinstance(evidence, int) else evidence.ready
-            runs = tuple(row["run_id"] for row in ready or () if "run_id" in row)
-            return p.project_plan(tuple(gate.steps), ready, not isinstance(approval, int), runs)
-
-        core._sibling_module("orch_projection_reporting").compare_projection(core, active, project)
-
-    if isinstance(evidence, int) and not gate.steps:
-        observe("recover")
+        update = target[0] == preflight.target_tip and _stale_update(core, a, preflight, target, policy)
+        if not update:
+            return reporting.stop(
+                core, "pass --base with the merge base of the target tip and the proposed --head, then rerun land-check --plan", 1)
+        ready = None
+    else:
+        evidence, cap_recovery, cap_final = review_evidence(core, a, preflight, policy)
+        ready = None if isinstance(evidence, int) else evidence.ready
+        update = None
+        if (ready is not None or gate.steps) and not (cap_recovery or cap_final):
+            update = _stale_update(core, a, preflight, target, policy)
+    steps = tuple(update or gate.steps)
+    approved = False
+    if ready and not steps:
+        approved = not isinstance(review_approval(core, a, preflight, policy, evidence, cap_recovery), int)
+    runs = tuple(row["run_id"] for row in ready or () if "run_id" in row)
+    decision = projection.project_plan(steps, ready, approved, runs)
+    if reminder := getattr(gate, "protocol_reminder", None):
+        reporting.advise(core, decision, reminder)
+    if decision.typed_next_action == projection.Action.VERIFY:
+        core._action(f"run {retry} to verify landing")
+    elif decision.typed_next_action == projection.Action.RECOVER:
         core._action(gate.action or f"run {retry}")
-        return 0
-    if not (cap_recovery or cap_final) and (update := _stale_update(core, a, preflight, target, policy)):
-        _steps(update)
+    elif update:
+        _steps(decision.pending_obligations)
         core._action("follow the numbered review plan")
-        return 0
-    if gate.steps or not evidence.ready:
-        observe("plan")
+    else:
         alternate = _alternate_ref(core, a, preflight, policy, target)
         if alternate:
-            print(f"advisory: matching range recorded under {alternate}; keep the review and landing ref consistent")
+            reporting.advise(
+                core, decision, lambda _: f"matching range recorded under {alternate}; keep the review and landing ref consistent")
         if not preflight.receipt_mode:
             item = core.ForgeItem.parse(a.ref) or (core.ForgeItem.parse(alternate) if alternate else None)
             if item and core._checkout_has_forge_repo(root, item.repo):
                 core._action(f"run {_canonical_preflight(core, preflight, item)}")
-                return 0
+                return decision.exit_code
         full = core._review_fix_command(a, root, policy.repo, policy.ref, *target)
         commands = gate.steps or (full,)
         after = (_plan_command(core, preflight.replay) if gate.replan
                  else _verify_command(core, preflight, commands))
         _steps((*commands, after))
         core._action("follow the numbered review plan")
-        return 0
-    approval = review_approval(core, a, preflight, policy, evidence, cap_recovery)
-    if not isinstance(approval, int):
-        observe("verify", approval)
-        core._action(f"run {retry} to verify landing")
-    elif gate.action:
-        observe("recover", approval)
-        core._action(gate.action)
-    return 0
+    return decision.exit_code
 
 
 def land_plan_cmd(core, a, landing_inputs, landing_policy, review_evidence, review_approval):
+    reporting = core._sibling_module("orch_projection_reporting")
     if any(core._opt_str(a, name) for name in ("operation", "receipt", "clear_followup", "entry")):
-        core._action("rerun land-check --plan with preflight arguments")
-        return 1
+        return reporting.stop(core, "rerun land-check --plan with preflight arguments", 1)
     a = argparse.Namespace(**vars(a))
     gate = _PlanGate(core, a)
     preflight = landing_inputs(core, a, gate_factory=lambda *args, **kwargs: gate)
     if isinstance(preflight, int):
-        if gate.action:
-            core._action(gate.action)
-        return 1
+        return reporting.stop(core, gate.action, 1)
     policy = landing_policy(core, a, preflight)
     if isinstance(policy, int):
         if policy == 0:
             return 0
-        if gate.action:
-            core._action(gate.action)
-        return 1
+        return reporting.stop(core, gate.action, 1)
     return _plan_range(core, a, preflight, policy, review_evidence, review_approval)

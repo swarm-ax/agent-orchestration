@@ -345,32 +345,39 @@ def _dispatch_observation_advisory(inputs, missing):
     metadata = {"childRunId": binding.get("run") or inputs.get("observed_run"),
                 "childThreadId": binding.get("worker"), "executed_model": binding.get("executed")}
     observation.update({key: value for key, value in metadata.items() if value is not None})
-    print(f"advisory: replace {', '.join(placeholders)} with the actual "
+    return (f"replace {', '.join(placeholders)} with the actual "
           f"value{'s' if len(missing) > 1 else ''} and rerun with --observed - using this JSON: "
           + json.dumps(observation))
 
 
-def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo=None, success=None):
-    result, mismatches, missing, recovery, gate_inputs = check
+def _project_dispatch(core, a, check):
+    inputs = check[-1] or {}
+    run = (inputs.get("binding") or {}).get("run") or core._opt_str(a, "worker_run") or inputs.get("observed_run")
+    return core._sibling_module("orch_gate_projection").project_dispatch(check[0], run)
+
+
+def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo=None, success=None, projection=None):
+    projection = projection or _project_dispatch(core, a, check)
+    action = core._sibling_module("orch_gate_projection").Action
+    _, mismatches, missing, recovery, gate_inputs = check
+    result = projection.review_state
     aliases = core._repo_aliases(assets)
     repo = core._alias_repo(core._repo_key(repo), aliases) if repo else core._log_repo(a, aliases, core._opt_str(a, "repo_dir"))
     gate = core._Gate(a=a, gate="dispatch-check", ref=ref, assets=assets, repo=repo, now=now)
     gate.inputs = gate_inputs
     fields = mismatches or missing
     print(f"dispatch-check: {result}" + (f" ({', '.join(fields)})" if fields else ""))
-    if result == "unverified" and gate_inputs["harness"] == "t3":
-        _dispatch_observation_advisory(gate_inputs, missing)
-    if result == "off":
+    if projection.typed_next_action == action.CONTINUE:
         gate.passed(manual="override")
-        return 0, success or "none; dispatch verification is off"
-    if result == "mismatch":
+        return projection.exit_code, success or "none; dispatch verification is off"
+    if not projection.permission:
         reason = "settings-mismatch"
         if "model_policy" in mismatches:
             reason = "model-policy"
         elif set(mismatches) & {"approved_fast", "approved_emergency", "pay_per_use"}:
             reason = "spend-approval"
         gate.hold(reason)
-    elif result == "ok":
+    elif projection.typed_next_action == action.OK:
         gate.passed()
     row = {"event": "dispatch-check", "ts": now.isoformat(timespec="seconds"),
            "repo": repo,
@@ -378,9 +385,9 @@ def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo
     if request:
         row["request"] = request
     # Managed dispatch provides the actual turn ID. Store settings only for verified observations.
-    if result == "ok":
+    if projection.typed_next_action == action.OK:
         binding = gate_inputs.get("binding")
-        run = binding["run"] if binding else core._opt_str(a, "worker_run")
+        run = projection.attempt
         if core._runs.key(run):
             row.update(run_id=run, effective="{provider}:{model}@{effort}".format(**gate_inputs["reported"]))
             if not binding or not binding.get("legacy_replay"):
@@ -399,14 +406,14 @@ def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo
         core._append_ledger(a.ledger or core.def_ledger(ap), row, dedup_keys)
     except (OSError, UnicodeError):
         recorded = False
-    if result == "mismatch":
+    if not projection.permission:
         decision = recovery
         if gate_inputs.get("effort_edit") and not core._opt_bool(a, "resumed"):
             stop = recovery or "stop the worker using the harness cancellation control"
             remove = ("remove the stopped assignment from the item (see supervision.md#confirm-stop-before-replacement); "
                       if request else "")
             decision = f"{stop}; confirm it stopped; {remove}{gate_inputs['effort_edit']}"
-            return 3, decision if recorded else f"{decision}; {retry}"
+            return projection.exit_code, decision if recorded else f"{decision}; {retry}"
         if not core._opt_bool(a, "resumed"):
             stop = recovery or "stop the worker using the harness cancellation control"
             replace = ("remove the stopped assignment from the item (see supervision.md#confirm-stop-before-replacement), "
@@ -414,12 +421,15 @@ def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo
             decision = f"{stop}; confirm it stopped, then {replace}"
         if edit := gate_inputs.get("model_avoid_edit"):
             decision = f"{decision}; {edit}"
-        return 3, decision if recorded else f"{decision}; {retry}"
+        return projection.exit_code, decision if recorded else f"{decision}; {retry}"
     if not recorded:
         return 1, retry
-    if result == "unverified":
-        return 0, "record the unverified settings in the report"
-    return 0, success or "none; dispatch verified"
+    if projection.typed_next_action == action.REPORT:
+        if gate_inputs["harness"] == "t3":
+            core._sibling_module("orch_projection_reporting").advise(
+                core, projection, lambda _: _dispatch_observation_advisory(gate_inputs, missing))
+        return projection.exit_code, "record the unverified settings in the report"
+    return projection.exit_code, success or "none; dispatch verified"
 
 
 def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, worker=None, loaded=None):
@@ -461,11 +471,11 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
 
 
 def dispatch_check_cmd(core, a):
+    reporting = core._sibling_module("orch_projection_reporting")
     core._begin(a)
     ap = a.assets or core.def_assets()
     if hold := core.work_hold(a, ap, ref=a.ref):
-        core._action(hold)
-        return 0
+        return reporting.stop(core, hold, 0)
     assets, now = core._assets_at(ap), core.get_now(a.now)
     receipts = core._sibling_module("orch_selection_receipts")
     path = os.path.expanduser(a.ledger or core.def_ledger(ap))
@@ -476,8 +486,7 @@ def dispatch_check_cmd(core, a):
         if a.selection is not None and (project := core._refs.project_name(core, a)):
             router = core._sibling_module("orch_identity_shadow_router")
             if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
-                core._action(hold)
-                return 3
+                return reporting.stop(core, hold)
         loaded = receipts.lookup(core, a.selection, assets, path, now) if a.selection is not None else None
         cap = core._sibling_module("orch_review_cap")
         role, repo = cap.dispatch_context(a, loaded)
@@ -489,11 +498,9 @@ def dispatch_check_cmd(core, a):
             _, project, _ = cap.context(core, a, assets, repo)
             router = core._sibling_module("orch_identity_shadow_router")
             if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
-                core._action(hold)
-                return 3
+                return reporting.stop(core, hold)
         if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo, verifying=a.final_review):
-            core._action(hold)
-            return 3
+            return reporting.stop(core, hold)
         if loaded:
             check, receipt = _check_receipt_dispatch(
                 core=core, a=a, ap=ap, assets=assets, now=now, path=path, ref=a.ref,
@@ -502,12 +509,12 @@ def dispatch_check_cmd(core, a):
         else:
             check = _check_dispatch(core=core, a=a, ap=ap, assets=assets, now=now, harness=core._CURRENT_HARNESS,
                                     run=a.worker_run)
+        projection = _project_dispatch(core, a, check)
         core._sibling_module("orch_identity_shadow_router").observe_decision(
-            core, "dispatch", active_allow=(check[0] != "mismatch"), path=path, repo=repo, ref=a.ref,
+            core, "dispatch", active_allow=projection.permission, path=path, repo=repo, ref=a.ref,
         )
-        if a.final_review and check[0] != "mismatch":
-            inputs = check[-1] or {}
-            run = inputs["binding"]["run"] if receipt else a.worker_run or inputs.get("observed_run")
+        if a.final_review and projection.permission:
+            run = projection.attempt
             if run is not None:
                 receipts.require_worker_run(core, run)
 
@@ -518,29 +525,25 @@ def dispatch_check_cmd(core, a):
                     core._append_ledger(path, companion)
 
             if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo, run=run, now=now, bind=bind):
-                core._action(hold)
-                return 3
+                return reporting.stop(core, hold)
         elif receipt:
             with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
                 if cap.refresh_locked_scope(core) and role == "orchestrator":
                     if hold := router.admission_hold(core, repo=project, path=path, reader="dispatch"):
-                        core._action(hold)
-                        return 3
+                        return reporting.stop(core, hold)
                 if hold := cap.dispatch_hold(core, a, path, assets, a.ref, role, repo):
-                    core._action(hold)
-                    return 3
+                    return reporting.stop(core, hold)
                 receipts.bind(core, path, receipt, a.ref, now, check)
     except core._harness_config().ProviderConfigurationError:
         raise
     except (OSError, ValueError) as exc:
-        core._action(str(exc) if isinstance(exc, ValueError) else "restore ledger access and rerun dispatch-check")
-        return 1
+        return reporting.stop(
+            core, str(exc) if isinstance(exc, ValueError) else "restore ledger access and rerun dispatch-check", 1)
     try:
         rc, decision = _dispatch_result(core=core, a=a, ap=ap, assets=assets, now=now, check=check, ref=a.ref,
-                                        repo=receipt["repo"] if receipt else None)
+                                        repo=receipt["repo"] if receipt else None, projection=projection)
     except ValueError as exc:
-        core._action(str(exc))
-        return 3
+        return reporting.stop(core, str(exc))
     if rc == 0 and (stored := getattr(a, "adopted_run", None)):
         print(f"recorded turn: {stored}; pass this exact spelling to later --run-id and --complete-event flags")
     core._action(decision)

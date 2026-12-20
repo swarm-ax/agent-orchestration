@@ -218,3 +218,17 @@ def revalidate_settled(core, a, previous):
     if core._opt_bool(a, "json"):
         text = core._sibling_module("orch_json").command_output(a, 3, text)
     return {"status": 3, "stdout": text, "stderr": ""}
+
+
+def linked_recovery(core, a, preflight, policy, entries, cap):
+    router = core._sibling_module("orch_identity_shadow_router")
+    bundle = router.ensure_bundle(core, reader="one_call_evidence", path=policy.ledger_path, repo=policy.repo)
+    linked = bundle.snapshot.linked_issue if bundle else None
+    granted = bool(linked and linked.granted and linked.edge)
+    router.observe_decision(core, "one_call_evidence", active_allow=granted, path=policy.ledger_path, repo=policy.repo, ref=policy.ref)
+    if granted:
+        issue = linked.edge.issue_target
+        stopped, recovery, final = cap.landing_recovery(core, a, preflight, policy._replace(ref=issue), entries)
+        if stopped:
+            return stopped, recovery, final
+    return None

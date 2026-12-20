@@ -280,3 +280,18 @@ def _review_effective(core, attempt, catalog):
     if value and (model := core.resolve_implementer(catalog, value[1])):
         return value[0], model
     return None
+
+
+def _record_review_ci(core, args, row, emit):
+    if row.get("candidate_sha256"):
+        if core._opt_str(args, "forge_state"):
+            emit("advisory: verify forge CI on the resulting commit")
+        return [], []
+    failed_checks, fixes, red_ci = core._landing_preflight._review_forge_ci(
+        core, core._opt_str(args, "forge_state"), row["ref"], row.get("head"), emit=emit,
+    )
+    if red_ci is not None:
+        if row.get("red_ci") not in (None, red_ci):
+            raise ValueError(f"use the original CI result for review {row['run_id']} or pass a new reviewer turn ID")
+        row["red_ci"] = red_ci
+    return failed_checks, fixes

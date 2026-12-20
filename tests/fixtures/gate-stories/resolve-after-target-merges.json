@@ -10,7 +10,15 @@
     {"event": "commit", "head": "before", "expect": {"rc": 0}},
     {"event": "report", "run": "r2", "result": "clean", "args": ["--resolves", "r1"], "expect": {"rc": 1, "ledger_delta": []}},
     {"event": "commit", "head": "H4", "expect": {"rc": 0}},
-    {"event": "report", "run": "r2", "result": "clean", "args": ["--resolves", "r1"], "expect": {"rc": 0, "range": "{B2}..{H4}", "resolves": ["r1"], "mode": "full"}},
+    {"event": "report", "run": "r2", "result": "clean", "args": ["--resolves", "r1"], "expect": {"rc": 0, "range": "{B2}..{H4}", "resolves": ["r1"], "mode": "full",
+      "output": [
+        "round: 2/3 for EX-7",
+        "review families: family-a -> family-b; run r2",
+        "evidence: {B2}..{H4} (full)",
+        "resolved findings: r1",
+        "advisory: for each reviewer-prescribed rule, add a missing counterexample test using a real input that the wrong rule would accept or reject",
+        "action: review complete"
+      ]}},
     {"event": "land-check", "expect": {"rc": 0, "action": "land now", "used": "r2"}}
   ]
 }

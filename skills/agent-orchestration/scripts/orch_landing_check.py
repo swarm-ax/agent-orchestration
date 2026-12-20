@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import io
 import os
-from contextlib import redirect_stdout
 from functools import partial
 from typing import NamedTuple, Optional, TYPE_CHECKING
 
@@ -40,37 +38,6 @@ except ModuleNotFoundError:
     _review_signal = _module._review_signal
 
 
-class _RetroAdvisoryGate:
-    """Emit the advisory only after the landing gate has passed."""
-
-    def __init__(self, gate, core, a, policy, approval):
-        object.__setattr__(self, "_gate", gate)
-        object.__setattr__(self, "_advisory_args", (core, a, policy, approval))
-
-    def __getattr__(self, name):
-        return getattr(self._gate, name)
-
-    def __setattr__(self, name, value):
-        setattr(self._gate, name, value)
-
-    def passed(self, **kwargs):
-        result = self._gate.passed(**kwargs)
-        core, a, policy, approval = self._advisory_args
-        projection = core._sibling_module("orch_gate_projection")
-        review = (approval.qualifying or {}).get("review") or {}
-        run = review.get("run_id")
-        decision = projection.DecisionProjection("approved", (), (run,) if run else (), (),
-                                                 projection.Action.LAND, permission=True, attempt=run)
-
-        def reminder(_decision):
-            return core._sibling_module("orch_retro").retro_advisory(
-                core, a, policy.assets, policy.parsed, policy.ledger_path, policy.repo, policy.now, "advise_on_land")
-
-        for line in projection.run_isolated_advisories(decision, reminder):
-            print("advisory: " + line)
-        return result
-
-
 class _LandingReviewEvidence(NamedTuple):
     available: Optional[list[str]]
     catalog: Optional[dict]
@@ -102,67 +69,19 @@ def land_check_cmd(core, a):
             core, a, _landing_inputs, _landing_policy, _review_evidence_with_cap, _landing_review_approval,
         )
     if core._landing_preflight._one_call(a):
-        return _land_one_call(core, a)
+        return core._sibling_module("orch_landing_report").land_one_call(core, a, _check_landing)
     return _check_landing(core, a)
-
-
-def _land_one_call(core, a):
-    forge = core._sibling_module("orch_landing_once")
-    if not a.target and (item := core.ForgeItem.parse(a.ref)):
-        a.target = item.ref
-    a._landing_recovery = None
-    a._observed_landing = None
-    manual = not (a.adapter or a.forge_state or a.clear_followup)
-    output = io.StringIO()
-    with redirect_stdout(output):
-        try:
-            if manual:
-                local = type(a)(**{**vars(a), "operation": None, "target": None})
-                result = _check_landing(core, local)
-            else:
-                result = _check_landing(core, a)
-        except forge._LandingSettled as settled:
-            print(str(settled))
-            result = 0
-    lines = output.getvalue().splitlines()
-    if lines and ((lines[-1] in ("queued", "merged") and result == 0) or (result == 3 and "preferences.review.repo_transfers" in lines[-1])):
-        print(output.getvalue(), end="")
-        return result
-    detail = lines.pop().removeprefix("action: ").removeprefix("hold landing; ") if lines else "landing preflight failed"
-    for line in lines:
-        print(line)
-    retry = vars(a).get("_landing_recovery")
-    if (observed := vars(a).get("_observed_landing")) and not detail.startswith("removed from the merge queue"):
-        status, head = observed
-        if not retry and a.head == head:
-            retry = core._review_fix_command(a, core._default_repo_dir(a.repo or "."), a.repo_name, a.target, a.base, head)
-        detail = f"{status} head {head} could not be confirmed against the reviewed range; {detail}"
-    if manual:
-        retry = core._land_check_command(a, omit=("operation", "target"))
-        if result == 0:
-            if land := vars(local).get("_manual_land"):
-                retry = " ".join(land.split())
-            detail = "no live forge adapter; use the repository landing process after local preflight"
-    if not retry:
-        if detail.startswith("live review range ") and "; rerun with " in detail:
-            detail, retry = detail.split("; rerun with ", 1)
-        elif detail.startswith("use the PR ref") and a.target:
-            retry = core._land_check_command(a, "--ref", a.target, omit=("ref",))
-        else:
-            retry = core._land_check_command(a, "--plan", omit=("operation", "adapter", "forge_state", "target", "merge_method"))
-    detail = " ".join(detail.split()).replace("; action:", ", action:")
-    print(f"held: {detail}; action: {retry}")
-    return 3
 
 
 def _check_landing(core, a):
     router = core._sibling_module("orch_identity_shadow_router")
+    projection = core._sibling_module("orch_gate_projection")
     preflight = _landing_inputs(core, a)
     if isinstance(preflight, int):
-        return router.observe_landing_gate(core, a, preflight, None, preflight)
+        return router.observe_landing_gate(core, a, preflight, None, projection.project_landing(preflight).exit_code)
     policy = _landing_policy(core, a, preflight)
     if isinstance(policy, int):
-        return router.observe_landing_gate(core, a, preflight, policy, policy)
+        return router.observe_landing_gate(core, a, preflight, policy, projection.project_landing(policy).exit_code)
     if (preflight.prepared is not None and a.adapter == "github" and not a.forge_state
             and core._preference(policy.assets, "landing.github_check_evidence", False) is True):
         core._landing_preflight._report_github_landing_ci(core, preflight.replay, preflight.prepared)
@@ -174,26 +93,27 @@ def _check_landing(core, a):
         with core._file_lock(path + ".reviews.lock"):
             if core._sibling_module("orch_review_cap").refresh_locked_scope(core):
                 if hold := router.admission_hold(core, repo=policy.repo, path=policy.ledger_path, reader="landing_repo_identity"):
-                    core._action(hold)
-                    return 3
+                    return core._sibling_module("orch_projection_reporting").stop(core, hold)
             return _checked_reviews(core, a, preflight, policy)
     except OSError:
         return preflight.gate.hold("review-ledger", "hold landing; restore access to the review ledger")
 
 
 def _checked_reviews(core, a, preflight, policy):
-    router = core._sibling_module("orch_identity_shadow_router")
+    report = core._sibling_module("orch_landing_report")
+    return report.checked_reviews(core, a, preflight, policy, _decide_reviews)
+
+
+def _decide_reviews(core, a, preflight, policy):
     evidence, cap_recovery, cap_final = _review_evidence_with_cap(core, a, preflight, policy)
     if isinstance(evidence, int):
-        return router.observe_landing_gate(core, a, preflight, policy, evidence)
+        return evidence
     approval = _landing_review_approval(core, a, preflight, policy, evidence, cap_recovery)
     if isinstance(approval, int):
-        return router.observe_landing_gate(core, a, preflight, policy, approval)
+        return approval
     if vars(a).get("_observed_landing"):
-        rc = core._sibling_module("orch_landing_once").confirm_reviewed_status(core, a, preflight, policy, approval)
-        return router.observe_landing_gate(core, a, preflight, policy, rc)
-    rc = _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final)
-    return router.observe_landing_gate(core, a, preflight, policy, rc)
+        return core._sibling_module("orch_landing_once").confirm_reviewed_status(core, a, preflight, policy, approval)
+    return _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final)
 
 
 def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final):
@@ -213,12 +133,17 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
             return result
         if vars(a).get("_revalidate_only"):
             return 0
+        projection = core._sibling_module("orch_gate_projection")
+        run = ((qualifying or {}).get("review") or {}).get("run_id")
+        decision = projection.project_landing(0, run, approved=True)
+        gate.landing_decision = decision
+        if not decision.permission or decision.typed_next_action != projection.Action.LAND:
+            return gate.hold("review", "hold landing; rerun land-check --plan")
         if evidence.chain:
             entry = {"event": "merge-review-chain", "repo": policy.repo, "ref": policy.ref,
                      "head": evidence.head, **evidence.chain}
-            selected_review = qualifying.get("review") if qualifying else None
-            if "review_run" in entry and selected_review:
-                entry["review_run"] = selected_review["run_id"]
+            if "review_run" in entry and decision.attempt:
+                entry["review_run"] = decision.attempt
             try:
                 core._append_ledger(policy.ledger_path, {**entry, "ts": policy.now.isoformat(timespec="seconds")},
                                     tuple(entry))
@@ -226,8 +151,8 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
                 return gate.hold("merge-chain-ledger", f"hold landing; restore write access to {policy.ledger_path}, "
                                  "then rerun land-check with the same range")
             for sha in evidence.chain["merges"]:
-                print(f"advisory: chained merge {sha}")
-        gate_for_landing = _RetroAdvisoryGate(gate, core, a, policy, approval)
+                gate.defer_reminder(lambda _, sha=sha: f"chained merge {sha}")
+        gate_for_landing = core._sibling_module("orch_landing_report").LandingReport(gate, core, a, policy, decision)
         if prepared is None:
             a._manual_land = policy.target_policy.get("Land")
             gate_for_landing.passed()
@@ -235,7 +160,7 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
                 core._landing_preflight.manual_queue(core, a.ref, evidence.head, policy.target_policy)
                 action = "use the queue commands above" + action.removeprefix("land now")
             core._action(action)
-            return 0
+            return decision.exit_code
         selected = qualifying or {"reviews": approval.ready}
         inputs = {
             "signal": policy.signal, "options": policy.options, "independent_review_required": policy.required,
@@ -283,9 +208,8 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
 def _check_landing_target(core, a, preflight, policy, head, cap_recovery=None, cap_final=None):
     gate = preflight.gate
     tip = preflight.target_tip
-    if preflight.local_remote and core._git(preflight.repo_dir, "remote", "get-url", "--", preflight.local_remote)[0] == 0:
-        remote = core.shlex.quote(preflight.local_remote)
-        print(f"advisory: run git fetch {remote} immediately before land-check to verify the current target")
+    report = core._sibling_module("orch_landing_report")
+    gate.defer_reminder(partial(report.fetch_reminder, core, preflight))
     stale = tip != head and core._git(
         preflight.repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", tip, head,
     )[0] != 0
@@ -311,24 +235,14 @@ def _check_landing_target(core, a, preflight, policy, head, cap_recovery=None, c
 def _review_evidence_with_cap(core, a, preflight, policy):
     protocol = core._sibling_module("orch_protocol_advisories")
 
-    targets = {(policy.repo, core._ledger_ref_key(policy.ref))} if policy.repo else set()
     entries = list(protocol.review_entries(core._ledger.backend(policy.ledger_path).iter_entries()))
-    advisories = protocol.review_actions(core, a, entries, targets, policy.assets, policy.options, policy.ledger_path)
-    for advisory in core._capped("advisory: " + message for _, state, kind, message in advisories
-                                 if (kind, state) != ("review-cap", "land")):
-        print(advisory)
+    report = core._sibling_module("orch_landing_report")
+    preflight.gate.protocol_reminder = partial(report.protocol_reminder, core, a, policy, entries)
     cap = core._sibling_module("orch_review_cap")
     if preflight.item and core._landing_preflight._one_call(a):
-        router = core._sibling_module("orch_identity_shadow_router")
-        bundle = router.ensure_bundle(core, reader="one_call_evidence", path=policy.ledger_path, repo=policy.repo)
-        linked = bundle.snapshot.linked_issue if bundle else None
-        granted = bool(linked and linked.granted and linked.edge)
-        router.observe_decision(core, "one_call_evidence", active_allow=granted, path=policy.ledger_path, repo=policy.repo, ref=policy.ref)
-        if granted:
-            issue = linked.edge.issue_target
-            stopped, recovery, final = cap.landing_recovery(core, a, preflight, policy._replace(ref=issue), entries)
-            if stopped:
-                return stopped, recovery, final
+        once = core._sibling_module("orch_landing_once")
+        if stopped := once.linked_recovery(core, a, preflight, policy, entries, cap):
+            return stopped
     stopped, recovery, final = cap.landing_recovery(core, a, preflight, policy, entries)
     return (stopped or _landing_review_evidence(core, a, preflight, policy, recovery)), recovery, final
 
