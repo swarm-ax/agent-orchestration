@@ -7,15 +7,45 @@ class BlockingReportError(ValueError):
     pass
 
 
-def review_report_result(path, finding_counts, results, classes_allowed, nonblocking, blocking):
+def _repeat_report_import(core, a):
+    identity = ("selection",) if a.selection else ("run_id", "reviewer")
+    evidence = [flag for value in a.evidence for flag in ("--evidence", value)]
+    return core._orch_command(
+        a, "review-round", "--ref", a.ref, "--from-report", a.from_report, *evidence,
+        *(("--dirty",) if a.dirty else ()),
+        preserve=(*identity, "repo", "repo_dir", "base", "head", "delta_from", "rebase_from", "merge_from",
+                  "implementer", "report", "forge_state", "available", "assets", "catalog", "ledger", "now"),
+    )
+
+
+def review_result(core, a, items):
+    rounds = core._review_rounds
+    if not a.from_report:
+        return a.result, rounds._review_finding_counts(a.finding_class), []
+    if a.result is not None or a.finding_class:
+        raise ValueError("use --from-report or --result and --finding-class")
+    try:
+        return review_report_result(
+            a.from_report, rounds._review_finding_counts, rounds.REVIEW_RESULTS, rounds.REVIEW_FINDING_CLASSES,
+            rounds.REVIEW_NONBLOCKING_CLASSES, rounds.REVIEW_CAP_BLOCKING_CLASSES, items=items,
+            parse_items=core._sibling_module("orch_review_adjudicate").parse_items,
+        )
+    except BlockingReportError as exc:
+        resolves = "; omit --resolves while blocking findings remain" if a.resolves else ""
+        raise ValueError(f"{exc}{resolves}; then run {_repeat_report_import(core, a)}") from None
+
+
+def review_report_result(path, finding_counts, results, classes_allowed, nonblocking, blocking, *, items=None, parse_items=None):
     headers = {}
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as stream:
             for line in stream:
                 key, sep, value = line.partition(":")
+                if key.split()[:1] == ["ITEMS"] and (not sep or key != "ITEMS"):
+                    raise ValueError("use ITEMS: F1:class[:reach] at the start of a line")
                 if key.split()[:1] == ["UNEXECUTED"] and (not sep or key != "UNEXECUTED"):
                     raise ValueError("use UNEXECUTED: item, item at the start of a line")
-                if key not in ("VERDICT", "FINDINGS", "UNEXECUTED"):
+                if key not in ("VERDICT", "FINDINGS", "ITEMS", "UNEXECUTED"):
                     continue
                 if key in headers:
                     raise ValueError(f"use one {key}: line in --from-report")
@@ -43,6 +73,8 @@ def review_report_result(path, finding_counts, results, classes_allowed, nonbloc
     if not counts:
         counts = {k: v for k, v in (("other", severity.get("important", 0)),
                                      ("follow-up", severity.get("nit", 0))) if v}
+    if "ITEMS" in headers:
+        items.extend(parse_items(headers["ITEMS"], counts, classes_allowed))
     if result == "clean" and any(k not in nonblocking for k in counts):
         raise ValueError("use FINDINGS: with only follow-up or accepted-risk for VERDICT: clean")
     if result == "findings" and not counts:

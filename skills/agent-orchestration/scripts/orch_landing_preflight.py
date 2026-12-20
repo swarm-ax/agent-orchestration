@@ -272,7 +272,7 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
         normalize = core._sibling_module("orch_gate_identity_preflight").normalize_canonical_target
         if (parsed := normalize(current.get("target"))) and parsed[3] == a.target and isinstance(current.get("repo"), str) and current["repo"].lower() == a.target.split("#")[0]:
             current.update(repo=current["repo"].lower(), target=a.target)
-    if (not isinstance(current, dict) or set(current) - {"draft", "checks", "merge_queue", "linked_issues"} != _RANGE_FIELDS
+    if (not isinstance(current, dict) or set(current) - {"draft", "checks", "merge_queue", "linked_issues", "body"} != _RANGE_FIELDS
             or not all(isinstance(current[key], str) and current[key] for key in _RANGE_FIELDS)
             or not isinstance(current.get("merge_queue", False), bool)
             or current["target"] != a.target

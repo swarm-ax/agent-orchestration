@@ -31,7 +31,7 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
             ("security", "follow-up", "", None),
             ("data-loss", "accepted-risk", "", None),
             ("regression-vs-base", "follow-up", "", None),
-            ("security", "other", "", full),
+            ("security", "other", "", None),
             ("security", "false-pass", "", full),
             ("security", "hang", "", full),
             ("security", "follow-up", "implementer", delta),

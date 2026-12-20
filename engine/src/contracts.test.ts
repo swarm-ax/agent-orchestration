@@ -82,8 +82,8 @@ void test("domain events round-trip the Python ledger line encoding", () => {
     assert.equal(isEventV1({ ...event, schema: 2 }), false);
     assert.equal(isEventV1({ ...event, data: {} }), false);
   }
-  assert.equal(events.length, 9);
-  assert.equal(kinds.size, 8);
+  assert.equal(events.length, 10);
+  assert.equal(kinds.size, 9);
   assert.equal(isEventV1({ schema: 1, event: "__proto__", data: {} }), false);
 
   const ninth = events[8];

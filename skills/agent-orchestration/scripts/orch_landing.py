@@ -215,6 +215,8 @@ def github_landing(request, merge_method):
         state = {"repo": canonical, "target": target, "base": ref["object"]["sha"],
                  "base_ref": branch, "head": pull["head"]["sha"], "draft": pull["draft"]}
         if operation == "read":
+            if isinstance(pull.get("body"), str):
+                state["body"] = pull["body"]
             return state
         if any(state[key] != request[field] for key, field in (
                 ("repo", "repo"), ("base", "expected_base"), ("base_ref", "expected_base_ref"),

@@ -500,7 +500,8 @@ def _review_command_options(core, n, p):
         p.add_argument("--result", choices=core.REVIEW_RESULTS, metavar="RESULT", help=f"default: {core.DEFAULT_REVIEW_RESULT}")
         p.add_argument("--finding-class", action="append", default=[], metavar="CLASS[=COUNT]",
                        help=", ".join(core.REVIEW_FINDING_CLASSES) + " (repeatable)")
-        p.add_argument("--from-report", metavar="FILE", help="read VERDICT: RESULT and FINDINGS: CLASS=COUNT ...")
+        p.add_argument("--adjudicate", action="append", nargs="?", const="", help=argparse.SUPPRESS)
+        p.add_argument("--from-report", metavar="FILE", help="read VERDICT: FINDINGS: and optional ITEMS: with --adjudicate JSON")
         p.add_argument("--self", dest="self_review", action="store_true", help="record an implementer's self-review pass")
         p.add_argument("--text-only", action="store_true",
                        help="check PR text, or check a committed delta with --base, --head and --delta-from")

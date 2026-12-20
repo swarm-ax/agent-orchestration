@@ -168,9 +168,9 @@ def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, r
         gate.hold("dirty-range", with_ci_fixes(action))
         return 0
     if outcome == "nonblocking":
-        gate.passed(manual="override" if recorded["finding_classes"].get("accepted-risk")
+        counts = core._sibling_module("orch_review_adjudicate").projected(recorded, options)
+        gate.passed(manual="override" if counts.get("accepted-risk")
                     and "accepted-risk" in options["after_cap_nonblocking"] else None)
-        counts = recorded["finding_classes"]
         accepted = counts.get("accepted-risk", 0) if "accepted-risk" in options["after_cap_nonblocking"] else 0
         issues = sum(counts.values()) - accepted
         args = ["--ref", ref, "--repo-name", recorded["repo"]]
