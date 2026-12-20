@@ -224,15 +224,21 @@ async function executeStep(
   runner: DagRunner,
   outputs: Map<string, DagObject>,
   options: DagOptions,
+  blocked: boolean,
 ): Promise<DagStepResult> {
   const { journal, idempotencyKey } = options;
   const key = idempotencyKey === undefined ? undefined : journalKey(idempotencyKey, step.id);
   const cached = key === undefined ? undefined : journal?.get(key);
+  if (blocked) {
+    const result: DagStepResult = { id: step.id, status: "skipped", reason: "failure" };
+    if (key !== undefined && cached === undefined) journal?.set(key, { result });
+    return result;
+  }
   if (cached?.result.status === "completed") {
     outputs.set(step.id, cached.result.output);
     return cached.result;
   }
-  if (cached?.result.status === "skipped") return cached.result;
+  if (cached?.result.status === "skipped" && cached.result.reason === "guard") return cached.result;
   const iterations = [...(cached?.iterations ?? [])];
   let result: DagStepResult;
   try {
@@ -291,9 +297,7 @@ export async function executeDag(
     const results: DagStepResult[] = [];
     let ok = true;
     for (const step of ordered) {
-      const result: DagStepResult = ok
-        ? await executeStep(step, runner, outputs, options)
-        : { id: step.id, status: "skipped", reason: "failure" };
+      const result = await executeStep(step, runner, outputs, options, !ok);
       results.push(result);
       if (result.status === "failed") ok = false;
     }

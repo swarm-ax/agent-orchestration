@@ -150,6 +150,10 @@ void test("resume retains completed steps and loop iterations and retries the fa
     first.steps.map(({ status }) => status),
     ["completed", "failed", "skipped"],
   );
+  assert.deepEqual(
+    [...journal.values()].map(({ result }) => result.status),
+    ["completed", "failed", "skipped"],
+  );
   fail = false;
   const resumed = await executeDag(spec, runner, options);
   assert.equal(resumed.ok, true);
