@@ -293,6 +293,49 @@ class TestBridge3CacheReadHitNoRewrite(unittest.TestCase):
             self.assertEqual(stat_after.st_ino, stat_before.st_ino)
             self.assertEqual(stat_after.st_mtime_ns, stat_before.st_mtime_ns)
 
+    def test_irrelevant_appends_are_batched_until_threshold(self):
+        for backlog, suffix in ((False, ".selection-cache.json"), (True, ".backlog-cache.json")):
+            with self.subTest(backlog=backlog), tempfile.TemporaryDirectory() as tmp:
+                ledger = os.path.join(tmp, "ledger.jsonl")
+                _write(ledger, self._row("item-1"))
+                cache = ledger + suffix
+                expected = list(orch_selection_history.ranking_rows(orch, ledger, backlog=backlog))
+                with open(ledger, "a", encoding="utf-8") as fh:
+                    fh.write(self._row("usage-1", event="usage"))
+                with mock.patch.object(orch, "_atomic_text", wraps=orch._atomic_text) as write:
+                    self.assertEqual(list(orch_selection_history.ranking_rows(orch, ledger, backlog=backlog)), expected)
+                    write.assert_not_called()
+                with open(ledger, "a", encoding="utf-8") as fh:
+                    fh.write(self._row("item-2"))
+                with mock.patch.object(orch, "_atomic_text", wraps=orch._atomic_text) as write:
+                    self.assertEqual(len(orch_selection_history.ranking_rows(orch, ledger, backlog=backlog)), 2)
+                    self.assertEqual(write.call_args.args[0], cache)
+                with open(ledger, "a", encoding="utf-8") as fh:
+                    row = json.dumps({"event": "usage", "padding": ""}) + "\n"
+                    fh.write(row.replace('""', '"' + "x" * (256 * 1024 - len(row)) + '"', 1))
+                with mock.patch.object(orch, "_atomic_text", wraps=orch._atomic_text) as write:
+                    self.assertEqual(len(orch_selection_history.ranking_rows(orch, ledger, backlog=backlog)), 2)
+                    self.assertEqual(write.call_args.args[0], cache)
+
+    def test_deferred_append_still_reverifies_at_max_age(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = os.path.join(tmp, "ledger.jsonl")
+            _write(ledger, self._row("item-1"))
+            orch_selection_history.ranking_rows(orch, ledger)
+            cache = ledger + ".selection-cache.json"
+            with open(cache, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            with open(ledger, "a", encoding="utf-8") as fh:
+                fh.write(self._row("usage", event="usage"))
+            with mock.patch.object(orch, "_atomic_text", wraps=orch._atomic_text) as write:
+                orch_selection_history.ranking_rows(orch, ledger)
+                write.assert_not_called()
+            expired = saved["active"]["verified_at_ns"] + orch_selection_history._VERIFY_MAX_AGE_NS + 1
+            with (mock.patch.object(orch_selection_history, "time_ns", return_value=expired),
+                  mock.patch.object(orch, "_atomic_text", wraps=orch._atomic_text) as write):
+                self.assertEqual(len(orch_selection_history.ranking_rows(orch, ledger)), 1)
+                self.assertEqual(write.call_args.args[0], cache)
+
     def test_append_and_verify_max_age_update_cache(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger = os.path.join(tmp, "ledger.jsonl")

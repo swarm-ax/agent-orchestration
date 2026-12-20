@@ -429,6 +429,11 @@ def _active_summary(core, stream, previous, summary):
     if pending:
         _summarize(core, pending, summary)
 
+    # Deferred writes do not advance the persisted read counter across processes;
+    # age and accumulated tail size bound the delay before the next verification/write.
+    if (unchanged and summary.usage is None and not summary.model_views
+            and identity[0] - offset < 256 * 1024):
+        return previous
     return entry if _active_identity(stream) == identity else previous
 
 
