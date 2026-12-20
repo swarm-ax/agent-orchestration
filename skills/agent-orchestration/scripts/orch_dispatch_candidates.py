@@ -314,6 +314,7 @@ def _eligible_offer(core, assets, catalog, resolve, avoid, now, pair, prov, mid,
         reasons["askable"] += bool(p.get("pay_per_use") and policy != "avoid" and ppu_ask)
         return None
     if prov_st == "exhausted":
+        core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, "exhausted")
         notes.append(f"{pair}: provider exhausted")
         reasons["exhausted"] += 1
         return None
@@ -325,6 +326,7 @@ def _eligible_offer(core, assets, catalog, resolve, avoid, now, pair, prov, mid,
         if g_expired:
             notes.append(f"{pair}: previous exhaustion in group {gname} expired -> treating as {st}")
         if st == "exhausted":
+            core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, "exhausted", pool=p, group_name=g.get("name"))
             notes.append(f"{pair}: group {gname} exhausted")
             reasons["exhausted"] += 1
             return None
@@ -333,6 +335,8 @@ def _eligible_offer(core, assets, catalog, resolve, avoid, now, pair, prov, mid,
             notes.append(f"{pair}: previous individual exhaustion expired -> treating as ok")
         elif lock:
             reason = core._sibling_module("orch_capacity").capacity_lock_note(core, g, mid, m, now, lock[0])
+            category = "capacity" if reason.startswith("capacity backoff") else "exhausted"
+            core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, category, pool=p, group_name=g.get("name"))
             notes.append(f"{pair}: {reason}")
             reasons["exhausted"] += 1
             return None

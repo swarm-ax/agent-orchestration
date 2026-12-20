@@ -434,6 +434,8 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
                     downshifted_map[(row["pair"], row["model"]["id"], row["effort"])] = downshifted
                     is_emerg = row["model"]["cost"] == "emergency" or row["effort"] in emergency_efforts
             pace_aware_pen = tier_pacing is not None or has_in_pace_peer
+        if order != "discovery" and (downshifted or pace_aware_pen or (pace_penalty and not manual_reset)):
+            quota.note_exclusion(core, assets, row["provider"], "over_pace", pool=pool, group_name=row["group"])
         row["emergency"] = is_emerg
         if config:
             row["calibration_options"] = config

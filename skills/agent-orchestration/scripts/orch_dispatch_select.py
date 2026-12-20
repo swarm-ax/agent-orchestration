@@ -135,7 +135,7 @@ def _manual_reset_selection(res, provider, scoped=False):
 
 
 def _eval_select(core, a, record_followups=True, manual_reset=False, assets_override=None, note_pending=False, gate=None,
-                 instance_limits=True, history=None):
+                 instance_limits=True, history=None, collect_quota=False):
     """Run select's exact filtering, ranking, fallback, and reviewer logic without printing."""
     now = core.get_now(core._opt_str(a, "now"))
     ap = core._opt_str(a, "assets") or core.def_assets()
@@ -175,7 +175,11 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
     if gate is not None:
         gate.inputs = lambda: core._selection_gate_inputs(a, assets, catalog)
         gate.assets, gate.now = assets, now
-    result = evaluate(assets, record_followups)
+    quota = core._sibling_module("orch_dispatch_quota")
+    with quota.selection_exclusions(collect_quota) as exclusions:
+        result = evaluate(assets, record_followups)
+    if exclusions is not None:
+        result["quota_reason_mask"] = {reason: len(pools) for reason, pools in exclusions.items()}
     if candidate := result.get("candidate"):
         result["lines"].extend(candidate.get("tier_advisories", []))
     if note_pending and result["kind"] != "error":
@@ -202,6 +206,11 @@ def _select_with_instance_caps(core, a, assets, limits, caps, pick, record):
         args.available = ",".join(free)
         alternative = pick(args, False)
         if core._sibling_module("orch_gate_defer")._free_result_is_no_worse(baseline, alternative):
+            quota = core._sibling_module("orch_dispatch_quota")
+            for pair in set(pairs).difference(free):
+                provider = pair.partition(":")[0]
+                if provider not in core._opt_list(a, "exclude_provider"):
+                    quota.note_exclusion(core, assets, provider, "capped")
             return pick(args, True) if record else alternative
 
     return {**baseline, "kind": "queue_step", "lines": [], "action": limits.queue_action(core, a, hit),
@@ -734,7 +743,8 @@ def _select_with_history(core, a, plan, receipts, gate, ref):
         return 1
     tracked = bool(run_id or ref or plan)
     a._route_approvals = True
-    res = _eval_select(core=core, a=a, record_followups=tracked, manual_reset=True, note_pending=True, gate=gate, history=history)
+    res = _eval_select(core=core, a=a, record_followups=tracked, manual_reset=True, note_pending=True, gate=gate,
+                       history=history, collect_quota=bool(run_id))
     if res["rc"] == 0 and res.get("candidate") and not res.get("in_place"):
         if run_id:
             try:
