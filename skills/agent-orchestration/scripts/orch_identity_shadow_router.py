@@ -30,6 +30,7 @@ class _CommandScopeState:
     """Per-command shadow routing state attached to Change (never persisted)."""
 
     bundle: object = None
+    ledger_error: str | None = None
     projection_count: int = 0
     context: dict[str, object] = field(default_factory=dict)
     readers: list[str] = field(default_factory=list)
@@ -236,7 +237,9 @@ def ensure_bundle(
                 current="same", shadow="unresolved", outcome="unresolved_missing_proof", reason="invalid_transfer_config",
             )
         return bundle
-    except Exception:
+    except Exception as error:
+        if isinstance(error, ValueError) and str(error).startswith("repair malformed review ledger row in "):
+            state.ledger_error = str(error)
         _record_shadow_error(core, state, reader)
         return None
 

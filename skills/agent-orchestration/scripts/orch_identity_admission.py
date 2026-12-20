@@ -78,11 +78,8 @@ def decide_admission(core, *, repo, path, reader):
     landing = change.args.cmd == "land-check"
     verb = "landing" if landing else "review"
     if bundle is None:
-        try:
-            for _ in core._ledger.backend(path).iter_entries(strict=True, validate=True):
-                pass
-        except (ValueError, OSError) as error:
-            return f"hold {verb}; restore access to the review ledger and repeat the command ({error})"
+        if error := router._state(change).ledger_error:
+            return f"hold {verb}; {error}"
         return f"hold {verb}; restore access to the review ledger and repeat the command"
     snap = bundle.snapshot
     config = change.argv_options
