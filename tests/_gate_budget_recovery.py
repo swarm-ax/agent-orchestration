@@ -10,12 +10,51 @@ from unittest.mock import patch
 
 from tests._isolation import run_orch
 from tests._orch_test_support import ORCH
-from tests.test_gate_budget_stories import AV, E, FIX, INPUT, PATH, SELECT, Replay, b, moves, orch
+from tests.test_gate_budget_stories import AV, C, E, FIX, INPUT, PATH, SELECT, Replay, b, moves, orch
 
 LAND = "land-check --repo checkout --repo-name checkout "+AV
 SELECT_HERE = SELECT+" --repo checkout --repo-dir checkout"
 REVIEW = "review-round --repo-dir checkout --repo-name checkout "+E
 SCOPE = "scope --repo checkout --author pool-a:engine-a@high --author-role orchestrator"
+
+
+def replay_spend():
+    rows = {}
+    for family in ("P", "D", "M"):
+        with tempfile.TemporaryDirectory() as tmp:
+            r = Replay(Path(tmp).resolve(), family)
+            with patch.object(orch, "_git", r.cached_git):
+                prefixes = r.histories(["EX-7", "test/checkout#41", "#41", "test/checkout#5", PATH+"#5",
+                                        "#5", "feature/login", C, "https://forge.example/test/./checkout/pull/41"])
+                bounds = f"--base {r.base} --head {r.final}"
+                for name, writer, request in (
+                    ("owner", "test/checkout#41", "test/checkout#41"), ("bare", "#41", "#41"),
+                    ("local", "feature/login", "feature-login"), ("owner5", "test/checkout#5", C),
+                    ("full5", PATH+"#5", "#41"), ("short5", "#5", C), ("refSw", "EX-7", C),
+                    ("lost", "https://forge.example/test/./checkout/pull/41", C),
+                ):
+                    r.restore(prefixes[writer])
+                    r.call(request, SELECT+" --repo checkout --repo-dir checkout", name+"S")
+                    r.call(request, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", name+"R")
+                    r.call(request, f"land-check --repo checkout {AV} {bounds}", name+"L")
+                r.restore(prefixes[PATH+"#5"])
+                for number in (7, 8):
+                    r.call(f"#{number}", f"review-round --repo-dir checkout --repo-name zzz {bounds} --run-id z{number} --result clean {E}", f"zzz{number}", "zzz")
+                r.call(C, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", "afterZ")
+                r.call(C, f"land-check --repo checkout {AV} {bounds}", "afterZL")
+                policies = r.ws / "pools.yaml"
+                base_policy = (INPUT / "pools.yaml").read_text()
+                for root in ("checkout", "wt-abc"):
+                    if root == "wt-abc":
+                        r.rename()
+                    for limit in (2, 3):
+                        for old, new in (("checkout", "other"), ("other", "checkout")):
+                            policies.write_text(base_policy+f"preferences: {{review: {{max_rounds: {limit}}}, ledger: {{repo_aliases: {{{old}: {new}}}}}}}\n")
+                            r.assets = {"preferences": {"ledger": {"repo_aliases": {old: new}}}}
+                            r.restore(prefixes["EX-7"])
+                            r.call("EX-7", SELECT+f" --repo other --repo-dir {root}", f"alias{old}{limit}", "other")
+            rows.update(r.results)
+    return rows
 
 
 def transfers(r, old, new, mode):
