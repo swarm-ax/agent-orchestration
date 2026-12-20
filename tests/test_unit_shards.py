@@ -350,6 +350,8 @@ class UnitShards(unittest.TestCase):
         self.sources.add(script)
         with patch.dict(unit_shards.LEAF_SCRIPTS, {script: {"test_beta"}}):
             self.assertEqual(self.selected(script), ["1/3", "2/3"])
+            (self.root / script).unlink()
+            self.assertEqual(self.selected(script), ["1/3", "2/3"])
 
     def test_literal_module_loads_with_attribute_and_bare_calls(self):
         self.write("tests/test_alpha.py", 'importlib.import_module("tools.leaf")')

@@ -143,8 +143,9 @@ def imports(root, path):
 
 
 def affected_tests(root, changed, sources, data_sources=()):
+    seeds = changed.union(data_sources)
     names = defaultdict(set)
-    for path in sources | changed:
+    for path in sources | seeds:
         for name in module_names(path):
             names[name].add(path)
     dependents = defaultdict(set)
@@ -156,7 +157,7 @@ def affected_tests(root, changed, sources, data_sources=()):
                 imported = imported.rpartition(".")[0]
 
     affected = set()
-    for changed_path in changed.union(data_sources):
+    for changed_path in seeds:
         visited = {changed_path}
         pending = [changed_path]
         while pending:
