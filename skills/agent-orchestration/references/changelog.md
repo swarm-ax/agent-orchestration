@@ -1,5 +1,14 @@
 # Orchestrator changelog
 
+## 0.119.0
+
+- Add explicit-ledger shadow replay with deterministic slices.
+- Add an allowlist trace sanitizer and deterministic shadow replay comparator.
+- Add read-only deterministic lifecycle projection (`engine/src/lifecycle-projection.ts`) and explicit-mode `--project --input raw|normalized` replay in `engine/src/lifecycle-hook-cli.ts`, preserving per-session capture order when timestamps are missing and keeping sessions active across `turn.stop` and `subagent.stop` (slice 1b).
+- Reduce retro and plan fixture CPU while retaining command-line smoke coverage for each module.
+- Run unit shard modules in up to two isolated workers while retaining per-test CPU timings and the shard's combined CPU budget.
+- Skip unrelated concurrency and native CI work while preserving the required native check and scheduled suites.
+
 ## 0.118.0
 
 - Clarify retrospective privacy and untrusted issue handling.
