@@ -19,3 +19,8 @@ export {
   type WakeupEvent,
   type WakeupKind,
 } from "./coalescer.ts";
+export {
+  evaluateNextSnapshot,
+  type NextSnapshot,
+  type NextSnapshotInput,
+} from "./next-snapshot.ts";

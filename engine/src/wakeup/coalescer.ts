@@ -68,6 +68,10 @@ export class WakeupCoalescer {
     this.#maxGroups = maxGroups;
   }
 
+  get pendingCount(): number {
+    return this.#pending.size;
+  }
+
   expectGroup(group: string, ids: Iterable<string>): void {
     requireText(group, "group");
     const remaining = new Set(ids);
