@@ -34,7 +34,7 @@ class RetroWorkspace(unittest.TestCase):
 
     def orch(self, *args, cwd=None, now=NOW):
         clock = () if args[0] == "policy" else ("--now", now)
-        p = self.cli_runner(ORCH, *map(str, args), "--assets", str(self.assets), *clock,
+        p = self.cli_runner(str(ORCH), *map(str, args), "--assets", str(self.assets), *clock,
                     cwd=cwd or self.root, capture_output=True, text=True, check=False)
         return p.returncode, p.stdout + p.stderr
 
