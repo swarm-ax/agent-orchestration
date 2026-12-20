@@ -373,7 +373,7 @@ def _capability_advisory(core, ctx, history, rows, lines):
     strata = {(harness, row["provider"]) for row in rows}
     capabilities = core._sibling_module("orch_capabilities")
     try:
-        state = capabilities.quarantines(core, path, as_of=ctx.now, checks=ledger_rows(), strata=strata)
+        state = capabilities.quarantines(core, path, as_of=ctx.now, entries=ledger_rows(), strata=strata)
     except (OSError, UnicodeError):
         return
     if state:
