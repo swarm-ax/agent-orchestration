@@ -267,13 +267,14 @@ class TestNativeReleaseWorkflow(unittest.TestCase):
 
     def test_parser_rejects_comment_flow_spacing_and_input_bypass(self):
         base = WORKFLOW_PATH.read_text(encoding="utf-8")
+        checkout_re = re.compile(r"uses\s*:\s*['\"]?(actions/checkout@[^\s'\"]+)['\"]?")
 
-        quoted_sha = base.replace(
-            "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-            'uses: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1" # v7.0.1',
-            1,
-        )
+        quoted_sha, count = checkout_re.subn(r'uses: "\1"', base, count=1)
+        self.assertEqual(count, 1)
         self._assert_workflow_contracts(quoted_sha)
+
+        tag_ref, count = checkout_re.subn("uses : actions/checkout@v7.0.1", base, count=1)
+        self.assertEqual(count, 1)
 
         mutations = [
             base.replace(
@@ -285,11 +286,7 @@ class TestNativeReleaseWorkflow(unittest.TestCase):
                 "    permissions: {contents: write}\n    runs-on: ubuntu-22.04\n",
                 1,
             ),
-            base.replace(
-                "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
-                "uses : actions/checkout@v7.0.1",
-                1,
-            ),
+            tag_ref,
             base.replace(
                 'node tooling/native-build.ts darwin-arm64 "$out/agent-orchestration-darwin-arm64"',
                 'node tooling/native-build.ts darwin-arm64 "$out/native-darwin-arm64"',
