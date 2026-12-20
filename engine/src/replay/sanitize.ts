@@ -95,7 +95,6 @@ const enums = new Set([
   "error",
   "implementation",
   "reviewer",
-  "review",
   "research",
   "general",
   "minor",
@@ -130,7 +129,7 @@ function safeString(key: string, value: string): string | undefined {
       ? value
       : undefined;
   if (["provider", "model", "effort", "skill_version"].includes(key)) {
-    const valid = pythonRegex(String.raw`\A[A-Za-z0-9._:@-]+(?:/[A-Za-z0-9._:@-]+)*\Z`).test(value);
+    const valid = pythonRegex(String.raw`\A[A-Za-z0-9._@-]+(?:/[A-Za-z0-9._@-]+)*\Z`).test(value);
     return valid && value.split("/").every((part) => !part.startsWith(".")) ? value : undefined;
   }
   return enums.has(value) ? value : undefined;
