@@ -2,6 +2,12 @@ engineStrict: true
 virtualStoreType: global
 minimumReleaseAgeExclude:
   - "@swarm-ax/swarmready"
+  - "@swarm-ax/swarmready-tools"
+  - "@swarm-ax/swarmready-tools-linux-x64-gnu"
+  - "@swarm-ax/swarmready-tools-linux-x64-musl"
+  - "@swarm-ax/swarmready-tools-linux-arm64-gnu"
+  - "@swarm-ax/swarmready-tools-linux-arm64-musl"
+  - "@swarm-ax/swarmready-tools-darwin-arm64"
 allowBuilds:
   node@runtime:26.15.0: true
   scriptc@0.5.2: true
