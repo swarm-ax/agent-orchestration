@@ -3,7 +3,24 @@
 import os
 
 
-class BlockingReportError(ValueError):
+def review_report_contract(core):
+    policy = core._review_rounds
+    return (
+        "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
+        "VERDICT: " + "|".join(policy.REVIEW_RESULTS),
+        "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for "
+        + " or ".join(policy.REVIEW_NONBLOCKING_CLASSES) + ")",
+        "Finding classes: " + ", ".join(policy.REVIEW_FINDING_CLASSES),
+    )
+
+
+class ReportFormatError(ValueError):
+    def __init__(self, message, example=()):
+        super().__init__(message)
+        self.example = example
+
+
+class BlockingReportError(ReportFormatError):
     pass
 
 
@@ -32,11 +49,31 @@ def review_result(core, a, items):
         )
     except BlockingReportError as exc:
         resolves = "; omit --resolves while blocking findings remain" if a.resolves else ""
-        raise ValueError(f"{exc}{resolves}; then run {_repeat_report_import(core, a)}") from None
+        raise ReportFormatError(
+            f"{exc}{resolves}; then run {_repeat_report_import(core, a)}", exc.example,
+        ) from None
 
 
 def review_report_result(path, finding_counts, results, classes_allowed, nonblocking, blocking, *, items=None, parse_items=None):
     headers = {}
+    try:
+        return _parse_report(path, headers, finding_counts, results, classes_allowed, nonblocking, blocking,
+                             items, parse_items)
+    except ValueError as exc:
+        result = headers.get("VERDICT")
+        blocking_error = isinstance(exc, BlockingReportError)
+        if result not in results or (blocking_error and result == "clean"):
+            result = "findings"
+        positive = blocking[0] if blocking_error or result == "findings" else None
+        example = (
+            f"VERDICT: {result}",
+            "FINDINGS: " + " ".join(f"{kind}={int(kind == positive)}" for kind in classes_allowed),
+        )
+        error = BlockingReportError if blocking_error else ReportFormatError
+        raise error(str(exc), example) from None
+
+
+def _parse_report(path, headers, finding_counts, results, classes_allowed, nonblocking, blocking, items, parse_items):
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as stream:
             for line in stream:
@@ -76,7 +113,7 @@ def review_report_result(path, finding_counts, results, classes_allowed, nonbloc
     if "ITEMS" in headers:
         items.extend(parse_items(headers["ITEMS"], counts, classes_allowed))
     if result == "clean" and any(k not in nonblocking for k in counts):
-        raise ValueError("use FINDINGS: with only follow-up or accepted-risk for VERDICT: clean")
+        raise ValueError("use FINDINGS: with only " + " or ".join(nonblocking) + " for VERDICT: clean")
     if result == "findings" and not counts:
         raise ValueError("include FINDINGS: CLASS=COUNT ... for VERDICT: findings")
     unexecuted = []

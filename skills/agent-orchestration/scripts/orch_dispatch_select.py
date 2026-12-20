@@ -737,4 +737,6 @@ def _select_with_history(core, a, plan, receipts, gate, ref):
                 receipts.record_floor(core, a, gate)
         except (OSError, ValueError) as exc:
             return reporting.stop(core, str(exc) if type(exc) is ValueError else "restore ledger access and rerun select", 1)
+    if decision.permission and core._opt_str(a, "role") == "reviewer":
+        print(*core._sibling_module("orch_review_report").review_report_contract(core), sep="\n")
     return reporting.render_selection(core, a, plan, gate, ref, tracked, res, decision)

@@ -247,8 +247,7 @@ def _review_brief(core, a, assets, policy, head, diff):
                                  core._preference(assets, "review.reviewer_runs_ci_suites"), False, core._BOOL)
     print(f"review head: {head}")
     print(f"reviewer_runs_ci_suites: {str(rerun).lower()}")
-    print("report format: VERDICT: clean|findings|regression|design-gap; "
-          "FINDINGS: CLASS=COUNT ... (required for findings; clean permits follow-up and accepted-risk)")
+    print(*core._sibling_module("orch_review_report").review_report_contract(core), sep="\n")
     if diff:
         print(f"candidate review: {diff}")
         core._action("include the full candidate diff and run the suites in VERIFICATION before committing")

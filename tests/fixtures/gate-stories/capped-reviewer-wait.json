@@ -8,6 +8,10 @@
     {"event": "cap", "expect": {"decision": "final-review"}},
     {"event": "follow", "command": "select", "run": "deferred",
       "expect": {"rc": 0, "output": [
+        "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
+        "VERDICT: clean|findings|regression|design-gap",
+        "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)",
+        "Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other",
         "[note] same-family review (same-model, fresh context): no other model meets T3; using the implementer's model in a fresh context.",
         "action: dispatch reviewer pool-a/engine-a @ high (service_tier=default) now; use a fresh review context; bind its run with orch.py dispatch-check --final-review --ref EX-7 --selection=deferred --repo-dir checkout --catalog catalog.yaml --ledger ledger.jsonl --observed \"$DISPATCH_OBSERVATION\""
       ]}}
