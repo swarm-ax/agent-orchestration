@@ -28,17 +28,17 @@ const windowsDrivePath = pythonRegex(String.raw`\b[A-Za-z]:[\\/]`);
 const windowsUncPath = pythonRegex(String.raw`\\\\[^\s\\]+\\[^\s\\]+`);
 const posixUncPath = pythonRegex(String.raw`(?:^|[\s="',;(])//[^\s/\\]+[/\\][^\s/\\]+`);
 const fileUrl = pythonRegex(String.raw`\bfile://`, "i");
-const singleQuotedFileUrl = pythonRegex(String.raw`'file://[^'\r\n]*'`, "i");
-const doubleQuotedFileUrl = pythonRegex(String.raw`"file://[^"\r\n]*"`, "i");
+const singleQuotedFileUrl = pythonRegex(String.raw`'file://[^'\r\n]*'?`, "i");
+const doubleQuotedFileUrl = pythonRegex(String.raw`"file://[^"\r\n]*"?`, "i");
 const unquotedFileUrl = pythonRegex(String.raw`\bfile://[^\s'"<>),;]+`, "i");
-const singleQuotedWinUnc = pythonRegex(String.raw`'\\\\[^'\r\n]*`);
-const doubleQuotedWinUnc = pythonRegex(String.raw`"\\\\[^"\r\n]*`);
+const singleQuotedWinUnc = pythonRegex(String.raw`'\\\\[^'\r\n]*'?`);
+const doubleQuotedWinUnc = pythonRegex(String.raw`"\\\\[^"\r\n]*"?`);
 const unquotedWinUnc = pythonRegex(String.raw`\\\\[^\s\\'"<>),;]+(?:\\[^\s\\'"<>),;]*)+`);
-const singleQuotedWinDrive = pythonRegex(String.raw`'[A-Za-z]:[\\/][^'\r\n]*`);
-const doubleQuotedWinDrive = pythonRegex(String.raw`"[A-Za-z]:[\\/][^"\r\n]*`);
+const singleQuotedWinDrive = pythonRegex(String.raw`'[A-Za-z]:[\\/][^'\r\n]*'?`);
+const doubleQuotedWinDrive = pythonRegex(String.raw`"[A-Za-z]:[\\/][^"\r\n]*"?`);
 const unquotedWinDrive = pythonRegex(String.raw`\b[A-Za-z]:[\\/][^\s'"<>),;]*`);
-const singleQuotedPosixPath = pythonRegex(String.raw`'/+[^'\r\n]*`);
-const doubleQuotedPosixPath = pythonRegex(String.raw`"/+[^"\r\n]*`);
+const singleQuotedPosixPath = pythonRegex(String.raw`'/+[^'\r\n]*'?`);
+const doubleQuotedPosixPath = pythonRegex(String.raw`"/+[^"\r\n]*"?`);
 const unquotedPosixPath = pythonRegex(
   String.raw`(?:^|(?<=[\s=,;(]))/+(?:\s+[^\s/'"<>),;]+/[^\s'"<>),;]*|[^\s'"<>),;]+)|(?<=:)/(?!/)\S+|///\S+`,
 );
@@ -57,9 +57,7 @@ export function sanitizeText(value: string): string {
   const withoutKv = replacePattern(withoutSecrets, keyValueSecret, "[redacted]");
   const withoutQuery = replacePattern(withoutKv, urlQueryOrFragment, "");
   const withoutUserinfo = replacePattern(withoutQuery, urlUserinfo, "//");
-  const withoutPosixHome = replacePattern(withoutUserinfo, posixHomePath, "<home>");
-  const withoutWinHome = replacePattern(withoutPosixHome, windowsHomePath, "<home>");
-  const withoutSqFile = replacePattern(withoutWinHome, singleQuotedFileUrl, "'<path>'");
+  const withoutSqFile = replacePattern(withoutUserinfo, singleQuotedFileUrl, "'<path>'");
   const withoutDqFile = replacePattern(withoutSqFile, doubleQuotedFileUrl, '"<path>"');
   const withoutFile = replacePattern(withoutDqFile, unquotedFileUrl, "<path>");
   const withoutSqUnc = replacePattern(withoutFile, singleQuotedWinUnc, "'<path>'");
@@ -72,7 +70,7 @@ export function sanitizeText(value: string): string {
   const withoutDqPosix = replacePattern(withoutSqPosix, doubleQuotedPosixPath, '"<path>"');
   const withoutPosix = replacePattern(withoutDqPosix, unquotedPosixPath, "<path>");
   const collapsed = replacePattern(withoutPosix, whitespaceRun, " ").trim();
-  return collapsed.slice(0, MAX_TEXT_LEN);
+  return collapsed.slice(0, MAX_TEXT_LEN).trimEnd();
 }
 
 export function normalizeSignaturePart(value: string | null): string {

@@ -78,7 +78,35 @@ void test("CLI emits normalized JSON on valid input and fails open with exit 0 o
   assert.equal(parsedEnoent.event?.reason?.includes("/opt/private"), false);
   assert.equal(parsedEnoent.event.reason.includes("customer-a"), false);
   assert.equal(parsedEnoent.event.reason.includes("ENOENT: no such file or directory"), true);
-  assert.equal(parsedEnoent.event.reason.includes("<path>"), true);
+  assert.equal(parsedEnoent.event.reason.includes("'<path>'"), true);
+  assert.equal(parsedEnoent.event.reason.includes("''"), false);
+
+  for (const homeError of [
+    "open '/home/alice/customer-a/.env' failed",
+    String.raw`open 'C:\Users\alice\customer-a\.env' failed`,
+    String.raw`open C:\Users\alice\customer-a\.env failed`,
+  ]) {
+    const homeRes = runCli(
+      JSON.stringify({
+        hook_event_name: "PostToolUseFailure",
+        session_id: "claude-home",
+        tool_name: "Read",
+        error: homeError,
+      }),
+    );
+    assert.equal(homeRes.status, 0);
+    const parsedHome = JSON.parse(homeRes.stdout) as {
+      ok: boolean;
+      event?: { reason: string | null };
+    };
+    assert.equal(parsedHome.ok, true);
+    const reason = parsedHome.event?.reason ?? "";
+    assert.equal(reason.includes("alice"), false);
+    assert.equal(reason.includes("customer-a"), false);
+    assert.equal(reason.includes(".env"), false);
+    assert.equal(reason.includes("<path>"), true);
+    assert.equal(reason.includes("''"), false);
+  }
 
   const claudeStart = runCli(
     JSON.stringify({ hook_event_name: "SessionStart", session_id: "rt-claude", model: "sonnet" }),

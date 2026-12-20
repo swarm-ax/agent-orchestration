@@ -120,3 +120,76 @@ void test("project CLI keeps harness on emitted envelopes and drops tampered or 
     assert.equal(projected.sessions[0]?.harness, "claude");
   }
 });
+
+void test("project CLI keeps events when truncated reason crosses 256 chars at a space", () => {
+  // Position the word boundary so index 255 (the 256th char) is a space ("See output ").
+  const longReason = `${"a".repeat(245)}See output details exceeding limit`;
+  assert.equal(longReason.slice(0, 256).endsWith(" "), true);
+
+  const claude = receiveLifecycleHook(
+    {
+      hook_event_name: "PostToolUseFailure",
+      session_id: "trunc-claude",
+      tool_name: "Bash",
+      error: longReason,
+    },
+    {},
+  );
+  const codex = receiveLifecycleHook(
+    {
+      hook_event_name: "PostToolUseFailure",
+      session_id: "trunc-codex",
+      tool_name: "shell",
+      error: longReason,
+    },
+    {},
+    { harness: "codex" },
+  );
+  assert.equal(claude.ok, true);
+  assert.equal(codex.ok, true);
+  assert.equal(claude.event.reason?.endsWith(" "), false);
+  assert.equal(codex.event.reason?.endsWith(" "), false);
+
+  for (const lines of [
+    [JSON.stringify(claude), JSON.stringify(codex)],
+    [JSON.stringify(claude.event), JSON.stringify(codex.event)],
+  ]) {
+    const projected = handleLifecycleCliInput(lines.join("\n"), ["--project"], {});
+    assert.equal("session_count" in projected && projected.event_count, 2);
+    if ("session_count" in projected) {
+      assert.equal(projected.dropped_rows, 0);
+      assert.deepEqual(
+        projected.sessions.map((s) => [s.harness, s.session_id, s.failure_count]),
+        [
+          ["claude", "trunc-claude", 1],
+          ["codex", "trunc-codex", 1],
+        ],
+      );
+    }
+  }
+});
+
+void test("project CLI drops incomplete normalized events missing signature or harness", () => {
+  const valid = receiveLifecycleHook({ hook_event_name: "SessionStart", session_id: "inc-1" }, {});
+  assert.equal(valid.ok, true);
+  const { signature: _sig, ...withoutSignature } = valid.event;
+  const { harness: _har, ...withoutHarness } = valid.event;
+  const staleSig = { ...valid.event, reason: "edited clean text" };
+
+  const projected = handleLifecycleCliInput(
+    [
+      JSON.stringify(valid.event),
+      JSON.stringify(withoutSignature),
+      JSON.stringify(withoutHarness),
+      JSON.stringify(staleSig),
+    ].join("\n"),
+    ["--project"],
+    {},
+  );
+  assert.equal("session_count" in projected && projected.event_count, 1);
+  if ("session_count" in projected) {
+    assert.equal(projected.session_count, 1);
+    assert.equal(projected.dropped_rows, 3);
+    assert.equal(projected.sessions[0]?.harness, "claude");
+  }
+});

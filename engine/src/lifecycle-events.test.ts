@@ -162,9 +162,10 @@ void test("redacts secrets, URL credentials, and home paths and strips control c
   assert.equal(reason.includes("key=secret"), false);
   assert.equal(reason.includes("/home/alice"), false);
   assert.equal(reason.includes("/Users/bob"), false);
+  assert.equal(reason.includes("work/app"), false);
+  assert.equal(reason.includes("proj"), false);
   assert.equal(reason.includes("[redacted]"), true);
-  assert.equal(reason.includes("<home>/work/app"), true);
-  assert.equal(reason.includes("<home>/proj"), true);
+  assert.equal(reason.includes("<path>"), true);
 });
 
 void test("rejects control-character injection in identifier fields with fail-open fallback", () => {

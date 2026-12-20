@@ -4,6 +4,7 @@ import { record } from "./contracts.ts";
 import {
   fallbackResult,
   isHooksEnabled,
+  lifecycleSignature,
   MAX_ID_LEN,
   MAX_PAYLOAD_BYTES,
   normalizeTimestamp,
@@ -88,7 +89,7 @@ function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent
   if (
     typeof signature !== "string" ||
     !signatureHexSuffix.test(signature) ||
-    !signature.startsWith(`lf1:${kind}:`)
+    signature !== lifecycleSignature(kind, optionals.value.tool, optionals.value.reason)
   ) {
     return { ok: false, reason: "invalid normalized signature" };
   }
@@ -116,16 +117,29 @@ function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent
   };
 }
 
+function looksLikeEnvelope(payload: Record<string, unknown>): boolean {
+  return (
+    (Object.hasOwn(payload, "ok") && Object.hasOwn(payload, "status")) ||
+    Object.hasOwn(payload, "fallback_mode") ||
+    Object.hasOwn(payload, "fallback_path")
+  );
+}
+
+function looksLikeNormalizedEvent(payload: Record<string, unknown>): boolean {
+  return (
+    Object.hasOwn(payload, "schema") ||
+    Object.hasOwn(payload, "harness") ||
+    Object.hasOwn(payload, "signature") ||
+    Object.hasOwn(payload, "ignored_fields")
+  );
+}
+
 // Returns null when the JSON line is a raw hook payload rather than a stored envelope or event.
 function parseNormalizedProjectionRow(rawLine: string): FieldResult<LifecycleEvent> | null {
   const parsed = parsePayload(rawLine);
   if (!parsed.ok) return parsed;
   const payload = parsed.value;
-  if (
-    Object.hasOwn(payload, "ok") &&
-    Object.hasOwn(payload, "status") &&
-    Object.hasOwn(payload, "fallback")
-  ) {
+  if (looksLikeEnvelope(payload)) {
     if (
       payload.ok === true &&
       payload.status === "emitted" &&
@@ -137,12 +151,7 @@ function parseNormalizedProjectionRow(rawLine: string): FieldResult<LifecycleEve
     }
     return { ok: false, reason: "non-emitted receiver envelope" };
   }
-  if (
-    Object.hasOwn(payload, "schema") &&
-    Object.hasOwn(payload, "kind") &&
-    Object.hasOwn(payload, "harness") &&
-    Object.hasOwn(payload, "signature")
-  ) {
+  if (looksLikeNormalizedEvent(payload)) {
     return validateNormalizedEvent(payload);
   }
   return null;

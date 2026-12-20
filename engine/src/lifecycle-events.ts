@@ -82,7 +82,7 @@ export function fallbackResult(
   };
 }
 
-function lifecycleSignature(
+export function lifecycleSignature(
   kind: LifecycleKind,
   tool: string | null,
   reason: string | null,
