@@ -8,7 +8,8 @@ import unittest
 from unittest import mock
 
 from tests._isolation import isolate_module
-from tests._orch_test_support import orch
+from tests._orch_test_support import orch, run_orch_in_process
+from tools import behaviour
 from tests.test_land_receipts import INPUTS, ReceiptFixture
 from tests import test_merge_update_226
 
@@ -23,6 +24,69 @@ class CleanUpdate(unittest.TestCase):
         for rc in (1, 128, 129):
             with self.subTest(rc=rc), mock.patch.object(orch, "_git", side_effect=[(rc, tree), (0, tree)]):
                 self.assertFalse(update._matches_clean_update(orch, ".", final, "d" * 40, "e" * 40))
+
+
+class LockedBudget(ReceiptFixture, unittest.TestCase):
+    cli_runner = staticmethod(run_orch_in_process)
+
+    def setUp(self):
+        super().setUp()
+        self.review_limit(2)
+        self.scope()
+        self.record("r1", self.head)
+
+    def append_findings(self):
+        row = next(r for r in map(json.loads, self.ledger.read_text().splitlines()) if r["event"] == "review-round")
+        row.pop("patch_id", None)
+        row.update(run_id="r2", result="findings", finding_classes={"security": 1})
+        with self.ledger.open("a") as stream:
+            print(json.dumps(row), file=stream)
+
+    def concurrent_round(self):
+        lock = orch._file_lock
+
+        def acquire(path, *args, **kwargs):
+            if str(path).endswith(".reviews.lock"):
+                self.append_findings()
+            return lock(path, *args, **kwargs)
+
+        return mock.patch.object(orch, "_file_lock", acquire)
+
+    def test_landing_sees_findings_appended_before_lock(self):
+        with self.concurrent_round():
+            self.assertIn("review-round --cap", self.land(rc=3))
+
+    def test_dispatch_sees_limit_reached_before_lock(self):
+        args = ["--repo-dir", str(self.checkout), "--ref", self.ref]
+        self.cli("select", "--role", "reviewer", *args, "--run-id", "pick", "--implementer", "engine-a",
+                 "--complexity", "hard", "--risk", "high", "--available", "pool-b:engine-b")
+        observation = dict(run="worker", provider="pool-b", model="engine-b", effort="high", service_tier="default")
+        (self.root / "observed.json").write_text(json.dumps(observation))
+        with self.concurrent_round():
+            out = self.cli("dispatch-check", *args, "--selection", "pick", "--observed", "observed.json", rc=3)
+        self.assertIn("review-round --cap", out)
+
+    def test_latest_full_review_of_rebased_patch_at_limit(self):
+        self.base, self.head = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head)
+        self.git("reset", "--hard", "HEAD^")  # Drop the fixture adaptation to preserve the patch.
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        self.record("rebased", self.head)
+        patches = [r["patch_id"] for r in map(json.loads, self.ledger.read_text().splitlines()) if r["event"] == "review-round"]
+        self.assertEqual(patches, [patches[0]] * 2)
+        self.review_limit(1)
+        self.assertIn("action: land now", self.land())
+
+    def test_rejected_landing_replay_preserves_ledger_and_index(self):
+        key = ("--idempotency-key", "land-once")
+        self.land(*key)
+        self.append_findings()
+        index = self.ledger.with_suffix(".jsonl.gates.json")
+        before = self.ledger.read_bytes(), index.read_bytes() if index.exists() else None
+        for _ in range(2):
+            self.assertIn("review-round --cap", self.land(*key, rc=3))
+            self.assertEqual((self.ledger.read_bytes(), index.read_bytes() if index.exists() else None), before)
 
 
 class ReviewSelection(ReceiptFixture, unittest.TestCase):
@@ -106,6 +170,12 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
             wrong[wrong.index("--base") + 1] = self.base
             self.assertIn("then run orch.py review-round", self.cli(*wrong, rc=1))
         return review, land
+
+    def test_keyed_dispatch_infers_final_review_on_replay(self):
+        self.merge_update(False, scope=False)
+        dispatch, _, _ = self.prepare_update("w1")
+        args = [arg for arg in dispatch if arg != "--final-review"] + ["--idempotency-key", "bind-once"]
+        self.assertEqual(self.cli(*args), self.cli(*args))
 
     def test_return_to_bound_range_cannot_replace_pending_findings(self):
         original = self.head

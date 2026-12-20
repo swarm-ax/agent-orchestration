@@ -164,6 +164,10 @@ def _check_landing(core, a):
         path = os.path.realpath(policy.ledger_path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with core._file_lock(path + ".reviews.lock"):
+            if core._sibling_module("orch_review_cap").refresh_locked_scope(core):
+                if hold := router.admission_hold(core, repo=policy.repo, path=policy.ledger_path, reader="landing_repo_identity"):
+                    core._action(hold)
+                    return 3
             return _checked_reviews(core, a, preflight, policy)
     except OSError:
         return preflight.gate.hold("review-ledger", "hold landing; restore access to the review ledger")

@@ -63,10 +63,16 @@ def revalidate_key(core, args, invoke, previous):
         ap = core._opt_str(args, "assets") or core.def_assets()
         path = core._opt_str(args, "ledger") or core.def_ledger(ap)
         assets = core._assets_at(ap)
-        root, repo, options = context(core, args, assets)
+        role, repo = core._opt_str(args, "role") or "implementer", None
+        if args.cmd == "dispatch-check" and args.selection is not None:
+            receipts = core._sibling_module("orch_selection_receipts")
+            loaded = receipts.lookup(core, args.selection, assets, path, core.get_now(args.now))
+            role, repo = dispatch_context(args, loaded)
+        root, repo, options = context(core, args, assets, repo)
         router = core._sibling_module("orch_identity_shadow_router")
         hold = router.admission_hold(core, repo=repo, path=path, reader="cap")
-        if not hold and args.cmd in ("select", "dispatch-check") and not core._opt_bool(args, "final_review"):
+        if (not hold and args.cmd in ("select", "dispatch-check") and role in WORKERS
+                and not core._opt_bool(args, "final_review")):
             rounds, decision, _ = history(core, path, repo, args.ref, assets)
             if decision or ordinary_budget(core, rounds, options).capped:
                 hold = cap_action(core, args, args.ref, repo, options, root, decision.get("decision"))
@@ -158,6 +164,26 @@ def _update_conflict(core, path, repo, assets, decision, selection, run, base, h
     return None
 
 
+def dispatch_context(a, loaded):
+    if loaded and loaded[0].get("base") and loaded[0].get("head"):
+        a.final_review = True
+    return (loaded[0]["role"], loaded[0]["repo"]) if loaded else (a.role or "implementer", None)
+
+
+def refresh_locked_scope(core):
+    """Discard a projection that changed while waiting for the review lock."""
+    router = core._sibling_module("orch_identity_shadow_router")
+    state = router._active_state(core)
+    if state and state.bundle:
+        ledger, checkout, assets_path, revision = state.effects["revision"]
+        if core._sibling_module("orch_identity_admission").revision(core, ledger, checkout, assets_path) != revision:
+            state.context.pop("shadow_rows", None)
+            core._refs.current_change().source_requests.clear()
+            router.configure_context(core, force_refresh=True)
+            return True
+    return False
+
+
 def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=None, entries=None, verifying=False, bind=None):
     final_flag = core._opt_bool(a, "final_review")
     if not ref or (role not in WORKERS and not final_flag):
@@ -216,13 +242,7 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
 
     if final_flag and now is not None:
         with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
-            router = core._sibling_module("orch_identity_shadow_router")
-            state = router._active_state(core)
-            if state and state.bundle:
-                ledger, checkout, assets_path, revision = state.effects["revision"]
-                if core._sibling_module("orch_identity_admission").revision(core, ledger, checkout, assets_path) != revision:
-                    state.context.pop("shadow_rows", None)
-                    router.configure_context(core, force_refresh=True)
+            refresh_locked_scope(core)
             hold = check()
     else:
         hold = check()
@@ -676,7 +696,7 @@ def landing_recovery(core, a, preflight, policy, entries):
     if decision.get("decision") in ("ask", "close-and-redesign") or (decision and not final):
         return gate.hold("review-cap", f"hold landing; {pending}"), None, None
     if not final:
-        last = next((row for n, row in numbered_rounds(rounds, policy.options)
+        last = next((row for n, row in reversed(list(numbered_rounds(rounds, policy.options)))
                      if n == limit and not row.get("cap_decision")), {})
         observed = (core._review_commit(root, a.base or ""), core._review_commit(root, a.head or "HEAD"))
         if last.get("candidate_sha256") and all(observed):

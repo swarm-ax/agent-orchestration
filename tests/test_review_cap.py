@@ -42,6 +42,17 @@ class ReviewCapTests(RetroWorkspace):
         self.assertIn("review-round --cap", out)
         self.assertEqual(self.ledger.read_bytes(), before)
 
+    def test_cached_orchestrator_is_exempt_from_worker_cap(self):
+        self.seed_rounds(0)
+        args = ("select", "--role", "orchestrator", "--coordination", "1", "--complexity", "standard", "--risk", "low",
+                "--available", "pool-a:gpt-6-2-sol", "--ref", "PR-7")
+        keyed = (*args, "--idempotency-key", "orch-once")
+        first = self.orch(*keyed)
+        self.assertEqual(first[0], 0, first)
+        self.seed_rounds()
+        self.assertEqual(self.orch(*args)[0], 0)
+        self.assertEqual(self.orch(*keyed), first)
+
     def test_default_escalation_cap_routes_to_review_policy(self):
         self.seed_rounds()
         with self.ledger.open("a") as stream:
