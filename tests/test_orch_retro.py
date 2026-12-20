@@ -21,6 +21,10 @@ def filing(ref="g1", hours=1, **kw):
     return {"event": "filing", "ref": ref, "repo": "demo-app", "ts": _hours_ago(hours), "rows": [1], "claim": "c1", **kw}
 
 
+def confirmed_dispatch(ref, repo="demo-app", ts=CLI_NOW):
+    return {"event": "dispatch", "repo": repo, "ref": ref, "ts": ts, "reservation_state": "confirmed"}
+
+
 class TestRetroCheckCli(_OrchCliFixture):
     def check(self, *args, repo="demo-app", **kw):
         return self.cli("retro-check", "--repo", repo, *args, **kw)
@@ -84,7 +88,7 @@ class TestRetroCheckCli(_OrchCliFixture):
 
     def test_long_repo_name_is_preserved_in_the_retry_command(self):
         self.write_assets("  retro: {max_groups_per_day: 1}\n")
-        self.check("--dispatch", "a", repo="r" * 90)
+        self.seed(confirmed_dispatch("a", repo="r" * 90))
         self.assertIn(f"rerun orch.py retro-check --repo {'r' * 90} --dispatch b",
                       self.check("--dispatch", "b", repo="r" * 90))
 
@@ -120,7 +124,7 @@ class TestRetroCheckCli(_OrchCliFixture):
 
     def fill_cap(self):
         self.write_assets("  retro: {max_groups_per_day: 1}\n")
-        self.check("--dispatch", "ordinary")
+        self.seed(confirmed_dispatch("ordinary"))
 
     def test_filing_after_cap_and_critical_dispatch_exemption(self):
         self.seed(friction(), start())
@@ -128,7 +132,7 @@ class TestRetroCheckCli(_OrchCliFixture):
         self.assertIn("action: file g1,", self.file_("--rows", "1", "--severity", "P0"))
         self.file_("--issue", "#10")
         self.assertIn("exempt from the daily cap", self.check("--dispatch", "#10"))
-        self.assertIn("already dispatched", self.check("--dispatch", "#10"))
+        self.assertIn("reservation reserved", self.check("--dispatch", "#10"))
         events = [r for r in self.rows() if r["event"] == "dispatch-exempt"]
         self.assertEqual([(r["ref"], r["severity"]) for r in events], [("#10", "P0")])
         self.assertIn("groups: 1 retro group(s)", self.check("--dispatch", "#11"))
@@ -219,7 +223,8 @@ class TestRetroCheckCli(_OrchCliFixture):
                   {"event": "dispatch", "repo": "other-app", "ref": "foreign", "ts": _hours_ago(1)})
         out = self.check("--dispatch", "ordinary")
         self.assertIn("groups: 0 retro group(s)", out)
-        self.assertIn("dispatch ordinary (1/1", out)
+        self.assertIn("dispatch ordinary (reserved; 0/1 confirmed", out)
+        self.seed(confirmed_dispatch("ordinary"))
         for ref in ("released", "#11", "#12"):
             with self.subTest(ref=ref):
                 self.assertIn(f"hold {ref} for the next batch", self.check("--dispatch", ref))
@@ -313,10 +318,10 @@ class TestRetroCheckCli(_OrchCliFixture):
         for initial_at, retry_at in (("08:55", "09:30"), ("09:00", "08:00")):
             with self.subTest(initial_at=initial_at, retry_at=retry_at):
                 self.ledger.unlink(missing_ok=True)
+                self.seed(confirmed_dispatch("initial", ts=f"2026-12-01T{initial_at}:00Z"),
+                          confirmed_dispatch("replacement", ts="2026-12-02T09:05:00Z"))
                 steps = [
-                    (f"2026-12-01T{initial_at}:00Z", "initial", "dispatch initial (1/1"),
                     ("2026-12-01T10:00:00Z", "#A", "hold #A for the next batch"),
-                    ("2026-12-02T09:05:00Z", "replacement", "dispatch replacement (1/1"),
                     (f"2026-12-02T{retry_at}:00Z", "#A", "hold #A for the next batch"),
                     ("2026-12-02T10:30:00Z", "#B", "hold #B for the next batch"),
                 ]

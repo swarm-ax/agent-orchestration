@@ -314,6 +314,7 @@ def policy_bindings(core):
                      and all(type(n) in (int, float) and 0 < n < 1e100 for n in v.values())},
         "Retro": {"advise_on_land": _bool, "advise_on_item_done": _bool, "gate_manual_clear_ratio": _RATIO, "gate_min_resolved": _POSITIVE_INT, "max_groups_per_day": _POSITIVE_INT, "min_gap_hours": lambda v: _RETRY_COUNT(v) and v <= 2**31 - 1,
                   "bypass_severity": lambda v: isinstance(v, str) and v in core.RETRO_BYPASS,
+                  "reservation_hours": lambda v: _POSITIVE_INT(v) and v <= 2**31 - 1,
                   "hold_dedupe_minutes": lambda v: _NONNEGATIVE_INT(v) and v <= 2**31 - 1,
                   "cap_exempt_severity": core.RETRO_CAP_EXEMPT.__contains__},
     }
