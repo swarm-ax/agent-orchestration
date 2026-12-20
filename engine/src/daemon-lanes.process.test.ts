@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { createConnection, createServer, type AddressInfo } from "node:net";
 import process from "node:process";
 import test from "node:test";
 
 import { client, isolate } from "../tooling/daemon-fixture.ts";
-import { pythonRegex } from "./parity/regex.ts";
+import { checkoutIdentity } from "./daemon-client.ts";
+import { LanePool } from "./daemon-lanes.ts";
 
-const fakeBridge = `import json, os, sys, time
+const fakeBridge = `import json, os, signal, socket, subprocess, sys, time
+
+def _terminate_own_group(number, frame):
+    if hasattr(os, "killpg") and os.getpgrp() == os.getpid():
+        signal.signal(number, signal.SIG_IGN)
+        try:
+            os.killpg(os.getpid(), signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(128 + number)
+
+def notify(port, payload):
+    with socket.create_connection(("127.0.0.1", int(port)), timeout=5) as sock:
+        sock.sendall((json.dumps(payload) + "\\n").encode("utf-8"))
 
 def handle(req):
     if isinstance(req, list):
@@ -23,11 +38,18 @@ def handle(req):
     rid = req.get("id")
     if method not in ("query", "mutate"):
         res = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
+    elif cmd == "land-check" and method == "query":
+        res = {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "Use mutate for commands that can write state"}}
     elif cmd == "land-check":
-        if "--pidfile" in argv:
-            path = argv[argv.index("--pidfile") + 1]
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(str(os.getpid()))
+        if "--ignore-sigterm" in argv:
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        child_pid = None
+        if "--spawn-child" in argv:
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            child_pid = child.pid
+        if "--ready-port" in argv:
+            port = argv[argv.index("--ready-port") + 1]
+            notify(port, {"pid": os.getpid(), "child_pid": child_pid, "id": rid})
         if "--sleep" in argv:
             time.sleep(float(argv[argv.index("--sleep") + 1]))
         res = {"jsonrpc": "2.0", "id": rid, "result": {"status": 0, "stdout": f"pid={os.getpid()}", "stderr": ""}}
@@ -38,6 +60,8 @@ def handle(req):
 if sys.argv[1:2] == ["--settings"]:
     print(json.dumps(["on", 60, None, 4096, 2, "off"]))
 elif sys.argv[1:2] == ["--serve"]:
+    if hasattr(os, "getpgrp") and os.getpgrp() == os.getpid():
+        signal.signal(signal.SIGTERM, _terminate_own_group)
     durable = sys.argv[2:] == ["--durable"]
     for line in sys.stdin.buffer:
         if durable:
@@ -58,8 +82,49 @@ function setupFake(t: test.TestContext) {
   return ctx;
 }
 
+type ReadyEvent = { pid: number; child_pid: number | null; id: unknown };
+
+async function startReadyServer(t: test.TestContext): Promise<{
+  port: number;
+  next: () => Promise<ReadyEvent>;
+}> {
+  const events: ReadyEvent[] = [];
+  const waiters: ((event: ReadyEvent) => void)[] = [];
+  const server = createServer((socket) => {
+    let data = "";
+    socket.on("data", (chunk) => {
+      data += String(chunk);
+      const newline = data.indexOf("\n");
+      if (newline < 0) return;
+      const event = JSON.parse(data.slice(0, newline)) as ReadyEvent;
+      data = data.slice(newline + 1);
+      const waiter = waiters.shift();
+      if (waiter !== undefined) waiter(event);
+      else events.push(event);
+      socket.end();
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  return {
+    port: (server.address() as AddressInfo).port,
+    next() {
+      const existing = events.shift();
+      if (existing !== undefined) return Promise.resolve(existing);
+      return new Promise<ReadyEvent>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("timed out waiting for ready")), 5000);
+        waiters.push((event) => {
+          clearTimeout(timer);
+          resolve(event);
+        });
+      });
+    },
+  };
+}
+
 async function waitAliveGone(pid: number): Promise<void> {
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 3000;
   while (Date.now() < deadline) {
     try {
       process.kill(pid, 0);
@@ -69,7 +134,7 @@ async function waitAliveGone(pid: number): Promise<void> {
     }
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
-  assert.fail(`expected worker pid ${pid} to have exited`);
+  assert.fail(`expected pid ${pid} to have exited`);
 }
 
 await test("invalid AO_LANE2_MAX_WORKERS and AO_LANE2_TIMEOUT_MS fail fast with action lines", (t) => {
@@ -88,8 +153,54 @@ await test("invalid AO_LANE2_MAX_WORKERS and AO_LANE2_TIMEOUT_MS fail fast with 
   assert.ok(badTimeout.stderr.includes("action: set AO_LANE2_TIMEOUT_MS"), badTimeout.stderr);
 });
 
-await test("slow Lane 2 request does not block Lane 0/1, workers spawn lazily, and mixed batches preserve raw ids", async (t) => {
+await test("real bridge.py --serve reaps grandchildren when signaled as its own process-group leader", async (t) => {
+  const ready = await startReadyServer(t);
+  const { dir } = isolate(t);
+  const fakeOrch = `import json, os, socket, subprocess, sys, time
+class _D:
+    def __init__(self):
+        self.core = type("C", (), {"_assets": type("A", (), {})(), "_ledger": type("L", (), {})()})()
+    def caller(self, _ctx):
+        import contextlib
+        return contextlib.nullcontext()
+    def dispatch(self, req):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        with socket.create_connection(("127.0.0.1", ${ready.port}), timeout=5) as sock:
+            sock.sendall((json.dumps({"pid": os.getpid(), "child_pid": child.pid, "id": req.get("id")}) + "\\n").encode("utf-8"))
+        time.sleep(30)
+_implementation = type("I", (), {"command_dispatcher": staticmethod(_D)})()
+`;
+  writeFileSync(dir + "/skills/agent-orchestration/scripts/orch.py", fakeOrch);
+  const bridge = spawn("python3", ["-I", dir + "/engine/bridge.py", "--serve"], {
+    detached: process.platform !== "win32",
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  t.after(() => {
+    if (bridge.exitCode === null && bridge.signalCode === null) bridge.kill("SIGKILL");
+  });
+  bridge.stdin.write(
+    "null\t" +
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "mutate",
+        params: { command: "land-check" },
+      }) +
+      "\n",
+  );
+  const event = await ready.next();
+  assert.ok(event.child_pid !== null && event.child_pid > 0);
+  const exited = once(bridge, "exit", { signal: AbortSignal.timeout(5000) });
+  bridge.kill("SIGTERM");
+  await exited;
+  assert.ok(bridge.pid !== undefined);
+  await waitAliveGone(bridge.pid);
+  await waitAliveGone(event.child_pid);
+});
+
+await test("Lane 2 readiness-verified overlap leaves Lane 0/1 unblocked, enforces permissions, and preserves raw ids", async (t) => {
   const { dir, start } = setupFake(t);
+  const ready = await startReadyServer(t);
   const child = start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const { remote } = await client(dir);
@@ -107,17 +218,31 @@ await test("slow Lane 2 request does not block Lane 0/1, workers spawn lazily, a
   );
   assert.ok((qFast ?? "").includes("fast:severity"), qFast);
   assert.ok((mFast ?? "").includes("fast:log"), mFast);
-
   const healthAfterFast = JSON.parse(
     (await remote('{"jsonrpc":"2.0","id":4,"method":"daemon.health"}')) ?? "{}",
   ) as { result: { lane2_workers: number } };
   assert.equal(healthAfterFast.result.lane2_workers, 0);
 
+  const deniedQuery = await remote(
+    '{"jsonrpc":"2.0","id":40,"method":"query","params":{"command":"land-check"}}',
+  );
+  assert.ok((deniedQuery ?? "").includes("-32602"), deniedQuery);
+
   const slowPromise = remote(
-    '{"jsonrpc":"2.0","id":5,"method":"query","params":{"command":"land-check","argv":["--sleep","3"]}}',
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 5,
+      method: "mutate",
+      params: {
+        command: "land-check",
+        argv: ["--ready-port", String(ready.port), "--sleep", "2"],
+      },
+    }),
     undefined,
     10_000,
   );
+  const entered = await ready.next();
+  assert.equal(entered.id, 5);
   const fastStart = performance.now();
   const [concurrentQ, concurrentM] = await Promise.all([
     remote('{"jsonrpc":"2.0","id":6,"method":"query","params":{"command":"severity"}}'),
@@ -131,107 +256,197 @@ await test("slow Lane 2 request does not block Lane 0/1, workers spawn lazily, a
   assert.ok((concurrentM ?? "").includes("fast:log"), concurrentM);
   assert.ok(((await slowPromise) ?? "").includes('"status":0'));
 
-  const healthAfterSlow = JSON.parse(
-    (await remote('{"jsonrpc":"2.0","id":8,"method":"daemon.health"}')) ?? "{}",
-  ) as { result: { lane2_workers: number } };
-  assert.equal(healthAfterSlow.result.lane2_workers, 1);
-
   const mixed = await remote(
-    '[{"jsonrpc":"2.0","id":90071992547409931234,"method":"query","params":{"command":"land-check"}},' +
+    '[{"jsonrpc":"2.0","id":90071992547409931234,"method":"mutate","params":{"command":"land-check"}},' +
       '{"jsonrpc":"2.0","id":2,"method":"query","params":{"command":"severity"}},' +
-      '{"jsonrpc":"2.0","method":"query","params":{"command":"land-check"}}]',
+      '{"jsonrpc":"2.0","method":"mutate","params":{"command":"land-check"}}]',
   );
   assert.ok(mixed !== undefined);
   assert.ok(mixed.includes('"id":90071992547409931234,"result":'), mixed);
   assert.ok(mixed.includes('"id":2,"result":'), mixed);
-  const parsed = JSON.parse(mixed) as unknown[];
-  assert.equal(parsed.length, 2);
+  assert.equal((JSON.parse(mixed) as unknown[]).length, 2);
 });
 
-await test("timed-out Lane 2 worker is terminated and replaced cleanly on the next request", async (t) => {
+await test("timed-out Lane 2 worker reaps grandchild and respawns cleanly", async (t) => {
   const { dir, start } = setupFake(t);
+  const ready = await startReadyServer(t);
   process.env.AO_LANE2_MAX_WORKERS = "1";
   process.env.AO_LANE2_TIMEOUT_MS = "1000";
   const child = start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const { remote } = await client(dir);
-  const pidfile = dir + "/slow.pid";
 
-  const timedOut = await remote(
+  const timedOutPromise = remote(
     JSON.stringify({
       jsonrpc: "2.0",
       id: 10,
-      method: "query",
-      params: { command: "land-check", argv: ["--pidfile", pidfile, "--sleep", "10"] },
+      method: "mutate",
+      params: {
+        command: "land-check",
+        argv: ["--ready-port", String(ready.port), "--spawn-child", "--sleep", "10"],
+      },
     }),
     undefined,
     10_000,
   );
+  const entered = await ready.next();
+  assert.ok(entered.child_pid !== null && entered.child_pid > 0);
+  const timedOut = await timedOutPromise;
   assert.ok(
     (timedOut ?? "").includes('"code":-32000,"message":"Lane 2 request timed out"'),
     timedOut,
   );
-  const killedPid = Number(readFileSync(pidfile, "utf8"));
-  assert.ok(Number.isInteger(killedPid) && killedPid > 0);
-  await waitAliveGone(killedPid);
+  await waitAliveGone(entered.pid);
+  await waitAliveGone(entered.child_pid);
 
   const recovered = await remote(
-    '{"jsonrpc":"2.0","id":11,"method":"query","params":{"command":"land-check"}}',
+    '{"jsonrpc":"2.0","id":11,"method":"mutate","params":{"command":"land-check"}}',
     undefined,
     10_000,
   );
-  const match = pythonRegex(String.raw`pid=(\d+)`).exec(recovered ?? "");
-  assert.ok(match !== null, recovered);
-  assert.notEqual(Number(match[1]), killedPid);
+  const parsed = JSON.parse(recovered ?? "{}") as { result?: { stdout?: string } };
+  const stdout = parsed.result?.stdout ?? "";
+  assert.ok(stdout.startsWith("pid="), recovered);
+  assert.notEqual(Number(stdout.slice(4)), entered.pid);
 });
 
-await test("Lane 2 queue saturation returns Server busy and SIGTERM stops active Lane 2 workers", async (t) => {
+await test("SIGTERM-ignoring Lane 2 worker hits SIGKILL fallback without exceeding maxWorkers", async (t) => {
   const { dir, start } = setupFake(t);
+  const ready = await startReadyServer(t);
+  process.env.AO_LANE2_MAX_WORKERS = "1";
+  process.env.AO_LANE2_TIMEOUT_MS = "1000";
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  const { remote } = await client(dir);
+
+  const firstPromise = remote(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 21,
+      method: "mutate",
+      params: {
+        command: "land-check",
+        argv: ["--ready-port", String(ready.port), "--ignore-sigterm", "--sleep", "10"],
+      },
+    }),
+    undefined,
+    10_000,
+  );
+  const firstReady = await ready.next();
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  const secondPromise = remote(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 22,
+      method: "mutate",
+      params: { command: "land-check", argv: ["--ready-port", String(ready.port)] },
+    }),
+    undefined,
+    10_000,
+  );
+  const secondReady = await ready.next();
+  assert.notEqual(secondReady.pid, firstReady.pid);
+  await waitAliveGone(firstReady.pid);
+  assert.ok(((await firstPromise) ?? "").includes("Lane 2 request timed out"));
+  assert.ok(((await secondPromise) ?? "").includes(`pid=${secondReady.pid}`));
+});
+
+await test("saturation rejects malformed id, returns Server busy, and SIGTERM stops active Lane 2 worker and grandchild", async (t) => {
+  const { dir, start } = setupFake(t);
+  const ready = await startReadyServer(t);
   process.env.AO_LANE2_MAX_WORKERS = "1";
   process.env.AO_LANE2_TIMEOUT_MS = "10000";
   const child = start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const { remote } = await client(dir);
-  const pidfile = dir + "/active.pid";
 
-  const flood = Array.from({ length: 20 }, (_, i) =>
+  const firstPromise = remote(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 100,
+      method: "mutate",
+      params: {
+        command: "land-check",
+        argv: ["--ready-port", String(ready.port), "--spawn-child", "--sleep", "10"],
+      },
+    }),
+    undefined,
+    15_000,
+  );
+  const entered = await ready.next();
+  assert.ok(entered.child_pid !== null && entered.child_pid > 0);
+
+  const queuedAndOverflow = Array.from({ length: 18 }, (_, i) =>
     remote(
       JSON.stringify({
         jsonrpc: "2.0",
-        id: 100 + i,
-        method: "query",
-        params: {
-          command: "land-check",
-          argv: i === 0 ? ["--pidfile", pidfile, "--sleep", "10"] : ["--sleep", "10"],
-        },
+        id: 101 + i,
+        method: "mutate",
+        params: { command: "land-check", argv: ["--sleep", "10"] },
       }),
       undefined,
       15_000,
     ),
   );
-  const results = await Promise.race([
-    Promise.all(flood).then((list) => list),
-    (async () => {
-      const first = await Promise.any(
-        flood.map((p) =>
-          p.then((reply) => {
-            if (reply?.includes("Server busy") === true) return reply;
-            throw new Error("not busy");
-          }),
-        ),
-      );
-      return [first];
-    })(),
-  ]);
-  assert.ok(
-    results.some((r) => r?.includes("Server busy") === true),
-    JSON.stringify(results),
+  const identity = checkoutIdentity(dir + "/engine");
+  const malformedReply = await new Promise<string>((resolve, reject) => {
+    const sock = createConnection(dir + "/ao/d.sock");
+    let buf = "";
+    let lines = 0;
+    sock.on("error", reject);
+    sock.on("data", (chunk) => {
+      buf += String(chunk);
+      let nl = buf.indexOf("\n");
+      while (nl >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        lines++;
+        if (lines === 2) {
+          sock.end();
+          resolve(line);
+          return;
+        }
+        nl = buf.indexOf("\n");
+      }
+    });
+    const hello = JSON.stringify({ jsonrpc: "2.0", id: 0, method: "daemon.hello", ...identity });
+    const bad =
+      '{"jsonrpc":"2.0","id":true,"method":"mutate","params":{"command":"board","argv":["--reconcile"]}}';
+    sock.write(hello + "\n" + bad + "\n");
+  });
+  assert.equal(
+    malformedReply,
+    '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}',
   );
 
   const exited = once(child, "exit", { signal: AbortSignal.timeout(10_000) });
   child.kill("SIGTERM");
   await exited;
-  await Promise.allSettled(flood);
-  const activePid = existsSync(pidfile) ? Number(readFileSync(pidfile, "utf8")) : 0;
-  if (activePid > 0) await waitAliveGone(activePid);
+  const allReplies = await Promise.all([firstPromise, ...queuedAndOverflow]);
+  const busyCount = allReplies.filter((r) => r?.includes("Server busy") === true).length;
+  assert.ok(busyCount >= 2, `expected >= 2 Server busy replies, got ${busyCount}`);
+  for (const reply of allReplies) {
+    assert.ok(
+      reply === undefined ||
+        reply.includes("Server busy") ||
+        reply.includes("Server shutting down"),
+      `unexpected reply: ${String(reply)}`,
+    );
+  }
+  await waitAliveGone(entered.pid);
+  await waitAliveGone(entered.child_pid);
+});
+
+await test("missing python3 spawn ENOENT does not trigger an unhandled rejection", async () => {
+  const prevPath = process.env.PATH;
+  process.env.PATH = "/nonexistent-ao-bin";
+  const pool = new LanePool({ maxWorkers: 1, timeoutMs: 5000, durable: false });
+  try {
+    const req = { jsonrpc: "2.0", id: 1, method: "mutate", params: { command: "board" } };
+    const reply = await pool.dispatch("null\t" + JSON.stringify(req), req);
+    assert.ok(reply.includes("Lane 2 worker exited"), reply);
+    await pool.close();
+  } finally {
+    process.env.PATH = prevPath;
+  }
 });

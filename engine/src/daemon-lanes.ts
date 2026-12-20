@@ -24,17 +24,78 @@ const slowCommands = new Set([
   "prod-check",
   "tick",
   "correct-identity",
+  "scope",
 ]);
 
-const boardSlowFlags = new Set(["--reconcile", "--forge-repo"]);
-const reviewRoundSlowFlags = new Set([
+const boardSlowFlags = ["--reconcile", "--forge-repo"];
+const boardAllFlags = [
+  "--help",
+  "--full",
+  "--assets",
+  "--now",
+  "--mine",
+  "--ack-version",
+  "--available",
+  "--plans-dir",
+  "--json",
+  "--publish",
+  "--repo",
+  "--repo-dir",
+  "--reconcile",
+  "--forge-repo",
+  "--ledger",
+  "--nudge",
+  "--fields",
+  "--limit",
+  "--cursor",
+  "--exceptions",
+  "--idempotency-key",
+];
+
+const reviewRoundSlowFlags = [
   "--base",
   "--head",
   "--delta-from",
   "--rebase-from",
   "--merge-from",
   "--forge-state",
-]);
+  "--brief",
+];
+const reviewRoundAllFlags = [
+  "--help",
+  "--full",
+  "--assets",
+  "--now",
+  "--catalog",
+  "--selection",
+  "--repo",
+  "--repo-name",
+  "--repo-dir",
+  "--ref",
+  "--run-id",
+  "--forge-state",
+  "--result",
+  "--finding-class",
+  "--from-report",
+  "--self",
+  "--text-only",
+  "--brief",
+  "--cap",
+  "--close-and-redesign",
+  "--base",
+  "--head",
+  "--delta-from",
+  "--rebase-from",
+  "--merge-from",
+  "--resolves",
+  "--evidence",
+  "--dirty",
+  "--reviewer",
+  "--implementer",
+  "--report",
+  "--ledger",
+  "--idempotency-key",
+];
 
 export type Frame = {
   jsonrpc?: unknown;
@@ -150,20 +211,30 @@ export function parseDaemonLimits(
   };
 }
 
-function hasAnyFlag(argv: unknown[], flags: ReadonlySet<string>): boolean {
+function hasAnySlowFlag(
+  argv: unknown[],
+  slowFlags: readonly string[],
+  allFlags: readonly string[],
+): boolean {
   for (const arg of argv) {
     if (arg === "--") break;
-    if (typeof arg !== "string") continue;
+    if (typeof arg !== "string" || !arg.startsWith("--") || arg.length < 3) continue;
     const eq = arg.indexOf("=");
-    if (flags.has(eq < 0 ? arg : arg.slice(0, eq))) return true;
+    const flag = eq < 0 ? arg : arg.slice(0, eq);
+    if (slowFlags.includes(flag)) return true;
+    const matches = allFlags.filter((opt) => opt.startsWith(flag));
+    if (matches.length === 1 && matches[0] !== undefined && slowFlags.includes(matches[0]))
+      return true;
   }
   return false;
 }
 
-function isSlowCommand(command: string, argv: unknown[]): boolean {
+function isSlowCommand(method: string, command: string, argv: unknown[]): boolean {
   if (slowCommands.has(command)) return true;
-  if (command === "board") return hasAnyFlag(argv, boardSlowFlags);
-  if (command === "review-round") return hasAnyFlag(argv, reviewRoundSlowFlags);
+  if (command === "board")
+    return method === "mutate" || hasAnySlowFlag(argv, boardSlowFlags, boardAllFlags);
+  if (command === "review-round")
+    return hasAnySlowFlag(argv, reviewRoundSlowFlags, reviewRoundAllFlags);
   return false;
 }
 
@@ -174,7 +245,7 @@ export function classifyLane(request: unknown): Lane {
   const params = request.params;
   if (record(params) && typeof params.command === "string") {
     const argv = Array.isArray(params.argv) ? params.argv : [];
-    if (isSlowCommand(params.command, argv)) return "slow-io";
+    if (isSlowCommand(method, params.command, argv)) return "slow-io";
   }
   return method === "mutate" ? "mutate-fast" : "query-fast";
 }

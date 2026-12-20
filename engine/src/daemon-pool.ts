@@ -1,8 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import process from "node:process";
 
 import { record } from "./contracts.ts";
-import { extractRawId, frames } from "./daemon-frames.ts";
+import {
+  extractRawId,
+  frames,
+  invalidRequestReply,
+  isInvalidRequestHeader,
+} from "./daemon-frames.ts";
 import { interpreter } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
 
@@ -13,8 +18,7 @@ const defaultMaxQueue = 16;
 const killGraceMs = 250;
 
 function rpcErrorReply(request: unknown, line: string, code: number, message: string): string {
-  if (!record(request))
-    return JSON.stringify({ jsonrpc: "2.0", id: null, error: { code, message } });
+  if (!record(request) || isInvalidRequestHeader(request)) return invalidRequestReply;
   if (!("id" in request)) return "";
   const tab = line.indexOf("\t");
   const rawId = extractRawId(tab < 0 ? line : line.slice(tab + 1));
@@ -29,6 +33,7 @@ type LaneWorker = {
   exited: Promise<void>;
   dead: boolean;
   busy: boolean;
+  retiring?: boolean;
 };
 
 function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
@@ -47,19 +52,28 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
     ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
     {
       stdio: ["pipe", "pipe", "inherit"],
+      detached: process.platform !== "win32",
     },
   );
   const lines = frames(child.stdout);
+  let settled = false;
+  let resolveExit!: () => void;
+  const exited = new Promise<void>((resolve) => {
+    resolveExit = resolve;
+  });
   const worker: LaneWorker = {
     dead: false,
     busy: false,
-    exited: once(child, "exit").then(() => {
-      worker.dead = true;
-    }),
+    exited,
     async send(frame: string) {
       if (worker.dead) throw new Error("Lane 2 worker stopped");
       child.stdin.write(frame + "\n");
-      const reply = await lines.next();
+      const nextLine = lines.next();
+      nextLine.catch(() => undefined);
+      const reply = await Promise.race([
+        nextLine,
+        exited.then(() => ({ done: true as const, value: undefined })),
+      ]);
       if (reply.done === true) throw new Error("Lane 2 worker stopped");
       return reply.value;
     },
@@ -68,10 +82,15 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
       signalChild(child, signal);
     },
   };
-  child.stdin.on("error", () => worker.kill("SIGKILL"));
-  child.once("error", () => {
+  const markExited = () => {
+    if (settled) return;
+    settled = true;
     worker.dead = true;
-  });
+    resolveExit();
+  };
+  child.stdin.on("error", () => worker.kill("SIGKILL"));
+  child.once("error", markExited);
+  child.once("exit", markExited);
   return worker;
 }
 
@@ -144,10 +163,7 @@ export class LanePool {
 
   private acquire(): LaneWorker | undefined {
     for (const worker of this.workers) {
-      if (worker.dead) {
-        this.workers.delete(worker);
-        continue;
-      }
+      if (worker.dead || worker.retiring === true) continue;
       if (!worker.busy) {
         worker.busy = true;
         return worker;
@@ -161,13 +177,18 @@ export class LanePool {
   }
 
   private retire(worker: LaneWorker, signal: NodeJS.Signals): void {
-    this.workers.delete(worker);
+    if (worker.retiring === true) return;
+    worker.retiring = true;
+    worker.dead = true;
+    worker.busy = true;
     worker.kill(signal);
     const grace = setTimeout(() => worker.kill("SIGKILL"), killGraceMs);
     grace.unref();
     const wait = worker.exited.finally(() => {
       clearTimeout(grace);
+      this.workers.delete(worker);
       this.exiting.delete(wait);
+      this.drain();
     });
     this.exiting.add(wait);
   }
@@ -183,7 +204,6 @@ export class LanePool {
     if (job.worker !== undefined && retireSignal !== undefined) {
       this.retire(job.worker, retireSignal);
       job.worker = undefined;
-      this.drain();
     }
     job.finish(rpcErrorReply(job.request, job.line, code, message));
   }
@@ -195,7 +215,7 @@ export class LanePool {
     worker.send(frame).then(
       (reply) => {
         this.active.delete(job);
-        if (worker.dead) this.workers.delete(worker);
+        if (worker.dead) this.retire(worker, "SIGKILL");
         else worker.busy = false;
         if (!job.settled) {
           job.settled = true;
@@ -207,10 +227,8 @@ export class LanePool {
       },
       () => {
         this.active.delete(job);
-        this.workers.delete(worker);
-        worker.kill("SIGKILL");
+        this.retire(worker, "SIGKILL");
         if (!job.settled) this.failJob(job, -32000, "Lane 2 worker exited");
-        this.drain();
       },
     );
   }
@@ -234,6 +252,8 @@ export class LanePool {
   }
 
   dispatch(line: string, request: unknown, signal?: AbortSignal): Promise<string> {
+    if (record(request) && isInvalidRequestHeader(request))
+      return Promise.resolve(invalidRequestReply);
     if (this.closing)
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Server shutting down"));
     if (signal?.aborted === true)
@@ -250,7 +270,7 @@ export class LanePool {
         worker: undefined,
         onAbort: () => this.failJob(job, -32000, "Request cancelled", "SIGTERM"),
         timer: setTimeout(
-          () => this.failJob(job, -32000, "Lane 2 request timed out", "SIGKILL"),
+          () => this.failJob(job, -32000, "Lane 2 request timed out", "SIGTERM"),
           this.timeoutMs,
         ),
         finish: resolve,

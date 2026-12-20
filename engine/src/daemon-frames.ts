@@ -121,7 +121,9 @@ export function isInvalidRequestHeader(request: Record<string, unknown>): boolea
   return (
     (request.method === "daemon.events" ||
       request.method === "daemon.hello" ||
-      request.method === "daemon.health") &&
+      request.method === "daemon.health" ||
+      request.method === "query" ||
+      request.method === "mutate") &&
     "id" in request &&
     !validRpcId(request.id)
   );

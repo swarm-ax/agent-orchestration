@@ -8,6 +8,7 @@ type LaneWorker = ReturnType<NonNullable<ConstructorParameters<typeof LanePool>[
 function fakeWorker(
   handler: (frame: string, index: number) => Promise<string>,
   index: number,
+  ignoreSigterm = false,
 ): {
   worker: LaneWorker;
   kills: NodeJS.Signals[];
@@ -30,6 +31,7 @@ function fakeWorker(
     },
     kill(signal: NodeJS.Signals) {
       kills.push(signal);
+      if (ignoreSigterm && signal === "SIGTERM") return;
       worker.dead = true;
       resolveExit();
     },
@@ -51,7 +53,11 @@ function rpcLine(request: Record<string, unknown>, rawJson = JSON.stringify(requ
   return `null\t${rawJson}`;
 }
 
-await test("classifyLane routes fast queries, fast mutations, and slow-io commands accurately", () => {
+async function flushMicrotasks(turns = 6): Promise<void> {
+  for (let i = 0; i < turns; i++) await Promise.resolve();
+}
+
+await test("classifyLane routes fast queries, fast mutations, and slow-io commands and prefixes accurately", () => {
   for (const command of [
     "severity",
     "classify",
@@ -100,6 +106,7 @@ await test("classifyLane routes fast queries, fast mutations, and slow-io comman
     "prod-check",
     "tick",
     "correct-identity",
+    "scope",
   ]) {
     assert.equal(
       classifyLane({ jsonrpc: "2.0", id: 1, method: "query", params: { command } }),
@@ -107,7 +114,18 @@ await test("classifyLane routes fast queries, fast mutations, and slow-io comman
       command,
     );
   }
-  for (const argv of [["--reconcile"], ["--forge-repo", "org/repo"], ["--forge-repo=org/repo"]]) {
+  assert.equal(
+    classifyLane({ jsonrpc: "2.0", id: 1, method: "mutate", params: { command: "board" } }),
+    "slow-io",
+  );
+  for (const argv of [
+    ["--reconcile"],
+    ["--recon"],
+    ["--rec"],
+    ["--forge-repo", "org/repo"],
+    ["--forge-repo=org/repo"],
+    ["--forge-r=org/repo"],
+  ]) {
     assert.equal(
       classifyLane({ jsonrpc: "2.0", id: 1, method: "query", params: { command: "board", argv } }),
       "slow-io",
@@ -116,11 +134,19 @@ await test("classifyLane routes fast queries, fast mutations, and slow-io comman
   }
   for (const argv of [
     ["--ref", "PR-1", "--base", "abc"],
+    ["--ref", "PR-1", "--bas=abc"],
     ["--ref", "PR-1", "--head=def"],
+    ["--ref", "PR-1", "--hea=def"],
     ["--ref", "PR-1", "--delta-from", "abc"],
+    ["--ref", "PR-1", "--de=abc"],
     ["--ref", "PR-1", "--rebase-from", "abc..def"],
+    ["--ref", "PR-1", "--reb=abc..def"],
     ["--ref", "PR-1", "--merge-from", "abc..def"],
+    ["--ref", "PR-1", "--me=abc..def"],
     ["--ref", "PR-1", "--forge-state", "state.json"],
+    ["--ref", "PR-1", "--fo=state.json"],
+    ["--ref", "PR-1", "--brief"],
+    ["--ref", "PR-1", "--bri"],
   ]) {
     assert.equal(
       classifyLane({
@@ -138,7 +164,7 @@ await test("classifyLane routes fast queries, fast mutations, and slow-io comman
       jsonrpc: "2.0",
       id: 1,
       method: "query",
-      params: { command: "board", argv: ["--", "--reconcile"] },
+      params: { command: "board", argv: ["--re"] },
     }),
     "query-fast",
   );
@@ -147,7 +173,34 @@ await test("classifyLane routes fast queries, fast mutations, and slow-io comman
       jsonrpc: "2.0",
       id: 1,
       method: "mutate",
-      params: { command: "review-round", argv: ["--", "--base"] },
+      params: { command: "review-round", argv: ["--he=def"] },
+    }),
+    "mutate-fast",
+  );
+  assert.equal(
+    classifyLane({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mutate",
+      params: { command: "review-round", argv: ["--h"] },
+    }),
+    "mutate-fast",
+  );
+  assert.equal(
+    classifyLane({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "query",
+      params: { command: "board", argv: ["--", "--recon"] },
+    }),
+    "query-fast",
+  );
+  assert.equal(
+    classifyLane({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mutate",
+      params: { command: "review-round", argv: ["--", "--bas=abc"] },
     }),
     "mutate-fast",
   );
@@ -258,52 +311,64 @@ await test("LanePool lazily spawns, reuses idle workers, scales to maxWorkers, a
   assert.equal(pool.workerCount, 0);
 });
 
-await test("LanePool timeout kills worker, preserves raw huge id, and respawns cleanly", async (t) => {
+await test("LanePool timeout sends SIGTERM, escalates to SIGKILL after 250ms, and enforces maxWorkers while retiring", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const created: ReturnType<typeof fakeWorker>[] = [];
   const pool = new LanePool({
     maxWorkers: 1,
-    maxQueue: 1,
+    maxQueue: 2,
     timeoutMs: 1000,
     durable: false,
     spawnWorker: () => {
       const idx = created.length;
-      const fw = fakeWorker(async () => {
-        if (idx === 0) return deferred<string>().promise;
-        return '{"jsonrpc":"2.0","id":9,"result":{"status":0,"stdout":"ok","stderr":""}}';
-      }, idx);
+      const fw = fakeWorker(
+        async () => {
+          if (idx === 0) return deferred<string>().promise;
+          return '{"jsonrpc":"2.0","id":9,"result":{"status":0,"stdout":"ok","stderr":""}}';
+        },
+        idx,
+        idx === 0,
+      );
       created.push(fw);
       return fw.worker;
     },
   });
   const hugeRaw =
-    '{"jsonrpc":"2.0","id":90071992547409931234,"method":"query","params":{"command":"probe"}}';
+    '{"jsonrpc":"2.0","id":90071992547409931234,"method":"mutate","params":{"command":"board","argv":["--recon"]}}';
   const hugeReq = JSON.parse(hugeRaw) as Record<string, unknown>;
   const timedOutPromise = pool.dispatch(`null\t${hugeRaw}`, hugeReq);
-  const queuedNoteReq = { jsonrpc: "2.0", method: "query", params: { command: "probe" } };
-  const queuedNotePromise = pool.dispatch(rpcLine(queuedNoteReq), queuedNoteReq);
-  const busyNote = await pool.dispatch(rpcLine(queuedNoteReq), queuedNoteReq);
-  assert.equal(busyNote, "");
-  t.mock.timers.tick(1000);
+
+  t.mock.timers.tick(500);
+  const queuedReq = { jsonrpc: "2.0", id: 9, method: "mutate", params: { command: "board" } };
+  const queuedPromise = pool.dispatch(rpcLine(queuedReq), queuedReq);
+
+  t.mock.timers.tick(500);
   const reply = await timedOutPromise;
-  assert.equal(await queuedNotePromise, "");
   assert.equal(
     reply,
     '{"jsonrpc":"2.0","id":90071992547409931234,"error":{"code":-32000,"message":"Lane 2 request timed out"}}',
   );
-  assert.deepEqual(created[0]?.kills, ["SIGKILL"]);
-  assert.deepEqual(created[1]?.kills, ["SIGKILL"]);
-  assert.equal(pool.workerCount, 0);
+  assert.deepEqual(created[0]?.kills, ["SIGTERM"]);
+  assert.equal(pool.workerCount, 1);
+  assert.equal(created.length, 1);
 
-  const okReq = { jsonrpc: "2.0", id: 9, method: "query", params: { command: "probe" } };
-  const okReply = await pool.dispatch(rpcLine(okReq), okReq);
+  t.mock.timers.tick(249);
+  await flushMicrotasks();
+  assert.equal(created.length, 1);
+  assert.equal(pool.workerCount, 1);
+
+  t.mock.timers.tick(1);
+  await flushMicrotasks();
+  assert.deepEqual(created[0].kills, ["SIGTERM", "SIGKILL"]);
+  assert.equal(created.length, 2);
+  const okReply = await queuedPromise;
   assert.ok(okReply.includes('"stdout":"ok"'));
   assert.equal(pool.workerCount, 1);
-  assert.equal(created.length, 3);
   await pool.close();
+  assert.equal(pool.workerCount, 0);
 });
 
-await test("LanePool enforces backpressure, cancellation, worker crash recovery, and clean close", async () => {
+await test("LanePool rejects malformed ids even under saturation and handles notifications, abort, crash, and close", async () => {
   const gate = deferred<string>();
   const created: ReturnType<typeof fakeWorker>[] = [];
   const pool = new LanePool({
@@ -333,10 +398,22 @@ await test("LanePool enforces backpressure, cancellation, worker crash recovery,
   const req1 = { jsonrpc: "2.0", id: 1, method: "query", params: { command: "probe" } };
   const req2 = { jsonrpc: "2.0", id: 2, method: "query", params: { command: "probe" } };
   const req3 = { jsonrpc: "2.0", id: 3, method: "query", params: { command: "probe" } };
+  const badReq = {
+    jsonrpc: "2.0",
+    id: true,
+    method: "mutate",
+    params: { command: "board", argv: ["--reconcile"] },
+  };
+  const noteReq = { jsonrpc: "2.0", method: "query", params: { command: "probe" } };
   const abort1 = new AbortController();
   const p1 = pool.dispatch(rpcLine(req1), req1, abort1.signal);
   const p2 = pool.dispatch(rpcLine(req2), req2);
   assert.equal(pool.queuedCount, 1);
+  assert.equal(
+    await pool.dispatch(rpcLine(badReq), badReq),
+    '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}',
+  );
+  assert.equal(await pool.dispatch(rpcLine(noteReq), noteReq), "");
   assert.ok(
     (await pool.dispatch(rpcLine(req3), req3)).includes('"code":-32000,"message":"Server busy"'),
   );
