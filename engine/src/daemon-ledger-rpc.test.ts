@@ -7,6 +7,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -15,7 +16,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { DaemonLedgerSessions, handleLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { build } from "./index-store/generation.ts";
+import { build, update } from "./index-store/generation.ts";
 import { deadline } from "./index-store/locks.ts";
 import { digest, openProjection } from "./projection/sqlite.ts";
 
@@ -355,8 +356,181 @@ void test("fails open on wrong boot, unsafe cache permissions, corruption, and a
 
   writeFileSync(fx.dbPath, "corrupt sqlite bytes");
   assert.deepEqual(
-    rpc(sessions, "daemon.ledger.ref", { ledger: fx.ledger, key: "a", cache_dir: fx.cacheDir })
-      .result,
+    resultOf(
+      rpc(sessions, "daemon.ledger.ref", { ledger: fx.ledger, key: "a", cache_dir: fx.cacheDir }),
+    ),
     { status: "fallback", reason: "corrupt" },
+  );
+});
+
+void test("rejects checkpoint race across loadState and exec instead of mixing states", (t) => {
+  const fx = setupFixture(t, '{"event":"select","ref":"a"}\n');
+  appendFileSync(fx.ledger, '{"event":"complete","ref":"a"}\n');
+  const updatedFiles = [fileStamp(fx.ledger, "")];
+  let fired = false;
+  const checkpoint = (dbPath: string) => {
+    const db = openProjection(dbPath);
+    try {
+      update(
+        db,
+        {
+          ledger: fx.ledger,
+          path: dbPath,
+          generation: fx.gen,
+          boot: fx.boot,
+          limit: deadline({ timeout: 5000, min: 50, max: 500 }),
+          phase: () => {},
+        },
+        updatedFiles,
+      );
+      db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    } finally {
+      db.close();
+    }
+  };
+  const sessions = new DaemonLedgerSessions({
+    boot: () => fx.boot,
+    onPhase: (phase, dbPath) => {
+      if (phase === "after_load" && !fired) {
+        fired = true;
+        checkpoint(dbPath);
+      }
+    },
+  });
+  t.after(() => sessions.close());
+
+  const first = resultOf(
+    rpc(sessions, "daemon.ledger.ref", { ledger: fx.ledger, key: "a", cache_dir: fx.cacheDir }),
+  );
+  assert.equal(fired, true);
+  assert.deepEqual(first, { status: "fallback", reason: "stale" });
+  assert.equal(sessions.size, 0);
+
+  const second = resultOf(
+    rpc(sessions, "daemon.ledger.ref", { ledger: fx.ledger, key: "a", cache_dir: fx.cacheDir }),
+  );
+  assert.equal(second.status, "ok");
+  assert.deepEqual(
+    (second.rows as { position: number }[]).map((row) => row.position),
+    [0, 1],
+  );
+});
+
+void test("rejects stale client manifest after atomic replacement and client boot override", (t) => {
+  const fx = setupFixture(t, '{"event":"select","ref":"a"}\n');
+  const oldFiles = fx.files;
+  const mismatch = new DaemonLedgerSessions({ boot: () => ({ kind: "linux", value: "new-boot" }) });
+  t.after(() => mismatch.close());
+  assert.deepEqual(
+    resultOf(
+      rpc(mismatch, "daemon.ledger.ref", {
+        ledger: fx.ledger,
+        key: "a",
+        cache_dir: fx.cacheDir,
+        boot: fx.boot,
+      }),
+    ),
+    { status: "fallback", reason: "boot_mismatch" },
+  );
+  assert.equal(mismatch.size, 0);
+
+  const sameHost = new DaemonLedgerSessions({ boot: () => fx.boot });
+  t.after(() => sameHost.close());
+  assert.deepEqual(
+    resultOf(
+      rpc(sameHost, "daemon.ledger.ref", {
+        ledger: fx.ledger,
+        key: "a",
+        cache_dir: fx.cacheDir,
+        boot: { kind: "linux", value: "other-boot" },
+      }),
+    ),
+    { status: "fallback", reason: "boot_mismatch" },
+  );
+
+  writeFileSync(fx.ledger + ".tmp", '{"event":"select","ref":"target"}\n');
+  renameSync(fx.ledger + ".tmp", fx.ledger);
+  assert.deepEqual(
+    resultOf(
+      rpc(sameHost, "daemon.ledger.ref", {
+        ledger: fx.ledger,
+        key: "target",
+        cache_dir: fx.cacheDir,
+        files: oldFiles,
+      }),
+    ),
+    { status: "fallback", reason: "stale" },
+  );
+});
+
+void test("falls back on invalid UTF-8 and invalid JSON in tail replay", (t) => {
+  const fx = setupFixture(t, '{"event":"select","ref":"a"}\n');
+  const sessions = new DaemonLedgerSessions({ boot: () => fx.boot });
+  t.after(() => sessions.close());
+
+  appendFileSync(
+    fx.ledger,
+    Buffer.concat([
+      Buffer.from('{"event":"usage","run_key":"bad'),
+      Buffer.from([0xff]),
+      Buffer.from('"}\n'),
+    ]),
+  );
+  assert.deepEqual(
+    resultOf(
+      rpc(sessions, "daemon.ledger.usage", {
+        ledger: fx.ledger,
+        keys: ["bad\ufffd"],
+        cache_dir: fx.cacheDir,
+      }),
+    ),
+    { status: "fallback", reason: "corrupt" },
+  );
+
+  const fx2 = setupFixture(t, '{"event":"select","ref":"a"}\n');
+  appendFileSync(fx2.ledger, "not valid json\n");
+  assert.deepEqual(
+    resultOf(
+      rpc(sessions, "daemon.ledger.ref", { ledger: fx2.ledger, key: "a", cache_dir: fx2.cacheDir }),
+    ),
+    { status: "fallback", reason: "corrupt" },
+  );
+});
+
+void test("rejects invalid manifest fields with -32602 and enforces LIMIT 16385", (t) => {
+  const fx = setupFixture(t, '{"event":"select","ref":"a"}\n');
+  const sessions = new DaemonLedgerSessions({ boot: () => fx.boot });
+  t.after(() => sessions.close());
+  for (const file of [
+    { suffix: "", dev: "1", ino: "1", size: -1, stamp: "1:1" },
+    { suffix: "", dev: "1", ino: "1", size: 1, stamp: "1:1\0x" },
+    { suffix: "", dev: "1\0", ino: "1", size: 1, stamp: "1:1" },
+    { suffix: "", dev: "1", ino: "1\0", size: 1, stamp: "1:1" },
+  ]) {
+    assert.equal(
+      errorCode(
+        rpc(sessions, "daemon.ledger.ref", {
+          ledger: fx.ledger,
+          key: "a",
+          cache_dir: fx.cacheDir,
+          files: [file],
+        }),
+      ),
+      -32602,
+      JSON.stringify(file),
+    );
+  }
+  assert.equal(sessions.size, 0);
+
+  const flood = setupFixture(t, '{"event":"select","ref":"flood"}\n'.repeat(16_385));
+  assert.deepEqual(
+    resultOf(
+      rpc(sessions, "daemon.ledger.ref", {
+        ledger: flood.ledger,
+        key: "flood",
+        cache_dir: flood.cacheDir,
+      }),
+    ),
+    { status: "fallback", reason: "too_many_candidates" },
   );
 });

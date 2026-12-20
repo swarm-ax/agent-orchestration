@@ -5,8 +5,10 @@ import io
 import os
 from pathlib import Path
 import select
+import socket
 import subprocess
 import sys
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -104,6 +106,40 @@ class Handoff(Fixture):
             for stream in (proc.stdout, proc.stderr):
                 if stream is not None:
                     stream.close()
+
+    def test_daemon_null_hello_falls_back_to_helper(self):
+        if not orch._check_module.source_available():
+            self.skipTest("requires pinned Node")
+        runtime = Path(self.enterContext(TemporaryDirectory())).resolve()
+        ao_dir = runtime / "ao"
+        ao_dir.mkdir(mode=0o700)
+        sock_path = ao_dir / "d.sock"
+        self.path.write_bytes(b'{"ref":"a","event":"select"}\n')
+        expected = list(ledger.backend(self.path).query_ref("a"))
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="1", AO_NATIVE="0"), self.session():
+            self.assertEqual(list(ledger.backend(self.path).query_ref("a")), expected)
+        ready = threading.Event()
+        def serve():
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                server.bind(str(sock_path))
+                os.chmod(sock_path, 0o600)
+                server.listen(1)
+                server.settimeout(5)
+                ready.set()
+                conn, _ = server.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(b"null\n")
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.assertTrue(ready.wait(timeout=5))
+        try:
+            with patch.dict(os.environ, XDG_RUNTIME_DIR=str(runtime), AO_NO_DAEMON="0", AO_NATIVE="0"), self.session():
+                store = ledger.backend(self.path)
+                self.assertEqual(list(store.query_ref("a")), expected)
+                self.assertEqual(store.projection().hits, 1)
+        finally:
+            thread.join(timeout=5)
 
     @unittest.skipUnless(BINARY, "requires native build")
     def test_rollback(self):

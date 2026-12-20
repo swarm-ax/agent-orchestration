@@ -1,4 +1,4 @@
-import { existsSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,8 @@ import {
   readPointer,
   scanTails,
   sliceRow,
+  statStamp,
+  verifyFilesExact,
   type CandidateRow,
   type FallbackReply,
   type MetaRow,
@@ -63,25 +65,25 @@ export type DaemonLedgerOptions = {
   idleMs?: number;
   env?: NodeJS.ProcessEnv;
   boot?: () => Boot | null;
+  onPhase?: (phase: "after_load" | "after_exec", dbPath: string) => void;
 };
 
+const sameBoot = (a: Boot, b: Boot): boolean => a.kind === b.kind && a.value === b.value;
 const walActive = (p: string) =>
   ["-wal", "-shm", "-journal"].some(
     (s) => lstatSync(p + s, { throwIfNoEntry: false }) !== undefined,
   );
-const statStamp = (p: string) => {
-  const s = lstatSync(p, { bigint: true });
-  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
-};
 
-function openImmutable(dbPath: string): DatabaseSync {
+function openImmutable(dbPath: string): { db: DatabaseSync; dbStamp: string } {
   const s = lstatSync(dbPath, { throwIfNoEntry: false });
   if (!s) throw new SessionFallback("no_index");
   if (!isPrivate(s, false)) throw new SessionFallback("unsafe_cache");
   if (walActive(dbPath)) throw new SessionFallback("wal_active");
+  const dbStamp = statStamp(dbPath);
+  if (dbStamp === undefined) throw new SessionFallback("no_index");
   const uri = pathToFileURL(dbPath);
   uri.searchParams.set("immutable", "1");
-  return new DatabaseSync(uri.href, { readOnly: true });
+  return { db: new DatabaseSync(uri.href, { readOnly: true }), dbStamp };
 }
 
 function loadState(
@@ -144,9 +146,10 @@ function refReply(
 ): RefOk {
   let rem = MAX_CANDIDATE_BYTES;
   const rows: CandidateRow[] = [];
-  for (const row of session.stmts.ref.all(key)) {
-    if (rows.length >= MAX_CANDIDATES || (rem -= count(row.byte_len)) < 0)
-      throw new SessionFallback("too_many_candidates");
+  const dbRows = session.stmts.ref.all(key);
+  if (dbRows.length > MAX_CANDIDATES) throw new SessionFallback("too_many_candidates");
+  for (const row of dbRows) {
+    if ((rem -= count(row.byte_len)) < 0) throw new SessionFallback("too_many_candidates");
     const { source, start, bytes } = sliceRow(ledger, tail, row);
     rows.push({
       index: source.index,
@@ -210,6 +213,7 @@ export class DaemonLedgerSessions {
   private readonly idleMs: number;
   private readonly env: NodeJS.ProcessEnv;
   private readonly hostBoot: Boot | null;
+  private readonly onPhase: DaemonLedgerOptions["onPhase"];
 
   constructor(options: DaemonLedgerOptions = {}) {
     const cap = options.maxSessions ?? 16;
@@ -219,6 +223,7 @@ export class DaemonLedgerSessions {
     this.idleMs = options.idleMs ?? 5 * 60_000;
     this.env = options.env ?? process.env;
     this.hostBoot = (options.boot ?? boot)();
+    this.onPhase = options.onPhase;
   }
 
   get size(): number {
@@ -238,10 +243,8 @@ export class DaemonLedgerSessions {
       const fresh =
         existing.cacheDir === cacheDir &&
         existing.generation === ptr.generation &&
-        existing.boot.kind === ptr.boot.kind &&
-        existing.boot.value === ptr.boot.value &&
+        sameBoot(existing.boot, ptr.boot) &&
         !walActive(existing.dbPath) &&
-        existsSync(existing.dbPath) &&
         statStamp(existing.dbPath) === existing.dbStamp;
       if (fresh) {
         existing.lastUsed = now;
@@ -252,23 +255,26 @@ export class DaemonLedgerSessions {
       this.drop(ledger);
     }
     const dbPath = join(cacheDir, `${ptr.generation}.sqlite`);
-    const db = openImmutable(dbPath);
+    const { db, dbStamp } = openImmutable(dbPath);
     try {
       const { meta, segments } = loadState(db, ledger, ptr);
+      const stmts = {
+        ref: db.prepare(`${points.ref} LIMIT ${MAX_CANDIDATES + 1}`),
+        usage: db.prepare(points.usage),
+        identity: db.prepare(points.identity),
+      };
+      this.onPhase?.("after_load", dbPath);
+      if (walActive(dbPath) || statStamp(dbPath) !== dbStamp) throw new SessionFallback("stale");
       const session: Session = {
         cacheDir,
         dbPath,
         generation: ptr.generation,
         boot: ptr.boot,
         db,
-        dbStamp: statStamp(dbPath),
+        dbStamp,
         meta,
         segments,
-        stmts: {
-          ref: db.prepare(points.ref),
-          usage: db.prepare(points.usage),
-          identity: db.prepare(points.identity),
-        },
+        stmts,
         lastUsed: now,
       };
       this.sessions.set(ledger, session);
@@ -290,18 +296,24 @@ export class DaemonLedgerSessions {
     if (this.env.AO_LEDGER_INDEX === "0" || this.env.AO_NO_DAEMON === "1") return fb("disabled");
     const now = Date.now();
     for (const [k, s] of this.sessions) if (now - s.lastUsed >= this.idleMs) this.drop(k);
-    const activeBoot = params.boot ?? this.hostBoot;
-    if (!activeBoot) return fb("boot_mismatch");
+    if (!this.hostBoot) return fb("boot_mismatch");
+    if (params.boot && !sameBoot(params.boot, this.hostBoot)) return fb("boot_mismatch");
     let session: Session | undefined;
     try {
-      const ptr = readPointer(params.cacheDir);
-      if (ptr.boot.kind !== activeBoot.kind || ptr.boot.value !== activeBoot.value)
-        return fb("boot_mismatch");
+      const { ptr, stamp: ptrStamp } = readPointer(params.cacheDir);
+      if (!sameBoot(ptr.boot, this.hostBoot)) return fb("boot_mismatch");
       const files = params.files ?? discoverFiles(params.ledger);
+      verifyFilesExact(params.ledger, files);
       session = this.acquire(params.ledger, params.cacheDir, ptr, now);
       checkOrder(params.ledger, files, session.meta);
       const result = exec(session, files);
-      if (walActive(session.dbPath) || statStamp(session.dbPath) !== session.dbStamp) {
+      this.onPhase?.("after_exec", session.dbPath);
+      verifyFilesExact(params.ledger, files);
+      if (
+        walActive(session.dbPath) ||
+        statStamp(session.dbPath) !== session.dbStamp ||
+        statStamp(join(params.cacheDir, "current")) !== ptrStamp
+      ) {
         this.drop(params.ledger);
         return fb("stale");
       }

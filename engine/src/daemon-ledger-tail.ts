@@ -19,6 +19,7 @@ import { count, sqliteCode } from "./projection/sqlite.ts";
 
 const TAIL_BUDGET = 65_536;
 const GEN_RE = pythonRegex("^[0-9a-f]{32}\\Z");
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export type FallbackReason =
   | "disabled"
@@ -96,6 +97,26 @@ export function parseSegment(seg: Record<string, SQLOutputValue>, ledger: string
 }
 type SegRow = SegmentRow;
 
+export function verifyFilesExact(ledger: string, files: Manifest): void {
+  const present = new Set<string>();
+  for (const file of files) {
+    present.add(file.suffix);
+    const s = lstatSync(ledger + file.suffix, { bigint: true, throwIfNoEntry: false });
+    if (!s) throw new SessionFallback("stale");
+    if (!s.isFile() || s.nlink !== 1n) throw new SessionFallback("unsafe_path");
+    if (
+      String(s.dev) !== file.dev ||
+      String(s.ino) !== file.ino ||
+      s.size !== BigInt(file.size) ||
+      `${s.mtimeNs}:${s.ctimeNs}` !== file.stamp
+    )
+      throw new SessionFallback("stale");
+  }
+  for (const suffix of ["", ".usage.jsonl", ".order"])
+    if (!present.has(suffix) && lstatSync(ledger + suffix, { throwIfNoEntry: false }) !== undefined)
+      throw new SessionFallback("stale");
+}
+
 export function discoverFiles(ledger: string): Manifest {
   const files: Manifest = [];
   for (const suffix of ["", ".usage.jsonl", ".order"]) {
@@ -138,6 +159,22 @@ export function checkOrder(ledger: string, files: Manifest, meta: MetaRow): void
     throw new SessionFallback("stale");
 }
 
+function parseTailLine(bytes: Buffer): ReturnType<typeof decode> {
+  let payload: string;
+  try {
+    payload = UTF8.decode(bytes);
+  } catch {
+    throw new SessionFallback("corrupt");
+  }
+  if (payload.length === 0) return null;
+  try {
+    JSON.parse(payload);
+  } catch {
+    throw new SessionFallback("corrupt");
+  }
+  return decode(payload);
+}
+
 function scanTailBytes(
   data: Buffer,
   stream: "decision" | "usage",
@@ -152,7 +189,7 @@ function scanTailBytes(
     let end = start;
     while (end < data.length && data[end] !== 10 && data[end] !== 13) end++;
     const bytes = data.subarray(start, end);
-    const entry = decode(bytes.toString("utf8"));
+    const entry = parseTailLine(bytes);
     const position = count(base + lines++);
     if (entry !== null) {
       if (typeof entry.idempotency_key === "string") tail.identities.add(entry.idempotency_key);
@@ -212,6 +249,7 @@ export function scanTails(
       const mtimeMoved = seg.source_stamp.split(":")[0] !== file.stamp.split(":")[0];
       if (file.stamp !== seg.source_stamp && (seg.path === ledger + file.suffix || mtimeMoved))
         throw new SessionFallback("stale");
+      if (anchor(ledger, file, seg.offset) !== seg.anchor_hash) throw new SessionFallback("stale");
     } else {
       const gap = file.size - seg.offset;
       if ((rem[stream] -= gap) < 0 || anchor(ledger, file, seg.offset) !== seg.anchor_hash)
@@ -257,7 +295,13 @@ export function isPrivate(s: Stats, dir: boolean): boolean {
 const validBootLen = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= 128;
 
-export function readPointer(cacheDir: string): Ptr {
+export function statStamp(path: string): string | undefined {
+  const s = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  if (!s) return undefined;
+  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+}
+
+export function readPointer(cacheDir: string): { ptr: Ptr; stamp: string } {
   let cur = cacheDir;
   for (let i = 0; i < 4; i++) {
     const s = lstatSync(cur, { throwIfNoEntry: false });
@@ -265,12 +309,15 @@ export function readPointer(cacheDir: string): Ptr {
     if (!isPrivate(s, true) || cur.lastIndexOf("/") <= 0) throw new SessionFallback("unsafe_cache");
     cur = cur.slice(0, cur.lastIndexOf("/"));
   }
-  const s = lstatSync(join(cacheDir, "current"), { throwIfNoEntry: false });
+  const ptrPath = join(cacheDir, "current");
+  const s = lstatSync(ptrPath, { throwIfNoEntry: false });
   if (!s) throw new SessionFallback("no_index");
   if (!isPrivate(s, false) || s.size > 1024) throw new SessionFallback("unsafe_cache");
+  const stamp = statStamp(ptrPath);
+  if (stamp === undefined) throw new SessionFallback("no_index");
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(join(cacheDir, "current"), "utf8"));
+    raw = JSON.parse(readFileSync(ptrPath, "utf8"));
   } catch {
     throw new SessionFallback("no_index");
   }
@@ -287,9 +334,12 @@ export function readPointer(cacheDir: string): Ptr {
   )
     throw new SessionFallback("corrupt");
   return {
-    schema: 1,
-    generation: raw.generation,
-    boot: { kind: raw.boot.kind, value: raw.boot.value },
+    ptr: {
+      schema: 1,
+      generation: raw.generation,
+      boot: { kind: raw.boot.kind, value: raw.boot.value },
+    },
+    stamp,
   };
 }
 

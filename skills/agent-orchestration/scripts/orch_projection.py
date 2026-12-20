@@ -478,7 +478,9 @@ def _daemon_query(projection, store, query):
                     view = view[sent:]
             greet_line, pending = _recv_line(sock, pending, 65536, deadline)
             greet = json.loads(greet_line)
-            res = greet.get("result") if isinstance(greet, dict) else None
+            if not isinstance(greet, dict):
+                return None
+            res = greet.get("result")
             if (greet.get("jsonrpc") != "2.0" or greet.get("id") != 0 or not isinstance(res, dict)
                     or any(res.get(k) != identity[k] for k in identity)):
                 return None

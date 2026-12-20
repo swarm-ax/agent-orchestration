@@ -63,11 +63,19 @@ function parseBoot(value: unknown): Boot {
 
 function parseFiles(value: unknown): Manifest {
   if (!Array.isArray(value) || value.length > 256) throw new InvalidParams("Invalid files");
+  let parsed: Manifest;
   try {
-    return parseManifest(value);
+    parsed = parseManifest(value);
   } catch {
     throw new InvalidParams("Invalid files");
   }
+  for (const file of parsed) {
+    if (file.size < 0) throw new InvalidParams("Invalid files");
+    parseText(file.dev, "files.dev", 64);
+    parseText(file.ino, "files.ino", 64);
+    parseText(file.stamp, "files.stamp", 128);
+  }
+  return parsed;
 }
 
 function resolveCacheDir(ledger: string, value: unknown, env: NodeJS.ProcessEnv): string {
