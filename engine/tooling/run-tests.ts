@@ -3,7 +3,9 @@ import { globSync } from "node:fs";
 
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
-const exclusiveTests: string[] = processTests.filter((file) => file === "src/daemon.process.test.ts");
+const exclusiveTests: string[] = processTests.filter(
+  (file) => file === "src/daemon.process.test.ts",
+);
 const parallelProcessTests = processTests.filter((file) => !exclusiveTests.includes(file));
 const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
 const groups: [string, string[], string[]][] = [
