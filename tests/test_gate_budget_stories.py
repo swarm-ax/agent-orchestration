@@ -1,4 +1,5 @@
 """CLI-only admission histories. Restore whole writer prefixes between independent probes."""
+from copy import deepcopy
 from functools import cache
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import shlex
 import shutil
 import tempfile
+from threading import current_thread
 import unittest
 from unittest.mock import patch
 
@@ -15,8 +17,6 @@ from tests._isolation import isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
 from tools import behaviour as b, gate_diff
 
-setUpModule = isolate_module
-
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests/fixtures/gate-budget"
 INPUT = ROOT / b.FIXTURES / "inputs"
@@ -24,6 +24,29 @@ LAYOUTS = ("P", "M", "Fk", "D", "Pp", "Dp", "Mp")
 AV = "--risk low --available pool-a:engine-a,pool-b:engine-b"
 E = "--reviewer pool-b:engine-b@high --implementer engine-a --evidence checks:green"
 SELECT = "select --role reviewer --run-id r3 --implementer engine-a --available pool-b:engine-b --complexity hard --risk low"
+
+
+def shared_catalog():
+    """Parse the read-only catalog once and give each CLI call its own mutable copy."""
+    assets = orch._sibling_module("orch_assets")
+    original = assets.load_yaml
+    source = (INPUT / "catalog.yaml").read_text(encoding="utf-8")
+    catalog = original(source)
+    owner = current_thread()
+
+    def load(text, *, diagnostics=None):
+        if current_thread() is owner and diagnostics is None and text == source:
+            return deepcopy(catalog)
+        return original(text, diagnostics=diagnostics)
+
+    return patch.object(assets, "load_yaml", load)
+
+
+def setUpModule():
+    isolate_module()
+    catalog_patch = shared_catalog()
+    catalog_patch.start()
+    unittest.addModuleCleanup(catalog_patch.stop)
 
 
 class Replay:
@@ -45,7 +68,16 @@ class Replay:
         url = {"M": PATH, "Fk": "forge.example/fork/checkout"}.get(family)
         self.git("remote", "add", "origin", "https://"+url+".git" if url else ".")
         b.fixture_target(self.root, self.env, self.base, configure=False)
-        self.cache = cache(orch._git)
+        git_probe = orch._git
+        cached_probe = cache(git_probe)
+        self.cache = cached_probe
+        owner = current_thread()
+
+        def cached_git(root, *args):
+            probe = cached_probe if current_thread() is owner else git_probe
+            return probe(root, *args)
+
+        self.cached_git = cached_git
         self.assets = {}
         self.results = {}
         self.family = family
@@ -136,7 +168,7 @@ class Replay:
         cases = [(name+way, old, new) for name, layouts, a, b_ref in pairs() if self.family in layouts
                  for way, old, new in (("To", a, b_ref), ("From", b_ref, a))
                  if (direction is None or way == direction) and (a != b_ref or way == "To")]
-        with patch.object(orch, "_git", self.cache):
+        with patch.object(orch, "_git", self.cached_git):
             prefixes = self.histories(dict.fromkeys(old for _, old, _ in cases))
             tip = b.fixture_target_advance(self.root, self.env, self.base, self.final)
             self.git("update-ref", "refs/remotes/origin/main", tip)
@@ -231,6 +263,7 @@ class Replay:
             tip = b.fixture_target_advance(self.root, self.env, self.base, self.final)
             self.git("update-ref", "refs/remotes/origin/main", tip)
             self.git("rebase", "-q", "--onto", tip, self.base)
+            self.cache.cache_clear()
             for root in self.directories(prefix):
                 self.foreign(ref, f"--base {tip} --head {self.git('rev-parse', 'HEAD')}", spent, "rnFRb" if prefix else "xoRb")
 
@@ -240,6 +273,7 @@ class Replay:
         yield self.root.name
         if prime:
             self.root = self.root.rename(self.ws / "checkout")
+            self.cache.cache_clear()
 
     def foreign(self, ref, bounds, spent, stem):
         root = self.root.name
@@ -354,7 +388,8 @@ def replay_controls():
         for ref in (("EX-7",) if layout.startswith("P") else (C, TYPED)):
             with tempfile.TemporaryDirectory() as tmp:
                 r = Replay(Path(tmp).resolve(), layout.rstrip("p"))
-                r.controls(ref, layout.endswith("p"))
+                with patch.object(orch, "_git", r.cached_git):
+                    r.controls(ref, layout.endswith("p"))
                 rows.update(r.results)
     return rows
 
@@ -412,45 +447,6 @@ def replay_projects():
         with tempfile.TemporaryDirectory() as tmp:
             r = Replay(Path(tmp).resolve(), "D")
             disjoint(r, *args)
-            rows.update(r.results)
-    return rows
-
-
-def replay_spend():
-    rows = {}
-    for family in ("P", "D", "M"):
-        with tempfile.TemporaryDirectory() as tmp:
-            r = Replay(Path(tmp).resolve(), family)
-            with patch.object(orch, "_git", r.cache):
-                prefixes = r.histories(["EX-7", "test/checkout#41", "#41", "test/checkout#5", PATH+"#5",
-                                        "#5", "feature/login", C, "https://forge.example/test/./checkout/pull/41"])
-                bounds = f"--base {r.base} --head {r.final}"
-                for name, writer, request in (
-                    ("owner", "test/checkout#41", "test/checkout#41"), ("bare", "#41", "#41"),
-                    ("local", "feature/login", "feature-login"), ("owner5", "test/checkout#5", C),
-                    ("full5", PATH+"#5", "#41"), ("short5", "#5", C), ("refSw", "EX-7", C),
-                    ("lost", "https://forge.example/test/./checkout/pull/41", C),
-                ):
-                    r.restore(prefixes[writer])
-                    r.call(request, SELECT+" --repo checkout --repo-dir checkout", name+"S")
-                    r.call(request, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", name+"R")
-                    r.call(request, f"land-check --repo checkout {AV} {bounds}", name+"L")
-                r.restore(prefixes[PATH+"#5"])
-                for number in (7, 8):
-                    r.call(f"#{number}", f"review-round --repo-dir checkout --repo-name zzz {bounds} --run-id z{number} --result clean {E}", f"zzz{number}", "zzz")
-                r.call(C, f"review-round --repo-dir checkout {bounds} --run-id r3 --result clean {E}", "afterZ")
-                r.call(C, f"land-check --repo checkout {AV} {bounds}", "afterZL")
-                policies = r.ws / "pools.yaml"
-                base_policy = (INPUT / "pools.yaml").read_text()
-                for root in ("checkout", "wt-abc"):
-                    if root == "wt-abc":
-                        r.rename()
-                    for limit in (2, 3):
-                        for old, new in (("checkout", "other"), ("other", "checkout")):
-                            policies.write_text(base_policy+f"preferences: {{review: {{max_rounds: {limit}}}, ledger: {{repo_aliases: {{{old}: {new}}}}}}}\n")
-                            r.assets = {"preferences": {"ledger": {"repo_aliases": {old: new}}}}
-                            r.restore(prefixes["EX-7"])
-                            r.call("EX-7", SELECT+f" --repo other --repo-dir {root}", f"alias{old}{limit}", "other")
             rows.update(r.results)
     return rows
 
@@ -761,6 +757,8 @@ class BudgetStories(unittest.TestCase):
         self.verify("projects", replay_projects())
 
     def test_spend(self):
+        from tests._gate_budget_recovery import replay_spend
+
         self.verify("spend", replay_spend())
 
     def test_controls(self):
