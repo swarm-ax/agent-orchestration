@@ -78,7 +78,8 @@ NON_HOLD = {
     "prod-check": {0: r"apply the repository workflow for this target"},
     "defer": {5: r"(?:dispatch (?:reviewer )?|launch the orchestrator on )\S+ @ .+"},
     "review-round": {
-        0: r"review complete|diff-check the text and record the result in the PR|group \d+ follow-up finding\(s\).+"
+        0: r"review complete|diff-check the text and record the result in the PR|group [1-9]\d* follow-up finding\(s\).+"
+           r"|add [1-9]\d* line\(s\) to Accepted risk in the PR body .+, then run orch\.py land-check .+"
            r"|stop self-review; request the cross-family review",
     },
     "item": {

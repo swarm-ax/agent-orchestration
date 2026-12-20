@@ -13,7 +13,7 @@
         "messages": ["outside the implementer's family", "OWNER_WAIVER_REF"]}},
     {"event": "land-check", "expect": {"rc": 3, "action": "hold required verification (redaction parity)"}},
     {"event": "report", "run": "executed", "report": "VERDICT: findings\nFINDINGS: follow-up=1\n",
-      "args": ["--resolves", "skipped"], "expect": {"rc": 0, "resolves": ["skipped"]}},
+      "args": ["--resolves", "skipped"], "messages": ["use canonical issue for P0–P2 or gate gaps"], "expect": {"messages": ["use canonical issue for P0–P2 or gate gaps"], "rc": 0, "resolves": ["skipped"]}},
     {"event": "land-check", "expect": {"rc": 0, "action": "land now", "used": "executed"}}
   ]
 }
