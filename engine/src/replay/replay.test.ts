@@ -102,3 +102,18 @@ void test("drops unknown events, controls, unsafe slugs and all free text", () =
   );
   assert.equal(JSON.stringify(rows), snapshot);
 });
+
+void test("ledger slices and replay rows are deterministic", async () => {
+  const { sliceLedger, buildReplayRows } = await import("./ledger-shadow.ts");
+  const ledger =
+    '{"event":"complete","outcome":"hold","calls":2}\n\n{"event":"decision","decision":"land"}\n';
+  const slice = sliceLedger(ledger, 1, 1);
+  assert.equal(slice, '{"event":"decision","decision":"land"}');
+  const clean = sanitizeTrace(ledger).jsonl;
+  const rows = buildReplayRows(clean);
+  assert.deepEqual(rows, buildReplayRows(clean));
+  assert.equal(rows[0]?.hold, true);
+  assert.equal(rows[1]?.hold, false);
+  assert.equal(rows[0].calls, 2);
+  assert.throws(() => sliceLedger(ledger, -1, 1));
+});

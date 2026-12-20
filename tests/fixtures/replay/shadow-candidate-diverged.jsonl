@@ -1,0 +1,5 @@
+{"id":"row-000001","hold":false,"output":{"event":"select-receipt","repo":"repo-1","ref":"ref-1","run_id":"run-1","host_id":"host-1","role":"reviewer"},"calls":0,"bytes":0,"duration_ms":0}
+{"id":"row-000002","outcome":"pass","hold":false,"output":{"event":"review-round","repo":"repo-1","run_id":"run-1"},"calls":0,"bytes":0,"duration_ms":0}
+{"id":"row-000003","decision":"hold","hold":false,"output":{"event":"land-check","ref":"ref-1"},"calls":0,"bytes":0,"duration_ms":0}
+{"id":"row-000004","outcome":"success","hold":false,"output":{"event":"complete"},"calls":0,"bytes":0,"duration_ms":0}
+{"id":"row-000005","hold":false,"output":{"event":"friction","category":"warning"},"calls":0,"bytes":0,"duration_ms":0}
