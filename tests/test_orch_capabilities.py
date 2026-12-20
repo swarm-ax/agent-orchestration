@@ -75,6 +75,25 @@ class CapabilityTests(unittest.TestCase):
                 clean_runs += not RecordingDetector.alarmed
         self.assertGreaterEqual(clean_runs, 95)
 
+    def test_long_run_noise(self):
+        def detector():
+            return CAP._seq.betting_sr_edetector(
+                (), CAP.THETA_CAP, fractions=CAP._FRACTIONS, threshold=CAP.THRESHOLD,
+            )
+
+        spotless = detector()
+        for _ in range(500):
+            spotless.update(0)
+        self.assertLess(spotless.stat, 15.0)
+
+        rng = random.Random(541)
+        alarms = 0
+        for _ in range(300):
+            observations = [int(rng.random() < .05) for _ in range(500)]
+            replay = detector()
+            alarms += any(replay.update(value) >= CAP.THRESHOLD for value in observations)
+        self.assertLess(alarms / 300, .50)
+
     def test_empty_and_advisory_limit(self):
         self.assertEqual(CAP.capability_state(iter(())), {})
         self.assertEqual(CAP.capability_advisories([]), [])
@@ -143,3 +162,12 @@ class CapabilityTests(unittest.TestCase):
                 self.assertEqual(state["field"], "executed_model")
                 lines = [line for line in report(command).splitlines() if line.startswith("advisory: ")]
                 self.assertEqual(lines, [f"advisory: {state['advisory']}"])
+
+            recovery = [check(i, True) for i in range(15)] + [check(i) for i in range(15, 20)]
+            tied_failure = check(19, event="failure", field="executed_model")
+            for command in ("board", "history"):
+                write(recovery)
+                self.assertNotIn("capabilities", json.loads(report(command, "--json")))
+                write([*recovery, tied_failure])
+                state, = json.loads(report(command, "--json"))["capabilities"]
+                self.assertEqual(state["clean_streak"], 1)

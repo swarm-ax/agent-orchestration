@@ -1,7 +1,11 @@
 """Replay attributable capability evidence and compare discovery snapshots.
 
-The two-arm grid balances detection by ten consecutive mismatches against
-false alarms under 5% noise. Both bets use the same null.
+The betting grid limits drift on long clean runs while detecting a burst
+of mismatches. Each bet uses the same null.
+
+The current dispatch-check emitter omits harness and omits provider on
+mismatch and unverified rows. The failure command records friction rows.
+D2b Part 2 will wire live emitters after the overlapping gate changes land.
 """
 
 from collections.abc import Mapping
@@ -17,7 +21,7 @@ CAPABILITY_FIELDS = ("executed_model", "effort", "service_tier", "tool_use")
 THETA_CAP = 0.10
 THRESHOLD = 100.0
 CLEAN_TO_CLEAR = 5
-_FRACTIONS = (0.02, 0.145)
+_FRACTIONS = (0.15, 0.35, 0.60)
 _EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
 
 

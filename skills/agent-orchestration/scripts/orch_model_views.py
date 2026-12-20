@@ -18,7 +18,7 @@ _spec.loader.exec_module(_seq)
 
 _OPEN_E = 10
 _OPEN_N = 15
-_FORMAT = 4
+_FORMAT = 5
 _SCORES = (1.0, 0.5, 0.0)
 
 
@@ -313,7 +313,7 @@ def _read_model_checkpoint(path):
 
 
 def _load(core, args, path, catalog, assets, now, since):
-    """Load the model view, replaying failures after checks on timestamp ties."""
+    """Load the model view, replaying failures before checks on timestamp ties."""
     reader = core._sibling_module("orch_selection_history")
     writable = not getattr(args, "_read_only_query", False)
     cache_path = os.path.realpath(path) + ".model-views-cache.json"
@@ -330,7 +330,7 @@ def _load(core, args, path, catalog, assets, now, since):
     checkpoint, *result = _compute(core, rows, catalog, assets, now, since,
                                    old.get("checkpoint") if old.get("key") == key else None)
     backlog = reader.ranking_rows(core, path, backlog=True, cache_writes=writable, strict=True)
-    capability_rows = (row for source, event in ((rows, "dispatch-check"), (backlog, "failure"))
+    capability_rows = (row for source, event in ((backlog, "failure"), (rows, "dispatch-check"))
                        for _, row in source if row["event"] == event)
     state = core._sibling_module("orch_capabilities").capability_state(capability_rows, as_of=now)
     result.append([state[key] for key in sorted(state)])
