@@ -46,7 +46,7 @@ def local_imports(path):
                     yield candidate / "__init__.py"
 
 
-ENGINE_LITERAL = re.compile(r"(?<![\w-])engine/[.\w/-]+")
+ENGINE_LITERAL = re.compile(r"(?<![\w-])engine/[.@\w/-]+")
 
 
 def engine_references(tree):
@@ -107,6 +107,11 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_unit_shards.py", "src/unknown.ts"),
             ("tests/test_unit_shards.py", "src/unknown.test.ts"),
             ("tests/test_unit_shards.py", "src/selection-extra/sample.ts"),
+            ("tests/test_unit_shards.py", "contracts/vectors.json"),
+            ("tests/test_unit_shards.py", "node_modules/.bin/node"),
+            ("tests/test_unit_shards.py", "npm/packages.json"),
+            ("tests/test_unit_shards.py", "tooling/projection-parity.ts"),
+            ("tests/test_engine_workflow.py", "src/daemon-http.ts"),
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
             ("tests/test_engine_workflow.py", "src/config.ts"),
@@ -126,15 +131,21 @@ class EngineUnitInputs(unittest.TestCase):
                     if isinstance(node, ast.Assign) and any(
                         isinstance(target, ast.Name) and target.id == "ENGINE_CLI_SOURCES" for target in node.targets
                     ):
-                        references.update("engine" + f"/src/{name}" for name in ast.literal_eval(node.value))
+                        for name in ast.literal_eval(node.value):
+                            reference = "engine" + f"/src/{name}"
+                            if not unit_shards.CLI_TESTS <= (unit_shards.engine_tests(reference) or set()):
+                                missing.add((path, reference))
             for reference in references:
-                real_path = reference.rstrip("/")
-                tests = unit_shards.engine_tests(real_path)
-                if tests is None:
-                    tests = unit_shards.engine_tests(real_path + "/")
-                if not tests and (path, real_path.removeprefix("engine/")) not in probes:
-                    missing.add((path, real_path))
+                if (path, reference.rstrip("/").removeprefix("engine/")) in probes:
+                    continue
+                if not unit_shards.engine_reader_covered(path, reference):
+                    missing.add((path, reference))
         self.assertFalse(missing, sorted(missing))
+
+    def test_known_engine_input_rejects_unmapped_consumers(self):
+        self.assertTrue(unit_shards.engine_reader_covered("tests/test_daemon_durability.py", "engine/src/daemon-http.ts"))
+        self.assertFalse(unit_shards.engine_reader_covered("tests/test_slice_resolver.py", "engine/src/daemon-http.ts"))
+        self.assertFalse(unit_shards.engine_reader_covered("tools/unknown.py", "engine/src/daemon-http.ts"))
 
     def test_engine_path_scan_follows_literal_joins(self):
         tree = ast.parse("""

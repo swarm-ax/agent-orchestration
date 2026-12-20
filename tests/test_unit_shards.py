@@ -285,7 +285,8 @@ class UnitShards(unittest.TestCase):
             self.assertEqual(self.selected("engine/contracts/vectors.json"), ["1/3"])
             self.assertEqual(self.selected("engine/contracts/vectors.json", "tests/test_beta.py"), ["1/3", "2/3"])
         self.assertEqual(unit_shards.engine_tests("engine/npm/packages.json"),
-                         {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow"})
+                         {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow",
+                          "test_repo_output_contract"})
         self.assertIn("test_behaviour", unit_shards.engine_tests("engine/node_modules/.bin/node"))
         self.assertNotIn("test_behaviour", unit_shards.engine_tests("engine/tooling/projection-parity.ts"))
 
@@ -299,7 +300,6 @@ class UnitShards(unittest.TestCase):
     def test_metadata_and_gate_fixtures_use_audited_modules(self):
         for path, modules in (
             (".claude-plugin/plugin.json", unit_shards.RELEASE_TESTS),
-            ("skills/agent-orchestration/SKILL.md", unit_shards.RELEASE_TESTS),
             ("skills/agent-orchestration/references/changelog-archive-1.md", unit_shards.RELEASE_TESTS),
             ("tests/fixtures/gate-stories/new.json", unit_shards.GATE_STORY_TESTS),
         ):
@@ -310,6 +310,30 @@ class UnitShards(unittest.TestCase):
         self.assertIn("test_gate_target.Consumers", unit_shards.mapped_tests("tests/fixtures/gate-stories/target-new.json"))
         self.assertIn("test_repo_output_contract.RepoContract.test_behaviour_contract",
                       unit_shards.mapped_tests("tests/fixtures/gate-stories/rebased-resolves.json"))
+
+    def test_board_acknowledgement_tests_are_selected_for_skill_and_changelogs(self):
+        self.write("tests/board_helper.py", 'def ack(): return run("board", "--ack-version", "2.0.0")')
+        self.write("tests/test_alpha.py", 'from tests.board_helper import ack\nack()')
+        self.sources.add("tests/board_helper.py")
+        self.assertEqual(self.selected("skills/agent-orchestration/SKILL.md"), self.all_shards)
+        for path in ("skills/agent-orchestration/references/changelog.md",
+                     "skills/agent-orchestration/references/changelog-archive-1.md"):
+            with self.subTest(path=path):
+                self.assertIn("test_plan_items", unit_shards.mapped_tests(path))
+                with patch.object(unit_shards, "mapped_tests", return_value=set()):
+                    self.assertEqual(self.selected(path), ["1/3"])
+
+    def test_python_engine_references_require_the_static_guard(self):
+        guard = "test_engine_workflow.EngineUnitInputs.test_python_engine_paths_are_classified"
+        self.ids = [*self.ids, guard]
+        self.write("tools/suite-weights.json", json.dumps({**self.weights, guard: 1}))
+        self.write("tests/test_alpha.py", 'INPUT = Path("engine", "rotation.ts")')
+        self.assertEqual(self.selected("tests/test_alpha.py"), ["1/4", "3/4"])
+
+    def test_root_engine_manifests_require_every_shard(self):
+        for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"):
+            with self.subTest(name=name):
+                self.assertEqual(self.selected(f"engine/{name}"), self.all_shards)
 
     def test_missing_mapped_module_runs_all_even_when_another_module_is_found(self):
         with patch.object(unit_shards, "ENGINE_INPUTS", {"contracts/": {"test_alpha", "test_missing"}}):

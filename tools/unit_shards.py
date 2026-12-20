@@ -24,6 +24,11 @@ DEFAULT_MAX_COUNT = 64
 MATRIX_LIMIT = 256
 SHARED = {
     ".github/workflows/validate.yml",
+    "engine/package.json",
+    "engine/pnpm-lock.yaml",
+    "engine/pnpm-workspace.yaml",
+    "engine/tsconfig.json",
+    "skills/agent-orchestration/SKILL.md",  # Ledger writes read the installed version across commands.
     "tools/ci_weights.py",
     "tools/performance.py",
     "tools/performance_workers.py",
@@ -224,27 +229,27 @@ LEAF_SCRIPTS = {
 
 # Test the entry points that use each input, including subprocess callers of
 # the Python bridges. Directory entries end in "/" and match whole components.
-CLI_TESTS = {"test_engine_settings", "test_launch_brief", "test_receipt_cli",
-             "test_review_shadow", "test_daemon_durability", "test_behaviour"}
 DAEMON_TESTS = {"test_daemon_durability"}
 PROJECTION_TESTS = {"test_projection_vectors", "test_projection_recovery", "test_runtime_evidence",
                     "test_concurrency_contract", "test_concurrency_recovery"}
-NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery"}
+BRIEF_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workflow_compiled_brief_default"
+RECEIPT_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workflow_verified_handback"
+BRIEF_TESTS = {"test_launch_brief", "test_behaviour", BRIEF_WORKFLOW}
+RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
+CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability"}
+NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery", "test_index_settings"}
 ENGINE_INPUTS = {
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
     "contracts/": {"test_engine_contracts", "test_orch_sequential", "test_daemon_durability"},
-    "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow"},
+    "npm/": {"test_npm_bootstrap", "test_npm_stage", "test_npm_publish", "test_native_release_workflow",
+             "test_repo_output_contract"},
     "node_modules/": NODE_TESTS,
-    "package.json": NODE_TESTS,
-    "pnpm-lock.yaml": NODE_TESTS,
-    "pnpm-workspace.yaml": NODE_TESTS,
-    "tsconfig.json": NODE_TESTS,
     "tooling/bridge_checks.py": {"test_engine_workflow", "test_engine_oracle"},
     "tooling/projection-parity.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "tooling/projection-queries.ts": {"test_projection_vectors", "test_runtime_evidence"},
     "src/projection/": PROJECTION_TESTS | DAEMON_TESTS,
     "src/index-store/": PROJECTION_TESTS | DAEMON_TESTS | {"test_index_settings"},
-    "src/brief.ts": {"test_launch_brief", "test_behaviour"},
+    "src/brief.ts": BRIEF_TESTS,
     "src/native.ts": CLI_TESTS | DAEMON_TESTS | {"test_engine_oracle"},
     "src/assets-path.ts": DAEMON_TESTS,
     "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS,
@@ -257,12 +262,38 @@ ENGINE_INPUTS = {
         "daemon-http", "daemon-lanes", "daemon-path", "daemon-pool", "daemon-rpc", "daemon-runtime-services",
         "daemon-services-rpc", "daemon-settings", "daemon-worker",
     )},
-    **{f"src/{name}.ts": {"test_launch_brief", "test_receipt_cli", "test_behaviour"} for name in (
+    **{f"src/{name}.ts": RECEIPT_TESTS for name in (
         "receipt", "receipt-archive", "receipt-digest", "receipt-head",
     )},
     # The Python daemon durability fixture starts the daemon's TypeScript worker.
     **{f"src/{name}/": DAEMON_TESTS for name in ("singleflight", "state-store", "wakeup")},
 }
+# Bind subprocess entry points to their unit tests when Python imports cannot
+# express the call. An empty set denotes a repository command outside unittest.
+ENGINE_ENTRY_READERS = {
+    SCRIPT_ROOT + "orch_brief_bridge.py": {
+        "node_modules/": BRIEF_TESTS, "src/brief.ts": BRIEF_TESTS, "src/cli.ts": BRIEF_TESTS,
+    },
+    SCRIPT_ROOT + "orch_check.py": {"node_modules/": CLI_TESTS | {"test_index_settings"}},
+    SCRIPT_ROOT + "orch_projection.py": {
+        "node_modules/": {"test_index_settings", "test_projection_recovery"},
+        "src/index-store/": {"test_index_settings", "test_projection_recovery"},
+    },
+    SCRIPT_ROOT + "orch_receipt_bridge.py": {
+        "node_modules/": RECEIPT_TESTS, "src/cli.ts": RECEIPT_TESTS, "src/receipt.ts": RECEIPT_TESTS,
+    },
+    SCRIPT_ROOT + "orch_review_shadow.py": {
+        "node_modules/": {"test_review_shadow"}, "src/cli.ts": {"test_review_shadow"},
+    },
+    "tests/_projection_process.py": {
+        "node_modules/": {"test_projection_recovery"}, "src/index-store/": {"test_projection_recovery"},
+    },
+    "tools/behaviour.py": {"node_modules/": {"test_behaviour", BRIEF_WORKFLOW, RECEIPT_WORKFLOW}},
+    "tools/npm_bootstrap.py": {"npm/": {"test_npm_bootstrap", "test_repo_output_contract"}},
+    "tools/npm_stage.py": {"npm/": {"test_npm_stage"}},
+    "tools/performance.py": {"node_modules/": set(), "src/cli.ts": set()},
+}
+
 ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
     "tooling/guard/", "tooling/parity/",
@@ -306,22 +337,35 @@ RELEASE_TESTS = {
     "test_repo_output_contract.RepoContract.test_release_contract",
 }
 BOARD_VERSION_TESTS = {
-    "test_plan_items.PlanItems.test_board_repeats_version_notice_until_explicit_acknowledgement",
-    "test_plan_items.PlanItems.test_board_auto_acknowledges_only_quiet_updates",
+    "test_behaviour", "test_golden", "test_orch_board", "test_output_contract",
+    "test_plan_items", "test_repo_output_contract",
 }
 SKILL_PREFIX = "skills/agent-orchestration/"
-SKILL_REPLAY_TESTS = {
-    f"test_repo_output_contract.RepoContract.test_behaviour_case_{name}" for name in (
-        "activation_near_miss", "queue_after_review", "queue_from_linked_issue", "quota_mid_run",
-        "resolve_plan_direction", "review_before_land", "route_owner_decision", "stalled_at_phase_boundary",
-        "ui_repo_preference", "unsupported_target",
-    )
-}
 GATE_STORY_TESTS = {
     "test_gate_diff", "test_gate_fuzz", "test_gate_combine",
     "test_repo_output_contract.RepoContract.test_gate_diff_contract",
     "test_repo_output_contract.RepoContract.test_gate_fuzz_contract",
 }
+
+
+def in_engine_root(path, item):
+    return path == item or (item.endswith("/") and path.startswith(item))
+
+
+def engine_reader_covered(reader, reference):
+    if reference in SHARED:
+        return True
+    # A Python variable can point at the directory itself before joining a file.
+    if engine_tests(reference) is None:
+        reference += "/"
+    tests = engine_tests(reference)
+    if not tests:
+        return False
+    if test_file(reader):
+        return module_names(reader)[-1] in tests
+    relative = reference.removeprefix("engine/")
+    return any(in_engine_root(relative, item) and required <= tests
+               for item, required in ENGINE_ENTRY_READERS.get(reader, {}).items())
 
 
 def engine_tests(path):
@@ -330,7 +374,7 @@ def engine_tests(path):
         return None
     relative = path.removeprefix("engine/")
     for item, tests in ENGINE_INPUTS.items():
-        if relative == item or (item.endswith("/") and relative.startswith(item)):
+        if in_engine_root(relative, item):
             return tests
     if (relative in ENGINE_STANDALONE
             or any(relative.startswith(item) for item in ENGINE_STANDALONE if item.endswith("/"))):
@@ -341,27 +385,13 @@ def engine_tests(path):
 def mapped_tests(path):
     if path.startswith("engine/"):
         return engine_tests(path)
-    if path == SKILL_PREFIX + "SKILL.md":
-        return RELEASE_TESTS | BOARD_VERSION_TESTS | SKILL_REPLAY_TESTS | {
-            "test_behaviour.ReplayTests.test_bump_excludes_only_the_version_from_the_instruction_hash",
-            "test_behaviour.ReplayTests.test_adjacent_contradiction_fails_replay",
-            "test_behaviour.ReplayTests.test_mutating_real_queue_decision_fails_replay",
-            "test_gate_diff.GateDiff.test_runtime_documents_require_replay",
-            "test_orch_ledger_history.TestHistoryCommand.test_history_groups_new_and_archived_legacy_rows_by_skill_version",
-            "test_output_contract.OrchContract.test_every_subcommand_has_a_contract_case",
-            "test_output_contract.OrchContract.test_compact_output_is_bounded_and_ends_with_one_decision",
-            "test_repo_output_contract.RepoContract.test_check_pr_contract",
-            "test_repo_pr_guards.TestBaseGuard.test_skill_pr_accepts_the_template_suite_cpu_report",
-            "test_repo_unreadable.TestPythonFloor.test_python_floor_rejects_stale_declarations",
-            "test_workflow_load",
-        }
     if path == ".claude-plugin/plugin.json":
         return RELEASE_TESTS | {
             "test_gate_diff.GateDiff.test_advisory_replay_checks_committed_staged_and_untracked_paths",
             "test_repo_unreadable.TestReleaseUnreadableFiles.test_non_utf8_version_file_is_named_by_check_and_release",
         }
     relative = Path(path)
-    if relative.parent == Path(SKILL_PREFIX + "references") and fnmatchcase(relative.name, "changelog*.md"):
+    if changelog_path(path):
         return RELEASE_TESTS | BOARD_VERSION_TESTS | {
             "test_gate_diff.GateDiff.test_runtime_documents_require_replay",
             "test_repo.TestRealRepo.test_one_time_backfill_accepts_only_the_reviewed_changelog",
@@ -382,6 +412,11 @@ def mapped_tests(path):
     if fragment_path(path):
         return FRAGMENT_TESTS
     return None
+
+
+def changelog_path(path):
+    relative = Path(path)
+    return relative.parent == Path(SKILL_PREFIX + "references") and fnmatchcase(relative.name, "changelog*.md")
 
 
 def fragment_path(path):
@@ -417,6 +452,15 @@ def data_consumers(root, sources, folders):
     return consumers
 
 
+BOARD_REFERENCE = re.compile(rb"(?<![\w-])board(?![\w-])|\b(?:orch_board|board_cmd|_board_module|_skill_version_notes)\b")
+
+
+def board_consumers(root, sources):
+    """Include board CLI clients and the tests that import their helpers."""
+    clients = {path for path in sources if path.startswith("tests/") and BOARD_REFERENCE.search((root / path).read_bytes())}
+    return clients | (sources & {SCRIPT_ROOT + "orch_board.py"})
+
+
 def select_shards(root, changed, estimates, count, *, ruff_ids=()):
     """Keep broad coverage for data and code with no statically mapped tests."""
     if any(map(shared_unit_path, changed)):
@@ -427,13 +471,18 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
     leaves = code & LEAF_SCRIPTS.keys()
     for path in leaves:
         selectors.update(LEAF_SCRIPTS[path])
-    if code or folders:
+    board_docs = any(map(changelog_path, changed))
+    if code or folders or board_docs:
         sources = {
             path for path in git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z",
                                        "--", "tests", "skills", "tools")
             if (path.endswith(".py") and not path.startswith("tests/fixtures/") and (root / path).is_file())
         }
         consumers = data_consumers(root, sources, folders) if folders else set()
+        if any(b"engine" in (root / path).read_bytes() for path in code & sources):
+            selectors.add("test_engine_workflow")
+        if board_docs:
+            consumers.update(board_consumers(root, sources))
         tests = affected_tests(root, code - leaves, sources, consumers | leaves)
         if tests is None:
             return matrix(count)
