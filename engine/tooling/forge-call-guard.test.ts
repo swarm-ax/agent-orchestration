@@ -35,6 +35,18 @@ void test("allows gateway, allowlisted callers, test files, comments, and shadow
     "export function loop(items: string[]) { for (const fetch of items) void fetch; }",
   ].join("\n");
   assert.deepEqual(scanSourceForDirectForgeCalls("src/clean.ts", clean), []);
+
+  const importedShadow = [
+    'import { fetch } from "./fixture.ts";',
+    'export async function run() { return fetch("/"); }',
+  ].join("\n");
+  assert.deepEqual(scanSourceForDirectForgeCalls("src/shadow-import.ts", importedShadow), []);
+
+  const defaultShadow = [
+    'import fetch from "./fixture.ts";',
+    'export async function run() { return fetch("/"); }',
+  ].join("\n");
+  assert.deepEqual(scanSourceForDirectForgeCalls("src/shadow-default.ts", defaultShadow), []);
 });
 
 void test("rejects named, aliased, namespace, destructured, and require gh subprocess calls", () => {
@@ -66,6 +78,44 @@ void test("rejects named, aliased, namespace, destructured, and require gh subpr
       { line: 9, kind: "direct-gh-subprocess" },
       { line: 14, kind: "direct-gh-subprocess" },
       { line: 16, kind: "direct-gh-subprocess" },
+    ],
+  );
+});
+
+void test("rejects dynamic import and aliased createRequire gh subprocess calls", () => {
+  const source = [
+    'import { createRequire as makeRequire } from "node:module";',
+    'import * as mod from "node:module";',
+    "export async function dynamicNs() {",
+    '  const cp = await import("node:child_process");',
+    '  return cp.execFile("gh", ["pr", "list"]);',
+    "}",
+    "export async function dynamicDestructured() {",
+    '  const { execFile: run } = await import("node:child_process");',
+    '  return run("gh", ["pr", "view", "1"]);',
+    "}",
+    "export async function dynamicInline() {",
+    '  return (await import("node:child_process")).execFile("gh", ["api", "user"]);',
+    "}",
+    "export function aliasedCreateRequire() {",
+    "  const req = makeRequire(import.meta.url);",
+    '  return req("node:child_process").execFile("gh", ["issue", "list"]);',
+    "}",
+    "export function namespaceCreateRequire() {",
+    "  const req = mod.createRequire(import.meta.url);",
+    '  const { spawn } = req("node:child_process");',
+    '  return spawn("gh", ["repo", "view"]);',
+    "}",
+  ].join("\n");
+  const violations = scanSourceForDirectForgeCalls("src/dynamic-gh.ts", source);
+  assert.deepEqual(
+    violations.map((v) => ({ line: v.line, kind: v.kind })),
+    [
+      { line: 5, kind: "direct-gh-subprocess" },
+      { line: 9, kind: "direct-gh-subprocess" },
+      { line: 12, kind: "direct-gh-subprocess" },
+      { line: 16, kind: "direct-gh-subprocess" },
+      { line: 21, kind: "direct-gh-subprocess" },
     ],
   );
 });
