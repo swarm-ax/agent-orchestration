@@ -214,8 +214,11 @@ class HotPathCost(unittest.TestCase):
                  "patch_id": "c" * 40 + ":" + "d" * 64, "preserved_from": "a" * 40 + ":" + "b" * 64,
                  "delta_from": "e" * 40},
                 {**pinned, "event": "review-cap", "decision": "final-review", "worker_run": "final",
+                 "cap_v1": 1, "spend_run": "fix", "candidate": "ORIGINAL", "fix_origin": None,
                  "cycle": "review-cycle", "selection": "pick", "exact_run": True},
-                {**pinned, "event": "review-round", "run_id": "final", "model": "claude-sonnet-5-5", "result": "clean", "cap_decision": "land"},
+                {**pinned, "event": "review-round", "run_id": "final", "unexecuted": [],
+                 "cap_selection": "pick", "cap_cycle": "review-cycle", "provider": "pool-b", "effort": "high",
+                 "model": "claude-sonnet-5-5", "result": "clean", "cap_decision": "land"},
                 {**pinned, "event": "review-round", "run_id": "rebased", "result": "clean", "cap_decision": "land",
                  "full_rebase": True},
             ]

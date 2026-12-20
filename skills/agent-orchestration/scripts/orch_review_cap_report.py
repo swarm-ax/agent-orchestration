@@ -89,7 +89,7 @@ def _resume_regular_review(core, a, root, repo, ref, count, maximum):
 
 
 
-def updated_range_action(core, a, root, repo, ref, final, base, head, *, required=False):
+def updated_range_action(core, a, root, repo, ref, final, base, head, *, required=False, selection_only=False):
     ap = core._opt_str(a, "assets") or core.def_assets()
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     aliases = core._repo_aliases(core._assets_at(ap))
@@ -110,6 +110,9 @@ def updated_range_action(core, a, root, repo, ref, final, base, head, *, require
     select = core._orch_command(a, "select", "--role", "reviewer", "--final-review", "--repo", repo, *common,
                                 "--implementer", implementer, "--complexity", "hard", "--risk", "high" if required else risk,
                                 "--available", offers, "--run-id", selection, preserve=files)
+    if selection_only:
+        setup = "save current provider:model offers in available-models.txt; " if offers.startswith("@") else ""
+        return f"{setup}run {select}"
     dispatch = core._orch_command(a, "dispatch-check", "--final-review", *common, "--selection", selection,
                                   "--observed", selection + ".json", preserve=files)
     record = core._orch_command(a, "review-round", "--repo-name", repo, *common, "--selection", selection,
@@ -144,3 +147,32 @@ def exhausted_escalation_action(core, a, ref, repo, options):
     command = command.replace("'$REVIEW_REPO'", '"$REVIEW_REPO"')
     return ("close or park the PR, keep the base behavior, and file a redesign issue with the round evidence, "
             f'then run {command} --note "redesign: $REDESIGN_REF"')
+
+
+def pending_correction(core, a, root, repo, ref, cycle):
+    slot = cycle.slot
+    base, head = slot["base"], slot["head"]
+    selection, worker = slot.get("selection"), slot.get("worker_run")
+    common = ("--ref", ref, "--repo-dir", root, "--base", base, "--head", head)
+    files = ("assets", "catalog", "ledger")
+    projection = core._sibling_module("orch_gate_projection")
+    action = projection.project_cap(cycle.facts, selection)
+    if cycle.changed and worker:
+        return "run " + cap_command(core, a, ref, repo, root, "--base", base, "--head", head)
+    if action == projection.Action.RECOVER:
+        return updated_range_action(core, a, root, repo, ref, cycle.spend, base, head, selection_only=True)
+    if action == projection.Action.DISPATCH:
+        command = core._orch_command(a, "dispatch-check", "--final-review", *common, "--selection", selection,
+                                     "--observed", selection + ".json", preserve=files)
+        return "run " + command
+    if action in (projection.Action.CONTINUE, projection.Action.REDESIGN):
+        return "rerun land-check for the recorded final verdict"
+    identity = ("--selection", selection) if selection else ("--run-id", worker, "--reviewer", "$REVIEWER")
+    record = core._orch_command(a, "review-round", "--repo-name", repo, *common, *identity,
+                                "--implementer", cycle.spend["implementer"], "--from-report", "$REVIEW_REPORT",
+                                "--evidence", "$REVIEW_EVIDENCE", preserve=files)
+    for var in ("REVIEWER", "REVIEW_REPORT", "REVIEW_EVIDENCE"):
+        record = record.replace("'$" + var + "'", '"$' + var + '"')
+    land = core._orch_command(a, "land-check", "--repo", root, "--repo-name", repo, "--ref", ref,
+                              "--base", base, "--head", head, "--risk", core._opt_str(a, "risk") or "high", preserve=files)
+    return f"worker {core.shlex.quote(worker)}; run {record}; run {land}"

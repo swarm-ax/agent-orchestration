@@ -153,3 +153,16 @@ def project_landing(rc, run=None, *, approved=False):
     if not approved:
         return DecisionProjection("settled", (), (), (), Action.DONE)
     return DecisionProjection("approved", (), (run,) if run else (), (), Action.LAND, True, run)
+
+
+def project_cap(facts, selection):
+    """Render only the active slot. A clean verdict still needs landing checks."""
+    if facts.closed or (facts.verdict and not facts.verdict.clean):
+        return Action.REDESIGN
+    if facts.verdict:
+        return Action.CONTINUE
+    if not facts.active:
+        return Action.CAP
+    if any(binding.reservation == facts.active for binding in facts.bindings):
+        return Action.REVIEW
+    return Action.DISPATCH if selection else Action.RECOVER

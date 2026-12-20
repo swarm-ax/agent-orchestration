@@ -1,0 +1,19 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-7",
+  "max_rounds": 1,
+  "post_cap_fix_review": "once",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1"}},
+    {"event": "cap", "expect": {"rc": 0}},
+    {"event": "dispatch", "run": "w0", "args": ["--base", "{B}", "--head", "{H}"], "expect": {"rc": 0, "worker_run": "w0"}},
+    {"event": "commit", "head": "H1", "expect": {"rc": 0, "range": "{B}..{H1}"}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["select"], "review_writes": []}},
+    {"event": "follow", "command": "select", "run": "update-selection", "expect": {"rc": 0, "cycle": "{cycle-1}", "review_writes": ["select-receipt", "review-cap"]}},
+    {"event": "follow", "command": "dispatch-check", "run": "w1", "expect": {"rc": 0, "worker_run": "w1", "cycle": "{cycle-1}", "review_writes": ["select", "review-cap"]}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["review-round", "land-check"], "review_writes": []}},
+    {"event": "follow", "command": "review-round", "expect": {"rc": 0, "cap_decision": "land", "cap_cycle": "{cycle-1}", "run_id": "w1"}},
+    {"event": "follow", "command": "land-check", "expect": {"rc": 0, "action": "land now", "used": "w1"}}
+  ]
+}

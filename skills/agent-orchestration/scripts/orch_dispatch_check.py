@@ -403,7 +403,8 @@ def _dispatch_result(core, *, a, ap, assets, now, check, ref, request=None, repo
     retry = "restore ledger access and rerun the same check"
     recorded = True
     try:
-        core._append_ledger(a.ledger or core.def_ledger(ap), row, dedup_keys)
+        if not getattr(a, "_cap_replay", False):
+            core._append_ledger(a.ledger or core.def_ledger(ap), row, dedup_keys)
     except (OSError, UnicodeError):
         recorded = False
     if not projection.permission:

@@ -37,6 +37,8 @@ def evaluate_gate(operation: c.Operation, facts: c.GateObservation) -> c.Evaluat
         return c.Verified(observed.obligations) if observed is not None else None
 
     budget = budget_rule.evaluate_budget(facts.spend) if budget_rule is not None else None
+    if facts.cap is not None and isinstance(budget, c.Budget):
+        budget = budget_rule.cap_budget(budget, facts.cap, operation, facts.final_review)
     eligible = facts.family in facts.eligible_families
     return c.Evaluation(
         budget, c.Verified() if eligible else c.Denied(c.Blocker.INELIGIBLE),

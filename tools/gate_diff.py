@@ -113,7 +113,8 @@ class History:
         shutil.copyfile(inputs / pools, cwd / "pools.yaml")
         if "max_rounds" in story:
             with (cwd / "pools.yaml").open("a") as stream:
-                stream.write(f"preferences: {{review: {{max_rounds: {story['max_rounds']}}}}}\n")
+                review = {key: story[key] for key in ("max_rounds", "post_cap_fix_review") if key in story}
+                stream.write("preferences: " + json.dumps({"review": review}) + "\n")
         self.repo = cwd / "checkout"
         shutil.copytree(inputs / "checkout", self.repo)
         policy = self.repo / ".agents/orchestration.md"
@@ -288,6 +289,8 @@ class History:
     def head_input(self, event):
         """Return the `--head` value: the head commit, its tree, a blob, a full SHA the checkout lacks or a missing ref."""
         shape = event.get("head_input")
+        if name := event.get("review_head"):
+            return self.names[name]
         if shape is None:
             return self.head
         if shape == "tree":
@@ -371,6 +374,8 @@ class History:
             args = ["--harness", "t3", "dispatch-check", "--expected", "pool-a:engine-a@high",
                     "--observed", "observed.json"]
         elif kind == "land-check":
+            if event.get("omit_head"):
+                span = span[:2]
             if event.get("infer_base"):
                 span = span[2:]
             args = ["land-check", *checkout, "--risk", self.risk, *span, "--available", AVAILABLE]
@@ -467,7 +472,7 @@ class History:
             self.actions.clear()
             self.follow_dir = where
         rows = [json.loads(line) for line in ledger.read_bytes()[offset:].splitlines()] if ledger.exists() else []
-        if command == "review-round" and "--cap" in args:
+        if any(row.get("event") == "review-cap" for row in rows):
             for row in rows:
                 cycle = row.get("cycle")
                 if row["event"] == "review-cap" and isinstance(cycle, str) and GENERATED_CYCLE.fullmatch(cycle):
@@ -503,6 +508,7 @@ def observe(rc, output, action, rows):
         {key: value for key, value in row.items() if key not in {"ts", "idempotency_key", "skill_version"}}
         for row in rows
     ]
+    decision["review_writes"] = [r["event"] for r in rows if r["event"] in ("review-round", "review-cap", "select-receipt", "select")]
     decision["commands"] = list(decision["next"])
     select = decision["next"].get("select", [])
     decision["selection"] = select[select.index("--run-id") + 1] if "--run-id" in select else None
@@ -536,7 +542,7 @@ def observe_receipts(decision, rows):
             if "base" in row and "head" in row:
                 decision["range"] = row["base"] + ".." + row["head"]
             for field in ("result", "decision", "cap_decision", "worker_run", "evidence", "resolves",
-                          "finding_classes", "relation", "delta_from", "merge_from", "run_id"):
+                          "cycle", "candidate", "cap_cycle", "cap_selection", "finding_classes", "relation", "delta_from", "merge_from", "run_id"):
                 if field in row:
                     decision[field] = row[field]
 

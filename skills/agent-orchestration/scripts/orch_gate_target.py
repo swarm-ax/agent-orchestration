@@ -62,6 +62,7 @@ class Target(NamedTuple):
     adapter: bool = False
     resolve: str = ""  # Sets REVIEW_HEAD to the commit to pass as --head, or fails.
     ask: str = ""  # What the agent must supply before the retry when no command can find it.
+    cap_policy: str = "{}"  # A contained head still needs the target setting to request a fresh PR SHA.
     range_error: str = ""  # Why Git cannot verify the reviewed range from an explicit --base.
 
     @property
@@ -295,6 +296,8 @@ def _policy(core, root, tip, *, detail=False):
     if loaded["errors"]:
         field = ", ".join(sorted(loaded["invalid_fields"])) or loaded.get("source_rel", "unreadable file")
         error = f"repair {field} in repo policy"
+        if any("Review-options.post_cap_fix_review" in message for message in loaded["errors"]):
+            error = 'set Review-options.post_cap_fix_review to "never" or "once" on the target and retry'
         if detail and "Review-options" in loaded["fields"]:
             error += ": " + core._shown(loaded["fields"]["Review-options"], 160)
         if not loaded["invalid_fields"]:
@@ -450,6 +453,8 @@ def _resolve_target(core, a, root, assets, state):
             break
         facts[decision] = _gather(core, root, decision, head, base, state.get("base_ref"), _forge_base(core, state),
                                   detail=detail)
+    if decision.kind == "head" and (observed := facts.get(decision.remote)) and not observed.error:
+        decision = decision._replace(cap_policy=observed.policy)
     # An explicit --base that Git cannot relate to --head is not an omitted one (#1012 review r1, F14).
     if explicit and head and (error := _range_error(core, root, supplied, base, head)):
         decision = decision._replace(range_error=error)

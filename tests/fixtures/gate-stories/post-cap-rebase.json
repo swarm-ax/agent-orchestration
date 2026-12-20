@@ -1,0 +1,20 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-7",
+  "max_rounds": 1,
+  "post_cap_fix_review": "once",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "report", "run": "initial", "result": "findings", "expect": {"rc": 0, "action": "cap", "budget": "1/1"}},
+    {"event": "cap", "expect": {"rc": 0, "decision": "final-review", "cycle": "{cycle-1}", "candidate": "ORIGINAL", "review_writes": ["review-cap"]}},
+    {"event": "rebase", "base": "B1", "head": "R", "expect": {"rc": 0}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["select"], "review_writes": []}},
+    {"event": "follow", "command": "select", "run": "update-selection", "expect": {"rc": 0, "cycle": "{cycle-1}", "review_writes": ["select-receipt", "review-cap"], "next": {"dispatch-check": ["dispatch-check", "--final-review", "--ref", "EX-7", "--selection=review-{R}-1", "--repo-dir", "<workspace>/checkout", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl", "--base", "{B1}", "--head", "{R}", "--observed", "review-{R}-1.json"]}}},
+    {"event": "follow", "command": "dispatch-check", "run": "w1", "expect": {"rc": 0, "worker_run": "w1", "cycle": "{cycle-1}", "review_writes": ["select", "review-cap"]}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["review-round", "land-check"], "review_writes": [], "next": {"review-round": ["review-round", "--repo-name", "checkout", "--ref", "EX-7", "--repo-dir", "<workspace>/checkout", "--base", "{B1}", "--head", "{R}", "--selection", "review-{R}-1", "--implementer", "engine-a", "--from-report", "$REVIEW_REPORT", "--evidence", "$REVIEW_EVIDENCE", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"], "land-check": ["land-check", "--repo", "<workspace>/checkout", "--repo-name", "checkout", "--ref", "EX-7", "--base", "{B1}", "--head", "{R}", "--risk", "low", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"]}, "text": "hold landing; worker w1; run orch.py review-round --repo-name checkout --ref EX-7 --repo-dir <workspace>/checkout --base {B1} --head {R} --selection review-{R}-1 --implementer engine-a --from-report \"$REVIEW_REPORT\" --evidence \"$REVIEW_EVIDENCE\" --catalog catalog.yaml --ledger ledger.jsonl; run orch.py land-check --repo <workspace>/checkout --repo-name checkout --ref EX-7 --base {B1} --head {R} --risk low --catalog catalog.yaml --ledger ledger.jsonl"}},
+    {"event": "follow", "command": "review-round", "expect": {"rc": 0, "cap_decision": "land", "cap_cycle": "{cycle-1}", "run_id": "w1"}},
+    {"event": "follow", "command": "land-check", "expect": {"rc": 0, "action": "land now", "used": "w1"}},
+    {"event": "rebase", "base": "B2", "head": "R2", "expect": {"rc": 0}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["select", "dispatch-check", "review-round", "land-check"], "review_writes": [], "next": {"select": ["select", "--role", "reviewer", "--final-review", "--repo", "checkout", "--ref", "EX-7", "--repo-dir", "<workspace>/checkout", "--base", "{B2}", "--head", "{R2}", "--implementer", "engine-a", "--complexity", "hard", "--risk", "low", "--available", "pool-a:engine-a,pool-b:engine-b", "--run-id", "review-{R2}-1", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"], "dispatch-check": ["dispatch-check", "--final-review", "--ref", "EX-7", "--repo-dir", "<workspace>/checkout", "--base", "{B2}", "--head", "{R2}", "--selection", "review-{R2}-1", "--observed", "review-{R2}-1.json", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"], "review-round": ["review-round", "--repo-name", "checkout", "--ref", "EX-7", "--repo-dir", "<workspace>/checkout", "--base", "{B2}", "--head", "{R2}", "--selection", "review-{R2}-1", "--implementer", "engine-a", "--from-report", "review-{R2}-1.md", "--evidence", "review-{R2}-1", "--catalog", "catalog.yaml", "--ledger", "ledger.jsonl"], "land-check": ["land-check", "--repo", "<workspace>/checkout", "--repo-name", "checkout", "--ref", "EX-7", "--risk", "low", "--base", "{B2}", "--head", "{R2}", "--available", "pool-a:engine-a,pool-b:engine-b", "--ledger", "ledger.jsonl", "--catalog", "catalog.yaml"]}}}
+  ]
+}

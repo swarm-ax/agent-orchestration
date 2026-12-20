@@ -3,7 +3,7 @@
 from dataclasses import FrozenInstanceError, replace
 import unittest
 
-from tests.test_gate_contract import budget, c
+from tests.test_gate_contract import budget, c, core
 
 
 S, R, B, V = c.CapPhase
@@ -39,6 +39,28 @@ def row(position, event, evidence=None):
 
 
 class CapBudget(unittest.TestCase):
+    def test_binding_cannot_reuse_a_turn_or_selection(self):
+        reserved = budget.transition_cap(STATES[B], INTENTS[Event.RESERVE_NEW])
+        for selection, run in (("new", WITNESS.run), ("new", BINDING.worker), (BINDING.selection, "new")):
+            action = c.CapIntent(Event.BIND, c.CapBinding(REBASE, selection, run))
+            self.assertEqual(budget.transition_cap(reserved, action), c.CapRejected(reserved, c.CapFailure.ILLEGAL_TRANSITION))
+
+    def test_corrected_budget_retains_range_and_other_checks(self):
+        clear = c.CheckFacts()
+        facts = c.GateObservation(c.Spend(1, 1), "family", ("family",), (), "repo", "origin",
+                                  clear, clear, cap=STATES[R])
+        self.assertEqual(core.combine(c.Operation.SELECT, facts), c.Denied(c.Blocker.LIMIT))
+        self.assertEqual(core.combine(c.Operation.SELECT, replace(facts, final_review=True)), c.Continue())
+        bound = replace(facts, cap=STATES[B])
+        observed = core.evaluate_gate(c.Operation.LAND, bound).budget
+        self.assertEqual((observed.remaining, observed.attempt, observed.consumed), (0, BINDING.worker, (BINDING.worker,)))
+        self.assertEqual(core.combine(c.Operation.LAND, bound).obligation.key.scope, ("cycle", H1.base, H1.head))
+        verdict = replace(facts, cap=STATES[V])
+        self.assertEqual(core.combine(c.Operation.LAND, verdict), c.Continue())
+        self.assertIsInstance(core.combine(c.Operation.LAND, replace(verdict, external=None)), c.GateHold)
+        blocked = replace(STATES[V], verdict=replace(VERDICT, clean=False))
+        self.assertEqual(core.combine(c.Operation.LAND, replace(facts, cap=blocked)), c.Stop(c.Blocker.BLOCKING_FINAL))
+
     def test_transition_matrix(self):
         cases = (
             (S, Event.INSPECT, S),
@@ -118,7 +140,8 @@ class CapBudget(unittest.TestCase):
         for conflict in (replace(reserve, action=INTENTS[Event.RESERVE_NEW]),
                          replace(row(1, Event.INSPECT), receipt="another-row")):
             result = budget.fold_cap(WITNESS, (reserve, conflict))
-            self.assertEqual(result, c.CapRejected(STATES[R], c.CapFailure.CONFLICTING_EVIDENCE))
+            self.assertEqual(result, c.CapRejected(STATES[S], c.CapFailure.CONFLICTING_EVIDENCE))
+            self.assertEqual(result, budget.fold_cap(WITNESS, (conflict, reserve)))
         for facts, intent in (
             (STATES[B], c.CapIntent(Event.REPLAY_BINDING, replace(BINDING, worker="different"))),
             (STATES[V], c.CapIntent(Event.REPLAY_VERDICT, replace(VERDICT, clean=False))),

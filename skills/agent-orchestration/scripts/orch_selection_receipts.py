@@ -86,7 +86,10 @@ def record(core, a, gate, result, run_id, rubric):
     core._sibling_module("orch_identity_shadow_router").observe_decision(
         core, "selection_receipts", active_allow=True, path=gate.path, repo=repo, ref=core._opt_str(a, "ref"),
     )
-    append(core, gate.path, row)
+    companion = getattr(a, "_cap_reservation", None)
+    if companion:
+        companion = dict(companion, selection=run_id)
+    append(core, gate.path, row, companion=companion)
     action = result["action"].replace("; mark it provisional (log --provisional)", "")
     separator = "=" if run_id.startswith("-") else " "
     command = f"orch.py dispatch-check --selection{separator}{shlex.quote(run_id)}"

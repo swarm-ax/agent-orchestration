@@ -95,6 +95,9 @@ def _parse_typed_policy(core, key, raw, errors, invalid_fields, retro_unknown_op
     if value is not None:
         return value
     invalid_fields.add(key)
+    if key == "Review-options" and "post_cap_fix_review" in invalid_options:
+        errors.append('set Review-options.post_cap_fix_review to "never" or "once"')
+        return None
     if key == "Retro":
         retro_unknown_options.update(invalid_options - core._PROCESS_MAPS["Retro"].keys())
         if "cap_exempt_severity" in invalid_options:
