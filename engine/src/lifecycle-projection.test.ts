@@ -144,3 +144,24 @@ void test("separates raw redacted-prefixed IDs from derived sensitive session ha
   assert.equal(projection.session_count, 3);
   assert.equal(new Set(projection.sessions.map((s) => s.session_id)).size, 3);
 });
+
+void test("keeps parent Claude session active on SubagentStop with separate agent_id", () => {
+  const start = emit({
+    hook_event_name: "SessionStart",
+    session_id: "parent-1",
+    ts: "2026-12-19T10:00:00Z",
+  });
+  const subStop = emit({
+    hook_event_name: "SubagentStop",
+    session_id: "parent-1",
+    agent_id: "child-1",
+    ts: "2026-12-19T10:01:00Z",
+  });
+  assert.equal(subStop.kind, "subagent.stop");
+  const projection = projectLifecycle([start, subStop]);
+  assert.equal(projection.session_count, 1);
+  assert.equal(projection.sessions[0]?.harness, "claude");
+  assert.equal(projection.sessions[0].session_id, "parent-1");
+  assert.equal(projection.sessions[0].state, "active");
+  assert.equal(projection.sessions[0].event_count, 2);
+});

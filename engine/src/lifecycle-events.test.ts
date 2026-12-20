@@ -1,13 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  isHooksEnabled,
-  MAX_PAYLOAD_BYTES,
-  receiveLifecycleHook,
-  resolveSnapshotPath,
-} from "./lifecycle-events.ts";
-import { handleLifecycleCliInput } from "./lifecycle-hook-cli.ts";
+import { receiveLifecycleHook } from "./lifecycle-events.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 const DEFAULT_SNAPSHOT_PATH = "state/lifecycle-snapshot.json";
@@ -225,50 +219,6 @@ void test("respects AO_HOOKS=0 kill switch and custom snapshot path override", (
   assert.equal(result.fallback_path, "state/custom-snapshot.json");
 });
 
-void test("parses CLI flags and respects payload limits and hook helpers", () => {
-  assert.equal(isHooksEnabled({}), true);
-  assert.equal(isHooksEnabled({ AO_HOOKS: "0" }), false);
-  assert.equal(resolveSnapshotPath({}), DEFAULT_SNAPSHOT_PATH);
-  assert.equal(
-    resolveSnapshotPath({ AO_LIFECYCLE_SNAPSHOT_PATH: "env.json" }, "flag.json"),
-    "flag.json",
-  );
-
-  const forced = handleLifecycleCliInput(
-    JSON.stringify({ event: "session.start", session_id: "c-1" }),
-    ["--harness", "generic", "--snapshot-path", "alt.json"],
-    {},
-  );
-  assert.equal("ok" in forced && forced.ok, true);
-  if ("ok" in forced && forced.ok) {
-    assert.equal(forced.event.harness, "generic");
-  }
-
-  const projected = handleLifecycleCliInput(
-    [
-      JSON.stringify({ event: "session.start", session_id: "c-1" }),
-      "{broken",
-      JSON.stringify({ event: "session.stop", session_id: "c-1" }),
-    ].join("\n"),
-    ["--project"],
-    {},
-  );
-  assert.equal("session_count" in projected && projected.session_count, 1);
-  if ("session_count" in projected) {
-    assert.equal(projected.event_count, 2);
-  }
-
-  const oversized = handleLifecycleCliInput(
-    "x".repeat(MAX_PAYLOAD_BYTES + 1),
-    ["--snapshot-path", "alt.json"],
-    {},
-  );
-  assert.equal("ok" in oversized && oversized.ok, false);
-  if ("ok" in oversized && !oversized.ok) {
-    assert.equal(oversized.fallback_path, "alt.json");
-  }
-});
-
 void test("never reflects unknown event names and protects sensitive identifiers", () => {
   const secretEvent = "secret_event_ghp_1234567890abcdefghijklmnop";
   const unknown = receiveLifecycleHook({ event: secretEvent, session_id: "s-1" }, {});
@@ -350,16 +300,13 @@ void test("keeps Claude SessionStart with model on claude and supports --harness
     session_id: "claude-shared-1",
     hook_event_name: "Stop",
   };
-  const claudeProjected = handleLifecycleCliInput(
-    [JSON.stringify(claudeStart), JSON.stringify(claudeStop)].join("\n"),
-    ["--project"],
-    {},
-  );
-  assert.equal("session_count" in claudeProjected && claudeProjected.session_count, 1);
-  if ("session_count" in claudeProjected) {
-    assert.equal(claudeProjected.sessions[0]?.harness, "claude");
-    assert.equal(claudeProjected.sessions[0].state, "stopped");
-  }
+  const startRes = receiveLifecycleHook(claudeStart, {});
+  const stopRes = receiveLifecycleHook(claudeStop, {});
+  assert.equal(startRes.ok, true);
+  assert.equal(stopRes.ok, true);
+  assert.equal(startRes.event.harness, "claude");
+  assert.equal(stopRes.event.harness, "claude");
+  assert.equal(startRes.event.session_id, stopRes.event.session_id);
 
   const codexStart = {
     session_id: "codex-native-1",
@@ -373,16 +320,13 @@ void test("keeps Claude SessionStart with model on claude and supports --harness
     session_id: "codex-native-1",
     hook_event_name: "Stop",
   };
-  const codexProjected = handleLifecycleCliInput(
-    [JSON.stringify(codexStart), JSON.stringify(codexStop)].join("\n"),
-    ["--project", "--harness", "codex"],
-    {},
-  );
-  assert.equal("session_count" in codexProjected && codexProjected.session_count, 1);
-  if ("session_count" in codexProjected) {
-    assert.equal(codexProjected.sessions[0]?.harness, "codex");
-    assert.equal(codexProjected.sessions[0].state, "stopped");
-  }
+  const codexStartRes = receiveLifecycleHook(codexStart, {}, { harness: "codex" });
+  const codexStopRes = receiveLifecycleHook(codexStop, {}, { harness: "codex" });
+  assert.equal(codexStartRes.ok, true);
+  assert.equal(codexStopRes.ok, true);
+  assert.equal(codexStartRes.event.harness, "codex");
+  assert.equal(codexStopRes.event.harness, "codex");
+  assert.equal(codexStartRes.event.session_id, codexStopRes.event.session_id);
 
   const forced = receiveLifecycleHook(
     {
@@ -512,49 +456,34 @@ void test("rejects wrong types in recognized optional fields while tolerating un
   assert.equal(withUnknown.event.ignored_fields, 2);
 });
 
-void test("project CLI handles 2000 valid rows and reports dropped or all-invalid rows", () => {
-  const rows: string[] = [];
-  for (let i = 0; i < 2000; i += 1) {
-    const event = i === 1999 ? "session.stop" : "session.start";
-    rows.push(
-      JSON.stringify({
-        event,
-        session_id: "bulk-1",
-        ts: new Date(Date.UTC(2026, 11, 19, 10, 0, i)).toISOString(),
-      }),
+void test("redacts absolute POSIX, Windows, UNC, and file URL paths in reason", () => {
+  const cases = [
+    {
+      input: "ENOENT: no such file or directory, open '/opt/private/customer-a/.env'",
+      secret: "/opt/private",
+    },
+    { input: 'failed reading "/var/log/my app/secret.log"', secret: "/var/log" },
+    { input: "open ///opt/private/a failed", secret: "///opt/private" },
+    { input: "open / private/a failed", secret: "/ private/a" },
+    { input: "open 'C:/Users/alice/private/.env' failed", secret: "C:/Users/alice" },
+    { input: String.raw`open D:\foo\bar\secret.key failed`, secret: "bar" },
+    { input: String.raw`open \\server\share\secret.txt failed`, secret: "server" },
+    { input: "open //server/share/secret.txt failed", secret: "server" },
+    { input: "open 'file:///opt/my app/.env' failed", secret: "file://" },
+  ];
+  for (const item of cases) {
+    const res = receiveLifecycleHook(
+      {
+        hook_event_name: "PostToolUseFailure",
+        session_id: "p-1",
+        tool_name: "Read",
+        error: item.input,
+      },
+      {},
     );
-  }
-  const bulk = handleLifecycleCliInput(rows.join("\n"), ["--project"], {});
-  assert.equal("session_count" in bulk && bulk.event_count, 2000);
-  if ("session_count" in bulk) {
-    assert.equal(bulk.dropped_rows, 0);
-    assert.equal(bulk.sessions[0]?.state, "stopped");
-  }
-
-  const mixed = handleLifecycleCliInput(
-    [
-      JSON.stringify({ event: "session.start", session_id: "m-1" }),
-      "{broken",
-      JSON.stringify({ event: "session.stop", session_id: "m-1" }),
-    ].join("\n"),
-    ["--project"],
-    {},
-  );
-  assert.equal("session_count" in mixed && mixed.event_count, 2);
-  if ("session_count" in mixed) {
-    assert.equal(mixed.dropped_rows, 1);
-  }
-
-  const allInvalid = handleLifecycleCliInput("{broken\n[]\n", ["--project"], {});
-  assert.equal("ok" in allInvalid && allInvalid.ok, false);
-  if ("ok" in allInvalid && !allInvalid.ok) {
-    assert.equal(allInvalid.status, "fallback");
-    assert.equal(allInvalid.fallback, true);
-  }
-
-  const emptyValid = handleLifecycleCliInput("\n  \n", ["--project"], {});
-  assert.equal("session_count" in emptyValid && emptyValid.event_count, 0);
-  if ("session_count" in emptyValid) {
-    assert.equal(emptyValid.dropped_rows, 0);
+    assert.equal(res.ok, true);
+    const reason = res.event.reason ?? "";
+    assert.equal(reason.includes(item.secret), false);
+    assert.equal(reason.includes("<path>"), true);
   }
 });

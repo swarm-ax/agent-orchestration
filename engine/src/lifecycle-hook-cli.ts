@@ -1,13 +1,19 @@
 import { readSync } from "node:fs";
 
+import { record } from "./contracts.ts";
 import {
   fallbackResult,
   isHooksEnabled,
+  MAX_ID_LEN,
   MAX_PAYLOAD_BYTES,
+  normalizeTimestamp,
+  parsePayload,
   receiveLifecycleHook,
   resolveSnapshotPath,
+  validateIdentifier,
 } from "./lifecycle-events.ts";
 import type {
+  FieldResult,
   LifecycleEvent,
   LifecycleHarness,
   LifecycleReceiveResult,
@@ -15,10 +21,132 @@ import type {
 } from "./lifecycle-events.ts";
 import { projectLifecycle } from "./lifecycle-projection.ts";
 import type { LifecycleProjection } from "./lifecycle-projection.ts";
+import {
+  asLifecycleHarness,
+  asLifecycleKind,
+  isSensitiveIdentifier,
+  sanitizeText,
+} from "./lifecycle-sanitize.ts";
+import { pythonRegex } from "./parity/regex.ts";
 
 const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
 const MAX_PROJECT_LINES = 10_000;
 const STDIN_CHUNK_BYTES = 16_384;
+const MAX_NORMALIZED_ID_LEN = MAX_ID_LEN + 16;
+const signatureHexSuffix = pythonRegex(String.raw`\Alf1:[a-z.]+:[0-9a-f]{16}\Z`);
+
+function validateNormalizedOptionals(
+  candidate: Record<string, unknown>,
+): FieldResult<{ tool: string | null; ts: string | null; reason: string | null }> {
+  let tool: string | null = null;
+  if (candidate.tool !== null) {
+    const toolId = validateIdentifier(candidate.tool, "tool");
+    if (!toolId.ok) return toolId;
+    if (isSensitiveIdentifier(toolId.value)) {
+      return { ok: false, reason: "invalid tool: sensitive value rejected" };
+    }
+    tool = toolId.value;
+  }
+  let ts: string | null = null;
+  if (candidate.ts !== null) {
+    if (typeof candidate.ts !== "string") {
+      return { ok: false, reason: "invalid timestamp: expected string" };
+    }
+    const tsResult = normalizeTimestamp(candidate.ts);
+    if (!tsResult.ok) return tsResult;
+    ts = tsResult.value;
+  }
+  let reason: string | null = null;
+  if (candidate.reason !== null) {
+    if (typeof candidate.reason !== "string") {
+      return { ok: false, reason: "invalid reason: expected string" };
+    }
+    const sanitized = sanitizeText(candidate.reason);
+    if (sanitized !== candidate.reason) {
+      return { ok: false, reason: "invalid reason: unsanitized content" };
+    }
+    reason = sanitized || null;
+  }
+  return { ok: true, value: { tool, ts, reason } };
+}
+
+function validateNormalizedEvent(candidate: unknown): FieldResult<LifecycleEvent> {
+  if (!record(candidate)) return { ok: false, reason: "invalid normalized event" };
+  if (candidate.schema !== 1) return { ok: false, reason: "invalid normalized schema" };
+  const harness = asLifecycleHarness(candidate.harness);
+  if (harness === undefined) return { ok: false, reason: "invalid normalized harness" };
+  const kind = asLifecycleKind(candidate.kind);
+  if (kind === undefined) return { ok: false, reason: "invalid normalized kind" };
+  const sessionId = validateIdentifier(candidate.session_id, "session_id", MAX_NORMALIZED_ID_LEN);
+  if (!sessionId.ok) return sessionId;
+  if (isSensitiveIdentifier(sessionId.value)) {
+    return { ok: false, reason: "invalid session_id: sensitive value rejected" };
+  }
+  const optionals = validateNormalizedOptionals(candidate);
+  if (!optionals.ok) return optionals;
+  const signature = candidate.signature;
+  if (
+    typeof signature !== "string" ||
+    !signatureHexSuffix.test(signature) ||
+    !signature.startsWith(`lf1:${kind}:`)
+  ) {
+    return { ok: false, reason: "invalid normalized signature" };
+  }
+  const ignoredFields = candidate.ignored_fields;
+  if (
+    typeof ignoredFields !== "number" ||
+    !Number.isSafeInteger(ignoredFields) ||
+    ignoredFields < 0
+  ) {
+    return { ok: false, reason: "invalid ignored_fields" };
+  }
+  return {
+    ok: true,
+    value: {
+      schema: 1,
+      kind,
+      harness,
+      session_id: sessionId.value,
+      ts: optionals.value.ts,
+      reason: optionals.value.reason,
+      tool: optionals.value.tool,
+      signature,
+      ignored_fields: ignoredFields,
+    },
+  };
+}
+
+// Returns null when the JSON line is a raw hook payload rather than a stored envelope or event.
+function parseNormalizedProjectionRow(rawLine: string): FieldResult<LifecycleEvent> | null {
+  const parsed = parsePayload(rawLine);
+  if (!parsed.ok) return parsed;
+  const payload = parsed.value;
+  if (
+    Object.hasOwn(payload, "ok") &&
+    Object.hasOwn(payload, "status") &&
+    Object.hasOwn(payload, "fallback")
+  ) {
+    if (
+      payload.ok === true &&
+      payload.status === "emitted" &&
+      payload.fallback === false &&
+      payload.fallback_mode === null &&
+      Object.hasOwn(payload, "event")
+    ) {
+      return validateNormalizedEvent(payload.event);
+    }
+    return { ok: false, reason: "non-emitted receiver envelope" };
+  }
+  if (
+    Object.hasOwn(payload, "schema") &&
+    Object.hasOwn(payload, "kind") &&
+    Object.hasOwn(payload, "harness") &&
+    Object.hasOwn(payload, "signature")
+  ) {
+    return validateNormalizedEvent(payload);
+  }
+  return null;
+}
 
 function parseArgs(argv: readonly string[]): ReceiveOptions & { project: boolean } {
   const options: ReceiveOptions & { project: boolean } = { project: false };
@@ -43,6 +171,9 @@ function parseArgs(argv: readonly string[]): ReceiveOptions & { project: boolean
   return options;
 }
 
+// In --project mode, callers may store and replay either the full receiver stdout JSON line
+// ({ ok: true, status: "emitted", event: ... }), the inner normalized event ({ schema: 1, ... }),
+// or raw hook payloads.
 export function handleLifecycleCliInput(
   input: string,
   argv: readonly string[],
@@ -67,6 +198,12 @@ export function handleLifecycleCliInput(
     const events: LifecycleEvent[] = [];
     let droppedRows = 0;
     for (const line of lines) {
+      const normalized = parseNormalizedProjectionRow(line);
+      if (normalized !== null) {
+        if (normalized.ok) events.push(normalized.value);
+        else droppedRows += 1;
+        continue;
+      }
       const result = receiveLifecycleHook(line, env, options);
       if (result.ok) events.push(result.event);
       else droppedRows += 1;

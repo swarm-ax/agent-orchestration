@@ -83,6 +83,8 @@ function nextState(current: SessionLifecycleState, kind: LifecycleKind): Session
       return "compacting";
     case "session.stop":
       return "stopped";
+    case "subagent.stop":
+      return current;
     case "tool.failure":
     case "friction.observed":
       return current === "compacting" ? "active" : current;

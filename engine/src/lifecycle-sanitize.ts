@@ -21,13 +21,27 @@ const keyValueSecret = pythonRegex(
   String.raw`\b(?:api_key|apikey|token|password|secret)=[^\s,;]+`,
   "i",
 );
-const posixHomePath = pythonRegex(String.raw`/(?:home|Users)/[^/\s]+`);
+const posixHomePath = pythonRegex(String.raw`(?<![A-Za-z]:)/(?:home|Users)/[^/\s]+`);
 const windowsHomePath = pythonRegex(String.raw`[A-Za-z]:\\Users\\[^\\\s]+`);
 const posixAbsolutePath = pythonRegex(String.raw`(?:^|[\s="',;(])/+\s*\S|:/(?!/)\s*\S|///\s*\S`);
 const windowsDrivePath = pythonRegex(String.raw`\b[A-Za-z]:[\\/]`);
 const windowsUncPath = pythonRegex(String.raw`\\\\[^\s\\]+\\[^\s\\]+`);
 const posixUncPath = pythonRegex(String.raw`(?:^|[\s="',;(])//[^\s/\\]+[/\\][^\s/\\]+`);
 const fileUrl = pythonRegex(String.raw`\bfile://`, "i");
+const singleQuotedFileUrl = pythonRegex(String.raw`'file://[^'\r\n]*'`, "i");
+const doubleQuotedFileUrl = pythonRegex(String.raw`"file://[^"\r\n]*"`, "i");
+const unquotedFileUrl = pythonRegex(String.raw`\bfile://[^\s'"<>),;]+`, "i");
+const singleQuotedWinUnc = pythonRegex(String.raw`'\\\\[^'\r\n]*`);
+const doubleQuotedWinUnc = pythonRegex(String.raw`"\\\\[^"\r\n]*`);
+const unquotedWinUnc = pythonRegex(String.raw`\\\\[^\s\\'"<>),;]+(?:\\[^\s\\'"<>),;]*)+`);
+const singleQuotedWinDrive = pythonRegex(String.raw`'[A-Za-z]:[\\/][^'\r\n]*`);
+const doubleQuotedWinDrive = pythonRegex(String.raw`"[A-Za-z]:[\\/][^"\r\n]*`);
+const unquotedWinDrive = pythonRegex(String.raw`\b[A-Za-z]:[\\/][^\s'"<>),;]*`);
+const singleQuotedPosixPath = pythonRegex(String.raw`'/+[^'\r\n]*`);
+const doubleQuotedPosixPath = pythonRegex(String.raw`"/+[^"\r\n]*`);
+const unquotedPosixPath = pythonRegex(
+  String.raw`(?:^|(?<=[\s=,;(]))/+(?:\s+[^\s/'"<>),;]+/[^\s'"<>),;]*|[^\s'"<>),;]+)|(?<=:)/(?!/)\S+|///\S+`,
+);
 const isoTimestamp = pythonRegex(
   String.raw`\A([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]+)?(?:Z|([+-])([0-9]{2}):([0-9]{2}))\Z`,
 );
@@ -45,7 +59,19 @@ export function sanitizeText(value: string): string {
   const withoutUserinfo = replacePattern(withoutQuery, urlUserinfo, "//");
   const withoutPosixHome = replacePattern(withoutUserinfo, posixHomePath, "<home>");
   const withoutWinHome = replacePattern(withoutPosixHome, windowsHomePath, "<home>");
-  const collapsed = replacePattern(withoutWinHome, whitespaceRun, " ").trim();
+  const withoutSqFile = replacePattern(withoutWinHome, singleQuotedFileUrl, "'<path>'");
+  const withoutDqFile = replacePattern(withoutSqFile, doubleQuotedFileUrl, '"<path>"');
+  const withoutFile = replacePattern(withoutDqFile, unquotedFileUrl, "<path>");
+  const withoutSqUnc = replacePattern(withoutFile, singleQuotedWinUnc, "'<path>'");
+  const withoutDqUnc = replacePattern(withoutSqUnc, doubleQuotedWinUnc, '"<path>"');
+  const withoutUnc = replacePattern(withoutDqUnc, unquotedWinUnc, "<path>");
+  const withoutSqWin = replacePattern(withoutUnc, singleQuotedWinDrive, "'<path>'");
+  const withoutDqWin = replacePattern(withoutSqWin, doubleQuotedWinDrive, '"<path>"');
+  const withoutWin = replacePattern(withoutDqWin, unquotedWinDrive, "<path>");
+  const withoutSqPosix = replacePattern(withoutWin, singleQuotedPosixPath, "'<path>'");
+  const withoutDqPosix = replacePattern(withoutSqPosix, doubleQuotedPosixPath, '"<path>"');
+  const withoutPosix = replacePattern(withoutDqPosix, unquotedPosixPath, "<path>");
+  const collapsed = replacePattern(withoutPosix, whitespaceRun, " ").trim();
   return collapsed.slice(0, MAX_TEXT_LEN);
 }
 
@@ -112,16 +138,38 @@ export type LifecycleHarness = "claude" | "codex" | "generic";
 export type LifecycleKind =
   | "session.start"
   | "session.stop"
+  | "subagent.stop"
   | "context.compact"
   | "tool.failure"
   | "friction.observed";
+
+export function asLifecycleHarness(value: unknown): LifecycleHarness | undefined {
+  if (value === "claude" || value === "codex" || value === "generic") return value;
+  return undefined;
+}
+
+export function asLifecycleKind(value: unknown): LifecycleKind | undefined {
+  if (
+    value === "session.start" ||
+    value === "session.stop" ||
+    value === "subagent.stop" ||
+    value === "context.compact" ||
+    value === "tool.failure" ||
+    value === "friction.observed"
+  ) {
+    return value;
+  }
+  return undefined;
+}
 
 export const eventKindMap = new Map<string, LifecycleKind>([
   ["sessionstart", "session.start"],
   ["session_start", "session.start"],
   ["session.start", "session.start"],
   ["stop", "session.stop"],
-  ["subagentstop", "session.stop"],
+  ["subagentstop", "subagent.stop"],
+  ["subagent_stop", "subagent.stop"],
+  ["subagent.stop", "subagent.stop"],
   ["sessionend", "session.stop"],
   ["session_end", "session.stop"],
   ["session.stop", "session.stop"],

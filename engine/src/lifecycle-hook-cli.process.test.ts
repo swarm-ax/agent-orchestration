@@ -60,6 +60,79 @@ void test("CLI emits normalized JSON on valid input and fails open with exit 0 o
   assert.equal(parsedBulk.event_count, 2000);
   assert.equal(parsedBulk.dropped_rows, 0);
   assert.equal(parsedBulk.sessions[0]?.state, "stopped");
+
+  const enoent = runCli(
+    JSON.stringify({
+      hook_event_name: "PostToolUseFailure",
+      session_id: "claude-enoent",
+      tool_name: "Read",
+      error: "ENOENT: no such file or directory, open '/opt/private/customer-a/.env'",
+    }),
+  );
+  assert.equal(enoent.status, 0);
+  const parsedEnoent = JSON.parse(enoent.stdout) as {
+    ok: boolean;
+    event?: { reason: string | null };
+  };
+  assert.equal(parsedEnoent.ok, true);
+  assert.equal(parsedEnoent.event?.reason?.includes("/opt/private"), false);
+  assert.equal(parsedEnoent.event.reason.includes("customer-a"), false);
+  assert.equal(parsedEnoent.event.reason.includes("ENOENT: no such file or directory"), true);
+  assert.equal(parsedEnoent.event.reason.includes("<path>"), true);
+
+  const claudeStart = runCli(
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "rt-claude", model: "sonnet" }),
+  );
+  const claudeStop = runCli(JSON.stringify({ hook_event_name: "Stop", session_id: "rt-claude" }));
+  const codexStart = runCli(
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "rt-codex", model: "gpt-5.4" }),
+    {},
+    ["--harness", "codex"],
+  );
+  const codexStop = runCli(
+    JSON.stringify({ hook_event_name: "Stop", session_id: "rt-codex" }),
+    {},
+    ["--harness", "codex"],
+  );
+  const envelopes = [claudeStart.stdout, claudeStop.stdout, codexStart.stdout, codexStop.stdout]
+    .map((out) => out.trim())
+    .join("\n");
+  const fromEnvelopes = runCli(envelopes, {}, ["--project"]);
+  assert.equal(fromEnvelopes.status, 0);
+  const parsedEnvelopes = JSON.parse(fromEnvelopes.stdout) as {
+    event_count: number;
+    dropped_rows: number;
+    sessions: Array<{ harness: string; session_id: string; state: string }>;
+  };
+  assert.equal(parsedEnvelopes.event_count, 4);
+  assert.equal(parsedEnvelopes.dropped_rows, 0);
+  assert.deepEqual(
+    parsedEnvelopes.sessions.map((s) => [s.harness, s.session_id, s.state]),
+    [
+      ["claude", "rt-claude", "stopped"],
+      ["codex", "rt-codex", "stopped"],
+    ],
+  );
+
+  const bareEvents = [claudeStart.stdout, claudeStop.stdout, codexStart.stdout, codexStop.stdout]
+    .map((out) => JSON.stringify((JSON.parse(out) as { event: unknown }).event))
+    .join("\n");
+  const fromEvents = runCli(bareEvents, {}, ["--project"]);
+  assert.equal(fromEvents.status, 0);
+  const parsedEvents = JSON.parse(fromEvents.stdout) as {
+    event_count: number;
+    dropped_rows: number;
+    sessions: Array<{ harness: string; session_id: string; state: string }>;
+  };
+  assert.equal(parsedEvents.event_count, 4);
+  assert.equal(parsedEvents.dropped_rows, 0);
+  assert.deepEqual(
+    parsedEvents.sessions.map((s) => [s.harness, s.session_id, s.state]),
+    [
+      ["claude", "rt-claude", "stopped"],
+      ["codex", "rt-codex", "stopped"],
+    ],
+  );
 });
 
 void test("CLI stops reading oversized stdin without waiting for EOF and fails open with exit 0", async () => {
