@@ -465,14 +465,13 @@ def replay_case(case, skill, inputs, cli=call_orch):
     return "known regression passed" if score(case, events) is None else "pass"
 
 
-def replay(root, cli=None):
+def replay(root, cli=None, *, gate_story=None):
     cli = cli or call_orch
     results = [(case["id"], replay_case(case, root / SKILL_PATH, root / FIXTURES / "inputs", cli))
                for case in load_cases(root)]
-    from tools.gate_diff import STORIES, behaviour_scenario
-    name = "rebased-resolves"
-    if (root / STORIES / (name + ".json")).is_file():
-        results.append((name, behaviour_scenario(root, name, invoke=cli)))
+    if gate_story is not None:
+        name = "rebased-resolves"
+        results.append((name, gate_story(name)))
     return results
 
 
