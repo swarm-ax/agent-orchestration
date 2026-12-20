@@ -1,4 +1,4 @@
-export const STATE_STORE_SCHEMA_VERSION = 2;
+export const STATE_STORE_SCHEMA_VERSION = 3;
 
 export const STATE_STORE_META_DDL = `
 CREATE TABLE IF NOT EXISTS meta(
@@ -59,6 +59,28 @@ CREATE TABLE IF NOT EXISTS orchestrator_adjudication_rollup(
   last_event_ms INTEGER NOT NULL,
   PRIMARY KEY(actor_model, finding_tier)
 );`;
+
+export const STATE_STORE_V3_DDL = `
+CREATE TABLE IF NOT EXISTS etag_cache(
+  cache_key TEXT PRIMARY KEY NOT NULL,
+  etag TEXT NOT NULL,
+  body TEXT NOT NULL,
+  fetched_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER,
+  updated_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_etag_cache_expires ON etag_cache(expires_at_ms);
+CREATE INDEX IF NOT EXISTS idx_etag_cache_eviction ON etag_cache(updated_at_ms, cache_key);
+
+CREATE TABLE IF NOT EXISTS effort_ceilings(
+  scope_key TEXT PRIMARY KEY NOT NULL,
+  max_effort TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  source TEXT NOT NULL,
+  recorded_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_effort_ceilings_expires ON effort_ceilings(expires_at_ms);`;
 
 export const STATE_STORE_SCHEMA_DDL = `
 ${STATE_STORE_META_DDL}
@@ -152,4 +174,5 @@ CREATE TABLE IF NOT EXISTS rollup_cursors(
   last_seq INTEGER NOT NULL,
   updated_at_ms INTEGER NOT NULL
 );
-${STATE_STORE_V2_DDL}`;
+${STATE_STORE_V2_DDL}
+${STATE_STORE_V3_DDL}`;
