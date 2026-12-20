@@ -5,6 +5,7 @@
     "src/index-store/fixture.ts",
     "src/state-store/entry.ts!",
     "src/session-ctx/entry.ts!",
+    "src/plan-catalog/entry.ts!",
     "tooling/guard/pre-tool-use.mjs!",
     "tooling/projection-parity.ts",
     "tooling/daemon-client-probe.ts",
