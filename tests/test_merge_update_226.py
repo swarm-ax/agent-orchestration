@@ -17,7 +17,10 @@ setUpModule = isolate_module
 
 class MergeFixture(ReceiptFixture):
     def setUp(self):
-        super().setUp()
+        self._restore_template(MergeFixture)
+
+    def _build_template(self):
+        super()._build_template()
         self.review_limit(12)
 
     def merge_update(self, conflict, *, old_head=None, old_base=None, evil=False, scope=True, upstream="b-main"):

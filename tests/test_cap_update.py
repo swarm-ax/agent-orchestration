@@ -96,7 +96,11 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
     merge_update = test_merge_update_226.MergeUpdate.merge_update
 
     def setUp(self):
-        super().setUp()
+        self.first_commit = self._restore_template(CapUpdate)
+        self.long = self.checkout / "long.txt"
+
+    def _build_template(self):
+        super()._build_template()
         self.git("checkout", "--detach", self.base)
         self.long = self.checkout / "long.txt"
         self.long.write_text("".join(f"line {i}\n" for i in range(20)))
@@ -113,6 +117,7 @@ class CapUpdate(ReceiptFixture, unittest.TestCase):
         self.head = self.git("rev-parse", "HEAD")
         self.range = ["--base", self.base, "--head", self.head]
         self.pin_review("setup-")
+        return self.first_commit
 
     def pin_review(self, prefix=""):
         if not prefix and self.ref != "EX-7":

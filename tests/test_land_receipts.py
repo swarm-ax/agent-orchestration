@@ -4,14 +4,12 @@ import json
 import os
 from unittest import mock
 from pathlib import Path
-import tempfile
 import unittest
 
-from tests._target_fixture import TargetFixture
 from tests._isolation import isolate_module
-from tests.test_behaviour import INPUTS, SKILL, behaviour
-
-from tests._orch_test_support import _Args, orch, run_module_smoke
+from tests._landing_adapter_fixture import ReceiptFixture
+from tests._orch_test_support import _Args, orch
+from tests.test_behaviour import INPUTS, SKILL as SKILL, behaviour
 
 setUpModule = isolate_module
 
@@ -24,70 +22,6 @@ class ForgePolicyScope(unittest.TestCase):
         with mock.patch.object(orch._ledger, "_ledger_ref_key", return_value="same-key") as ref_key:
             self.assertEqual(item.policy_scope(legacy_ref), "possible")
         self.assertEqual(ref_key.call_args_list, [mock.call(legacy_ref), mock.call(item.ref)])
-
-
-class ReceiptFixture(TargetFixture):
-    cli_runner = run_module_smoke
-
-    def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.env = behaviour.fixture_env(self.root)
-        (self.root / "checkout").mkdir()
-        self.checkout = self.root / "checkout"
-        self.policy = self.checkout / ".agents/orchestration.md"
-        self.policy.parent.mkdir()
-        self.policy.write_text(
-            '- Repo-name: example\n- High risk: index.txt\n'
-            '- Review-options: {"cross_family_high_risk": true}\n'
-            '- Surface: {"delegate_high_risk": true}\n'
-        )
-        self.base, self.head = behaviour.fixture_checkout(self.checkout, self.env)
-        behaviour.fixture_target(self.checkout, self.env, self.base)
-        self.ledger = self.root / "ledger.jsonl"
-        self.catalog = INPUTS / "catalog.yaml"
-        self.range = ["--base", self.base, "--head", self.head]
-        self.ref = "EX-7"
-
-    def review_limit(self, maximum):
-        Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
-            f"preferences: {{review: {{max_rounds: {maximum}}}}}\n", encoding="utf-8")
-
-    def cli(self, command, *args, rc=0):
-        result = self.cli_runner(
-            SKILL / "scripts/orch.py", command, *args, "--catalog", str(self.catalog),
-            cwd=self.root, env=self.env, capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
-        return result.stdout
-
-    def scope(self):
-        return self.cli("scope", "--repo", str(self.checkout), "--base", self.base,
-                        "--ref", self.ref, "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
-
-    def review(self, run, provider, model):
-        return self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
-                        "--run-id", run, "--result", "clean", "--evidence", "checks:green",
-                        "--implementer", "engine-a", "--reviewer", f"{provider}:{model}@high", *self.range)
-
-    def land(self, *options, risk="high", rc=0):
-        return self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref,
-                        "--risk", risk, *self.range, *options, rc=rc)
-
-    def record(self, run, head, *options, base=None, result="clean", reviewer="pool-b:engine-b@high", rc=0):
-        return self.cli("review-round", "--repo-dir", str(self.checkout), "--ref", self.ref,
-                        "--run-id", run, "--result", result, "--evidence", "checks:green",
-                        "--base", base or self.base, "--head", head, *options,
-                        *(("--implementer", "engine-a", "--reviewer", reviewer) if reviewer else ()), rc=rc)
-
-    def advance(self, description):
-        (self.checkout / "index.txt").write_text(description + "\n", encoding="utf-8")
-        self.git("commit", "-qam", description)
-        self.head = self.git("rev-parse", "HEAD")
-        self.range = ["--base", self.base, "--head", self.head]
-        self.scope()
-        return self.head
 
 
 class LandReceipts(ReceiptFixture, unittest.TestCase):
