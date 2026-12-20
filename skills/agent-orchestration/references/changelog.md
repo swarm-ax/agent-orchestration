@@ -1,5 +1,13 @@
 # Orchestrator changelog
 
+## 0.131.0
+
+- Reserve retro fixes by cause and count them toward the daily cap when their worker runs are bound. Pending reservations expire or can be released when resolved by an evidence comment.
+- Scope numeric owner pauses to their repository so matching issue or PR numbers in other repositories can proceed.
+- Reuse verified CI results for title and body edits and for identical merge queue commits pushed to main.
+- Cache rotated ledger summaries separately and compress shadow evidence to reduce writes on append.
+- Allow AO_TEST_TMPDIR for test scratch and use shared memory when space permits.
+
 ## 0.130.0
 
 - Let dispatch-check bind and replay selection receipts for exact bare refs in the same project while retaining their unverified forge identity.
