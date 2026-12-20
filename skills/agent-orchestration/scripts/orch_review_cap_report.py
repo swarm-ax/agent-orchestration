@@ -94,6 +94,9 @@ def _range_implementer(core, a, root, repo, ref, final, base, head):
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     aliases = core._repo_aliases(core._assets_at(ap))
     _, primary = core._sibling_module("orch_cap_update").authors(core, root, path, repo, ref, aliases, final, base, head, a=a)
+    catalog = core.load_catalog_with_local(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap)
+    if isinstance(primary, str) and (model := core.resolve_implementer(catalog, primary)):
+        primary = model["id"]
     return path, primary
 
 

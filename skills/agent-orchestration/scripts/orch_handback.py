@@ -147,7 +147,7 @@ def resolve(core, a, path, repo, aliases, root, *, now, hours, catalog=None):
                                                        core._opt_str(a, "assets") or core.def_assets())
             selected = core._canon_pme(_rung(core, selection), catalog)
             observed = core._canon_pme(_rung(core, row), catalog)
-            if selected != observed:
+            if not selected or not observed or selected.casefold() != observed.casefold():
                 continue
         elif core._entry_role(row) != "implementer":
             continue

@@ -531,4 +531,8 @@ def _dispatch_ref(c):
     tier = c["service_tier"]
     multiplier = c["quota_multiplier"]
     quota = f", quota_multiplier={multiplier:g}" if tier == "fast" and multiplier is not None else ""
-    return f"{_cand_ref(c)} (service_tier={tier}{quota})"
+    raw = _harness_mid(c)
+    model_id = c["model"]["id"]
+    catalog_id = (f", catalog_id={model_id}"
+                  if raw.lower().replace(".", "-") != model_id.lower().replace(".", "-") else "")
+    return f"{_cand_ref(c)} (service_tier={tier}{quota}{catalog_id})"
