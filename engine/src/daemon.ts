@@ -27,8 +27,8 @@ import {
   shouldSplitLaneBatch,
   type Frame,
 } from "./daemon-lanes.ts";
+import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import { workerProcess } from "./daemon-worker.ts";
-import { sqliteCode } from "./projection/sqlite.ts";
 
 type RuntimeServices = import("./daemon-runtime-services.ts").DaemonRuntimeServices;
 type EventBus = import("./daemon-events.ts").EventBus;
@@ -42,6 +42,10 @@ type Respond = (
   budget?: number,
   socketCwd?: string,
 ) => Promise<string>;
+function splitBatch(items: unknown[]) {
+  return shouldSplitLaneBatch(items) || items.some(isServiceRpc);
+}
+
 function responder(
   path: string,
   worker: ReturnType<typeof workerProcess>,
@@ -62,7 +66,7 @@ function responder(
         context,
         socketCwd,
         (itemLine, item) => dispatch(itemLine, item, signal),
-        shouldSplitLaneBatch(request),
+        splitBatch(request),
       );
       events.committed(request, reply);
       return reply;
@@ -152,6 +156,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
     lock.exec("BEGIN IMMEDIATE");
   } catch (error) {
     lock.close();
+    const { sqliteCode } = await import("./projection/sqlite.ts");
     if (sqliteCode(error) === 5) {
       console.error(
         "daemon already running; action: use the existing daemon or stop it before restarting",
@@ -332,6 +337,8 @@ async function runServer(
     if (pending === 0) stop();
   }, idle * 1000);
   async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal) {
+    const serviceReply = handleServiceRpc(args.services, batch);
+    if (serviceReply !== undefined) return serviceReply;
     pending++;
     try {
       return classifyLane(batch) === "slow-io"

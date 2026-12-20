@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+
 import { BurstShaper, EtagCache, Singleflight } from "./singleflight/entry.ts";
 import {
   assertNonEmptyText,
@@ -11,6 +13,7 @@ import {
   readCount,
   readText,
   recordEffortCeiling,
+  sqliteCode,
   type EffortCeiling,
   type EtagEntry,
   type PutEtagEntryInput,
@@ -60,11 +63,12 @@ export class DaemonRuntimeServices {
     if (this.#closed) throw new Error("Daemon runtime services are closed");
     if (this.#injectedStore !== undefined) return this.#injectedStore;
     if (path !== undefined && path !== "") {
-      this.#statePath = undefined;
       try {
         this.#ownedStore = openStateStore(path, { busyTimeoutMs: 50 });
-      } catch {
-        // A missing or unavailable optional store leaves the services in memory.
+        this.#statePath = undefined;
+      } catch (error) {
+        // Retry a busy store on the next use. Other open failures leave services in memory.
+        if (sqliteCode(error) !== 5) this.#statePath = undefined;
       }
     }
     return this.#ownedStore;
@@ -189,7 +193,7 @@ export class DaemonRuntimeServices {
     if (store !== undefined) return listActiveEffortCeilings(store, nowMs);
     assertNonNegativeInt(nowMs, "nowMs");
     return [...this.#ceilings.keys()]
-      .sort()
+      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
       .flatMap((key) => this.getEffortCeiling(key, nowMs) ?? []);
   }
 
