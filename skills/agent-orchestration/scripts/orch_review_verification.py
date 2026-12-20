@@ -29,7 +29,7 @@ def hold(core, a, gate, repo_dir, repo, ref, base, head, pending, options):
     return gate.hold("required-verification", action)
 
 
-def pending_verification(core, repo_dir, rows, accepted, qualifies, author_for, options, rebase_errors):
+def pending_verification(core, repo_dir, landing_range, rows, accepted, qualifies, author_for, options, rebase_errors):
     """Project gaps in ledger order using only verified, cross-family reviews."""
     accepted_rows = dict(accepted)
     pending, missing_scope = {}, {}
@@ -47,13 +47,17 @@ def pending_verification(core, repo_dir, rows, accepted, qualifies, author_for, 
             continue
         examined = review["base"], review["head"]
         clean_full = (review["result"] == "clean" and not review.get("delta_from") and not core._has_range_diff(review))
+        # A historical full review can still cover a gap if its range carries into this landing.
+        full_on_lineage = clean_full and (n in accepted_rows or (
+            all(landing_range) and _covers_gap(core, repo_dir, landing_range, review)
+        ))
         explicit = {core._runs.key(target) for target in review.get("resolves", ())}
         resolved = []
         for turn_key, gap in pending.items():
             same_range = examined == (gap.get("base"), gap.get("head"))
             if turn_key in explicit and (same_range or n in accepted_rows):
                 resolved.append(turn_key)
-            elif clean_full and (same_range or (n in accepted_rows and _covers_gap(core, repo_dir, examined, gap))):
+            elif clean_full and (same_range or (full_on_lineage and _covers_gap(core, repo_dir, examined, gap))):
                 resolved.append(turn_key)
         if not resolved:
             continue
@@ -89,8 +93,10 @@ def check_landing(core, a, preflight, policy, rows, accepted, catalog, author_fo
     qualifies = core._review_deltas._contained_fix_qualifier(
         core, catalog, author_for, lambda family: False, author_runs,
     )
+    base = core._opt_str(a, "base")
+    base = base.lower() if base else base
     pending, missing_scope = pending_verification(
-        core, preflight.repo_dir, rows, accepted, qualifies, author_for, policy.options, rebase_errors,
+        core, preflight.repo_dir, (base, head), rows, accepted, qualifies, author_for, policy.options, rebase_errors,
     )
     if not pending:
         return None
@@ -99,8 +105,6 @@ def check_landing(core, a, preflight, policy, rows, accepted, catalog, author_fo
     refs = {policy.ref, ref}
     if policy.legacy_item:
         refs.add(policy.legacy_item["ref"])
-    base = core._opt_str(a, "base")
-    base = base.lower() if base else base
     approvals = core._preference(policy.approval_assets, "review.authorized_exceptions")
     items = list(dict.fromkeys(item for row in pending for item in row["unexecuted"]))
     if policy.options["allow_authorized_exception"] and isinstance(approvals, list):

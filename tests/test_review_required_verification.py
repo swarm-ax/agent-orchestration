@@ -103,6 +103,59 @@ class RequiredVerification(ReceiptFixture, unittest.TestCase):
         self.review("complete", "pool-b", "engine-b")
         self.assertTrue(self.land().endswith("action: land now\n"))
 
+    def _advance_past_gap(self, verdict="VERDICT: clean"):
+        self.review_limit(6)
+        self.scope()
+        self.report("skipped", verdict + "\nUNEXECUTED: regression matrix", rc=3)
+        return self.advance("intermediate head")
+
+    def test_intermediate_full_review_clears_gap_for_later_delta(self):
+        intermediate = self._advance_past_gap("VERDICT: findings\nFINDINGS: other=1")
+        self.review("intermediate", "pool-b", "engine-b")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+        self.advance("final head")
+        self.record("final", self.head, "--delta-from", intermediate)
+        self.assertTrue(self.land().endswith("action: land now\n"))
+
+    def test_intermediate_full_review_clears_gap_for_later_findings(self):
+        self._advance_past_gap("VERDICT: findings\nFINDINGS: other=1")
+        self.review("intermediate", "pool-b", "engine-b")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+        self.advance("final head")
+        self.report("final", "VERDICT: findings\nFINDINGS: follow-up=1")
+        self.assertTrue(self.land().endswith("action: land now\n"))
+
+    def test_intermediate_same_family_review_cannot_clear_gap(self):
+        intermediate = self._advance_past_gap()
+        self.review("intermediate", "pool-c", "engine-z")
+        self.advance("final head")
+        self.record("final", self.head, "--delta-from", intermediate)
+        self.assertIn("hold required verification (regression matrix)", self.land(rc=3))
+
+    def test_intermediate_review_cannot_clear_later_gap(self):
+        self._advance_past_gap()
+        self.review("intermediate", "pool-b", "engine-b")
+        self.advance("final head")
+        self.report("final", "VERDICT: clean\nUNEXECUTED: new matrix", rc=3)
+        self.assertIn("hold required verification (new matrix)", self.land(rc=3))
+
+    def test_side_branch_review_cannot_clear_gap_on_landing_lineage(self):
+        initial = self.head
+        self._advance_past_gap()
+        self.review("side", "pool-b", "engine-b")
+        self.git("checkout", "--detach", initial)
+        self.advance("different descendant")
+        self.report("final", "VERDICT: findings\nFINDINGS: follow-up=1")
+        self.assertIn("hold required verification (regression matrix)", self.land(rc=3))
+
+    def test_intermediate_delta_without_resolution_cannot_clear_gap(self):
+        initial = self.head
+        intermediate = self._advance_past_gap()
+        self.record("intermediate", self.head, "--delta-from", initial)
+        self.advance("final head")
+        self.record("final", self.head, "--delta-from", intermediate)
+        self.assertIn("hold required verification (regression matrix)", self.land(rc=3))
+
     def test_missing_scope_recovery_records_original_author(self):
         self.configure_target("- Repo-name: example\n")
         self.report("skipped", "VERDICT: clean\nUNEXECUTED: regression matrix", rc=3)
