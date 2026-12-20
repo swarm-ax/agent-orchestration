@@ -79,7 +79,7 @@ function advanceValue(line: string, start: number): number {
 }
 
 // Extract the raw JSON token for top-level "id" (last-key-wins) without JS integer rounding.
-function extractRawId(raw: string): string | undefined {
+export function extractRawId(raw: string): string | undefined {
   let i = skipWs(raw, 0);
   if (raw[i] !== "{") return undefined;
   i = skipWs(raw, i + 1);
@@ -121,7 +121,9 @@ export function isInvalidRequestHeader(request: Record<string, unknown>): boolea
   return (
     (request.method === "daemon.events" ||
       request.method === "daemon.hello" ||
-      request.method === "daemon.health") &&
+      request.method === "daemon.health" ||
+      request.method === "query" ||
+      request.method === "mutate") &&
     "id" in request &&
     !validRpcId(request.id)
   );
@@ -192,6 +194,7 @@ export async function dispatchBatch(
   context: string,
   socketCwd: string | undefined,
   dispatch: (line: string, batch: unknown) => Promise<string>,
+  forceSplit = false,
 ): Promise<string> {
   const cwds: (string | undefined)[] = [];
   let hasSpecial = false;
@@ -211,7 +214,8 @@ export async function dispatchBatch(
     if (cwds.length > 0 && itemCwd !== cwds[0]) mixed = true;
     cwds.push(itemCwd);
   }
-  if (!hasSpecial && !mixed) return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
+  if (!forceSplit && !hasSpecial && !mixed)
+    return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
   const rawItems = splitJsonArray(line);
   if (rawItems === undefined || rawItems.length !== items.length)
     return dispatch(withCwd(context, cwds[0]) + "\t" + line, items);
