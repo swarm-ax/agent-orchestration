@@ -61,7 +61,7 @@ _SCOPED_BUILTINS = {"input", "print"}
 
 
 def gate_role(module):
-    if module == "orch_gate_contract":
+    if module in ("orch_gate_contract", "orch_gate_projection"):
         return "contract"
     if module == "orch_gate_core":
         return "core"

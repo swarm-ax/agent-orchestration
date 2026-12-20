@@ -90,7 +90,7 @@ def _redesign_action(core, a, ref):
             "then see references/review.md#redesign-after-the-cap")
 
 
-def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, row, total, rung, threshold, retry, ci):
+def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, row, total, rung, threshold, retry, ci, counterexample):
     if a.self_review:
         print(f"self-review: {n}/{self_limit} for {ref}")
         description = "cross-family review" if core._review_discovery(a) is None else "independent review"
@@ -141,20 +141,30 @@ def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, r
         steps = (action, *ci_fixes) if outcome == "redesign" else (*ci_fixes, action)
         return "; ".join(steps)
 
+    def observe(active):
+        core._sibling_module("orch_projection_reporting").compare_projection(
+            core, active, lambda p: p.project_review(outcome, recorded["run_id"], n, options["max_rounds"],
+                                             bool(recorded.get("candidate_sha256")), bool(recorded.get("dirty")),
+                                             bool(ci_action)), counterexample, attempt=a.run_id,
+        )
+
     gate.inputs = {"review": row, "options": options, "round": n}
     if recorded.get("candidate_sha256") and outcome == "clean":
         candidate = core._sibling_module("orch_review_candidate")
+        observe("commit")
         gate.hold("dirty-range", candidate.commit_action(core, a, a.repo_dir or ".", recorded))
         return 0
     if n >= options["max_rounds"] and (ci_action or recorded.get("dirty") or outcome not in ("clean", "nonblocking")):
         cap = core._sibling_module("orch_review_cap")
         gate.hold("ci-failed" if ci_action else ("dirty-range" if recorded.get("dirty") else outcome))
         action = cap.cap_action(core, a, ref, recorded["repo"], options, a.repo_dir)
+        observe("cap")
         core._action(f"{ci_retry}; if they still fail, {action}" if ci_retry else action)
         return 0
     if recorded.get("dirty") and outcome in ("clean", "nonblocking"):
         action = "review the committed range from a clean tree before landing"
         action = f"{action}; {ci_action}" if ci_action else escalation(action)
+        observe("review")
         gate.hold("dirty-range", with_ci_fixes(action))
         return 0
     if outcome == "nonblocking":
@@ -171,6 +181,7 @@ def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, r
         command = core._orch_command(a, "land-check", *args, preserve=("assets", "catalog", "ledger"))
         action = (_policy.followup_disposition(issues, accepted, options) + " "
                   f'in the PR body for {ref}, then run {command} --risk "$REVIEW_RISK"')
+        observe("dispose")
         core._action(with_ci_fixes(action))
         return 0
     actions = {
@@ -185,6 +196,10 @@ def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, r
         gate.passed()
     else:
         gate.hold(outcome)
+    if outcome == "clean":
+        observe("fix-ci" if ci_action else "complete")
+    else:
+        observe("review" if outcome == "continue" else outcome)
     core._action(with_ci_fixes(ci_action or escalation(actions[outcome])))
     return 0
 

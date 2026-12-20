@@ -43,9 +43,9 @@ except ModuleNotFoundError:
 class _RetroAdvisoryGate:
     """Emit the advisory only after the landing gate has passed."""
 
-    def __init__(self, gate, core, a, policy):
+    def __init__(self, gate, core, a, policy, approval):
         object.__setattr__(self, "_gate", gate)
-        object.__setattr__(self, "_advisory_args", (core, a, policy))
+        object.__setattr__(self, "_advisory_args", (core, a, policy, approval))
 
     def __getattr__(self, name):
         return getattr(self._gate, name)
@@ -55,11 +55,19 @@ class _RetroAdvisoryGate:
 
     def passed(self, **kwargs):
         result = self._gate.passed(**kwargs)
-        core, a, policy = self._advisory_args
-        retro = core._sibling_module("orch_retro").retro_advisory(
-            core, a, policy.assets, policy.parsed, policy.ledger_path, policy.repo, policy.now, "advise_on_land")
-        if retro:
-            print("advisory: " + retro)
+        core, a, policy, approval = self._advisory_args
+        projection = core._sibling_module("orch_gate_projection")
+        review = (approval.qualifying or {}).get("review") or {}
+        run = review.get("run_id")
+        decision = projection.DecisionProjection("approved", (), (run,) if run else (), (),
+                                                 projection.Action.LAND, permission=True, attempt=run)
+
+        def reminder(_decision):
+            return core._sibling_module("orch_retro").retro_advisory(
+                core, a, policy.assets, policy.parsed, policy.ledger_path, policy.repo, policy.now, "advise_on_land")
+
+        for line in projection.run_isolated_advisories(decision, reminder):
+            print("advisory: " + line)
         return result
 
 
@@ -219,7 +227,7 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
                                  "then rerun land-check with the same range")
             for sha in evidence.chain["merges"]:
                 print(f"advisory: chained merge {sha}")
-        gate_for_landing = _RetroAdvisoryGate(gate, core, a, policy)
+        gate_for_landing = _RetroAdvisoryGate(gate, core, a, policy, approval)
         if prepared is None:
             a._manual_land = policy.target_policy.get("Land")
             gate_for_landing.passed()
