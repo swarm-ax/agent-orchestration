@@ -1,3 +1,5 @@
+export * from "./adjudications.ts";
+export * from "./calibration-rollups.ts";
 export { deleteGate, getGate, listGates, reapExpiredGates, upsertGate } from "./gates.ts";
 export type { PendingGate, UpsertGateInput } from "./gates.ts";
 export {
