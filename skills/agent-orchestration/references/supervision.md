@@ -2,6 +2,12 @@
 
 Reach this file when coordinating multiple work items, acting on a child's completion or blocker, refreshing a large orchestrator context, supervising non-notifying children, deferring work after a user hold or a `defer`/`select` hold, retrying a failed child, or replacing one.
 
+## Control plane and data plane
+
+Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. As a heuristic guideline (advisory, not an enforced CLI gate), keep inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`.
+
+*Done when*: coordinator edits stay inside the inline micro-work bounds or dispatch to a worker.
+
 ## Conflict-aware batching
 
 Follow the backlog order unless an owner decision or deadline changes the sequence. Before launching items in parallel, compare each item's expected target paths, modules, schemas, lockfiles, and shared entrypoints:
@@ -94,11 +100,11 @@ When the board flags a finished plan (all items done and owner flags clear for `
 
 ### Skill updates
 
-On an update notice, read the changed references named in the [changelog](changelog.md) and run the printed `orch.py board --ack-version` command.
+Non-breaking releases use **pull-on-turn**: `tools/repo.py release` emits zero push `release notice:` lines, and the next `orch.py board --mine <thread>` surfaces changes from `.skill-versions.json` while skipping `"No orchestrator-facing changes."`. On an update notice, read the changed references named in the [changelog](changelog.md) and run the printed `orch.py board --ack-version` command.
 
-Maintainers send notices to recipients listed by `tools/repo.py release` after publication.
+Only **breaking** releases emit `release notice:` lines, restricted to active (open, non-retired) plans with at least one `in-progress` item. Maintainers send notices to recipients listed by `tools/repo.py release` after publishing a breaking release.
 
-*Done when*: the owner thread has acknowledged any requested update and notices go only to listed recipients.
+*Done when*: the owner thread acknowledges any pulled update notice, and breaking release notices target only active plans.
 
 ### Dispatch receipt
 
@@ -120,9 +126,13 @@ At a batch boundary, refresh on whichever comes first:
 
 Early ledger evidence found rework in 51 of 91 measured turns at 75–100% and 46 of 835 below 50%. Revisit after each measured bucket reaches 200 eligible turns ([calibration](https://github.com/osnoser1/agent-orchestration/issues/125)).
 
-To refresh, checkpoint the plan and restart from it: on T3 Code, `t3_thread_send` to this thread with `freshContext: true`, `mode: queue`, and a message naming the plan file; elsewhere, follow the new-conversation route in `references/orchestrator.md`.
+To refresh, checkpoint the plan, keep **one pinned chat per repo**, and pick the first tier your harness supports:
 
-*Done when*: any refresh trigger at the boundary has led to a fresh context (or compacted turn) using a plan file that `plan-check` passes. Reload the durable plan after compaction.
+1. **T3 Code**: at a batch boundary when any of the three triggers above fires (follow `orch.py policy`'s `action:` line for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(threadId: <this-thread-id>, freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
+2. **Native hooks**: when the harness has `SessionStart` / `PostCompact` capsule reinjection installed and configured (`#611`), reinject the capsule automatically after `/clear` or compaction.
+3. **Command-layer fallback**: on standalone harnesses or `AO_NO_DAEMON=1`, start a fresh context via the harness's mechanism (or follow the new-conversation route in `references/orchestrator.md` when a new conversation is the only way) and reload the capsule printed by `scripts/orch.py item handoff <plan>`.
+
+*Done when*: the active conversation reloads the durable plan (passing `plan-check`) and capsule in a fresh context (in place on tiers 1–2, or via the harness's new-conversation route on tier 3 when in-place refresh is unavailable).
 
 ### Refresh telemetry
 

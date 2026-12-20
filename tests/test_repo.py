@@ -530,7 +530,7 @@ class TestRelease(unittest.TestCase):
             ["git", "push", "origin", "refs/tags/v1.0.1"],
             ["gh", "release", "create", "v1.0.1"],
         ]
-        state = {"problems": [], "notes": [], "version": "1.0.1", "steps": publish_steps, "plan": None}
+        state = {"problems": [], "notes": [], "version": "1.0.1", "steps": publish_steps, "plan": None, "breaking": True}
         for contents in ("- a\n", "a\n"):
             with self.subTest(contents=contents):
                 assets.write_text(contents, encoding="utf-8")
@@ -550,7 +550,7 @@ class TestRelease(unittest.TestCase):
         repo.write_fixture(str(root))
         (root / "AGENTS.md").unlink()
         (root / "AGENTS.md").mkdir()
-        lines = repo.repo_release.release_notice_lines(root, False)
+        lines = repo.repo_release.release_notice_lines(root, False, breaking=True)
         self.assertEqual(lines, [
             f"note: release recipients unavailable; run orch.py policy --check --repo-dir {shlex.quote(str(root))} and repair the policy"
         ])
@@ -564,10 +564,10 @@ class TestRelease(unittest.TestCase):
                     "| work | Rollout | {state} | no |\n")
         for owner, state in (("active", "in progress"), ("idle", "pending"), ("finished", "done")):
             (plans / (owner + ".md")).write_text(template.format(owner=owner, state=state))
-        for mode, expected in (("active-only", {"active"}), ("all", {"active", "idle", "finished"}), ("none", set())):
+        for mode, expected in (("active-only", {"active"}), ("all", {"active"}), ("none", set())):
             assets.write_text("preferences:\n  release: {notify: " + mode + "}\nproviders: []\n")
             with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(assets)}):
-                lines = repo.repo_release.release_notice_lines(root, False)
+                lines = repo.repo_release.release_notice_lines(root, False, breaking=True)
             self.assertEqual({line.removeprefix("release notice: ") for line in lines}, expected)
 
 

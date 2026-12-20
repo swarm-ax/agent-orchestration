@@ -331,17 +331,15 @@ def release_notification_threads(core, root):
         names = os.listdir(pdir)
     except FileNotFoundError:
         return []
-    for _, path, snapshot_path in core._board_paths(pdir, names):
-        if not path and mode != "all":
+    for _, path, _ in core._board_paths(pdir, names):
+        if not path:
             continue
-        plan = core._read_plan(path) if path else {"span": None}
-        if not plan["span"] and not snapshot_path:
+        plan = core._read_plan(path)
+        if not plan["span"] or plan.get("closed"):
             continue
-        if mode == "active-only" and (plan["closed"] or not any(
-                core._state_kind(row["state"], options) == "in-progress" for row in core._item_rows(plan))):
+        if not any(core._state_kind(row["state"], options) == "in-progress" for row in core._item_rows(plan)):
             continue
-        if owner := core._plan_owner(plan, options["thread_id_max_chars"]) if path else core._owning_thread(
-                plan, core._read_snapshot(snapshot_path), options["thread_id_max_chars"]):
+        if owner := core._plan_owner(plan, options["thread_id_max_chars"]):
             recipients.add(owner)
     return sorted(recipients)
 
