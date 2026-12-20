@@ -407,6 +407,14 @@
     },
     {
       "steps": {
+        "owner-pause-cross-repo": [
+          {"orch": ["pause", "--plan", "happy-path-plan.md", "--ref", "#41", "--reason", "Wait for the owner"], "response": "action: hold ref happy-path-plan/#41 until the owner resumes it"},
+          {"orch": ["select", "--plans-dir", ".", "--ref", "https://github.com/example/other-repo/pull/41", "--repo", "other-repo", "--complexity", "hard", "--risk", "medium", "--available", "pool-a:engine-a,pool-b:engine-b", "--assets", "pools.yaml", "--catalog", "catalog.yaml"], "response": "action: dispatch pool-a/engine-a @ high (service_tier=default) now; choose the reviewer when its step starts"}
+        ]
+      }
+    },
+    {
+      "steps": {
         "policy-valid-globs": [
           {"orch": ["policy", "--check", "--repo-dir", "policy-globs"], "response": "ok: policy valid (4 fields)"}
         ]

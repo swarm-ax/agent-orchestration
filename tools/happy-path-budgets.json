@@ -25,6 +25,7 @@
     "review-round-cap": 6,
     "land-after-repo-rename": 2,
     "owner-pause-release": 4,
+    "owner-pause-cross-repo": 2,
     "dispatch": 3,
     "legacy-selection-dispatch": 3,
     "selection-receipt-dispatch": 2,
