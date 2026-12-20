@@ -79,6 +79,7 @@ jobs:
             'tests/test_review_shadow.py' \
             'tools/behaviour.py' \
             'tools/performance.py' \
+            'tools/performance_workers.py' \
             'tools/suite_weights.py' \
             'tools/test_scratch.py'
           then
