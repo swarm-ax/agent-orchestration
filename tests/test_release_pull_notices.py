@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -91,7 +92,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
         lines = []
         with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}), \
                 patch.object(repo_release, "release_state", return_value=resume_state), \
-                patch("tools.repo_release_notices.git_output", return_value="v1.9.0\n"):
+                patch("tools.repo_release_notices.release_version_at", return_value="1.9.0"):
             rc = repo_release.cmd_release(self.tmp, publish=True, run=lambda *a, **k: (0, ""), out=lines.append)
         self.assertEqual(rc, 0)
         self.assertIn("release notice: owner-active", lines)
@@ -103,9 +104,63 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 patch.object(repo_release, "deferred_release_fragments", return_value=""), \
                 patch.object(repo_release, "retire_queue_release"), \
                 patch.object(repo_release, "clear_queue_release"), \
-                patch("tools.repo_release_notices.git_output", return_value="v1.9.0\n"):
+                patch("tools.repo_release_notices.release_version_at", return_value="1.9.0"):
             rc = repo_release.finish_queue_release(
                 self.tmp, lambda *a, **k: (0, ""), competing_state, "2.0.0", "winsha", "base",
+                competing_lines.append, False,
+                active={"url": "https://example.invalid/pr/1"},
+                obsolete_pr={"mergeQueueEntry": None},
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("release notice: owner-active", competing_lines)
+
+    def test_no_tags_clone_detects_major_jump_on_resume_and_competing_release(self):
+        origin = self.tmp / "origin"
+        clone = self.tmp / "clone"
+        origin.mkdir()
+        (origin / "tools").mkdir()
+        def git(cwd, *args):
+            proc = subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True)
+            return proc.stdout
+        git(origin, "init", "-b", "main")
+        git(origin, "config", "user.name", "Test")
+        git(origin, "config", "user.email", "test@example.invalid")
+        versions_cfg = {"files": [{"file": "VERSION", "pattern": r"(\d+\.\d+\.\d+)"}]}
+        (origin / "tools" / "versions.json").write_text(json.dumps(versions_cfg), encoding="utf-8")
+        (origin / "VERSION").write_text("1.9.0\n", encoding="utf-8")
+        git(origin, "add", ".")
+        git(origin, "commit", "-m", "release v1.9.0")
+        git(origin, "tag", "v1.9.0")
+        (origin / "VERSION").write_text("2.0.0\n", encoding="utf-8")
+        git(origin, "add", "VERSION")
+        git(origin, "commit", "-m", "release v2.0.0")
+        git(self.tmp, "clone", "--no-tags", str(origin), str(clone))
+        self.assertEqual(git(clone, "tag", "--list").strip(), "")
+        head = git(clone, "rev-parse", "HEAD").strip()
+
+        def run(argv, cwd=None, timeout=None):
+            proc = subprocess.run(argv, cwd=cwd, text=True, capture_output=True)
+            return proc.returncode, proc.stdout + proc.stderr
+
+        self._write_assets("active-only")
+        self._write_plan("active", "owner-active", "in progress")
+        resume_state = {"version": "2.0.0", "candidate_commit": head, "plan": None, "steps": [], "problems": [], "notes": []}
+        resume_lines = []
+        with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}), \
+                patch.object(repo_release, "release_state", return_value=resume_state):
+            rc = repo_release.cmd_release(clone, publish=True, run=run, out=resume_lines.append)
+        self.assertEqual(rc, 0)
+        self.assertIn("release notice: owner-active", resume_lines)
+
+        competing_state = {"branch": "main", "resume": "python3 tools/repo.py release --publish", "previous_release": ("v2.0.0", "othercut")}
+        competing_lines = []
+        with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}), \
+                patch.object(repo_release, "publish_landed_release", return_value=True), \
+                patch.object(repo_release, "deferred_release_fragments", return_value=""), \
+                patch.object(repo_release, "retire_queue_release"), \
+                patch.object(repo_release, "clear_queue_release"):
+            rc = repo_release.finish_queue_release(
+                clone, run, competing_state, "2.0.0", head, head,
                 competing_lines.append, False,
                 active={"url": "https://example.invalid/pr/1"},
                 obsolete_pr={"mergeQueueEntry": None},

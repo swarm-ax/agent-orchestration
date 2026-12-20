@@ -4,7 +4,7 @@ Reach this file when coordinating multiple work items, acting on a child's compl
 
 ## Control plane and data plane
 
-Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. Handle inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`.
+Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. As a heuristic guideline (advisory, not an enforced CLI gate), keep inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`.
 
 *Done when*: coordinator edits stay inside the inline micro-work bounds or dispatch to a worker.
 
@@ -128,7 +128,7 @@ Early ledger evidence found rework in 51 of 91 measured turns at 75–100% and 4
 
 To refresh, keep **one pinned chat per repo** and refresh context in place using the first available tier:
 
-1. **T3 Code**: at a batch boundary when `orch.py policy`'s `action:` line directs a refresh (follow that command for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
+1. **T3 Code**: at a batch boundary when any of the three triggers above fires (follow `orch.py policy`'s `action:` line for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
 2. **Native hooks**: when the harness has `SessionStart` / `PostCompact` capsule reinjection installed and configured (`#611`), reinject the capsule automatically after `/clear` or compaction.
 3. **Command-layer fallback**: on standalone harnesses or `AO_NO_DAEMON=1`, start a fresh context via the harness's mechanism and reload the capsule printed by `scripts/orch.py item handoff <plan>`.
 

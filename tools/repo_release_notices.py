@@ -1,11 +1,26 @@
 """Determine breaking-release status and format release notification lines."""
 
+import json
 import shlex
 import subprocess
 
-from .repo_common import capped
+from .repo_common import VERSIONS_PATH, capped
 from .repo_markdown import load_orch
-from .repo_versions import SEMVER, git_output, parse_fragment
+from .repo_versions import SEMVER, find_version, git_output, parse_fragment
+
+
+def release_version_at(root, run, head):
+    entries = json.loads(git_output(root, run, "show", f"{head}:{VERSIONS_PATH}"))["files"]
+    versions = set()
+    for entry in entries:
+        path = entry["file"]
+        hit = find_version(git_output(root, run, "show", f"{head}:{path}"), entry["pattern"])
+        if not hit or not SEMVER.fullmatch(hit[0]):
+            raise ValueError(f"{path}: expected exactly one X.Y.Z version at {head}")
+        versions.add(hit[0])
+    if len(versions) != 1:
+        raise ValueError(f"version files disagree at {head}")
+    return versions.pop()
 
 
 def _major_jump(target_version, previous_tag):
@@ -21,13 +36,9 @@ def _previous_tag_for_commit(root, run, commit):
     if not (run and isinstance(commit, str) and commit.strip()):
         return None
     try:
-        tag = git_output(
-            root, run, "describe", "--first-parent", "--tags", "--abbrev=0",
-            "--match", "v[0-9]*.[0-9]*.[0-9]*", f"{commit}^1",
-        ).strip()
-    except (OSError, ValueError, subprocess.SubprocessError):
+        return release_version_at(root, run, f"{commit}^1")
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
-    return tag or None
 
 
 def _valid_previous_release(previous):

@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from .repo_replay_summary import DEFAULT_RELEASE_WAIT, queue_resume_command, replay_summary_section, replay_summary_steps
-from .repo_release_notices import is_breaking_release, release_notice_lines
+from .repo_release_notices import is_breaking_release, release_notice_lines, release_version_at
 from .repo_release_recovery import (
     closed_release_message, manually_closed_release, refresh_release_base, release_replacement_needed,
 )
@@ -20,7 +20,7 @@ from .repo_common import CHANGELOG_PATH, Report, VERSIONS_PATH, capped, load_rep
 from .repo_golden import GOLDEN_DIR
 from .repo_markdown import load_orch
 from .repo_versions import (
-    BUMP_LEVELS, RELEASE_CUT, RELEASE_WEIGHTS, SEMVER, changed_paths, check_versions, commit_parents, find_version, git_files,
+    BUMP_LEVELS, RELEASE_CUT, RELEASE_WEIGHTS, SEMVER, changed_paths, check_versions, commit_parents, git_files,
     git_output, is_ancestor, mechanical_release, parse_fragment, release_base_compatible, release_cut, release_plan,
 )
 
@@ -373,20 +373,6 @@ def read_queue_release(root, run, state):
     if identity != (state["repo"], state["branch"]):
         raise SavedQueueReleaseError("saved release targets a different repository or default branch")
     return active
-
-
-def release_version_at(root, run, head):
-    entries = json.loads(git_output(root, run, "show", f"{head}:{VERSIONS_PATH}"))["files"]
-    versions = set()
-    for entry in entries:
-        path = entry["file"]
-        hit = find_version(git_output(root, run, "show", f"{head}:{path}"), entry["pattern"])
-        if not hit or not SEMVER.fullmatch(hit[0]):
-            raise ValueError(f"{path}: expected exactly one X.Y.Z version at {head}")
-        versions.add(hit[0])
-    if len(versions) != 1:
-        raise ValueError(f"version files disagree at {head}")
-    return versions.pop()
 
 
 def start_queue_release(root, run, state, base):
