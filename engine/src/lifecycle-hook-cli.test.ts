@@ -48,6 +48,9 @@ void test("project CLI requires explicit --input raw|normalized and fails open o
     ["--project", "--input"],
     ["--project", "--input", "auto"],
     ["--project", "--input=guess"],
+    ["--input", "--project"],
+    ["--harness", "--project"],
+    ["--snapshot-path", "--project"],
   ]) {
     const res = handleLifecycleCliInput(sample, argv, {});
     assert.equal("ok" in res && res.ok, false);

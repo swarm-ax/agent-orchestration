@@ -191,22 +191,31 @@ function parseArgs(argv: readonly string[]): CliOptions {
     if (arg === "--project") {
       options.project = true;
     } else if (arg === "--input") {
-      options.inputMode = parseInputMode(argv[index + 1]);
-      index += 1;
+      const next = argv[index + 1];
+      if (next === undefined || next.startsWith("--")) {
+        options.inputMode = "invalid";
+      } else {
+        options.inputMode = parseInputMode(next);
+        index += 1;
+      }
     } else if (arg.startsWith("--input=")) {
       options.inputMode = parseInputMode(arg.slice("--input=".length));
     } else if (arg === "--harness") {
       const next = argv[index + 1];
-      if (next === "claude" || next === "codex" || next === "generic") {
-        options.harness = next satisfies LifecycleHarness;
+      if (next !== undefined && !next.startsWith("--")) {
+        if (next === "claude" || next === "codex" || next === "generic") {
+          options.harness = next satisfies LifecycleHarness;
+        }
+        index += 1;
       }
-      index += 1;
     } else if (arg === "--snapshot-path") {
       const next = argv[index + 1];
-      if (next !== undefined && next !== "") {
-        options.snapshotPath = next;
+      if (next !== undefined && !next.startsWith("--")) {
+        if (next !== "") {
+          options.snapshotPath = next;
+        }
+        index += 1;
       }
-      index += 1;
     }
   }
   return options;

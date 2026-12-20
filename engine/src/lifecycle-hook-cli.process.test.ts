@@ -160,19 +160,23 @@ void test("CLI stops reading oversized stdin without waiting for EOF and fails o
 });
 
 void test("CLI --project supports explicit --input raw|normalized, preserves harnesses, and keeps capture order when ts missing", () => {
-  // Missing --input fails open immediately with exit 0.
-  const missingInput = runCli(JSON.stringify({ event: "session.start", session_id: "x" }), {}, [
-    "--project",
-  ]);
-  assert.equal(missingInput.status, 0);
-  const parsedMissing = JSON.parse(missingInput.stdout) as {
-    ok: boolean;
-    status: string;
-    reason: string;
-  };
-  assert.equal(parsedMissing.ok, false);
-  assert.equal(parsedMissing.status, "fallback");
-  assert.equal(parsedMissing.reason.includes("--input raw|normalized"), true);
+  // Missing --input fails open immediately with exit 0 (including when --input precedes --project).
+  for (const args of [["--project"], ["--input", "--project"]]) {
+    const missingInput = runCli(
+      JSON.stringify({ event: "session.start", session_id: "build-514" }),
+      {},
+      args,
+    );
+    assert.equal(missingInput.status, 0);
+    const parsedMissing = JSON.parse(missingInput.stdout) as {
+      ok: boolean;
+      status: string;
+      reason: string;
+    };
+    assert.equal(parsedMissing.ok, false);
+    assert.equal(parsedMissing.status, "fallback");
+    assert.equal(parsedMissing.reason.includes("--input raw|normalized"), true);
+  }
 
   // Round-trip receive -> --project --input normalized for Claude, legacy Codex, and native Codex.
   const claudeStart = runCli(
