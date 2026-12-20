@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from tools import gate_diff
-from tests._isolation import cli_shim, isolate_module
+from tests._isolation import cli_shim, isolate_module, run_cli
 from tests._orch_test_support import orch, smoke_each_command
 
 setUpModule = isolate_module
@@ -24,7 +24,9 @@ def _smoke_with_timeout():
     runner = smoke_each_command()
 
     def invoke(script, *args, timeout=None, **kwargs):
-        if timeout is None or os.environ.get("ORCH_BIN") or not hasattr(signal, "SIGALRM"):
+        if os.environ.get("ORCH_BIN"):
+            return run_cli(script, *args, timeout=timeout, **kwargs)
+        if timeout is None or not hasattr(signal, "SIGALRM"):
             return runner(script, *args, timeout=timeout, **kwargs)
         cmd = [str(script), *map(str, args)]
 
@@ -36,8 +38,10 @@ def _smoke_with_timeout():
         try:
             return runner(script, *args, timeout=timeout, **kwargs)
         finally:
-            signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+            signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, prev_handler)
+            if prev_timer[0] or prev_timer[1]:
+                signal.setitimer(signal.ITIMER_REAL, *prev_timer)
 
     return invoke
 

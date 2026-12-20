@@ -26,6 +26,11 @@ TRUST = {"type": "github", "repository": "swarm-ax/agent-orchestration",
 
 
 POLICIES = [{"name": "v*", "type": "tag"}, {"name": "main", "type": "branch"}]
+_PTY_FLAGS = (
+    "otp", "two_factor", "trust_2fa", "trust_timeout", "trust_notices",
+    "trust_controls", "trust_reordered", "approval_timeout", "deprecate_fail_once",
+    "silent_failure",
+)
 _SMOKE_DONE = False
 
 
@@ -55,9 +60,21 @@ class BootstrapTests(unittest.TestCase):
         if npm_command is not None:
             env["AO_NPM_COMMAND"] = npm_command
         global _SMOKE_DONE
-        if not _SMOKE_DONE and not fake_clock:
+        registry = json.loads(self.registry.read_text()) if self.registry.exists() else {}
+        needs_subprocess = not _SMOKE_DONE or "--apply" in args or any(registry.get(flag) for flag in _PTY_FLAGS)
+        if needs_subprocess:
             _SMOKE_DONE = True
-            program = "from tools import npm_bootstrap\nimport sys\nsys.exit(npm_bootstrap.main(sys.argv[1:]))"
+            program = "from tools import npm_bootstrap\nimport sys\n"
+            if fake_clock:
+                program += """\
+now = 0
+def advance(seconds):
+    global now
+    now += seconds
+npm_bootstrap.sleep = advance
+npm_bootstrap.monotonic = lambda: now
+"""
+            program += "sys.exit(npm_bootstrap.main(sys.argv[1:]))"
             result = subprocess.run([sys.executable, "-c", program, *args], env=env, cwd=cwd,
                                     stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=15)
         else:
@@ -91,8 +108,10 @@ class BootstrapTests(unittest.TestCase):
                             rc = bootstrap.main(list(args))
                         finally:
                             if prev_handler is not None:
-                                signal.setitimer(signal.ITIMER_REAL, *prev_timer)
+                                signal.setitimer(signal.ITIMER_REAL, 0)
                                 signal.signal(signal.SIGALRM, prev_handler)
+                                if prev_timer[0] or prev_timer[1]:
+                                    signal.setitimer(signal.ITIMER_REAL, *prev_timer)
                     except SystemExit as exc:
                         code = exc.code
                         if code is None:
