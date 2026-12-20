@@ -152,6 +152,16 @@ def _glob_repair_actions(core, fields, source):
     return actions
 
 
+def _auto_activating_warnings(core, fields, source):
+    class_name = "auto-activating"
+    for item in core._policy_parser_module._split_policy_items(fields.get("High risk", "")):
+        prefix, _, phrase = item.partition(":")
+        if prefix == "class" and phrase.strip() == class_name:
+            continue
+        if re.fullmatch(r"class:\s*auto[-_ ]*activat(?:e|ed|ing|ion)", item, re.IGNORECASE):
+            yield f"High risk: in {source}, replace {item!r} with 'class:{class_name}'"
+
+
 def _load_repo_policy(core, repo_dir, catalog=None, check_links=False, check_fs=True, decode_errors="replace", *, base_tip=None):
     reader = core._base_policy_reader(repo_dir, base_tip) if base_tip is not None else None
     located = core._locate_repo_policy(repo_dir, decode_errors=decode_errors, read_file=reader)
@@ -204,6 +214,7 @@ def _load_repo_policy(core, repo_dir, catalog=None, check_links=False, check_fs=
                             e.append(f"High risk: invalid glob {item['value']!r} (see references/repo-policy.md)")
             parsed[key] = items
             warnings.extend(w)
+            warnings.extend(_auto_activating_warnings(core, fields, source_rel))
             errors.extend(e)
             if e:
                 invalid_fields.add(key)

@@ -19,10 +19,44 @@ def _review_relation(author_family, reviewer_family):
 
 
 
-def _review_model(core, catalog, flag, value, selection=None):
-    model_name = selection[1] if selection else value
-    if model_name and (model := core.resolve_implementer(catalog, model_name)):
+def _strip_effort(core, value):
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    head, sep, eff = text.rpartition("@")
+    if sep and eff.strip().lower() in core.EFFORT_ORDER:
+        return head.strip()
+    return text
+
+
+def _configured_pools(core, assets_path):
+    try:
+        providers = core._assets_at(assets_path).get("providers") or ()
+    except Exception:
+        return frozenset()
+    return frozenset(
+        p["id"].strip().lower()
+        for p in providers
+        if isinstance(p, dict) and isinstance(p.get("id"), str) and p["id"].strip()
+    )
+
+
+def _review_model(core, catalog, flag, value, selection=None, *, pools=()):
+    review_models = core._sibling_module("orch_review_models")
+    model_name = selection[1] if selection else _strip_effort(core, value)
+    if model_name and (model := review_models.resolve_review_model(catalog, model_name)):
         return model
+    if selection is None and isinstance(value, str):
+        if (parsed := core._parse_pme(value, allow_slash=True)) and core.POOL_ID.fullmatch(parsed[0]):
+            model_name = parsed[1]
+            if model := review_models.resolve_review_model(catalog, model_name):
+                return model
+        elif isinstance(model_name, str):
+            parts = re.split(r"[:/]", model_name, maxsplit=1)
+            if len(parts) == 2 and parts[0].strip().lower() in pools:
+                model_name = parts[1].strip()
+                if model := review_models.resolve_review_model(catalog, model_name):
+                    return model
     rejected = repr(value) if value is not None else "missing"
     suggestion = core._sibling_module("orch_assets").suggest_review_model(catalog, model_name or "")
     if suggestion:
@@ -32,7 +66,7 @@ def _review_model(core, catalog, flag, value, selection=None):
     raise ValueError(f"--{flag} {rejected}: model required; copy the catalog model ID from the dispatch "
                      f"receipt into --{flag} and rerun review-round")
 
-def _review_identity(core, a, assets_path):
+def _review_identity(core, a, assets_path, repo_dir=None, repo=None, ref=None):
     identity = (a.reviewer, a.implementer, a.report, a.head if a.base is None else None)
     if all(value is None for value in identity):
         return {}, None
@@ -43,11 +77,31 @@ def _review_identity(core, a, assets_path):
         raise ValueError(f"--reviewer {rejected}: pass --reviewer P:M@E from the dispatch receipt and rerun review-round")
     load_catalog = core._range_diff_catalog if a.rebase_from is not None else core.load_catalog_with_local
     catalog = load_catalog(core._opt_str(a, "catalog") or core.DEF_CATALOG, assets_path)
-    reviewed = _review_model(core, catalog, "reviewer", a.reviewer, selection)
-    implemented = _review_model(core, catalog, "implementer", a.implementer)
+    review_models = core._sibling_module("orch_review_models")
+    pools = _configured_pools(core, assets_path)
+    implemented = _review_model(core, catalog, "implementer", a.implementer, pools=pools)
+    reviewed = review_models.resolve_review_model(catalog, selection[1])
+    if reviewed is None:
+        loose = core.resolve_implementer(catalog, selection[1])
+        if loose is not None and (_policy.same_model(implemented, loose) or review_models.same_model(implemented, loose)):
+            raise ValueError("run select --role reviewer with a different model and rerun review-round")
+        reviewed = _review_model(core, catalog, "reviewer", a.reviewer, selection)
     for model in (implemented, reviewed):
         if not core.review_family(model):
             raise ValueError(f"set a non-empty family for {model['id']} in the catalog and rerun review-round")
+    if (core.review_family(reviewed) != core.review_family(implemented)
+            and review_models.same_model(implemented, reviewed)):
+        target_dir = repo_dir if repo_dir is not None else (core._opt_str(a, "repo_dir") or ".")
+        target_repo = repo if repo is not None else (core._opt_str(a, "repo") or "")
+        target_ref = ref if ref is not None else a.ref
+        select = core._orch_command(a, "select", "--role", "reviewer", "--implementer", implemented["id"],
+                                    "--risk", "high", "--complexity", "standard", "--repo-dir", target_dir,
+                                    "--repo", target_repo, "--ref", target_ref,
+                                    preserve=("catalog", "assets", "ledger"))
+        select += ' --available "$REVIEW_OFFERS"'
+        record = core._review_fix_command(a, target_dir, target_repo, target_ref, a.base, a.head)
+        raise ValueError(f"--reviewer {a.reviewer!r} aliases the implementer model; "
+                         f"run {select} with current offers, then record the new review with {record}")
     declared = {reviewed["id"], *(reviewed.get("aliases") or ())}
     if not _policy.fresh_context_eligible(implemented, reviewed) or (
             _policy.same_model(implemented, reviewed) and selection[1] not in declared):
@@ -209,13 +263,8 @@ def _review_pointer(value):
         r"(?:[A-Za-z0-9][A-Za-z0-9._:-]*|https?://[^\s/@?#]+(?:/[^\s?#]*)?)", value))
 
 def _receipt_family(core, catalog, row):
-    name = row.get("model")
-    model = core.resolve_implementer(catalog, name) if isinstance(name, str) else None
-    if (model and core.review_family(model) == row.get("family") and isinstance(row.get("provider"), str)
-            and core.POOL_ID.fullmatch(row["provider"]) and isinstance(row.get("effort"), str)
-            and core._parse_pme(f"{row['provider']}:{name}@{row['effort']}")):
-        return core.review_family(model)
-    return None
+    model = core._sibling_module("orch_review_models").receipt_model(core, catalog, row)
+    return core.review_family(model) if model else None
 
 def _review_finding_counts(values):
     counts = {}
@@ -276,7 +325,8 @@ def _review_effective(core, attempt, catalog):
     if not select:
         return None
     value = core._parse_pme(complete.get("effective") or select.get("effective"), allow_slash=True)
-    if value and (model := core.resolve_implementer(catalog, value[1])):
+    review_models = core._sibling_module("orch_review_models")
+    if value and (model := review_models.resolve_review_model(catalog, value[1], accept_norm=True)):
         return value[0], model
     return None
 

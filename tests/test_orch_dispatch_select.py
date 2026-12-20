@@ -440,13 +440,45 @@ class TestSelectIdFormats(unittest.TestCase):
                 self.assertIn(f"action: dispatch pool-a{separator}{raw} @ ", out)
 
     def test_ledger_preserves_vendor_routes_and_resolves_effective_identity(self):
-        requested = "pool-a:vendor-a/gpt-6-2-sol@low"
-        effective = "pool-a:vendor-b/gpt-6-2-sol@low"
-        for route in (requested, effective):
-            canon = orch._canon_pme(route, self.catalog)
-            self.assertEqual(canon, route)
-            provider, model = orch._review_effective({"select": {"effective": canon}}, self.catalog)
-            self.assertEqual((provider, model["id"]), ("pool-a", "gpt-6-2-sol"))
+        aliases = ["vendor-a/gpt-6-2-sol", "vendor-b/gpt-6-2-sol"]
+        canonical_id = "vendor-c/engine:latest"
+        underscore_id = "qwen2_5-coder"
+        models = [
+            {**model, "aliases": aliases} if model["id"] == "gpt-6-2-sol" else model
+            for model in self.catalog["models"]
+        ]
+        catalog = {**self.catalog, "models": [
+            *models,
+            {"id": canonical_id, "name": "Local Engine", "family": "local"},
+            {"id": underscore_id, "name": "Qwen 2.5 Coder", "family": "qwen"},
+        ]}
+        for model_name, expected_canon, expected_id in (
+            (aliases[0], aliases[0], "gpt-6-2-sol"),
+            (aliases[1], aliases[1], "gpt-6-2-sol"),
+            (canonical_id, canonical_id, canonical_id),
+            ("Local Engine", canonical_id, canonical_id),
+            (underscore_id, underscore_id, underscore_id),
+            ("Qwen 2.5 Coder", underscore_id, underscore_id),
+        ):
+            with self.subTest(model=model_name):
+                route = f"pool-a:{model_name}@low"
+                canon = orch._canon_pme(route, catalog)
+                self.assertEqual(canon, f"pool-a:{expected_canon}@low")
+                provider, model = orch._review_effective({"select": {"effective": canon}}, catalog)
+                self.assertEqual((provider, model["id"]), ("pool-a", expected_id))
+
+        for legacy_mid, expected_id in (("qwen2-5-coder", underscore_id), ("vendor-c-engine-latest", canonical_id)):
+            with self.subTest(legacy=legacy_mid):
+                provider, model = orch._review_effective({"select": {"effective": f"pool-a:{legacy_mid}@low"}}, catalog)
+                self.assertEqual((provider, model["id"]), ("pool-a", expected_id))
+
+        for model_name in ("vendor-d/gpt-6-2-sol", "vendor-d/gpt-6-2-sol:latest"):
+            with self.subTest(model=model_name):
+                route = f"pool-a:{model_name}@low"
+                canon = orch._canon_pme(route, catalog)
+                self.assertEqual(canon, route)
+                attempt = {"select": {"effective": f"pool-a:{aliases[0]}@low"}, "complete": {"effective": canon}}
+                self.assertIsNone(orch._review_effective(attempt, catalog))
 
     def test_shared_effective_model_keeps_each_offer_and_uses_its_own_eligibility(self):
         first, second = "pool-a:vendor/gpt-6-2-sol", "pool-b:GPT-6.2 Sol"

@@ -246,17 +246,24 @@ def bad_available_entries(pairs, catalog=None):
     return bad
 
 
+def implementer_spellings(impl_id):
+    """Yield implementer lookup spellings in priority order: original form, then stripped fallback."""
+    base = re.sub(r"\s*@\s*\S+$", "", impl_id.strip())
+    if "@" in base or re.search(r"[+,;&|]|\s+(?:and|with)\s+", impl_id, re.I):
+        return
+    yield from model_spellings(base)
+    yield from model_spellings(model_snapshot_base(base.casefold().removesuffix("-latest")))
+
+
 def resolve_implementer(catalog, impl_id):
     """Catalog model for `--implementer`: a model id, name, or alias, optionally prefixed `provider:` or `provider/`
     and suffixed `@ effort` as select prints it. Longer candidates win, so a slash model id beats its last segment."""
-    base = re.sub(r"\s*@\s*\S+$", "", impl_id.strip())
-    if "@" in base or re.search(r"[+,;&|]|\s+(?:and|with)\s+", impl_id, re.I):
-        return None
     resolve = _catalog_model_resolver(catalog)
-    model, ambiguous = resolve(base)
-    if model or ambiguous:
-        return model
-    return resolve(model_snapshot_base(base.casefold().removesuffix("-latest")))[0]
+    for spelling in implementer_spellings(impl_id):
+        model, ambiguous = resolve(spelling, allow_prefixes=False)
+        if model or ambiguous:
+            return model
+    return None
 
 
 def suggest_review_model(catalog, value):

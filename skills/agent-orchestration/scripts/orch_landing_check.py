@@ -512,7 +512,12 @@ def _landing_review_approval(
             else:
                 description = "cross-family review" if available is None else "independent review"
                 scope = "this forge item and exact head" if item is not None else "this exact head"
-                return gate.hold("review-attestation", f"hold landing; verify the {description} attestation for {scope}")
+                att_path = core._opt_str(preflight.replay, "attestation") or "review-attestation.json"
+                command = core._land_check_command(preflight.replay, "--attestation", att_path, omit=("attestation",))
+                return gate.hold(
+                    "review-attestation",
+                    f"hold landing; verify the {description} attestation for {scope} and rerun {command}",
+                )
         ready = [row for row in ready if id(row) in attested]
     if required or any(row.get("family") for row in ready):
         try:
@@ -542,8 +547,9 @@ def _landing_review_approval(
 
 def _qualifying_review(core, rows, ready, catalog, author, author_family, *, same_family_range=None, verified_transitions=False,
                        verified_fixes=()):
-    name = author.get("model")
-    if not isinstance(name, str) or not (author_model := core.resolve_implementer(catalog, name)):
+    review_models = core._sibling_module("orch_review_models")
+    author_model = review_models.receipt_author_model(core, catalog, author.get("model"))
+    if not author_model:
         return None
     # Findings can establish coverage. _landing_review checks their resolution before a delta is ready.
     reviewed, selected = set(), None
@@ -554,9 +560,9 @@ def _qualifying_review(core, rows, ready, catalog, author, author_family, *, sam
         if verified_transitions and row.get("scope") == "merge-resolution" and row.get("result") == "clean":
             # Range-diff verification uses the author of the merge, who may differ from the delta's author.
             reviewed.add(examined)
-        family = core._receipt_family(catalog, row)
+        reviewer = review_models.receipt_model(core, catalog, row)
+        family = core.review_family(reviewer) if reviewer else None
         same_family = family == author_family
-        reviewer = core.resolve_implementer(catalog, row["model"]) if family else None
         review_policy = core._sibling_module("orch_review_policy")
         if ("unexecuted" in row or not review_policy.fresh_context_eligible(author_model, reviewer)
                 or (review_policy.same_model(author_model, reviewer) and row["model"] != reviewer["id"])
@@ -626,10 +632,11 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
               f"run {core._shown(qualifying['run_id'], 100)}; author role {author['role']}; head {head}")
         return {"author": author, "review": qualifying}
     if not required and signal == "none":
-        author_model = core.resolve_implementer(catalog, author["model"])
+        review_models = core._sibling_module("orch_review_models")
+        author_model = review_models.receipt_author_model(core, catalog, author["model"])
         identified = [row["model"] for row in ready if isinstance(row.get("model"), str)]
         if identified and not any(
-            (reviewer := core.resolve_implementer(catalog, name))
+            (reviewer := review_models.resolve_review_model(catalog, name, accept_norm=True))
             and review_policy.fresh_context_eligible(author_model, reviewer)
             and not (review_policy.same_model(author_model, reviewer) and name != reviewer["id"])
             for name in identified
@@ -705,7 +712,8 @@ def _valid_attestation(core, a, evidence, signal, policy, assets, catalog, ap, r
         implementer = core._review_effective(implementer_attempt, catalog)
     except (ValueError, OSError):
         return None
-    model = core.resolve_implementer(catalog, evidence["model"]) if isinstance(evidence.get("model"), str) else None
+    review_models = core._sibling_module("orch_review_models")
+    model = review_models.resolve_review_model(catalog, evidence.get("model"))
     if (not reviewer or not implementer or not model or model["id"] != review.get("model")
             or not core._sibling_module("orch_review_policy").fresh_context_eligible(implementer[1], reviewer[1])
             or reviewer[0] != review["provider"] or reviewer[1]["id"] != model["id"]
