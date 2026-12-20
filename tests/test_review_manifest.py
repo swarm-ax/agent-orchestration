@@ -352,6 +352,102 @@ class DirtyManifestBindingTests(RetroWorkspace):
                 self.assertIn("manifest not applied: committed tree differs from the reviewed working tree", out)
                 self.assertNotIn("land now", out)
 
+    def test_assume_unchanged_and_skip_worktree_fail_closed(self):
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                self.ledger.unlink(missing_ok=True)
+                self.git("update-index", "--no-assume-unchanged", "--no-skip-worktree", "app.txt", cwd=self.repo)
+                self.git("reset", "--hard", self.base, cwd=self.repo)
+                (self.repo / "z.txt").unlink(missing_ok=True)
+                self.git("update-index", flag, "app.txt", cwd=self.repo)
+                (self.repo / "z.txt").write_text("staged\n", encoding="utf-8")
+                self.git("add", "z.txt", cwd=self.repo)
+                (self.repo / "app.txt").write_text("reviewed\n", encoding="utf-8")
+                label = flag.lstrip("-").replace("-", "_")
+                rc, out = self.review(f"r-{label}", head=self.base)
+                self.assertEqual(rc, 0, out)
+                row = next(r for r in self.rows() if r["event"] == "review-round")
+                self.assertNotIn("candidate_manifest_sha256", row)
+                self.git("commit", "-am", "tested", cwd=self.repo)
+                rc, out = self.land("--base", self.base)
+                self.assertEqual(rc, 3, out)
+                self.assertNotIn("land now", out)
+        self.git("update-index", "--no-assume-unchanged", "--no-skip-worktree", "app.txt", cwd=self.repo)
+
+    def test_unreadable_dir_and_untracked_fifo_fail_closed(self):
+        if os.geteuid() != 0:
+            sub = self.repo / "sub"
+            sub.mkdir()
+            (sub / "a.txt").write_text("hidden\n", encoding="utf-8")
+            (self.repo / "app.txt").write_text("reviewed\n", encoding="utf-8")
+            os.chmod(sub, 0)
+            try:
+                rc, out = self.review("r-unreadable-dir")
+                self.assertEqual(rc, 0, out)
+                row = next(r for r in self.rows() if r["event"] == "review-round")
+                self.assertNotIn("candidate_manifest_sha256", row)
+            finally:
+                os.chmod(sub, 0o755)
+            self.git("commit", "-am", "tested", cwd=self.repo)
+            rc, out = self.land()
+            self.assertEqual(rc, 3, out)
+            self.assertNotIn("land now", out)
+            (sub / "a.txt").unlink()
+            sub.rmdir()
+
+        self.ledger.unlink(missing_ok=True)
+        self.git("reset", "--hard", self.head, cwd=self.repo)
+        fifo = self.repo / "sub"
+        os.mkfifo(fifo)
+        try:
+            (self.repo / "app.txt").write_text("reviewed fifo\n", encoding="utf-8")
+            rc, out = self.review("r-fifo")
+            self.assertEqual(rc, 0, out)
+            row = next(r for r in self.rows() if r["event"] == "review-round")
+            self.assertNotIn("candidate_manifest_sha256", row)
+        finally:
+            fifo.unlink(missing_ok=True)
+        self.git("commit", "-am", "tested", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("land now", out)
+
+    def test_ignored_dir_and_ignored_file_do_not_break_manifest_binding(self):
+        (self.repo / ".gitignore").write_text("ignored_dir/\nignored.tmp\nignored.fifo\n", encoding="utf-8")
+        self.git("add", ".gitignore", cwd=self.repo)
+        self.git("commit", "-m", "add gitignore", cwd=self.repo)
+        base = self.git("rev-parse", "HEAD", cwd=self.repo)
+        self.git("update-ref", "refs/remotes/origin/main", base, cwd=self.repo)
+        ign_dir = self.repo / "ignored_dir"
+        ign_dir.mkdir()
+        (ign_dir / "junk.txt").write_text("junk\n", encoding="utf-8")
+        os.mkfifo(ign_dir / "nested.fifo")
+        (self.repo / "ignored.tmp").write_text("temp\n", encoding="utf-8")
+        os.mkfifo(self.repo / "ignored.fifo")
+        if os.geteuid() != 0:
+            os.chmod(ign_dir, 0)
+        try:
+            (self.repo / "app.txt").write_text("clean with ignored\n", encoding="utf-8")
+            rc, out = self.orch(
+                "review-round", "--repo-dir", self.repo, "--ref", "EX-936", "--run-id", "r-ignored",
+                "--base", base, "--head", base, "--evidence", "checks:passed", "--result", "clean",
+            )
+            self.assertEqual(rc, 0, out)
+            row = next(r for r in self.rows() if r["event"] == "review-round")
+            self.assertTrue(manifest.valid_digest(row.get("candidate_manifest_sha256")))
+            self.git("commit", "-am", "commit tracked edit", cwd=self.repo)
+            rc, out = self.land("--base", base)
+            self.assertEqual(rc, 0, out)
+            self.assertIn("action: land now", out)
+        finally:
+            if os.geteuid() != 0:
+                os.chmod(ign_dir, 0o755)
+            (ign_dir / "nested.fifo").unlink(missing_ok=True)
+            (ign_dir / "junk.txt").unlink(missing_ok=True)
+            ign_dir.rmdir()
+            (self.repo / "ignored.tmp").unlink(missing_ok=True)
+            (self.repo / "ignored.fifo").unlink(missing_ok=True)
+
     def test_delta_only_chain_without_full_pass_cannot_reach_clean_or_land(self):
         (self.repo / "app.txt").write_text("step-1\n", encoding="utf-8")
         self.git("commit", "-am", "step-1", cwd=self.repo)

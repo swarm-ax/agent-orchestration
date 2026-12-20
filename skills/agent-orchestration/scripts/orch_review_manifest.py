@@ -25,7 +25,7 @@ def valid_digest(value):
     return isinstance(value, str) and bool(_MANIFEST_SHA.fullmatch(value))
 
 
-def _git_bytes(root, *args):
+def _git_bytes(root, *args, reject_stderr=False):
     try:
         proc = subprocess.run(
             ["git", "--no-replace-objects", *args],
@@ -35,7 +35,88 @@ def _git_bytes(root, *args):
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         raise ManifestError(f"git {args[0]} failed") from exc
+    if reject_stderr and proc.stderr:
+        raise ManifestError(f"git {args[0]} reported incomplete traversal")
     return proc.stdout
+
+
+def _tracked_index_paths(root):
+    raw = _git_bytes(root, "ls-files", "-v", "-z", reject_stderr=True)
+    tracked = set()
+    for entry in raw.removesuffix(b"\0").split(b"\0") if raw else ():
+        if len(entry) < 3 or entry[1:2] != b" ":
+            raise ManifestError("malformed git ls-files output")
+        tag = entry[:1]
+        if tag in (b"S", b"s") or (b"a" <= tag <= b"z"):
+            raise ManifestError("index entries with assume-unchanged or skip-worktree cannot be bound")
+        tracked.add(entry[2:])
+    return tracked
+
+
+def _ignored_paths(root, rel_paths):
+    if not rel_paths:
+        return set()
+    try:
+        proc = subprocess.run(
+            ["git", "--no-replace-objects", "check-ignore", "--no-index", "--stdin", "-z"],
+            cwd=root,
+            input=b"\0".join(rel_paths) + b"\0",
+            capture_output=True,
+        )
+    except OSError as exc:
+        raise ManifestError("git check-ignore failed") from exc
+    if proc.returncode not in (0, 1) or proc.stderr:
+        raise ManifestError("git check-ignore reported an error")
+    if proc.returncode == 1 or not proc.stdout:
+        return set()
+    return set(proc.stdout.removesuffix(b"\0").split(b"\0"))
+
+
+def _scan_untracked_hazards(root, root_bytes, tracked_paths):
+    tracked_dirs = set()
+    for path in tracked_paths:
+        parent = os.path.dirname(path)
+        while parent and parent not in tracked_dirs:
+            tracked_dirs.add(parent)
+            parent = os.path.dirname(parent)
+    stack = [b""]
+    while stack:
+        rel_dir = stack.pop()
+        dir_fs = os.path.join(root_bytes, rel_dir) if rel_dir else root_bytes
+        try:
+            with os.scandir(dir_fs) as entries:
+                items = list(entries)
+        except OSError as exc:
+            raise ManifestError("unreadable working-tree directory") from exc
+        specials = []
+        untracked_subdirs = []
+        for entry in items:
+            name = entry.name
+            if name == b".git":
+                if rel_dir:
+                    raise ManifestError("nested repositories are not supported for manifest binding")
+                continue
+            rel = name if not rel_dir else rel_dir + b"/" + name
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                raise ManifestError("unreadable working-tree path") from exc
+            if stat.S_ISDIR(st.st_mode):
+                if rel in tracked_paths:
+                    continue
+                if rel in tracked_dirs:
+                    stack.append(rel)
+                else:
+                    untracked_subdirs.append(rel)
+            elif not stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
+                specials.append(rel)
+        if specials and len(_ignored_paths(root, specials)) < len(specials):
+            raise ManifestError("unsupported special file in working tree")
+        if untracked_subdirs:
+            ignored = _ignored_paths(root, [d + b"/" for d in untracked_subdirs])
+            for subdir in untracked_subdirs:
+                if (subdir + b"/") not in ignored:
+                    stack.append(subdir)
 
 
 def _verify_commit(root, rev):
@@ -170,15 +251,16 @@ def committed_entries(root, base, head):
 
 def working_tree_entries(root, base):
     base_sha = _verify_commit(root, base)
-    if _git_bytes(root, "ls-files", "--unmerged", "-z"):
+    if _git_bytes(root, "ls-files", "--unmerged", "-z", reject_stderr=True):
         raise ManifestError("unmerged index entries cannot be bound")
+    tracked_paths = _tracked_index_paths(root)
     raw = _git_bytes(
         root, "-c", "core.filemode=true", "diff-index", "--raw", "-z", "--no-abbrev", "--no-renames",
-        "--ignore-submodules=none", base_sha, "--",
+        "--ignore-submodules=none", base_sha, "--", reject_stderr=True,
     )
     cached = _git_bytes(
         root, "-c", "core.filemode=true", "diff-index", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames",
-        "--ignore-submodules=none", base_sha, "--",
+        "--ignore-submodules=none", base_sha, "--", reject_stderr=True,
     )
     base_info = {}
     candidate_paths = set()
@@ -191,7 +273,7 @@ def working_tree_entries(root, base):
             raise ManifestError("unsupported git mode in working tree")
         base_info[path] = (old_mode, old_oid)
         candidate_paths.add(path)
-    others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z")
+    others = _git_bytes(root, "ls-files", "--others", "--exclude-standard", "-z", reject_stderr=True)
     for path in others.removesuffix(b"\0").split(b"\0") if others else ():
         if not path:
             continue
@@ -200,6 +282,7 @@ def working_tree_entries(root, base):
         candidate_paths.add(path)
 
     root_bytes = os.fsencode(os.fspath(root))
+    _scan_untracked_hazards(root, root_bytes, tracked_paths)
     present = []
     deletions = []
     compare_oids = []
