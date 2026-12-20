@@ -8,6 +8,7 @@
     "src/selection/entry.ts!",
     "src/session-ctx/entry.ts!",
     "src/plan-catalog/entry.ts!",
+    "src/decision-projection/entry.ts!",
     "src/review-pack/entry.ts!",
     "src/pipe/entry.ts!",
     "src/singleflight/entry.ts!",
