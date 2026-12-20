@@ -271,7 +271,7 @@ def _snapshot_boundaries(core, outcomes, canonical, rows):
 
 
 class Dataset:
-    def __init__(self, core, rows, catalog, assets, now):
+    def __init__(self, core, rows, catalog, assets, now, *, attempts=None):
         outcomes = core._sibling_module("orch_outcomes")
         self.options = calibration_settings(core, assets)
         self.models = {model["id"]: model for model in catalog.get("models", ())}
@@ -280,6 +280,8 @@ class Dataset:
         canonical = outcomes._outcome_resolver(core, catalog)
         aliases = core._repo_aliases(assets)
         evidence = outcomes.Evidence(core, aliases, canonical, rows, now, outcomes._continuation_hours(core, assets))
+        if attempts is not None:
+            attempts.extend(evidence.attempts)
         samples = list(_samples(core, outcomes, evidence.attempts,
                                 unreviewed_ok_weight=self.options.unreviewed_ok_weight))
         reverts = defaultdict(list)

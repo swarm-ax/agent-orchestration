@@ -59,13 +59,13 @@ def _fit_payload(fit, key, anchor):
     }
 
 
-def selection_fit(core, module, path, rows, catalog, assets, now):
+def selection_fit(core, module, path, rows, catalog, assets, now, *, dataset_view=None):
     """Fit at a stable evidence timestamp, then decay cell sums at the requested time."""
     options = module.calibration_settings(core, assets)
     models = {model["id"]: model for model in catalog.get("models", ())}
     fingerprint = getattr(rows, "fingerprint", None)
-    cache_path = os.path.realpath(path) + ".calibration.selection-cache.json"
-    key = _fit_key(core, fingerprint, catalog, assets, options) if fingerprint else None
+    cache_path = os.path.realpath(path) + ".calibration.selection-cache.json" if path else None
+    key = _fit_key(core, fingerprint, catalog, assets, options) if fingerprint and cache_path and dataset_view is None else None
     if key:
         with suppress(OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             with open(cache_path, encoding="utf-8") as stream:
@@ -75,13 +75,19 @@ def selection_fit(core, module, path, rows, catalog, assets, now):
 
     # All events and catalog changes must precede the anchor. Earlier cutoff queries
     # use a fresh fold, so future bindings, reviews, and snapshots stay invisible.
-    latest_row = max((stamp for _, row in rows if (stamp := core._ts(row))), default=now)
+    latest_row = (max((stamp for _, row in rows if (stamp := core._ts(row))), default=now)
+                  if dataset_view is None else now)
     latest_epoch = max((stamp for model in models.values() if (stamp := module.epoch_date(model.get("prior_epoch")))),
                        default=latest_row)
     anchor = max(latest_row, latest_epoch)
+    cutoff = now if dataset_view is not None or anchor > now else anchor
+    attempts = [] if dataset_view is not None else None
+    dataset = module.Dataset(core, rows, catalog, assets, cutoff, attempts=attempts)
+    if dataset_view is not None:
+        return dataset_view(dataset, attempts)
+    fit = dataset.fit(cutoff)
     if anchor > now:
-        return module.Dataset(core, rows, catalog, assets, now).fit(now)
-    fit = module.Dataset(core, rows, catalog, assets, anchor).fit(anchor)
+        return fit
     payload = _fit_payload(fit, key, anchor)
     if key:
         with suppress(OSError):
