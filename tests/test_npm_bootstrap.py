@@ -17,7 +17,7 @@ MANIFEST = ROOT / "engine/npm/packages.json"
 FAKE = Path(__file__).parent / "fixtures/npm_bootstrap/cli.py"
 BASE = "@swarm-ax/agent-orchestration"
 TARGETS = ("linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl",
-           "darwin-arm64", "darwin-x64")
+           "darwin-arm64")
 NAMES = (BASE, *(f"{BASE}-{target}" for target in TARGETS))
 TRUST = {"type": "github", "repository": "swarm-ax/agent-orchestration",
          "file": "npm-publish.yml", "environment": "npm-release",
@@ -86,8 +86,8 @@ npm_bootstrap.monotonic = lambda: now
     def test_fresh(self):
         result = self.bootstrap("--apply", npm_command=None)
         self.assert_ok(result)
-        self.assertIn("21 writes + 7 trust reads", result.stdout)
-        self.assertIn("Up to 28", result.stdout)
+        self.assertIn("18 writes + 6 trust reads", result.stdout)
+        self.assertIn("Up to 24", result.stdout)
         observed = next(line for line in result.stdout.splitlines() if line.startswith("2FA: observed"))
         self.assertIn("about 12 approvals with 2 expiries", observed)
         self.assertIn("5 approvals plus about 5 expired links", observed)
@@ -105,7 +105,7 @@ npm_bootstrap.monotonic = lambda: now
         self.assertTrue(self.state["environment"])
         self.assertEqual(self.state["policies"], POLICIES)
         self.assertEqual(self.state["deprecated"], dict.fromkeys(NAMES, "reserved; not yet released"))
-        self.assertEqual(len(self.writes), 24)
+        self.assertEqual(len(self.writes), 21)
         self.assertEqual([c[3] for c in self.calls if c[:3] == ["npm", "trust", "list"]],
                          list(NAMES))
         for name, target in zip(NAMES, (None, *TARGETS)):
@@ -123,7 +123,7 @@ npm_bootstrap.monotonic = lambda: now
         self.assert_ok(self.bootstrap("--apply"))
         self.assertEqual(list(self.state["reservations"]), list(NAMES[3:]))
         self.assertEqual(self.state["packages"], dict.fromkeys(NAMES, [TRUST]))
-        self.assertEqual(len(self.writes), 14)
+        self.assertEqual(len(self.writes), 11)
         (self.home / "calls.jsonl").unlink()
         self.assert_ok(self.bootstrap("--apply"))
         self.assertEqual(self.writes, [])
@@ -464,9 +464,9 @@ npm_bootstrap.monotonic = lambda: now
         self.assert_ok(result)
         self.assertEqual([cmd[3] for cmd in self.writes if cmd[:3] == ["npm", "trust", "revoke"]],
                          list(NAMES))
-        self.assertIn("14 writes + 14 trust reads", result.stdout)
+        self.assertIn("12 writes + 12 trust reads", result.stdout)
         start = self.calls.index(self.writes[0])
-        self.assertEqual(self.calls[start:start + 14], self.writes)
+        self.assertEqual(self.calls[start:start + 12], self.writes)
         self.assertIn("expired", self.writes[0])
         self.assertEqual(self.state["packages"][BASE], [TRUST])
 
