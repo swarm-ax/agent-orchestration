@@ -225,6 +225,10 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         meta["dirty"] = True
     if row.get("is_foreign_clean") is True or row.get("foreign_clean") is True:
         meta["is_foreign_clean"] = True
+    for field_name in ("role", "outcome", "effective", "ts"):
+        val = row.get(field_name)
+        if isinstance(val, str) and val:
+            meta[field_name] = val
 
     return scope_mod.ScopeEntry(
         row=derived,

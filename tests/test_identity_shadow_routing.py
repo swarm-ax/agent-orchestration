@@ -3,6 +3,7 @@
 import argparse
 from contextlib import redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -33,6 +34,11 @@ OTHER_REPO = "forge.example/team/alpha-core"
 GHE_REPO = "ghe.example/team/checkout"
 BASE_SHA = "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792"
 HEAD_SHA = "8b2baffcf985433d537d542586eebc51d4c7d637"
+NOW = "2026-04-01T12:00:00Z"
+
+
+def _write_jsonl(path: Path, rows) -> None:
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -97,8 +103,9 @@ class AtomicReaderInventoryCoverageTests(unittest.TestCase):
             ("orch_review_range_evidence.py", ("orch_identity_shadow_router",)),
             ("orch_review_containment.py", ("orch_identity_shadow_router",)),
             ("orch_merge_review.py", ("orch_identity_shadow_router",)),
-            # Row 7: escalation
+            # Row 7: escalation & handback ranking
             ("orch_escalation.py", ("orch_identity_shadow_router",)),
+            ("orch_ranking.py", ("orch_identity_shadow_router",)),
             # Row 8 & 9: legacy_item_refs + landing_check, policy, followups
             ("orch_landing_check.py", ("orch_identity_shadow_router", "shadow_match")),
             ("orch_landing_followups.py", ("orch_identity_shadow_router",)),
@@ -517,3 +524,257 @@ class PreFlipFixesVerificationTests(unittest.TestCase):
                 pv_split = views_mod.build_permission_view(snap_split, runs_mod=mods.runs)
                 self.assertTrue(pv_split.identity_clear)
                 self.assertEqual(len(pv_split.eligible_same), 1)
+
+    def _setup_case(self):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        root = Path(td.name)
+        repo_dir = root / "checkout"
+        base, head = _init_repo(repo_dir)
+        ledger = root / "ledger.jsonl"
+        assets_path = root / "assets.yaml"
+        assets_path.write_text(
+            "providers:\n"
+            "  - id: google\n    models: [gemini-4-neon]\n    policy: normal\n"
+            "  - id: anthropic\n    models: [claude-opus-5-5]\n    policy: normal\n",
+            encoding="utf-8",
+        )
+        return repo_dir, ledger, assets_path, base, head
+
+    def test_b1_implementation_and_correction_preserved_and_a3_refsw_scope(self):
+        """B1: warm selection cache preserves implementation + corrections for Scope and A3 refSw."""
+        history = orch._sibling_module("orch_selection_history")
+        corr_mod = orch._sibling_module("orch_identity_corrections")
+        repo_dir, ledger, assets_path, base, head = self._setup_case()
+        ambig_fact = orch._refs.resolve_ref(orch, f"{REPO}#7", "checkout", {REPO})
+        impl_row = {
+            "event": "implementation", "repo": "checkout", "ref": "EX-7",
+            "base": base, "head": head, "model": "gpt-5.4", "role": "implementer", "ts": NOW,
+        }
+        review_row = {
+            "event": "review-round", "repo": "checkout", "ref": f"{REPO}#7", "ref_identity": ambig_fact,
+            "base": base, "head": head, "model": "claude-opus-4-6", "implementer": "gpt-5.4",
+            "author_family": "openai", "family": "anthropic", "result": "clean", "dirty": False,
+            "run_id": "rev-b1", "evidence": ["x.py:1"], "ts": NOW,
+        }
+        corr_row = {
+            "event": "identity-correction", "row_digest": corr_mod.digest(review_row),
+            "repo": "checkout", "identity": orch._refs.resolve_ref(orch, f"https://{REPO}/pull/7", "checkout", {REPO}),
+            "ts": NOW,
+        }
+        _write_jsonl(ledger, [
+            {"event": "usage", "ts": NOW, "provider": "openai", "model": "gpt-5.4"},
+            impl_row,
+            review_row,
+            corr_row,
+        ])
+        args = argparse.Namespace(
+            cmd="select", role="reviewer", repo="checkout", ref=f"https://{REPO}/pull/7",
+            repo_dir=str(repo_dir), assets=str(assets_path), ledger=str(ledger), catalog=CATALOG,
+        )
+        with patch.dict(os.environ, {"AO_LEDGER_CACHE": "1"}):
+            history.ranking_rows(orch, str(ledger))
+            with orch._refs.change_input(orch, args), patch.object(
+                scope_io, "build_scope_entry", wraps=scope_io.build_scope_entry,
+            ) as build_spy:
+                rows = history.ranking_rows(orch, str(ledger))
+                self.assertTrue(any(r.get("event") == "implementation" for _, r in rows.shadow_rows))
+                self.assertTrue(any(r.get("event") == "identity-correction" for _, r in rows.shadow_rows))
+                bundle = router.ensure_bundle(
+                    orch, reader="select", path=str(ledger), repo="checkout",
+                    ref=f"https://{REPO}/pull/7", repo_dir=str(repo_dir),
+                )
+                self.assertIsNotNone(bundle)
+                self.assertEqual(sum(call.args[2] == impl_row for call in build_spy.call_args_list), 1)
+                direct = scope_io.project_ledger_scope(
+                    orch, ledger_path=str(ledger), raw_ref=f"https://{REPO}/pull/7", repo_dir=str(repo_dir),
+                    repo_name="checkout", fetch_remotes=(REPO,), load_corrections=True,
+                )
+                self.assertEqual(
+                    [(it.entry.position, it.entry.event, it.entry.digest) for it in bundle.snapshot.items],
+                    [(it.entry.position, it.entry.event, it.entry.digest) for it in direct.snapshot.items],
+                )
+                impl_items = [it for it in bundle.snapshot.items if it.entry.event == "implementation"]
+                self.assertEqual(len(impl_items), 1)
+                self.assertEqual(impl_items[0].entry.head, head)
+                self.assertEqual(len(bundle.permission_view.eligible_same), 1)
+
+    def test_b2_escalation_gate_core_two_spellings_and_status_handback(self):
+        """B2: escalate routes through observe_escalation + observe_gate_core + observe_handbacks."""
+        repo_dir, ledger, assets_path, _base, _head = self._setup_case()
+        _write_jsonl(ledger, [
+            {"event": "escalate", "repo": "checkout", "ref": f"https://{REPO}/pull/7", "role": "implementer", "ts": NOW},
+            {"event": "escalate", "repo": "checkout", "ref": "checkout#7", "role": "implementer", "ts": NOW},
+            {
+                "event": "complete", "repo": "checkout", "ref": "checkout#7", "role": "implementer",
+                "outcome": "incomplete", "effective": "google:gemini-4-neon@medium", "run_id": "hb-1", "ts": NOW,
+            },
+        ])
+        args = argparse.Namespace(
+            cmd="escalate", role="implementer", repo=str(repo_dir), repo_name="checkout",
+            ref=f"https://{REPO}/pull/7", assets=str(assets_path), ledger=str(ledger), catalog=CATALOG,
+            cause="rework", current="google:gemini-4-neon@medium",
+            available="google:gemini-4-neon,anthropic:claude-opus-5-5", now=NOW,
+        )
+        with orch._refs.change_input(orch, args), patch.object(
+            router, "observe_gate_core", wraps=router.observe_gate_core,
+        ) as gate_spy:
+            router.observe_escalation(
+                orch, path=str(ledger), repo="checkout", ref=f"https://{REPO}/pull/7",
+                role="implementer", active_done=1, cap=2, active_allow=True, repo_dir=str(repo_dir),
+            )
+            self.assertGreaterEqual(gate_spy.call_count, 1)
+            rep = router.current_report(orch)
+            self.assertIn("escalation", rep["readers"])
+            self.assertEqual(rep["effects"]["escalation_shadow"]["possible_done"], 2)
+            self.assertTrue(any(m.reader == "escalation" and m.reason == "possible_spend_at_limit" for m in rep["mismatches"]))
+            self.assertTrue(any(d["decision_type"] == "Denied" and not d["shadow_allow"] for d in rep["gate_decisions"]))
+
+        # Handback count compares alternate spellings via observe_handbacks without altering active return value.
+        ranking = orch._sibling_module("orch_ranking")
+        catalog = orch.load_catalog_with_local(CATALOG, str(assets_path))
+        resolve = orch._catalog_model_resolver(catalog)
+        now_dt = orch.get_now(NOW)
+        with orch._refs.change_input(orch, args):
+            active_cnt = ranking.scoped_handback_count(
+                orch, str(ledger), resolve, now_dt, 24, assets={}, limit=2,
+                effective="google:gemini-4-neon@medium", repo="checkout", ref=f"https://{REPO}/pull/7",
+            )
+            self.assertEqual(active_cnt, 0)
+            rep = router.current_report(orch)
+            self.assertEqual(rep["effects"]["handback_shadow"]["active"], 0)
+            self.assertEqual(rep["effects"]["handback_shadow"]["shadow"], 1)
+
+        # Real CLI escalate (allowed status escalation rc=0 + cap-reached rework rc=3) invokes observe_gate_core >= 1.
+        for cause, expected_rc in (("status", 0), ("rework", 3)):
+            argv = [
+                "escalate", "--role", "implementer", "--repo", str(repo_dir), "--repo-name", "checkout",
+                "--ref", f"https://{REPO}/pull/7", "--cause", cause, "--current", "google:gemini-4-neon@medium",
+                "--complexity", "hard", "--risk", "high",
+                "--available", "google:gemini-4-neon,anthropic:claude-opus-5-5",
+                "--assets", str(assets_path), "--ledger", str(ledger), "--catalog", CATALOG, "--now", NOW,
+            ]
+            with patch.object(router, "observe_gate_core", wraps=router.observe_gate_core) as cli_gate, \
+                    redirect_stdout(io.StringIO()):
+                rc = orch.main(argv)
+                self.assertEqual(rc, expected_rc)
+                self.assertGreaterEqual(cli_gate.call_count, 1)
+
+    def test_b3_selection_receipt_denials_bind_replay_and_strict_oserror(self):
+        """B3: duplicate receipt lookup and bind worker replay route through Scope; active OSError propagates."""
+        receipts_mod = orch._sibling_module("orch_selection_receipts")
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        ledger = Path(td.name) / "ledger.jsonl"
+        ref = f"{REPO}#41"
+        dup = {"event": "select-receipt", "run_id": "pick-1", "ref": ref, "repo": "checkout", "ts": NOW}
+        _write_jsonl(ledger, [dup, dup])
+        args = argparse.Namespace(cmd="dispatch-check", ref=ref, ledger=str(ledger), repo_name="checkout")
+        with orch._refs.change_input(orch, args):
+            with self.assertRaises(ValueError):
+                receipts_mod.lookup(orch, "pick-1", {}, str(ledger), orch.get_now(NOW))
+            rep = router.current_report(orch)
+            self.assertIn("selection_receipts", rep["readers"])
+            self.assertEqual(rep["effects"]["receipt_lookup"]["active_count"], 2)
+            self.assertEqual(rep["effects"]["receipt_lookup"]["shadow_count"], 2)
+
+        bind_ledger = Path(td.name) / "bind.jsonl"
+        receipt = {
+            "event": "select-receipt", "run_id": "pick-2", "repo": "checkout", "ref": ref,
+            "role": "implementer", "rung": "openai:gpt-5.4@high", "complexity": "hard", "risk": "high",
+            "provisional": False, "service_tier": "standard", "rubric": None,
+            "candidates": ["openai:gpt-5.4@high"], "score_breakdown": {"openai:gpt-5.4@high": 1}, "ts": NOW,
+        }
+        prior_select = {
+            **receipt, "event": "select", "worker_run": "worker-1", "exact_run": True,
+            "requested": receipt["rung"], "provider": "openai", "model": "gpt-5.4", "effort": "high", "verified": True,
+        }
+        _write_jsonl(bind_ledger, [receipt, prior_select])
+        check = ("ok", None, None, None, {
+            "binding": {"run": "worker-2", "worker": "w-2", "executed": "gpt-5.4"},
+            "reported": {"provider": "openai", "model": "gpt-5.4", "effort": "high", "service_tier": "standard"},
+        })
+        before_lines = bind_ledger.read_text(encoding="utf-8").splitlines()
+        with orch._refs.change_input(orch, args):
+            with self.assertRaises(ValueError):
+                receipts_mod.bind(orch, str(bind_ledger), receipt, ref, orch.get_now(NOW), check)
+            rep = router.current_report(orch)
+            self.assertIn("selection_receipts", rep["readers"])
+            self.assertFalse(rep["effects"]["receipt_bind"]["replay_ok"])
+            self.assertFalse(rep["effects"]["receipt_bind"]["active_allow"])
+        self.assertEqual(bind_ledger.read_text(encoding="utf-8").splitlines(), before_lines)
+
+        with patch.object(orch._ledger, "backend", side_effect=OSError("read unavailable")):
+            with self.assertRaises(OSError):
+                receipts_mod.lookup(orch, "pick-1", {}, str(ledger), orch.get_now(NOW))
+
+    def test_b4_landing_drift_early_hold_gate_core_row6_row8_and_runtime_isolation(self):
+        """B4 + Row 6/8 + Follow-up 1: queue head drift, early hold gate_core, enriched digest, owner edge, RuntimeError."""
+        repo_dir, ledger, assets_path, base, head = self._setup_case()
+        review_row = {
+            "event": "review-round", "repo": "checkout", "ref": f"{REPO}#41",
+            "base": base, "head": head, "model": "claude-opus-4-6", "implementer": "gpt-5.4",
+            "result": "findings", "dirty": False, "run_id": "rev-b4", "evidence": ["x.py:1"], "ts": NOW,
+        }
+        _write_jsonl(ledger, [review_row])
+
+        args = argparse.Namespace(
+            cmd="land-check", ref=f"{REPO}#41", target=None, ledger=str(ledger),
+            repo=str(repo_dir), repo_name="checkout", assets=str(assets_path),
+        )
+        with orch._refs.change_input(orch, args):
+            router.observe_landing_execution(
+                orch, args, reader="queue_receipt", current={"head": "a" * 40, "base": "c" * 40, "status": "pending"},
+                active_allow=True,
+            )
+            rep1 = router.current_report(orch)
+            b1_id = id(rep1["bundle"])
+            self.assertEqual(rep1["projection_count"], 1)
+            self.assertEqual(rep1["effects"]["queue_status"], "pending")
+            router.observe_landing_execution(
+                orch, args, reader="queue_receipt", current={"head": "b" * 40, "base": "c" * 40, "status": "pending"},
+                active_allow=True,
+            )
+            rep2 = router.current_report(orch)
+            self.assertEqual(rep2["projection_count"], 2)
+            self.assertNotEqual(id(rep2["bundle"]), b1_id)
+            self.assertTrue(any(m.failed_component == "range" and m.reason == "range_drift" for m in rep2["mismatches"]))
+
+            enriched = dict(review_row, _landing_target=True)
+            self.assertEqual(router._row_digest(orch, enriched), router._row_digest(orch, review_row))
+            router.observe_rows(orch, "review_containment", [enriched], require_same=True)
+            self.assertIn("review_containment", router.current_report(orch)["readers"])
+
+            raw_assets = {"preferences": {"review": {"legacy_item_refs": {f"{REPO}#41": {"repo": "checkout", "ref": "EX-41"}}}}}
+            edges_mod = orch._sibling_module("orch_gate_identity_edges")
+            with patch.object(edges_mod, "match_legacy_owner_edge", wraps=edges_mod.match_legacy_owner_edge) as edge_spy:
+                router.observe_legacy_owner(
+                    orch, reader="landing_check", raw_assets=raw_assets, item=orch.ForgeItem.parse(f"{REPO}#41"),
+                    repo="checkout", aliases={}, consumer="authorized_exception", active_matched=True,
+                    candidate_repo="checkout", candidate_ref="EX-41",
+                    candidate_range=(base, head), request_range=(base, head),
+                )
+                self.assertEqual(edge_spy.call_count, 1)
+
+        # Real early land-check hold (findings) calls observe_gate_core with active_allow=False and has_findings=True.
+        land_argv = [
+            "land-check", "--repo", str(repo_dir), "--ref", f"{REPO}#41", "--base", base, "--head", head,
+            "--risk", "high", "--assets", str(assets_path), "--ledger", str(ledger), "--catalog", CATALOG, "--now", NOW,
+        ]
+        with patch.object(router, "observe_gate_core", wraps=router.observe_gate_core) as gate_spy, \
+                redirect_stdout(io.StringIO()):
+            rc = orch.main(land_argv)
+            self.assertEqual(rc, 3)
+            self.assertEqual(gate_spy.call_count, 1)
+            self.assertFalse(gate_spy.call_args.kwargs["active_allow"])
+            self.assertTrue(gate_spy.call_args.kwargs["has_findings"])
+
+        # Follow-up 1: RuntimeError inside project_ledger_scope is contained as shadow_observer/shadow_error.
+        with patch.object(scope_io, "project_ledger_scope", side_effect=RuntimeError("private detail")), \
+                orch._refs.change_input(orch, args):
+            router.observe_decision(orch, "select", active_allow=True)
+            errs = router.current_report(orch)["errors"]
+            self.assertEqual(len(errs), 1)
+            self.assertEqual(errs[0].failed_component, "shadow_observer")
+            self.assertEqual(errs[0].reason, "shadow_error")
+            self.assertNotIn("private", errs[0].summary)

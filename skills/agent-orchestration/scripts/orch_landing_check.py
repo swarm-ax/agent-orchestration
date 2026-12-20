@@ -148,24 +148,27 @@ def _land_one_call(core, a):
 
 
 def _check_landing(core, a):
+    router = core._sibling_module("orch_identity_shadow_router")
     preflight = _landing_inputs(core, a)
     if isinstance(preflight, int):
-        return preflight
+        return router.observe_landing_gate(core, a, preflight, None, preflight)
     policy = _landing_policy(core, a, preflight)
     if isinstance(policy, int):
-        return policy
+        return router.observe_landing_gate(core, a, preflight, policy, policy)
     if (preflight.prepared is not None and a.adapter == "github" and not a.forge_state
             and core._preference(policy.assets, "landing.github_check_evidence", False) is True):
         core._landing_preflight._report_github_landing_ci(core, preflight.replay, preflight.prepared)
     evidence, cap_recovery, cap_final = _review_evidence_with_cap(core, a, preflight, policy)
     if isinstance(evidence, int):
-        return evidence
+        return router.observe_landing_gate(core, a, preflight, policy, evidence)
     approval = _landing_review_approval(core, a, preflight, policy, evidence, cap_recovery)
     if isinstance(approval, int):
-        return approval
+        return router.observe_landing_gate(core, a, preflight, policy, approval)
     if vars(a).get("_observed_landing"):
-        return core._sibling_module("orch_landing_once").confirm_reviewed_status(core, a, preflight, policy, approval)
-    return _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final)
+        rc = core._sibling_module("orch_landing_once").confirm_reviewed_status(core, a, preflight, policy, approval)
+        return router.observe_landing_gate(core, a, preflight, policy, rc)
+    rc = _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final)
+    return router.observe_landing_gate(core, a, preflight, policy, rc)
 
 
 def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recovery, cap_final):
@@ -596,10 +599,6 @@ def _landing_review_approval(
             gate.hold("review-required")
             core._action(f"hold landing; {cap_recovery or exc}")
             return 3
-    core._sibling_module("orch_identity_shadow_router").observe_gate_core(
-        core, operation="land", active_allow=True, path=policy.ledger_path, repo=policy.repo, ref=policy.ref,
-        repo_dir=preflight.repo_dir, raw_assets=policy.raw_assets, assets_path=preflight.assets_path,
-    )
     return _LandingReviewApproval(catalog=catalog, attested=attested, qualifying=qualifying, ready=ready)
 
 
@@ -705,10 +704,19 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
     if allow_exception and isinstance(approvals, list):
         approval_refs = {ref, legacy_item["ref"]} if legacy_item else {ref}
         for row in approvals:
-            if (_authorized_review_exception(core, row) and
-                    core._alias_repo(row["repo"], aliases) == repo and
-                    core._refs.shadow_match(row, row["ref"] in approval_refs, "exception", repo, aliases=aliases)
-                    and (row["base"], row["head"]) == (base, head)):
+            if not _authorized_review_exception(core, row):
+                continue
+            matched = (core._alias_repo(row["repo"], aliases) == repo and
+                       core._refs.shadow_match(row, row["ref"] in approval_refs, "exception", repo, aliases=aliases)
+                       and (row["base"], row["head"]) == (base, head))
+            if legacy_item and not legacy and row["ref"] != ref:
+                core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
+                    core, reader="landing_check", raw_assets=assets, item=core.ForgeItem.parse(ref),
+                    repo=repo, aliases=aliases, consumer="authorized_exception", active_matched=matched,
+                    candidate_repo=row["repo"], candidate_ref=row["ref"],
+                    candidate_range=(row["base"], row["head"]), request_range=(base, head),
+                )
+            if matched:
                 emit(f"review receipt: authorized exception {row['approval']}; head {head}")
                 return {"author": author, "exception": row}
     if available is not None:

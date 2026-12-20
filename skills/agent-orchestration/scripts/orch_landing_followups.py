@@ -170,11 +170,30 @@ def _landing_followup_inputs(core, a, preflight, policy, catalog, available):
             core, core._preference(policy.raw_assets, "review.legacy_item_refs", {}),
         )
         fus, hold = _forge_landing_followups(core, a, all_fus, followup_item, associations or {}, policy.repo)
-        core._sibling_module("orch_identity_shadow_router").observe_legacy_owner(
-            core, reader="landing_followups", raw_assets=policy.raw_assets, item=followup_item,
-            repo=policy.repo, aliases=policy.aliases, consumer="followup",
-            active_valid=(associations is not None), active_matched=bool(fus),
-        )
+        router = core._sibling_module("orch_identity_shadow_router")
+        legacy_obs = False
+        if associations:
+            for fu in all_fus:
+                if not _is_land_followup(fu):
+                    continue
+                fref = str(fu.get("ref") or "").strip()
+                scope = followup_item.policy_scope(fref)
+                if scope == "canonical":
+                    continue
+                assoc = associations.get(_legacy_policy_key(core, fref))
+                router.observe_legacy_owner(
+                    core, reader="landing_followups", raw_assets=policy.raw_assets, item=followup_item,
+                    repo=policy.repo, aliases=policy.aliases, consumer="followup",
+                    active_valid=True, active_matched=bool(scope != "unrelated" and assoc is not None and assoc.policy_key == followup_item.policy_key),
+                    candidate_repo=policy.repo, candidate_ref=fref,
+                )
+                legacy_obs = True
+        if not legacy_obs:
+            router.observe_legacy_owner(
+                core, reader="landing_followups", raw_assets=policy.raw_assets, item=followup_item,
+                repo=policy.repo, aliases=policy.aliases, consumer="followup",
+                active_valid=(associations is not None), active_matched=bool(fus),
+            )
     else:
         target_key = core._land_ref_key(a.ref)
         fus, hold = [], None

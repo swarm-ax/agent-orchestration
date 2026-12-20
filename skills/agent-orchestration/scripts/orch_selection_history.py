@@ -27,7 +27,7 @@ _FIELDS = {
     "quota-sample": None,
 }
 # Bump when parsing, summarization, or the cached entry layout changes.
-_SUMMARY_FORMAT = 17
+_SUMMARY_FORMAT = 18
 BACKLOG_EVENTS = ("friction", "failure", "complete", "select", "filing", "retro-upstream", "review-round", "review-cap",
                   "escalate", "gate", "dispatch", "dispatch-exempt", "dispatch-hold")
 _BACKLOG_BYTES = tuple(f'"{event}"'.encode("ascii") for event in BACKLOG_EVENTS)
@@ -35,28 +35,42 @@ _ANCHOR_BYTES = 4096
 _VERIFY_EVERY_READS = 32
 _VERIFY_MAX_AGE_NS = 24 * 60 * 60 * 10**9
 _EVENT_BYTES = tuple(f'"{event}"'.encode("ascii") for event in _FIELDS)
+_SHADOW_EXTRA_BYTES = (
+    b'"implementation"', b'"identity-correction"', b'"self-review"', b'"select-floor"',
+    b'"merge-review-chain"', b'"dispatch"', b'"dispatch-hold"', b'"dispatch-exempt"', b'"scope"', b'"plan"',
+)
+_PARSED_EVENT_BYTES = _EVENT_BYTES + _SHADOW_EXTRA_BYTES
+_SHADOW_SKIP_EVENTS = ("gate", "usage", "quota-sample")
 
 
-def _parsed_rows(stream, pending=None, *, include_usage=False):
+def _parsed_rows(stream, pending=None, *, include_usage=False, positions=None):
     for line in stream:
         if pending is not None and not line.endswith(b"\n"):
             pending.append(line)
             break
         # Validate UTF-8 even on skipped rows so malformed files can use the legacy reader.
         text = None if line.isascii() else line.decode("utf-8")
-        if (b"\\u" not in line and not (include_usage and b'"run_key"' in line and b'"usage"' in line)
-                and not any(event in line for event in _EVENT_BYTES)):
-            continue
         # Binary iteration keeps CRLF intact and can also contain legacy CR-separated rows.
         if b"\r" in line:
             lines = (text if text is not None else line.decode("ascii")).split("\r")
         else:
             lines = (text if text is not None else line,)
+        if (b"\\u" not in line and not (include_usage and b'"run_key"' in line and b'"usage"' in line)
+                and not any(event in line for event in _PARSED_EVENT_BYTES)):
+            if positions is not None:
+                positions[0] += len(lines)
+            continue
         for raw in lines:
+            pos = positions[0] if positions is not None else None
+            if positions is not None:
+                positions[0] += 1
             try:
-                yield json.loads(raw)
+                row = json.loads(raw)
             except (ValueError, RecursionError):
                 continue
+            if positions is not None:
+                positions[1] = pos
+            yield row
 
 
 def _is_ranking_event(event):
@@ -110,6 +124,7 @@ def _latest_usage(entries, key, observation):
 class _LedgerSummary:
     def __init__(self, usage_until, backlog=False):
         self.rows = []
+        self.shadow_rows = []
         self.backlog = backlog
         self.line_count = 0
         self.segments = []
@@ -117,7 +132,11 @@ class _LedgerSummary:
         self.usage = {} if usage_until is not None else None
         self.next_usage = None
 
-    def add(self, core, row):
+    def add(self, core, row, *, pos=None):
+        if not self.backlog and self.usage is None and isinstance(row, dict):
+            ev = row.get("event")
+            if ev not in _SHADOW_SKIP_EVENTS and row.get("component") != core._ledger.SKILL_COMPONENT:
+                self.shadow_rows.append((self.line_count if pos is None else pos, row))
         if self.usage is not None and isinstance(row, dict) and row.get("event") == "usage":
             self.add_usage(core, row)
         elif (compact := _compact(core, row)) is not None:
@@ -146,6 +165,9 @@ class _LedgerSummary:
             self.rows.extend((self.line_count + pos, row) for pos, row in entry["rows"])
             self.line_count += entry["line_count"]
         else:
+            if self.usage is None and "shadow_rows" in entry:
+                self.shadow_rows.extend((self.line_count + pos, row) for pos, row in entry["shadow_rows"])
+                self.line_count += entry.get("line_count", 0)
             self.rows.extend(entry["rows"])
         self.segments.append((len(entry["rows"]), entry.get("evidence_digest")))
         if self.usage is not None:
@@ -159,6 +181,8 @@ class _LedgerSummary:
         if self.backlog:
             fields["line_count"] = self.line_count
         elif self.usage is None:
+            fields["line_count"] = self.line_count
+            fields["shadow_rows"] = self.shadow_rows
             fields["evidence_digest"] = resumed_digest or sha256(json.dumps(self.rows, separators=(",", ":")).encode()).hexdigest()
         else:
             fields.update(usage=self.usage, next_usage=self.next_usage)
@@ -189,8 +213,10 @@ def _summarize(core, stream, summary, *, pending=None):
     """Keep only the evidence requested by the active reader."""
     if summary.backlog:
         return _summarize_backlog(stream, summary, pending)
-    for row in _parsed_rows(stream, pending, include_usage=summary.usage is not None):
-        summary.add(core, row)
+    positions = [summary.line_count, summary.line_count]
+    for row in _parsed_rows(stream, pending, include_usage=summary.usage is not None, positions=positions):
+        summary.add(core, row, pos=positions[1])
+    summary.line_count = positions[0]
 
 
 def _cache_version(core, *, backlog=False):
@@ -239,7 +265,13 @@ def _valid_cached_entry(entry, include_usage, backlog=False):
     if not isinstance(rows, list) or not all(isinstance(row, dict) and _is_ranking_event(row.get("event")) for row in rows):
         return False
     if not include_usage:
-        return True
+        count = entry.get("line_count")
+        shadow = entry.get("shadow_rows")
+        return (
+            type(count) is int and count >= 0 and isinstance(shadow, list)
+            and all(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int
+                    and 0 <= pair[0] < count and isinstance(pair[1], dict) for pair in shadow)
+        )
     usage = entry.get("usage")
     next_usage = entry.get("next_usage")
     return (
@@ -336,7 +368,10 @@ def _active_summary(core, stream, previous, summary):
             _summarize(core, pending, summary)
         return previous
 
-    unchanged = offset is not None and len(segment.rows) == len(previous["rows"])
+    unchanged = (
+        offset is not None and len(segment.rows) == len(previous["rows"])
+        and len(segment.shadow_rows) == len(previous.get("shadow_rows", ()))
+    )
     entry = {
         "identity": identity,
         "offset": next_offset,
@@ -365,25 +400,36 @@ class _RankingRows(list):
         segments = summary.segments
         self.fingerprint = (tuple(digest for count, digest in segments if count)
                             if segments and len(self) == sum(count for count, _ in segments) else None)
+        self.shadow_rows = tuple(summary.shadow_rows)
 
 
 def _ledger_read_result(core, rows, summary, since, usage, *, legacy=False, path=None):
+    shadow_rows = None
     if legacy:
+        captured = []
+
         def compact_rows():
             for pos, row in rows:
+                if (usage is None and isinstance(row, dict)
+                        and row.get("event") not in _SHADOW_SKIP_EVENTS
+                        and row.get("component") != core._ledger.SKILL_COMPONENT):
+                    captured.append((pos, row))
                 if summary.usage is not None and row.get("event") == "usage":
                     summary.add_usage(core, row)
                 elif (compact := _compact(core, row)) is not None:
                     yield pos, _restore_projection(core, compact)
+
         rows = _within_window(core, compact_rows(), since)
+        shadow_rows = tuple(captured)
     else:
         rows = ((pos, _restore_projection(core, row) if "_source_digest" in row else row) for pos, row in rows)
         rows = _RankingRows(rows, summary) if since is None and usage is None else _within_window(core, rows, since)
+        shadow_rows = getattr(rows, "shadow_rows", None)
     if usage is not None:
         usage.update(summary.usage)
     if path is not None and since is None and usage is None and (change := core._refs.current_change()) and change.admission:
         router = core._sibling_module("orch_identity_shadow_router")
-        router.configure_context(core, cached_rows=rows, ledger_path=path)
+        router.configure_context(core, shadow_rows=shadow_rows, ledger_path=path)
         router._record_reader(router._state(change), "selection_history")
     return rows
 

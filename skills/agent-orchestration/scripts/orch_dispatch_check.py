@@ -429,6 +429,10 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
     if run is not None:
         receipts.require_worker_run(core, run)
     if worker and bound.get("worker") not in (None, worker):
+        core._sibling_module("orch_identity_shadow_router").observe_selection_receipt_bind(
+            core, path=path, receipt=receipt, ref=ref, run=run or bound.get("worker_run"),
+            worker=worker, result="mismatch", prior=bound, active_allow=False,
+        )
         raise ValueError("use the worker and turn already bound to this selection receipt")
     check = _check_dispatch(
         core=core, a=a, ap=ap, assets=assets, now=now, harness=harness,
@@ -438,6 +442,10 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
     if check[0] != "mismatch":
         receipts.require_worker_run(core, turn)
     if bound and not core._runs.replays(bound, "worker_run", turn, core._ledger.backend(path).iter_decisions()):
+        core._sibling_module("orch_identity_shadow_router").observe_selection_receipt_bind(
+            core, path=path, receipt=receipt, ref=ref, run=turn, worker=worker or bound.get("worker"),
+            result=check[0], prior=bound, active_allow=False,
+        )
         raise ValueError(f"use an observation for the recorded worker and run with --worker-run={bound['worker_run']}")
     if bound and not bound.get("exact_run"):
         check[-1]["binding"]["legacy_replay"] = True

@@ -181,17 +181,20 @@ def lookup(core, selection, assets, path, now):
         raise ValueError("pass the run ID printed by select with --selection")
     rows = _rows(core, path, selection)
     receipts = [row for row in rows if row.get("event") == "select-receipt"]
+    receipt = receipts[0] if len(receipts) == 1 else None
+    valid = receipt is not None and _valid_receipt(core, receipt)
+    bound = next((row for row in rows if row.get("event") == "select" and "worker_run" in row), None) if valid else None
+    stale = bool(valid and not bound and _stale(core, receipt, now, _ttl(core, assets)))
+    core._sibling_module("orch_identity_shadow_router").observe_selection_receipt_lookup(
+        core, path=path, selection=selection, receipts=receipts, receipt=receipt,
+        bound=bound, valid=valid, stale=stale, active_allow=(len(receipts) == 1 and valid and not stale),
+    )
     if len(receipts) != 1:
         raise ValueError("run orch.py ledger-check for missing or duplicate receipts, then rerun select with a fresh --run-id")
-    receipt = receipts[0]
-    if not _valid_receipt(core, receipt):
+    if not valid:
         raise ValueError("run orch.py ledger-check to inspect the invalid receipt; rerun select with a fresh --run-id")
-    bound = next((row for row in rows if row.get("event") == "select" and "worker_run" in row), None)
-    if not bound and _stale(core, receipt, now, _ttl(core, assets)):
+    if stale:
         raise ValueError("receipt expired or dated in the future; rerun select with a fresh --run-id")
-    core._sibling_module("orch_identity_shadow_router").observe_decision(
-        core, "selection_receipts", active_allow=True, path=path, repo=receipt.get("repo"), ref=receipt.get("ref"),
-    )
     return receipt, bound
 
 
@@ -241,7 +244,15 @@ def require_worker_run(core, run):
 
 def bind(core, path, receipt, ref, now, check, *, companion=None):
     result, _, _, _, inputs = check
+    router = core._sibling_module("orch_identity_shadow_router")
+    binding = inputs.get("binding") if isinstance(inputs, dict) else None
     if result == "mismatch":
+        router.observe_selection_receipt_bind(
+            core, path=path, receipt=receipt, ref=ref,
+            run=binding.get("run") if isinstance(binding, dict) else None,
+            worker=binding.get("worker") if isinstance(binding, dict) else None,
+            result=result, active_allow=False,
+        )
         return
     run, worker, executed = (inputs["binding"][field] for field in ("run", "worker", "executed"))
     verified = result == "ok"
@@ -264,12 +275,22 @@ def bind(core, path, receipt, ref, now, check, *, companion=None):
         row["worker"] = worker
     if executed is not None:
         row["executed_model"] = executed
+    router.observe_selection_receipt_bind(
+        core, path=path, receipt=receipt, ref=ref, run=run, worker=worker, result=result, active_allow=True, pre_append=True,
+    )
     if core._append_ledger(path, row, ("event", "run_id"), companion=companion):
         return
     prior = next((item for item in _rows(core, path, row["run_id"]) if item.get("event") == "select"), {})
-    if (companion or not core._runs.replays(prior, "worker_run", run, core._ledger.backend(path).iter_decisions())
-            or prior.get("ref") != row.get("ref")
-            or prior.get("worker") and row.get("worker") and prior["worker"] != row["worker"]):
+    conflict = bool(
+        companion or not core._runs.replays(prior, "worker_run", run, core._ledger.backend(path).iter_decisions())
+        or prior.get("ref") != row.get("ref")
+        or prior.get("worker") and row.get("worker") and prior["worker"] != row["worker"]
+    )
+    router.observe_selection_receipt_bind(
+        core, path=path, receipt=receipt, ref=ref, run=run, worker=worker, result=result,
+        prior=prior, active_allow=not conflict,
+    )
+    if conflict:
         raise ValueError("receipt already bound; rerun select with a fresh --run-id for a different worker turn")
 
 

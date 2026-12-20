@@ -124,6 +124,7 @@ class _Gate:
         self.inputs = None
         self.retry_after = None
         self.grants = {}
+        self.last_reason = None
 
     def _key(self):
         assets = self.assets
@@ -178,6 +179,7 @@ class _Gate:
         return "resolved-unchanged" if fingerprint == previous["inputs"] else "resolved-changed"
 
     def hold(self, reason, action=None, *, followups=()):
+        self.last_reason = reason
         detail = (action.removeprefix("hold landing; ").split("; rerun with ", 1)[0]
                   if action and self.gate.startswith("land-check") and reason in ("preflight", "receipt-or-forge") else None)
         self._record(reason, followups, detail=detail)
@@ -186,6 +188,7 @@ class _Gate:
         return 3
 
     def passed(self, *, manual=None):
+        self.last_reason = None
         self._record(None, manual=manual)
 
 

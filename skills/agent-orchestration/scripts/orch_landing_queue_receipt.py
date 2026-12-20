@@ -79,9 +79,6 @@ def _recover_queue_status(core, a, current, confirmation):
 
 
 def queue_with_executable(core, a, current, live, saved, decision, attestation):
-    core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
-        core, a, reader="queue_receipt", current=current, recheck_live=live, active_allow=True,
-    )
     module = core._sibling_module("orch_landing")
     receipt = os.path.realpath(os.path.expanduser(a.receipt))
     attempt = _attempt_path(a, current)
@@ -90,7 +87,12 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation):
     followup = "run the status command above"
     with core._file_lock(attempt + ".lock"):
         latest = core._read_json(receipt)
-        if not isinstance(latest, dict) or dict(latest, base_tip=current["base"]) != saved:
+        valid_latest = isinstance(latest, dict) and dict(latest, base_tip=current["base"]) == saved
+        observed_cur = dict(latest, base=latest.get("base_tip", current["base"])) if isinstance(latest, dict) else current
+        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+            core, a, reader="queue_receipt", current=observed_cur, recheck_live=live, active_allow=valid_latest,
+        )
+        if not valid_latest:
             raise module.LandingRetry("landing receipt changed before execution")
         if os.path.exists(attempt):
             status, manual = _recover_queue_status(core, a, current, confirmation)
@@ -141,12 +143,15 @@ def queue_status(core, a):
                            for key in ("head", "base_tip"))):
             raise ValueError("pass the queue receipt for this item with --receipt FILE")
         state = dict(saved, base=saved["base_tip"])
-        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
-            core, a, reader="queue_receipt", current=state, active_allow=True,
-        )
         outstanding = a.adapter != "github" and os.path.exists(_attempt_path(a, state))
         result = core._landing_forge_call(a, "status", state)
         status = result.get("status") if isinstance(result, dict) else None
+        observed_state = dict(state, status=status) if isinstance(status, str) else dict(state)
+        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+            core, a, reader="queue_receipt", current=observed_state,
+            recheck_live=result if isinstance(result, dict) else None,
+            active_allow=(status in ("merged", "pending")),
+        )
         if outstanding and not _reported_queue_status(core, state, result):
             raise ValueError("queue outcome unknown for the reviewed range")
         checks_error = result.get("checks_error") if a.adapter == "github" else None
