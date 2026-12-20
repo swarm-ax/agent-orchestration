@@ -1,4 +1,4 @@
 ---
 bump: patch
 ---
-- Skip advisory gate replay for skill and changelog edits, and replay gate stories in a bounded process pool.
+- Skip advisory gate replay for release metadata and suite weight edits, and replay gate stories in a bounded process pool.

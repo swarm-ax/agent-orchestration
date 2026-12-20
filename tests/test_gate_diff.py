@@ -58,12 +58,9 @@ class GateDiff(unittest.TestCase):
 
             write(str(Path("engine", "src/sample.ts")))
             write("docs/design.md")
-            write(f"{gates.SKILL}/SKILL.md")
-            write(f"{gates.SKILL}/references/changelog.md")
             write(".claude-plugin/plugin.json")
             write("tools/suite-weights.json")
             gates.git(root, "add", "engine")
-            gates.git(root, "add", str(gates.SKILL / "SKILL.md"))
             gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                       "commit", "-qm", "Engine")
             with (patch.object(repo_checks, "run_checks", return_value=repo_checks.Report()),
@@ -84,6 +81,30 @@ class GateDiff(unittest.TestCase):
                     path.unlink()
                 self.assertTrue(gates.replay_needed(root, "missing-base"))
                 self.assertFalse(gates.replay_needed(root, base))
+
+    def test_runtime_documents_require_replay(self):
+        initial = {
+            gates.SKILL / "SKILL.md": '---\nmetadata:\n  version: "0.129.0"\n---\n',
+            gates.SKILL / "references/changelog.md": "## 0.129.0\n\n- Initial release notes.\n",
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            gates.git(root, "init", "-q")
+            for path, content in initial.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(content)
+            gates.git(root, "add", ".")
+            gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                      "commit", "-qm", "Base")
+            for path, content in initial.items():
+                with self.subTest(path=path):
+                    (root / path).write_text(content.replace("0.129.0", "100.0.0"))
+                    try:
+                        self.assertTrue(gates.replay_needed(root, "HEAD"))
+                        gates.git(root, "add", str(path))
+                        self.assertTrue(gates.replay_needed(root, "HEAD"))
+                    finally:
+                        gates.git(root, "restore", "--source=HEAD", "--staged", "--worktree", str(path))
 
     def test_replay_covers_all_local_transitive_imports(self):
         tracked = gates.git(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",

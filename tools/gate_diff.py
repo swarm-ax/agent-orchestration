@@ -21,8 +21,7 @@ from .repo_golden import action_parts
 
 STORIES = Path("tests/fixtures/gate-stories")
 SKILL = Path(behaviour.SKILL_PATH)
-RELEASE_FILES = {f"{SKILL.as_posix()}/SKILL.md", f"{SKILL.as_posix()}/references/changelog.md",
-                 ".claude-plugin/plugin.json", "tools/suite-weights.json"}
+RELEASE_METADATA = {".claude-plugin/plugin.json", "tools/suite-weights.json"}
 REVIEWER = "pool-b:engine-b@high"
 AVAILABLE = "pool-a:engine-a,pool-b:engine-b"
 NON_UTF8_PATH = b"bad-\xff"
@@ -39,7 +38,7 @@ def git(root, *args):
 
 def replay_path(path):
     """Replay for known inputs and unknown paths. Isolated archives omit the engine."""
-    return not (path in RELEASE_FILES or path == "README.md" or path.startswith("engine/")
+    return not (path in RELEASE_METADATA or path == "README.md" or path.startswith("engine/")
                 or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 
