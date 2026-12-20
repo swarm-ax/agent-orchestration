@@ -728,6 +728,8 @@ def landing_recovery(core, a, preflight, policy, entries):
         observed = (core._review_commit(root, a.base or ""), core._review_commit(root, a.head or ""))
         if last.get("candidate_sha256") and all(observed):
             last, = core._sibling_module("orch_review_candidate").bind_candidate(core, root, [last], *observed)
+        elif last.get("candidate_manifest_sha256") and all(observed):
+            last, = core._sibling_module("orch_review_manifest").bind_manifest(core, root, [last], *observed)
         run = core._runs.key(last.get("run_id"))
         if (decision or budget.count != limit or not run or last.get("result") != "clean"
                 or last.get("dirty") is not False or last.get("delta_from") or core._has_range_diff(last)

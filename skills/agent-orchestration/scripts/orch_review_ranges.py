@@ -57,7 +57,7 @@ def _review_range(core, a, repo_dir, result=None, counts=None):
 def ready_reviews(rows, accepted):
     """Keep original receipt fields and identity for family and attestation checks."""
     for n, review in accepted:
-        if review.get("candidate_sha256"):
+        if review.get("candidate_sha256") or review.get("_manifest_bound"):
             rows[n - 1] = dict(rows[n - 1], head=review["head"], dirty=False)
     return [rows[n - 1] for n, _ in accepted]
 
@@ -327,6 +327,8 @@ def _landing_review(core, a, repo_dir, rows, options, *, allow_empty=False, loca
         if action := candidate.pending_action(core, a, repo_dir, rows, base, head):
             raise ValueError(action)
         rows = candidate.bind_candidate(core, repo_dir, rows, base, head)
+    if any("candidate_manifest_sha256" in row for row in rows):
+        rows = core._sibling_module("orch_review_manifest").bind_manifest(core, repo_dir, rows, base, head)
     return _review_target(
         core, a, repo_dir, list(enumerate(rows, 1)), options, base, head, rebase_errors=rebase_errors,
         repo=repo, ref=ref, fixed_repo=fixed_repo, local_tip=local_tip, local_remote=local_remote,
@@ -574,7 +576,10 @@ def _landing_stale_review(core, a, repo_dir, numbered, options, rebase_errors, r
     candidate = any(row.get("candidate_sha256") for _, row in bound)
     review_repo = None if candidate and not core._typed_process_field("Repo-name", repo) else repo
     same_base = [row for n, row in reversed(bound) if n not in rebase_errors and row["base"] == base
-                 and row.get("dirty") is False and core._review_commit(repo_dir, row.get("head"))]
+                 and row.get("dirty") is False and core._review_commit(repo_dir, row.get("head"))
+                 and core._review_deltas._has_full_coverage(
+                     bound, base, row["head"], errors=rebase_errors, verified_range_diffs=True,
+                 )]
     # Prefer the current branch's evidence. An amended head can still be reviewed against the previous tree.
     prior = next((row for row in same_base
                   if core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", row["head"], head)[0] == 0),

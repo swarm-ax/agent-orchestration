@@ -1,0 +1,48 @@
+{
+  "topology": {
+    "merge_base": "B",
+    "head": "H",
+    "target": "refs/remotes/origin/main"
+  },
+  "ref": "EX-936-byte",
+  "events": [
+    {
+      "event": "report",
+      "run": "r1",
+      "result": "clean",
+      "worktree": [
+        {"write": "index.txt", "content": "reviewed dirty\n"}
+      ],
+      "expect": {
+        "rc": 0,
+        "mode": "full, dirty tree",
+        "result": "clean"
+      }
+    },
+    {
+      "event": "commit",
+      "head": "H1",
+      "stage_all": true,
+      "worktree": [
+        {"write": "index.txt", "content": "reviewed dirtz\n"}
+      ],
+      "expect": {
+        "rc": 0,
+        "action": "ok"
+      }
+    },
+    {
+      "event": "land-check",
+      "messages": [
+        "manifest not applied: committed tree differs from the reviewed working tree"
+      ],
+      "expect": {
+        "rc": 3,
+        "action": "hold landing",
+        "messages": [
+          "manifest not applied: committed tree differs from the reviewed working tree"
+        ]
+      }
+    }
+  ]
+}

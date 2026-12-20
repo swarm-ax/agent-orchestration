@@ -150,6 +150,9 @@ def _review_row_shape(core, row):
 
     if "unexecuted" in row and not core._sibling_module("orch_review_report").valid_unexecuted(row["unexecuted"]):
         return False
+    if ("candidate_manifest_sha256" in row
+            and not core._sibling_module("orch_review_manifest").valid_digest(row["candidate_manifest_sha256"])):
+        return False
     resolves = row.get("resolves", [])
     if not isinstance(resolves, list) or not all(isinstance(run, str) and core._runs.key(run) for run in resolves):
         return False
@@ -312,9 +315,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                 raise ValueError(f"implementer run {run_id} cannot record --resolves; "
                                  f"request an independent review and record with {retry(effective, explicit)}")
             delta = effective.get("delta_from")
-            if delta and not _has_range_diff(effective) and not any(
-                row.get("base") == effective["base"] and row.get("head") == delta and row.get("dirty") is False
-                for row in earlier
+            if delta and not _has_range_diff(effective) and not core._review_deltas._has_full_coverage(
+                list(enumerate(earlier, 1)), effective["base"], delta,
             ):
                 raise ValueError(f"record the review of {delta} first with clean-tree evidence on this base, "
                                  "or record a full review with "
@@ -351,6 +353,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                 core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
                 aliases, implementer_runs, command_args, retry, requested,
             )
+            if not previous and effective.get("dirty") is True:
+                core._sibling_module("orch_review_manifest").attach_manifest(core, repo_dir, effective)
             reporting = core._sibling_module("orch_review_identity_reporting")
             failed_checks, ci_fixes = reporting._record_review_ci(core, command_args, effective, ci_lines.append)
             if explicit:
@@ -474,7 +478,7 @@ def _text_review_range(core, a, repo_dir, repo, ref, path, aliases, command):
     inputs.print_review_base(base, resolved)
     base = resolved
     rows = _review_rows(core, path, repo, ref, aliases=aliases, strict=True, validate=True)
-    if not any(row.get("base") == base and row.get("head") == prior and row.get("dirty") is False for row in rows):
+    if not core._review_deltas._has_full_coverage(list(enumerate(rows, 1)), base, prior):
         retry = core._review_fix_command(a, repo_dir, repo, ref, base, head)
         raise ValueError(f"no prior review row for {base}..{prior} on {ref}; review the full range and run {retry}")
     return base, head, prior
