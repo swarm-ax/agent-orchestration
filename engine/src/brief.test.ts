@@ -364,3 +364,49 @@ void test("checkBrief accepts both old and new section orders", () => {
   const oldOrder = [...blocks].reverse().join("\n\n") + "\n";
   assert.deepEqual(checkBrief(oldOrder, "implementer"), []);
 });
+
+void test("reviewer Zone A includes reachability bar and stays byte-identical across adjudicated lists", () => {
+  const zoneA = (text: string) => {
+    const start = text.indexOf("\nIF BLOCKED:");
+    assert.ok(start > 0);
+    const end = text.indexOf("\n\n", start);
+    return text.slice(0, end === -1 ? text.length : end);
+  };
+  const omitted = compileBrief({ ...fixture, role: "reviewer", review }).brief;
+  const empty = compileBrief({ ...fixture, role: "reviewer", review, adjudicated: [] }).brief;
+  const blank = compileBrief({ ...fixture, role: "reviewer", review, adjudicated: ["   "] }).brief;
+  const populated = compileBrief({
+    ...fixture,
+    role: "reviewer",
+    review,
+    adjudicated: ["F1: accepted-risk (synthetic fault injection)"],
+  }).brief;
+  const other = compileBrief({
+    ...fixture,
+    role: "reviewer",
+    review,
+    adjudicated: ["F2: follow-up (style nit)", "F3: accepted-risk (impossible input)"],
+  }).brief;
+
+  assert.ok(zoneA(omitted).includes("REACHABILITY BAR:"));
+  assert.ok(zoneA(omitted).includes("(real|ci)"));
+  assert.ok(zoneA(omitted).includes("(contrived)"));
+  assert.equal(zoneA(omitted), zoneA(populated));
+  assert.equal(zoneA(omitted), zoneA(other));
+
+  assert.ok(!omitted.includes("ADJUDICATED (DO NOT RE-LITIGATE):"));
+  assert.ok(!empty.includes("ADJUDICATED (DO NOT RE-LITIGATE):"));
+  assert.ok(!blank.includes("ADJUDICATED (DO NOT RE-LITIGATE):"));
+  assert.equal(omitted, empty);
+  assert.equal(omitted, blank);
+
+  assert.ok(
+    populated.includes(
+      "ADJUDICATED (DO NOT RE-LITIGATE):\n- F1: accepted-risk (synthetic fault injection)",
+    ),
+  );
+  assert.ok(populated.indexOf("VERDICT:") < populated.indexOf("ADJUDICATED (DO NOT RE-LITIGATE):"));
+
+  const impl = compileBrief({ ...fixture, role: "implementer" }).brief;
+  assert.ok(!impl.includes("REACHABILITY BAR:"));
+});
