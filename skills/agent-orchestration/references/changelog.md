@@ -1,5 +1,9 @@
 # Orchestrator changelog
 
+## 0.123.1
+
+- Use one decision for selection, dispatch verification, landing and review plans. Isolate reminder failures and suggest counterexample tests after findings or regressions.
+
 ## 0.123.0
 
 - Store review adjudications and incremental reviewer calibration and orchestrator audit rollups in the WAL state store.
