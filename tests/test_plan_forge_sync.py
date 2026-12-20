@@ -115,6 +115,24 @@ class PlanItems(PlanItemsFixture, unittest.TestCase):
         self.run_orch("item", self.plan, "Review pending", "--ref", "#45", "--state", "running, waiting for review")
         self.assertIn("1 lagging", self.run_orch("item", "sync", self.plan, env=env))
 
+    def test_sync_receipt_omits_tracker_observations_for_done_batch(self):
+        env, calls = self.fake_forge({"demo/app": {
+            31: {"issueState": "CLOSED"}, 32: {"issueState": "OPEN"}, 33: {"issueState": "OPEN"},
+        }})
+        self.plan.write_text("Repo: demo/app\n" + HEADER, encoding="utf-8")
+        self.run_orch("item", self.plan, "Export batch", "--ref", "#31 #32", "--state", "done")
+        self.run_orch("item", self.plan, "Follow-up", "--new", "--ref", "#33")
+
+        output = self.run_orch("item", "sync", self.plan, "--receipt", env=env)
+
+        receipt = json.loads(next(line.removeprefix("plan receipt: ") for line in output.splitlines()
+                                  if line.startswith("plan receipt: ")))
+        self.assertEqual(receipt["items"][0]["ref"], "#31 #32")
+        self.assertFalse(receipt["incomplete"])
+        self.assertEqual(len(receipt["observations"]), 1)
+        self.assertEqual(receipt["observations"][0][:2], ["demo/app", 33])
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["demo/app", [33]]])
+
     def test_sync_leaves_unrecognized_states_untouched(self):
         env, calls = self.fake_forge({"demo/app": {
             45: {"pullState": "MERGED"}, 46: {"pullState": "CLOSED"}, 47: {"pullState": "MERGED"},
