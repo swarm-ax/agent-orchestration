@@ -66,8 +66,11 @@ function blocker(rule: string, message: string): SieveFinding {
   return { rule, message, severity: "blocker" };
 }
 
-const jsToken = pythonRegex(String.raw`/(?:/.*|\*)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|` + "`");
-const pythonToken = pythonRegex(String.raw`#.*|"""|'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`);
+const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
+const regexPrefix = pythonRegex(
+  String.raw`(?:^|[=(\[{:;,!?&|~^%*/<>+\-]|\b(?:return|throw|yield|case))\s*$`,
+);
+const contextDelimiter = pythonRegex("^(`|\x22{3}|''')\\s*[;,)]*$");
 const suppression = pythonRegex(String.raw`(?:^|\s)review-sieve: allow-debug(?:\s|$)`);
 const debugPatterns = [
   { name: "debugger;", pattern: pythonRegex(String.raw`(?<![\w$.])debugger\s*;`) },
@@ -76,49 +79,114 @@ const debugPatterns = [
   { name: "console.log(", pattern: pythonRegex(String.raw`(?<![\w$.])console\.log\s*\(`) },
 ];
 
+type LexFrame = { delimiter: string } | { braces: number };
+
+function literalStep(text: string, offset: number, delimiter: string, frames: LexFrame[]): number {
+  if (delimiter !== "*/" && text[offset] === "\\") return 2;
+  if (text.startsWith(delimiter, offset)) {
+    frames.pop();
+    return delimiter.length;
+  }
+  if (delimiter === "`" && text.startsWith("${", offset)) {
+    frames.push({ braces: 1 });
+    return 2;
+  }
+  return 1;
+}
+
+function quoteAt(text: string, offset: number, python: boolean): string | undefined {
+  const char = text[offset];
+  if (char === "`" && !python) return char;
+  if (char !== '"' && char !== "'") return undefined;
+  const triple = char.repeat(3);
+  return python && text.startsWith(triple, offset) ? triple : char;
+}
+
+function adjustBraces(
+  frame: { braces: number } | undefined,
+  char: string,
+  frames: LexFrame[],
+): string {
+  if (!frame) return char;
+  if (char === "{") frame.braces++;
+  if (char === "}") {
+    frame.braces--;
+    if (frame.braces === 0) {
+      frames.pop();
+      return " ";
+    }
+  }
+  return char;
+}
+
+function regexLength(text: string, offset: number, code: string): number {
+  if (!regexPrefix.test(code)) return 0;
+  return regexLiteral.exec(text.slice(offset))?.[0].length ?? 0;
+}
+
 function stripNonCode(
   text: string,
   python: boolean,
-  state: { end: string },
+  frames: LexFrame[],
 ): { code: string; allowed: boolean } {
-  const tokens = python ? pythonToken : jsToken;
-  let offset = 0;
   let code = "";
-  for (;;) {
-    if (state.end) {
-      const end = text.indexOf(state.end, offset);
-      if (end < 0) break;
-      offset = end + state.end.length;
-      state.end = "";
-      code += " ";
-    }
-    const match = tokens.exec(text.slice(offset));
-    if (!match) return { code: code + text.slice(offset), allowed: false };
-    const token = match[0];
-    const start = offset + match.index;
-    code += text.slice(offset, start);
-    offset = start + token.length;
-    if (token.startsWith("//") || token.startsWith("#")) {
-      return { code, allowed: suppression.test(token.slice(python ? 1 : 2)) };
-    }
-    if (token === "/*") {
-      state.end = "*/";
+  let offset = 0;
+  while (offset < text.length) {
+    const frame = frames.at(-1);
+    if (frame && "delimiter" in frame) {
+      const before = frames.length;
+      offset += literalStep(text, offset, frame.delimiter, frames);
+      if (frames.length !== before) code += frames.length > before ? " {" : " ";
       continue;
     }
-    code += '"';
-    if (token === "`" || token === '"""' || token === "'''") state.end = token;
+
+    const char = text.charAt(offset);
+    if (python ? char === "#" : text.startsWith("//", offset)) {
+      return { code, allowed: suppression.test(text.slice(offset + (python ? 1 : 2))) };
+    }
+    if (!python && text.startsWith("/*", offset)) {
+      frames.push({ delimiter: "*/" });
+      code += " ";
+      offset += 2;
+      continue;
+    }
+    const quote = quoteAt(text, offset, python);
+    if (quote !== undefined) {
+      frames.push({ delimiter: quote });
+      code += '"';
+      offset += quote.length;
+      continue;
+    }
+    if (!python && char === "/") {
+      const length = regexLength(text, offset, code);
+      if (length > 0) {
+        code += '"';
+        offset += length;
+        continue;
+      }
+    }
+    code += adjustBraces(frame, char, frames);
+    offset++;
+  }
+  const last = frames.at(-1);
+  if (last && "delimiter" in last && (last.delimiter === '"' || last.delimiter === "'")) {
+    frames.pop();
   }
   return { code, allowed: false };
 }
 
 function debugFindings(file: string, lines: readonly ReviewLine[]): SieveFinding[] {
   const findings: SieveFinding[] = [];
-  const state = { end: "" };
+  const frames: LexFrame[] = [];
   const python = file.endsWith(".py") || file.endsWith(".pyi");
   const cli = cliPath.test(file);
   for (const line of lines) {
     if (line.kind === "delete") continue;
-    const { code, allowed } = stripNonCode(line.text, python, state);
+    // An isolated delimiter can close a string that began before the hunk.
+    if (line.kind === "context" && frames.length === 0 && contextDelimiter.test(line.text.trim())) {
+      continue;
+    }
+    const { code, allowed } = stripNonCode(line.text, python, frames);
     if (line.kind !== "add" || allowed) continue;
     for (const { name, pattern } of debugPatterns) {
       if ((name !== "console.log(" || !cli) && pattern.test(code)) {

@@ -5,6 +5,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { reviewPathKind, type ReviewDiff, type ReviewFile } from "./sieve.ts";
 
 export interface PackInput extends ReviewDiff {
+  /** Repository-relative globs with *, ?, and whole-segment **. Dots are ordinary characters. */
   highRiskGlobs?: readonly string[];
   rangeDiffLines?: readonly string[];
   /** Map the old, displayed range-diff SHA to a finding label. */
@@ -85,6 +86,45 @@ const verdictTemplate = [
   "ITEMS: F1:<class>:<real|ci|contrived> ...",
 ].join("\n");
 
+function matchWithStar(
+  value: readonly string[],
+  pattern: readonly string[],
+  star: string,
+  matches: (value: string, pattern: string) => boolean,
+): boolean {
+  let part = 0;
+  let token = 0;
+  let starToken = -1;
+  let starEnd = 0;
+  while (part < value.length) {
+    const candidate = value[part];
+    const expected = pattern[token];
+    if (expected === star) {
+      starToken = token++;
+      starEnd = part;
+    } else if (candidate !== undefined && expected !== undefined && matches(candidate, expected)) {
+      part++;
+      token++;
+    } else if (starToken >= 0) {
+      token = starToken + 1;
+      part = ++starEnd;
+    } else {
+      return false;
+    }
+  }
+  return pattern.slice(token).every((expected) => expected === star);
+}
+
+function matchSegment(value: string, pattern: string): boolean {
+  if (!pattern.includes("*") && !pattern.includes("?")) return value === pattern;
+  return matchWithStar(
+    Array.from(value),
+    Array.from(pattern),
+    "*",
+    (char, expected) => expected === "?" || char === expected,
+  );
+}
+
 function isHighRisk(path: string, globs: readonly string[]): boolean {
   const parts = path.split("/");
   return (
@@ -92,7 +132,7 @@ function isHighRisk(path: string, globs: readonly string[]): boolean {
     path === "tools/pinned-rules.json" ||
     parts.includes("auth") ||
     parts.includes("security") ||
-    globs.some((glob) => posix.matchesGlob(path, glob))
+    globs.some((glob) => matchWithStar(parts, glob.split("/"), "**", matchSegment))
   );
 }
 
@@ -243,6 +283,7 @@ function renderMarkdown(
       "Choose one verdict. Provide count by class for findings. The ITEMS line is optional.\n\n",
       ...pack.verdictTemplate.split("\n").map((line) => `    ${line}\n`),
     ]),
+    ...sectionRows("High-risk diffs", highRisk.flatMap(diffRows)),
     ...sectionRows(
       "Range-diff coverage",
       coverage.flatMap(({ marker, revision, hunks }) => [
@@ -257,7 +298,6 @@ function renderMarkdown(
           `    ${JSON.stringify(file)}:${line} ${oneLine(declaration)}\n`,
       ),
     ),
-    ...sectionRows("High-risk diffs", highRisk.flatMap(diffRows)),
     ...sectionRows(
       "Production",
       sections.production.filter((file) => !file.highRisk).flatMap(diffRows),

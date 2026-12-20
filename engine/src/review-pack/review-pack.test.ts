@@ -258,3 +258,127 @@ void test("pack truncates complete UTF-8 rows without dropping high-risk names",
   assert.ok(floor.markdown.includes(".github/workflows/build.yml"));
   assert.ok(floor.markdown.includes("Omitted "));
 });
+
+void test("sieve scans added code after closing delimiters whose starts are outside the hunk", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "worker.ts",
+        { kind: "context", line: 10, text: "  trailing template text" },
+        { kind: "context", line: 11, text: "`;" },
+        added(12, "debugger;"),
+        added(13, 'console.log("debug");'),
+      ),
+      changed(
+        "worker.py",
+        { kind: "context", line: 20, text: '    """' },
+        added(21, "    breakpoint()"),
+      ),
+      changed(
+        "other.py",
+        { kind: "context", line: 30, text: "    '''" },
+        added(31, "    pdb.set_trace()"),
+      ),
+    ],
+  });
+  assert.deepEqual(
+    result.blockers.map(({ line }) => line),
+    [12, 13, 21, 31],
+  );
+});
+
+void test("sieve respects escaped delimiters and detects debug code inside template expressions", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "worker.ts",
+        added(1, "const a = `hi \\`debugger;`;"),
+        added(2, "debugger;"),
+        added(3, 'const b = `literal \\${console.log("ignored")}`;'),
+        added(4, 'const c = `${{ nested: `${console.log("debug")}` }.nested}`;'),
+        added(5, "const d = `ends with an escaped backslash \\\\`; debugger;"),
+        added(6, "const e = `${"),
+        added(7, '  console.log("multiline")'),
+        added(8, "}`;"),
+      ),
+      changed(
+        "worker.py",
+        added(11, 'text = """hello \\""" breakpoint() world"""'),
+        added(12, "breakpoint()"),
+        added(13, "text = '''hello \\''' pdb.set_trace() world'''"),
+        added(14, "pdb.set_trace()"),
+      ),
+    ],
+  });
+  assert.deepEqual(
+    result.blockers.map(({ line }) => line),
+    [2, 4, 5, 7, 12, 14],
+  );
+});
+
+void test("sieve scans after regex character classes containing comment-like text", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "worker.ts",
+        added(1, "const left = /[/*]/; debugger;"),
+        added(2, 'const right = /[//]/; console.log("debug");'),
+        added(3, "const pattern = /debugger;/;"),
+        added(4, "const amount = a / b; debugger;"),
+      ),
+    ],
+  });
+  assert.deepEqual(
+    result.blockers.map(({ line }) => line),
+    [1, 2, 4],
+  );
+});
+
+void test("custom glob wildcards include dotfiles and dot directories and preserve rename sources", () => {
+  const paths = [
+    ".env",
+    ".config/auth.env",
+    ".github/actions/deploy/action.yml",
+    ".hidden/billing/pnpm-lock.yaml",
+    ".agents/orchestration.md",
+  ];
+  const result = buildReviewPack({
+    ...scope,
+    highRiskGlobs: ["**/*.env", "**/action.y?l", "**/billing/pnpm-lock.yaml", "*/orchestration.md"],
+    files: [
+      ...paths.map((path) => ({ path })),
+      { path: "moved.yml", previousPath: ".github/actions/setup/action.yml", similarity: 100 },
+      { path: ".hidden/pnpm-lock.yaml" },
+      { path: ".nested/deep/orchestration.md" },
+    ],
+  });
+  assert.deepEqual(
+    [...result.sections.production, ...result.sections.docs]
+      .filter(({ highRisk }) => highRisk)
+      .map(({ path }) => path),
+    [...paths.slice(0, 4), "moved.yml", paths[4]],
+  );
+  assert.deepEqual(
+    result.sections.collapsed.map(({ path }) => path),
+    [".hidden/pnpm-lock.yaml"],
+  );
+  assert.ok(result.markdown.includes('".github/actions/setup/action.yml" → "moved.yml"'));
+});
+
+void test("high-risk hunks precede coverage and skeleton when optional rows exceed budget", () => {
+  const result = buildReviewPack({
+    ...scope,
+    maxBytes: 600,
+    files: [
+      changed("security/access.ts", added(1, "checkAccess();")),
+      changed("worker.ts", added(1, "export const ready = true;")),
+    ],
+    rangeDiffLines: ["1:  15c2297 ! 1:  b51d27c Work", "    @@ " + "x".repeat(800)],
+  });
+  assert.ok(result.markdown.includes("+checkAccess();"));
+  assert.ok(!result.markdown.includes("export const ready"));
+  assert.ok(result.markdown.includes("Omitted "));
+});
