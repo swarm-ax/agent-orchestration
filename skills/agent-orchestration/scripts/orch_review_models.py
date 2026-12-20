@@ -67,15 +67,35 @@ def _match_rank(model, name):
     return None
 
 
+def _norm_matches(models, name):
+    return [
+        model for model in models
+        if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
+        and _norm(model["id"]) == name
+    ]
+
+
+def norm_ambiguous(catalog, value):
+    if not isinstance(value, str):
+        return False
+    name = value.strip().lower()
+    if not name:
+        return False
+    return len(_norm_matches((catalog or {}).get("models") or (), name)) > 1
+
+
 def resolve_review_model(catalog, value, *, accept_norm=False):
     if not isinstance(value, str):
         return None
     name = value.strip().lower()
     if not name:
         return None
+    models = (catalog or {}).get("models") or ()
+    norm_matches = _norm_matches(models, name) if accept_norm else ()
+    if accept_norm and len(norm_matches) > 1:
+        return None
     namespaced = re.split(r"[:/]", name, maxsplit=1)
     matches = {}
-    models = (catalog or {}).get("models") or ()
     for model in models:
         if not isinstance(model, dict) or not isinstance(model.get("id"), str) or not model["id"]:
             continue
@@ -90,31 +110,36 @@ def resolve_review_model(catalog, value, *, accept_norm=False):
     if matches:
         best_rank = min(matches)
         best = matches[best_rank]
-        if accept_norm and best_rank >= 2:
-            norm_matches = [
-                model for model in models
-                if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
-                and _norm(model["id"]) == name
-            ]
-            if len(norm_matches) > 1:
-                return None
-        return best[0] if len(best) == 1 else None
-    if accept_norm:
-        norm_matches = [
-            model for model in models
-            if isinstance(model, dict) and isinstance(model.get("id"), str) and model["id"]
-            and _norm(model["id"]) == name
-        ]
-        if len(norm_matches) == 1:
-            return norm_matches[0]
+        if len(best) != 1:
+            return None
+        if accept_norm and norm_matches and norm_matches[0]["id"] != best[0]["id"]:
+            return None
+        return best[0]
+    if accept_norm and len(norm_matches) == 1:
+        return norm_matches[0]
     return None
+
+
+def _is_ambiguous_fallback(catalog, name):
+    stripped = re.sub(r"\s*@\s*\S+$", "", name.strip())
+    if norm_ambiguous(catalog, stripped):
+        return True
+    parts = re.split(r"[:/]", stripped, maxsplit=1)
+    return len(parts) == 2 and norm_ambiguous(catalog, parts[1])
+
+
+def receipt_author_model(core, catalog, name):
+    model = resolve_review_model(catalog, name, accept_norm=True)
+    if model is not None or not isinstance(name, str) or _is_ambiguous_fallback(catalog, name):
+        return model
+    return core.resolve_implementer(catalog, name)
 
 
 def receipt_model(core, catalog, row):
     name = row.get("model")
-    model = resolve_review_model(catalog, name, accept_norm=True)
-    if model is None and row.get("event") == "implementation" and isinstance(name, str):
-        model = core.resolve_implementer(catalog, name)
+    model = (receipt_author_model(core, catalog, name)
+             if row.get("event") == "implementation"
+             else resolve_review_model(catalog, name, accept_norm=True))
     family = core.review_family(model)
     if (model and family and family == row.get("family") and isinstance(row.get("provider"), str)
             and core.POOL_ID.fullmatch(row["provider"]) and isinstance(row.get("effort"), str)

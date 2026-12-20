@@ -548,9 +548,7 @@ def _landing_review_approval(
 def _qualifying_review(core, rows, ready, catalog, author, author_family, *, same_family_range=None, verified_transitions=False,
                        verified_fixes=()):
     review_models = core._sibling_module("orch_review_models")
-    name = author.get("model")
-    author_model = (review_models.resolve_review_model(catalog, name, accept_norm=True)
-                    or (core.resolve_implementer(catalog, name) if isinstance(name, str) else None))
+    author_model = review_models.receipt_author_model(core, catalog, author.get("model"))
     if not author_model:
         return None
     # Findings can establish coverage. _landing_review checks their resolution before a delta is ready.
@@ -635,8 +633,7 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
         return {"author": author, "review": qualifying}
     if not required and signal == "none":
         review_models = core._sibling_module("orch_review_models")
-        author_model = (review_models.resolve_review_model(catalog, author["model"], accept_norm=True)
-                        or core.resolve_implementer(catalog, author["model"]))
+        author_model = review_models.receipt_author_model(core, catalog, author["model"])
         identified = [row["model"] for row in ready if isinstance(row.get("model"), str)]
         if identified and not any(
             (reviewer := review_models.resolve_review_model(catalog, name, accept_norm=True))

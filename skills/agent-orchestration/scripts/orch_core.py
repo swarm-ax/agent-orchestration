@@ -411,9 +411,12 @@ def _canon_pme(val, catalog, key=False, allow_unknown=False):
     resolve = _catalog_model_resolver(catalog)
     model, _ = resolve(mid, allow_prefixes=False)
     if model:
+        aliases = model.get("aliases")
+        declared_alias = (isinstance(aliases, list)
+                          and any(isinstance(alias, str) and mid.lower() == alias.lower() for alias in aliases))
         if key:
             canon_mid = norm(model["id"])
-        elif ("/" in mid or ":" in mid) and mid.casefold() != model["id"].casefold():
+        elif ("/" in mid or ":" in mid) and declared_alias and mid.casefold() != model["id"].casefold():
             canon_mid = mid
         else:
             canon_mid = model["id"]

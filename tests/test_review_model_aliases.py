@@ -61,7 +61,7 @@ class ReviewModelAliases(ReceiptFixture, unittest.TestCase):
                      available=None, full=False, repo_name=None, clear_followup=None, entry=None,
                      catalog=str(self.catalog), assets=self.env["AGENT_ORCHESTRATION_ASSETS"],
                      ledger=str(self.ledger))
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(orch, "_finish_landing", return_value=0):
+        with mock.patch.dict(os.environ, self.env):
             return orch.land_check_cmd(args)
 
     def test_unknown_tagged_reviewer_is_rejected(self):
@@ -123,6 +123,27 @@ class ReviewModelAliases(ReceiptFixture, unittest.TestCase):
         self.assertIsNone(resolve(ambiguous, "qwen2-5-coder", accept_norm=True))
         ambiguous_plus = {"models": [underscore, {"id": "qwen2+5-coder", "family": "qwen"}]}
         self.assertIsNone(resolve(ambiguous_plus, "qwen2-5-coder", accept_norm=True))
+        dashed = {"id": "qwen2-5-coder", "family": "other"}
+        rank0_collision = {"models": [underscore, dashed]}
+        self.assertIsNone(resolve(rank0_collision, "qwen2-5-coder", accept_norm=True))
+        self.assertIs(resolve(rank0_collision, "qwen2_5-coder", accept_norm=True), underscore)
+        self.assertIs(resolve(rank0_collision, "qwen2-5-coder"), dashed)
+        xy = {"id": "x_y", "family": "family-a"}
+        x_plus_y = {"id": "x+y", "family": "family-b"}
+        z_alias = {"id": "z", "aliases": ["x-y"], "family": "family-c"}
+        rank1_collision = {"models": [xy, x_plus_y, z_alias]}
+        self.assertIsNone(resolve(rank1_collision, "x-y", accept_norm=True))
+        self.assertIs(resolve(rank1_collision, "x-y"), z_alias)
+        self.assertIsNone(resolve({"models": [xy, z_alias]}, "x-y", accept_norm=True))
+        models_mod = orch._sibling_module("orch_review_models")
+        self.assertIsNone(models_mod.receipt_model(
+            orch, rank0_collision, {"event": "implementation", "model": "qwen2-5-coder", "family": "other",
+                                    "provider": "pool-a", "effort": "high"}))
+        self.assertIsNone(models_mod.receipt_model(
+            orch, rank1_collision, {"event": "implementation", "model": "x-y", "family": "family-c",
+                                    "provider": "pool-a", "effort": "high"}))
+        self.assertIsNone(models_mod.receipt_author_model(orch, rank0_collision, "qwen2-5-coder"))
+        self.assertIsNone(models_mod.receipt_author_model(orch, rank0_collision, "pool-a:qwen2-5-coder@high"))
 
     def test_attested_receipts_roundtrip_verbatim_and_read_legacy_norm(self):
         self.add_models(
@@ -171,6 +192,101 @@ class ReviewModelAliases(ReceiptFixture, unittest.TestCase):
                 forge.write_text(json.dumps(dict(
                     repo="forge.example/team/example", target=ref, base=self.base, base_ref="main", head=self.head)))
                 self.assertEqual(self._run_attested_land(ref, attestation, forge, receipt), 0)
+                self.assertTrue(receipt.exists())
+
+    def test_display_name_with_separator_attests_and_writes_receipt(self):
+        signal, ref = self._setup_attested_repo()
+        for label, display_name in (("slash", "Local / Engine"), ("colon", "Local: Engine")):
+            with self.subTest(display_name=display_name):
+                base_catalog = self.root / "base-catalog.yaml"
+                if not base_catalog.exists():
+                    from tests.test_behaviour import INPUTS
+                    base_catalog.write_text((INPUTS / "catalog.yaml").read_text())
+                self.catalog = base_catalog
+                self.add_models({"id": "vendor/local:tag", "name": display_name, "family": "local",
+                                 "aliases": ["alt/local:tag"]})
+                self.ledger.unlink(missing_ok=True)
+                self.cli("log", "--event", "select", "--repo-dir", str(self.checkout), "--repo", "example",
+                         "--ref", ref, "--role", "implementer", "--complexity", "standard", "--risk", "high",
+                         "--provider", "pool-a", "--model", "engine-a", "--effort", "high",
+                         "--requested", "pool-a:engine-a@high", "--effective", "pool-a:engine-a@high")
+                eff = f"pool-b:{display_name}@high"
+                self.cli("log", "--event", "select", "--repo-dir", str(self.checkout), "--repo", "example",
+                         "--ref", ref, "--role", "reviewer", "--complexity", "standard", "--risk", "high",
+                         "--provider", "pool-b", "--model", "vendor/local:tag", "--effort", "high",
+                         "--requested", eff, "--effective", eff)
+                stored = json.loads(self.ledger.read_text().splitlines()[-1])
+                self.assertEqual(stored["requested"], "pool-b:vendor/local:tag@high")
+                self.assertEqual(stored["effective"], "pool-b:vendor/local:tag@high")
+                self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", ref,
+                         "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+                self.review_as("engine-a", "vendor/local:tag", run_id=f"run-sep-{label}")
+                attestation = self.root / f"signal-sep-{label}.json"
+                forge = self.root / f"forge-sep-{label}.json"
+                receipt = self.root / f"receipt-sep-{label}.json"
+                receipt.unlink(missing_ok=True)
+                attestation.write_text(json.dumps(dict(
+                    signal=signal, run_id=f"run-sep-{label}", author_run_id=f"run-sep-{label}", provider="pool-b",
+                    model="vendor/local:tag", head=self.head, posted_by="reviewer", target=ref)))
+                forge.write_text(json.dumps(dict(
+                    repo="forge.example/team/example", target=ref, base=self.base, base_ref="main", head=self.head)))
+                self.assertEqual(self._run_attested_land(ref, attestation, forge, receipt), 0)
+                self.assertTrue(receipt.exists())
+
+                self.cli("log", "--event", "select", "--repo-dir", str(self.checkout), "--repo", "example",
+                         "--ref", ref, "--role", "reviewer", "--complexity", "standard", "--risk", "high",
+                         "--provider", "pool-b", "--model", "vendor/local:tag", "--effort", "high",
+                         "--requested", "pool-b:alt/local:tag@high", "--effective", "pool-b:alt/local:tag@high")
+                alias_stored = json.loads(self.ledger.read_text().splitlines()[-1])
+                self.assertEqual(alias_stored["requested"], "pool-b:alt/local:tag@high")
+                self.assertEqual(alias_stored["effective"], "pool-b:alt/local:tag@high")
+
+    def test_legacy_norm_collision_holds_attestation_for_rank_0_and_rank_1(self):
+        signal, ref = self._setup_attested_repo()
+        cases = (
+            ("rank0-dashed", ({"id": "qwen2_5-coder", "family": "qwen"},
+                              {"id": "qwen2-5-coder", "family": "other"}),
+             "qwen2_5-coder", "qwen2-5-coder", "qwen2-5-coder"),
+            ("rank0-original", ({"id": "qwen2_5-coder", "family": "qwen"},
+                                {"id": "qwen2-5-coder", "family": "other"}),
+             "qwen2_5-coder", "qwen2-5-coder", "qwen2_5-coder"),
+            ("rank1-alias", ({"id": "x_y", "family": "family-a"},
+                             {"id": "x+y", "family": "family-b"},
+                             {"id": "z", "family": "family-c", "aliases": ["x-y"]}),
+             "x_y", "x-y", "z"),
+        )
+        from tests.test_behaviour import INPUTS
+        base_text = (INPUTS / "catalog.yaml").read_text()
+        for label, extra_models, stored_model, legacy_mid, attested_model in cases:
+            with self.subTest(case=label):
+                self.catalog = self.root / f"base-{label}.yaml"
+                self.catalog.write_text(base_text)
+                self.add_models(*extra_models)
+                self.ledger.unlink(missing_ok=True)
+                self.cli("log", "--event", "select", "--repo-dir", str(self.checkout), "--repo", "example",
+                         "--ref", ref, "--role", "implementer", "--complexity", "standard", "--risk", "high",
+                         "--provider", "pool-a", "--model", "engine-a", "--effort", "high",
+                         "--requested", "pool-a:engine-a@high", "--effective", "pool-a:engine-a@high")
+                legacy_row = {
+                    "ts": "2026-11-20T20:00:00+00:00", "event": "select", "repo": "example", "ref": ref,
+                    "role": "reviewer", "provider": "pool-b", "model": stored_model, "effort": "high",
+                    "requested": f"pool-b:{legacy_mid}@high", "effective": f"pool-b:{legacy_mid}@high",
+                }
+                self.ledger.write_text(self.ledger.read_text() + json.dumps(legacy_row) + "\n")
+                self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", ref,
+                         "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+                self.review_as("engine-a", attested_model, run_id=f"run-{label}")
+                attestation = self.root / f"signal-{label}.json"
+                forge = self.root / f"forge-{label}.json"
+                receipt = self.root / f"receipt-{label}.json"
+                receipt.unlink(missing_ok=True)
+                attestation.write_text(json.dumps(dict(
+                    signal=signal, run_id=f"run-{label}", author_run_id=f"run-{label}", provider="pool-b",
+                    model=attested_model, head=self.head, posted_by="reviewer", target=ref)))
+                forge.write_text(json.dumps(dict(
+                    repo="forge.example/team/example", target=ref, base=self.base, base_ref="main", head=self.head)))
+                self.assertEqual(self._run_attested_land(ref, attestation, forge, receipt), 3)
+                self.assertFalse(receipt.exists())
 
     def test_attestation_hold_names_exact_next_command(self):
         signal, ref = self._setup_attested_repo()
