@@ -169,6 +169,8 @@ def receipt_row(core, a, assets, now, repo, result, run_id, rubric):
         "provider_instance": core._pool_id(assets, candidate["provider"]),
         "score_breakdown": scores, "provisional": result["provisional"],
     }
+    if core._sibling_module("orch_identity_admission").exact_shorthand(core, core._opt_str(a, "ref")):
+        row["exact_shorthand"] = True
     if core._opt_bool(a, "final_review") and core._opt_str(a, "base") and core._opt_str(a, "head"):
         row.update(base=a.base, head=a.head, review_families=getattr(a, "review_families", []))
         if hasattr(a, "usable_review_families"):

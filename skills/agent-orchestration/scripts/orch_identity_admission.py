@@ -3,6 +3,27 @@
 import shlex
 
 
+def exact_shorthand(core, value):
+    """Identify bare receipt labels that survive the ledger formatter byte for byte."""
+    return bool(value and value.startswith("#") and core._refs._ITEM.fullmatch(value[1:])
+                and core._clean_ref(value) == value)
+
+
+def require_shorthand_receipt_scope(core, a, assets, receipt, ref):
+    if a.cmd == "dispatch-check" and receipt.get("exact_shorthand") is True:
+        root = core._default_repo_dir(core._opt_str(a, "repo_dir"))
+        project = core._log_repo(a, core._repo_aliases(assets), root)
+        if project != receipt["repo"] or ref != receipt["ref"]:
+            raise ValueError("pass the same --ref and repository used for select")
+
+
+def receipt_ref_retry(core, a, receipt, ref):
+    if (a.cmd == "dispatch-check" and receipt.get("exact_shorthand") is not True
+            and receipt["ref"] == ref and exact_shorthand(core, ref)):
+        return "rerun select with a fresh --run-id, then bind with the same --ref and repository"
+    return "pass the same --ref used for select"
+
+
 def exact_subject(core, change, item):
     entry = item.entry
     if item.failed_component in ("route", "prefix", "duplicate_digest") or item.reason_code in ("label_conflict", "move_hold"):
@@ -82,6 +103,13 @@ def eligible(core, change, bundle, reader, row, item, shd_label, digest, aliases
             and item.entry.raw_ref == change.raw and item.reason_code == "missing_project"):
         return True
     if shd_label == "unresolved" and item.reason_code not in ("label_conflict", "move_hold"):
+        # A receipt can bind an exact local label without establishing forge identity.
+        if (change.args.cmd == "dispatch-check" and reader in ("dispatch", "binding") and same_project
+                and item.outcome.value == "unresolved_missing_proof" and not item.denial_only
+                and item.entry.event in ("select-receipt", "select") and row.get("exact_shorthand") is True
+                and exact_shorthand(core, change.raw) and item.entry.raw_ref == change.raw
+                and exact_subject(core, change, item)):
+            return True
         if reader in ("review-round", "self-review") and change.args.cmd == "review-round" and (
                 same_project and item.entry.raw_ref == change.raw
                 and item.failed_component not in ("route", "prefix", "duplicate_digest")):

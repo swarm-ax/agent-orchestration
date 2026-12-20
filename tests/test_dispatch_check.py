@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from tests._isolation import isolate_module, run_cli
+from tests.test_identity_shadow_routing import _init_repo
 
 setUpModule = isolate_module
 
@@ -89,6 +90,52 @@ class DispatchCheckTests(unittest.TestCase):
         self.cli("select", "--repo", "example", "--ref", "api", "--run-id", "selection-api",
                  "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b", "--catalog", self.catalog)
         self.assertIn("dispatch verified", self.bind_receipt(data=observation))
+
+    def test_shorthand_selection_round_trips_only_in_the_same_project(self):
+        observation = self.receipt_fixture()
+        for run_id, ref in (("number", "#621"), ("slug", "#gh-min-version")):
+            with self.subTest(ref=ref):
+                self.cli("select", "--repo", "alpha", "--ref", ref, "--run-id", run_id,
+                         "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b",
+                         "--catalog", self.catalog)
+                dispatch = ("dispatch-check", "--selection", run_id, "--harness", "t3",
+                            "--catalog", self.catalog, "--observed", "-")
+                for project, other_ref in (("beta", ref), ("alpha", "#622"),
+                                           ("alpha", ref + " "),
+                                           ("alpha", "https://github.com/team/alpha/issues/621")):
+                    self.assertIn("pass the same --ref", self.cli(
+                        *dispatch, "--repo-name", project, "--ref", other_ref, data=observation, want=1))
+                for _ in range(2):
+                    self.assertIn("dispatch verified", self.cli(
+                        *dispatch, "--repo-name", "alpha", "--ref", ref, data=observation))
+
+        self.cli("select", "--repo", "alpha", "--ref", "#gh/min-version", "--run-id", "lossy",
+                 "--complexity", "hard", "--risk", "medium", "--available", "pool-b:engine-b",
+                 "--catalog", self.catalog)
+        self.assertIn("rerun select with a fresh --run-id", self.cli(
+            "dispatch-check", "--selection", "lossy", "--repo-name", "alpha", "--ref", "#gh-min-version",
+            "--harness", "t3", "--catalog", self.catalog, "--observed", "-", data=observation, want=1))
+
+    def test_shorthand_binding_does_not_prove_review_or_landing_identity(self):
+        observation = self.receipt_fixture()
+        base, head = _init_repo(self.root, "github.com/team/checkout")
+        self.cli("select", "--role", "reviewer", "--ref", "#621", "--run-id", "review-pick",
+                 "--implementer", "engine-a", "--complexity", "hard", "--risk", "medium",
+                 "--available", "pool-b:engine-b", "--catalog", self.catalog)
+        self.cli("dispatch-check", "--selection", "review-pick", "--ref", "#621", "--harness", "t3",
+                 "--catalog", self.catalog, "--observed", "-", data=observation)
+        binding = self.rows()[1]
+        self.assertEqual(binding["ref_identity"]["kind"], "unverified")
+        self.assertIn("then run orch.py review-round", self.cli(
+            "review-round", "--selection", "review-pick", "--ref", "#621", "--repo-dir", self.root,
+            "--catalog", self.catalog, want=1))
+        # Even a clean row carrying the binding's identity cannot satisfy the canonical PR gate.
+        with self.ledger.open("a") as ledger:
+            ledger.write(json.dumps(dict(binding, event="review-round", run_id="run-api",
+                                         result="clean", dirty=False, base=base, head=head)) + "\n")
+        self.assertIn("hold landing", self.cli(
+            "land-check", "--repo", self.root, "--ref", "github.com/team/checkout#621", "--risk", "low",
+            "--base", base, "--head", head, "--catalog", self.catalog, want=3))
 
     def test_unconfirmed_receipts_do_not_consume_capacity(self):
         observation = self.receipt_fixture()
