@@ -41,11 +41,16 @@ def valid_followup_target(value):
 
 
 def followup_disposition(count, accepted, options):
+    accepted_risk = f"add {accepted} line(s) to Accepted risk"
+    if not count:
+        return accepted_risk
+
     target = options.get("followup_target")
     destination = (f"otherwise comment on {target} for minor findings" if target else
                    "otherwise file one issue per verifiable cause")
     return (f"group {count} follow-up finding(s) by cause; search topic issue; "
-            f"{destination}; add {accepted} line(s) to Accepted risk")
+            "use canonical issue for P0–P2 or gate gaps; "
+            f"{destination}; {accepted_risk}")
 
 
 def valid_cross_family_high_risk(value):

@@ -8,6 +8,6 @@
     {"event": "report", "run": "blocking", "result": "findings",
       "args": ["--finding-class", "security"], "expect": {"action": "cap"}},
     {"event": "report", "ref": "EX-8", "run": "accepted", "result": "findings",
-      "args": ["--finding-class", "accepted-risk"], "expect": {"action": "group 0 follow-up finding(s) by cause"}}
+      "args": ["--finding-class", "accepted-risk"], "expect": {"action": "add 1 line(s) to Accepted risk in the PR body for EX-8, then run orch.py land-check --ref EX-8 --repo-name checkout --repo checkout --base {B} --head {H} --catalog catalog.yaml --ledger ledger.jsonl --risk \"$REVIEW_RISK\""}}
   ]
 }

@@ -223,11 +223,11 @@ preferences:
     counterexample_advisory: warn  # Set off to skip the test reminder after review findings.
     stop_on_regression: true  # stop on a regression introduced by the previous fix
     reviewer_runs_ci_suites: false  # skip suites already passed at the reviewed head
-    followup_target: null  # Cleanup bundle or open issue that takes minor findings as comments; unset files one issue per cause.
+    followup_target: null  # Aggregate target for minor findings. See references/review.md.
     block_followups_before_cap: false
     warn_red_ci_on_clean: true
     after_cap_blocking: [regression-vs-base, security, data-loss]
-    after_cap_nonblocking: [follow-up, accepted-risk]  # use [follow-up] to require issues
+    after_cap_nonblocking: [follow-up, accepted-risk]  # Follow the printed disposition. See references/review.md for issue routing and PR risk notes.
     max_self_passes: 2
     signal: none
     attest: reviewer
