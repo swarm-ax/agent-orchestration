@@ -203,7 +203,7 @@ sys.exit(mode == "failure")
         self.assertEqual(self.ledger.read_bytes(), prior)
         self.assertFalse(self.captured.exists())
 
-    def test_mismatch_recovers_missing_local_receipt(self):
+    def test_mismatch_with_verified_head_fails_without_receipt(self):
         self.mark_retro_due()
         retro = ("retro-check", "--repo", "example")
         failed = self.invoke(*retro, mode="failure", config={"enabled": True})
@@ -213,11 +213,14 @@ sys.exit(mode == "failure")
         staging.mkdir(mode=0o700)
         (staging / "stale").write_text("interrupted put", encoding="utf-8")
         recovered = self.invoke(*retro, mode="mismatch")
-        self.assertEqual((recovered.returncode, recovered.stderr), (0, "evidence: already stored\n"))
+        self.assertEqual((recovered.returncode, recovered.stderr), (0, "evidence: store command failed (exit 1)\n"))
         self.capture()
+        self.assertFalse(list(self.ledger.parent.rglob("*.receipt")))
         subsequent = self.invoke(*retro, mode="failure")
-        self.assertEqual((subsequent.returncode, subsequent.stdout, subsequent.stderr), (0, recovered.stdout, ""))
-        self.assertFalse(self.captured.exists())
+        self.assertEqual((subsequent.returncode, subsequent.stdout, subsequent.stderr),
+                         (0, recovered.stdout, "evidence: store command failed (exit 1)\n"))
+        self.capture()
+        self.assertFalse(list(self.ledger.parent.rglob("*.receipt")))
 
     def test_mismatch_without_verified_head_is_a_failure(self):
         plan = self.root / "outside.md"
