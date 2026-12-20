@@ -1,0 +1,60 @@
+export { deleteGate, getGate, listGates, reapExpiredGates, upsertGate } from "./gates.ts";
+export type { PendingGate, UpsertGateInput } from "./gates.ts";
+export {
+  IdempotencyConflictError,
+  lookupReceipt,
+  pruneExpiredReceipts,
+  recordReceipt,
+} from "./idempotency.ts";
+export type { IdempotencyReceipt, RecordReceiptInput, RecordReceiptResult } from "./idempotency.ts";
+export { claimOutboxBatch, enqueueEvidence, markOutboxDone, markOutboxFailed } from "./outbox.ts";
+export type {
+  EnqueueEvidenceInput,
+  EnqueueEvidenceResult,
+  OutboxEntry,
+  OutboxStatus,
+} from "./outbox.ts";
+export {
+  applyBacklogEvents,
+  applySelectionDeltas,
+  getBacklogBalance,
+  getRollupCursor,
+  getSelectionRollup,
+  listBacklogEvents,
+} from "./rollups.ts";
+export type {
+  ApplyRollupResult,
+  BacklogEventInput,
+  BacklogEventRow,
+  SelectionDelta,
+  SelectionRollupRow,
+} from "./rollups.ts";
+export {
+  STATE_STORE_META_DDL,
+  STATE_STORE_SCHEMA_DDL,
+  STATE_STORE_SCHEMA_VERSION,
+} from "./schema.ts";
+export {
+  countActiveSlots,
+  getProviderRuntimeState,
+  releaseSlot,
+  renewSlot,
+  setProviderRuntimeState,
+  tryAcquireSlot,
+} from "./slots.ts";
+export type { ProviderRuntimeState, SlotAcquireResult } from "./slots.ts";
+export {
+  assertBusyTimeoutMs,
+  assertNonEmptyText,
+  assertNonNegativeInt,
+  assertPositiveInt,
+  assertSafeAdd,
+  openStateReader,
+  openStateStore,
+  readCount,
+  readInt,
+  readText,
+  SchemaVersionError,
+  sqliteCode,
+} from "./store.ts";
+export type { StateReader, StateStore, StateStoreOptions } from "./store.ts";
