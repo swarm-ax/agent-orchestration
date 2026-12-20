@@ -92,7 +92,11 @@ export function refresh(db: DatabaseSync, snapshot: Snapshot, hash = digest): Pr
       case "trace":
         return decisions(points.trace, [predicate.trace]);
       case "event":
-        if (predicate.event === "usage" || predicate.event === "quota-sample")
+        if (
+          predicate.event === "usage" ||
+          predicate.event === "quota-sample" ||
+          predicate.event === "runtime-evidence"
+        )
           throw new ScannerRequired("Telemetry scope");
         return decisions(points.event, [predicate.event]);
     }
