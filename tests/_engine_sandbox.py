@@ -39,8 +39,8 @@ def oracle_command(binary, args, protected):
         return [program, "-p", f"(version 1)\n(allow default)\n{rules}", os.path.abspath(executable), *args]
 
     scratch = os.path.realpath(tempfile.gettempdir())
-    command = [program, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--bind", scratch, scratch,
-               "--dev", "/dev", "--proc", "/proc"]
+    command = [program, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev",
+               "--proc", "/proc", "--bind", scratch, scratch]
     # Mask existing roots after granting scratch access. Skip descendants of a mask
     # so bubblewrap does not try to mount anything inside the inaccessible tree.
     masked = []

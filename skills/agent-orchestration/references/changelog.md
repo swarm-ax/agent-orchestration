@@ -1,5 +1,23 @@
 # Orchestrator changelog
 
+## 0.130.0
+
+- Let dispatch-check bind and replay selection receipts for exact bare refs in the same project while retaining their unverified forge identity.
+- Resolve routine plan decisions within existing authority and verify required tracker refs before declaring work complete or idle.
+- Add an engine forge client with one-request GraphQL preflight, conditional REST reads with ETag persistence hooks, and shared request admission and backoff.
+- Add a resumable pipe runner with atomic journal checkpoints, byte-bounded results, and a read-only Git fetch auto-heal executor.
+- Add bounded command output summaries with raw log digests, asymmetric review cascade decisions, and decaying path-scoped review invariants to the engine review pack.
+- Add a standalone Adaptive Routing v2 library for quota pricing, ability fitting, reviewer selection, queue estimates, and offline policy evaluation.
+- Add a synchronous wakeup snapshot evaluator for daemonless harnesses.
+- Add a standalone shadow projection for obligation evidence, authority decisions, and replay-safe plan closure.
+- Compare replay command outputs and include optional parity metrics in release notes.
+- Add the npm wrapper launcher and release asset staging helper (#622).
+- Accept case-insensitive `FINDINGS: none` and blank `FINDINGS:` as zero findings on clean report imports.
+- Clarify review follow-up destinations, omit empty follow-up clauses, and document pending required CI as check status.
+- Avoid invalidations for parser help and recognize repository name aliases in event labels.
+- Skip advisory gate replay for release metadata and suite weight edits, and replay gate stories in a bounded process pool.
+- Reuse repeated Git reads within an orchestration command and speed up admission and snapshot tests.
+
 ## 0.129.0
 
 - Expose daemon JSON-RPC routes for service counters, wakeups, ambient probes, ETags, effort ceilings, and advisory autopilot decisions over the existing transports.

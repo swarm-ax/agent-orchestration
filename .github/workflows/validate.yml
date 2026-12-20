@@ -14,6 +14,8 @@ permissions:
 
 jobs:
   unit_selection:
+    needs: edited-metadata
+    if: ${{ !cancelled() && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') }}
     name: Select unit shards
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -62,7 +64,7 @@ jobs:
 
   unit:
     needs: unit_selection
-    if: ${{ needs.unit_selection.outputs.shards != '' && needs.unit_selection.outputs.shards != '[]' }}
+    if: ${{ !cancelled() && needs.unit_selection.result == 'success' && needs.unit_selection.outputs.shards != '' && needs.unit_selection.outputs.shards != '[]' }}
     name: unit (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -94,7 +96,57 @@ jobs:
         with: { python-version: "3.10" }
       - run: python3 -m compileall -q skills/agent-orchestration/scripts
 
+  edited-metadata:
+    if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      verified: ${{ steps.prior.outputs.verified }}
+    steps:
+      - id: prior
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          api="repos/$GITHUB_REPOSITORY/actions"
+          if ! head=$(jq -er 'select((.changes | type == "object" and length > 0
+              and (keys - ["title","body"] == []))) | .pull_request.head.sha' "$GITHUB_EVENT_PATH") ||
+            [[ ! "$head" =~ ^[a-f0-9]{40}$ ]]; then
+            exit 0
+          fi
+          if ! attempts=$(timeout 8s gh api "$api/workflows/validate.yml/runs?event=pull_request&status=success&head_sha=$head" |
+            jq -r --slurpfile event "$GITHUB_EVENT_PATH" --arg repo "$GITHUB_REPOSITORY" '
+              $event[0].pull_request as $pr |
+              select(($pr.number | type == "number") and ($pr.base.repo.id | type == "number")
+                and ($pr.base.ref | length > 0) and $pr.base.repo.full_name == $repo and ($pr.base.sha | test("^[a-f0-9]{40}$")))
+              | [.workflow_runs[] | select(.event == "pull_request" and .status == "completed"
+                and .conclusion == "success" and .path == ".github/workflows/validate.yml"
+                and .repository.full_name == $repo and .head_sha == $pr.head.sha
+                and any(.pull_requests[]; .number == $pr.number and .head.sha == $pr.head.sha
+                  and .base.sha == $pr.base.sha and .base.ref == $pr.base.ref
+                  and .base.repo.id == $pr.base.repo.id))][:5][]
+              | "\(.id)/attempts/\(.run_attempt)"'); then
+            exit 0
+          fi
+          # Selection and fuzz exclude metadata-only runs. validate accepts a valid empty PR matrix.
+          while read -r attempt; do
+            [[ "$attempt" =~ ^[0-9]+/attempts/[0-9]+$ ]] || exit 0
+            jobs=$(timeout 8s gh api "$api/runs/$attempt/jobs?per_page=100") || exit 0
+            if jq -e '([.jobs[] | select(.conclusion == "success") | .name]) as $passed
+                | (["Select unit shards", "Repository rules check", "Gate fuzz", "validate"] - $passed == [])' <<< "$jobs" >/dev/null; then
+              echo 'verified=true' >> "$GITHUB_OUTPUT"
+              break
+            fi
+          done <<< "$attempts"
+
   repo-rules-check:
+    needs: edited-metadata
+    if: ${{ !cancelled() }}
+    env:
+      METADATA_ONLY: ${{ needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
     name: Repository rules check
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -105,11 +157,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with: { node-version: "22" } # skills needs Node.js 22.20+
-      - run: pip install skills-ref==0.1.1 ruff==0.15.6 && agentskills validate skills/agent-orchestration
-      - run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
-      - run: python3 -I tools/repo.py check --self-test
+      - run: pip install ruff==0.15.6
       - name: Check required sections in skill PR bodies
         if: github.event_name == 'pull_request'
         env:
@@ -127,7 +175,17 @@ jobs:
           Path(sys.argv[1]).write_text(event["pull_request"]["body"] or "", encoding="utf-8")
           PY
           python3 -I tools/repo.py check-pr --base "origin/$BASE_REF" --body-file "$body_file"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.METADATA_ONLY != 'true'
+        with: { node-version: "22" } # skills needs Node.js 22.20+
+      - run: pip install skills-ref==0.1.1 && agentskills validate skills/agent-orchestration
+        if: env.METADATA_ONLY != 'true'
+      - run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
+        if: env.METADATA_ONLY != 'true'
+      - run: python3 -I tools/repo.py check --self-test
+        if: env.METADATA_ONLY != 'true'
       - name: Check repo rules (PRs also require a fragment for guarded changes)
+        if: env.METADATA_ONLY != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
@@ -141,6 +199,7 @@ jobs:
             python3 -I tools/repo.py check
           fi
       - name: Only agent-orchestration is installable
+        if: env.METADATA_ONLY != 'true'
         run: |
           rc=0
           out=$(npx --yes skills@1.9.0 add . --list 2>&1) || rc=$?
@@ -152,7 +211,8 @@ jobs:
           fi
 
   gate-fuzz:
-    if: github.event_name == 'pull_request'
+    needs: edited-metadata
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && !(needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true') }}
     name: Gate fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -189,13 +249,14 @@ jobs:
           fi
 
   validate:
-    needs: [repo-rules-check, gate-fuzz, unit_selection, unit, python_floor]
+    needs: [edited-metadata, repo-rules-check, gate-fuzz, unit_selection, unit, python_floor]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Require the checks for this event
         env:
+          AO_METADATA: ${{ github.event.action == 'edited' && needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
           AO_EVENT: ${{ github.event_name }}
           AO_BASE: ${{ github.event.pull_request.base.sha }}
           AO_RULES_RESULT: ${{ needs.repo-rules-check.result }}
@@ -206,6 +267,14 @@ jobs:
           AO_SUITE_RESULT: ${{ needs.unit.result }}
           AO_PYTHON_FLOOR_RESULT: ${{ needs.python_floor.result }}
         run: |
+          if [ "$AO_EVENT" = pull_request ] && [ "$AO_METADATA" = true ]; then
+            test "$AO_RULES_RESULT" = success
+            test "$AO_SELECTION_RESULT" = skipped
+            test "$AO_SUITE_RESULT" = skipped
+            test "$AO_FUZZ_RESULT" = skipped
+            test "$AO_PYTHON_FLOOR_RESULT" = skipped
+            exit 0
+          fi
           python3 -I - <<'PY'
           import json
           import os

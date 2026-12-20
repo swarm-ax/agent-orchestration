@@ -21,7 +21,8 @@ WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/validate.yml
 
 
 class ValidateMatrix(unittest.TestCase):
-    def validate(self, shards, *, event="merge_group", count=26, suite="success", rules="success", fuzz=None):
+    def validate(self, shards, *, event="merge_group", count=26, suite="success", rules="success", fuzz=None,
+                 metadata="false", selection="success"):
         aggregate = WORKFLOW.read_text(encoding="utf-8").split("\n  validate:\n", 1)[1]
         script = dedent(aggregate.split("        run: |\n", 1)[1])
         return subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
@@ -29,7 +30,7 @@ class ValidateMatrix(unittest.TestCase):
                                        AO_SHARD_COUNT=str(count), AO_RULES_RESULT=rules, AO_SUITE_RESULT=suite,
                                        AO_FUZZ_RESULT=fuzz if fuzz is not None else (
                                            "success" if event == "pull_request" else "skipped"),
-                                       AO_SELECTION_RESULT="success",
+                                       AO_METADATA=metadata, AO_SELECTION_RESULT=selection,
                                        AO_PYTHON_FLOOR_RESULT="skipped" if event == "pull_request" else "success"))
 
     def test_validate_depends_on_both_parallel_jobs(self):
@@ -37,11 +38,18 @@ class ValidateMatrix(unittest.TestCase):
         sections = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)*)", jobs, re.MULTILINE))
         for job, env in (("repo-rules-check", "AO_RULES_RESULT"), ("gate-fuzz", "AO_FUZZ_RESULT")):
             with self.subTest(job=job):
-                self.assertNotIn("\n    needs:", sections[job])
+                self.assertIn("needs: edited-metadata", sections[job])
                 self.assertIn(job, re.search(r"needs: \[(.*)\]", sections["validate"])[1].split(", "))
                 self.assertIn(f"{env}: ${{{{ needs.{job}.result }}}}", sections["validate"])
-        self.assertIn("\n    if: github.event_name == 'pull_request'\n", "\n" + sections["gate-fuzz"])
+        self.assertIn("github.event_name == 'pull_request'", sections["gate-fuzz"])
         self.assertIn("if: ${{ !cancelled() }}", sections["validate"])
+
+    def test_metadata_requires_body_check_and_explicit_reuse(self):
+        options = dict(event="pull_request", suite="skipped", selection="skipped", fuzz="skipped", metadata="true")
+        self.assertEqual(self.validate([], **options).returncode, 0)
+        for change in (dict(rules="failure"), dict(metadata=""), dict(event="merge_group"),
+                       dict(selection="failure"), dict(suite="failure"), dict(fuzz="failure")):
+            self.assertNotEqual(self.validate([], **(options | change)).returncode, 0)
 
     def test_required_jobs_reject_failures_and_unexpected_skips(self):
         for job in ("rules", "fuzz"):

@@ -1,7 +1,9 @@
 """Compact, ordered ledger summaries for selection ranking."""
 
+import base64
 import json
 import os
+import zlib
 from contextlib import suppress
 from datetime import timezone
 from hashlib import sha256
@@ -30,7 +32,7 @@ _FIELDS = {
     "quota-sample": None,
 }
 # Bump when parsing, summarization, or the cached entry layout changes.
-_SUMMARY_FORMAT = 25
+_SUMMARY_FORMAT = 26
 MODEL_EVENTS = ("model-open", "model-rollback", "model-snapshot", "model-drift",
                 "capability-quarantine", "effort-promotion")
 _MODEL_VIEW_EVENTS = (*MODEL_EVENTS, "usage")
@@ -282,11 +284,29 @@ def _cache_version(core, *, backlog=False, model_views=False):
     return sha256(json.dumps(rules, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def _read_cache(path, version, usage_until):
+def _packed(entry):
+    if not entry or not entry.get("shadow_rows"):
+        return entry
+    raw = json.dumps(entry["shadow_rows"], separators=(",", ":")).encode()
+    return {**entry, "shadow_rows": base64.b64encode(zlib.compress(raw, 1)).decode("ascii")}
+
+
+def _write_cache(core, path, version, **fields):
+    with suppress(OSError, ValueError, RecursionError):
+        if "archives" in fields:
+            fields["archives"] = {key: _packed(entry) for key, entry in fields["archives"].items()}
+        if "active" in fields:
+            fields["active"] = _packed(fields["active"])
+        payload = {"version": version, **fields}
+        data = json.dumps(payload, separators=(",", ":"))
+        core._atomic_text(path, data + "\n", mode=0o600)
+
+
+def _read_cache(path, version, usage_until, field):
     try:
         with open(path, encoding="utf-8") as stream:
             cache = json.load(stream)
-        if cache["version"] != version or not isinstance(cache["archives"], dict):
+        if cache["version"] != version or field not in cache:
             return {}
         if usage_until is not None:
             previous = cache.get("usage_until")
@@ -294,8 +314,14 @@ def _read_cache(path, version, usage_until):
             if (not isinstance(previous, str) or usage_until < previous
                     or (next_usage is not None and (not isinstance(next_usage, str) or usage_until >= next_usage))):
                 return {}
+        entries = cache[field]
+        if not isinstance(cache.get("archives", {}), dict):
+            return {}
+        for entry in entries.values() if field == "archives" else (entries,):
+            if isinstance(entry, dict) and isinstance(raw := entry.get("shadow_rows"), str):
+                entry["shadow_rows"] = json.loads(zlib.decompress(base64.b64decode(raw, validate=True)))
         return cache
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError, zlib.error):
         pass
     return {}
 
@@ -506,11 +532,18 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
     path = os.path.realpath(path)
     usage_until = _utc_key(usage_until) if usage is not None else None
     suffix = ".backlog-cache.json" if backlog else ".compare-cache.json" if usage is not None else ".selection-cache.json"
-    cache_path = path + (".model-rows-cache.json" if model_views else suffix)
+    if model_views:
+        suffix = ".model-rows-cache.json"
+    cache_path = path + suffix
+    split = not (backlog or model_views or usage is not None)
+    archive_path = path + ".archives" + suffix
     enabled = os.getenv("AO_LEDGER_CACHE") != "0"
     version = _cache_version(core, backlog=backlog, model_views=model_views) if enabled else None
-    previous = _read_cache(cache_path, version, usage_until) if enabled and not identity_only else {}
-    archives_before = previous.get("archives", {})
+    previous = archived = {}
+    if enabled and not identity_only:
+        previous = _read_cache(cache_path, version, usage_until, "active")
+        archived = _read_cache(archive_path, version, None, "archives") if split else previous
+    archives_before = archived.get("archives", {})
     active_before = previous.get("active")
     archives_after, active_after = {}, None
     summary = _LedgerSummary(usage_until, backlog, model_views)
@@ -548,13 +581,16 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
             raise
         # Keep rows already read, as the general ledger reader does.
         return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
-    if enabled and cache_writes and (active_after is not active_before or archives_after != archives_before):
-        with suppress(OSError, ValueError, RecursionError):
-            payload = {"version": version, "archives": archives_after, "active": active_after}
+    if enabled and cache_writes:
+        archives_changed = archives_after != archives_before
+        if split and archives_changed:
+            _write_cache(core, archive_path, version, archives=archives_after)
+        write_active = (not previous and archives_after) if split else archives_changed
+        if active_after is not active_before or write_active:
+            fields = {} if split else {"archives": archives_after}
             if usage is not None:
-                payload.update(usage_until=usage_until, next_usage=summary.next_usage)
-            data = json.dumps(payload, separators=(",", ":"))
-            core._atomic_text(cache_path, data + "\n", mode=0o600)
+                fields.update(usage_until=usage_until, next_usage=summary.next_usage)
+            _write_cache(core, cache_path, version, active=active_after, **fields)
     if backlog:
         return _within_window(core, summary.rows, since)
     return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage, path=path)
