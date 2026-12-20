@@ -213,12 +213,13 @@ class ForgeRange(TypedDict):
     head: str
 
 
-class _QueueDecision(TypedDict, total=False):
+class _OptionalLandingDecision(TypedDict, total=False):
     queue: bool
     enqueued_at: str
+    waived_verification: dict
 
 
-class LandingDecision(_QueueDecision):
+class LandingDecision(_OptionalLandingDecision):
     version: Literal[1]
     decision: Literal["land", "queued"]
     repo: str

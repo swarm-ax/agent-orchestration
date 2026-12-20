@@ -12,8 +12,10 @@ def review_report_result(path, finding_counts, results, classes_allowed, nonbloc
     try:
         with open(os.path.expanduser(path), encoding="utf-8") as stream:
             for line in stream:
-                key, _, value = line.partition(":")
-                if key not in ("VERDICT", "FINDINGS"):
+                key, sep, value = line.partition(":")
+                if key.split()[:1] == ["UNEXECUTED"] and (not sep or key != "UNEXECUTED"):
+                    raise ValueError("use UNEXECUTED: item, item at the start of a line")
+                if key not in ("VERDICT", "FINDINGS", "UNEXECUTED"):
                     continue
                 if key in headers:
                     raise ValueError(f"use one {key}: line in --from-report")
@@ -45,7 +47,19 @@ def review_report_result(path, finding_counts, results, classes_allowed, nonbloc
         raise ValueError("use FINDINGS: with only follow-up or accepted-risk for VERDICT: clean")
     if result == "findings" and not counts:
         raise ValueError("include FINDINGS: CLASS=COUNT ... for VERDICT: findings")
-    return result, counts
+    unexecuted = []
+    if "UNEXECUTED" in headers:
+        unexecuted = [item.strip() for item in headers["UNEXECUTED"].split(",")]
+        if not valid_unexecuted(unexecuted):
+            raise ValueError("list distinct, nonempty item names in UNEXECUTED: item, item")
+    return result, counts, unexecuted
+
+
+def valid_unexecuted(items):
+    return (isinstance(items, list) and bool(items)
+            and all(isinstance(item, str) and item and item == item.strip()
+                    and "," not in item and item.isprintable() for item in items)
+            and len(set(items)) == len(items))
 
 
 def _require_blocking_classes(result, counts, severity, blocking):

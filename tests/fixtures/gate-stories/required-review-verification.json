@@ -1,0 +1,19 @@
+{
+  "critical": true,
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-7",
+  "risk": "high",
+  "pools_fixture": "verification-992.yaml",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0, "action": "ok"}},
+    {"event": "report", "run": "skipped",
+      "report": "VERDICT: findings\nFINDINGS: follow-up=1\nUNEXECUTED: redaction parity\n",
+      "messages": ["outside the implementer's family", "OWNER_WAIVER_REF"],
+      "expect": {"rc": 3, "action": "hold required verification (redaction parity)", "commands": ["select", "review-round"],
+        "messages": ["outside the implementer's family", "OWNER_WAIVER_REF"]}},
+    {"event": "land-check", "expect": {"rc": 3, "action": "hold required verification (redaction parity)"}},
+    {"event": "report", "run": "executed", "report": "VERDICT: findings\nFINDINGS: follow-up=1\n",
+      "args": ["--resolves", "skipped"], "expect": {"rc": 0, "resolves": ["skipped"]}},
+    {"event": "land-check", "expect": {"rc": 0, "action": "land now", "used": "executed"}}
+  ]
+}

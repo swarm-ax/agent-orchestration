@@ -82,7 +82,8 @@ def _identified_review_run(core, row):
 
 def _last_full_review(core, reviews, options, *, require_identified_run=False):
     return max((n for n, row in reviews
-                if not row.get("delta_from") and not core._has_range_diff(row) and core._review_row_shape(row)
+                if "unexecuted" not in row and not row.get("delta_from")
+                and not core._has_range_diff(row) and core._review_row_shape(row)
                 and ((row.get("result") == "clean"
                       and not row.get("_implementer_run")
                       and (not require_identified_run or _identified_review_run(core, row))) or
@@ -128,7 +129,7 @@ def _unresolved_merge_findings(core, matching, evidence, inherited):
     return [row for row in inherited if core._runs.key(row.get("run_id")) not in resolved]
 
 def _after_final_review(core, reviews, target):
-    final = max((n for n, row in reviews if row.get("cap_decision") == "land"
+    final = max((n for n, row in reviews if row.get("cap_decision") == "land" and "unexecuted" not in row
                  and (row["base"], row["head"]) == target and not row.get("_implementer_run")
                  and _identified_review_run(core, row)), default=0)
     return [(n, row) for n, row in reviews if n >= final]
