@@ -132,6 +132,23 @@ def _review_text_path(value):
                     for part in value.rstrip("/").split("/")))
 
 
+def _auto_activating_exclusions(core, value):
+    if not isinstance(value, list):
+        return False
+    for glob in value:
+        if (not isinstance(glob, str) or glob.startswith("./") or "\\" in glob or not glob.isprintable()
+                or core._policy_parser_module._path_glob_error(glob)):
+            return False
+        rules, _, errors = core._parse_high_risk_field(glob, None, check_fs=False)
+        if errors or rules != [{"kind": "glob", "value": glob}]:
+            return False
+        try:
+            core._glob_re(glob)
+        except re.error:
+            return False
+    return True
+
+
 def _language(v):
     return isinstance(v, str) and bool(re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", v))
 
@@ -285,6 +302,7 @@ def policy_bindings(core):
                            "followup_target": core._sibling_module("orch_review_policy").valid_followup_target,
                            "chain_automatic_merges": _bool,
                            "changelog_fragment_dir": _review_text_path,
+                           "auto_activating_exclude": partial(_auto_activating_exclusions, core),
                            "text_only_paths": lambda v: isinstance(v, list) and all(map(_review_text_path, v)),
                            "after_cap_blocking": core._review_blocking_classes,
                            "after_cap_nonblocking": core._review_nonblocking_classes, "max_self_passes": _RETRY_COUNT,

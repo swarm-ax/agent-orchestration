@@ -6,12 +6,14 @@ risk; land-check holds on it.
 
 import re
 
+POLICY_PATH = ".agents/orchestration.md"
+
 AUTO_GLOBS = (
-    ".github/workflows/**", ".gitea/workflows/**", ".forgejo/workflows/**", ".gitlab-ci.yml",
-    ".circleci/config.yml", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".buildkite/**",
+    POLICY_PATH, ".github/actions/**", ".github/CODEOWNERS", ".github/workflows/**", ".gitea/workflows/**", ".forgejo/workflows/**", ".gitlab-ci.yml",
+    ".circleci/**", "azure-pipelines.yml", "bitbucket-pipelines.yml", ".buildkite/**",
     ".travis.yml", "Jenkinsfile", ".claude/settings*.json", ".claude/hooks/**", ".codex/**", ".pi/**",
     ".cursor/hooks.json", ".gemini/settings.json", ".husky/**", ".githooks/**", ".pre-commit-config.yaml",
-    "lefthook*.yml", "lefthook*.yaml", ".lefthook*.yml", ".lefthook*.yaml",
+    "hooks/**", "release/**", "lefthook*.yml", "lefthook*.yaml", ".lefthook*.yml", ".lefthook*.yaml",
 )
 
 
@@ -24,6 +26,8 @@ class UndecodablePath(UnclassifiedDiff):
 
 
 def auto_path(path):
+    if path == POLICY_PATH:
+        return True
     if re.search(r"(?:^|/)(?:docs?|tests?|__tests__|fixtures)(?:/|$)|\.(?:md|rst|txt)$", path, re.I):
         return False
     if path.startswith((".codex/", ".pi/")) and "/hooks/" not in path:
@@ -41,14 +45,27 @@ def risk_path_matcher(core, policy):
         return None
     patterns = [core._glob_re(glob) for glob in globs]
     automatic = [core._glob_re(glob) for glob in auto]
+    options = policy.get("Review-options") or {}
+    excluded = options.get("auto_activating_exclude", ()) if auto else ()
+    exclusions = [core._glob_re(glob) for glob in excluded]
+    subtree_exclusions = [core._glob_re(glob) for glob in excluded
+                          if glob.endswith(("/", "/**")) or not re.search(r"[*?[]", glob)]
 
     def matches(path, subtree=False):
         if path in sources or any(pattern.fullmatch(path) for pattern in patterns):
             return True
-        active = automatic and auto_path(path)
-        if active and any(pattern.fullmatch(path) for pattern in automatic):
+        if subtree and gitlink_is_high_risk(core, path, globs, sources):
             return True
-        return subtree and gitlink_is_high_risk(core, path, [*globs, *auto] if active else globs, sources)
+        if not automatic or not auto_path(path):
+            return False
+        if subtree:
+            # Suppress opaque subtrees only when one rule covers all descendants.
+            if any(pattern.fullmatch(path + "/") for pattern in subtree_exclusions):
+                return False
+        elif any(pattern.fullmatch(path) for pattern in exclusions):
+            return False
+        return any(pattern.fullmatch(path) for pattern in automatic) or (
+            subtree and gitlink_is_high_risk(core, path, auto, ()))
 
     return matches
 

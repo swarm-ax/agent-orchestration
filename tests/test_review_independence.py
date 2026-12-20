@@ -7,7 +7,7 @@ from pathlib import Path
 
 from tests._isolation import isolate_module, run_cli
 from tests._landing_adapter_fixture import LandingAdapterFixture
-from tests._orch_test_support import orch
+from tests._orch_test_support import _OrchCliFixture, orch
 from tests.test_land_receipts import ReceiptFixture, SKILL
 
 setUpModule = isolate_module
@@ -29,7 +29,10 @@ class Risk(ReceiptFixture, unittest.TestCase):
     def test_class_path_matrix_and_explicit_overrides(self):
         classify = orch._sibling_module("orch_landing_policy")._landing_high_risk
         rules = [{"kind": "class", "value": "auto-activating"}]
-        for path in (".gitlab-ci.yml", ".forgejo/workflows/check.yml", ".claude/settings.local.json",
+        for path in (".github/actions/x/action.yml", ".github/CODEOWNERS", ".agents/orchestration.md",
+                     ".claude/settings.json", ".codex/config.toml", "lefthook.yml", ".circleci/config.yml",
+                     ".circleci/commands/setup.yml", "azure-pipelines.yml", "Jenkinsfile", ".buildkite/pipeline.yml",
+                     "hooks/pre-push", "release/publish.sh", ".gitlab-ci.yml", ".forgejo/workflows/check.yml", ".claude/settings.local.json",
                      ".github/workflows/ci-test.yml", ".github/workflows/test_ci.yml", ".gitea/workflows/test_pr.yml",
                      ".husky/test_hook", ".githooks/test_pre_commit", ".claude/hooks/test_guard.py", "lefthook-test.yml",
                      ".codex/hooks.json", ".pi/extensions/x.ts", ".husky/pre-push", ".githooks/pre-commit",
@@ -44,12 +47,45 @@ class Risk(ReceiptFixture, unittest.TestCase):
                 self.git("commit", "-qm", "path")
                 args = Namespace(base=base, head=self.git("rev-parse", "HEAD"), risk="low")
                 self.assertEqual(classify(orch, args, self.checkout, {"High risk": rules}),
-                                 not any(word in path for word in ("tests", "docs", "README", "release", "manifest")))
+                                 not any(word in path for word in ("tests", "docs", "README", "release.sh", "manifest")))
                 self.assertFalse(classify(orch, args, self.checkout, {}))
                 explicit = [*rules, {"kind": "glob", "value": path}]
                 self.assertTrue(classify(orch, args, self.checkout, {"High risk": explicit}))
                 args.risk = "high"
                 self.assertTrue(classify(orch, args, self.checkout, {}))
+
+    def test_class_exclusions_apply_only_to_automatic_risk(self):
+        self.policy.write_text(
+            '- High risk: class:auto-activating; hooks/app/guard.ts\n'
+            '- Review-options: {"auto_activating_exclude": ["hooks/app/**", "release/notes/**"]}\n')
+        policy = orch._load_repo_policy(self.checkout)
+        self.assertEqual(policy["errors"], [])
+        self.assertEqual(policy["warnings"], [])
+        matches = orch._sibling_module("orch_risk_paths").risk_path_matcher(orch, policy["parsed"])
+        for path, subtree, expected in (
+            ("hooks/app/useState.ts", False, False),
+            ("hooks/app/guard.ts", False, True),
+            ("hooks/pre-push", False, True),
+            ("hooks", True, True),
+            ("release/notes/data.json", False, False),
+            ("release/notes", True, False),
+            ("release", True, True),
+            ("release/publish.sh", False, True),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(matches(path, subtree), expected)
+
+    def test_policy_lists_automatic_globs_and_validates_exclusions(self):
+        self.policy.write_text("- High risk: class:auto-activating\n")
+        output = self.cli("policy", "--repo", str(self.checkout), "--full")
+        globs = orch._sibling_module("orch_risk_paths").AUTO_GLOBS
+        self.assertIn("Automatic landing risk globs:\n" + "".join(f"  {glob}\n" for glob in globs), output)
+        for invalid in ("hooks/**", ["../hooks/**"], ["hooks/[z-a]"], ["!hooks/**"], ["source:hooks"]):
+            with self.subTest(invalid=invalid):
+                options = json.dumps({"auto_activating_exclude": invalid})
+                self.policy.write_text(f"- Review-options: {options}\n")
+                policy = orch._load_repo_policy(self.checkout)
+                self.assertIn("Review-options", policy["invalid_fields"])
 
     def test_warning_only_for_inactive_class(self):
         self.policy.write_text("- High risk: class:auto-activating\n")
@@ -59,6 +95,27 @@ class Risk(ReceiptFixture, unittest.TestCase):
         self.assertIn('"cross_family_high_risk": true', result.stdout)
         self.policy.write_text(self.policy.read_text() + '- Review-options: {"cross_family_high_risk": true}\n')
         self.assertNotIn("warning:", self.cli("policy", "--repo", str(self.checkout)))
+
+
+class RetroRisk(_OrchCliFixture):
+    def test_auto_activating_exclusions_and_opt_in(self):
+        args = ("retro-check", "--repo", "demo-app", "--dispatch", "#21")
+        policy = self.root / "AGENTS.md"
+        policy.write_text('## Orchestration\n- Repo-name: demo-app\n- Retro lanes: {"default": "direct"}\n'
+                          '- Retro land: make verify-retro\n')
+        options = '- Review-options: {"auto_activating_exclude": ["hooks/app/**", "release/**"]}\n'
+        policy.write_text(policy.read_text() + options)
+        path = ".github/actions/build/action.yml"
+        self.assertIn("lane direct", self.cli(*args, "--paths", path))
+        policy.write_text(policy.read_text() + "- High risk: class:auto-activating\n")
+        for changed, lane in ((path, "reviewed-pr"), ("hooks/app/state.js", "direct"),
+                              ("hooks/pre-push", "reviewed-pr"), ("release/publish.sh", "direct"),
+                              ("release/", "direct"), ("hooks/", "reviewed-pr")):
+            with self.subTest(path=changed):
+                self.assertIn(f"lane {lane}", self.cli(*args, "--paths", changed))
+
+        policy.write_text(policy.read_text().replace('["hooks/app/**", "release/**"]', '"hooks/**"'))
+        self.assertIn("lane reviewed-pr", self.cli(*args, "--paths", "hooks/pre-push"))
 
 
 class Status(LandingAdapterFixture, unittest.TestCase):

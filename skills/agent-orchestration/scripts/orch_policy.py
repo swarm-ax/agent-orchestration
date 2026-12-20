@@ -90,6 +90,8 @@ def _parse_typed_policy(core, key, raw, errors, invalid_fields, unknown_keys):
     if value is not None:
         return value
     invalid_fields.add(key)
+    if key == "Review-options" and "auto_activating_exclude" in invalid_options:
+        errors.append('set Review-options.auto_activating_exclude to an array of normalized repo-relative globs')
     if key == "Review-options" and "post_cap_fix_review" in invalid_options:
         errors.append('set Review-options.post_cap_fix_review to "never" or "once"')
         return None
@@ -438,6 +440,13 @@ def policy_cmd(core, a):
                     for it in val
                 ]
                 print(_cap_inline_list(core, "High risk", rendered))
+            if {"kind": "class", "value": "auto-activating"} in val:
+                if core._FULL:
+                    print("Automatic landing risk globs:")
+                    for glob in core._sibling_module("orch_risk_paths").AUTO_GLOBS:
+                        print(f"  {glob}")
+                else:
+                    print("Automatic landing risk globs: rerun with --full")
         elif key == "Known failures" and val:
             if core._FULL:
                 print(f"Known failures ({len(val)}):")

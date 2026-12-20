@@ -21,7 +21,7 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 | `Merged-result check` | JSON array of command arguments | Default unset. Run the command in a temporary directory containing the merged tree when the target has moved. |
 | `Merged-result env` | JSON array of environment variable names | Defaults to `[]`. Pass additional caller variables to the merged-result command; list only values safe to expose to candidate code. |
 | `Models` | `;`-separated `<task-type> → family:<catalog family>`, optional trailing `(<note>)` | Supply a rated catalog family or record the model for research. |
-| `High risk` | `;`-separated items: `<glob>` (`db/migrations/**`), `source:<repo-relative path>` (file defining risky paths), or `class:<short phrase>` (judgment class) | Opt into `class:auto-activating` with the [high-risk review requirement](harness-settings.md#review-requirement) to include forge CI, harness hooks and Git hook managers, excluding docs and tests. Omit it to customize with globs. List gate code, release scripts and manifests explicitly. Other classes require judgment. |
+| `High risk` | `;`-separated items: `<glob>` (`db/migrations/**`), `source:<repo-relative path>` (file defining risky paths), or `class:<short phrase>` (judgment class) | List repository-specific gates and manifests explicitly. See [automatic landing risk](#automatic-landing-risk) for the built-in class. Other classes require judgment. |
 | `Known failures` | `;`-separated `/regex/ => <action>` where `<action>` is `rerun` or a command in backticks | Use case-insensitive patterns without regex flags. Apply [failure classification](supervision.md#failure-mode-retries) before investigating code. |
 | `Repo-name` | canonical basename, e.g. `example-app` | Canonical name for shared records. |
 | `Ledger` | JSON object with optional `daily_min_ratio` (number 0–1), `daily_min_baseline_rows` (positive integer), `daily_timezone` (`local` or IANA name), `friction_default_category` (category), `friction_default_severity` (`P0` through `P3`) | Set user defaults in [assets](../assets/assets.example.yaml). Keep usage records local. Also accepts boolean `usage_enabled` and positive integers `usage_source_bytes` and `usage_max_rows`. |
@@ -57,6 +57,23 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 
 `High risk`, `Review-skip`, and `Retro lanes` match paths case-sensitively on every platform. Write normalized repo-relative patterns; a trailing `/` is supported. Avoid repeated separators, `.` path segments, and a leading `!`. Negated character classes (`[!…]`, `[^…]`) are rejected in these fields; list allowed characters instead. Run `orch.py policy --check` or `orch.py check` to validate these rules.
 
+### Automatic landing risk
+
+Set `High risk: class:auto-activating` to classify changes to CI, hook, release,
+and orchestration configuration automatically. Configure the [high-risk review
+requirement](harness-settings.md#review-requirement) to enforce cross-family review.
+Run `orch.py policy --full` in an opted-in repository to print the matcher’s exact
+patterns. Documentation and test paths are generally filtered, with
+`.agents/orchestration.md` included as policy.
+
+Set `Review-options.auto_activating_exclude` to repo-relative globs (default `[]`).
+For example, add `"auto_activating_exclude": ["hooks/react/**", "release/notes/**"]`
+to the existing `Review-options` object. Exclusions apply only to the automatic
+class. Explicit `High risk` globs, `source:` entries, and stricter retro lanes keep
+their effect. For a gitlink or unresolved subtree, use a pattern covering its
+whole directory, such as `release/notes/**`. Run `orch.py policy --check` to validate
+the policy. Older versions warn and ignore the exclusion key.
+
 ### Descriptive fields
 
 | Field | Effect |
@@ -78,7 +95,7 @@ Shared retro ledgers require v0.68.0 or later on every reader so `dispatch-exemp
 - **Adopt**: require agent-orchestration v0.67.0 or later before adding `Retro lanes`. Older versions treat it as an unknown key, so receipt-backed `land-check` holds every PR governed by that base policy. Legacy `Retro land` requires v0.25.0 or later. Upgrade every reader before adopting `required-checks`; older readers treat it as a command.
 - **Classify**: for each path, use its strictest matching rule in the order `direct`, `reviewed-pr`, `owner-decision`.
   Unmatched paths and pathless findings use the repository's `default`, then `preferences.retro.default_lane` (`reviewed-pr`).
-  `High risk` globs and `source:` entries set a floor of `reviewed-pr`.
+  Matching `High risk` rules, including [automatic landing risk](#automatic-landing-risk), set a floor of `reviewed-pr`.
   For a directory, consider descendant rules and include the default unless a rule covers every descendant.
   Dispatch keeps the entry lane as a floor for gitlinks, absent paths declared with a trailing `/` or `/.`, and directories under symlinked parents.
   It also keeps that floor when reading or decoding Git index output fails.
