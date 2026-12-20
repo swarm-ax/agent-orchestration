@@ -152,7 +152,7 @@ else:
         self.assertEqual(out.replace(summary + "\n", "").replace(advisory + "\n", ""), default)
         self.assertEqual(self.receipt.read_bytes(), receipt)
         self.assertEqual(self.rollup_calls(), 1)
-        self.github_gate("--receipt", str(self.receipt), "--operation", "merge")
+        self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
         self.assertEqual(self.rollup_calls(), 2)
 
     def test_clear_followup_replay_reuses_rollup_and_prints_ci_once(self):
@@ -204,11 +204,11 @@ else:
         self.set_forge(base_ref=branch, pr_base=self.head)
         self.github_gate("--write-receipt", str(self.receipt))
         self.assertEqual(json.loads(self.receipt.read_text())["base_tip"], self.target["base"])
-        self.github_gate("--receipt", str(self.receipt), "--operation", "merge")
+        out = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertIn("cannot condition on the target tip", out)
         calls = [json.loads(line) for line in self.github_calls.read_text().splitlines()]
         self.assertIn(["repos/team/example/git/ref/heads/release/week%2312%2B%25"], calls)
-        self.assertEqual(calls[-1], ["-X", "PUT", "repos/team/example/pulls/7/merge", "-f",
-                                     f"sha={self.head}", "-f", "merge_method=squash"])
+        self.assertFalse(any("PUT" in call for call in calls))
 
     def test_github_rejects_base_or_head_drift_with_an_unchanged_snapshot(self):
         self.install_github_double()
@@ -503,7 +503,7 @@ else:
         self.assertIn("current policy or evidence", self.github_gate(*execute, rc=3))
         self.github_gate(*write)
         self.set_base_policy(self.base_policy().replace("index.txt", "src/**"))
-        self.assertIn("current policy or evidence", self.github_gate(*execute, rc=3))
+        self.assertIn("--write-receipt", self.github_gate(*execute, rc=3))
         self.assertNotIn("enqueuePullRequest(", self.github_calls.read_text())
         self.assertNotIn('"PUT"', self.github_calls.read_text())
 
@@ -512,7 +512,7 @@ else:
         self.set_forge(pr_base=self.base, queue={})
         out = self.github_gate("--write-receipt", str(self.receipt))
         self.assertIn("warning:", out)
-        self.assertIn("merged", self.github_gate("--receipt", str(self.receipt), "--operation", "merge"))
+        self.assertIn("target-conditional", self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3))
         self.set_base_policy(self.base_policy())
         self.assertIn("target moved", self.github_gate("--write-receipt", str(self.receipt), rc=3))
 

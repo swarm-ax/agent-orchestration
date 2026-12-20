@@ -255,6 +255,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
             return len(rows), record, (ci_lines, failed_checks, ci_fixes), (None, 0, None), False, False
         previous = rows[n - 1] if n <= len(rows) else {}
         earlier = rows[:n - 1]
+        if previous.get("cap_decision"):
+            core._sibling_module("orch_cap_update").require_coordinates(core, command_args, previous, retry)
         if record.pop("_candidate", False):
             core._sibling_module("orch_review_candidate").bind_staged(core, repo_dir, record, previous)
         elif not previous.get("checkout_head") and (checkout_head := _review_commit(core, repo_dir, "HEAD")):

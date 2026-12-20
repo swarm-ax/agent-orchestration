@@ -371,6 +371,58 @@ if operation in ("status", "queue"):
         self.assertIn("forge range changed", self.execute("merge", rc=3))
         self.assertEqual(self.operations(), ["read"] * 5)
 
+    def moved_coordinates(self):
+        (self.root / "status-enabled").touch()
+        tip = self.git("commit-tree", self.base + "^{tree}", "-p", self.base, "-m", "Advance target")
+        head = self.git("commit-tree", self.head + "^{tree}", "-p", self.base, "-m", "Rewrite PR")
+        self.assertEqual(self.git("merge-base", tip, self.head), self.base)
+        return (("head", head), ("base", tip))
+
+    def test_plan_and_approval_do_not_authorize_new_tip_or_head(self):
+        for queue in (False, True):
+            for field, oid in self.moved_coordinates():
+                self.set_forge(merge_queue=queue)
+                self.prepare("--plan")
+                self.assertFalse(self.receipt.exists())
+                self.set_forge(merge_queue=queue, **{field: oid})
+                if field == "head":
+                    self.assertIn("at " + oid, self.prepare(rc=3))
+                    self.assertFalse(self.receipt.exists())
+                else:
+                    self.assertIn("target tip " + oid[:12], self.prepare(rc=3))
+                    self.assertFalse(self.receipt.exists())
+                self.set_forge(merge_queue=queue, **{"next_" + field: oid})
+                held = self.gate("--operation", "merge", rc=3)
+                self.assertIn("action: orch.py land-check", held)
+                self.assertIn("--operation merge", held)
+                self.set_forge(merge_queue=queue)
+                self.prepare()
+                self.set_forge(merge_queue=queue, **{"next_" + field: oid})
+                held = self.execute("merge", rc=3)
+                self.assertIn(f"--write-receipt {self.receipt}", held)
+                self.assertIn("receipt does not match", self.execute("merge", rc=3))
+                self.receipt.unlink()
+        self.assertEqual(set(self.operations()), {"read", "status"})
+
+    def test_conditional_write_rejects_drift_inside_adapter(self):
+        for queue in (False, True):
+            for field, oid in self.moved_coordinates():
+                self.set_forge(merge_queue=queue)
+                (self.root / "drift.json").write_text(json.dumps({field: oid}))
+                self.gate("--operation", "merge", rc=3)
+                self.assertFalse((self.root / "applied").exists())
+        self.assertEqual(self.operations().count("merge"), 2)
+        self.assertEqual(self.operations().count("queue"), 2)
+
+    def test_cached_mutation_rechecks_range_and_never_writes_twice(self):
+        key = ("--idempotency-key", "once")
+        self.prepare()
+        self.execute("merge", *key)
+        for field, value in (("head", self.base), ("base", self.head), ("merge_queue", True), ("draft", True)):
+            self.set_forge(**{field: value})
+            self.assertIn("--write-receipt", self.execute("merge", *key, rc=3))
+        self.assertEqual(self.operations().count("merge"), 1)
+
     def test_changed_patch_requires_review_and_equivalent_patch_requires_new_receipt(self):
         self.prepare()
         self.rebase()

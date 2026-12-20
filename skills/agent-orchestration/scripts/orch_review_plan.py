@@ -140,7 +140,8 @@ def _stale_update(core, a, preflight, target, policy):
 def _plan_range(core, a, preflight, policy, review_evidence, review_approval):
     gate = preflight.gate
     retry = _verify_command(core, preflight)
-    target = _checkout_range(core, a, preflight.repo_dir)
+    target = ((a.base, preflight.prepared.state["head"]) if preflight.prepared
+              else _checkout_range(core, a, preflight.repo_dir))
     if not target:
         core._action("pass --base and --head for a committed range with an ancestral base, or use a fetched target")
         return 1

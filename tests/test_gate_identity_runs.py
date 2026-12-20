@@ -181,6 +181,25 @@ class ReviewAttempts(ReceiptFixture, unittest.TestCase):
         self.cli(*args, "one", "--worker-run", "another", rc=1)
         self.assertEqual(self.claims(), claimed)
 
+    def test_selected_rebase_binds_true_range_before_final_record(self):
+        from tools import behaviour
+        self.base, fixed = behaviour.fixture_rebase(self.checkout, self.env, self.base, self.head)
+        self.git("reset", "--hard", fixed + "^")
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        self.cli("select", "--final-review", "--role", "reviewer", *self.args, *self.range, "--run-id", "rebased",
+                 "--implementer", "engine-a", "--complexity", "hard", "--risk", "high", "--available", "pool-b:engine-b")
+        self.cli("dispatch-check", "--final-review", *self.args, *self.range,
+                 "--observed", str(self.obs), "--selection", "rebased")
+        claim = self.claims()[-1]
+        self.assertEqual((claim["base"], claim["head"]), (self.base, self.head))
+        for _ in range(2):
+            self.record(self.run_id, self.head)
+        rows = [json.loads(line) for line in self.ledger.read_bytes().split(b"\n") if line]
+        self.assertEqual([r["head"] for r in rows if r.get("cap_decision")], [self.head])
+        self.assertIn("land now", self.land())
+
     def test_pinned_legacy_binding_replays_encoded_observation(self):
         self.cli("select", "--final-review", "--role", "reviewer", *self.args, "--run-id", "one",
                  "--implementer", "engine-a", "--complexity", "hard", "--risk", "high", "--available", "pool-b:engine-b")

@@ -80,6 +80,15 @@ def inherited_findings(core, evidence, groups, findings, covers_range, full_revi
             (n, row) for n, row in matching if (row["base"], row["head"]) == target
             and evidence.qualifies(n, row, enclosing=target)
         ], evidence.options)
+        for number, comparison in matching:
+            if number <= cutoff or comparison.get("scope") != "range-diff" or not comparison.get("delta_from"):
+                continue
+            added = comparison["delta_from"], comparison["head"]
+            for n, row in core._unresolved_reviews(evidence.verified):
+                if (n < number and row.get("dirty") is False
+                        and core._review_outcome(row, n, evidence.options) not in ("clean", "nonblocking")
+                        and covers_range((row["base"], row["head"]), added)):
+                    findings[n] = dict(row, _landing_target=target)
         start = max(cutoff, _first_review(evidence, groups))
         for earlier, destination, through, source in groups:
             if earlier:

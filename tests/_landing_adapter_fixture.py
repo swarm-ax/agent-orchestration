@@ -47,13 +47,22 @@ verified = (live is not None and supplied == live and live["head"] == target["he
             and live["target"] == target["target"])
 if operation == "read":
     next_head = target.pop("next_head", None)
+    next_base = target.pop("next_base", None)
     print(json.dumps(dict(target, attestation=live) if verified else target))
+    if next_base:
+        state.write_text(json.dumps(dict(target, base=next_base)))
     if next_head:
         state.write_text(json.dumps(dict(target, head=next_head)))
+elif operation == "status" and Path("status-enabled").exists():
+    print(json.dumps({"status": "not admitted"}))
 else:
+    drift = Path("drift.json")
+    if drift.exists():
+        target.update(json.loads(drift.read_text()))
     assert supplied is None or verified
     assert request == dict(repo=target["repo"], expected_base=target["base"],
                            expected_base_ref=target["base_ref"], expected_head=target["head"])
+    Path("applied").write_text(operation)
 """)
         self.adapter.chmod(0o700)
         self.set_forge()

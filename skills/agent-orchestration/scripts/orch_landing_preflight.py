@@ -38,8 +38,12 @@ def _forge_range(state):
     return {key: state[key] for key in _RANGE_FIELDS}
 
 
+def _effect_coordinates(state):
+    return {**_forge_range(state), **{key: state.get(key) for key in ("merge_queue", "linked_issues", "draft")}}
+
+
 def _same_forge_range(left, right):
-    return _forge_range(left) == _forge_range(right)
+    return _effect_coordinates(left) == _effect_coordinates(right)
 
 
 def _report_forge_ci(state, *, draft_skips_only=False, landing_advisory=False, emit=print):
@@ -341,6 +345,10 @@ def _read_landing_range(core, a, repo_dir, one_call):
     return item, current
 
 
+def _fresh_receipt(core, a):
+    return core._land_check_command(a, "--write-receipt", a.receipt, omit=("operation", "receipt", "base", "head"))
+
+
 def _prepare_landing(core, a, repo_dir):
     one_call = _one_call(a)
     pf = core._sibling_module("orch_gate_identity_preflight")
@@ -376,11 +384,15 @@ def _prepare_landing(core, a, repo_dir):
                 or saved["version"] != 1 or saved.get("decision") not in ("land", "queued")):
             raise ValueError("supply an approved receipt from land-check --write-receipt")
     item, current = _read_landing_range(core, a, repo_dir, one_call)
+    a._observed_range = _effect_coordinates(current)
+    if vars(a).get("_approved_range", a._observed_range) != a._observed_range:
+        retry = core._land_check_command(a, omit=("head", "base"))
+        raise ValueError(f"forge range changed since approval; run {retry}")
     coordinates = dict(repo=item.repo, target=item.ref, base_tip=current["base"],
                        base_ref=current["base_ref"], head=current["head"], ref=item.ref, risk=a.risk)
     if saved is not None and any(saved.get(key) != value for key, value in coordinates.items()
-                                 if key != "base_tip" or saved.get("queue") is not True):
-        raise ValueError("receipt does not match the forge range or item; rerun land-check --write-receipt")
+                                 if key != "base_tip" or saved.get("decision") != "queued"):
+        raise ValueError("receipt does not match the forge range or item; rerun " + _fresh_receipt(core, a))
     base = resolve_review_base(core, repo_dir, current["head"], target_tip=current["base"]).base
     if not base:
         if one_call:
@@ -402,6 +414,8 @@ def _prepare_landing(core, a, repo_dir):
 
 def _landing_retry(core, a, exc):
     module = core._sibling_module("orch_landing")
+    if "changed before" in str(exc):
+        return _fresh_receipt(core, a) if a.receipt else core._land_check_command(a, omit=("head", "base"))
     if isinstance(exc, module.LandingRetry):
         return vars(a).get("_landing_retry_command") or core._land_check_command(a)
     return None
@@ -438,18 +452,18 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
                 next_step = f"pass the receipt to land-check --receipt FILE --operation {operation}"
             final_action = next_step + suffix
         else:
-            if use_queue and saved.get("queue") is True:
+            if use_queue and saved["decision"] == "queued":
                 saved = dict(saved, base_tip=current["base"])
             if saved["decision"] == "queued":
                 if not use_queue or a.operation != "merge" or a.adapter == "github":
                     raise ValueError("already queued; run " + _status_command(core, a))
                 decision["decision"] = "queued"
             if saved != decision:
-                raise ValueError("receipt does not match current policy or evidence; rerun land-check --write-receipt")
+                raise ValueError("receipt does not match current policy or evidence; rerun " + _fresh_receipt(core, a))
             status = adapter_attestation and adapter_attestation.get("signal", "").startswith("status:review/cross-family/")
             live = _landing_forge_call(core, a, "read", attestation=None if status else adapter_attestation)
-            if not _same_forge_range(live, current) or live.get("merge_queue") != current.get("merge_queue"):
-                raise ValueError("forge range changed before execution; rerun land-check --write-receipt")
+            if not _same_forge_range(live, current):
+                raise ValueError("forge range changed before execution; rerun " + _fresh_receipt(core, a))
             core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
             core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
                 core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
@@ -704,6 +718,8 @@ def queue_enabled(core, a, preflight, assets, policy):
     declared = policy.get("Merge-queue")
     if declared is not None:
         enabled = declared == "on"
+        if enabled and a.adapter == "github" and preflight.prepared and not _detected_queue(core, a, preflight):
+            raise ValueError("verify the GitHub queue for the target branch and retry " + core._land_check_command(preflight.replay))
     else:
         enabled = mode != "off" and _detected_queue(core, a, preflight)
         if mode == "required" and not enabled:

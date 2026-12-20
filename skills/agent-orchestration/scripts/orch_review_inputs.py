@@ -87,7 +87,7 @@ def range_diff_pair(core, repo_dir, old, current, *, review_row=None, command_ar
         raise ValueError("restore access to both Git ranges for range-diff review")
     if not re.search(r"(?m)^ *[0-9]+: +[0-9a-f]+ [=!] +[0-9]+: +[0-9a-f]+(?: |$)", summary):
         raise ValueError("git range-diff pairs no commits between the two ranges")
-    if dropped and re.search(r"(?m)^ *[0-9]+: +[0-9a-f]+ < +-:", summary):
+    if re.search(r"(?m)^ *[0-9]+: +[0-9a-f]+ < +-:", summary):
         require_full_review(core, repo_dir, review_row, command_args, "review other dropped commits")
     if re.search(r"(?m)^ *-: +-+ > +[0-9]+:", summary):
         reason = "git range-diff omits the content of unmatched new commits"
@@ -141,8 +141,8 @@ def rebased_prefix(core, repo_dir, old, current):
     if rc or len(commits) <= int(count):
         return None
     prefix = commits[int(count) - 1]
-    patch = core._review_patch_id(repo_dir, *old)
-    if (patch and patch == core._review_patch_id(repo_dir, current[0], prefix)
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, old[1])
+    if (observation.preserves(old, (current[0], prefix))
             and core._review_deltas._linear_delta(core, repo_dir, prefix, current[1])):
         return prefix
     return None

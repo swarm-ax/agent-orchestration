@@ -85,7 +85,7 @@ def _range_diff_catalog(core, path, assets_path):
 
 
 def _merge_source_reviews(core, repo_dir, old, earlier, old_reviews, prefix_heads, options, command_args, qualify_fix):
-    old_patch = _review_patch_id(core, repo_dir, *old)
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, old_reviews[0][1]["ref"])
     for n, prior in earlier:
         examined = prior.get("base"), prior.get("head")
         if not examined[0] or prior.get("dirty") is not False or examined == old:
@@ -93,7 +93,7 @@ def _merge_source_reviews(core, repo_dir, old, earlier, old_reviews, prefix_head
         # Findings and their resolutions on equivalent patches also affect the old range.
         if prior.get("result") == "clean" and not prior.get("resolves"):
             continue
-        if examined[1] in prefix_heads or (old_patch and _review_patch_id(core, repo_dir, *examined) == old_patch):
+        if examined[1] in prefix_heads or observation.preserves(examined, old):
             old_reviews.append((n, prior))
     if any(not core._review_row_shape(prior) or not isinstance(prior.get("run_id"), str)
            for _, prior in old_reviews):
@@ -350,11 +350,9 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
         )
         if chain is not None and carried:
             chain.update(base=base, **carried)
-    patch_ids = {}
-    def patch_id(examined):
-        if examined not in patch_ids:
-            patch_ids[examined] = _review_patch_id(core, repo_dir, *examined)
-        return patch_ids[examined]
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, ref)
+
+    preserved = functools.lru_cache(maxsize=None)(observation.preserves)
 
     text_only_delta = functools.lru_cache(maxsize=None)(functools.partial(
         _text_only_delta, core, repo_dir, options.get("text_only_paths"),
@@ -365,7 +363,7 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
             return examined in merge_ranges
         return (examined == target or text_only_delta(examined, target) or
                 (all(isinstance(sha, str) for sha in examined) and
-                 (((target_patch := patch_id(target)) and patch_id(examined) == target_patch) or
+                 (preserved(examined, target) or
                   merge_review._automatic_merge(core, repo_dir, examined, target))))
 
     @functools.lru_cache(maxsize=None)
@@ -386,7 +384,7 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
         return rc == 0 and len(paired) == len(commits.splitlines())
 
     matching, exact, equivalent_ranges, text_ranges, last_range, invalid_match = _matching_review_ranges(
-        core, bound, (base, head), rebase_errors, matches_range, text_only_delta, merge_ranges, options,
+        core, bound, (base, head), rebase_errors, matches_range, text_only_delta, merge_ranges, options, historical,
     )
 
     def merge_prefix(row):
@@ -411,9 +409,10 @@ def _review_target(core, a, repo_dir, numbered, options, base, head, *, rebase_e
     )
 
 
-def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, text_only_delta, merge_ranges, options):
+def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, text_only_delta, merge_ranges, options, historical):
     merge_heads = {sha for _, sha in merge_ranges}
     matching, exact, equivalent_ranges = [], [], set()
+    carried = None if merge_ranges or historical else _ordered_coverage(target, bound, matches_range, rebase_errors)
     text_ranges = set()
     last_range = invalid_match = None
     for n, row in bound:
@@ -433,12 +432,30 @@ def _matching_review_ranges(core, bound, target, rebase_errors, matches_range, t
             if examined != merge_ranges[0] and not (blocking and examined[1] in merge_heads):
                 continue
         elif examined != target:
-            if not matches_range(examined, target):
-                continue
+            if carried is None or n not in carried:
+                if carried is not None and core._review_outcome(row, n, options) in ("clean", "nonblocking"):
+                    continue
+                if not matches_range(examined, target):
+                    continue
             ranges = text_ranges if text_only_delta(examined, target) else equivalent_ranges
             ranges.add(examined)
         matching.append((n, row))
     return matching, exact, equivalent_ranges, text_ranges, last_range, invalid_match
+
+
+def _ordered_coverage(target, bound, matches_range, errors):
+    """Trace automatic carry backwards. Exact receipts and historical findings stand independently."""
+    carried = set()
+    cursor = target
+    for n, row in reversed(bound):
+        if n in errors or row.get("dirty") is not False:
+            continue
+        examined = row["base"], row.get("head")
+        if not matches_range(examined, cursor):
+            break
+        carried.add(n)
+        cursor = examined
+    return carried
 
 
 def _delta_review_action(core, a, repo_dir, repo, ref, bound, options, n, row, runs, *, verified):

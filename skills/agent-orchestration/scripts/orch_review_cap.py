@@ -231,8 +231,7 @@ def dispatch_hold(core, a, path, assets, ref, role, repo=None, *, run=None, now=
                     if any(core._runs.same(row.get("run_id"), run) for row in rounds):
                         return "dispatch a fresh reviewer turn and rerun dispatch-check --final-review with its --worker-run"
                     decision = dict(decision, ref_identity=core._refs.inherited_ref(core, decision))
-                    bind(core._runs.claim(decision, core._opt_str(a, "selection"), decision.get("worker_run") or run,
-                                         core._opt_str(a, "base"), core._opt_str(a, "head"), now.isoformat(timespec="seconds")))
+                    bind(core._sibling_module("orch_cap_update").claim_final_range(core, a, root, decision, run, now))
                 return None
         elif not decision and not ordinary_budget(core, rounds, options).capped:
             return None
@@ -342,19 +341,21 @@ def decide(core, a, root, repo, ref, path, assets, options, now, receipt_fields)
             decision = {**inherited, "event": "review-cap", "repo": repo, "ref": ref, "decision": "close-and-redesign",
                         "ts": now.isoformat(timespec="seconds")}
             core._append_ledger(path, decision)
+        pin = not decision and options["on_cap"] == "final-review"
+        correct = (decision.get("decision") == "final-review" and not decision.get("worker_run")
+                   and not final and (a.base or a.head))
+        if pin or correct:
+            current = core._sibling_module("orch_cap_update").pin_range(core, a, root, repo, ref, assets, decision)
+            if not current:
+                return 3
+            if correct and current != _reviewed_range(decision):
+                decision = dict(decision, base=current[0], head=current[1], ref_identity=core._refs.inherited_ref(core, decision))
+                core._append_ledger(path, decision)
         if not decision:
             decision = {"event": "review-cap", "repo": repo, "ref": ref, "decision": options["on_cap"],
                         "ts": now.isoformat(timespec="seconds")}
             if decision["decision"] == "final-review":
-                last = rounds[-1] if rounds else {}
-                base = core._review_commit(root, a.base or last.get("base") or "")
-                head = core._review_commit(root, a.head or "HEAD")
-                if (not base or not head or base == head
-                        or (not a.head and last.get("head") != head)):
-                    retry = cap_command(core, a, ref, repo, root)
-                    core._action(f'run {retry} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" with the current PR range')
-                    return 3
-                decision.update(base=base, head=head, cycle=uuid4().hex)
+                decision.update(base=current[0], head=current[1], cycle=uuid4().hex)
             core._append_ledger(path, decision)
     report_cap_decision(core, a, root, repo, ref, path, assets, decision, final, options)
     return 0
@@ -406,6 +407,7 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
             ref = recorded_ref(rounds, decision, row["ref"])
             raise ValueError(cap_action(core, command_args, ref, row["repo"], options, command_args.repo_dir))
         return rounds, decision, final
+    core._sibling_module("orch_cap_update").require_coordinates(core, command_args, row, retry)
     if final.get("cap_decision") == "land":
         check_cap_rebase(core, command_args, row, final, rounds, repo_dir)
         if not selected_review(core, path, aliases, row, final, repo_dir, command_args, assets, options):
@@ -439,9 +441,11 @@ def report_recorded_cap(core, a, root, repo, ref, path, assets, n, recorded, opt
     if not recorded.get("cap_decision"):
         return number, False
     if cap_rebase_receipt(recorded):
-        core._action("review complete")
-        return number, True
-    print(f"round: {number + 1}/{options['max_rounds']} for {ref} (final review)")
+        if not recorded.get("finding_classes"):
+            core._action("review complete")
+            return number, True
+    else:
+        print(f"round: {number + 1}/{options['max_rounds']} for {ref} (final review)")
     if bundle and any(it.reason_code == "verified_transfer" for it in bundle.snapshot.same_items):
         ref = bundle.snapshot.request.raw_ref
     report_cap_decision(core, a, root, repo, ref, path, assets, decision, recorded, options, rounds=rounds)
@@ -530,7 +534,7 @@ def _reviewed_range(row):
 
 def selected_review(core, path, aliases, row, final, root, a, assets, options, *, required=None):
     """Require a fresh selection and bound worker between the final and updated reviews."""
-    if (row.get("result") != "clean"
+    if (row.get("cap_decision") != "land" or core._review_outcome(row, 1, options) != "clean"
             or row.get("dirty") is not False or row.get("delta_from") or core._has_range_diff(row)
             or not core._review_ranges._identified_review_run(core, row)):
         return False
@@ -656,7 +660,8 @@ def check_cap_rebase(core, a, row, final, rounds, root):
             and core._review_ranges._identified_review_run(core, row)
             and all(not core._runs.same(prior.get("run_id"), row["run_id"]) for prior in rounds)
             and core._landing_preflight._landing_merge_base(core, root, base, head) == base):
-        if row["result"] != "clean":
+        if row["result"] != "clean" and (row["result"] == "regression" or not row.get("finding_classes")
+                                         or any(k in FINAL_BLOCKING for k in row["finding_classes"])):
             raise ValueError("review findings require redesign; run " + close_cap_command(core, a, ref, repo, root))
         row.update(full_rebase=True, cap_decision="land")
         return
@@ -720,13 +725,15 @@ def landing_recovery(core, a, preflight, policy, entries):
     ref = recorded_ref(rounds, decision, policy.ref)
     root, repo = preflight.repo_dir, policy.repo
     pending = cap_action(core, a, ref, repo, policy.options, root, decision.get("decision"))
+    if not final and decision.get("decision") == "final-review":
+        pending = core._sibling_module("orch_cap_update").recover_pin(core, a, root, repo, ref, decision, pending)
     gate = preflight.gate
     if decision.get("decision") in ("ask", "close-and-redesign") or (decision and not final):
         return gate.hold("review-cap", f"hold landing; {pending}"), None, None
     if not final:
         last = next((row for n, row in reversed(list(numbered_rounds(rounds, policy.options)))
                      if n == limit and not row.get("cap_decision")), {})
-        observed = (core._review_commit(root, a.base or ""), core._review_commit(root, a.head or "HEAD"))
+        observed = (core._review_commit(root, a.base or ""), core._review_commit(root, a.head or ""))
         if last.get("candidate_sha256") and all(observed):
             last, = core._sibling_module("orch_review_candidate").bind_candidate(core, root, [last], *observed)
         run = core._runs.key(last.get("run_id"))
@@ -745,14 +752,17 @@ def landing_recovery(core, a, preflight, policy, entries):
     if final["cap_decision"] != "land":
         close = close_cap_command(core, a, ref, repo, root)
         return gate.hold("review-cap", f"hold landing; run {close}"), None, None
-    head = core._review_commit(root, core._opt_str(a, "head") or "HEAD")
+    head = core._review_commit(root, core._opt_str(a, "head") or "")
     base = core._review_commit(root, core._opt_str(a, "base")) or preflight.local_tip
-    if head and preflight.target_tip:
+    if not head:
+        retry = core._land_check_command(a, *(("--plan",) if a.plan else ()), omit=("head",))
+        return gate.hold("review-cap", f'hold landing; run {retry} --head "$REVIEW_HEAD" with the current PR SHA'), None, None
+    if preflight.target_tip:
         base = core._landing_preflight._landing_merge_base(core, root, preflight.target_tip, head)
         if not base:
             command = core.shlex.join(("git", "-C", root, "fetch", "--all"))
             return gate.hold("review-cap", f"hold landing; run {command} and restore a unique merge base"), None, None
-    if base and head and (base, head) != _reviewed_range(final):
+    if base and (base, head) != _reviewed_range(final):
         try:
             if hold := core._sibling_module("orch_cap_update").patch_hold(core, a, root, repo, ref, final, base, head):
                 return gate.hold("review-cap", f"hold landing; {hold}"), None, None
