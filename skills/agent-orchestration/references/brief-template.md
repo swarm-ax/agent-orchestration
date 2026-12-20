@@ -33,13 +33,13 @@ Fill the common line and your role's line. Use `FIELD: value` on its own line. S
 - **Orchestrator** — `PUBLISH_MODE` and `LANDING`.
 - **Fix round** (implementer) — add `COUNTEREXAMPLES`: one test per reviewer-prescribed rule, as [fix rounds](review.md#re-reviews-and-evidence-packs) define it.
 - **Format rule** (any role that fixes URL or ref parsing, ids, or similar) — add `INPUT_SHAPES` first: an inventory of real inputs from the forges and trackers the skill already supports, gathered before the rule is chosen. Turn the inventory into tests in the project's own suite. A rule picked from one shape breaks the others.
-- **Reviewer** — `REVIEWED HEAD`, `PRIOR FINDINGS`, `REVIEWED RANGES`, `REVIEW VERIFICATION`, `REVIEW FINDINGS`, `DELTA BLOCKING CLASSES`, `VERDICT`. Use the [review rules](review.md#re-reviews-and-evidence-packs).
+- **Reviewer** — `REVIEWED HEAD`, `PRIOR FINDINGS`, `REVIEWED RANGES`, `REVIEW VERIFICATION`, `REVIEW FINDINGS`, `DELTA BLOCKING CLASSES`, `VERDICT`. Use the [review rules](review.md#re-reviews-and-evidence-packs). Paste the `REVIEWER ONLY` report format from `orch.py select --role reviewer` or `orch.py review-round --brief`.
 
 Use `orch.py launch --check-brief FILE --brief-role ROLE` when the engine is available. The role defaults to a `ROLE:` block or is inferred from reviewer fields. Existing briefs can keep `REPORT (short, required):` with the landing directions in `CONSTRAINTS:` and the four `REVIEWER ONLY:` blocks.
 
-In implementer and orchestrator `REPORT` fields, require the [handback receipt](escalation.md#receipt-format). Reviewers start their report with `VERDICT`.
+In implementer and orchestrator `REPORT` fields, require the [handback receipt](escalation.md#receipt-format).
 
-*Done when*: each applicable field has a value and the brief preserves scope, policy, and independent review.
+*Done when*: each applicable field has a value, the brief preserves scope and policy, and reviewer briefs include the printed report format and preserve independent review.
 
 ## Waiting
 

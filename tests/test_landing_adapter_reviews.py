@@ -244,7 +244,8 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
                 out = self.cli("review-round", *options, rc=1)
                 self.assertIn("needs a blocking class for each finding", out)
                 self.assertIn("add the matching CLASS=COUNT entries", out)
-                self.assertNotIn("other=", out)
+                self.assertNotIn("other=", out.splitlines()[-1])
+                self.assertRegex(out, r"(?m)^FINDINGS: .*\bother=0(?: |$)")
                 self.assertIn("; then run orch.py review-round", out)
                 self.assertEqual(self.ledger.read_bytes(), original)
 

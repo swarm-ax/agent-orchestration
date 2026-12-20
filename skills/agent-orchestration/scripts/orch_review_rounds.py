@@ -523,6 +523,8 @@ def _inspect_review(core, a, receipt_fields, repo_dir, repo, ref, assets, policy
 def _report_review_record_error(core, exc):
     if isinstance(exc, core._sibling_module("orch_merge_review").MergeChainVerificationError):
         print(f"advisory: {exc.diagnostic}")
+    if isinstance(exc, core._sibling_module("orch_review_report").ReportFormatError):
+        print("Corrected headers (example counts; use actual counts):", *exc.example, sep="\n")
     core._action(str(exc))
     return 1
 
