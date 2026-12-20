@@ -392,6 +392,18 @@ class GateIdentityKindTests(unittest.TestCase):
         )
         self.assertEqual(opposed_split.identity, c.Identity(c.SameItem.DISTINCT, c.Reason.DIFFERENT))
 
+    def test_d1a_validates_optional_pull_request_body(self):
+        for body in ("", "## Summary\n\nReviewed change.", 123, ["text"], None):
+            with self.subTest(body=body):
+                witness = preflight_mod.validate_d1a_preflight(
+                    c, target=f"{GITHUB}#41", response=preflight_response(GITHUB, "41", body=body),
+                    source="github",
+                )
+                expected = (True, None, None) if isinstance(body, str) else (
+                    False, "d1_preflight", "unvalidated_output",
+                )
+                self.assertEqual((witness.valid, witness.failed_component, witness.reason_code), expected)
+
     def test_d1a_rejects_stale_exit_only_drift_unvalidated_and_contradictory_ref(self):
         good_resp = preflight_response(REPO, "41")
         cases = (
