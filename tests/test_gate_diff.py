@@ -348,6 +348,26 @@ class GateDiff(unittest.TestCase):
         ])
         self.assertIsNone(gate_fuzz.first_divergence(old_rows, new_rows))
 
+    def test_review_cap_friction_note_detail_is_observational(self):
+        signature = "hold:land-check:review-cap"
+        bare = {"event": "friction", "signature": signature, "note": signature}
+        enriched = dict(bare, note=f"{signature}: reason=post-cap-base-update rounds=3/3")
+        before, after = ({"ledger_delta": [row]} for row in (bare, enriched))
+        for old, new, direction in ((before, after, "added"), (after, before, "removed")):
+            with self.subTest(direction=direction):
+                changes, observations = gates.compare_decisions(old, new)
+                self.assertEqual(changes, {})
+                self.assertEqual(observations, {("review-cap friction note detail", direction): 1})
+
+        for old, row in (
+            (before, dict(enriched, signature="hold:land-check:preflight")),
+            (before, dict(enriched, note="opaque text")),
+            (before, dict(enriched, event="gate")),
+            (after, dict(enriched, note=enriched["note"].replace("3/3", "4/3"))),
+        ):
+            with self.subTest(row=row):
+                self.assertIn("ledger_delta", gates.compare_decisions(old, {"ledger_delta": [row]})[0])
+
     def test_gate_observation_filter_preserves_real_changes(self):
         row = {"event": "review-round", "ref": "example#7", "decision": "accept"}
         advisory = "advisory: example#7 (review-round) current=distinct shadow=same"

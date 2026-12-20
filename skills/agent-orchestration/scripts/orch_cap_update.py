@@ -2,18 +2,24 @@
 
 
 def patch_hold(core, a, root, repo, ref, final, base, head):
+    blocked = patch_hold_detail(core, a, root, repo, ref, final, base, head)
+    return blocked[1] if blocked else None
+
+
+def patch_hold_detail(core, a, root, repo, ref, final, base, head):
     cap = core._sibling_module("orch_review_cap")
     if (base and head and base != final["base"] and core._review_commit(root, base) == base
             and core._landing_preflight._landing_merge_base(core, root, final["head"], base) == final["head"]):
         retry = core._orch_command(a, "land-check", "--repo", root, "--repo-name", repo, "--ref", ref,
                                    "--risk", core._opt_str(a, "risk") or "high", "--head", head,
                                    preserve=("assets", "catalog", "ledger", "available"))
-        return f"the supplied base includes the reviewed head, so recover the full range with {retry}"
+        return "post-cap-base-includes-reviewed-head", f"the supplied base includes the reviewed head, so recover the full range with {retry}"
     observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, root, ref)
     result = observation.transition(final, base, head)
     if result.error:
         retry = cap.cap_command(core, a, ref, repo, root, "--base", base, "--head", head)
-        return f"missing {result.error.missing} for {' '.join(result.error.endpoints)}; {result.error.recovery}; retry {retry}"
+        return ("post-cap-range-unavailable",
+                f"missing {result.error.missing} for {' '.join(result.error.endpoints)}; {result.error.recovery}; retry {retry}")
     if result.kind == "base-update-preserving-patch" and result.head_moved:
         return None
     before, after = {}, {}
@@ -24,8 +30,9 @@ def patch_hold(core, a, root, repo, ref, final, base, head):
         changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
         paths = ", ".join(key.decode("utf-8", "backslashreplace") for key in changed)
         if paths:
-            return f"the PR patch changed after the cap ({paths}), so run {close}"
-    return "run " + close
+            return "post-cap-patch-changed", f"the PR patch changed after the cap ({paths}), so run {close}"
+        return "post-cap-patch-changed", "run " + close
+    return "post-cap-range-ineligible", "run " + close
 
 
 def _commits(core, root, base, head):

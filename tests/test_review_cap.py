@@ -16,6 +16,11 @@ class ReviewCapTests(RetroWorkspace):
                      result="findings", finding_classes={"security": 1}) for n in range(count)]
         self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
+    def assert_cap_friction(self, reason):
+        signature = "hold:land-check:review-cap"
+        row = [row for row in self.rows() if row.get("signature") == signature][-1]
+        self.assertEqual(row["note"], f"{signature}: reason={reason} rounds=3/3")
+
     def test_round_four_dispatch_and_selection_are_refused(self):
         self.seed_rounds()
         commands = (
@@ -123,6 +128,11 @@ class ReviewCapTests(RetroWorkspace):
         self.assertIn("close or park the PR, keep the base behavior, and file a redesign issue", out)
         self.assertEqual(self.rows()[-1]["cap_decision"], "close-and-redesign")
         self.assertEqual(self.orch(*dispatch, "--worker-run", "other")[0], 3)
+        rc, out = self.orch("land-check", *args, "--repo", self.root, "--risk", "low", "--base", base, "--head", head)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("action: hold landing; run orch.py review-round --cap", out)
+        self.assertIn("--close-and-redesign", out)
+        self.assert_cap_friction("final-review-failed")
 
     def test_repo_policy_overrides_assets_and_records_decision(self):
         self.seed_rounds()
@@ -136,6 +146,26 @@ class ReviewCapTests(RetroWorkspace):
         self.assertEqual(self.rows()[-1]["decision"], "close-and-redesign")
         self.assertEqual(self.orch("review-round", "--cap", "--ref", "PR-7")[0], 0)
         self.assertEqual(len(self.rows()), 4)
+
+    def test_landing_friction_distinguishes_recorded_cap_policies(self):
+        self.seed_rounds()
+        base, head = self.checkout()
+        rounds = self.rows()
+        for ref, decision, reason in (
+            ("PR-7", "ask", "post-cap-policy-hold"),
+            ("PR-8", "close-and-redesign", "close-and-redesign"),
+        ):
+            with self.subTest(decision=decision):
+                with self.ledger.open("a") as stream:
+                    if ref != "PR-7":
+                        for row in rounds:
+                            print(json.dumps(dict(row, ref=ref, run_id=f"{ref}-{row['run_id']}")), file=stream)
+                    print(json.dumps(dict(event="review-cap", repo="app", ref=ref, decision=decision)), file=stream)
+                rc, out = self.orch("land-check", "--ref", ref, "--repo", self.root,
+                                    "--risk", "low", "--base", base, "--head", head)
+                self.assertEqual(rc, 3, out)
+                self.assertIn("action: hold landing; run orch.py review-round --cap", out)
+                self.assert_cap_friction(reason)
 
     def test_recording_an_extra_round_requires_the_cap_decision(self):
         self.seed_rounds()
@@ -175,6 +205,7 @@ class ReviewCapTests(RetroWorkspace):
         self.assertEqual(rc, 3, out)
         self.assertIn("action: hold landing; run orch.py review-round --cap", out)
         self.assertNotIn("fix the findings and re-review the delta", out)
+        self.assert_cap_friction("cap-reached-final-review-needed")
         self.assertEqual(self.orch(*filing)[0], 0)
         self.assertEqual(self.orch("dispatch-check", *ref, "--final-review", "--role", "reviewer", "--worker-run",
                                    "final", "--expected", "pool-a:gpt-6-2-sol@high")[0], 0)
@@ -201,6 +232,7 @@ class ReviewCapTests(RetroWorkspace):
                 rc, out = self.orch(*command)
                 self.assertNotEqual(rc, 0, out)
                 self.assertIn("--close-and-redesign", out.splitlines()[-1])
+        self.assertEqual(rc, 3, out)
         action = out.splitlines()[-1]
         self.assertIn("--close-and-redesign", action)
         rc, out = self.orch(*shlex.split(action.split("run orch.py ", 1)[1]))
@@ -265,6 +297,7 @@ class ReviewCapTests(RetroWorkspace):
         self.assertEqual(rc, 3, out)
         self.assertIn("select --role reviewer", out)
         self.assertNotIn("--close-and-redesign", out)
+        self.assert_cap_friction("post-cap-base-update")
         self.assertEqual(self.orch("scope", *ref, "--base", tip, *author)[0], 0)
         rc, out = self.orch("review-round", *ref, "--base", tip, "--head", rebased,
                             "--rebase-from", f"{base}..{head}", "--run-id", "verification",
