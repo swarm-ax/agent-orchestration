@@ -314,12 +314,15 @@ def _hours_ago(hours):
 _module_smoke_runners = {}
 
 
+def run_module_smoke(self, *args, **kwargs):
+    module = type(self).__module__
+    if module not in _module_smoke_runners:
+        _module_smoke_runners[module] = smoke_each_command()
+    return _module_smoke_runners[module](*args, **kwargs)
+
+
 class _OrchCliFixture(unittest.TestCase):
-    def cli_runner(self, *args, **kwargs):
-        module = type(self).__module__
-        if module not in _module_smoke_runners:
-            _module_smoke_runners[module] = smoke_each_command()
-        return _module_smoke_runners[module](*args, **kwargs)
+    cli_runner = run_module_smoke
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
