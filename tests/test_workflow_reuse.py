@@ -18,6 +18,19 @@ def workflow(name):
     return (ROOT / f"{name}.yml").read_text(encoding="utf-8")
 
 
+class ValidateRouting(unittest.TestCase):
+    def test_edits_share_cancellation_and_body_check_dependencies(self):
+        text = workflow("validate")
+        self.assertIn("  group: ${{ github.workflow }}-${{ github.event_name }}-"
+                      "${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: true", text)
+        self.assertIn("github.event.action == 'edited' && github.event.changes.base == null", text)
+        rules = text.split("\n  repo-rules-check:\n")[1].split("\n  gate-fuzz:")[0]
+        before = rules.split("python3 -I tools/repo.py check-pr --base")[0]
+        self.assertNotEqual(before, rules)
+        self.assertIn("      - run: pip install ruff==0.15.6\n      - name: Check required sections", before)
+        self.assertNotIn("if: env.METADATA_ONLY", before)
+
+
 @unittest.skipUnless(shutil.which("jq") and shutil.which("timeout"), "requires Actions runner utilities")
 class Reuse(unittest.TestCase):
     def setUp(self):
@@ -60,7 +73,9 @@ class Reuse(unittest.TestCase):
         jobs = [dict(name=name, conclusion="success") for name in
                 ("validate", "Gate fuzz", "Select unit shards", "Repository rules check", "unit (1/1)")]
         self.assertTrue(self.verified("validate", jobs))
-        self.assertFalse(self.verified("validate", jobs[:-1]))
+        self.assertTrue(self.verified("validate", jobs[:-1] + [dict(name="unit", conclusion="skipped")]))
+        for missing in jobs[:-1]:
+            self.assertFalse(self.verified("validate", [job for job in jobs if job != missing]))
         for change in (dict(number=8), dict(head=dict(sha="c" * 40)),
                        dict(base=dict(self.pr["base"], sha="d" * 40))):
             self.assertFalse(self.verified("validate", jobs, pull_requests=[dict(self.pr, **change)]))

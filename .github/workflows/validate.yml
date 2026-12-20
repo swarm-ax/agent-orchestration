@@ -6,7 +6,7 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && 'metadata' || 'full' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -97,7 +97,7 @@ jobs:
       - run: python3 -m compileall -q skills/agent-orchestration/scripts
 
   edited-metadata:
-    if: github.event_name == 'pull_request' && github.event.action == 'edited'
+    if: github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -131,13 +131,12 @@ jobs:
               | "\(.id)/attempts/\(.run_attempt)"'); then
             exit 0
           fi
-          # Skip metadata-only runs. The required aggregator checked the selected PR matrix.
+          # Selection and fuzz exclude metadata-only runs. validate accepts a valid empty PR matrix.
           while read -r attempt; do
             [[ "$attempt" =~ ^[0-9]+/attempts/[0-9]+$ ]] || exit 0
             jobs=$(timeout 8s gh api "$api/runs/$attempt/jobs?per_page=100") || exit 0
             if jq -e '([.jobs[] | select(.conclusion == "success") | .name]) as $passed
-                | (["Select unit shards", "Repository rules check", "Gate fuzz", "validate"] - $passed == [])
-                  and any($passed[]; startswith("unit ("))' <<< "$jobs" >/dev/null; then
+                | (["Select unit shards", "Repository rules check", "Gate fuzz", "validate"] - $passed == [])' <<< "$jobs" >/dev/null; then
               echo 'verified=true' >> "$GITHUB_OUTPUT"
               break
             fi
@@ -158,6 +157,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
+      - run: pip install ruff==0.15.6
       - name: Check required sections in skill PR bodies
         if: github.event_name == 'pull_request'
         env:
@@ -178,7 +178,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.METADATA_ONLY != 'true'
         with: { node-version: "22" } # skills needs Node.js 22.20+
-      - run: pip install skills-ref==0.1.1 ruff==0.15.6 && agentskills validate skills/agent-orchestration
+      - run: pip install skills-ref==0.1.1 && agentskills validate skills/agent-orchestration
         if: env.METADATA_ONLY != 'true'
       - run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
         if: env.METADATA_ONLY != 'true'
