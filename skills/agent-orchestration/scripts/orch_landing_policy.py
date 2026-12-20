@@ -45,7 +45,6 @@ class _LandingPolicy(NamedTuple):
     trusted_names: set[str]
     legacy_item: Optional[dict[str, str]]
     approval_assets: dict
-    by_label: Optional[dict[str, ForgeItem]]
     ledger_path: str
     options: dict
     required: bool
@@ -150,7 +149,9 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
     raw_assets = preflight.raw_assets
     assets = core._asset_view(raw_assets)
     gate.assets, gate.root = assets, preflight.repo_dir
-    if preflight.receipt_mode and core._has_scoped_legacy_item_refs(raw_assets):
+    followups = core._sibling_module("orch_landing_followups")
+    has_pending = any(isinstance(fu, dict) and followups._is_land_followup(fu) for fu in assets.get("followups") or ())
+    if (preflight.receipt_mode or has_pending) and core._has_scoped_legacy_item_refs(raw_assets):
         return gate.hold("association-scope", f"hold landing; {core._LEGACY_REFS_BASE_ONLY}")
     verified = _live_signal(core, a, preflight, assets)
     if isinstance(verified, int):
@@ -166,6 +167,7 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
     base_tip = preflight.prepared.state["base"] if preflight.prepared is not None else preflight.local_tip
     core._sibling_module("orch_identity_shadow_router").configure_context(
         core, operation="land", repo_dir=preflight.repo_dir, raw_assets=raw_assets,
+        owner_consumer="approval_ref" if item else "followup" if has_pending else None,
         assets_path=preflight.assets_path, base=core._opt_str(a, "base"), head=core._opt_str(a, "head") or core._review_commit(preflight.repo_dir, "HEAD"),
         base_tip=base_tip, ledger_path=core._opt_str(a, "ledger") or core.def_ledger(preflight.assets_path),
     )
@@ -256,7 +258,7 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
         parsed=policy, raw_assets=raw_assets, assets=assets, signal=signal, attestation=attestation,
         adapter_attestation=adapter_attestation, ref=ref, now=now, aliases=aliases, repo=repo,
         fixed_repo=expected_repo is not None, names=names, trusted_names=trusted_names, legacy_item=legacy_item,
-        approval_assets=approval_assets, by_label=by_label if item is not None else None,
+        approval_assets=approval_assets,
         ledger_path=path, options=options, required=required,
     )
 

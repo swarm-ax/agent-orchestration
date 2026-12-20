@@ -82,6 +82,7 @@ def _review_rows(core, path, repo, ref=None, *, event="review-round", aliases=No
                  candidate=None, peers=None):
     """Collect equivalent reviews before projecting the incoming turn onto the local history."""
     rounds = {}
+    prescoped = entries is not None and ref is None
     if entries is None:
         entries = core._ledger.backend(path).iter_entries(strict=strict, validate=validate)
     matched = []
@@ -91,12 +92,12 @@ def _review_rows(core, path, repo, ref=None, *, event="review-round", aliases=No
     for pos, row in entries:
         if row.get("event") != event or (row_filter is not None and not row_filter(row)):
             continue
-        if not core._repo_identity.matches_row(core, row, names if names is not None else {repo}, aliases or {}):
-            continue
+        named = core._repo_identity.matches_row(core, row, names if names is not None else {repo}, aliases or {})
         row_ref = ref_key(row.get("ref")) if ref_key else (core._ledger_ref_key(row.get("ref")) if legacy else row.get("ref"))
-        if ref is None or core._refs.shadow_match(row, row_ref == ref, event, repo, aliases=aliases):
+        if prescoped or (named if ref is None else core._refs.shadow_match(
+                row, named and row_ref == ref, event, repo, aliases=aliases)):
             matched.append(((pos, row_ref), row))
-        if candidate and core._refs.shadow_match(row, cap_key(core, row_ref) == target, "peers", repo, aliases=aliases):
+        if candidate and core._refs.shadow_match(row, named and cap_key(core, row_ref) == target, "peers", repo, aliases=aliases):
             peers[(row_ref, core._runs.key(row.get("run_id")))] = row
     if ref is not None:
         matched = core._runs.historical(matched, evidence=_round_evidence, candidate=candidate)
@@ -712,8 +713,9 @@ def _finding_total(core, path, repo, ref, implementer, aliases, pending=None):
     router = core._sibling_module("orch_identity_shadow_router")
     change = core._refs.current_change()
     scoped = [(pos, row) for pos, row in core._ledger.backend(path).iter_entries(strict=True)
-              if row.get("event") in ("review-round", "escalate") and core._alias_repo(row.get("repo"), aliases) == repo
-              and router.compare_row(change, row, core._ledger_ref_key(row.get("ref")) == core._ledger_ref_key(ref),
+              if row.get("event") in ("review-round", "escalate")
+              and router.compare_row(change, row, core._alias_repo(row.get("repo"), aliases) == repo
+                                     and core._ledger_ref_key(row.get("ref")) == core._ledger_ref_key(ref),
                                      "finding_total", repo, aliases=aliases)]
     if pending:
         scoped.append((scoped[-1][0] + 1 if scoped else 0, dict(pending, exact_run=True)))
@@ -732,8 +734,8 @@ def _selected_rung(core, path, repo, ref, implementer, aliases):
     change = core._refs.current_change()
     for _, row in core._ledger.backend(path).iter_entries(strict=True):
         if (row.get("event") == "select" and core._entry_role(row) == "implementer"
-                and core._alias_repo(row.get("repo"), aliases) == repo
-                and router.compare_row(change, row, row.get("ref") == ref, "rounds", repo, aliases=aliases)):
+                and router.compare_row(change, row, core._alias_repo(row.get("repo"), aliases) == repo
+                                       and row.get("ref") == ref, "rounds", repo, aliases=aliases)):
             candidate = row.get("effective") or row.get("requested")
             parsed = core._parse_pme(candidate, allow_slash=True) if isinstance(candidate, str) else None
             if parsed and (not implementer or parsed[1] == implementer):

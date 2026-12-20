@@ -274,7 +274,7 @@ elif request["operation"] == "status":
     def test_f6_one_call_key_keeps_owner_rename(self):
         from tests._orch_test_support import orch
         new, old = "github.com/new-owner/example#7", "github.com/old-owner/example#7"
-        receipt_key = orch._sibling_module("orch_landing_check")._github_receipt_key(orch, new)
+        receipt_key = orch._sibling_module("orch_forge").github_receipt_key(orch, new)
         self.assertEqual(receipt_key(orch, old), new)
         one_call_key = orch._sibling_module("orch_forge").landing_ref_key(orch, new)
         self.assertEqual(one_call_key(old), new)

@@ -113,7 +113,8 @@ def _update_conflict(core, path, repo, assets, decision, selection, run, base, h
     entries = core._sibling_module("orch_selection_history").ranking_rows(core, path, strict=True)
     for _, row in entries:
         if (row.get("event") != "select" or row.get("role") != "reviewer"
-                or not core._repo_identity.matches_row(core, row, {repo}, aliases)
+                or not core._refs.shadow_match(row, core._repo_identity.matches_row(core, row, {repo}, aliases),
+                                               "dispatch", repo, aliases=aliases)
                 or row.get("cycle") != decision.get("cycle")):
             continue
         bound = core._runs.replays(row, "worker_run", run, core._ledger.backend(path).iter_decisions())

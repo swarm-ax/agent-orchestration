@@ -208,10 +208,32 @@ def _git_repo(root, init_args=()):
         assert rc == 0, "git fixture setup failed: %s" % out
 
 
+def identity_boundary_cases():
+    def case(name, rule, code, module="orch_review_cap"):
+        return name, rule, lambda root: _write(root, SKILL_PATH + f"scripts/{module}.py", code + "\n"), None
+
+    yield case("raw normalized label", "identity-raw", "ok = core._clean_ref(row['ref']) == ref")
+    yield case("raw identity pair", "identity-raw", "ok = (row['repo'], row['ref']) == (repo, ref)", "orch_ranking")
+    yield case("project prefilter", "identity-raw", "rows = [r for r in rows if r.get('repo') == repo]")
+    yield case("project helper prefilter", "identity-project", "if core._repo_identity.matches_row(row): pass")
+    for helper in ("landing_ref_key", "policy_scope", "github_receipt_key", "_legacy_pr_url_key"):
+        yield case(f"direct forge join {helper}", "identity-forge", f"key = forge.{helper}(ref)", "orch_landing_check")
+    yield case("aliased forge import", "identity-forge", "from orch_forge import policy_scope as match")
+    yield case("captured forge helper", "identity-forge", "key = core._forge.github_receipt_key")
+    yield case("project with default", "identity-raw", "if (row.get('repo') or '') != project: pass")
+    yield case("diagnostic only", None, "ok = core._refs.shadow_match(row, row['ref'] == ref, reader, repo)")
+    yield case("audit filter", None, "def audit(): return row['repo'] == repo", "orch_selection_receipts")
+    yield case("scope admission", None, "ok = boundary.same_item(request, candidate)")
+    yield case("display ref", None, "print(core._clean_ref(row['ref']))")
+    yield case("frozen count view", None, "def legacy_scoped_hit(item): return item.raw_ref == ref", "orch_identity_scope_io")
+    yield case("adapter input", None, "def _read_landing_range(): return forge.landing_ref_key(ref)", "orch_landing_preflight")
+
+
 def self_test_cases():
     """(name, expected rule or None for 'must pass', mutation, base-ref)."""
     words = "word " * (SKILL_WORD_BUDGET + 1)
     return [
+        *identity_boundary_cases(),
         ("baseline fixture passes", None, lambda r: None, None),
         ("hot path bypasses the shared reader", "hot-path",
          lambda r: (_write(r, SKILL_PATH + "scripts/orch_dispatch_select.py",

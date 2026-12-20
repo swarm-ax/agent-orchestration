@@ -546,6 +546,25 @@ def _counted_outcomes(core, assets):
     return core.HANDBACK_OUTCOMES if enabled else ("incomplete",)
 
 
+def projected_handbacks(core, entries, rung, now, hours, outcomes, resolve):
+    latest = {}
+    for e in entries:
+        if e.event != "complete" or (e.metadata.get("role") or "implementer") != "implementer":
+            continue
+        outcome = e.metadata.get("outcome")
+        if outcome not in core.HANDBACK_OUTCOMES:
+            continue
+        ts = e.metadata.get("ts")
+        stamp = core._ts({"ts": ts}) if ts else None
+        if stamp is None or not 0 <= (now - stamp).total_seconds() <= hours * 3600:
+            continue
+        latest[(e.project, e.run_id or f"pos:{e.position}")] = (outcome, e.metadata.get("effective"))
+    return sum(
+        1 for outcome, eff in latest.values()
+        if outcome in outcomes and _handback_rung(core, resolve, eff) == rung
+    )
+
+
 def scoped_handback_count(core, path, resolve, now, hours, *, assets, limit, effective, repo, ref):
     if not limit:
         return 0
@@ -555,12 +574,11 @@ def scoped_handback_count(core, path, resolve, now, hours, *, assets, limit, eff
     if handback_limit_reached(len(runs), limit):
         provider, model, effort = rung
         print(f"advisory: select would demote {provider}:{model}@{effort} ({len(runs)} early handbacks in {hours}h)")
-    count = sum((run_repo, run_ref) == (repo, ref) for run_repo, run_ref, _ in runs)
     scoped_count = core._sibling_module("orch_identity_shadow_router").observe_handbacks(
         core, path=path, repo=repo, ref=ref, rung=rung, now=now, hours=hours,
-        outcomes=outcomes, resolve=resolve, active_count=count, limit=limit,
+        outcomes=outcomes, resolve=resolve, runs=runs, assets=assets, limit=limit,
     )
-    return scoped_count if scoped_count is not None else count
+    return scoped_count or 0
 
 
 def early_handback_settings(core, assets):

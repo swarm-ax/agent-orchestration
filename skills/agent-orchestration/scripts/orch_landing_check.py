@@ -291,11 +291,13 @@ def _review_evidence_with_cap(core, a, preflight, policy):
         print(advisory)
     cap = core._sibling_module("orch_review_cap")
     if preflight.item and core._landing_preflight._one_call(a):
-        try:
-            a._landing_ref_keys, issues = _one_call_evidence_keys(core, a, policy)
-        except (OSError, UnicodeError, ValueError):
-            return preflight.gate.hold("review-ledger", "hold landing; restore access to the review ledger"), None, None
-        for issue in issues:
+        router = core._sibling_module("orch_identity_shadow_router")
+        bundle = router.ensure_bundle(core, reader="one_call_evidence", path=policy.ledger_path, repo=policy.repo)
+        linked = bundle.snapshot.linked_issue if bundle else None
+        granted = bool(linked and linked.granted and linked.edge)
+        router.observe_decision(core, "one_call_evidence", active_allow=granted, path=policy.ledger_path, repo=policy.repo, ref=policy.ref)
+        if granted:
+            issue = linked.edge.issue_target
             stopped, recovery, final = cap.landing_recovery(core, a, preflight, policy._replace(ref=issue), entries)
             if stopped:
                 return stopped, recovery, final
@@ -303,56 +305,20 @@ def _review_evidence_with_cap(core, a, preflight, policy):
     return (stopped or _landing_review_evidence(core, a, preflight, policy, recovery)), recovery, final
 
 
-def _github_receipt_key(core, ref):
-    return core._forge.github_receipt_key(core, ref)
-
-
-def _one_call_evidence_keys(core, a, policy):
-    forge = core._sibling_module("orch_forge")
-    pr = forge.landing_ref_key(core, policy.ref)
-    issues = []
-    path = policy.ledger_path
-    scoped_labels = {
-        row.get("ref") for _, row in core._ledger.backend(path).iter_entries(strict=True)
-        if row.get("event") == "implementation" and (row.get("base"), row.get("head")) == (a.base, a.head)
-        and isinstance(row.get("ref"), str)
-        and core._repo_identity.matches_row(core, row, {policy.repo}, policy.aliases)
-    } if a._linked_issues else set()
-    for issue in a._linked_issues:
-        issue_key = forge.landing_ref_key(core, issue)
-        if any(issue_key(label) == issue for label in scoped_labels):
-            issues.append(issue)
-    joined = forge.landing_ref_key(core, policy.ref, issues=issues) if issues else pr
-
-    def pr_key(_, label):
-        return pr(label)
-
-    def joined_key(_, label):
-        return joined(label)
-
-    core._sibling_module("orch_identity_shadow_router").observe_decision(
-        core, "one_call_evidence", active_allow=bool(issues), path=path, repo=policy.repo, ref=policy.ref,
-    )
-    return (pr_key, joined_key if issues else pr_key), issues
-
-
 def _set_review_recovery(a, exc, cap_recovery):
     if not cap_recovery and exc.args and (steps := getattr(exc.args[0], "steps", ())):
         a._landing_recovery = " && ".join(steps)
 
 
-def _landing_rows(core, a, policy, strict, names, *, key, pr_key, legacy, hold_only=False):
+def _landing_rows(core, policy, strict, names, *, legacy, hold_only=False):
     ref = policy.ref
 
     def included(row):
-        if pr_key and pr_key(core, row.get("ref")) != pr_key(core, ref):
-            if (row.get("base"), row.get("head")) != (a.base, a.head):
-                return False
         return (not hold_only or core._repo_identity.matches_row(core, row, policy.trusted_names, policy.aliases)
                 or core._review_outcome(row, policy.options["max_rounds"], policy.options) not in ("clean", "nonblocking"))
 
     rows = core._review_rows(
-        policy.ledger_path, policy.repo, key(ref) if key else ref, aliases=policy.aliases, strict=strict, ref_key=key,
+        policy.ledger_path, policy.repo, ref, aliases=policy.aliases, strict=strict,
         validate=policy.required, legacy=legacy,
         defer_range_diff_validation=True, names=names, row_filter=included,
     )
@@ -382,17 +348,15 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
     strict = policy.signal != "none" or core._opt_str(a, "base") is not None
     catalog = None
 
-    author_receipts = {}
-    pr_key = ref_key = _github_receipt_key(core, ref) if preflight.item else None
-    key = partial(ref_key, core) if ref_key else None
+    author_receipts = None
 
     def author_for(base, head):
-        range_key = ref_key if (base, head) == (a.base, a.head) else pr_key
-        if range_key not in author_receipts:
-            author_receipts[range_key] = core._sibling_module("orch_scope")._implementation_receipts(
-                core, policy.ledger_path, repo, ref, policy.aliases, legacy=preflight.item is None, ref_key=range_key,
+        nonlocal author_receipts
+        if author_receipts is None:
+            author_receipts = core._sibling_module("orch_scope")._implementation_receipts(
+                core, policy.ledger_path, repo, ref, policy.aliases, legacy=preflight.item is None,
             )
-        return author_receipts[range_key](base, head)
+        return author_receipts(base, head)
 
     def model_catalog():
         nonlocal catalog
@@ -416,7 +380,7 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
         floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
             core, models, policy.assets, author, risk="high" if policy.required else a.risk,
             path=policy.ledger_path, repo=repo, ref=ref, aliases=policy.aliases,
-            base=base_opt, head=head_opt, names=policy.names, legacy=preflight.item is None, ref_key=ref_key,
+            base=base_opt, head=head_opt, names=policy.names, legacy=preflight.item is None,
         )
         usable = core._usable_review_models(models, policy.assets, available, policy.now, floor=floor)
         explicit = review_policy.explicit_cross_family(core, policy.parsed)
@@ -436,16 +400,12 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
     rebase_errors = {}
     chain = {}
     try:
-        if keys := vars(a).get("_landing_ref_keys"):
-            pr_key, ref_key = keys
-            key = partial(ref_key, core)
-        read_rows = partial(_landing_rows, core, a, policy, strict, key=key, pr_key=pr_key if pr_key is not ref_key else None,
-                            legacy=preflight.item is None)
+        read_rows = partial(_landing_rows, core, policy, strict, legacy=preflight.item is None)
         trusted_rows = read_rows(policy.trusted_names)
         all_rows = read_rows(policy.names, hold_only=True)
         implementer_runs, range_author_runs = set(), set()
         if all_rows:
-            author_key = key
+            author_key = None
             if vars(a).get("cap_source"):
                 author_key = partial(core._sibling_module("orch_review_cap").cap_ref_key, core)
 
@@ -497,7 +457,6 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
         command = core._review_fix_command(a, repo_dir, repo, ref, core._opt_str(a, "base"), head)
         return gate.hold("review-identity", f"hold landing; obtain an independent review and record it with {command}")
     gate.inputs.update(rows=rows, reviewed_head=head)
-    a._landing_ref_keys = (pr_key, ref_key)
     return _LandingReviewEvidence(
         available=available, catalog=catalog, rebase_errors=rebase_errors, rows=rows, head=head, ready=ready, chain=chain,
     )
@@ -552,11 +511,10 @@ def _landing_review_approval(
             implementer = row.get("implementer")
             key = (implementer, row.get("base"), row.get("head"))
             if key not in usable_by_author:
-                ref_key = None if item is None else _github_receipt_key(core, policy.ref)
                 floor = core._sibling_module("orch_selection_receipts").reviewer_floor(
                     core, catalog, assets, implementer, risk="high" if required else a.risk,
                     path=policy.ledger_path, repo=policy.repo, ref=policy.ref, aliases=policy.aliases,
-                    base=row.get("base"), head=row.get("head"), names=policy.names, legacy=item is None, ref_key=ref_key,
+                    base=row.get("base"), head=row.get("head"), names=policy.names, legacy=item is None,
                 )
                 usable_by_author[key] = core._review_families(
                     core._usable_review_models(catalog, assets, available, policy.now, floor=floor),
@@ -656,9 +614,7 @@ def _landing_receipt(core, a, repo, ref, path, aliases, catalog, assets, options
     reviewed = ((chain["review_base"], chain["review_head"])
                 if chain and "review_run" in chain else (base, head))
     source = vars(a).get("cap_source")
-    ref_key = None if legacy else _github_receipt_key(core, ref)
-    if keys := vars(a).get("_landing_ref_keys"):
-        ref_key = keys[1] if reviewed == (base, head) else keys[0]
+    ref_key = None
     if source:
         ref_key = core._sibling_module("orch_review_cap").cap_ref_key
     author = core._implementation_receipt(path, repo, ref, aliases, *reviewed, legacy=legacy, ref_key=ref_key)

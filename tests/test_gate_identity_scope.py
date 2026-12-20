@@ -280,6 +280,11 @@ class DecisionOrderNineRowMatrixTests(unittest.TestCase):
         snap_own = scope_mod.project_scope(MODULES, req, (legacy_row,), scope_mod.ScopeOptions(owner_validation=val_ok, owner_consumer="approval_ref"))
         self.assertEqual(snap_own.items[0].outcome, scope_mod.ScopeOutcome.SAME)
         self.assertEqual(snap_own.items[0].edge_kind, "owner_legacy_ref")
+        followup = scope_mod.project_scope(
+            MODULES, req, (legacy_row,), scope_mod.ScopeOptions(owner_validation=val_ok, owner_consumer="followup"),
+        )
+        self.assertTrue(followup.owner_match.matched)
+        self.assertNotEqual(followup.items[0].edge_kind, "owner_legacy_ref")
         val_bad = edges_mod.validate_legacy_item_refs_map({}, harness_override=True)
         snap_bad = scope_mod.project_scope(MODULES, req, (legacy_row,), scope_mod.ScopeOptions(owner_validation=val_bad, owner_consumer="approval_ref"))
         self.assertEqual(snap_bad.items[0].outcome, scope_mod.ScopeOutcome.UNRESOLVED_CONTRADICTORY)
