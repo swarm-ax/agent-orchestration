@@ -1,5 +1,11 @@
 # Orchestrator changelog
 
+## 0.128.0
+
+- Require GitHub CLI 2.48 or later for the GitHub adapter and warn about older installations in `orch.py check`.
+- Give each daemon shared singleflight, burst shaping, wakeup coalescing, and ambient probe services. Report aggregate counters in daemon health and support optional persistent ETags and effort ceilings via `AO_DAEMON_STATE_STORE` (a SQLite path in a private directory).
+- Add standalone reviewer over-severity scoring, warm delta rotation advice, sampled shadow audits, and sequential adjudication abuse detection.
+
 ## 0.127.0
 
 - Show seven-day issue inflow, outflow, net change, and the open total per repository on the board, with a priority breakdown when available. During reconciliation, cache the forge snapshot and advise coordinators when net inflow grows on consecutive days.
