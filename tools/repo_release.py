@@ -504,7 +504,8 @@ def finish_queue_release(root, run, state, version, sha, base, out, full, *, act
         if obsolete_pr:
             retire_queue_release(root, run, active, obsolete_pr)
         clear_queue_release(root, run)
-    for line in release_notice_lines(root, full):
+    breaking = is_breaking_release(root, run, state, version)
+    for line in release_notice_lines(root, full, breaking=breaking):
         out(line)
     carried = deferred_release_fragments(root, run, sha)
     out(f"ok: released v{version}{carried}; action: {action}")
@@ -639,7 +640,31 @@ def replace_queue_release(root, run, active, pr, *, recut, base=None):
     return active
 
 
-def release_notice_lines(root, full):
+def is_breaking_release(root, run, state, version=None):
+    if isinstance(state, dict) and state.get("breaking"):
+        return True
+    target_version = version or (state.get("version") if isinstance(state, dict) else None)
+    previous = state.get("previous_release") if isinstance(state, dict) else None
+    if previous and target_version and SEMVER.fullmatch(str(target_version)):
+        prev_tag = str(previous[0]).lstrip("v")
+        if SEMVER.fullmatch(prev_tag):
+            return int(str(target_version).split(".")[0]) > int(prev_tag.split(".")[0])
+    plan = state.get("plan") if isinstance(state, dict) else None
+    head = state.get("head") if isinstance(state, dict) else None
+    if plan and head:
+        try:
+            for path in plan[2]:
+                level, _ = parse_fragment(path, git_output(root, run, "show", f"{head}:{path}"))
+                if level == "major":
+                    return True
+        except (OSError, ValueError, KeyError, IndexError):
+            pass
+    return False
+
+
+def release_notice_lines(root, full, *, breaking=False):
+    if not breaking:
+        return ["note: pull-on-turn active; 0 push notices emitted for non-breaking release"]
     orch = load_orch()
     try:
         threads = orch.release_notification_threads(root)
@@ -772,7 +797,8 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         if perf_runs:
             for line in release_performance_lines(root, state, run, perf_runs):
                 out(line)
-        for line in release_notice_lines(root, full) if steps else ():
+        breaking = is_breaking_release(root, run, state, version)
+        for line in release_notice_lines(root, full, breaking=breaking) if steps else ():
             out(line)
         out(f"ok: dry run v{version}; action: show the steps above to the user, then rerun with --publish only under "
             "the owner's request or a recorded standing authorization that names releases")
@@ -792,7 +818,8 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         out(f"error: release: {exc}")
         out("error: 1 problem(s); action: fix the cause above, sync with the remote default branch and rerun release --publish")
         return 1
-    for line in release_notice_lines(root, full):
+    breaking = is_breaking_release(root, run, state, version)
+    for line in release_notice_lines(root, full, breaking=breaking):
         out(line)
     out(f"ok: released v{version}; action: update to origin/{state.get('branch', 'HEAD')} before starting another release")
     return 0

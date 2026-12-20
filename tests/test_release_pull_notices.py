@@ -1,0 +1,145 @@
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "skills" / "agent-orchestration" / "scripts"))
+
+import orch
+from orch_board import _skill_version_notes
+from tools import repo_release
+
+PLAN_TEMPLATE = """## Current state
+- Owner thread: {owner}
+{extra}
+| ID | Item | State | Needs owner |
+|---|---|---|---|
+| work | Rollout | {state} | no |
+"""
+
+
+class ReleasePullNoticesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="release-pull-notices-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.assets = self.tmp / "assets.yaml"
+        self.plans = self.tmp / "plans"
+        self.plans.mkdir()
+
+    def _write_assets(self, notify="active-only"):
+        self.assets.write_text(
+            f"preferences:\n  release: {{notify: {notify}}}\nproviders: []\n",
+            encoding="utf-8",
+        )
+
+    def _write_plan(self, slug, owner, state, extra=""):
+        (self.plans / f"{slug}.md").write_text(
+            PLAN_TEMPLATE.format(owner=owner, state=state, extra=extra),
+            encoding="utf-8",
+        )
+
+    def test_non_breaking_release_emits_zero_push_notice_lines(self):
+        self._write_assets("all")
+        self._write_plan("active", "owner-active", "in progress")
+        with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}):
+            lines = repo_release.release_notice_lines(self.tmp, False)
+        self.assertFalse(any(line.startswith("release notice:") for line in lines), lines)
+        self.assertEqual(lines, ["note: pull-on-turn active; 0 push notices emitted for non-breaking release"])
+
+    def test_is_breaking_release_detection(self):
+        self.assertFalse(repo_release.is_breaking_release(self.tmp, None, {"version": "1.2.3"}))
+        self.assertTrue(repo_release.is_breaking_release(self.tmp, None, {"version": "1.2.3", "breaking": True}))
+        self.assertTrue(repo_release.is_breaking_release(
+            self.tmp, None, {"previous_release": ("v1.9.0", "abc")}, "2.0.0"
+        ))
+        self.assertFalse(repo_release.is_breaking_release(
+            self.tmp, None, {"previous_release": ("v1.9.0", "abc")}, "1.10.0"
+        ))
+        with patch.object(
+            repo_release, "git_output",
+            return_value="---\nbump: major\n---\n\n- Breaking change.\n",
+        ):
+            self.assertTrue(repo_release.is_breaking_release(
+                self.tmp, None, {"head": "deadbeef", "plan": ("2.0.0", {}, ["changes/break.md"])}
+            ))
+        with patch.object(
+            repo_release, "git_output",
+            return_value="---\nbump: patch\n---\n\n- Fix non-breaking wording.\n",
+        ):
+            self.assertFalse(repo_release.is_breaking_release(
+                self.tmp, None, {"head": "deadbeef", "plan": ("1.0.1", {}, ["changes/fix.md"])}
+            ))
+
+    def test_breaking_release_filters_to_strictly_active_plans_even_for_notify_all(self):
+        self._write_plan("active", "owner-active", "in progress")
+        self._write_plan("idle", "owner-idle", "pending")
+        self._write_plan("done", "owner-done", "done")
+        self._write_plan("closed", "owner-closed", "in progress", extra="<!-- orch:closed 2026-12-01 -->\n")
+        (self.plans / "snapshot-only.threads.json").write_text(
+            json.dumps({"owner_thread": "owner-snap", "threads": []}),
+            encoding="utf-8",
+        )
+        for mode, expected in (
+            ("active-only", {"owner-active"}),
+            ("all", {"owner-active"}),
+            ("none", set()),
+        ):
+            with self.subTest(mode=mode):
+                self._write_assets(mode)
+                with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}):
+                    threads = orch.release_notification_threads(self.tmp)
+                    lines = repo_release.release_notice_lines(self.tmp, False, breaking=True)
+                self.assertEqual(set(threads), expected)
+                self.assertEqual({line.removeprefix("release notice: ") for line in lines}, expected)
+
+    def test_skill_version_pull_path_intact_and_skips_quiet_notes(self):
+        skill_root = self.tmp / "skill"
+        refs = skill_root / "references"
+        refs.mkdir(parents=True)
+        (skill_root / "SKILL.md").write_text(
+            '---\nmetadata:\n  version: "0.2.2"\n---\n',
+            encoding="utf-8",
+        )
+        (refs / "changelog.md").write_text(
+            "## 0.2.2\n- No orchestrator-facing changes.\n\n"
+            "## 0.2.1\n- Added pull-on-turn release notes.\n\n"
+            "## 0.2.0\n- Initial.\n",
+            encoding="utf-8",
+        )
+        args = type("Args", (), {
+            "mine": "owner-active",
+            "ack_version": None,
+            "plans_dir": str(self.plans),
+            "assets": str(self.assets),
+        })()
+        (self.plans / ".skill-versions.json").write_text(
+            json.dumps({"owner-active": "0.2.0"}) + "\n",
+            encoding="utf-8",
+        )
+        with patch.object(orch, "HERE", str(skill_root / "scripts")):
+            notes, cmd = _skill_version_notes(orch, args, str(self.plans), tracked=True)
+        self.assertTrue(notes[0].startswith("skill updated v0.2.0→v0.2.2"), notes)
+        self.assertIn("Added pull-on-turn release notes.", notes)
+        self.assertNotIn("No orchestrator-facing changes.", notes)
+        self.assertIn("--ack-version 0.2.2", cmd)
+
+        (self.plans / ".skill-versions.json").write_text(
+            json.dumps({"owner-active": "0.2.1"}) + "\n",
+            encoding="utf-8",
+        )
+        with patch.object(orch, "HERE", str(skill_root / "scripts")):
+            notes_quiet, cmd_quiet = _skill_version_notes(orch, args, str(self.plans), tracked=True)
+        self.assertEqual(notes_quiet, [])
+        self.assertIsNone(cmd_quiet)
+        stored = json.loads((self.plans / ".skill-versions.json").read_text(encoding="utf-8"))
+        self.assertEqual(stored["owner-active"], "0.2.2")
+
+
+if __name__ == "__main__":
+    unittest.main()
