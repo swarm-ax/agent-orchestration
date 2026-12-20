@@ -465,10 +465,13 @@ def replay_case(case, skill, inputs, cli=call_orch):
     return "known regression passed" if score(case, events) is None else "pass"
 
 
-def replay(root, cli=None):
+def replay(root, cli=None, *, gate_replay=None):
     cli = cli or call_orch
-    return [(case["id"], replay_case(case, root / SKILL_PATH, root / FIXTURES / "inputs", cli))
-            for case in load_cases(root)]
+    results = [(case["id"], replay_case(case, root / SKILL_PATH, root / FIXTURES / "inputs", cli))
+               for case in load_cases(root)]
+    if gate_replay is not None:
+        results.extend(gate_replay(root, invoke=cli))
+    return results
 
 
 def load_happy_paths(root):

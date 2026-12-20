@@ -1,0 +1,14 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-887",
+  "events": [
+    {"event": "scope", "expect": {"rc": 0}},
+    {"event": "commit", "head": "H1", "content": "Index entry 1\nIndex entry 2\nIndex entry 3\nIndex entry 4\nIndex entry 5\nIndex entry 6\nIndex entry 7\nIndex entry 8", "expect": {"rc": 0}},
+    {"event": "report", "run": "finding", "result": "findings", "args": ["--finding-class", "security"], "expect": {"rc": 0}},
+    {"event": "rebase", "base": "B1", "head": "R", "expect": {"range": "{B1}..{R}"}},
+    {"event": "amend", "head": "F", "content": "Index entry 1\nIndex entry 2\nIndex entry 3\nIndex entry 4\nIndex entry 5\nIndex entry 6\nIndex entry 7\nIndex entry 8\nCorrect the last entry", "expect": {"rc": 0}},
+    {"event": "land-check", "expect": {"rc": 3, "commands": ["review-round"], "pending": ["finding"]}},
+    {"event": "follow", "command": "review-round", "run": "resolved", "expect": {"rc": 0, "range": "{B1}..{F}", "resolves": ["finding"]}},
+    {"event": "land-check", "expect": {"action": "land now", "used": "resolved"}}
+  ]
+}

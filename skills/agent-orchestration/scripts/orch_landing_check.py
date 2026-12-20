@@ -430,6 +430,13 @@ def _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited
         print(line)
     if cap_recovery:
         return gate.hold("review-findings", f"hold landing; {cap_recovery}")
+    if blocked and not inherited and all(current) and all(
+        row.get("base") != current[0] and core._review_rounds._resolution_target(core, row)
+        for row in blocked
+    ):
+        inputs = core._sibling_module("orch_review_inputs")
+        action = inputs.rebased_resolution_action(core, a, repo_dir, repo, ref, current, blocked)
+        return gate.hold("review-findings", f"hold landing; {action}")
     fallback = "hold landing; follow review-round for the findings on this range"
     recovery = core._sibling_module("orch_review_containment").recovery_commands
     if blocked:

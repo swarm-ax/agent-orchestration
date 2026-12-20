@@ -606,6 +606,16 @@ def _landing_stale_review(core, a, repo_dir, numbered, options, rebase_errors, r
                     raise ValueError(merge_review._merge_chain_review_action(
                         core, a, repo_dir, repo, ref, source, merge_range, (base, head), earlier, rebase_author,
                     ))
+        if not merge:
+            round_policy = core._sibling_module("orch_review_policy")
+            findings = [row for n, row in core._unresolved_reviews(earlier)
+                        if (row.get("base"), row.get("head")) == last_range
+                        and not core._has_range_diff(row) and not row.get("delta_from")
+                        and core._review_rounds._resolution_target(core, row)
+                        and round_policy.blocks_landing(core, row, n, options)]
+            if findings:
+                inputs = core._sibling_module("orch_review_inputs")
+                raise ValueError(inputs.rebased_resolution_action(core, a, repo_dir, repo, ref, (base, head), findings))
         try:
             author = rebase_author(last_range, (base, head), earlier, merge=merge)
         except _RangeDiffScopeNeeded as exc:

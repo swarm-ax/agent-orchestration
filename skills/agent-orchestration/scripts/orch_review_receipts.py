@@ -56,6 +56,16 @@ def validate_review_evidence(core, effective, n, rows, explicit, repo_dir, catal
         resolution_history = [row for m, row in verified if m < n]
     if range_diff:
         if explicit and not delta:
+            if effective["scope"] == "range-diff":
+                keys = [core._runs.key(run) for run in explicit]
+                priors = {core._runs.key(row["run_id"]): row for row in earlier
+                          if row.get("base") != effective["base"] and core._review_rounds._resolution_target(core, row)}
+                if all(key in priors for key in keys):
+                    inputs = core._sibling_module("orch_review_inputs")
+                    raise ValueError(inputs.rebased_resolution_action(
+                        core, command_args, repo_dir, effective["repo"], effective["ref"],
+                        (effective["base"], effective["head"]), [priors[key] for key in keys],
+                    ))
             raise ValueError(f"review {effective['run_id']} covers only the range-diff; record a full review with "
                              + retry(effective, explicit))
         command = core._rebase_review_command(command_args, repo_dir, effective["repo"], effective["ref"],
@@ -113,7 +123,7 @@ def _validate_resolutions(core, row, n, options, runs, rows, repo_dir, retry, hi
         core, command_args, repo_dir, row, resolutions, options, history,
     )):
         raise ValueError(f"hold review; {advice}")
-    _validate_resolution_ranges(core, repo_dir, row, resolutions, options, history, retry)
+    _validate_resolution_ranges(core, repo_dir, row, resolutions, options, history, retry, command_args)
 
 
 def _full_review_after_target_merges(core, repo_dir, source, examined):
@@ -143,7 +153,7 @@ def _full_review_after_target_merges(core, repo_dir, source, examined):
     return bool(fixes & changed_paths(*examined))
 
 
-def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, history, retry):
+def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, history, retry, command_args):
     examined = row["base"], row["head"]
     delta = row.get("delta_from")
     deltas = core._review_deltas
@@ -163,11 +173,23 @@ def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, histo
         if not delta and blocks_landing(core, prior, m, options):
             if source[0] == examined[0] and deltas._same_tree_successor(core, repo_dir, source[1], examined[1]):
                 continue
+            merge_review = core._sibling_module("orch_merge_review")
+            if merge_review._automatic_merge(core, repo_dir, source, examined):
+                continue
             if merge_sources is None:
-                merge_sources = core._sibling_module("orch_merge_review")._reviewed_merge_sources(core, repo_dir, examined, history)
+                merge_sources = merge_review._reviewed_merge_sources(core, repo_dir, examined, history)
             if source in merge_sources or (row.get("result") == "clean"
                                            and _full_review_after_target_merges(core, repo_dir, source, examined)):
                 continue
+        if not delta and not core._has_range_diff(row) and source[0] != examined[0]:
+            inputs = core._sibling_module("orch_review_inputs")
+            result = inputs.rebased_resolution(core, repo_dir, source, examined)
+            if result is True:
+                continue
+            if result is False:
+                inputs.require_full_review(core, repo_dir, row, command_args, "resolve unpaired ranges")
+            if result is not None:
+                raise ValueError(inputs.rebased_resolution_recovery(result))
         run = prior["run_id"]
         command = retry(prior, [run], fix=True)
         raise ValueError(f"--resolves {shlex.quote(run)} is outside review {row['run_id']}'s range; verify the fixes in a review of "
