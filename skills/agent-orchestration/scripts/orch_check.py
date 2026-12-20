@@ -1,6 +1,6 @@
 """Catalog and assets check command and installed skill age."""
 
-import json, os
+import json, os, re, shutil, subprocess
 from datetime import timedelta, timezone
 
 
@@ -17,6 +17,22 @@ ENGINE_CLI_SOURCES = (
     "review-projection.ts",
     "reviews.ts",
 )
+
+
+def check_gh_version():
+    gh = shutil.which("gh")
+    if not gh:
+        return []
+    try:
+        output = subprocess.run([gh, "--version"], timeout=2, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    match = re.search(r"gh version (\d+)\.(\d+)(?:\.(\d+))?[^\s]*", output)
+    if match and tuple(map(int, match.group(1, 2))) < (2, 48):
+        version = match.group(0).removeprefix("gh version ")
+        return [f"warning: gh {version} is older than required 2.48 (needed for gh api --paginate --slurp); upgrade GitHub CLI (gh) to >= 2.48"]
+    return []
 
 
 def check_install_staleness(core, now, lockfile_override=None):
@@ -327,6 +343,8 @@ def check(core, a):
         for mid in core._capped(sorted(coordinator_overrides)):
             print(f"warning: coordinator override ignored for {mid}; remove coordinator from its entry in catalog.local.yaml")
         core._sibling_module("orch_review_policy").warn_vouching(core, c["models"], local_ids, offered, available_given=bool(offers))
+    for line in check_gh_version():
+        print(line)
     items += check_install_staleness(core, now, lockfile_override=core._opt_str(a, "lockfile"))
     lineage_items, hygiene_warnings = _catalog_hygiene(core, c, loaded_assets, now, avail_str)
     items += lineage_items
