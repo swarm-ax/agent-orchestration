@@ -41,6 +41,7 @@
           "round: 2/3 for team-example#7",
           "review families: family-a -> family-b; run run1",
           "evidence: {B}..{H} (full)",
+          "advisory: for each reviewer-prescribed rule, add a missing counterexample test using a real input that the wrong rule would accept or reject",
           "action: review complete"
         ]
       }

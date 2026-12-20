@@ -218,6 +218,7 @@ preferences:
     round_counting: patch  # review counts each ordinary review
     on_cap: final-review
     chain_plan: off  # advisory prints next commands on review-evidence holds. Use land-check --plan on demand.
+    counterexample_advisory: warn  # Set off to skip the test reminder after review findings.
     stop_on_regression: true  # stop on a regression introduced by the previous fix
     reviewer_runs_ci_suites: false  # skip suites already passed at the reviewed head
     followup_target: null  # Cleanup bundle or open issue that takes minor findings as comments; unset files one issue per cause.

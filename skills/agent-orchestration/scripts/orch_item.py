@@ -334,11 +334,17 @@ def item_cmd(core, a):
 def _item_retro_advisory(core, a, changes, options, row, assets, plan, policy, ap, now, advisory):
     if ("state" in changes and core._state_kind(changes["state"], options) == "done"
             and core._state_kind(row["state"], options) != "done"):
-        aliases = core._repo_aliases(assets)
-        name = core._plan_repo(plan, options)
-        repo = core._alias_repo(core._repo_key(name), aliases) if name else core._log_repo(None, aliases, core._default_repo_dir(a.repo))
-        retro = core._sibling_module("orch_retro").retro_advisory(
-            core, a, assets, policy, core._opt_str(a, "ledger") or core.def_ledger(ap), repo, now, "advise_on_item_done")
-        if retro:
-            advisory = "; ".join(filter(None, (advisory, retro)))
+        projection = core._sibling_module("orch_gate_projection")
+        decision = projection.DecisionProjection("done", (), (), (), projection.Action.DONE)
+
+        def reminder(_decision):
+            aliases = core._repo_aliases(assets)
+            name = core._plan_repo(plan, options)
+            repo = (core._alias_repo(core._repo_key(name), aliases) if name else
+                    core._log_repo(None, aliases, core._default_repo_dir(a.repo)))
+            return core._sibling_module("orch_retro").retro_advisory(
+                core, a, assets, policy, core._opt_str(a, "ledger") or core.def_ledger(ap), repo, now, "advise_on_item_done")
+
+        for line in projection.run_isolated_advisories(decision, reminder):
+            advisory = "; ".join(filter(None, (advisory, line)))
     return advisory

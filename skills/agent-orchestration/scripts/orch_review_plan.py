@@ -167,7 +167,17 @@ def _plan_range(core, a, preflight, policy, review_evidence, review_approval):
         core._action("pass --base with the merge base of the target tip and the proposed --head, then rerun land-check --plan")
         return 1
     evidence, cap_recovery, cap_final = review_evidence(core, a, preflight, policy)
+
+    def observe(active, approval=None):
+        def project(p):
+            ready = None if isinstance(evidence, int) else evidence.ready
+            runs = tuple(row["run_id"] for row in ready or () if "run_id" in row)
+            return p.project_plan(tuple(gate.steps), ready, not isinstance(approval, int), runs)
+
+        core._sibling_module("orch_projection_reporting").compare_projection(core, active, project)
+
     if isinstance(evidence, int) and not gate.steps:
+        observe("recover")
         core._action(gate.action or f"run {retry}")
         return 0
     if not (cap_recovery or cap_final) and (update := _stale_update(core, a, preflight, target, policy)):
@@ -175,6 +185,7 @@ def _plan_range(core, a, preflight, policy, review_evidence, review_approval):
         core._action("follow the numbered review plan")
         return 0
     if gate.steps or not evidence.ready:
+        observe("plan")
         alternate = _alternate_ref(core, a, preflight, policy, target)
         if alternate:
             print(f"advisory: matching range recorded under {alternate}; keep the review and landing ref consistent")
@@ -190,9 +201,12 @@ def _plan_range(core, a, preflight, policy, review_evidence, review_approval):
         _steps((*commands, after))
         core._action("follow the numbered review plan")
         return 0
-    if not isinstance(review_approval(core, a, preflight, policy, evidence, cap_recovery), int):
+    approval = review_approval(core, a, preflight, policy, evidence, cap_recovery)
+    if not isinstance(approval, int):
+        observe("verify", approval)
         core._action(f"run {retry} to verify landing")
     elif gate.action:
+        observe("recover", approval)
         core._action(gate.action)
     return 0
 

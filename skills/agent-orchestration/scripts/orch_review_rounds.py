@@ -253,7 +253,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
         ci_lines = []
         failed_checks, ci_fixes = [], []
         if event == "self-review" and (n <= len(rows) or len(rows) >= self_limit):
-            return len(rows), record, (ci_lines, failed_checks, ci_fixes), (None, 0, None), False
+            return len(rows), record, (ci_lines, failed_checks, ci_fixes), (None, 0, None), False, False
         previous = rows[n - 1] if n <= len(rows) else {}
         earlier = rows[:n - 1]
         if not previous.get("checkout_head") and (checkout_head := _review_commit(core, repo_dir, "HEAD")):
@@ -336,7 +336,9 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
         written = effective != previous
         if written:
             _append_review(core, path, effective, previous, added, now)
-        return n, effective, (ci_lines, failed_checks, ci_fixes), report, written
+        fix_round = bool(event == "review-round" and not previous and earlier
+                         and (earlier[-1].get("result") == "findings" or earlier[-1].get("finding_classes")))
+        return n, effective, (ci_lines, failed_checks, ci_fixes), report, written, fix_round
 
 
 def _report_inputs(core, path, record, effective, previous, aliases, assets, snapshot):
@@ -680,7 +682,7 @@ def _review_round(core, a):
                 row["finding_classes"] = counts
             if a.resolves:
                 row["resolves"] = list(dict.fromkeys(a.resolves))
-        n, recorded, ci, report, written = _record_review(
+        n, recorded, ci, report, written, fix_round = _record_review(
             core, path, row, now, self_limit, aliases, repo_dir,
             rebase_from=a.rebase_from, merge_from=a.merge_from, assets=assets, options=options, command_args=a, retry=retry,
             catalog=lambda: review_catalog if review_catalog is not None else
@@ -693,7 +695,7 @@ def _review_round(core, a):
         return _report_review_record_error(core, exc)
     _store_imported_report(core, a, assets, aliases, repo, repo_dir, ref, written, path)
     return _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit,
-                             n, recorded, row, retry, ci, report)
+                             n, recorded, row, retry, ci, report, fix_round)
 
 
 def _store_imported_report(core, a, assets, aliases, repo, repo_dir, ref, written, ledger_path):
@@ -742,7 +744,12 @@ def _selected_rung(core, path, repo, ref, implementer, aliases):
                 rung = candidate
     return rung or "<provider:model@effort>"
 
-def _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit, n, recorded, row, retry, ci, report):
+def _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit, n, recorded, row, retry, ci, report, fix_round):
+    def counterexample(decision):
+        if fix_round and core._preference(gate.assets, "review.counterexample_advisory", "warn") == "warn":
+            return _counterexample_advisory(decision)
+        return None
+
     snapshot, total, rung = report
     try:
         if not a.self_review:
@@ -754,4 +761,9 @@ def _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_li
         core._action("restore ledger access before reading review findings")
         return 1
     return _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, row,
-                                total, rung, core._escalation_prefs(gate.assets)["findings"], retry, ci)
+                                total, rung, core._escalation_prefs(gate.assets)["findings"], retry, ci, counterexample)
+
+
+def _counterexample_advisory(decision):
+    return ("for each reviewer-prescribed rule, add a missing counterexample test using a real input "
+            "that the wrong rule would accept or reject")

@@ -1,0 +1,14 @@
+{
+  "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+  "ref": "EX-911",
+  "initial_rows": [
+    {"event": "friction", "repo": "checkout", "ref": "EX-911", "severity": "P1", "category": "navigation"}
+  ],
+  "events": [
+    {"event": "scope", "expect": {"rc": 0, "action": "ok"}},
+    {"event": "land-check", "args": ["--plan"], "expect": {"rc": 0, "text": "follow the numbered review plan", "ledger_delta": []}},
+    {"event": "report", "run": "review-1", "result": "clean", "expect": {"rc": 0, "action": "review complete"}},
+    {"event": "land-check", "args": ["--plan"], "expect": {"rc": 0, "action": "land-check", "used": "review-1", "ledger_delta": []}},
+    {"event": "land-check", "messages": ["advisory: retro due for checkout"], "expect": {"rc": 0, "text": "land now", "used": "review-1", "messages": ["advisory: retro due for checkout"], "ledger_delta": []}}
+  ]
+}

@@ -532,6 +532,7 @@ def _process_preference_errors(core, assets):
         ("review.on_cap", core._preference(assets, "review.on_cap"),
          core._sibling_module("orch_review_cap").valid_policy, "final-review, close-and-redesign, or ask"),
         ("review.chain_plan", core._preference(assets, "review.chain_plan"), ("off", "advisory").__contains__, "off or advisory"),
+        ("review.counterexample_advisory", core._preference(assets, "review.counterexample_advisory", "warn"), ("warn", "off").__contains__, "warn or off"),
         ("review.stop_on_regression", core._preference(assets, "review.stop_on_regression"), core._BOOL, "boolean"),
         ("review.reviewer_runs_ci_suites", core._preference(assets, "review.reviewer_runs_ci_suites"), core._BOOL, "boolean"),
         ("review.warn_red_ci_on_clean", core._preference(assets, "review.warn_red_ci_on_clean"), core._BOOL, "boolean"),
@@ -589,6 +590,6 @@ def _process_preference_errors(core, assets):
                 "boolean" if isinstance(core.SURFACE_DEFAULTS[key], bool) else "positive integer")
                for key, value in core._surface_preferences(assets).items())
     return [f"assets preferences.{key}: expected {expected}" for key, value, valid, expected in (*fields, *board, *surface)
-            if (value is not None or key in ("review.signal", "review.legacy_item_refs", "review.repo_transfers",
+            if (value is not None or key in ("review.counterexample_advisory", "review.signal", "review.legacy_item_refs", "review.repo_transfers",
                                             "workspace.base", "workspace.branch_prefix", "workspace.pr_commands", "retro.default_lane", "retro.upstream_auto"))
             and not valid(value)] + core._sibling_module("orch_backlog").preference_errors(core, assets)
