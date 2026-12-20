@@ -482,6 +482,7 @@ void test("rollups reject safe-integer overflow without advancing cursor and iso
   assert.equal(getRollupCursor(store, "stream-c"), 0);
 
   const { store: altStore } = openTempStore(t);
+  altStore.db.exec("CREATE INDEX tmp_stream_delta ON backlog_events(stream, delta)");
   const alternating = Array.from({ length: 2050 }, (_, index) => ({
     seq: index + 1,
     eventKey: `alt-${index}`,
