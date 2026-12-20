@@ -168,7 +168,7 @@ class History:
         for remote, spec in topology.get("advertised", {}).items():
             self.advertise(remote, spec)
         if rows := story.get("initial_rows"):
-            (cwd / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+            (cwd / "ledger.jsonl").write_text(self.expand("".join(json.dumps(row) + "\n" for row in rows)))
         self.actions = {}
         self.follow_dir = None
         self.cycles = {}
@@ -273,9 +273,12 @@ class History:
             self.base = self.git("rev-parse", "HEAD")
             self.git("cherry-pick", f"{previous}..{self.head}")
         elif kind in ("amend", "commit"):
-            (self.repo / "index.txt").write_text(event.get("content", event["head"]) + "\n")
-            flags = ("--amend",) if kind == "amend" else ()
-            self.git("commit", *flags, "-am", event["head"])
+            if event.get("stage_all"):
+                self.git("add", "-A")
+                self.git("commit", "-m", event["head"])
+            else:
+                (self.repo / "index.txt").write_text(event.get("content", event["head"]) + "\n")
+                self.git("commit", *(("--amend",) if kind == "amend" else ()), "-am", event["head"])
         elif kind == "empty":
             self.git("commit", "--allow-empty", "-m", "empty")
         if kind in ("merge", "automatic-merge", "rebase"):
@@ -329,6 +332,8 @@ class History:
         kind = event["event"]
         if "checkout" in event:
             self.git("checkout", "--detach", self.names[event["checkout"]])
+        if edits := event.get("worktree"):
+            behaviour.apply_worktree_edits(self.repo, edits)
         if kind in ("merge", "automatic-merge", "rebase", "commit", "empty", "amend"):
             self.advance(event)
             kind = "scope"
@@ -578,7 +583,7 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
 
 
 def behaviour_scenarios(root, *, invoke=None):
-    paths = (root / STORIES / (name + ".json") for name in ("rebased-resolves", "finding-adjudication"))
+    paths = (root / STORIES / (name + ".json") for name in ("rebased-resolves", "finding-adjudication", "candidate-manifest-bind"))
     return [(path.stem, behaviour_scenario(root, path, invoke=invoke)) for path in paths if path.is_file()]
 
 

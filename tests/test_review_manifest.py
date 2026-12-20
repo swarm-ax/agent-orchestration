@@ -1,0 +1,313 @@
+"""Tests for dirty-tree candidate manifest computation, commit binding, and delta-vs-full coverage."""
+
+import json
+import os
+import stat
+import subprocess
+import unittest
+
+from tests._isolation import isolate_module
+from tests.test_land_receipts import ReceiptFixture
+from tests.test_retro_stack import ORCH, RetroWorkspace
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(ORCH).parent))
+import orch_review_manifest as manifest
+
+setUpModule = isolate_module
+
+
+class ManifestHelperTests(RetroWorkspace):
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+        self.git("config", "user.name", "Test")
+        self.git("config", "user.email", "test@example.invalid")
+        (self.root / "keep.txt").write_text("base-keep\n", encoding="utf-8")
+        (self.root / "remove.txt").write_text("base-remove\n", encoding="utf-8")
+        (self.root / "exec.sh").write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+        (self.root / "link").symlink_to("target-a")
+        self.git("add", ".")
+        self.git("commit", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def test_working_tree_and_committed_manifests_match_across_file_types_and_deletions(self):
+        (self.root / "keep.txt").write_bytes(b"\x00modified\n")
+        (self.root / "remove.txt").unlink()
+        os.chmod(self.root / "exec.sh", 0o755)
+        (self.root / "link").unlink()
+        (self.root / "link").symlink_to("target-b")
+        (self.root / "added.txt").write_text("new untracked\n", encoding="utf-8")
+        (self.root / "sub").mkdir()
+        (self.root / "sub/nested.txt").write_text("nested\n", encoding="utf-8")
+
+        wt_entries = manifest.working_tree_entries(self.root, self.base)
+        wt_digest = manifest.working_tree_manifest(self.root, self.base)
+        self.assertEqual(wt_digest, manifest.range_manifest(self.root, self.base, self.base, dirty=True))
+        self.assertIn((b"remove.txt", manifest.DELETED_MODE, manifest.DELETED_DIGEST), wt_entries)
+        self.assertIn((b"exec.sh", b"100755", manifest.hashlib.sha256(b"#!/bin/sh\necho hi\n").digest()), wt_entries)
+        self.assertIn((b"link", b"120000", manifest.hashlib.sha256(b"target-b").digest()), wt_entries)
+
+        self.git("add", "-A")
+        self.git("commit", "-m", "commit exact working tree")
+        head = self.git("rev-parse", "HEAD")
+
+        committed_entries = manifest.committed_entries(self.root, self.base, head)
+        committed_digest = manifest.committed_manifest(self.root, self.base, head)
+        self.assertEqual(committed_entries, wt_entries)
+        self.assertEqual(committed_digest, wt_digest)
+        self.assertEqual(committed_digest, manifest.range_manifest(self.root, self.base, head, dirty=False))
+
+    def test_deletion_is_distinct_from_empty_file(self):
+        (self.root / "remove.txt").unlink()
+        deleted_digest = manifest.working_tree_manifest(self.root, self.base)
+        (self.root / "remove.txt").write_bytes(b"")
+        empty_digest = manifest.working_tree_manifest(self.root, self.base)
+        self.assertNotEqual(deleted_digest, empty_digest)
+
+    def test_reverted_edit_back_to_base_matches_committed_tree(self):
+        (self.root / "keep.txt").write_text("changed\n", encoding="utf-8")
+        self.git("commit", "-am", "h0")
+        (self.root / "keep.txt").write_text("base-keep\n", encoding="utf-8")
+        (self.root / "extra.txt").write_text("only-change\n", encoding="utf-8")
+        wt_digest = manifest.working_tree_manifest(self.root, self.base)
+        self.git("add", "-A")
+        self.git("commit", "-m", "revert keep and add extra")
+        head = self.git("rev-parse", "HEAD")
+        self.assertEqual(wt_digest, manifest.committed_manifest(self.root, self.base, head))
+
+    def test_fails_closed_on_submodule_gitlink(self):
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.base},submod")
+        with self.assertRaises(manifest.ManifestError):
+            manifest.working_tree_manifest(self.root, self.base)
+        self.git("commit", "-m", "add gitlink")
+        head = self.git("rev-parse", "HEAD")
+        with self.assertRaises(manifest.ManifestError):
+            manifest.committed_manifest(self.root, self.base, head)
+
+    def test_fails_closed_on_special_file_fifo(self):
+        target = self.root / "keep.txt"
+        target.unlink()
+        os.mkfifo(target)
+        with self.assertRaises(manifest.ManifestError):
+            manifest.working_tree_manifest(self.root, self.base)
+
+    def test_fails_closed_on_unreadable_file(self):
+        secret = self.root / "unreadable.txt"
+        secret.write_text("hidden\n", encoding="utf-8")
+        os.chmod(secret, 0)
+        try:
+            if os.geteuid() != 0:
+                with self.assertRaises(manifest.ManifestError):
+                    manifest.working_tree_manifest(self.root, self.base)
+        finally:
+            os.chmod(secret, stat.S_IRUSR | stat.S_IWUSR)
+
+    def test_fails_closed_on_unmerged_index(self):
+        self.git("checkout", "-q", "-b", "side")
+        (self.root / "keep.txt").write_text("side\n", encoding="utf-8")
+        self.git("commit", "-am", "side")
+        self.git("checkout", "-q", self.base)
+        (self.root / "keep.txt").write_text("main\n", encoding="utf-8")
+        self.git("commit", "-am", "main")
+        subprocess.run(["git", "merge", "side"], cwd=self.root, capture_output=True)
+        with self.assertRaises(manifest.ManifestError):
+            manifest.working_tree_manifest(self.root, self.base)
+
+
+class DirtyManifestBindingTests(RetroWorkspace):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / "checkout"
+        self.repo.mkdir()
+        self.git("init", "-q", cwd=self.repo)
+        self.git("config", "user.name", "Test", cwd=self.repo)
+        self.git("config", "user.email", "test@example.invalid", cwd=self.repo)
+        (self.repo / "app.txt").write_text("base\n", encoding="utf-8")
+        self.git("add", "app.txt", cwd=self.repo)
+        self.git("commit", "-m", "base", cwd=self.repo)
+        self.base = self.git("rev-parse", "HEAD", cwd=self.repo)
+        self.git("remote", "add", "origin", ".", cwd=self.repo)
+        self.git("update-ref", "refs/remotes/origin/main", self.base, cwd=self.repo)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main", cwd=self.repo)
+        (self.repo / "app.txt").write_text("initial\n", encoding="utf-8")
+        self.git("commit", "-am", "initial", cwd=self.repo)
+        self.head = self.git("rev-parse", "HEAD", cwd=self.repo)
+
+    def review(self, run_id="r1", *extra, head=None, result="clean"):
+        return self.orch(
+            "review-round", "--repo-dir", self.repo, "--ref", "EX-936", "--run-id", run_id,
+            "--base", self.base, "--head", head or self.head, "--evidence", "checks:passed",
+            "--result", result, *extra,
+        )
+
+    def land(self, *extra):
+        return self.orch("land-check", "--repo", self.repo, "--ref", "EX-936", "--risk", "low", *extra)
+
+    def test_dirty_tree_clean_review_binds_to_exact_commit(self):
+        (self.repo / "app.txt").write_text("reviewed dirty\n", encoding="utf-8")
+        rc, out = self.review("r1")
+        self.assertEqual(rc, 0, out)
+        row = next(r for r in self.rows() if r["event"] == "review-round")
+        self.assertTrue(row["dirty"])
+        self.assertTrue(manifest.valid_digest(row["candidate_manifest_sha256"]))
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-m", "exact commit", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: land now", out)
+
+    def test_dirty_tree_with_zero_prior_commits_binds_to_exact_commit(self):
+        self.git("reset", "--hard", self.base, cwd=self.repo)
+        (self.repo / "app.txt").write_text("first edit\n", encoding="utf-8")
+        rc, out = self.review("r0", head=self.base)
+        self.assertEqual(rc, 0, out)
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-m", "first commit", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: land now", out)
+
+    def test_dirty_tree_manifest_holds_on_byte_mode_extra_or_removed_change(self):
+        for mutation in ("byte", "mode", "extra", "deleted", "malformed", "legacy_missing"):
+            with self.subTest(mutation=mutation):
+                self.ledger.unlink(missing_ok=True)
+                self.git("reset", "--hard", self.head, cwd=self.repo)
+                (self.repo / "extra.txt").unlink(missing_ok=True)
+                (self.repo / "app.txt").write_text("reviewed dirty\n", encoding="utf-8")
+                rc, out = self.review(f"r-{mutation}")
+                self.assertEqual(rc, 0, out)
+                if mutation == "byte":
+                    (self.repo / "app.txt").write_text("reviewed dirtz\n", encoding="utf-8")
+                elif mutation == "mode":
+                    os.chmod(self.repo / "app.txt", 0o755)
+                elif mutation == "extra":
+                    (self.repo / "extra.txt").write_text("unreviewed\n", encoding="utf-8")
+                elif mutation == "deleted":
+                    (self.repo / "app.txt").unlink()
+                elif mutation == "malformed":
+                    rows = self.rows()
+                    for row in rows:
+                        if row["event"] == "review-round":
+                            row["candidate_manifest_sha256"] = "not-a-sha"
+                    self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                elif mutation == "legacy_missing":
+                    rows = self.rows()
+                    for row in rows:
+                        row.pop("candidate_manifest_sha256", None)
+                    self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                self.git("add", "-A", cwd=self.repo)
+                self.git("commit", "-m", f"commit-{mutation}", cwd=self.repo)
+                rc, out = self.land()
+                self.assertEqual(rc, 3, out)
+                self.assertIn("hold landing", out)
+                self.assertNotIn("land now", out)
+
+    def test_dirty_tree_manifest_works_at_cap_and_rejects_implementer_run(self):
+        self.assets.write_text("preferences: {review: {max_rounds: 1}}\n")
+        (self.repo / "app.txt").write_text("at cap\n", encoding="utf-8")
+        rc, out = self.review("r1")
+        self.assertEqual(rc, 0, out)
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-m", "at cap", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: land now", out)
+
+        self.ledger.unlink()
+        self.git("reset", "--hard", self.head, cwd=self.repo)
+        rc, out = self.orch("review-round", "--repo-dir", self.repo, "--ref", "EX-936", "--self", "--run-id", "impl-run")
+        self.assertEqual(rc, 0, out)
+        (self.repo / "app.txt").write_text("self run\n", encoding="utf-8")
+        rc, out = self.review("impl-run")
+        self.assertEqual(rc, 0, out)
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-m", "self run commit", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("land now", out)
+
+    def test_manifest_binding_does_not_bypass_unexecuted_or_later_findings(self):
+        report = self.root / "unexec.md"
+        (self.repo / "app.txt").write_text("dirty unexec\n", encoding="utf-8")
+        report.write_text("VERDICT: clean\nUNEXECUTED: unit tests\n", encoding="utf-8")
+        rc, out = self.orch(
+            "review-round", "--repo-dir", self.repo, "--ref", "EX-936", "--run-id", "r-unexec",
+            "--base", self.base, "--head", self.head, "--evidence", "checks:passed",
+            "--from-report", report,
+        )
+        self.assertEqual(rc, 3, out)
+        self.git("add", "-A", cwd=self.repo)
+        self.git("commit", "-m", "unexec commit", cwd=self.repo)
+        rc, out = self.land()
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("land now", out)
+
+    def test_delta_only_chain_without_full_pass_cannot_reach_clean_or_land(self):
+        (self.repo / "app.txt").write_text("step-1\n", encoding="utf-8")
+        self.git("commit", "-am", "step-1", cwd=self.repo)
+        h1 = self.git("rev-parse", "HEAD", cwd=self.repo)
+        (self.repo / "app.txt").write_text("step-2\n", encoding="utf-8")
+        self.git("commit", "-am", "step-2", cwd=self.repo)
+        h2 = self.git("rev-parse", "HEAD", cwd=self.repo)
+
+        injected = [
+            {
+                "event": "review-round",
+                "repo": self.repo.name,
+                "ref": "EX-936",
+                "run_id": "d1",
+                "role": "reviewer",
+                "base": self.base,
+                "head": h1,
+                "delta_from": self.head,
+                "dirty": False,
+                "result": "clean",
+                "evidence": ["checks:passed"],
+                "exact_run": True,
+                "ts": "2026-11-20T21:00:00+00:00",
+            },
+        ]
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in injected))
+        rc, out = self.review("d2", "--delta-from", h1, head=h2)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("record the review of", out)
+
+        injected.append({**injected[0], "run_id": "d2", "head": h2, "delta_from": h1})
+        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in injected))
+        rc, out = self.land("--base", self.base, "--head", h2)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("hold landing", out)
+        self.assertNotIn("land now", out)
+
+        rc, out = self.review("full", head=h2)
+        self.assertEqual(rc, 0, out)
+        rc, out = self.land("--base", self.base, "--head", h2)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: land now", out)
+
+
+class ManifestReceiptPolicyTests(ReceiptFixture, unittest.TestCase):
+    def test_binding_preserves_scope_and_cross_family_requirements(self):
+        (self.checkout / "index.txt").write_text("reviewed dirty\n", encoding="utf-8")
+        self.record("same-family", self.head, reviewer="pool-c:engine-z@high")
+        self.git("add", "-A")
+        self.git("commit", "-m", "exact commit")
+        committed = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", committed]
+        self.assertIn("scope", self.land(rc=3))
+        self.scope()
+        self.assertIn("select --role reviewer", self.land(rc=3))
+        self.git("reset", "--hard", self.head)
+        (self.checkout / "index.txt").write_text("reviewed dirty\n", encoding="utf-8")
+        self.record("cross-family", self.head)
+        self.git("add", "-A")
+        self.git("commit", "-m", "exact commit cross")
+        committed2 = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", committed2]
+        self.scope()
+        out = self.land()
+        self.assertIn("review receipt: cross-family", out)
+        self.assertIn("action: land now", out)

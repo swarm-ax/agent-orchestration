@@ -38,7 +38,8 @@
     "landing-ambiguous-queue-retry": 5,
     "landing-manual-queue-confirmation": 5,
     "retro-critical-filing-dispatch": 3,
-    "land-retire-advice": 3
+    "land-retire-advice": 3,
+    "dirty-tree-manifest-bind": 2
   },
   "notes": {
     "child-approval-routing": "Compares coordinator routing with the unchanged owner route.",
@@ -73,6 +74,7 @@
     "prod-check-empty-gate-index": "Counts approving a landed production target with an empty telemetry index.",
     "retro-critical-filing-dispatch": "Counts reserving a P0 group, linking the issue, and dispatching with a full cap. Excludes filing on the tracker.",
     "decide": "Counts recording and routing the answer on a plan with an owner thread. Excludes discovery and sending the message.",
-    "land-retire-advice": "Records review, prepares landing, and advises safe retirement after merge."
+    "land-retire-advice": "Records review, prepares landing, and advises safe retirement after merge.",
+    "dirty-tree-manifest-bind": "Records a clean dirty-tree review and lands after committing the exact same working tree without another reviewer turn."
   }
 }

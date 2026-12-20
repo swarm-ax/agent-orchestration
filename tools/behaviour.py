@@ -332,7 +332,35 @@ def fixture_branch_updates(case, checkout_dir, env, base, head):
                 raise ValueError("post-rebase fix fixture commit ID does not match")
 
 
+def apply_worktree_edits(repo, edits):
+    root = repo.resolve()
+    for edit in edits:
+        if "write" in edit:
+            target = (repo / edit["write"]).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError("keep worktree edits inside the checkout")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(edit["content"], encoding="utf-8")
+        elif "chmod" in edit:
+            target = (repo / edit["chmod"]).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError("keep worktree edits inside the checkout")
+            target.chmod(int(edit["mode"], 8))
+        elif "delete" in edit:
+            target = (repo / edit["delete"]).resolve()
+            if not target.is_relative_to(root):
+                raise ValueError("keep worktree edits inside the checkout")
+            target.unlink()
+        else:
+            raise ValueError("unknown worktree edit")
+
+
 def fixture_step(case, row, checkout_dir, env, head):
+    if edits := row.get("worktree"):
+        apply_worktree_edits(checkout_dir, edits)
+    if message := row.get("stage_commit"):
+        fixture_git(checkout_dir, env, "add", "-A")
+        fixture_git(checkout_dir, env, "commit", "--quiet", "-m", message)
     if expected := row.get("advanced_target"):
         tip = fixture_target_advance(checkout_dir, env, case["context"]["base"], head)
         if tip != expected:
