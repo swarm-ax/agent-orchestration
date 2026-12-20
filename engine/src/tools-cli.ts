@@ -61,7 +61,7 @@ function readBounded(fd: number): string {
   return parts.join("");
 }
 
-function readFile(path: string, flag: string): string {
+export function readFile(path: string, flag: string): string {
   try {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
