@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readSync } from "node:fs";
 
 import {
+  fallbackResult,
   isHooksEnabled,
   MAX_PAYLOAD_BYTES,
   receiveLifecycleHook,
@@ -14,6 +15,10 @@ import type {
 } from "./lifecycle-events.ts";
 import { projectLifecycle } from "./lifecycle-projection.ts";
 import type { LifecycleProjection } from "./lifecycle-projection.ts";
+
+const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
+const MAX_PROJECT_LINES = 10_000;
+const STDIN_CHUNK_BYTES = 16_384;
 
 function parseArgs(argv: readonly string[]): ReceiveOptions & { project: boolean } {
   const options: ReceiveOptions & { project: boolean } = { project: false };
@@ -44,35 +49,82 @@ export function handleLifecycleCliInput(
   env: NodeJS.ProcessEnv,
 ): LifecycleReceiveResult | LifecycleProjection {
   const options = parseArgs(argv);
+  const snapshotPath = resolveSnapshotPath(env, options.snapshotPath);
+  if (!isHooksEnabled(env)) {
+    return fallbackResult("disabled", "hooks disabled via AO_HOOKS=0", snapshotPath);
+  }
   if (options.project) {
-    const events: LifecycleEvent[] = [];
-    for (const line of input.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed === "") continue;
-      const result = receiveLifecycleHook(trimmed, env, options);
-      if (result.ok) events.push(result.event);
+    if (Buffer.byteLength(input, "utf8") > MAX_PROJECT_BYTES) {
+      return fallbackResult("fallback", "projection input exceeds size limit", snapshotPath);
     }
-    return projectLifecycle(events);
+    const lines = input
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    if (lines.length > MAX_PROJECT_LINES) {
+      return fallbackResult("fallback", "projection input exceeds line limit", snapshotPath);
+    }
+    const events: LifecycleEvent[] = [];
+    let droppedRows = 0;
+    for (const line of lines) {
+      const result = receiveLifecycleHook(line, env, options);
+      if (result.ok) events.push(result.event);
+      else droppedRows += 1;
+    }
+    if (events.length === 0 && droppedRows > 0) {
+      return fallbackResult(
+        "fallback",
+        `all projection rows invalid (${droppedRows} dropped)`,
+        snapshotPath,
+      );
+    }
+    return projectLifecycle(events, droppedRows);
   }
   return receiveLifecycleHook(input, env, options);
 }
 
-function readBoundedStdin(): string {
-  const raw = readFileSync(0, "utf8");
-  return raw.length > MAX_PAYLOAD_BYTES + 1 ? raw.slice(0, MAX_PAYLOAD_BYTES + 1) : raw;
+type StdinRead = { ok: true; text: string } | { ok: false; reason: string };
+
+function readBoundedStdin(maxBytes: number): StdinRead {
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    while (totalBytes <= maxBytes) {
+      const remaining = maxBytes + 1 - totalBytes;
+      const chunk = Buffer.allocUnsafe(Math.min(STDIN_CHUNK_BYTES, remaining));
+      const read = readSync(0, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      totalBytes += read;
+      if (totalBytes > maxBytes) {
+        return { ok: false, reason: "payload exceeds size limit" };
+      }
+      chunks.push(read === chunk.length ? chunk : chunk.subarray(0, read));
+    }
+  } catch {
+    return { ok: false, reason: "stdin read error" };
+  }
+  return { ok: true, text: Buffer.concat(chunks, totalBytes).toString("utf8") };
 }
 
 if (import.meta.main) {
-  const options = parseArgs(process.argv.slice(2));
-  const output: LifecycleReceiveResult | LifecycleProjection = isHooksEnabled(process.env)
-    ? handleLifecycleCliInput(readBoundedStdin(), process.argv.slice(2), process.env)
-    : {
-        ok: false,
-        status: "disabled",
-        reason: "hooks disabled via AO_HOOKS=0",
-        fallback: true,
-        fallback_mode: "snapshot",
-        fallback_path: resolveSnapshotPath(process.env, options.snapshotPath),
-      };
+  const argv = process.argv.slice(2);
+  const options = parseArgs(argv);
+  const snapshotPath = resolveSnapshotPath(process.env, options.snapshotPath);
+  let output: LifecycleReceiveResult | LifecycleProjection;
+  if (!isHooksEnabled(process.env)) {
+    output = fallbackResult("disabled", "hooks disabled via AO_HOOKS=0", snapshotPath);
+  } else {
+    const maxBytes = options.project ? MAX_PROJECT_BYTES : MAX_PAYLOAD_BYTES;
+    const stdin = readBoundedStdin(maxBytes);
+    output = stdin.ok
+      ? handleLifecycleCliInput(stdin.text, argv, process.env)
+      : fallbackResult(
+          "fallback",
+          options.project && stdin.reason === "payload exceeds size limit"
+            ? "projection input exceeds size limit"
+            : stdin.reason,
+          snapshotPath,
+        );
+  }
   process.stdout.write(JSON.stringify(output) + "\n");
 }

@@ -268,3 +268,179 @@ void test("parses CLI flags and respects payload limits and hook helpers", () =>
     assert.equal(oversized.fallback_path, "alt.json");
   }
 });
+
+void test("never reflects unknown event names and protects sensitive identifiers", () => {
+  const secretEvent = "secret_event_ghp_1234567890abcdefghijklmnop";
+  const unknown = receiveLifecycleHook({ event: secretEvent, session_id: "s-1" }, {});
+  assert.equal(unknown.ok, false);
+  assert.equal(unknown.status, "fallback");
+  assert.equal(unknown.reason.includes(secretEvent), false);
+  assert.equal(unknown.reason.includes("ghp_"), false);
+
+  const sensitiveSessions = [
+    "ghp_1234567890abcdefghijklmnop",
+    "Bearer",
+    "Bearer eyJhbGciOiJIUzI1NiJ9.secret",
+    "https://user:pass@example.com/hook?token=abc",
+    "/home/alice/private/session",
+    String.raw`C:\Users\bob\private\session`,
+  ];
+  for (const rawId of sensitiveSessions) {
+    const first = receiveLifecycleHook({ event: "session.start", session_id: rawId }, {});
+    const second = receiveLifecycleHook({ event: "session.stop", session_id: rawId }, {});
+    assert.equal(first.ok, true);
+    assert.equal(second.ok, true);
+    assert.equal(first.event.session_id.startsWith("redacted:"), true);
+    assert.equal(first.event.session_id, second.event.session_id);
+    assert.equal(first.event.session_id.includes(rawId), false);
+  }
+
+  const sensitiveTool = receiveLifecycleHook(
+    { event: "tool.failure", session_id: "s-1", tool: "ghp_1234567890abcdefghijklmnop" },
+    {},
+  );
+  assert.equal(sensitiveTool.ok, false);
+  assert.equal(sensitiveTool.status, "fallback");
+  assert.equal(sensitiveTool.reason.includes("ghp_"), false);
+});
+
+void test("rejects bidi controls in identifiers and strips them from reason", () => {
+  const bidiSamples = [
+    "\u061c",
+    "\u200e",
+    "\u200f",
+    "\u202a",
+    "\u202b",
+    "\u202c",
+    "\u202d",
+    "\u202e",
+    "\u2066",
+    "\u2067",
+    "\u2068",
+    "\u2069",
+  ];
+  for (const ch of bidiSamples) {
+    const badId = receiveLifecycleHook({ event: "session.start", session_id: `s${ch}1` }, {});
+    assert.equal(badId.ok, false);
+    assert.equal(badId.status, "fallback");
+
+    const badTool = receiveLifecycleHook(
+      { event: "tool.failure", session_id: "s-1", tool: `bash${ch}x` },
+      {},
+    );
+    assert.equal(badTool.ok, false);
+    assert.equal(badTool.status, "fallback");
+
+    const cleaned = receiveLifecycleHook(
+      { event: "tool.failure", session_id: "s-1", tool: "bash", reason: `a${ch}b` },
+      {},
+    );
+    assert.equal(cleaned.ok, true);
+    assert.equal((cleaned.event.reason ?? "").includes(ch), false);
+  }
+});
+
+void test("supports Codex native command hooks via --harness codex and model field", () => {
+  const officialFixture = {
+    session_id: "codex-native-1",
+    transcript_path: "/home/alice/.codex/transcript.jsonl",
+    cwd: "/home/alice/repo",
+    hook_event_name: "SessionStart",
+    model: "gpt-5.4",
+    source: "startup",
+  };
+
+  const detected = receiveLifecycleHook(officialFixture, {});
+  assert.equal(detected.ok, true);
+  assert.equal(detected.event.harness, "codex");
+  assert.equal(detected.event.kind, "session.start");
+  assert.equal(detected.event.session_id, "codex-native-1");
+  assert.equal(detected.event.ignored_fields, 0);
+
+  const forced = receiveLifecycleHook(
+    {
+      session_id: "codex-native-2",
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "shell",
+      error: "command failed",
+    },
+    {},
+    { harness: "codex" },
+  );
+  assert.equal(forced.ok, true);
+  assert.equal(forced.event.harness, "codex");
+  assert.equal(forced.event.kind, "tool.failure");
+  assert.equal(forced.event.tool, "shell");
+  assert.equal(forced.event.reason, "command failed");
+});
+
+void test("rejects wrong types in recognized optional fields while tolerating unknown keys", () => {
+  const invalidCases = [
+    { event: "tool.failure", session_id: "s-1", tool: 42 },
+    { event: "tool.failure", session_id: "s-1", reason: ["bad"] },
+    { event: "tool.failure", session_id: "s-1", timestamp: 1700000000 },
+    { event: "tool.failure", session_id: "s-1", ts: true },
+    { hook_event_name: "PostToolUseFailure", session_id: "s-1", tool_name: { name: "bash" } },
+    { event: "tool.failure", session_id: "s-1", timestamp: "2026-99-99T99:99:99Z" },
+  ];
+  for (const raw of invalidCases) {
+    const result = receiveLifecycleHook(raw, {});
+    assert.equal(result.ok, false);
+    assert.equal(result.status, "fallback");
+    assert.equal(result.fallback, true);
+  }
+
+  const withUnknown = receiveLifecycleHook(
+    { event: "tool.failure", session_id: "s-1", tool: "bash", unknown_num: 42, unknown_arr: [1] },
+    {},
+  );
+  assert.equal(withUnknown.ok, true);
+  assert.equal(withUnknown.event.ignored_fields, 2);
+});
+
+void test("project CLI handles 2000 valid rows and reports dropped or all-invalid rows", () => {
+  const rows: string[] = [];
+  for (let i = 0; i < 2000; i += 1) {
+    const event = i === 1999 ? "session.stop" : "session.start";
+    rows.push(
+      JSON.stringify({
+        event,
+        session_id: "bulk-1",
+        ts: new Date(Date.UTC(2026, 11, 19, 10, 0, i)).toISOString(),
+      }),
+    );
+  }
+  const bulk = handleLifecycleCliInput(rows.join("\n"), ["--project"], {});
+  assert.equal("session_count" in bulk && bulk.event_count, 2000);
+  if ("session_count" in bulk) {
+    assert.equal(bulk.dropped_rows, 0);
+    assert.equal(bulk.sessions[0]?.state, "stopped");
+  }
+
+  const mixed = handleLifecycleCliInput(
+    [
+      JSON.stringify({ event: "session.start", session_id: "m-1" }),
+      "{broken",
+      JSON.stringify({ event: "session.stop", session_id: "m-1" }),
+    ].join("\n"),
+    ["--project"],
+    {},
+  );
+  assert.equal("session_count" in mixed && mixed.event_count, 2);
+  if ("session_count" in mixed) {
+    assert.equal(mixed.dropped_rows, 1);
+  }
+
+  const allInvalid = handleLifecycleCliInput("{broken\n[]\n", ["--project"], {});
+  assert.equal("ok" in allInvalid && allInvalid.ok, false);
+  if ("ok" in allInvalid && !allInvalid.ok) {
+    assert.equal(allInvalid.status, "fallback");
+    assert.equal(allInvalid.fallback, true);
+  }
+
+  const emptyValid = handleLifecycleCliInput("\n  \n", ["--project"], {});
+  assert.equal("session_count" in emptyValid && emptyValid.event_count, 0);
+  if ("session_count" in emptyValid) {
+    assert.equal(emptyValid.dropped_rows, 0);
+  }
+});

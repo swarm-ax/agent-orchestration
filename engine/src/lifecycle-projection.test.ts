@@ -22,6 +22,7 @@ void test("projects an empty lifecycle stream deterministically", () => {
     sessions: [],
     signatures: [],
     latest_ts: null,
+    dropped_rows: 0,
   });
 });
 
@@ -61,7 +62,7 @@ void test("folds multi-session events without mutating inputs", () => {
 
   assert.deepEqual(first, second);
   assert.equal(first.event_count, 6);
-  assert.equal(first.session_count, 2);
+  assert.equal(first.session_count, 4);
   assert.equal(first.failure_count, 2);
   assert.equal(first.friction_count, 1);
   assert.equal(first.compaction_count, 1);
@@ -69,6 +70,7 @@ void test("folds multi-session events without mutating inputs", () => {
 
   assert.deepEqual(
     first.sessions.map((s) => [
+      s.harness,
       s.session_id,
       s.state,
       s.compaction_count,
@@ -76,10 +78,48 @@ void test("folds multi-session events without mutating inputs", () => {
       s.friction_count,
     ]),
     [
-      ["a-sess", "active", 0, 1, 1],
-      ["b-sess", "stopped", 1, 1, 0],
+      ["codex", "a-sess", "active", 0, 1, 0],
+      ["generic", "a-sess", "active", 0, 0, 1],
+      ["claude", "b-sess", "active", 0, 1, 0],
+      ["generic", "b-sess", "stopped", 1, 0, 0],
     ],
   );
   assert.equal(first.signatures[0]?.count, 2);
   assert.equal(first.signatures[0].kind, "tool.failure");
+});
+
+void test("keeps sessions distinct across harnesses when sharing a raw session_id", () => {
+  const start = emit({
+    event: "session.start",
+    session_id: "shared-id",
+    ts: "2026-12-19T10:00:00Z",
+  });
+  const stop = emit({ type: "session_end", thread_id: "shared-id", ts: "2026-12-19T10:05:00Z" });
+  const projection = projectLifecycle([start, stop]);
+  assert.equal(projection.session_count, 2);
+  assert.deepEqual(
+    projection.sessions.map((s) => [s.harness, s.session_id, s.state, s.event_count]),
+    [
+      ["codex", "shared-id", "stopped", 1],
+      ["generic", "shared-id", "active", 1],
+    ],
+  );
+});
+
+void test("orders timestamps by canonical instant rather than lexical text", () => {
+  const stopEarlier = emit({
+    event: "session.stop",
+    session_id: "tz-1",
+    ts: "2026-12-19T14:00:00Z",
+  });
+  const startLater = emit({
+    event: "session.start",
+    session_id: "tz-1",
+    ts: "2026-12-19T10:00:00-05:00",
+  });
+  const projection = projectLifecycle([stopEarlier, startLater]);
+  assert.equal(projection.sessions[0]?.state, "active");
+  assert.equal(projection.latest_ts, "2026-12-19T10:00:00-05:00");
+  assert.equal(projection.sessions[0].last_ts, "2026-12-19T10:00:00-05:00");
+  assert.equal(projection.signatures[0]?.last_ts, "2026-12-19T10:00:00-05:00");
 });
