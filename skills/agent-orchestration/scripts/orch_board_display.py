@@ -134,11 +134,11 @@ def recent_model_events(core, now, entries):
     sightings = []
     for pos, row in entries:
         kind = row["event"]
-        model = row.get("model") or ""
+        model = row["model"] if isinstance(row.get("model"), str) else ""
         if kind in kinds and (stamp := core._ts(row)) and earliest <= stamp <= now:
-            events.append((stamp, kind, str(model)))
+            events.append((stamp, kind, model))
         if (kind == "select" and row.get("verified") is not False
-                and isinstance(model, str) and model and isinstance(row.get("executed_model"), str)
+                and model and isinstance(row.get("executed_model"), str)
                 and (stamp := core._ts(row)) and stamp <= now):
             calibration = core._sibling_module("orch_calibration")
             if snapshot := calibration._dated_snapshot(row["executed_model"]):

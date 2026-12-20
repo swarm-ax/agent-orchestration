@@ -18,7 +18,7 @@ _spec.loader.exec_module(_seq)
 
 _OPEN_E = 10
 _OPEN_N = 15
-_FORMAT = 2
+_FORMAT = 3
 _SCORES = (1.0, 0.5, 0.0)
 
 
@@ -126,20 +126,26 @@ def _iso(stamp):
     return datetime.fromtimestamp(stamp, timezone.utc).isoformat()
 
 
-def _boundaries(dataset, now):
+def _boundaries(core, dataset, rows, canonical, now):
     epochs = defaultdict(list)
     for stamp, identity in dataset.snapshots:
         if stamp <= now:
             epochs[identity].append(stamp)
-    return epochs
+    for _, row in rows:
+        if (row["event"] == "model-snapshot" and isinstance(model := row.get("model"), str) and model
+                and (stamp := core._ts(row)) and stamp <= now):
+            provider = row.get("provider")
+            epochs[provider if isinstance(provider, str) else None, canonical(model)].append(stamp)
+    return {key: sorted(set(stamps)) for key, stamps in epochs.items()}
 
 
 def _epoch(dataset, epochs, provider, model, stamp):
-    observed = epochs[provider, model]
-    pos = bisect_right(observed, stamp)
-    return max(filter(None, (dataset.epochs.get(model) if model in dataset.epochs and dataset.epochs[model] <= stamp else None,
-                             observed[pos - 1] if pos else None)),
-               default=None)
+    candidates = [dataset.epochs.get(model)]
+    for key in {(provider, model), (None, model)}:
+        observed = epochs.get(key, ())
+        if pos := bisect_right(observed, stamp):
+            candidates.append(observed[pos - 1])
+    return max((value for value in candidates if value is not None and value <= stamp), default=None)
 
 
 def _sequential_observations(dataset, epochs, now, severe):
@@ -152,8 +158,6 @@ def _sequential_observations(dataset, epochs, now, severe):
             continue
         version_at = sample.version_at or sample.started
         epoch = _epoch(dataset, epochs, sample.provider, sample.model, version_at)
-        if epoch and version_at < epoch:
-            continue
         key = sample.model, sample.effort, sample.complexity, sample.risk, sample.provider
         records.append((sample.observed.timestamp(), key, epoch.isoformat() if epoch else None, state))
     return sorted(records, key=lambda record: record[0])
@@ -179,6 +183,8 @@ def _telemetry(core, lookup, canonical, attempt, start):
     module = core._usage_module()
     observations = []
     for run in sorted(attempt.worker_runs):
+        if not module._runs.key(run):
+            return None, None, None
         matches = (entry for source in module.SOURCES
                    for entry in lookup.get(module._run_key(source, run), ())
                    if (start is None or start <= entry[0])
@@ -189,7 +195,7 @@ def _telemetry(core, lookup, canonical, attempt, start):
     return tuple(sum(items) if None not in items else None for items in zip(*observations)) if observations else (None,) * 3
 
 
-def _model_usage_metrics(core, rows, attempts, canonical, since, now):
+def _model_usage_metrics(core, rows, attempts, canonical, since, now, dataset, epochs):
     result = defaultdict(list)
     lookup = _usage(core, rows, now)
     for attempt in attempts:
@@ -200,6 +206,9 @@ def _model_usage_metrics(core, rows, attempts, canonical, since, now):
         if attempt.complete and attempt.complete[1].get("outcome") in ("blocked-design", "quota"):
             continue
         start = attempt.dispatch or attempt.start
+        epoch = _epoch(dataset, epochs, attempt.provider, attempt.model, now)
+        if epoch and (attempt.version_at or start or finish) < epoch:
+            continue
         wall = max(0.0, (finish - start).total_seconds()) if start else None
         tokens, usd, active = _telemetry(core, lookup, canonical, attempt, attempt.start)
         result[key].append((wall, attempt.close_reason != "stall", tokens, usd, active, bool(attempt.complete)))
@@ -269,7 +278,8 @@ def _compute(core, rows, catalog, assets, now, since, old):
 def _summarize_models(core, rows, catalog, now, since, old, dataset, attempts):
     calibration = core._sibling_module("orch_calibration")
     outcomes = core._sibling_module("orch_outcomes")
-    epochs = _boundaries(dataset, now)
+    canonical = outcomes._outcome_resolver(core, catalog)
+    epochs = _boundaries(core, dataset, rows, canonical, now)
     if since is not None:
         dataset.samples = [(sample, rev) for sample, rev in dataset.samples if sample.observed >= since]
     records = _sequential_observations(dataset, epochs, now, calibration.SEVERE)
@@ -284,7 +294,7 @@ def _summarize_models(core, rows, catalog, now, since, old, dataset, attempts):
         if epoch == (current.isoformat() if current else None):
             cells[tuple(key[:5])] = Cell.unpack(payload)
     fit = dataset.fit(now)
-    measured = _model_usage_metrics(core, rows, attempts, outcomes._outcome_resolver(core, catalog), since, now)
+    measured = _model_usage_metrics(core, rows, attempts, canonical, since, now, dataset, epochs)
     summaries = [_summary(calibration, fit, key, cells.get(key) or Cell(), measured.get(key, ()))
                  for key in sorted(cells.keys() | measured.keys(), key=lambda key: (*key[:4], key[4] or ""))]
     events = _event_rows(core, rows, epochs, cells, now)
@@ -309,7 +319,7 @@ def _load(core, args, path, catalog, assets, now, since):
     key = sha256(json.dumps((_FORMAT, catalog, assets, since), sort_keys=True, default=str).encode()).hexdigest()
     enabled = os.getenv("AO_LEDGER_CACHE") != "0"
     old = _read_model_checkpoint(cache_path) if enabled else {}
-    identity = reader.ranking_rows(core, path, identity_only=True) if enabled else None
+    identity = reader.ranking_rows(core, path, model_views=True, identity_only=True) if enabled else None
     query = [identity, now.isoformat(), since.isoformat() if since else None] if identity else None
     if old.get("key") == key and query is not None and old.get("query") == query:
         result = old.get("result")
@@ -319,7 +329,7 @@ def _load(core, args, path, catalog, assets, now, since):
     checkpoint, *result = _compute(core, rows, catalog, assets, now, since,
                                    old.get("checkpoint") if old.get("key") == key else None)
     if enabled and writable and rows:
-        if identity != reader.ranking_rows(core, path, identity_only=True):
+        if identity != reader.ranking_rows(core, path, model_views=True, identity_only=True):
             query = None
         with suppress(OSError):
             core._atomic_text(cache_path, json.dumps(

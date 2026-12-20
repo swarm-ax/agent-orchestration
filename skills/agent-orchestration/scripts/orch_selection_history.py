@@ -201,13 +201,15 @@ def _summarize(core, stream, summary, *, pending=None):
         summary.add(core, row)
 
 
-def _cache_version(core, *, backlog=False):
+def _cache_version(core, *, backlog=False, model_views=False):
     rules = (
         _SUMMARY_FORMAT, _COMMON_FIELDS, _FIELDS, core.HANDBACK_OUTCOMES,
         core._ledger.VALID_ROLES, core._ledger.MEASURED_FINISH_OUTCOMES, core.VALID_OUTCOMES,
     )
     if backlog:
         rules += ("backlog-1", BACKLOG_EVENTS)
+    if model_views:
+        rules += ("model-views-1", _MODEL_VIEW_EVENTS)
     return sha256(json.dumps(rules, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -402,7 +404,7 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
     suffix = ".backlog-cache.json" if backlog else ".compare-cache.json" if usage is not None else ".selection-cache.json"
     cache_path = path + (".model-rows-cache.json" if model_views else suffix)
     enabled = os.getenv("AO_LEDGER_CACHE") != "0"
-    version = _cache_version(core, backlog=backlog) if enabled else None
+    version = _cache_version(core, backlog=backlog, model_views=model_views) if enabled else None
     previous = _read_cache(cache_path, version, usage_until) if enabled and not identity_only else {}
     archives_before = previous.get("archives", {})
     active_before = previous.get("active")
@@ -419,7 +421,7 @@ def ranking_rows(core, path, *, since=None, usage=None, usage_until=None, backlo
             return _ledger_read_result(core, enumerate(summary.rows), summary, since, usage)
         with core._ledger._ledger_snapshot(path, binary=True) as (archives, active):
             if identity_only:
-                return [_SUMMARY_FORMAT, [[archive, _view_identity(os.stat(archive))] for archive in archives],
+                return [version, [[archive, _view_identity(os.stat(archive))] for archive in archives],
                         _view_identity(os.fstat(active.fileno())) if active else None]
             for archive in archives:
                 entry = _archive_summary(core, archive, archives_before.get(archive), summary)

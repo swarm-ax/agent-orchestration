@@ -82,6 +82,22 @@ class ModelViews(unittest.TestCase):
         self.assertIn("models: top", self.cli("board", "--models"))
         self.assertEqual(self.model_json("history", "--since", NOW)["strata"], [])
 
+    def test_legacy_run_id_keeps_outcome_without_usage(self):
+        self.append(*(dict(row, run_id="legacy run 1") if row["event"] != "review-round" else row
+                      for row in self.outcomes(0, 1)))
+        row, = self.model_json()["strata"]
+        self.assertEqual((row["recorded"], row["n"], row["active_known"]), (1, 1, 0))
+        self.assertIsNone(row["tokens_median"])
+
+    def test_snapshot_hides_previous_attempt_telemetry(self):
+        self.append(*self.outcomes(0, 1))
+        self.assertEqual(self.model_json()["strata"][0]["recorded"], 1)
+        self.append({"event": "model-snapshot", "model": MODEL, "ts": (EPOCH + timedelta(seconds=3)).isoformat()})
+        self.assertEqual(self.model_json()["strata"], [])
+        self.append(*self.outcomes(2, 1))
+        row, = self.model_json()["strata"]
+        self.assertEqual((row["recorded"], row["n"], row["wall_seconds_median"]), (1, 1, 2))
+
     def test_checkpoint_matches_replay_append_rotation_and_revert(self):
         cursor = 0
         for count in (1, 10, 1000):
