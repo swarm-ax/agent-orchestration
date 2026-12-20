@@ -91,6 +91,13 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
         target = reader.gather(core, a, repo_dir, view, state=prepared.state if prepared else None)
         a._missing_pr_head = not core._opt_str(a, "head") and not prepared
         a._review_target = target
+        policy_reader = core._sibling_module("orch_policy")
+        if hold := target.skill_hold or (
+            not target.tip and policy_reader.report_compatibility(core, repo_dir, gate=True)
+        ):
+            for warning in target.warnings:
+                print(f"warning: {warning}")
+            return gate.hold("skill-version", f"hold landing; {hold}", record=False)
         try:
             cap_options = core._sibling_module("orch_review_policy").cap_target_options(core, view, target)
         except ValueError as exc:

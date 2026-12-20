@@ -15,12 +15,6 @@ def _retro_cap_exemption_error(core):
 
 def report_retro_cap_config(core, a, root, policy, *, warn_exemption=False, show_error=True):
     command = core._orch_command(a, "policy", "--check", "--repo", root)
-    if options := policy.get("retro_unknown_options"):
-        unknown = ", ".join(repr(key) for key in sorted(options))
-        valid = ", ".join(sorted(core._PROCESS_MAPS["Retro"]))
-        core._action(f"remove or correct unknown keys {unknown} in Retro in {policy['source_rel']} "
-                     f"(valid keys: {valid}) and run {command}")
-        return True
     if RETRO_CAP_EXEMPT_FIELD not in policy["invalid_fields"]:
         return False
     repair = f"fix {RETRO_CAP_EXEMPT_FIELD} in {policy['source_rel']} and run {command}"
@@ -89,9 +83,10 @@ def _review_availability(core, a, available, policy=None):
     return [pair for pair in available if pair.partition(":")[0] not in excludes]
 
 
-def _parse_typed_policy(core, key, raw, errors, invalid_fields, retro_unknown_options):
-    invalid_options = set()
-    value = core._typed_process_field(key, raw, invalid_options=invalid_options)
+def _parse_typed_policy(core, key, raw, errors, invalid_fields, unknown_keys):
+    invalid_options, unknown_options = set(), set()
+    value = core._typed_process_field(key, raw, invalid_options=invalid_options, unknown_options=unknown_options)
+    unknown_keys.extend((key, *path) for path in sorted(unknown_options))
     if value is not None:
         return value
     invalid_fields.add(key)
@@ -99,7 +94,6 @@ def _parse_typed_policy(core, key, raw, errors, invalid_fields, retro_unknown_op
         errors.append('set Review-options.post_cap_fix_review to "never" or "once"')
         return None
     if key == "Retro":
-        retro_unknown_options.update(invalid_options - core._PROCESS_MAPS["Retro"].keys())
         if "cap_exempt_severity" in invalid_options:
             invalid_fields.add(RETRO_CAP_EXEMPT_FIELD)
             errors.append(_retro_cap_exemption_error(core))
@@ -178,10 +172,17 @@ def _load_repo_policy(core, repo_dir, catalog=None, check_links=False, check_fs=
     glob_errors = _path_glob_errors(core, fields)
     families = {str(m.get("family")).lower() for m in (catalog or {}).get("models", []) if m.get("family")}
     parsed, warnings = {}, list(loc_warnings) + bullet_warns
-    retro_unknown_options = set()
+    unknown_keys = []
+    version = core._sibling_module("orch_policy_version")
 
     for key, val in fields.items():
-        if key == "Models":
+        if key == "Skill-version":
+            if version.minimum_version(val) is None:
+                invalid_fields.add(key)
+                errors.append(version.repair_minimum(source_rel, fields))
+            else:
+                parsed[key] = val
+        elif key == "Models":
             items, w, e = core._parse_models_field(val, families)
             parsed[key] = items
             warnings.extend(w)
@@ -215,7 +216,7 @@ def _load_repo_policy(core, repo_dir, catalog=None, check_links=False, check_fs=
                 errors.append(f"{key}: invalid value (see references/repo-policy.md)")
                 invalid_fields.add(key)
         elif key in ("Repo-name", "Review-signal", "Review-skip", "Prod", "Prod-remote", "Owner-language", "Report-acks", "Merged-result check", "Merged-result env") or key in core._PROCESS_MAPS or key in core._PROCESS_CHOICES:
-            parsed[key] = _parse_typed_policy(core, key, val, errors, invalid_fields, retro_unknown_options)
+            parsed[key] = _parse_typed_policy(core, key, val, errors, invalid_fields, unknown_keys)
         else:
             parsed[key] = val
             if check_links:
@@ -230,7 +231,7 @@ def _load_repo_policy(core, repo_dir, catalog=None, check_links=False, check_fs=
         "warnings": warnings,
         "errors": errors,
         "invalid_fields": invalid_fields,
-        "retro_unknown_options": retro_unknown_options,
+        "unknown_keys": unknown_keys,
         "glob_errors": glob_errors,
     }
 
@@ -238,10 +239,26 @@ def _load_repo_policy(core, repo_dir, catalog=None, check_links=False, check_fs=
 def _selected_repo_policy(core, repo_dir, **options):
     """Prefer the selected directory's policy, falling back to the repository root."""
     loaded = _load_repo_policy(core, repo_dir, **options)
+    if loaded["found"]:
+        return repo_dir, loaded
     root = core._default_repo_dir(repo_dir)
-    if not loaded["found"] and os.path.realpath(root) != os.path.realpath(repo_dir):
+    if os.path.realpath(root) != os.path.realpath(repo_dir):
         return root, _load_repo_policy(core, root, **options)
     return repo_dir, loaded
+
+
+def report_compatibility(core, repo_dir, loaded=None, *, gate=False, seen=None):
+    if loaded is None:
+        repo_dir, loaded = _selected_repo_policy(core, repo_dir, check_fs=False)
+    warnings, hold = core._sibling_module("orch_policy_version").diagnostics(core, repo_dir, loaded)
+    for message in warnings:
+        if seen is None or message not in seen:
+            print(f"warning: {message}")
+            if seen is not None:
+                seen.add(message)
+    if hold and not gate and "Skill-version" not in loaded["invalid_fields"]:
+        print(f"warning: {hold}")
+    return hold if gate else None
 
 
 def _load_repo_known_failures(core, repo_dir, explicit_repo=False):
@@ -302,7 +319,8 @@ def _context_refresh_action(core, a, repo_dir, assets_path, input_tokens):
     if input_tokens < 0 or (window is not None and window <= 0):
         core._action("pass a non-negative input-token count and a positive context-window size")
         return 1
-    _, policy = _selected_repo_policy(core, repo_dir, check_fs=False)
+    repo_dir, policy = _selected_repo_policy(core, repo_dir, check_fs=False)
+    report_compatibility(core, repo_dir, policy)
     if "Context" in policy["invalid_fields"] or policy.get("read_error"):
         print("warn: context policy unavailable; check it with orch.py policy --check")
     assets = core._assets_at(assets_path)
@@ -387,6 +405,7 @@ def policy_cmd(core, a):
         check_fs=True,
     )
     requirement = core._opt_str(a, "review_required")
+    report_compatibility(core, repo_dir, res)
     if requirement:
         return _publish_mode(core, a, repo_dir, res, requirement)
     if not res["found"]:
@@ -457,6 +476,9 @@ def _report_policy_result(core, a, repo_dir, res):
         command = core._orch_command(a, "policy", "--check", "--repo", repo_dir)
         fix = "remove duplicate Publish-mode entries and keep one" if any("duplicate policy key 'Publish-mode'" in error for error in errs) else "set Publish-mode to draft+hold, ready+hold, or queue-on-publish"
         core._action(f"edit {res['source_rel']}: {fix}; then run {command}")
+        return 1
+    if "Skill-version" in res["invalid_fields"]:
+        core._action(core._sibling_module("orch_policy_version").repair_minimum(res["source_rel"], res["fields"]))
         return 1
     if "Retro" in res["invalid_fields"]:
         command = core._orch_command(a, "policy", "--check", "--repo", repo_dir)

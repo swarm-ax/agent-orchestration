@@ -71,6 +71,7 @@ def _retro_policy(core, a, repo, aliases, *, dispatch=False, check_settings=Fals
     if explicit is None and core._log_repo(None, aliases, root) != repo:
         return {}
     policy = core._load_repo_policy(root, check_fs=False)
+    core._policy_module.report_compatibility(core, root, policy)
     if check_settings and core._policy_module.report_retro_cap_config(core, a, root, policy):
         return None
     checked = _checked_retro_policy(core, a, root, policy, strict=dispatch, check_settings=check_settings)

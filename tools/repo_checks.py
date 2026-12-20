@@ -24,6 +24,7 @@ from .repo_markdown import (
     check_pinned,
     check_pointers,
     check_private_terms,
+    load_orch,
 )
 from .repo_added_comments import check_added_comments
 from .repo_gate_imports import check_gate_imports, has_gate_sources
@@ -218,6 +219,24 @@ def check_test_weights(root, report, base, run):
 
 
 # ---------- check ----------
+def check_skill_version_policy(root, report):
+    orch = load_orch()
+    policy = orch._load_repo_policy(os.fspath(root), check_fs=False)
+    options = policy["parsed"].get("Review-options", {})
+    if not options or "Skill-version" in policy["invalid_fields"]:
+        return
+    version = orch._sibling_module("orch_policy_version")
+    minimum = version.minimum_version(policy["parsed"].get("Skill-version"))
+    candidates = [("post_cap_fix_review", "0.124.0")]
+    if minimum is not None:
+        candidates.append(("followup_target", "0.94.0"))
+    for key, introduced in candidates:
+        if key in options and (minimum is None or minimum < version.installed_version(introduced)):
+            report.note(f"skill-version: Review-options.{key} requires {introduced}; action: set "
+                        f"- Skill-version: >={introduced} in {policy['source_rel']}", compact=True)
+            break
+
+
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     report = Report()
     md_files = list_md(root)
@@ -262,6 +281,7 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     check_gate_imports(gate_sources, report, feature_version=PYTHON_FLOOR)
     check_python_floor_declarations(root, texts, cli_description, report)
     check_versions(root, report)
+    check_skill_version_policy(root, report)
     if base:
         check_base(root, report, base, run, merge_group=merge_group)
         check_added_comments(root, report, base, run)

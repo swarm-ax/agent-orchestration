@@ -474,6 +474,9 @@ def _check_receipt_dispatch(core, *, a, ap, assets, now, path, ref, harness, wor
 def dispatch_check_cmd(core, a):
     reporting = core._sibling_module("orch_projection_reporting")
     core._begin(a)
+    root = os.path.expanduser(core._opt_str(a, "repo_dir") or core._default_repo_dir())
+    if hold := core._sibling_module("orch_policy").report_compatibility(core, root, gate=True):
+        return reporting.stop(core, f"hold dispatch; {hold}")
     ap = a.assets or core.def_assets()
     if hold := core.work_hold(a, ap, ref=a.ref):
         return reporting.stop(core, hold, 0)
@@ -537,6 +540,8 @@ def dispatch_check_cmd(core, a):
                 receipts.bind(core, path, receipt, a.ref, now, check)
     except core._harness_config().ProviderConfigurationError:
         raise
+    except core._sibling_module("orch_policy_version").SkillVersionHold as exc:
+        return reporting.stop(core, f"hold dispatch; {exc}")
     except (OSError, ValueError) as exc:
         return reporting.stop(
             core, str(exc) if isinstance(exc, ValueError) else "restore ledger access and rerun dispatch-check", 1)

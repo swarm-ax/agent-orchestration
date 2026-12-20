@@ -7,6 +7,7 @@ import shlex
 
 
 POLICY_KEYS = (
+    "Skill-version",
     "Implement",
     "Review",
     "PR",

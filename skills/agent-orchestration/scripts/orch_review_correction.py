@@ -19,6 +19,8 @@ def enabled(options):
 def policy(core, a, root, assets, options, *, target=None):
     reader = core._sibling_module("orch_gate_target")
     target = target or reader.gather(core, a, root, assets)
+    if target.skill_hold and core._opt_str(a, "cmd") in ("review-round", "dispatch-check"):
+        raise core._sibling_module("orch_policy_version").SkillVersionHold(target.skill_hold)
     verified = core._sibling_module("orch_review_policy").cap_target_options(core, assets, target)
     if verified.get("post_cap_fix_review") == "once":
         a._target_policy = target.policy

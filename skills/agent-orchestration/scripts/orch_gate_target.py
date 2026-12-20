@@ -36,6 +36,8 @@ class Facts(NamedTuple):
     error: str = ""
     local: str | None = None
     authority: str | None = None
+    compatibility_warnings: tuple[str, ...] = ()
+    skill_hold: str | None = None
     refetch: str = ""  # Restores the tip's tree or policy file when Git cannot read them.
 
     @property
@@ -63,6 +65,7 @@ class Target(NamedTuple):
     resolve: str = ""  # Sets REVIEW_HEAD to the commit to pass as --head, or fails.
     ask: str = ""  # What the agent must supply before the retry when no command can find it.
     cap_policy: str = "{}"  # A contained head still needs the target setting to request a fresh PR SHA.
+    skill_hold: str | None = None
     range_error: str = ""  # Why Git cannot verify the reviewed range from an explicit --base.
 
     @property
@@ -113,6 +116,7 @@ def project_target(facts, head, root):
     if not facts.tip:
         reason = f"target {ref} is not fetched"
         return target._replace(kind="fetch", reason=reason, fix=fetch, setup=fetch, warnings=(f"{reason}; run {fetch}",))
+    target = target._replace(skill_hold=facts.skill_hold)
     if facts.contains_head:
         # Clarification 9.1: a tip that contains H is unknown; refetching the same branch cannot fix it.
         reason = f"head already in target {branch} of {remote}"
@@ -131,7 +135,7 @@ def project_target(facts, head, root):
                                warnings=(f"target unknown: {reason}, so the checkout policy applies; "
                                          f"run {facts.refetch}",))
     target = target._replace(tip=facts.tip, effective=facts.policy, error=facts.error,
-                             warnings=(facts.error,) if facts.error else ())
+                             warnings=facts.compatibility_warnings + ((facts.error,) if facts.error else ()))
     if not facts.contains_base:
         reason = f"target {ref} does not contain the review base"
         note = (f"{reason}; run {fetch}" if facts.base_on_head else
@@ -269,7 +273,8 @@ def _follow(anchor, chosen, other):
     """
     labelled = f"{anchor.error} at {anchor.remote}/{anchor.branch}" if anchor.error else ""
     carried = tuple(labelled if warning == anchor.error else warning for warning in anchor.warnings)
-    chosen = chosen._replace(warnings=carried + chosen.warnings, error=chosen.error or labelled)
+    chosen = chosen._replace(warnings=carried + chosen.warnings, error=chosen.error or labelled,
+                             skill_hold=chosen.skill_hold or anchor.skill_hold)
     if not (anchor.moved or anchor.kind == "stale"):
         return chosen
     return chosen._replace(kind="moved", moved=True, adapter=False, fix=anchor.fix,
@@ -303,7 +308,8 @@ def _policy(core, root, tip, *, detail=False):
         if not loaded["invalid_fields"]:
             error = "repair live base policy: " + core._shown(loaded["errors"][0], 160)
     valid = {key: value for key, value in loaded["parsed"].items() if key not in loaded["invalid_fields"]}
-    return json.dumps(valid), error
+    warnings, skill_hold = core._sibling_module("orch_policy_version").diagnostics(core, root, loaded)
+    return json.dumps(valid), error, warnings, skill_hold
 
 
 def _ancestor(core, root, older, newer):
@@ -394,10 +400,10 @@ def _gather(core, root, remote, head, base, base_ref, authority=None, *, detail=
     facts = facts._replace(base=base, contains_base=contains, base_on_head=on_head,
                            contains_head=bool(head) and _ancestor(core, root, head, tip))
     try:
-        policy, error = _policy(core, root, tip, detail=detail)
+        policy, error, warnings, skill_hold = _policy(core, root, tip, detail=detail)
     except ValueError:  # The policy reader names the tip's missing tree or file this way.
         return facts._replace(refetch=_refetch(core, root, remote, branch))
-    return facts._replace(policy=policy, error=error)
+    return facts._replace(policy=policy, error=error, compatibility_warnings=warnings, skill_hold=skill_hold)
 
 
 def _review_state(core, a, head, ref):
@@ -464,12 +470,16 @@ def _resolve_target(core, a, root, assets, state):
 def review(core, a, root, assets):
     """Non-admitting commands warn on missing target facts and keep the checkout policy."""
     target = gather(core, a, root, assets)
+    printed = getattr(a, "_checkout_policy_warnings", ())
     for warning in target.warnings:
-        print(f"warning: {warning}")
+        if warning not in printed:
+            print(f"warning: {warning}")
     if target.range_error:
         print(f"warning: target policy unused: {target.range_error}, so the checkout policy applies")
     elif target.error:  # The warning before this one names the field and the target ref.
         print("warning: the target policy is invalid, so the checkout policy applies")
+    if target.skill_hold and core._opt_str(a, "cmd") != "review-round":
+        print(f"warning: {target.skill_hold}")
     if target.reviewable:
         a._target_policy = target.policy
     a._review_target = target

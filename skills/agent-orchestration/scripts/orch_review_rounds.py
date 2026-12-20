@@ -587,7 +587,17 @@ def _review_result(core, a):
 def review_round_cmd(core, a):
     a._coordinates = core._sibling_module("orch_gate_version").Coordinates(a.base, a.head)
     core._begin(a)
-    return _load_selection(core, a) or _review_round(core, a)
+    root = os.path.expanduser(a.repo_dir) if a.repo_dir is not None else core._default_repo_dir()
+    a._checkout_policy_warnings = set()
+    policy = core._sibling_module("orch_policy")
+    if hold := policy.report_compatibility(core, root, gate=True, seen=a._checkout_policy_warnings):
+        core._action(f"hold review-round; {hold}")
+        return 3
+    try:
+        return _load_selection(core, a) or _review_round(core, a)
+    except core._sibling_module("orch_policy_version").SkillVersionHold as exc:
+        core._action(f"hold review-round; {exc}")
+        return 3
 
 
 def _round_policy(core, a, target, root, aliases, repo, assets):
@@ -643,6 +653,9 @@ def _review_round(core, a):
         return 1
     reader = core._sibling_module("orch_gate_target")
     target = reader.round_target(core, a, repo_dir, assets)
+    if target and target.skill_hold:
+        core._action(f"hold review-round; {target.skill_hold}")
+        return 3
     repo = core._log_repo(a, aliases, repo_dir)
     if not repo:
         core._action("pass --repo-name with the canonical repository name")

@@ -592,7 +592,7 @@ def _unique_retro_options(pairs):
     return options
 
 
-def _typed_process_field(core, key, raw, *, invalid_options=None):
+def _typed_process_field(core, key, raw, *, invalid_options=None, unknown_options=None):
     if key in ("Merged-result check", "Merged-result env"):
         try:
             value = json.loads(raw)
@@ -629,12 +629,18 @@ def _typed_process_field(core, key, raw, *, invalid_options=None):
         return entries or None
     try:
         values = json.loads(raw, object_pairs_hook=_unique_retro_options if key == "Retro" else None)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(values, dict):
         return None
     spec = core._PROCESS_MAPS[key]
-    invalid = {k for k, v in values.items() if k not in spec or not spec[k](v)}
+    unknown = values.keys() - spec.keys()
+    if unknown_options is not None:
+        unknown_options.update((k,) for k in unknown)
+    values = {k: v for k, v in values.items() if k in spec}
+    project = core._sibling_module("orch_policy_version").project_options
+    values = {option: project(key, option, value, unknown_options) for option, value in values.items()}
+    invalid = {k for k, v in values.items() if not spec[k](v)}
     if invalid_options is not None:
         invalid_options.update(invalid)
     return None if invalid else values
