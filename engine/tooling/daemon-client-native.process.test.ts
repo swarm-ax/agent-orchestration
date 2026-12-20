@@ -18,8 +18,9 @@ import { after, before, test } from "node:test";
 
 import { frames } from "../src/daemon-frames.ts";
 import { direct, query } from "./daemon-fixture.ts";
+import { socketTempPrefix } from "./socket-temp.ts";
 
-const dir = realpathSync(mkdtempSync("/tmp/ao-native-client-"));
+const dir = realpathSync(mkdtempSync(socketTempPrefix("ao-native-client-")));
 const engine = process.cwd();
 const install = dir + "/install";
 const binary = install + "/client";

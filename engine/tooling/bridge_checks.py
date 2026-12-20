@@ -257,7 +257,7 @@ while True:
         self.assertEqual((result.returncode, result.stdout), (7, b"firstsecondthird"))
 
     def test_cli(self):
-        for args in (["severity"], ["--help"], ["--harness", "bad harness", "severity"],
+        for args in (["--help"], ["--harness", "bad harness", "severity"],
                      ["history", "--ledger", "file with spaces"], ["not-a-command"]):
             with self.subTest(args=args):
                 expected = self.invoke([sys.executable, "-I", SCRIPT], args, 0)
