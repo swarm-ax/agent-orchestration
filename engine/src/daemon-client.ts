@@ -1,4 +1,3 @@
-import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -19,6 +18,7 @@ import { assets } from "./assets-path.ts";
 import { daemonReply, record, isRpcResponse } from "./contracts.ts";
 import { maxRequest, FrameOverflow } from "./daemon-frames.ts";
 import { interpreter, socketPath } from "./daemon-path.ts";
+import { isServiceRpc } from "./daemon-services-rpc.ts";
 
 export { socketPath };
 export const runtimePath = (path: string): string => join(dirname(path), "orchd.runtime.json");
@@ -91,6 +91,23 @@ function hello(path: string, identity: Identity): string {
   return greeting;
 }
 
+function serviceReply(value: unknown): value is Record<string, unknown> {
+  return record(value) && value.jsonrpc === "2.0" && "result" in value && !("error" in value);
+}
+
+function validBatchReply(request: unknown[], reply: unknown): boolean {
+  if (!Array.isArray(reply) || reply.length === 0) return false;
+  const serviceIds = new Set(
+    request
+      .filter(isServiceRpc)
+      .filter((item) => Object.hasOwn(item, "id"))
+      .map((item) => item.id),
+  );
+  return reply.every(
+    (item: unknown) => isRpcResponse(item) || (serviceReply(item) && serviceIds.has(item.id)),
+  );
+}
+
 export function validReply(raw: string, line: string): boolean {
   const request: unknown = JSON.parse(raw);
   if (line === "")
@@ -98,11 +115,12 @@ export function validReply(raw: string, line: string): boolean {
       ? request.length > 0 && request.every((item: unknown) => record(item) && !("id" in item))
       : record(request) && !("id" in request);
   const reply: unknown = JSON.parse(line);
-  if (Array.isArray(request) && request.length > 0)
-    return Array.isArray(reply) && reply.length > 0 && reply.every(isRpcResponse);
+  if (Array.isArray(request) && request.length > 0) return validBatchReply(request, reply);
   return (
     record(reply) &&
-    (isRpcResponse(reply) || daemonReply(reply)) &&
+    (isRpcResponse(reply) ||
+      daemonReply(reply) ||
+      (isServiceRpc(request) && serviceReply(reply))) &&
     reply.id === (record(request) ? (request.id ?? null) : null)
   );
 }
