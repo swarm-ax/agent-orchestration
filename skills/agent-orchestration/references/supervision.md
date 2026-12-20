@@ -130,9 +130,9 @@ To refresh, keep **one pinned chat per repo** and refresh context in place using
 
 1. **T3 Code**: at a batch boundary when any of the three triggers above fires (follow `orch.py policy`'s `action:` line for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
 2. **Native hooks**: when the harness has `SessionStart` / `PostCompact` capsule reinjection installed and configured (`#611`), reinject the capsule automatically after `/clear` or compaction.
-3. **Command-layer fallback**: on standalone harnesses or `AO_NO_DAEMON=1`, start a fresh context via the harness's mechanism and reload the capsule printed by `scripts/orch.py item handoff <plan>`.
+3. **Command-layer fallback**: on standalone harnesses or `AO_NO_DAEMON=1`, start a fresh context via the harness's mechanism (or follow the new-conversation route in `references/orchestrator.md` when a new conversation is the only way) and reload the capsule printed by `scripts/orch.py item handoff <plan>`.
 
-*Done when*: the refresh trigger at the boundary refreshes the pinned chat in place via its tier using a plan file that `plan-check` passes, with the capsule reloaded.
+*Done when*: the active conversation reloads the durable plan (passing `plan-check`) and capsule in a fresh context (in place on tiers 1–2, or via the harness's new-conversation route on tier 3 when in-place refresh is unavailable).
 
 ### Refresh telemetry
 
