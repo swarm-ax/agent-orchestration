@@ -400,3 +400,168 @@ class RuntimeEvidenceTests(unittest.TestCase):
                 self.assertEqual(res['decisions'][0]['ref'], 'org/repo#7')
                 self.assertEqual(len(res['refs'][0]), 1)
                 self.assertEqual(res['usage']['total'], 0)
+
+    def test_rejects_unsafe_seconds_beyond_js_safe_integer(self):
+        import orch_core
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / 'ledger.jsonl'
+            for bad in ('1e16', '9007199254740992'):
+                args = ['runtime-evidence', '--kind', 'native-build', '--event-id', f'sec-{bad}',
+                        '--version', '1', '--target', 'linux', '--evidence', 'slow',
+                        '--seconds', bad, '--ledger', str(ledger)]
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(orch_core.main(args), 1, bad)
+            self.assertFalse(ledger.exists())
+            node = Path(__file__).resolve().parents[1] / 'engine/node_modules/.bin/node'
+            if node.exists():
+                import base64
+                import subprocess
+                parity = Path(__file__).resolve().parents[1] / 'engine/tooling/projection-parity.ts'
+                for layout in ('single', 'split'):
+                    with self.subTest(layout=layout), tempfile.TemporaryDirectory() as sub:
+                        assets = Path(sub) / 'assets.yaml'
+                        assets.write_text(f'preferences:\n  ledger:\n    layout: {layout}\n', encoding='utf-8')
+                        sub_ledger = Path(sub) / 'ledger.jsonl'
+                        sub_ledger.write_text(json.dumps(dict(event='select', ref='org/repo#9', role='implementer',
+                                                              ts='2026-01-01T00:00:00+00:00')) + '\n', encoding='utf-8')
+                        ok = ['runtime-evidence', '--kind', 'native-build', '--event-id', 'ok-safe',
+                              '--version', '1', '--target', 'linux', '--evidence', 'ok',
+                              '--seconds', '9007199254740991', '--ledger', str(sub_ledger), '--assets', str(assets)]
+                        with redirect_stdout(io.StringIO()):
+                            self.assertEqual(orch_core.main(ok), 0)
+                        sources = []
+                        for stream, path in (('decision', sub_ledger), ('usage', Path(str(sub_ledger) + '.usage.jsonl'))):
+                            for source in [*orch_core._ledger._ledger_archives(str(path)), str(path)]:
+                                if Path(source).exists():
+                                    sources.append(dict(stream=stream, data=base64.b64encode(Path(source).read_bytes()).decode()))
+                        req = dict(sources=sources, refs=['org-repo#9'], raw='org/repo#9', role='implementer',
+                                   repo='demo', keys=[], identities=[], collision=False,
+                                   hasOrderFile=Path(str(sub_ledger) + '.order').exists())
+                        proc = subprocess.run([str(node), str(parity)], input=json.dumps(req),
+                                              text=True, capture_output=True, check=True)
+                        self.assertEqual(json.loads(proc.stdout)['backend'], 'sqlite')
+
+    def test_relative_linux_paths_rejected_and_redacted_while_short_ids_pass(self):
+        import orch_core
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'HOME': directory}):
+            assets = str(Path(directory) / 'assets.yaml')
+            ledger = Path(orch_core.def_ledger(assets))
+            base = dict(event_id='ok-id', version='0.5.2', target='linux/amd64', evidence='owner/repo')
+            for field in ('event_id', 'version', 'target'):
+                for bad in ('foo/bar/baz', 'home/user/secret', 'a/b.txt', 'etc/passwd', 'cfg/.env'):
+                    vals = {**base, field: bad}
+                    args = ['runtime-evidence', '--kind', 'npm-need',
+                            '--event-id', vals['event_id'], '--version', vals['version'],
+                            '--target', vals['target'], '--evidence', vals['evidence'], '--assets', assets]
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(orch_core.main(args), 1, f'{field}={bad!r}')
+            since_args = ['runtime-evidence', '--kind', 'compiler-gap', '--event-id', 'cg-1',
+                          '--version', '0.5.2', '--target', 'linux/amd64', '--evidence', 'ok',
+                          '--since', 'home/user/secret', '--assets', assets]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(orch_core.main(since_args), 1)
+            self.assertFalse(ledger.exists())
+            ok = ['runtime-evidence', '--kind', 'npm-need', '--event-id', 'ok-1',
+                  '--version', '0.5.2', '--target', 'owner/repo',
+                  '--evidence', 'see foo/bar/baz and home/user/secret and a/b.txt', '--assets', assets]
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(orch_core.main(ok), 0)
+            raw = ledger.read_text(encoding='utf-8')
+            for leaked in ('foo/bar/baz', 'home/user/secret', 'a/b.txt'):
+                self.assertNotIn(leaked, raw)
+                self.assertNotIn(leaked, out.getvalue())
+            self.assertIn('owner/repo', raw)
+            self.assertIn('0.5.2', raw)
+            legacy = dict(event='runtime-evidence', ts='2026-01-01T00:00:00+00:00',
+                          kind='npm-need', id='rel-legacy', version='foo/bar/baz',
+                          target='home/user/secret', evidence='see a/b.txt')
+            with ledger.open('a', encoding='utf-8') as fh:
+                fh.write(json.dumps(legacy) + '\n')
+            for cmd in (['runtime-evidence', '--assets', assets],
+                        ['history', '--usage', '--assets', assets],
+                        ['history', '--role', 'orchestrator', '--context', '--assets', assets]):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(orch_core.main(cmd), 0)
+                for leaked in ('foo/bar/baz', 'home/user/secret', 'a/b.txt'):
+                    self.assertNotIn(leaked, out.getvalue())
+
+    def test_ansi_c_quoting_preserves_multibyte_utf8_in_bash(self):
+        import orch_core
+        import shutil
+        import subprocess
+        bash = shutil.which('bash')
+        if not bash:
+            self.skipTest('requires bash')
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'HOME': directory}):
+            assets = str(Path(directory) / 'assets.yaml')
+            u_dir = Path(directory) / 'dir\u0085gap\u00a0end'
+            u_dir.mkdir()
+            ledger = str(u_dir / 'ledger.jsonl')
+            rec = ['runtime-evidence', '--kind', 'npm-need', '--event-id', 'u-1',
+                   '--version', '1', '--target', 'linux', '--evidence', 'ticket',
+                   '--ledger', ledger, '--assets', assets]
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(orch_core.main(rec), 0)
+            action_line = [line for line in out.getvalue().splitlines() if line.startswith('action:')][0]
+            arg_expr = action_line.split('--ledger ', 1)[1]
+            decoded = subprocess.run([bash, '-c', f'printf %s {arg_expr}'],
+                                     env={**os.environ, 'LC_ALL': 'C.UTF-8'}, capture_output=True, check=True)
+            self.assertEqual(decoded.stdout, ledger.encode('utf-8'))
+            for cmd in (['history', '--usage', '--ledger', ledger, '--assets', assets],
+                        ['history', '--role', 'orchestrator', '--context', '--ledger', ledger, '--assets', assets]):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(orch_core.main(cmd), 0)
+                review_line = [line for line in out.getvalue().splitlines() if 'runtime evidence needs review;' in line][0]
+                arg_expr = review_line.split('--ledger ', 1)[1]
+                decoded = subprocess.run([bash, '-c', f'printf %s {arg_expr}'],
+                                         env={**os.environ, 'LC_ALL': 'C.UTF-8'}, capture_output=True, check=True)
+                self.assertEqual(decoded.stdout, ledger.encode('utf-8'))
+
+    def test_full_mode_preserves_fields_longer_than_note_max(self):
+        import orch_core
+        ver_187 = ('ver ' * 46 + 'end')
+        tgt_190 = ('tgt ' * 47 + 'xy')
+        ev_195 = ('evd ' * 48 + 'xyz')
+        self.assertEqual((len(ver_187), len(tgt_190), len(ev_195)), (187, 190, 195))
+        with tempfile.TemporaryDirectory() as directory:
+            ledger = Path(directory) / 'ledger.jsonl'
+            args = ['runtime-evidence', '--kind', 'target-missing', '--event-id', 'full-1',
+                    '--version', ver_187, '--target', tgt_190, '--evidence', 'ok', '--ledger', str(ledger)]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(orch_core.main(args), 0)
+            legacy = dict(event='runtime-evidence', ts='2026-01-01T00:00:00+00:00',
+                          kind='target-missing', id='full-2', version=ver_187, target=tgt_190, evidence=ev_195)
+            with ledger.open('a', encoding='utf-8') as fh:
+                fh.write(json.dumps(legacy) + '\n')
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(orch_core.main(['runtime-evidence', '--full', '--ledger', str(ledger)]), 0)
+            text = out.getvalue()
+            self.assertIn(ver_187, text)
+            self.assertIn(tgt_190, text)
+            self.assertIn(ev_195, text)
+
+    def test_long_ledger_path_respects_compact_line_width(self):
+        import orch_core
+        from tests._output_contract import LINE_CHARS
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'HOME': directory}):
+            assets = str(Path(directory) / 'assets.yaml')
+            deep = Path(directory)
+            while len(str(deep / 'ledger.jsonl')) < 415:
+                deep = deep / ('seg-' + 'a' * 40)
+            deep.mkdir(parents=True)
+            ledger = str(deep / 'ledger.jsonl')
+            self.assertGreaterEqual(len(ledger), 415)
+            rec = ['runtime-evidence', '--kind', 'npm-need', '--event-id', 'long-1',
+                   '--version', '1', '--target', 'linux', '--evidence', 'ticket',
+                   '--ledger', ledger, '--assets', assets]
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(orch_core.main(rec), 0)
+            self.assertLessEqual(max(len(line) for line in out.getvalue().splitlines()), LINE_CHARS)
+            for cmd in (['history', '--usage', '--ledger', ledger, '--assets', assets],
+                        ['history', '--role', 'orchestrator', '--context', '--ledger', ledger, '--assets', assets]):
+                with redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(orch_core.main(cmd), 0)
+                self.assertLessEqual(max(len(line) for line in out.getvalue().splitlines()), LINE_CHARS)
+            with redirect_stdout(io.StringIO()) as full_out:
+                self.assertEqual(orch_core.main(['runtime-evidence', '--full', '--ledger', ledger, '--assets', assets]), 0)
+            self.assertIn(ledger, full_out.getvalue())

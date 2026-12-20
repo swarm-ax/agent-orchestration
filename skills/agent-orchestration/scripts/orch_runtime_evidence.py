@@ -5,6 +5,7 @@ import math
 KINDS = ('compiler-gap', 'upgrade-failed', 'upgrade-success', 'target-missing',
          'native-build', 'slice-missed', 'slice-success', 'primary-outage', 'npm-need')
 MAX_FIELD_LEN = 200
+MAX_SECONDS = 9007199254740991
 
 
 def runtime_evidence_cmd(core, args):
@@ -39,8 +40,8 @@ def runtime_evidence_cmd(core, args):
             core._action('omit --since unless --kind is compiler-gap or primary-outage; run orch.py runtime-evidence --help')
             return 1
         if args.kind == 'native-build':
-            if args.seconds is None or not math.isfinite(args.seconds) or args.seconds < 0:
-                core._action('supply a non-negative finite --seconds; run orch.py runtime-evidence --help')
+            if args.seconds is None or not math.isfinite(args.seconds) or args.seconds < 0 or args.seconds > MAX_SECONDS:
+                core._action(f'supply a non-negative finite --seconds (<= {MAX_SECONDS}); run orch.py runtime-evidence --help')
                 return 1
         elif args.seconds is not None:
             core._action('omit --seconds unless --kind is native-build; run orch.py runtime-evidence --help')
@@ -63,5 +64,5 @@ def runtime_evidence_cmd(core, args):
         core, signals_mod.signals(rows, now), ('kind', 'version', 'target', 'evidence'), (20, 60, 60, 160)
     ):
         print(line)
-    core._action('review runtime evidence with ' + signals_mod._review_runtime_command(core, args, path))
+    core._action(signals_mod._review_runtime_line(core, args, path, 'action: review runtime evidence with ').removeprefix('action: '))
     return 0
