@@ -9,12 +9,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from .repo_replay_summary import DEFAULT_RELEASE_WAIT, queue_resume_command, replay_summary_section, replay_summary_steps
 from .repo_release_recovery import (
     closed_release_message, manually_closed_release, refresh_release_base, release_replacement_needed,
 )
 from .repo_release_weights import WEIGHTS_RUN_TRAILER, refresh_release_weights, release_weights_body
 from .repo_checks import run_checks
-from .repo_common import CHANGELOG_PATH, REPO_ROOT, Report, VERSIONS_PATH, capped, load_repo_tool, sh
+from .repo_common import CHANGELOG_PATH, Report, VERSIONS_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
 from .repo_markdown import load_orch
 from .repo_versions import (
@@ -25,7 +26,6 @@ from .repo_versions import (
 
 # ---------- release ----------
 DEFAULT_RELEASE_PERF_RUNS = 3
-DEFAULT_RELEASE_WAIT = 900
 RELEASE_NETWORK_TIMEOUT = 60
 ACTIVE_RELEASE_KEY = "orchestration.activeRelease"
 QUEUE_QUERY = """
@@ -197,7 +197,7 @@ def remote_release_tag(root, run, tag):
     return peeled_sha(listing)
 
 
-def release_tag_steps(root, run, state, head, allow_published=False):
+def release_tag_steps(root, run, state, head, allow_published=False, replay_summary_path=None):
     tag, repo = state["tag"], state["repo"]
     rc, local = run(["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}^{{commit}}"], root)
     local = local.strip() if rc == 0 else None
@@ -219,7 +219,10 @@ def release_tag_steps(root, run, state, head, allow_published=False):
         steps.append(["git", "tag", "-a", tag, "-m", "Release " + tag, head or "<release-commit>"])
     if not remote:
         steps.append(["git", "push", "--no-follow-tags", "origin", "refs/tags/" + tag])
-    steps.append(["gh", "release", "create", tag, "--repo", repo, "--generate-notes", "--verify-tag"])
+    release = ["gh", "release", "create", tag, "--repo", repo, "--generate-notes", "--verify-tag"]
+    if replay_summary_path is not None:
+        release.extend(["--notes", replay_summary_section(replay_summary_path)])
+    steps.append(release)
     return steps
 
 
@@ -486,7 +489,7 @@ def deferred_release_fragments(root, run, sha):
 def publish_landed_release(root, run, state, version, sha, base):
     if not is_ancestor(root, run, sha, base) or pending_release_commit(root, sha, run) != (sha, version):
         raise ValueError("GitHub's merge commit does not verify as the release on the default branch")
-    steps = release_tag_steps(root, run, {**state, "tag": "v" + version}, sha, allow_published=True) or []
+    steps = release_tag_steps(root, run, {**state, "tag": "v" + version}, sha, allow_published=True, replay_summary_path=state.get("replay_summary_path")) or []
     for argv in steps:
         release_step(root, run, argv)
     return bool(steps)
@@ -672,15 +675,6 @@ def release_performance_lines(root, state, run, perf_runs):
         return [f"{title} (unavailable): {str(exc).splitlines()[0]}"]
 
 
-def queue_resume_command(root, wait_seconds):
-    args = ["python3", "tools/repo.py", "release", "--publish"]
-    if wait_seconds != DEFAULT_RELEASE_WAIT:
-        args.extend(("--wait-seconds", str(wait_seconds)))
-    if os.path.abspath(root) != os.path.abspath(REPO_ROOT):
-        args.extend(("--root", os.path.abspath(root)))
-    return shlex.join(args)
-
-
 def publish_default_release_before_reset(root, run, state, out):
     try:
         base = fetch_release_base(root, run, state["branch"])
@@ -741,10 +735,11 @@ def queue_reset_commands(root, run, state):
 
 
 def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out=print, full=False, *,
-                perf_runs=DEFAULT_RELEASE_PERF_RUNS, wait_seconds=DEFAULT_RELEASE_WAIT):
+                perf_runs=DEFAULT_RELEASE_PERF_RUNS, wait_seconds=DEFAULT_RELEASE_WAIT, replay_summary_path=None):
     state = release_state(root, run, check_fn, publish=publish)
-    resume = queue_resume_command(root, wait_seconds)
+    resume = queue_resume_command(root, wait_seconds, replay_summary_path)
     state["resume"] = resume
+    state["replay_summary_path"] = replay_summary_path
     state["out"] = out
     for line in capped(["error: release: " + p for p in state["problems"]], full):
         out(line)
@@ -755,9 +750,14 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         return 1
     for line in state["notes"]:
         out("note: " + line)
+    try:
+        steps = replay_summary_steps(state["steps"], replay_summary_path)
+    except (OSError, ValueError) as exc:
+        out(f"error: invalid replay summary: {exc}")
+        return 1
     if state.get("queue"):
         return publish_queued_release(root, run, state, wait_seconds, out, full)
-    version, steps = state["version"], state["steps"]
+    version = state["version"]
     out(f"{'publishing' if publish else 'dry run (pass --publish to run)'} release v{version}:")
     if state["plan"]:
         count = len(state["plan"][2])
@@ -785,7 +785,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
                 url = open_release_pr(root, run, state)
                 out(f"ok: release PR {url}; action: after it lands, update to origin/{state['branch']} and rerun release --publish")
                 return 0
-            steps = release_tag_steps(root, run, state, sha)
+            steps = release_tag_steps(root, run, state, sha, replay_summary_path=replay_summary_path)
         for argv in steps:
             release_step(root, run, argv)
     except (OSError, ValueError) as exc:

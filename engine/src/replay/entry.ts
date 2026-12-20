@@ -1,12 +1,15 @@
 import { open, readFile, writeFile } from "node:fs/promises";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { compareCommands } from "./commands.ts";
 import { buildReplayRows, sliceLedger } from "./ledger-shadow.ts";
 import { sanitizeTrace, MAX_TRACE_BYTES, MAX_TRACE_LINES } from "./sanitize.ts";
 import { compareReplay, formatParitySummary, MAX_DIFFS, type ReplayRow } from "./shadow.ts";
 const help = `Usage: replay sanitize [--in FILE] [--out FILE] [--private-terms FILE] [--max-bytes N] [--max-lines N]
        replay compare --baseline FILE --candidate FILE [--max-bytes N] [--max-diffs N] [--format json|markdown]
        replay shadow --ledger FILE [--candidate FILE] [--out-trace FILE] [--private-terms FILE] [--slice-start N] [--slice-limit N] [--max-bytes N] [--max-lines N] [--max-diffs N] [--format json|markdown]
+       replay commands --fixture-dir DIR --orch-path FILE [--command backlog|tick|land-check|all] [--candidate-cmd JSON_ARGV] [--timeout-ms N] [--max-bytes N] [--max-diffs N] [--format json|markdown]
+Commands defaults: all, baseline Python as candidate, timeout 15000 ms.
 Defaults: stdin, stdout, no private terms, max bytes ${MAX_TRACE_BYTES}, max lines ${MAX_TRACE_LINES}, max diffs ${MAX_DIFFS}, format json, slice start 0, slice limit ${MAX_TRACE_LINES}; no ledger, candidate, out-trace or private-terms file by default. Each option overrides its default.\n`;
 function parse(args: string[], allowed: string[]): Record<string, string> {
   const flags: Record<string, string> = {};
@@ -125,12 +128,51 @@ async function shadow(args: string[]): Promise<number> {
   );
   return result.status === "ok" ? 0 : 1;
 }
+function commands(args: string[]): number {
+  const flags = parse(args, [
+    "--fixture-dir",
+    "--orch-path",
+    "--command",
+    "--candidate-cmd",
+    "--timeout-ms",
+    "--max-bytes",
+    "--max-diffs",
+    "--format",
+  ]);
+  if (
+    flags["--fixture-dir"] === undefined ||
+    flags["--orch-path"] === undefined ||
+    !["json", "markdown"].includes(flags["--format"] ?? "json")
+  )
+    throw new Error("Invalid arguments");
+  const candidate: unknown =
+    flags["--candidate-cmd"] === undefined ? undefined : JSON.parse(flags["--candidate-cmd"]);
+  if (
+    candidate !== undefined &&
+    (!Array.isArray(candidate) || !candidate.every((x) => typeof x === "string" && x !== ""))
+  )
+    throw new Error("Invalid candidate");
+  const result = compareCommands({
+    fixture: flags["--fixture-dir"],
+    orch: flags["--orch-path"],
+    candidate: candidate as string[] | undefined,
+    command: flags["--command"] ?? "all",
+    timeout: number(flags["--timeout-ms"], 15000),
+    maxBytes: number(flags["--max-bytes"], MAX_TRACE_BYTES),
+    maxDiffs: number(flags["--max-diffs"], MAX_DIFFS),
+  });
+  process.stdout.write(
+    flags["--format"] === "markdown" ? formatParitySummary(result) : `${JSON.stringify(result)}\n`,
+  );
+  return result.status === "ok" ? 0 : 1;
+}
 async function main(): Promise<number> {
   const [command, ...args] = process.argv.slice(2);
   if (command === "--help" || command === "help") {
     process.stdout.write(help);
     return 0;
   }
+  if (command === "commands") return commands(args);
   if (command === "shadow") return shadow(args);
   if (command === "sanitize") {
     const flags = parse(args, ["--in", "--out", "--private-terms", "--max-bytes", "--max-lines"]);
