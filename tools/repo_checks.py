@@ -293,6 +293,7 @@ def cmd_check(root, base, out=print, full=False, *, merge_group=False):
         out(line)
     if base and (Path(root) / "tests/fixtures/gate-stories").is_dir():
         from . import gate_diff
-        gate_diff.run(root, base, out, full=full, advisory=True)
+        if gate_diff.replay_needed(root, base):
+            gate_diff.run(root, base, out, full=full, advisory=True)
     out(report.closing())
     return 1 if report.errors else 0

@@ -144,16 +144,16 @@ class UnitShards(unittest.TestCase):
 
     def selected(self, *files):
         with (patch.object(unit_shards, "git_paths", return_value=self.sources),
-              patch.object(unit_shards, "discover_ids", return_value=self.ids)):
-            estimates, count = unit_shards.read_plan(self.root)
-            return unit_shards.select_shards(self.root, set(files), estimates, count)
+              patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False))):
+            estimates, count, ruff_ids = unit_shards.read_plan(self.root)
+            return unit_shards.select_shards(self.root, set(files), estimates, count, ruff_ids=ruff_ids)
 
     def policy(self, **settings):
         self.write("tools/versions.json", json.dumps({"unit_shards": settings}))
 
     def full_matrix(self):
         out, err = io.StringIO(), io.StringIO()
-        with (patch.object(unit_shards, "discover_ids", return_value=self.ids),
+        with (patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False)),
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
             self.assertEqual(unit_shards.run_selection(self.root, None), 0)
         return json.loads(out.getvalue()), err.getvalue()
@@ -165,36 +165,40 @@ class UnitShards(unittest.TestCase):
 
     def test_workflow_count_is_independent_of_the_emitted_list(self):
         out = io.StringIO()
-        with (patch.object(unit_shards, "discover_ids", return_value=self.ids),
+        with (patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False)),
               patch.object(unit_shards, "matrix", return_value=["1/3"]),
               contextlib.redirect_stdout(out)):
             self.assertEqual(unit_shards.run_selection(self.root, None, with_count=True), 0)
         self.assertEqual(json.loads(out.getvalue()), {"count": 3, "shards": ["1/3"]})
 
     def test_ruff_markers_follow_the_partition_and_selected_shards(self):
-        with patch.object(unit_shards, "discover_ids", return_value=self.ids):
-            estimates, count = unit_shards.read_plan(self.root)
-        for marked, expected in ((self.ids[0], ["2/3", "3/3"]), (self.ids[1], ["1/3", "3/3"])):
-            with (self.subTest(marked=marked),
-                  patch.object(unit_shards.subprocess, "check_output",
-                               return_value=json.dumps([[name, name == marked] for name in self.ids]))):
-                self.assertEqual(unit_shards.ruff_free_shards(self.root, estimates, count, self.all_shards), expected)
-                self.assertEqual(unit_shards.ruff_free_shards(self.root, estimates, count, ["1/3"]),
-                                 [shard for shard in expected if shard == "1/3"])
+        for marked in self.ids:
+            markers = {name: name == marked for name in self.ids}
+            for selected in (None, "origin/main"):
+                with (self.subTest(marked=marked, base=selected),
+                      patch.object(unit_shards, "discover_markers", return_value=markers),
+                      patch.object(unit_shards, "changed_unit_paths", return_value={"tests/test_beta.py"}),
+                      patch.object(unit_shards, "git_paths", return_value=self.sources),
+                      contextlib.redirect_stdout(io.StringIO()) as out):
+                    self.assertEqual(unit_shards.run_selection(self.root, selected, with_ruff=True), 0)
+                shards = self.all_shards if selected is None else (["1/3"] if markers[self.ids[1]] else ["2/3"])
+                self.assertEqual(json.loads(out.getvalue()), {
+                    "count": 3, "shards": shards, "ruff_free": [shard for shard in shards if shard != "1/3"],
+                })
 
     def test_uncertain_ruff_detection_installs_it_on_every_selected_shard(self):
-        for discovery in ([], [[self.ids[0], "no"], [self.ids[1], True]], "invalid JSON",
-                          subprocess.CalledProcessError(1, "discovery")):
+        for discovery in ([], [[self.ids[0], "no"]], [[self.ids[0], True], [self.ids[0], False]],
+                          "invalid JSON", subprocess.CalledProcessError(1, "git")):
             with self.subTest(discovery=discovery):
                 out, err = io.StringIO(), io.StringIO()
-                with (patch.object(unit_shards, "discover_ids", return_value=self.ids),
-                      patch.object(unit_shards.subprocess, "check_output",
+                with (patch.object(unit_shards.subprocess, "check_output",
                                    return_value=json.dumps(discovery) if isinstance(discovery, list) else discovery,
                                    side_effect=discovery if isinstance(discovery, Exception) else None),
                       contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
                     self.assertEqual(unit_shards.run_selection(self.root, None, with_ruff=True), 0)
-                self.assertEqual(json.loads(out.getvalue()), {"count": 3, "shards": self.all_shards, "ruff_free": []})
-                self.assertIn("installing Ruff in all selected shards", err.getvalue())
+                self.assertEqual(json.loads(out.getvalue()),
+                                 {"count": 24, "shards": unit_shards.matrix(24), "ruff_free": []})
+                self.assertIn("Unit shard count failed", err.getvalue())
 
     def test_missing_weights_increase_count_and_stale_weights_do_not(self):
         self.write("tools/suite-weights.json", json.dumps({**self.weights, "stale_test": 500}))
@@ -268,6 +272,21 @@ class UnitShards(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path), self.all_shards)
 
+    def test_engine_changes_follow_references_through_test_helpers(self):
+        self.write("tools/leaf.py", 'ENGINE = ROOT / "engine"')
+        self.assertEqual(self.selected(Path("engine", "src/sample.ts").as_posix()), ["1/3"])
+
+    def test_swarmready_changes_select_its_consumers(self):
+        config = Path(".swarmready", "config.json").as_posix()
+        self.write("tests/test_beta.py", f"CONFIG = ROOT / {config!r}")
+        self.assertEqual(self.selected(config), ["2/3"])
+
+    def test_fragment_only_selects_repo_rule_tests(self):
+        ids = ["test_repo.Rules.test_check", "test_repo_pr_guards.Guards.test_check"]
+        self.ids = [*self.ids, *ids]
+        self.write("tools/suite-weights.json", json.dumps({**self.weights, **dict.fromkeys(ids, 1)}))
+        self.assertEqual(self.selected("changes/update.md", "docs/design.md"), ["3/5", "4/5"])
+
     def test_docs_only_runs_no_shards(self):
         self.assertEqual(self.selected("README.md", "skills/example/references/design.md"), [])
 
@@ -300,7 +319,7 @@ class UnitShards(unittest.TestCase):
     def test_failed_git_diff_runs_all_shards(self):
         out, err = io.StringIO(), io.StringIO()
         with (patch.object(unit_shards, "changed_unit_paths", side_effect=subprocess.CalledProcessError(1, "git")),
-              patch.object(unit_shards, "discover_ids", return_value=self.ids),
+              patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False)),
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(err)):
             self.assertEqual(unit_shards.run_selection(self.root, "origin/main"), 0)
         self.assertEqual(json.loads(out.getvalue()), self.all_shards)
@@ -308,7 +327,7 @@ class UnitShards(unittest.TestCase):
 
     def test_run_uses_the_ci_budget_and_reports_failure(self):
         with (patch.object(unit_shards, "changed_unit_paths"),
-              patch.object(unit_shards, "discover_ids", return_value=self.ids),
+              patch.object(unit_shards, "discover_markers", return_value=dict.fromkeys(self.ids, False)),
               patch.object(unit_shards, "select_shards", return_value=["2/24"]),
               patch.object(unit_shards.subprocess, "call", return_value=1) as run,
               contextlib.redirect_stdout(io.StringIO())):

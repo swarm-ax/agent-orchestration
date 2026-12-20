@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -60,8 +61,10 @@ def read_plan(root, *, warn=None):
     weights = suite_weights.read_weights(root / suite_weights.SUITE_WEIGHTS)
     settings = suite_weights.read_policy(root / VERSIONS_PATH)
     default = suite_weights.unweighted_default(settings)
-    estimates = suite_weights.estimates(weights, discover_ids(root), unweighted_seconds=default)
-    return estimates, shard_count(estimates, settings, warn=warn)
+    markers = discover_markers(root)
+    estimates = suite_weights.estimates(weights, markers, unweighted_seconds=default)
+    ruff_ids = {name for name, marked in markers.items() if marked}
+    return estimates, shard_count(estimates, settings, warn=warn), ruff_ids
 
 
 def git_paths(root, *args):
@@ -113,7 +116,7 @@ def imports(root, path):
             yield from (f"{module}.{alias.name}" for alias in node.names)
 
 
-def affected_tests(root, changed, sources):
+def affected_tests(root, changed, sources, data_sources=()):
     names = defaultdict(set)
     for path in sources | changed:
         for name in module_names(path):
@@ -127,7 +130,7 @@ def affected_tests(root, changed, sources):
                 imported = imported.rpartition(".")[0]
 
     affected = set()
-    for changed_path in changed:
+    for changed_path in changed.union(data_sources):
         visited = {changed_path}
         pending = [changed_path]
         while pending:
@@ -136,55 +139,27 @@ def affected_tests(root, changed, sources):
             visited.update(new)
             pending.extend(new)
         tests = {path for path in visited if path in sources and test_file(path)}
-        if not tests:
+        if not tests and changed_path in changed:
             return None
         affected.update(tests)
     return affected
 
 
-def discover_ids(root):
+def discover_markers(root):
     output = subprocess.check_output(
-        [sys.executable, "-I", str(root / "tools/performance.py"), "--list-tests"],
+        [sys.executable, "-I", str(root / "tools/performance.py"), "--list-test-markers"],
         cwd=root, stderr=subprocess.PIPE, timeout=30,
     )
-    ids = json.loads(output)
-    if (not isinstance(ids, list) or not ids
-            or any(not isinstance(name, str) or name.startswith("unittest.loader._FailedTest.") for name in ids)):
-        raise ValueError("unit test discovery failed")
-    return ids
-
-
-def ruff_free_shards(root, estimates, count, shards):
-    """Use the discovered cases' Ruff markers in the same partition as the workers."""
-    discovery = """
-import json
-import sys
-import unittest
-
-sys.path.insert(0, ".")
-from tools.performance import test_cases
-
-cases = unittest.defaultTestLoader.discover("tests")
-print(json.dumps([
-    (case.id(), getattr(getattr(case, case._testMethodName), "requires_ruff", False))
-    for case in test_cases(cases)
-]))
-"""
-    output = subprocess.check_output(
-        [sys.executable, "-I", "-c", discovery], cwd=root, stderr=subprocess.PIPE, timeout=30,
-    )
     rows = json.loads(output)
-    if not isinstance(rows, list) or any(
-        not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str) or type(row[1]) is not bool
-        for row in rows
+    if not isinstance(rows, list) or not rows or any(
+        not isinstance(row, list) or len(row) != 2 or not isinstance(row[0], str)
+        or row[0].startswith("unittest.loader._FailedTest.") or type(row[1]) is not bool for row in rows
     ):
         raise ValueError("invalid Ruff markers from test discovery")
     markers = dict(rows)
-    if len(rows) != len(markers) or markers.keys() != estimates.keys():
-        raise ValueError("Ruff discovery disagrees with unit shard discovery")
-    assignments, _ = suite_weights.partition(estimates, count)
-    required = {f"{assignments[name] + 1}/{count}" for name, marked in markers.items() if marked}
-    return [shard for shard in shards if shard not in required]
+    if len(rows) != len(markers):
+        raise ValueError("duplicate IDs from unit test discovery")
+    return markers
 
 
 def documentation_path(path):
@@ -198,31 +173,62 @@ def documentation_path(path):
             and not relative.name.lower().startswith("changelog"))
 
 
+DATA_ROOTS = ("engine", ".swarmready")
+FRAGMENT_TESTS = {"test_repo", "test_repo_pr_guards"}
+
+
+def fragment_path(path):
+    return Path(path).parent == Path("changes") and path.endswith(".md")
+
+
 def shared_unit_path(path):
     """Include CLI modules even when only some of their callers appear in static imports."""
     return (path in SHARED or
             (path.startswith("skills/") and "scripts" in Path(path).parts[:-1]) or
-            not (test_file(path) or source_module(path) or documentation_path(path)))
+            not (test_file(path) or source_module(path) or documentation_path(path)
+                 or fragment_path(path) or path.partition("/")[0] in DATA_ROOTS))
 
 
-def select_shards(root, changed, estimates, count):
+def data_consumers(root, sources, folders):
+    """Find path literals and pathlib directory joins that refer to changed data."""
+    names = "|".join(map(re.escape, sorted(folders)))
+    path_literal = re.compile(rf"""(?:^|['"])(?:\./)?(?:{names})/""")
+    consumers = set()
+    for path in sources:
+        tree = ast.parse((root / path).read_bytes(), filename=path)
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and path_literal.search(node.value)):
+                consumers.add(path)
+                break
+            if (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div)
+                    and isinstance(node.right, ast.Constant) and node.right.value in folders):
+                consumers.add(path)
+                break
+    return consumers
+
+
+def select_shards(root, changed, estimates, count, *, ruff_ids=()):
     """Keep broad coverage for data and code with no statically mapped tests."""
     if any(map(shared_unit_path, changed)):
         return matrix(count)
     code = {path for path in changed if test_file(path) or source_module(path)}
-    if not code:
+    folders = {path.partition("/")[0] for path in changed}.intersection(DATA_ROOTS)
+    test_modules = set(FRAGMENT_TESTS) if any(map(fragment_path, changed)) else set()
+    if code or folders:
+        sources = {
+            path for path in git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z",
+                                       "--", "tests", "skills", "tools")
+            if (path.endswith(".py") and not path.startswith("tests/fixtures/") and (root / path).is_file())
+        }
+        consumers = data_consumers(root, sources, folders) if folders else set()
+        tests = affected_tests(root, code, sources, consumers)
+        if tests is None:
+            return matrix(count)
+        test_modules.update(name for path in tests for name in module_names(path))
+    if not test_modules:
         return []
-
-    sources = {
-        path for path in git_paths(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z",
-                                   "--", "tests", "skills", "tools")
-        if (test_file(path) or source_module(path)) and (root / path).exists()
-    }
-    tests = affected_tests(root, code, sources)
-    if tests is None:
-        return matrix(count)
-    test_modules = {name for path in tests for name in module_names(path)}
-    assignments, _ = suite_weights.partition(estimates, count)
+    assignments, _ = suite_weights.partition(estimates, count, ruff_ids=ruff_ids)
     selected = {index for name, index in assignments.items()
                 if any(name.startswith(module + ".") for module in test_modules)}
     return [f"{index + 1}/{count}" for index in sorted(selected)] or matrix(count)
@@ -240,7 +246,7 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
 
     ruff_free = []
     try:
-        estimates, count = read_plan(root, warn=warn)
+        estimates, count, ruff_ids = read_plan(root, warn=warn)
     except (ArithmeticError, OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
         warn(f"Unit shard count failed ({exc!r}); running all {FALLBACK_COUNT} shards. "
              f"Check test discovery, {suite_weights.SUITE_WEIGHTS} and {VERSIONS_PATH}")
@@ -250,14 +256,11 @@ def run_selection(root, base, *, run=False, with_count=False, with_ruff=False):
         shards = matrix(count)
         if base is not None:
             try:
-                shards = select_shards(root, changed_unit_paths(root, base), estimates, count)
+                shards = select_shards(root, changed_unit_paths(root, base), estimates, count, ruff_ids=ruff_ids)
             except (ArithmeticError, ImportError, OSError, SyntaxError, ValueError, subprocess.SubprocessError) as exc:
                 warn(f"Unit shard selection failed ({exc!r}); running all shards. Verify the Git base and test discovery")
-        if with_ruff and shards:
-            try:
-                ruff_free = ruff_free_shards(root, estimates, count, shards)
-            except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as exc:
-                warn(f"Ruff detection failed ({exc!r}); installing Ruff in all selected shards. Check test discovery")
+        if with_ruff:
+            ruff_free = [shard for shard in shards if not ruff_ids or shard != f"1/{count}"]
     output = {"count": count, "shards": shards} if with_count or with_ruff else shards
     if with_ruff:
         output["ruff_free"] = ruff_free

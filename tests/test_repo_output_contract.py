@@ -256,7 +256,7 @@ class RepoContract(unittest.TestCase):
         root = self.fixture(self.repo._git_repo)
         self.repo._append(root, "README.md", "\nDocs change.\n")
         self.repo._write(root, "tools/suite-weights.json", '{"test_example.case": 2}\n')
-        self.repo._write(root, "tools/performance.py", 'print(\'["test_example.case"]\')\n')
+        self.repo._write(root, "tools/performance.py", 'print(\'[["test_example.case", false]]\')\n')
         subprocess.run(["git", "add", "tools/suite-weights.json", "tools/performance.py"], check=True, cwd=root)
         subprocess.run(["git", *self.repo.GIT_FIXTURE_CFG, "commit", "-qm", "Add suite weights"], check=True, cwd=root)
         command = (REPO, "unit-shards", "--root", root, "--base")
