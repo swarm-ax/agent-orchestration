@@ -1,3 +1,5 @@
+import { pythonRegex } from "../parity/regex.ts";
+
 type CiFailureCategory = "infra" | "env" | "intermittent" | "defect";
 
 type CiFailureAction = "retry" | "retry_once" | "fix_environment" | "fix_defect";
@@ -33,7 +35,11 @@ const INFRA_RULES: readonly PatternRule[] = [
       "runner has received a shutdown signal",
       "lost communication with the server",
       "runner lost",
-      "hosted runner",
+      "hosted runner lost",
+      "hosted runner disconnected",
+      "hosted runner terminated",
+      "hosted runner shut down",
+      "hosted runner shutdown",
       "the runner has been terminated",
     ],
   },
@@ -203,20 +209,61 @@ const DEFECT_RULES: readonly PatternRule[] = [
   },
 ];
 
-function firstMatch(text: string, rules: readonly PatternRule[]): string | undefined {
+const META_CHARS = new Set(".*+?^${}()|[]\\");
+
+type CompiledTier = {
+  readonly regex: RegExp;
+  readonly rules: readonly PatternRule[];
+  readonly reasonByMarker: ReadonlyMap<string, string>;
+};
+
+function escapeRegexLiteral(literal: string): string {
+  let out = "";
+  for (const ch of literal) out += META_CHARS.has(ch) ? "\\" + ch : ch;
+  return out;
+}
+
+function compileTier(rules: readonly PatternRule[]): CompiledTier {
+  const reasonByMarker = new Map<string, string>();
+  const alternatives: string[] = [];
   for (const rule of rules) {
     for (const marker of rule.markers) {
-      if (text.includes(marker)) return rule.reason_code;
+      reasonByMarker.set(marker, rule.reason_code);
+      alternatives.push(escapeRegexLiteral(marker));
+    }
+  }
+  return {
+    regex: pythonRegex(`(?:${alternatives.join("|")})`, "i"),
+    rules,
+    reasonByMarker,
+  };
+}
+
+const INFRA_TIER = compileTier(INFRA_RULES);
+const ENV_TIER = compileTier(ENV_RULES);
+const INTERMITTENT_TIER = compileTier(INTERMITTENT_RULES);
+const DEFECT_TIER = compileTier(DEFECT_RULES);
+
+function firstMatch(text: string, tier: CompiledTier): string | undefined {
+  const match = tier.regex.exec(text);
+  if (match === null) return undefined;
+  const hit = match[0].toLowerCase();
+  const direct = tier.reasonByMarker.get(hit);
+  if (direct !== undefined) return direct;
+  for (const rule of tier.rules) {
+    for (const marker of rule.markers) {
+      if (text.toLowerCase().includes(marker)) return rule.reason_code;
     }
   }
   return undefined;
 }
 
 function matchFlakeSignature(text: string, signatures: readonly string[] | undefined): boolean {
-  if (signatures === undefined) return false;
+  if (signatures === undefined || signatures.length === 0) return false;
+  const lower = text.toLowerCase();
   for (const raw of signatures) {
     const signature = raw.trim().toLowerCase();
-    if (signature !== "" && text.includes(signature)) return true;
+    if (signature !== "" && lower.includes(signature)) return true;
   }
   return false;
 }
@@ -237,10 +284,10 @@ function classifyInfraStatus(statusCode: number | undefined): string | undefined
  * secrets, and file paths are never echoed in the result.
  */
 export function classifyCiFailure(input: CiFailureInput): CiFailureClassification {
-  const text = input.summary.toLowerCase();
+  const text = input.summary;
   const rerunsAttempted = input.rerunsAttempted ?? 0;
 
-  const infraReason = classifyInfraStatus(input.statusCode) ?? firstMatch(text, INFRA_RULES);
+  const infraReason = classifyInfraStatus(input.statusCode) ?? firstMatch(text, INFRA_TIER);
   if (infraReason !== undefined) {
     return {
       category: "infra",
@@ -254,7 +301,7 @@ export function classifyCiFailure(input: CiFailureInput): CiFailureClassificatio
   const envReason =
     input.statusCode === 401 || input.statusCode === 403
       ? "env_auth_failed"
-      : firstMatch(text, ENV_RULES);
+      : firstMatch(text, ENV_TIER);
   if (envReason !== undefined) {
     return {
       category: "env",
@@ -267,7 +314,7 @@ export function classifyCiFailure(input: CiFailureInput): CiFailureClassificatio
 
   const intermittentReason = matchFlakeSignature(text, input.flakeSignatures)
     ? "intermittent_flake_signature"
-    : firstMatch(text, INTERMITTENT_RULES);
+    : firstMatch(text, INTERMITTENT_TIER);
   if (intermittentReason !== undefined) {
     const exhausted = rerunsAttempted >= 1;
     return {
@@ -284,6 +331,6 @@ export function classifyCiFailure(input: CiFailureInput): CiFailureClassificatio
     retryable: false,
     max_reruns: 0,
     action: "fix_defect",
-    reason_code: firstMatch(text, DEFECT_RULES) ?? "defect_unclassified",
+    reason_code: firstMatch(text, DEFECT_TIER) ?? "defect_unclassified",
   };
 }

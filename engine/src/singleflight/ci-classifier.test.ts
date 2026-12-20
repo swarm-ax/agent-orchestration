@@ -189,11 +189,32 @@ void test("never echoes raw secrets, tokens, or file paths", () => {
   ]);
 });
 
-void test("classifies large log excerpts well under the 5 ms budget", () => {
-  const largeSummary = "normal build output line\n".repeat(4000) + "AssertionError: mismatch";
-  const start = process.hrtime.bigint();
-  const result = classifyCiFailure({ summary: largeSummary });
-  const elapsedMs = Number(process.hrtime.bigint() - start) / 1e6;
+void test("does not misclassify hosted runner provisioner headers as infra loss", () => {
+  const result = classifyCiFailure({
+    summary: "GitHub Hosted Runner Image Provisioner\nAssertionError: expected 1 to equal 2",
+  });
   assert.equal(result.category, "defect");
-  assert.ok(elapsedMs < 5, `expected classification under 5 ms, got ${elapsedMs.toFixed(3)} ms`);
+  assert.equal(result.reason_code, "defect_assertion_failure");
+});
+
+void test("classifies representative 4000-line CI log well under the 5 ms budget", () => {
+  const line =
+    "2026-12-20T12:00:00.000Z [info] Running unit test suite module-check-step-ok duration=12ms result=ok\n";
+  const largeSummary = line.repeat(3999) + "AssertionError: mismatch";
+  assert.ok(largeSummary.length > 400_000);
+  // Warm up JIT once, then measure median across multiple classifications.
+  assert.equal(classifyCiFailure({ summary: largeSummary }).category, "defect");
+  const samples: number[] = [];
+  for (let i = 0; i < 15; i++) {
+    const start = process.hrtime.bigint();
+    const result = classifyCiFailure({ summary: largeSummary });
+    samples.push(Number(process.hrtime.bigint() - start) / 1e6);
+    assert.equal(result.category, "defect");
+  }
+  samples.sort((a, b) => a - b);
+  const medianMs = samples[Math.floor(samples.length / 2)] ?? Infinity;
+  assert.ok(
+    medianMs < 5,
+    `expected median classification under 5 ms, got ${medianMs.toFixed(3)} ms`,
+  );
 });

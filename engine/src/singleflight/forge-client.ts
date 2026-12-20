@@ -144,28 +144,45 @@ async function sanitized<T>(message: string, action: () => T | Promise<T>): Prom
 }
 function validateSafetyClass(request: ForgeSafeRequest): void {
   const { method, safety, idempotencyKey } = request;
-  if (safety === "read" && method !== "GET" && method !== "HEAD") {
+  if (safety === "read" && method !== "GET" && method !== "HEAD")
     throw new Error(`Forge safety class "read" does not allow ${method}`);
-  }
-  if (safety === "idempotent" && method === "POST") {
-    if (idempotencyKey === undefined || idempotencyKey.trim() === "") {
-      throw new Error('Forge POST with safety "idempotent" requires a non-empty idempotencyKey');
-    }
-  }
-  if (safety === "idempotent" && (method === "GET" || method === "HEAD")) {
+  if (safety !== "read" && (method === "GET" || method === "HEAD"))
     throw new Error(`Forge ${method} must use safety class "read"`);
-  }
-  if (safety === "once" && (method === "GET" || method === "HEAD")) {
-    throw new Error(`Forge ${method} must use safety class "read"`);
-  }
+  if (safety === "idempotent" && method === "POST" && (idempotencyKey?.trim() ?? "") === "")
+    throw new Error('Forge POST with safety "idempotent" requires a non-empty idempotencyKey');
 }
 function isRateLimitedStatus(status: number, headers: Headers): boolean {
-  const signaled = headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0";
-  return status === 429 || (status === 403 && signaled);
+  return (
+    status === 429 ||
+    (status === 403 && (headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0"))
+  );
 }
-function isAmbiguousStatus(status: number): boolean {
-  return status === 500 || status === 502 || status === 503 || status === 504;
+const isAmbiguousStatus = (status: number): boolean => status >= 500 && status < 600;
+const isRetryableStatus = (s: number): boolean => s === 500 || s === 502 || s === 503 || s === 504;
+async function readSafeBody(
+  response: Response,
+  method: ForgeHttpMethod,
+  safety: ForgeSafetyClass,
+): Promise<unknown> {
+  if (response.status === 204 || method === "HEAD") return undefined;
+  try {
+    return await readJson(response);
+  } catch (error) {
+    if (safety === "once") throw new ForgeAmbiguousWriteError(response.status);
+    throw error;
+  }
 }
+type SafeAttempt =
+  | { ok: true; response: Response }
+  | {
+      ok: false;
+      error: Error;
+      status?: number;
+      transport: boolean;
+      rateLimited: boolean;
+      ambiguous: boolean;
+      retryAfterMs?: number;
+    };
 function readJson(response: Response): Promise<unknown> {
   return sanitized("Invalid forge JSON response", () => response.json());
 }
@@ -242,10 +259,7 @@ export class ForgeClient {
       const outcome = await this.#sendSafeAttempt(url, request, init, safety);
       if (outcome.ok) {
         this.#shaper.recordSuccess();
-        const parsed =
-          outcome.response.status === 204 || method === "HEAD"
-            ? undefined
-            : await readJson(outcome.response);
+        const parsed = await readSafeBody(outcome.response, method, safety);
         return { body: parsed as T, status: outcome.response.status, attempts: attempt, safety };
       }
       if (safety === "once" && outcome.ambiguous)
@@ -260,18 +274,7 @@ export class ForgeClient {
     scope: PriorityScope,
     init: RequestInit,
     safety: ForgeSafetyClass,
-  ): Promise<
-    | { ok: true; response: Response }
-    | {
-        ok: false;
-        error: Error;
-        status?: number;
-        transport: boolean;
-        rateLimited: boolean;
-        ambiguous: boolean;
-        retryAfterMs?: number;
-      }
-  > {
+  ): Promise<SafeAttempt> {
     await new Promise<void>((admit, reject) => {
       const queued = this.#shaper.enqueue({ ...scope, cost: 1, value: admit });
       if (queued) this.#drain();
@@ -300,10 +303,12 @@ export class ForgeClient {
       const message = (await response.text().catch(() => "")).toLowerCase();
       limited = message.includes("secondary rate limit") || message.includes("abuse detection");
     }
-    const retryAfterMs = limited ? retryDelay(headers, this.#nowMs()) : undefined;
+    const retryAfterMs =
+      limited || (isRetryableStatus(status) && headers.has("retry-after"))
+        ? retryDelay(headers, this.#nowMs())
+        : undefined;
     if (limited && retryAfterMs !== undefined) this.#shaper.recordRateLimit(retryAfterMs);
     void response.body?.cancel().catch(() => undefined);
-    const extra = retryAfterMs === undefined ? {} : { retryAfterMs };
     return {
       ok: false,
       error: new Error(`Forge request failed with HTTP ${status}`),
@@ -311,7 +316,7 @@ export class ForgeClient {
       transport: false,
       rateLimited: limited,
       ambiguous: isAmbiguousStatus(status),
-      ...extra,
+      ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
     };
   }
   async #getJson(url: URL, request: ForgeJsonRequest): Promise<ForgeJsonResponse<unknown>> {

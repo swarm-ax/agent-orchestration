@@ -310,6 +310,38 @@ void test("write safety taxonomy retries read and idempotent requests with Retry
     }),
     { message: 'Forge POST with safety "idempotent" requires a non-empty idempotencyKey' },
   );
+
+  const retry503Sleeps: number[] = [];
+  let retry503Calls = 0;
+  const retry503Client = new ForgeClient({
+    nowMs: () => 1000,
+    sleepImpl: (ms) => {
+      retry503Sleeps.push(ms);
+      return Promise.resolve();
+    },
+    fetchImpl: (_url, init) => {
+      retry503Calls++;
+      assert.equal(new Headers(init?.headers).get("Idempotency-Key"), "idem-503");
+      if (retry503Calls === 1) {
+        return Promise.resolve(
+          new Response("unavailable", { status: 503, headers: { "Retry-After": "30" } }),
+        );
+      }
+      return Promise.resolve(Response.json({ created: true }, { status: 201 }));
+    },
+  });
+  const retry503Result = await retry503Client.requestJson<{ created: boolean }>({
+    method: "POST",
+    path: "/repos/acme/widgets/issues",
+    repo: "acme/widgets",
+    priority: "P1",
+    safety: "idempotent",
+    idempotencyKey: "idem-503",
+    body: { title: "Retryable 503" },
+  });
+  assert.equal(retry503Calls, 2);
+  assert.equal(retry503Result.status, 201);
+  assert.deepEqual(retry503Sleeps, [30_000]);
 });
 
 void test("write safety taxonomy never retries once-only writes on ambiguous failure", async () => {
@@ -343,31 +375,63 @@ void test("write safety taxonomy never retries once-only writes on ambiguous fai
   );
   assert.equal(transportCalls, 1);
 
-  let serverCalls = 0;
-  const serverClient = new ForgeClient({
+  for (const status of [502, 507]) {
+    let serverCalls = 0;
+    const serverClient = new ForgeClient({
+      sleepImpl: () => assert.fail("once write must never sleep to retry"),
+      fetchImpl: () => {
+        serverCalls++;
+        return Promise.resolve(new Response("server error", { status }));
+      },
+    });
+    await assert.rejects(
+      serverClient.requestJson({
+        method: "POST",
+        path: "/repos/acme/widgets/issues",
+        repo: "acme/widgets",
+        priority: "P0",
+        safety: "once",
+        body: { title: "Create once" },
+        maxAttempts: 5,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof ForgeAmbiguousWriteError);
+        assert.equal(error.ambiguous, true);
+        assert.equal(error.status, status);
+        assert.ok(error.message.includes("verify remote state before retrying"));
+        return true;
+      },
+    );
+    assert.equal(serverCalls, 1);
+  }
+
+  let bodyErrCalls = 0;
+  const bodyErrClient = new ForgeClient({
     sleepImpl: () => assert.fail("once write must never sleep to retry"),
     fetchImpl: () => {
-      serverCalls++;
-      return Promise.resolve(new Response("bad gateway", { status: 502 }));
+      bodyErrCalls++;
+      return Promise.resolve(new Response('{"partial":', { status: 201 }));
     },
   });
   await assert.rejects(
-    serverClient.requestJson({
+    bodyErrClient.requestJson({
       method: "POST",
       path: "/repos/acme/widgets/issues",
       repo: "acme/widgets",
       priority: "P0",
       safety: "once",
-      body: { title: "Create once" },
+      body: { title: "Interrupted 201 body" },
       maxAttempts: 5,
     }),
     (error: unknown) => {
       assert.ok(error instanceof ForgeAmbiguousWriteError);
-      assert.equal(error.status, 502);
+      assert.equal(error.ambiguous, true);
+      assert.equal(error.status, 201);
+      assert.ok(error.message.includes("verify remote state before retrying"));
       return true;
     },
   );
-  assert.equal(serverCalls, 1);
+  assert.equal(bodyErrCalls, 1);
 
   let clientErrCalls = 0;
   const clientErrClient = new ForgeClient({
