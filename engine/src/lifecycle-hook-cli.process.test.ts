@@ -62,6 +62,24 @@ void test("CLI emits normalized JSON on valid input, leaks zero raw error text, 
   assert.equal(parsedDisabled.status, "disabled");
   assert.equal(parsedDisabled.fallback_mode, "snapshot");
 
+  for (const args of [[], ["--harness", "codex"]]) {
+    const kinds = ["Stop", "Stop", "SessionEnd"].map((hook_event_name) => {
+      const res = runCli(JSON.stringify({ hook_event_name, session_id: "cli-seq" }), {}, args);
+      assert.equal(res.status, 0);
+      const parsed = JSON.parse(res.stdout) as { ok: boolean; event?: { kind: string } };
+      assert.equal(parsed.ok, true);
+      return parsed.event?.kind;
+    });
+    assert.deepEqual(kinds, ["turn.stop", "turn.stop", "session.stop"]);
+  }
+  for (const legacyType of ["agent-turn-complete", "turn_aborted"]) {
+    const res = runCli(JSON.stringify({ type: legacyType, thread_id: "cli-leg" }));
+    assert.equal(res.status, 0);
+    const parsed = JSON.parse(res.stdout) as { ok: boolean; event?: { kind: string } };
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.event?.kind, "turn.stop");
+  }
+
   for (const diag of [
     {
       error: "ENOENT: no such file or directory, open '/opt/private/customer-a/.env'",

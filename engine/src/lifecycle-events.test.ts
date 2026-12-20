@@ -32,8 +32,13 @@ void test("normalizes Claude hook payloads and tolerates unknown fields", () => 
     },
     {
       raw: { hook_event_name: "Stop", session_id: "s-1", stop_hook_active: false },
-      kind: "session.stop",
+      kind: "turn.stop",
       ignored: 1,
+    },
+    {
+      raw: { hook_event_name: "SessionEnd", session_id: "s-1" },
+      kind: "session.stop",
+      ignored: 0,
     },
   ];
 
@@ -527,5 +532,35 @@ void test("emits zero raw text for spaced npm, Windows, bracketed, and BOM-prefi
     for (const leak of item.leaks) {
       assert.equal(serialized.includes(leak), false);
     }
+  }
+});
+
+void test("emits turn.stop for Stop and legacy turn events and reserves session.stop for SessionEnd", () => {
+  const seq = (opts?: { harness: "codex" }) =>
+    ["Stop", "Stop", "SessionEnd"].map((hook_event_name) => {
+      const r = receiveLifecycleHook({ hook_event_name, session_id: "multi-turn" }, {}, opts);
+      assert.equal(r.ok, true);
+      return r.event.kind;
+    });
+  assert.deepEqual(seq(), ["turn.stop", "turn.stop", "session.stop"]);
+  assert.deepEqual(seq({ harness: "codex" }), ["turn.stop", "turn.stop", "session.stop"]);
+
+  for (const raw of [
+    { type: "agent-turn-complete", thread_id: "t-1" },
+    { type: "turn_aborted", thread_id: "t-1" },
+    { event: "turn.stop", session_id: "g-1" },
+  ]) {
+    const r = receiveLifecycleHook(raw, {});
+    assert.equal(r.ok, true);
+    assert.equal(r.event.kind, "turn.stop");
+  }
+  for (const raw of [
+    { type: "session_end", thread_id: "t-1" },
+    { event: "session.end", session_id: "g-1" },
+    { event: "session.stop", session_id: "g-1" },
+  ]) {
+    const r = receiveLifecycleHook(raw, {});
+    assert.equal(r.ok, true);
+    assert.equal(r.event.kind, "session.stop");
   }
 });

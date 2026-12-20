@@ -143,6 +143,7 @@ export type LifecycleHarness = "claude" | "codex" | "generic";
 export type LifecycleKind =
   | "session.start"
   | "session.stop"
+  | "turn.stop"
   | "subagent.stop"
   | "context.compact"
   | "tool.failure"
@@ -152,15 +153,18 @@ export const eventKindMap = new Map<string, LifecycleKind>([
   ["sessionstart", "session.start"],
   ["session_start", "session.start"],
   ["session.start", "session.start"],
-  ["stop", "session.stop"],
+  ["stop", "turn.stop"],
+  ["turn.stop", "turn.stop"],
+  ["turn_stop", "turn.stop"],
+  ["turn_aborted", "turn.stop"],
+  ["agent-turn-complete", "turn.stop"],
   ["subagentstop", "subagent.stop"],
   ["subagent_stop", "subagent.stop"],
   ["subagent.stop", "subagent.stop"],
   ["sessionend", "session.stop"],
   ["session_end", "session.stop"],
+  ["session.end", "session.stop"],
   ["session.stop", "session.stop"],
-  ["turn_aborted", "session.stop"],
-  ["agent-turn-complete", "session.stop"],
   ["precompact", "context.compact"],
   ["postcompact", "context.compact"],
   ["context_compacted", "context.compact"],
