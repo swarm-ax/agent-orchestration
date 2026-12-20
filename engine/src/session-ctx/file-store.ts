@@ -113,37 +113,66 @@ function unlinkQuietly(path: string): void {
   }
 }
 
+function tryAcquireLock(target: string): string | null {
+  const lockPath = `${target}.lock`;
+  try {
+    const fd = openSync(
+      lockPath,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      FILE_MODE,
+    );
+    closeSync(fd);
+    return lockPath;
+  } catch (error) {
+    if (errnoCode(error) === "EEXIST") return null;
+    throw error;
+  }
+}
+
+function withSessionLock<T>(target: string, fn: () => T): T {
+  const lockPath = tryAcquireLock(target);
+  if (lockPath === null)
+    throw new SessionContextError(`Context file is locked by another operation: ${target}`);
+  try {
+    return fn();
+  } finally {
+    unlinkQuietly(lockPath);
+  }
+}
+
 export function bindContext(dir: string, context: SessionContext): string {
   const normalized = validateSessionContext(context);
   assertPrivateDirectory(dir, true);
   const target = contextFilePath(dir, normalized.sessionId);
-  assertRegularTarget(target);
-  const payload = Buffer.from(canonicalJson(normalized) + "\n", "utf8");
-  if (payload.byteLength > MAX_CONTEXT_BYTES)
-    throw new SessionContextError(`Serialized context exceeds ${MAX_CONTEXT_BYTES} bytes`);
-  const tmpName = `.tmp-${process.pid}-${randomBytes(8).toString("hex")}`;
-  const tmpPath = join(dir, tmpName);
-  let fd: number | undefined;
-  let renamed = false;
-  try {
-    fd = openSync(
-      tmpPath,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      FILE_MODE,
-    );
-    writeFileSync(fd, payload);
-    fchmodSync(fd, FILE_MODE);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
+  return withSessionLock(target, () => {
     assertRegularTarget(target);
-    renameSync(tmpPath, target);
-    renamed = true;
-    return target;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-    if (!renamed) unlinkQuietly(tmpPath);
-  }
+    const payload = Buffer.from(canonicalJson(normalized) + "\n", "utf8");
+    if (payload.byteLength > MAX_CONTEXT_BYTES)
+      throw new SessionContextError(`Serialized context exceeds ${MAX_CONTEXT_BYTES} bytes`);
+    const tmpName = `.tmp-${process.pid}-${randomBytes(8).toString("hex")}`;
+    const tmpPath = join(dir, tmpName);
+    let fd: number | undefined;
+    let renamed = false;
+    try {
+      fd = openSync(
+        tmpPath,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        FILE_MODE,
+      );
+      writeFileSync(fd, payload);
+      fchmodSync(fd, FILE_MODE);
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      assertRegularTarget(target);
+      renameSync(tmpPath, target);
+      renamed = true;
+      return target;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+      if (!renamed) unlinkQuietly(tmpPath);
+    }
+  });
 }
 
 export function loadContext(dir: string, sessionId: string, nowMs: number): SessionContext | null {
@@ -162,12 +191,35 @@ export function clearContext(dir: string, sessionId: string): boolean {
   if (!assertPrivateDirectory(dir, false)) return false;
   const target = contextFilePath(dir, sessionId);
   if (!assertRegularTarget(target)) return false;
+  return withSessionLock(target, () => {
+    if (!assertRegularTarget(target)) return false;
+    try {
+      unlinkSync(target);
+      return true;
+    } catch (error) {
+      if (errnoCode(error) === "ENOENT") return false;
+      throw error;
+    }
+  });
+}
+
+function pruneSingleEntry(entryPath: string, safeNow: number): boolean {
+  const lockPath = tryAcquireLock(entryPath);
+  if (lockPath === null) return false;
   try {
-    unlinkSync(target);
+    const stat = lstatOrNull(entryPath);
+    if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return false;
+    let context: SessionContext;
+    try {
+      context = readContextFile(entryPath);
+    } catch {
+      return false;
+    }
+    if (!isContextExpired(context, safeNow)) return false;
+    unlinkQuietly(entryPath);
     return true;
-  } catch (error) {
-    if (errnoCode(error) === "ENOENT") return false;
-    throw error;
+  } finally {
+    unlinkQuietly(lockPath);
   }
 }
 
@@ -180,16 +232,7 @@ export function pruneExpiredContexts(dir: string, nowMs: number): number {
     const entryPath = join(dir, name);
     const stat = lstatOrNull(entryPath);
     if (stat === null || stat.isSymbolicLink() || !stat.isFile()) continue;
-    let context: SessionContext;
-    try {
-      context = readContextFile(entryPath);
-    } catch {
-      continue;
-    }
-    if (isContextExpired(context, safeNow)) {
-      unlinkQuietly(entryPath);
-      pruned++;
-    }
+    if (pruneSingleEntry(entryPath, safeNow)) pruned++;
   }
   return pruned;
 }

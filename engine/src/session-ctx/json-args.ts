@@ -164,6 +164,10 @@ export function expandJsonArgs(rawJson: string, schema: CommandSchema): string[]
     if (spec.type === "boolean") {
       if (value === true) argv.push(spec.flag);
       else if (spec.falseFlag !== undefined) argv.push(spec.falseFlag);
+      else
+        throw new JsonArgsError(
+          `Cannot represent false for flag "${spec.flag}" ("${key}") without falseFlag`,
+        );
       continue;
     }
     if (spec.type === "string[]") {

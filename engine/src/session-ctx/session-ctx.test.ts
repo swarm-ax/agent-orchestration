@@ -6,6 +6,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -76,39 +77,35 @@ void test("validateSessionContext normalizes order and rejects invalid fields", 
   assert.equal(normalized.available[0]?.provider, "anthropic");
   assert.equal(normalized.available[1]?.provider, "openai");
   assert.deepEqual(normalized.available[1].efforts, ["low", "high"]);
+  const bad = (patch: Record<string, unknown>) => ({ ...makeContext(), ...patch });
   const cases: unknown[] = [
     null,
     [],
-    { ...makeContext(), extra: "nope" },
-    { ...makeContext(), sessionId: "   " },
-    { ...makeContext(), sessionId: "bad\0id" },
-    { ...makeContext(), sessionId: "bad\uD800id" },
-    { ...makeContext(), repoDir: "relative/path" },
-    { ...makeContext(), repoDir: "/bad\0path" },
-    { ...makeContext(), planPath: "relative/plan.md" },
-    { ...makeContext(), planPath: "/bad\uD800plan.md" },
-    { ...makeContext(), updatedAtMs: -1 },
-    { ...makeContext(), updatedAtMs: Number.NaN },
-    { ...makeContext(), expiresAtMs: NOW - 1 },
-    { ...makeContext(), available: "not-array" },
-    { ...makeContext(), available: [{ provider: "p", model: "m", extra: 1 }] },
-    {
-      ...makeContext(),
+    bad({ extra: "nope" }),
+    bad({ sessionId: "   " }),
+    bad({ sessionId: "bad\0id" }),
+    bad({ sessionId: "bad\uD800id" }),
+    bad({ repoDir: "relative/path" }),
+    bad({ repoDir: "/bad\0path" }),
+    bad({ planPath: "relative/plan.md" }),
+    bad({ planPath: "/bad\uD800plan.md" }),
+    bad({ updatedAtMs: -1 }),
+    bad({ updatedAtMs: Number.NaN }),
+    bad({ expiresAtMs: NOW - 1 }),
+    bad({ available: "not-array" }),
+    bad({ available: [{ provider: "p", model: "m", extra: 1 }] }),
+    bad({
       available: [
         { provider: "p", model: "m" },
         { provider: " p ", model: "m" },
       ],
-    },
-    { ...makeContext(), available: [{ provider: "p", model: "m", efforts: ["high", "high"] }] },
-    { ...makeContext(), available: [{ provider: "p", model: "m", efforts: [" "] }] },
+    }),
+    bad({ available: [{ provider: "p", model: "m", efforts: ["high", "high"] }] }),
+    bad({ available: [{ provider: "p", model: "m", efforts: [" "] }] }),
+    JSON.parse('{"__proto__":{"polluted":true}}'),
   ];
-  for (const invalid of cases) {
+  for (const invalid of cases)
     assert.throws(() => validateSessionContext(invalid), SessionContextError);
-  }
-  assert.throws(
-    () => validateSessionContext(JSON.parse('{"__proto__":{"polluted":true}}')),
-    SessionContextError,
-  );
 });
 
 void test("resolveEffectiveArgs inherits defaults, respects explicit flags, and fails closed", () => {
@@ -121,35 +118,25 @@ void test("resolveEffectiveArgs inherits defaults, respects explicit flags, and 
   assert.equal(resolved.retries, 2);
   assert.equal((resolved.available as unknown[]).length, 2);
 
-  const overridden = resolveEffectiveArgs(
-    ctx,
-    DISPATCH_SCHEMA,
-    { prompt: "hi", repoDir: "/other", item: "item-99", retries: 0, harness: "" },
-    NOW + 1,
-  );
+  const over = { prompt: "hi", repoDir: "/other", item: "item-99", retries: 0, harness: "" };
+  const overridden = resolveEffectiveArgs(ctx, DISPATCH_SCHEMA, over, NOW + 1);
   assert.equal(overridden.repoDir, "/other");
   assert.equal(overridden.item, "item-99");
   assert.equal(overridden.retries, 0);
   assert.equal(overridden.harness, "");
-
   assert.throws(
     () => resolveEffectiveArgs(ctx, DISPATCH_SCHEMA, { prompt: "hi" }, NOW + 60_000),
     SessionContextError,
   );
-
   const multiSchema: CommandSchema = { ...DISPATCH_SCHEMA, name: "batch", multiItem: true };
   assert.throws(
     () => resolveEffectiveArgs(ctx, multiSchema, { prompt: "hi" }, NOW + 1),
-    (error: unknown) =>
-      error instanceof SessionContextError && error.message.includes("Ambiguous activeItem"),
+    (err: unknown) => err instanceof SessionContextError && err.message.includes("Ambiguous"),
   );
-  const explicitMulti = resolveEffectiveArgs(
-    ctx,
-    multiSchema,
-    { prompt: "hi", item: "item-7" },
-    NOW + 1,
+  assert.equal(
+    resolveEffectiveArgs(ctx, multiSchema, { prompt: "hi", item: "item-7" }, NOW + 1).item,
+    "item-7",
   );
-  assert.equal(explicitMulti.item, "item-7");
 });
 
 void test("file-store persists atomically with 0700/0600 modes and isolates sessions", (t) => {
@@ -173,8 +160,18 @@ void test("file-store persists atomically with 0700/0600 modes and isolates sess
   assert.equal(loadContext(storeDir, "sess-a", NOW + 1000), null);
   assert.deepEqual(loadContext(storeDir, "sess-b", NOW + 1000), validateSessionContext(beta));
   assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 1);
+  assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
   assert.equal(loadContext(storeDir, "sess-a", NOW), null);
   assert.deepEqual(loadContext(storeDir, "sess-b", NOW + 1000), validateSessionContext(beta));
+  const locked = makeContext({ sessionId: "sess-locked", expiresAtMs: NOW + 1000 });
+  const lockedPath = bindContext(storeDir, locked);
+  writeFileSync(`${lockedPath}.lock`, "", { mode: 0o600 });
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 0);
+  assert.throws(() => bindContext(storeDir, locked), SessionContextError);
+  assert.deepEqual(loadContext(storeDir, "sess-locked", NOW + 500), validateSessionContext(locked));
+  unlinkSync(`${lockedPath}.lock`);
+  assert.equal(pruneExpiredContexts(storeDir, NOW + 1000), 1);
+  assert.equal(readdirSync(storeDir).filter((name) => name.endsWith(".lock")).length, 0);
   assert.equal(clearContext(storeDir, "sess-b"), true);
   assert.equal(clearContext(storeDir, "sess-b"), false);
 });
@@ -259,9 +256,17 @@ void test("expandJsonArgs validates strictly and emits canonical safe argv", () 
     '{"prompt":"ok","available":{"nested":{"__proto__":{"x":1}}}}',
     '{"prompt":"ok","available":{"nested":{"constructor":1}}}',
   ];
-  for (const input of badInputs) {
+  for (const input of badInputs)
     assert.throws(() => expandJsonArgs(input, DISPATCH_SCHEMA), JsonArgsError);
-  }
+  const boolSchema: CommandSchema = {
+    name: "toggle",
+    fields: { enabled: { flag: "--enabled", type: "boolean" } },
+  };
+  assert.deepEqual(expandJsonArgs('{"enabled":true}', boolSchema), ["--enabled"]);
+  assert.throws(
+    () => expandJsonArgs('{"enabled":false}', boolSchema),
+    (e: unknown) => e instanceof JsonArgsError && e.message.includes("falseFlag"),
+  );
 });
 
 void test("formatCompactSchema is deterministic with and without active context", () => {
@@ -270,7 +275,6 @@ void test("formatCompactSchema is deterministic with and without active context"
   assert.equal(parsedNoCtx.cmd, "dispatch");
   assert.deepEqual(Object.keys(parsedNoCtx.required as Record<string, unknown>), ["prompt"]);
   assert.equal(withoutCtx, formatCompactSchema(DISPATCH_SCHEMA));
-
   const ctx = validateSessionContext(makeContext());
   const withCtx = JSON.parse(formatCompactSchema(DISPATCH_SCHEMA, ctx, NOW + 1)) as {
     optional: Record<string, Record<string, unknown>>;
@@ -283,10 +287,7 @@ void test("formatCompactSchema is deterministic with and without active context"
   assert.deepEqual(withCtx.optional.harness?.enum, ["codex", "agy"]);
   const multi = JSON.parse(
     formatCompactSchema({ ...DISPATCH_SCHEMA, multiItem: true }, ctx, NOW + 1),
-  ) as {
-    multiItem: boolean;
-    optional: Record<string, Record<string, unknown>>;
-  };
+  ) as { multiItem: boolean; optional: Record<string, Record<string, unknown>> };
   assert.equal(multi.multiItem, true);
   assert.equal(multi.optional.item?.ambiguous, true);
   assert.equal(multi.optional.item.value, undefined);
