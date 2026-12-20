@@ -296,9 +296,31 @@ void test("clean landing allows pending CI only in in-queue mode without failure
       ciGreen: false,
     }),
     {
-      action: "execute",
-      steps: ["review-round", "land-check", "complete", "item-update", "retire"],
-      digest: "clean-land #123 — Ready to land",
+      action: "wake",
+      reasons: ["ci must be green or pending in merge queue"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: true,
+      ciState: "pending",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState contradicts ciGreen"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      ciGreen: false,
+      ciState: "green",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState contradicts ciGreen"],
     },
   );
   assert.deepEqual(
@@ -327,6 +349,7 @@ void test("clean landing allows pending CI only in in-queue mode without failure
   assert.deepEqual(
     evaluateCleanLand({
       ...cleanInput,
+      ciGreen: false,
       ciState: "pending",
     }),
     {
@@ -352,6 +375,7 @@ const failingConditions = [
   ["blockingFindings", 1, "blockingFindings must be zero"],
   ["followUpFindings", -1, "followUpFindings must be a non-negative integer"],
   ["ciGreen", false, "ciGreen must be true"],
+  ["crossFamilyVerified", false, "crossFamilyVerified must be true"],
   ["policyAuthorized", false, "policyAuthorized must be true"],
   ["hasHold", true, "hasHold must be false"],
   ["hasPause", true, "hasPause must be false"],
@@ -359,13 +383,6 @@ const failingConditions = [
   ["scopeChanged", true, "scopeChanged must be false"],
   ["mergeConflicts", true, "mergeConflicts must be false"],
 ] as const;
-
-void test("clean landing wakes if crossFamilyVerified is explicitly false", () => {
-  assert.deepEqual(evaluateCleanLand({ ...cleanInput, crossFamilyVerified: false }), {
-    action: "wake",
-    reasons: ["crossFamilyVerified must be true"],
-  });
-});
 
 for (const [field, value, reason] of failingConditions) {
   void test(`clean landing wakes if ${field} fails or is absent`, () => {

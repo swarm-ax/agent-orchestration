@@ -76,10 +76,17 @@ function ciReasons(input: CleanLandInput): string[] {
     reasons.push("ciState must be green, pending, or failing");
   } else if (ciState === "failing") {
     reasons.push("ci must not be failing");
-  } else if (mergeQueueMode !== "in-queue") {
-    if (ciState === "pending" || (input.ciGreen !== true && ciState !== "green")) {
-      reasons.push("ciGreen must be true");
-    }
+  } else if (
+    (ciState === "pending" && input.ciGreen === true) ||
+    (ciState === "green" && input.ciGreen === false)
+  ) {
+    reasons.push("ciState contradicts ciGreen");
+  } else if (mergeQueueMode === "in-queue") {
+    const allowed = ciState === "pending" || ciState === "green" || input.ciGreen === true;
+    if (!allowed) reasons.push("ci must be green or pending in merge queue");
+  } else {
+    const allowed = ciState === "green" || input.ciGreen === true;
+    if (!allowed) reasons.push("ciGreen must be true");
   }
   return reasons;
 }
@@ -107,7 +114,7 @@ export function evaluateCleanLand(input: CleanLandInput = {}): CleanLandDecision
   ) {
     reasons.push("followUpFindings must be a non-negative integer");
   }
-  if (input.crossFamilyVerified === false) reasons.push("crossFamilyVerified must be true");
+  if (input.crossFamilyVerified !== true) reasons.push("crossFamilyVerified must be true");
   if (input.policyAuthorized !== true) reasons.push("policyAuthorized must be true");
   if (input.scopeChanged !== false) reasons.push("scopeChanged must be false");
   if (input.mergeConflicts !== false) reasons.push("mergeConflicts must be false");

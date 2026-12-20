@@ -55,6 +55,7 @@ void test("refresh priority and advisory decisions", () => {
     blockingFindings: 0,
     followUpFindings: 0,
     ciGreen: true,
+    crossFamilyVerified: true,
     policyAuthorized: true,
     scopeChanged: false,
     mergeConflicts: false,
