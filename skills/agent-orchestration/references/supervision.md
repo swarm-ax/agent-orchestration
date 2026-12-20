@@ -128,7 +128,7 @@ Early ledger evidence found rework in 51 of 91 measured turns at 75–100% and 4
 
 To refresh, checkpoint the plan, keep **one pinned chat per repo**, and pick the first tier your harness supports:
 
-1. **T3 Code**: at a batch boundary when any of the three triggers above fires (follow `orch.py policy`'s `action:` line for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
+1. **T3 Code**: at a batch boundary when any of the three triggers above fires (follow `orch.py policy`'s `action:` line for the effective threshold; lower targets such as `45–50%` are user-configured options), call `t3_thread_send(threadId: <this-thread-id>, freshContext: true, mode: "queue", message: <Capsule>)` pointing at the durable plan.
 2. **Native hooks**: when the harness has `SessionStart` / `PostCompact` capsule reinjection installed and configured (`#611`), reinject the capsule automatically after `/clear` or compaction.
 3. **Command-layer fallback**: on standalone harnesses or `AO_NO_DAEMON=1`, start a fresh context via the harness's mechanism (or follow the new-conversation route in `references/orchestrator.md` when a new conversation is the only way) and reload the capsule printed by `scripts/orch.py item handoff <plan>`.
 
