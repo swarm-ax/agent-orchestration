@@ -196,6 +196,61 @@ class OwnerPause(PlanItemsFixture, unittest.TestCase):
         self.assertNotIn("until the owner resumes it", out)
         self.run_orch("resume", "--plan", "sample", "--ref", "example/app#99")
 
+    def test_select_matches_numeric_item_refs_within_the_plan_repo(self):
+        plan = HEADER + "- Repo: org/other-repo\n"
+        self.plan.write_text(plan, encoding="utf-8")
+        item = json.loads(self.run_orch("item", "sample", "Backfill", "--new",
+                                       "--ref", "#1301 mentioning PR #1266", "--json"))["data"]["id"]
+        self.run_orch("pause", "--plan", "sample", "--ref", item, "--reason", "Await approval")
+        args = ("select", "--complexity", "standard", "--risk", "low", "--available", "claude:claude-opus-5-5")
+        url = "https://github.com/org/target-repo/pull/1266"
+        for ref, repo in ((url, "target-repo"), ("github.com/org/target-repo#1266", "target-repo"),
+                          ("#1266", "target-repo"), ("#1266", "different-org/other-repo")):
+            with self.subTest(ref=ref, repo=repo):
+                out = self.run_orch(*args, "--ref", ref, "--repo", repo)
+                self.assertNotIn("until the owner resumes it", out)
+        self.plan.write_text(self.plan.read_text().replace("other-repo", "target-repo"), encoding="utf-8")
+        self.assets.write_text("preferences: {ledger: {repo_aliases: {old-target: target-repo}}}\n", encoding="utf-8")
+        for ref, repo in ((url, "target-repo"), ("github.com/org/target-repo#1266", "target-repo"),
+                          ("#1266", "target-repo"), ("#1266", "old-target"), ("#1266", "org/target-repo")):
+            with self.subTest(ref=ref, repo=repo):
+                out = self.run_orch(*args, "--ref", ref, "--repo", repo)
+                self.assertIn(f"action: hold ref sample/{item} until the owner resumes it", out)
+
+    def test_select_respects_scope_of_paused_forge_url(self):
+        self.run_orch("pause", "--plan", "sample", "--ref", "https://github.com/org/other-repo/pull/1266",
+                      "--reason", "Await approval")
+        args = ("select", "--complexity", "standard", "--risk", "low", "--available", "claude:claude-opus-5-5")
+        self.assertNotIn("until the owner resumes it", self.run_orch(*args, "--ref", "#1266", "--repo", "target-repo"))
+        self.assertNotIn("until the owner resumes it",
+                         self.run_orch(*args, "--ref", "https://github.com/org/target-repo/pull/1266"))
+        self.assertIn("action: hold ref sample/org/other-repo#1266",
+                      self.run_orch(*args, "--ref", "#1266", "--repo", "other-repo"))
+
+    def test_row_number_keeps_the_repository_of_its_markdown_link(self):
+        self.plan.write_text(HEADER + "- Repo: org/target-repo\n", encoding="utf-8")
+        url = "https://github.com/org/other-repo/pull/1266"
+        self.run_orch("item", "sample", "Backfill", "--new", "--ref", f"[PR #1266 pending]({url})")
+        self.run_orch("pause", "--plan", "sample", "--item", "Backfill", "--reason", "Await approval")
+        args = ("select", "--complexity", "standard", "--risk", "low", "--available", "claude:claude-opus-5-5")
+        self.assertIn("action: hold item sample/", self.run_orch(*args, "--ref", url))
+        self.assertNotIn("until the owner resumes it", self.run_orch(*args, "--ref", "#1266", "--repo", "target-repo"))
+
+    def test_select_uses_forge_url_in_plan_and_keeps_unscoped_bare_pauses_local(self):
+        args = ("select", "--complexity", "standard", "--risk", "low", "--available", "claude:claude-opus-5-5")
+        url = "https://github.com/org/other-repo/pull/1266"
+        self.run_orch("pause", "--plan", "sample", "--ref", "#1266", "--reason", "Await approval")
+        self.assertNotIn("until the owner resumes it", self.run_orch(*args, "--ref", url))
+        self.assertIn("action: hold ref sample/#1266", self.run_orch(*args, "--ref", "#1266"))
+        self.plan.write_text(self.plan.read_text().replace("# Sample plan", f"# Plan for {url}"), encoding="utf-8")
+        self.assertIn("action: hold ref sample/#1266", self.run_orch(*args, "--ref", url))
+        self.assertNotIn("until the owner resumes it", self.run_orch(*args, "--ref", "#1266", "--repo", "target-repo"))
+
+    def test_hash_label_still_matches_exactly(self):
+        self.run_orch("pause", "--plan", "sample", "--ref", "#gh-min-version", "--reason", "Await approval")
+        self.assertIn("action: hold ref sample/#gh-min-version",
+                      self.run_orch("select", "--ref", "#gh-min-version", "--available", "pool:model"))
+
     def test_ambiguous_bare_resume_preserves_both_qualified_scopes(self):
         for ref in ("example/app#99", "other/repo#99"):
             self.run_orch("pause", "--plan", "sample", "--ref", ref, "--reason", "Await approval")

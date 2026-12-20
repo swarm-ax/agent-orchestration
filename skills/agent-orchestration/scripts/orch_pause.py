@@ -70,8 +70,23 @@ def read_pause_plan(core, path):
 
 def _pause_repo(core, plan):
     if "pause_repo" not in plan:
-        plan["pause_repo"] = core._plan_repo(plan, {"default_repo": None}) if plan.get("span") else None
+        repo = core._plan_repo(plan, {"default_repo": None}) if plan.get("span") else None
+        if repo is None:
+            # A single repository in the plan can scope legacy bare refs. Pause records
+            # themselves are excluded so adding a pause cannot change the plan's repo.
+            content = "\n".join(line for line in plan["plain"] if not line.startswith(_MARKER))
+            repos = {match[1].lower() for match in re.finditer(
+                rf"https://github\.com/({core._FORGE_REPO_PATTERN})(?![\w.-])", content, re.I)}
+            repos.update(match["repo"].lower() for match in core._forge_matches(_github_shorthand(core, content))
+                         if match["repo"])
+            if len(repos) == 1:
+                repo = repos.pop()
+        plan["pause_repo"] = repo
     return plan["pause_repo"]
+
+
+def _github_shorthand(core, text):
+    return re.sub(rf"(?<![\w./:@-])github\.com/(?={core._FORGE_REPO_PATTERN}#[0-9])", "", text, flags=re.I)
 
 
 def _ref_key(core, value, repo):
@@ -82,53 +97,65 @@ def _ref_key(core, value, repo):
         value = core._refs.strip_url_credentials(value)
     except ValueError:
         return value  # Preserve the key of an invalid URL written by an earlier version.
-    matches = list(core._forge_matches(value))
-    if len(matches) == 1 and not matches[0]["last"] and matches[0].span() == (0, len(value)):
+    shorthand = _github_shorthand(core, value)
+    matches = list(core._forge_matches(shorthand))
+    if len(matches) == 1 and not matches[0]["last"] and matches[0].span() == (0, len(shorthand)):
         match = matches[0]
         owner_repo = match["url"] or match["repo"] or repo or ""
         return f"{owner_repo.lower()}#{match['first']}"
     return value
 
 
-def _same_ref(core, left, right):
-    if left == right:
+def _same_ref(core, query, candidate, aliases=None):
+    if query == candidate:
         return True
-    short, long = (left, right) if left.startswith("#") else (right, left)
-    repo, sep, number = long.partition("#")
-    return short == sep + number and number.isascii() and number.isdecimal() and bool(core._forge_repo(repo))
+    scope, _, number = query.partition("#")
+    repo, _, other = candidate.partition("#")
+    if number != other or re.fullmatch(r"[0-9]+", number) is None or not core._forge_repo(repo):
+        return False
+    # Legacy bare queries without repository context can find qualified pauses.
+    # A bare pause without repository context never blocks a qualified query.
+    if not scope:
+        return True
+    if aliases is not None and "/" not in scope:
+        return scope == core._alias_repo(repo.rsplit("/", 1)[-1], aliases).lower()
+    return False
 
 
 def _labels(core, row, repo):
     raw = row["ref"].strip()
-    refs = {_ref_key(core, label, repo) for label in (raw, *re.split(r"[,\s]+", raw)) if label}
-    for match in core._forge_matches(raw):
+    # Extract bare numbers from the full cell so they keep their Markdown link or repo prefix.
+    refs = {_ref_key(core, label, repo) for label in (raw, *re.split(r"[,\s]+", raw))
+            if label and not re.fullmatch(r"#[0-9]+", label)}
+    for match in core._forge_matches(_github_shorthand(core, raw)):
         if not match["last"]:
             owner_repo = match["url"] or match["repo"] or repo or ""
             refs.add(f"{owner_repo.lower()}#{match['first']}")
-    return {row["id"], *refs}
+    return {_ref_key(core, row["id"], repo), *refs}
 
 
-def _row_matches(core, row, ref, thread, repo):
+def _row_matches(core, row, ref, thread, repo, aliases):
     return (thread and thread in row["threads"]) or (
-        ref and any(_same_ref(core, ref, label) for label in _labels(core, row, repo)))
+        ref and any(_same_ref(core, ref, label, aliases) for label in _labels(core, row, repo)))
 
 
-def pause_scope(core, plan, *, ref=None, thread=None, records=None):
+def pause_scope(core, plan, *, ref=None, thread=None, records=None, query_repo=None, aliases=None):
     """Return the matching record, broadest first within the plan."""
     records = _records(plan)[1] if records is None else records
     if not records or "plan" in records:
         return "plan" if records else None
     repo = _pause_repo(core, plan)
-    ref = _ref_key(core, ref, repo)
-    rows = [row for row in core._item_rows(plan) if _row_matches(core, row, ref, thread, repo)]
+    ref = _ref_key(core, ref, query_repo or repo)
+    rows = [row for row in core._item_rows(plan) if _row_matches(core, row, ref, thread, repo, aliases)]
     for row in rows:
         if (key := "item " + row["id"]) in records:
             return key
-    refs = {ref} if ref else set()
+    refs = set()
     for row in rows:
         refs.update(_labels(core, row, repo))
     return next((key for key in records if key.startswith("ref ")
-                 and any(_same_ref(core, _ref_key(core, key[4:], repo), label) for label in refs)), None)
+                 and ((candidate := _ref_key(core, key[4:], repo)) in refs
+                      or _same_ref(core, ref, candidate, aliases))), None)
 
 
 def plan_hold(core, plan, **target):
@@ -147,22 +174,24 @@ def _snapshot(core, path):
         raise PauseStateError(snapshot) from None
 
 
-def _matching_scope(core, plan, ref, thread, *, explicit=False, records=None, snapshot=None):
+def _matching_scope(core, plan, ref, thread, *, explicit=False, records=None, snapshot=None,
+                    query_repo=None, aliases=None):
     records = _records(plan)[1] if records is None else records
     if not records:
         return None
     repo = _pause_repo(core, plan)
-    ref_key = _ref_key(core, ref, repo)
-    key = pause_scope(core, plan, ref=ref_key, thread=thread, records=records)
+    ref_key = _ref_key(core, ref, query_repo or repo)
+    key = pause_scope(core, plan, ref=ref, thread=thread, records=records, query_repo=query_repo, aliases=aliases)
     if key and (key != "plan" or explicit or ref == os.path.basename(plan["path"]).removesuffix(".md")
                 or isinstance(thread, str) and thread == core._owning_thread(plan, {}, len(thread))
-                or any(_row_matches(core, row, ref_key, thread, repo) for row in core._item_rows(plan))):
+                or any(_row_matches(core, row, ref_key, thread, repo, aliases) for row in core._item_rows(plan))):
         return key
     if not (ref or thread):
         return None
     snapshot = _snapshot(core, plan["path"]) if snapshot is None else snapshot
     return next((scope for child in snapshot.get("threads", ())
-                 if (thread and thread == child["id"] or ref_key and _same_ref(core, ref_key, _ref_key(core, child["ref"], repo)))
+                 if (thread and thread == child["id"]
+                     or ref_key and _same_ref(core, ref_key, _ref_key(core, child["ref"], repo), aliases))
                  and (scope := pause_scope(core, plan, ref=child["ref"], thread=child["id"], records=records))), None)
 
 
@@ -193,10 +222,10 @@ def pause_read_note(core, path):
     return f"unreadable pause state in {file}; restore file access or repair its pause record"
 
 
-def _scan_hold(core, plans, ref, thread, unreadable):
+def _scan_hold(core, plans, ref, thread, unreadable, **query):
     for plan in plans:
         try:
-            key = _matching_scope(core, plan, ref, thread)
+            key = _matching_scope(core, plan, ref, thread, **query)
         except PauseStateError as exc:
             unreadable.add(exc.path)
             continue
@@ -206,6 +235,14 @@ def _scan_hold(core, plans, ref, thread, unreadable):
 
 
 def work_hold(core, a, ap, *, ref=None, thread=None, path=None):
+    query = {}
+    if re.fullmatch(r"#[0-9]+", (ref or "").strip()) and (repo := core._opt_str(a, "repo")):
+        qualified = core._forge_repo(re.sub(r"^github\.com/", "", repo, flags=re.I))
+        if qualified:
+            query["query_repo"] = qualified
+        else:
+            aliases = core._repo_aliases(core._assets_at(ap))
+            query.update(query_repo=core._alias_repo(repo, aliases), aliases=aliases)
     if path is None and (value := core._opt_str(a, "plan")):
         path = core._item_path(a, value, ap)
     if path:
@@ -215,13 +252,13 @@ def work_hold(core, a, ap, *, ref=None, thread=None, path=None):
             return None
         except (OSError, ValueError):
             raise PauseStateError(path) from None
-        key = _matching_scope(core, plan, ref, thread, explicit=True)
+        key = _matching_scope(core, plan, ref, thread, explicit=True, **query)
         return _hold(core, plan, key) if key else None
     if not (ref or thread):
         return None
     unreadable = set()
     plans = list(_paused_plans(core, a, ap, unreadable))
-    hold = _scan_hold(core, plans, ref, thread, unreadable)
+    hold = _scan_hold(core, plans, ref, thread, unreadable, **query)
     _print_unreadable(core, unreadable)
     return hold
 
