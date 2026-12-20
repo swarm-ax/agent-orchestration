@@ -1789,6 +1789,10 @@ followups:
     recorded_at: 2026-11-20T21:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ low (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1798,6 +1802,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -1814,6 +1822,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1823,6 +1835,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -1837,6 +1853,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ medium (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1846,6 +1866,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -1861,6 +1885,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1870,6 +1898,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gpt-6-2-sol --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -1884,6 +1916,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ medium (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1893,6 +1929,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -1907,6 +1947,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1916,6 +1960,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -1929,6 +1977,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1938,6 +1990,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -1952,6 +2008,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1961,6 +2021,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gpt-6-2-sol --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -1974,6 +2038,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ low (service_tier=default) now
 --- quota.yaml
 followups:
@@ -1983,6 +2051,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -1999,6 +2071,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2008,6 +2084,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2022,6 +2102,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ medium (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2031,6 +2115,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2046,6 +2134,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2055,6 +2147,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer claude-opus-5-5 --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2069,6 +2165,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ medium (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2078,6 +2178,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2092,6 +2196,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 [note] same-family review (same-model, fresh context): no other model meets T4; using the implementer's model in a fresh context.
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now; use a fresh review context
 --- quota.yaml
@@ -2102,6 +2210,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2116,6 +2228,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2125,6 +2241,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2139,6 +2259,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 [note] same-family review (same-model, fresh context): no other model meets T4; using the implementer's model in a fresh context.
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now; use a fresh review context
 --- quota.yaml
@@ -2149,6 +2273,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer claude-opus-5-5 --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2163,6 +2291,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ low (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2172,6 +2304,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): google / gemini-4-neon
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2188,6 +2324,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 note: pace unavailable: claudeAgent:claude-opus-5-5
 action: dispatch reviewer claudeAgent/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
@@ -2198,6 +2338,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): google / gemini-4-neon
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2212,6 +2356,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ medium (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2221,6 +2369,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): google / gemini-4-neon
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2236,6 +2388,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 note: pace unavailable: claudeAgent:claude-opus-5-5
 action: dispatch reviewer claudeAgent/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
@@ -2246,6 +2402,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gemini-4-neon --available claudeAgent:claude-opus-5-5,claudeAgent:claude-sonnet-5-5,codex:gpt-6.2-sol,codex:gpt-6-luna,antigravity:gemini-4-neon,antigravity:claude-opus-5-5 --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): google / gemini-4-neon
   note: claudeAgent:claude-opus-5-5: pace unavailable
@@ -2260,6 +2420,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ medium (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2269,6 +2433,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk low --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer: previous implementation
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2283,6 +2451,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2292,6 +2464,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity standard --risk high --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer: previous implementation
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2305,6 +2481,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ high (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2314,6 +2494,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity hard --risk medium --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer: previous implementation
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2328,6 +2512,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
 followups:
@@ -2337,6 +2525,10 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === select --role reviewer --complexity frontier --risk high --implementer gemini-4-neon --available claudeAgent_secondary_01:claude-opus-5-5,claudeAgent_secondary_01:claude-haiku-5-5,spent:gpt-6-2-sol,antigravity:gemini-4-hydrogen,antigravity:claude-sonnet-5-5,openai-api:gpt-6-2-sol --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer: previous implementation
   note: claudeAgent_secondary_01:claude-opus-5-5: pace unavailable
@@ -2350,10 +2542,18 @@ followups:
     after: 2026-11-23T08:00:00+00:00
 === --harness codex select --role reviewer --complexity hard --risk medium --implementer gpt-6-2-sol@high --available codex:gpt-6-2-sol,codex:gpt-6-1-terra --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 [note] same-family review (same-model, fresh context): using the implementer's model in a fresh context.
 action: dispatch reviewer codex/gpt-6-2-sol @ medium (service_tier=default) now; use a fresh review context
 === --harness codex select --role reviewer --complexity hard --risk medium --implementer gpt-6-2-sol@high --available codex:gpt-6-2-sol,codex:gpt-6-1-terra --assets <TMP>/quota.yaml --catalog <REPO>/skills/agent-orchestration/catalog.yaml --now 2026-11-20T21:00:00Z --full
 rc: 0
+REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
+VERDICT: clean|findings|regression|design-gap
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk)
+Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): openai / gpt-6-2-sol
   note: codex:gpt-6-2-sol: pace unavailable
