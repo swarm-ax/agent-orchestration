@@ -409,6 +409,29 @@ class TestQuotaPace(unittest.TestCase):
                 self.assertNotIn("advisory: quota pacing ", out)
                 self.assertIn("action: dispatch provider-a/", out)
 
+    def test_orchestrator_default_promotes_only_when_pace_guard_is_inactive(self):
+        args = ("--role", "orchestrator", "--coordination", "0")
+        prefs = {"orchestrator": {"defaults": {"provider-a": "high"}}}
+        for pace, effort in ((True, "low"), (False, "high")):
+            with self.subTest(pace=pace):
+                rc, out = self.select(self.RESERVE, command_args=args,
+                                      preferences={**prefs, "select": {"pace_aware": pace}})
+                self.assertEqual(rc, 0, out)
+                self.assertIn(f"action: launch the orchestrator on provider-a/{self.MODEL} @ {effort}", out)
+
+    def test_t4_no_pick_names_earliest_known_reset_and_defer(self):
+        later = {**self.EXTRA, "id": "subscription-c", "resets_at": "2026-11-20T23:00:00Z"}
+        slow = {**self.RESERVE, "status": "low"}
+        for pools, reset in (
+            ((later, self.EXTRA, slow), "2026-11-20T22:00:00"),
+            ((slow,), "2026-11-27T02:31:00"),
+        ):
+            with self.subTest(pools=pools):
+                rc, out = self.select(*pools, complexity="frontier", fail_on_low=True)
+                self.assertEqual(rc, 3, out)
+                self.assertIn(f"advisory: earliest T4 quota reset {reset}", out)
+                self.assertIn("run orch.py defer", out)
+
     def test_pace_margin_pct_boundary_at_vs_above_margin(self):
         reset_10d = "2026-11-25T21:00:00Z"
         in_pace = {"id": "provider-b", "policy": "normal", "status": "ok",

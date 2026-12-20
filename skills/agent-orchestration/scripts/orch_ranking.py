@@ -433,6 +433,7 @@ def rank_candidates(core, cands, ctx, *, floor, floors, order="precedence", ui_p
                     downshifted_map[(row["pair"], row["model"]["id"], row["effort"])] = downshifted
                     is_emerg = row["model"]["cost"] == "emergency" or row["effort"] in emergency_efforts
             pace_aware_pen = tier_pacing is not None or has_in_pace_peer
+        row["pace_aware_over"] = over is not None
         row["emergency"] = is_emerg
         if config:
             row["calibration_options"] = config

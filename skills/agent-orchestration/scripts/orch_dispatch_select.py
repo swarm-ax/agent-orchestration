@@ -145,6 +145,8 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
     if note_pending and record_followups:
         assets = core._observe_followups(ap, assets, now)
 
+    if core._opt_str(a, "override") is not None and not a._override_has_discovery:
+        a.available = ",".join(core._harness_offers(assets, a.available.split(",")))
     limits = core._sibling_module("orch_instance_limits") if instance_limits else None
     caps = limits.capped_instances(core, a, assets, ap, now) if limits else {}
 
@@ -158,10 +160,13 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
             scope = core._ranking_context(
                 catalog, snapshot, now, role=role, complexity=core._opt_str(args, "complexity"), risk=core._opt_str(args, "risk"), notes=notes,
             )
+            override = core._opt_str(args, "override") is not None
             result = _eval_selection(
                 core=core, a=args, catalog=catalog, assets=scope.assets, now=now, ap=ap, assets_exists=assets_exists,
-                record_followups=persist, manual_reset=manual_reset, history=history,
+                record_followups=persist and not override, manual_reset=manual_reset and not override, history=history,
             )
+            if override and result["kind"] != "error":
+                result = _override_selection(core, args, scope, result)
             result["lines"].extend(core._capped(notes))
             return result
 
@@ -191,7 +196,7 @@ def _select_with_instance_caps(core, a, assets, limits, caps, pick, record):
 
     pairs = [pair.strip() for pair in a.available.split(",") if pair.strip()]
     free = limits.without_capped_instances(core, assets, pairs, caps)
-    if free:
+    if free and core._opt_str(a, "override") is None:
         args = copy(a)
         args.review_discovery = core._opt_str(a, "review_discovery", a.available)
         args.available = ",".join(free)
@@ -371,6 +376,18 @@ def _select_available_implementer(core, a, catalog, assets, now, ap, assets_exis
     }
 
 
+def _floor_wait_advisory(core, result, ctx, avail, floors, tier, **eligibility):
+    if result.get("candidate") or result.get("resume_iso") or result["rc"] not in (2, 3, 4) or tier != "T4":
+        return result
+    quota = core._sibling_module("orch_dispatch_quota")
+    if reset := quota.floor_wait_reset(core, ctx, avail, floors, tier, **eligibility):
+        when = reset.isoformat(timespec="seconds")
+        result["lines"].append(
+            f"advisory: earliest {tier} quota reset {when}; run orch.py defer with the selection inputs and --ref to queue a retry"
+        )
+    return result
+
+
 def _eval_selection(core, a, catalog, assets, now, ap, assets_exists, record_followups, manual_reset, history):
     lines = []
     detail = lambda s: lines.append(s) if core._FULL else None
@@ -416,6 +433,13 @@ def _eval_selection(core, a, catalog, assets, now, ap, assets_exists, record_fol
             record_followups=record_followups,
         )
         res["lines"] = lines + res["lines"]
+        if coord in (0, 1, 2):
+            prefs, _ = core._orchestrator_prefs(assets)
+            return _floor_wait_advisory(
+                core, res, core.RankingContext(catalog, assets, now, role="orchestrator"), avail, floors,
+                prefs["tiers"][coord], max_effort=prefs["max_effort"], exclude_coordinator=True,
+                fail_on_low=bool(a.fail_on_low),
+            )
         return res
     if raw_role == "implementer" and impl_id:
         lines.append("error: --implementer cannot be used with --role implementer")
@@ -474,6 +498,7 @@ def _eval_selection(core, a, catalog, assets, now, ap, assets_exists, record_fol
     if ignored:
         lines.append(f"note: ignored for --role {eff_role}: {', '.join(ignored)}")
 
+    ctx = core.RankingContext(catalog, assets, now, role=eff_role, complexity=complexity, risk=risk)
     if impl_id:
         res = core._eval_select_reviewer(
             a=a, catalog=catalog, assets=assets,
@@ -486,11 +511,16 @@ def _eval_selection(core, a, catalog, assets, now, ap, assets_exists, record_fol
             record_followups=record_followups,
         )
         res["lines"] = lines + res["lines"]
-        return res
+        author = core.resolve_implementer(catalog, impl_id)
+        review_avail = core._review_availability(a, avail, getattr(a, "_target_policy", None))
+        return _floor_wait_advisory(
+            core, res, ctx, review_avail, floors, core.reviewer_tier(tier, risk),
+            review_author=author, fail_on_low=bool(a.fail_on_low),
+        )
 
     rank_family = prefer_family or (None if a.ui else core._catalog_family(catalog, core._preference(assets, "implementer_family")))
     cands, notes, reasons = core.rank_candidates(
-        avail, core.RankingContext(catalog, assets, now, role=eff_role, complexity=complexity, risk=risk),
+        avail, ctx,
         floor=floors[tier], floors=floors,
         ui_primary=bool(a.ui),
         prefer_family=rank_family,
@@ -500,11 +530,12 @@ def _eval_selection(core, a, catalog, assets, now, ap, assets_exists, record_fol
     native_review = len(core._review_families(core._exposed_review_models(catalog, assets, core._review_discovery(a)))) == 1
     if not cands:
         fallback = core._sibling_module("orch_dispatch_below_tier")
-        return fallback._select_below_tier(
+        res = fallback._select_below_tier(
             core=core, a=a, catalog=catalog, assets=assets, now=now, ap=ap, assets_exists=assets_exists, record_followups=record_followups,
             lines=lines, detail=detail, floors=floors, avail=avail, tier=tier, prefer_family=prefer_family, below_tier_mode=below_tier_mode,
             ref_arg=ref_arg, history=history, notes=notes, reasons=reasons, native_review=native_review,
         )
+        return _floor_wait_advisory(core, res, ctx, avail, floors, tier, fail_on_low=bool(a.fail_on_low))
 
     return _select_available_implementer(
         core=core, a=a, catalog=catalog, assets=assets, now=now, ap=ap, assets_exists=assets_exists, record_followups=record_followups,
@@ -552,9 +583,112 @@ def _selection_hold(core, a, gate, ref, history):
     return None
 
 
+def _override_args(core, a):
+    raw, reason = core._opt_str(a, "override"), core._opt_str(a, "reason")
+    if raw is None and reason is None:
+        return
+    usage_error = core._sibling_module("orch_usage").UsageError
+    if raw is None or not reason or not reason.strip():
+        raise usage_error("rerun select with both --override P:M@E and a non-blank --reason TEXT, or omit both")
+    if raw.count("@") != 1 or not (parsed := core._parse_pme(raw)) or "," in raw:
+        raise usage_error("rerun select with --override P:M@E using a provider, model, and valid effort")
+    if core._opt_str(a, "phase"):
+        raise usage_error("rerun select without --phase and --current to record a new dispatch override")
+    a._selection_override = (*parsed, reason.strip())
+    if core._opt_str(a, "available") is None:
+        a.available = f"{parsed[0]}:{parsed[1]}"
+    if core._opt_str(a, "run_id") is None:
+        a.run_id = "auto"
+
+
+def _override_selection(core, a, ctx, baseline):
+    provider, model, effort, reason = a._selection_override
+    catalog, assets, now = ctx.catalog, ctx.assets, ctx.now
+    reviewer = core._sibling_module("orch_dispatch_reviewer")
+    role = ctx.role
+    author = core.resolve_implementer(catalog, a.implementer) if role == "reviewer" else None
+    avail = [pair.strip() for pair in a.available.split(",") if pair.strip()]
+    avail = core._review_availability(a, avail, getattr(a, "_target_policy", None)) if author else [
+        pair for pair in avail if pair.partition(":")[0] not in core._opt_list(a, "exclude_provider")
+    ]
+    resolve = core._catalog_model_resolver(catalog)
+    pair, ambiguous = core._match_catalog_offer(avail, resolve, provider, model)
+
+    def reject(why, next_step="rerun orch.py select with an eligible --override or omit --override and --reason"):
+        return {**baseline, "rc": 1, "kind": "error", "lines": [],
+                "candidate": None, "provider": None, "action": f"override rejected ({why}); {next_step}"}
+
+    if pair is None:
+        why = "ambiguous discovery route" if ambiguous else "target is absent from eligible --available routes"
+        return reject(why, "rerun orch.py select with an exact, non-excluded route from discovery")
+    floors = reviewer._review_floors(core, assets)
+    max_effort = None
+    if role == "orchestrator":
+        prefs, _ = core._orchestrator_prefs(assets)
+        tier, max_effort = prefs["tiers"][a.coordination], prefs["max_effort"]
+    else:
+        tier = core.TIER[a.complexity][a.risk]
+        if author:
+            tier = core.reviewer_tier(tier, a.risk)
+    advertised, _, offered_model = pair.partition(":")
+    pool, _, _ = core.provider_state(assets, advertised, now)
+    avoid = core._assets.model_avoid_match(assets, resolve)
+    resolved, _, _ = core._resolve_offer_model(resolve, offered_model, pool)
+    if core.model_policy(pool, offered_model, resolved, avoid=avoid) == "avoid":
+        return reject("target is excluded by model or pool avoid policy")
+    if pool.get("pay_per_use") and core._preference(assets, "pay_per_use") == "never":
+        return reject("pay_per_use: never")
+    rows, notes, _ = core.rank_candidates(
+        [pair], ctx, floor=0, floors=floors, task_tier=tier, order="discovery", fail_on_low=bool(a.fail_on_low),
+        review_author=author, exclude_coordinator=role == "orchestrator",
+    )
+    if not rows:
+        why = notes[-1].partition(": ")[2] if notes else "target is ineligible under selection policy"
+        return reject(why)
+    candidate = rows[0]
+    rated = dict(core._rated_efforts(candidate["model"], candidate["blocked_efforts"], max_effort=max_effort))
+    if effort not in rated:
+        _, unapproved = core._emergency_access(catalog, assets, candidate["model"], candidate["provider"], now)
+        return reject("emergency effort requires an active approval" if effort in unapproved
+                      else "effort is unrated, unavailable, or above the role's effort cap")
+    if rated[effort] < floors[tier]:
+        return reject(f"effort does not meet the {tier} floor")
+    candidate.update(effort=effort, score=rated[effort])
+    metadata = {"override": True, "override_reason": reason}
+    receipts = core._sibling_module("orch_selection_receipts")
+    original = baseline.get("candidate")
+    if original and getattr(a, "_override_has_discovery", False):
+        metadata["pre_override_pick"] = receipts._receipt_rung(core, original)
+    lines = [f"advisory: override recorded ({receipts._receipt_rung(core, candidate)})"]
+    suffix, stage = "", None
+    if role == "reviewer":
+        pick = reviewer._pick_reviewer(core, [candidate], (), author, floors[tier])
+        if not pick or (baseline.get("reviewer_stage") or 6) < pick[0]:
+            return reject("target would weaken reviewer independence")
+        stage = pick[0]
+        suffix = reviewer._reviewer_action_suffix(core, pick, author, False)
+    elif role == "implementer":
+        suffix = "; choose the reviewer when its step starts"
+    return {
+        "rc": 0, "kind": "dispatch", "lines": lines,
+        "action": f"dispatch {core._dispatch_ref(candidate)} now{suffix}",
+        "candidate": candidate, "provider": candidate["provider"], "reviewer_stage": stage,
+        "provisional": False, "resume_iso": None, "override_metadata": metadata,
+    }
+
+
 def select(core, a):
     core._begin(a)
     core._project_options()
+    try:
+        a._override_has_discovery = core._opt_str(a, "available") is not None
+        _override_args(core, a)
+    except ValueError as exc:
+        core._action(str(exc))
+        return 1
+    if core._opt_str(a, "available") is None:
+        core._action("pass --available with discovered provider:model pairs and rerun select")
+        return 2
     try:
         plan = core._selection_plan(a)
     except (OSError, ValueError) as exc:

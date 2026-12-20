@@ -105,7 +105,8 @@ def _auto_ladder_rungs(core, cands, oprefs, floor, max_effort, switch_rung, extr
     rated_start = core._rated_efforts(start_c["model"], start_c["blocked_efforts"], max_effort=max_effort)
     rated_map = dict(rated_start)
     def_e = oprefs["defaults"].get(start_prov) or next((v for k, v in oprefs["defaults"].items() if core.norm(k) == core.norm(start_prov)), None)
-    if def_e and def_e in rated_map and core.EFFORT_ORDER[def_e] > core.EFFORT_ORDER[start_e] and rated_map[def_e] >= floor:
+    if (not start_c.get("pace_aware_over") and def_e in rated_map
+            and core.EFFORT_ORDER[def_e] > core.EFFORT_ORDER[start_e] and rated_map[def_e] >= floor):
         start_e, start_sc = def_e, rated_map[def_e]
 
     same_rungs, cur_max = [{**start_c, "effort": start_e, "score": start_sc}], start_sc
