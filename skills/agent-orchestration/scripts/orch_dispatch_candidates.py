@@ -323,10 +323,11 @@ def _eligible_offer(core, assets, catalog, resolve, avoid, now, pair, prov, mid,
     if g is not None:
         st, g_expired = core.group_state(g, now)
         gname = g.get("name") or "group"
+        quota_group = None if core._is_lock_carrier(g) else g.get("name")
         if g_expired:
             notes.append(f"{pair}: previous exhaustion in group {gname} expired -> treating as {st}")
         if st == "exhausted":
-            core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, "exhausted", pool=p, group_name=g.get("name"))
+            core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, "exhausted", pool=p, group_name=quota_group)
             notes.append(f"{pair}: group {gname} exhausted")
             reasons["exhausted"] += 1
             return None
@@ -336,7 +337,7 @@ def _eligible_offer(core, assets, catalog, resolve, avoid, now, pair, prov, mid,
         elif lock:
             reason = core._sibling_module("orch_capacity").capacity_lock_note(core, g, mid, m, now, lock[0])
             category = "capacity" if reason.startswith("capacity backoff") else "exhausted"
-            core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, category, pool=p, group_name=g.get("name"))
+            core._sibling_module("orch_dispatch_quota").note_exclusion(core, assets, prov, category, pool=p, group_name=quota_group)
             notes.append(f"{pair}: {reason}")
             reasons["exhausted"] += 1
             return None
@@ -468,6 +469,7 @@ def _candidate_offers(
             "provider": prov,
             "suffix_match": offer.suffix_match,
             "group": offer.group.get("name") if isinstance(offer.group, dict) else None,
+            "quota_group": offer.group.get("name") if offer.group is not None and not core._is_lock_carrier(offer.group) else None,
             "model": m,
             "effort": be[0],
             "score": be[1],

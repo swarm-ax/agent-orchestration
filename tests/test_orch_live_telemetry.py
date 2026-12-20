@@ -27,7 +27,7 @@ class LiveTelemetryTests(unittest.TestCase):
         self.ledger.unlink(missing_ok=True)
         for row in history:
             orch._append_ledger(str(self.ledger), row)
-        available = ",".join(f"{pool}:{MODEL}" for pool in offers)
+        available = ",".join(offer if ":" in offer else f"{offer}:{MODEL}" for offer in offers)
         args = orch.build_parser().parse_args([
             "select", "--available", available, "--repo", "private-repo", "--run-id", "attempt",
             "--assets", str(self.assets), "--ledger", str(self.ledger), "--complexity", "standard",
@@ -80,3 +80,47 @@ class LiveTelemetryTests(unittest.TestCase):
         self.assertIn("action: dispatch cool/", result[1])
         self.assertTrue(row["rung"].startswith("cool:"))
         self.assertEqual(row["quota_reason_mask"], dict(exhausted=1, capacity=1, capped=1, over_pace=1))
+
+    def test_advisory_and_unused_reviewer_scans_do_not_count_pace(self):
+        self.assets.write_text(json.dumps({"providers": [
+            {"id": "hot", "window": "7d", "used_percent": 91, "observed_at": NOW,
+             "resets_at": "2026-11-22T21:00:00+00:00"},
+            {"id": "cool"},
+        ]}), encoding="utf-8")
+        for flags in ((), ("--complexity", "trivial"), ("--complexity", "trivial", "--implementer", "claude-opus-5-5")):
+            with self.subTest(flags=flags):
+                result, row = self.select(["cool", "hot:claude-haiku-5-5"], *flags)
+                self.assertTrue(row["rung"].startswith("cool:"), result[1])
+                self.assertEqual(row["quota_reason_mask"]["over_pace"], 0, result[1])
+        _, below_tier = self.select(["cool", "hot:claude-haiku-5-5"], "--implementer", "claude-opus-5-5")
+        self.assertEqual(below_tier["quota_reason_mask"]["over_pace"], 1)
+
+    def test_capacity_locks_do_not_split_a_partitioned_provider(self):
+        self.assets.write_text(json.dumps({"providers": [
+            {"id": "antigravity", "groups": [{"name": "shared", "models": ["gemini-3-pro"], "window": "7d"}]},
+            {"id": "cool"},
+        ]}), encoding="utf-8")
+        models = ("claude-opus-5-5", "claude-sonnet-5-5")
+        _, row = self.select(["cool", *(f"antigravity:{model}" for model in models)], history=[
+            {"ts": NOW, "event": "capacity", "provider": "antigravity", "model": model,
+             "until": "2026-11-20T21:05:00+00:00"}
+            for model in models
+        ])
+        self.assertEqual(row["quota_reason_mask"]["capacity"], 1)
+
+    def test_caps_count_only_eligible_pools_regardless_of_baseline_winner(self):
+        for policy in ("spend-first", "preserve"):
+            with self.subTest(policy=policy):
+                self.assets.write_text(json.dumps({"providers": [
+                    {"id": "busy", "policy": policy, "max_concurrent": 1},
+                    {"id": "spent", "status": "exhausted", "max_concurrent": 1},
+                    {"id": "avoid", "policy": "avoid", "max_concurrent": 1},
+                    {"id": "cool"},
+                ]}), encoding="utf-8")
+                result, row = self.select(["busy", "spent", "avoid", "cool"], history=[
+                    {"ts": NOW, "event": "select", "repo": "private-repo", "ref": f"occupied-{pool}",
+                     "role": "implementer", "provider": pool}
+                    for pool in ("busy", "spent", "avoid")
+                ])
+                self.assertIn("action: dispatch cool/", result[1])
+                self.assertEqual(row["quota_reason_mask"], dict(exhausted=1, capacity=0, capped=1, over_pace=0))

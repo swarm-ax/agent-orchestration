@@ -194,6 +194,11 @@ def _eval_select(core, a, record_followups=True, manual_reset=False, assets_over
 
 def _select_with_instance_caps(core, a, assets, limits, caps, pick, record):
     baseline = pick(a, False)
+    quota = core._sibling_module("orch_dispatch_quota")
+    candidates = baseline.get("candidates", baseline.get("same_rungs", ()))
+    for candidate in (*candidates, baseline.get("candidate"), baseline.get("switch_rung")):
+        if candidate is not None and core._pool_id(assets, candidate["provider"]) in caps:
+            quota.note_exclusion(core, assets, candidate["provider"], "capped")
     hit = limits.instance_cap_match(core, assets, baseline, caps)
     if hit is None:
         return pick(a, True) if record else baseline
@@ -206,11 +211,6 @@ def _select_with_instance_caps(core, a, assets, limits, caps, pick, record):
         args.available = ",".join(free)
         alternative = pick(args, False)
         if core._sibling_module("orch_gate_defer")._free_result_is_no_worse(baseline, alternative):
-            quota = core._sibling_module("orch_dispatch_quota")
-            for pair in set(pairs).difference(free):
-                provider = pair.partition(":")[0]
-                if provider not in core._opt_list(a, "exclude_provider"):
-                    quota.note_exclusion(core, assets, provider, "capped")
             return pick(args, True) if record else alternative
 
     return {**baseline, "kind": "queue_step", "lines": [], "action": limits.queue_action(core, a, hit),
@@ -351,10 +351,11 @@ def _select_available_implementer(core, a, catalog, assets, now, ap, assets_exis
     detail(f"implementer: {fmt(impl)}")
 
     rt = core.reviewer_tier(tier, a.risk)
-    pick, wait, *_ = core.choose_reviewer(
-        catalog=catalog, assets=assets, avail=avail, floors=floors, rt=rt, now=now, impl_model=impl["model"], fail_on_low=bool(a.fail_on_low),
-        risk=a.risk, below_tier_mode=below_tier_mode, complexity=a.complexity,
-    )
+    with core._sibling_module("orch_dispatch_quota").selection_exclusions(False):
+        pick, wait, *_ = core.choose_reviewer(
+            catalog=catalog, assets=assets, avail=avail, floors=floors, rt=rt, now=now, impl_model=impl["model"], fail_on_low=bool(a.fail_on_low),
+            risk=a.risk, below_tier_mode=below_tier_mode, complexity=a.complexity,
+        )
     if pick:
         lines.extend(core._reviewer_lines(rt=rt, pick=pick, impl_model=impl["model"], floor=floors[rt], native_review=native_review))
     elif wait:
