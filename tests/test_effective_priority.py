@@ -29,6 +29,10 @@ class EffectivePriorityTest(_OrchCliFixture):
     def rank(self):
         return self.cli('backlog', '--repo', 'demo-app')
 
+    def seed_confirmed_fix(self):
+        self.seed({'event': 'dispatch', 'repo': 'demo-app', 'ref': '#8', 'ts': CLI_NOW,
+                   'reservation_state': 'confirmed'})
+
     def test_by_design_counts_as_occurrences(self):
         self.plan()
         self.cache('Priority: P3\nReach: repo\nRecurs: by-design\nEffort: M')
@@ -63,7 +67,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.filing_for_seven(range(2, 12))
         self.linked_rows(10)
         self.write_assets('  retro: {max_groups_per_day: 1}\n  priority: {thresholds: {P1: 8}}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('exempt from the daily cap', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
         self.write_assets('  retro: {max_groups_per_day: 1}\n  priority: {enabled: false, thresholds: {P1: 8}}\n')
         self.assertNotIn('effective P', self.cli('board'))
@@ -118,7 +122,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         cache['demo/demo-app']['7']['ts'] = _hours_ago(3)
         path.write_text(json.dumps(cache))
         self.write_assets('  retro: {max_groups_per_day: 1}\n  priority: {thresholds: {P1: 8}}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_reconcile_command_covers_all_qualified_repositories(self):
@@ -160,7 +164,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.cache('Priority: P3\nReach: skill\nRecurs: by-design\nEffort: S')
         (self.root / 'AGENTS.md').write_text('## Orchestration\n- Repo-name: demo-app\n- Priority: {"enabled": "invalid"}\n')
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_board_promotion_uses_cache_without_forge_calls(self):
@@ -208,7 +212,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.cache('Priority: P0\nReach: skill\nRecurs: by-design\nEffort: S')
         self.filing_for_seven()
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         out = self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7')
         self.assertIn('hold #7 for the next batch', out)
         self.assertEqual(self.rows()[-1]['severity'], 'P3')
@@ -219,7 +223,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.filing_for_seven(range(2, 5))
         self.linked_rows(3)
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_r1_by_design_without_rows_cannot_exempt_even_with_skill_policy(self):
@@ -228,14 +232,14 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.filing_for_seven()
         (self.root / 'AGENTS.md').write_text('## Orchestration\n- Repo-name: demo-app\n- Priority: {"default_reach":"skill"}\n')
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_r1_ledger_promotion_records_factors(self):
         self.filing_for_seven(range(2, 12))
         self.linked_rows(10)
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('exempt from the daily cap', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
         row = self.rows()[-1]
         self.assertEqual(row['event'], 'dispatch-exempt')
@@ -296,7 +300,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.seed(*({'event': 'friction', 'repo': 'demo-app', 'issue': 'other/demo-app#7',
                      'ref': f'worker-{n}', 'severity': 'P3', 'ts': _hours_ago(n + 1)} for n in range(10)))
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_r1_missing_effort_matches_medium_for_ordering(self):
@@ -324,13 +328,13 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.seed(*({'event': 'friction', 'repo': 'demo-app', 'issue': '#9', 'ref': f'worker-{n}',
                      'ts': _hours_ago(n + 1), 'severity': 'P3'} for n in range(10)))
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_r1_no_filing_severity_means_no_promotion(self):
         self.linked_rows(10)
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_r1_retro_does_not_use_other_checkout_policy(self):
@@ -341,7 +345,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         (foreign / 'AGENTS.md').write_text('## Orchestration\n- Repo-name: other-repo\n'
                                          '- Priority: {"default_reach":"skill", "thresholds":{"P1":8}}\n')
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         out = self.cli('retro-check', '--repo', 'demo-app', '--repo-dir', str(foreign), '--dispatch', '#7')
         self.assertIn('hold #7 for the next batch', out)
 
@@ -356,7 +360,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.seed(*({'event': 'friction', 'repo': 'demo-app', 'issue': 'other/demo-app#7', 'ref': f'worker-{n}',
                      'ts': _hours_ago(n + 1), 'severity': 'P3'} for n in range(5)))
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         out = self.cli('retro-check', '--repo', 'demo-app', '--dispatch', 'other/demo-app#7')
         self.assertIn('hold other-demo-app#7 for the next batch', out)
 
@@ -366,7 +370,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.seed(*({'event': 'friction', 'repo': 'demo-app', 'issue': 'demo/demo-app#7',
                      'ref': f'worker-{n}', 'ts': _hours_ago(n + 1), 'severity': 'P3'} for n in range(10)))
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('exempt from the daily cap', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', 'demo/demo-app#7'))
 
     def test_r1_disabled_repo_policy_keeps_legacy_missing_ref_advice(self):
@@ -399,7 +403,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         for i in range(12):
             self.cli('log', '--event', 'friction', '--repo', 'demo-app', '--ref', f'PR-{i}',
                      '--issue', '#7', '--category', 'automated-checks', '--severity', 'P3', '--note', f'n{i}')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         out = self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7')
         self.assertIn('hold #7 for the next batch', out)
         self.assertEqual(self.rows()[-1]['severity'], 'P3')
@@ -410,7 +414,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.seed(*({'event': 'friction', 'repo': 'demo-app', 'issue': '#7', 'ref': 'PR-1',
                      'severity': 'P3', 'ts': _hours_ago(n + 1)} for n in range(12)))
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
 
     def test_r2_advisory_is_informational_without_update_command(self):
@@ -443,7 +447,7 @@ class EffectivePriorityTest(_OrchCliFixture):
                    'severity': 'P3', 'rows': [2, 3, 4], 'ts': _hours_ago(5)})
         self.linked_rows(3)
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('hold #7 for the next batch', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
         row = self.rows()[-1]
         self.assertEqual(row['severity'], 'P2')
@@ -464,7 +468,7 @@ class EffectivePriorityTest(_OrchCliFixture):
         self.filing_for_seven(range(2, 12))
         self.linked_rows(10)
         self.write_assets('  retro: {max_groups_per_day: 1}\n')
-        self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#8')
+        self.seed_confirmed_fix()
         self.assertIn('exempt from the daily cap', self.cli('retro-check', '--repo', 'demo-app', '--dispatch', '#7'))
         self.assertEqual(self.rows()[-1]['promotion']['occurrences'], 10)
 

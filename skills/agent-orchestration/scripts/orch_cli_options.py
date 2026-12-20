@@ -584,7 +584,8 @@ def _ledger_and_policy_options(core, n, p):
         filing.add_argument("--release", action="store_true", help="release a filing reservation or a dispatch resolved as an evidence comment")
         p.add_argument("--closed-issue", metavar="REF", action="append", default=[], help="verified closed issue (repeatable)")
     if n in ("ledger-check", "retro-check"):
-        p.add_argument("--plans-dir", metavar="DIR", help="thread snapshots (default: plans/ next to assets.yaml)")
+        plans_help = "thread snapshots (default: plans/ next to assets.yaml)" if n == "ledger-check" else argparse.SUPPRESS
+        p.add_argument("--plans-dir", metavar="DIR", help=plans_help)
         p.add_argument("--ledger", help=argparse.SUPPRESS if n == "retro-check" else None)
     if n == "policy":
         p.add_argument("--repo", metavar="DIR", help="repository directory (default: the current directory)")
