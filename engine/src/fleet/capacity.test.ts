@@ -151,7 +151,8 @@ function replay(seed: number) {
       held.set(agent, mine);
       const before = capacity.status(now).find((row) => row.repo === repo);
       const decision = capacity.claim(agent, repo, now);
-      decisions.push(decision);
+      // Ids carry a per-instance nonce; the replay compares their sequence.
+      decisions.push({ ...decision, claimId: decision.claimId?.split(":")[1] ?? null });
       if (!decision.granted) {
         if (!waitingSince.has(agent)) waitingSince.set(agent, step);
         continue;
@@ -184,4 +185,27 @@ void test("replay is deterministic, never over-grants and never starves a retryi
     const short = run.grants.slice(1);
     assert.ok(Math.min(...short) * 1.15 >= Math.max(...short), JSON.stringify(run.grants));
   }
+});
+
+// R6 F1 (cases.md L1): a restarted daemon never hands out an id an old client still holds.
+void test("claim ids are unique across daemon instances, so a stale release frees nothing", () => {
+  const before = ledger({ perRepo: 1 });
+  const stale = grant(before, "a");
+  const after = ledger({ perRepo: 1 }); // the daemon restarted
+  const held = grant(after, "b");
+  assert.notEqual(held, stale);
+  assert.equal(after.release(stale), false, "A's late release must not free B's slot");
+  assert.equal(after.claim("c", repo, 1).reason, "repo-full");
+  assert.equal(after.release(held), true);
+});
+
+// R6 F3 (cases.md L3): a full limits table still records a new 429 (the oldest entry goes).
+void test("a 429 for a new repo is kept when the limits table is full", () => {
+  const capacity = ledger();
+  for (let i = 0; i < 4096; i++) capacity.observe(`org/r${i}`, true);
+  assert.equal(capacity.observe("org/new", true), 2);
+  assert.equal(capacity.limit("org/new"), 2, "the reduction is not dropped");
+  for (const agent of ["a", "b"]) assert.equal(capacity.claim(agent, "org/new", 0).granted, true);
+  assert.equal(capacity.claim("c", "org/new", 0).reason, "repo-full");
+  assert.equal(capacity.limit("org/r4095"), 2, "newer reductions stay");
 });

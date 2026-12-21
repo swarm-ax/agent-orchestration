@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { FleetConfig } from "./config.ts";
 
 type Claim = { readonly agent: string; readonly repo: string; readonly expiresAtMs: number };
@@ -29,6 +31,7 @@ export class CapacityLedger {
   readonly #limits = new Map<string, number>();
   // repo -> agent -> last retry; insertion order is the queue order.
   readonly #waiters = new Map<string, Map<string, number>>();
+  readonly #instance = randomUUID(); // ids from before a daemon restart never match (R6 F1)
   #seq = 0;
 
   constructor(config: FleetConfig["capacity"]) {
@@ -45,8 +48,11 @@ export class CapacityLedger {
     const next = contended
       ? Math.max(1, Math.floor(current / 2))
       : Math.min(this.#config.perRepo, current + 1);
-    if (next === this.#config.perRepo) this.#limits.delete(repo);
-    else if (this.#limits.size < maxEntries || this.#limits.has(repo)) this.#limits.set(repo, next);
+    this.#limits.delete(repo); // re-inserted last: a full table drops its oldest reduction
+    if (next === this.#config.perRepo) return next;
+    const [oldest] = this.#limits.keys();
+    if (oldest !== undefined && this.#limits.size >= maxEntries) this.#limits.delete(oldest);
+    this.#limits.set(repo, next);
     return next;
   }
 
@@ -75,7 +81,7 @@ export class CapacityLedger {
     }
     waiters.delete(agent);
     if (waiters.size === 0) this.#waiters.delete(repo);
-    const claimId = `c${++this.#seq}`;
+    const claimId = `${this.#instance}:${++this.#seq}`;
     this.#claims.set(claimId, { agent, repo, expiresAtMs: nowMs + this.#config.leaseMs });
     return { granted: true, reason, claimId, limit, held: held + 1, position: 0 };
   }
