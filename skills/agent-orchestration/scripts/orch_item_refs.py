@@ -24,6 +24,7 @@ _FORGE_CACHE = ".forge-states.json"
 _FORGE_STATES = ("open", "closed", "merged")
 _WAITING_FOR_REVIEW = re.compile(r"\b(?:awaiting|wait(?:ing)? for) (?:a )?review(?=\s*(?:$|[).,;]))", re.I)
 _STATE_BLOCKER = re.compile(r"\b(?:after|awaiting|blocked|depend(?:s|ent)? on|dependency|prerequisite|requires|until|wait(?:ing)? (?:for|on))\b", re.I)
+_DROPPED = re.compile(r"\s*dropped\b", re.I)
 _FORGE_NOTE = "note: forge reconciliation incomplete (unresolved refs or unavailable access)"
 
 
@@ -373,19 +374,41 @@ def reconcile_issue_signatures(core, ap, options, now, repos, oldest=None):
 
 
 def _collect_plan_refs(core, plans, options):
+    """Refs to observe. Active rows set forge_refs (lag candidates); done rows set done_forge_refs (report only)."""
     wanted = {}
     for plan in plans:
         default_repo = core._plan_repo(plan, options) if plan["span"] else None
         for row in core._item_rows(plan):
             kind = core._state_kind(row["state"], options)
-            if not row["wide"] or kind in (None, "done", "blocked") or _STATE_BLOCKER.search(
-                    _WAITING_FOR_REVIEW.sub("", row["state"])):
+            done = kind == "done" and not _DROPPED.match(row["state"])
+            if not row["wide"] or kind in (None, "blocked") or (kind == "done" and not done) or (
+                    not done and _STATE_BLOCKER.search(_WAITING_FOR_REVIEW.sub("", row["state"]))):
                 continue
-            refs, row["refs_complete"] = _forge_refs(core, row["ref"], default_repo, options["forge_batch_size"])
-            row["forge_refs"] = refs
+            refs, complete = _forge_refs(core, row["ref"], default_repo, options["forge_batch_size"])
+            if done:
+                row["done_forge_refs"] = refs
+            else:
+                row["forge_refs"], row["refs_complete"] = refs, complete
             for repo, n in refs:
                 wanted.setdefault(repo, set()).add(n)
     return wanted
+
+
+def _open_done_refs(core, row, states):
+    """Observed-open refs of a done (not dropped) row, as sorted repo#N strings."""
+    return sorted(f"{repo}#{n}" for repo, n in row.get("done_forge_refs", ()) if states.get((repo, n)) == "open")
+
+
+def _open_done_rows(core, plan, states):
+    return [(row, refs) for row in core._item_rows(plan) if (refs := _open_done_refs(core, row, states))]
+
+
+def _active_refs(core, plan):
+    active = {}
+    for row in core._item_rows(plan):
+        for repo, n in row.get("forge_refs", ()):
+            active.setdefault(repo, set()).add(n)
+    return active
 
 
 def _lagging_rows(core, plan, states):
@@ -401,13 +424,13 @@ def _lagging_rows(core, plan, states):
     return lagging, incomplete
 
 
-def _print_plan_receipt(core, plan, wanted, states, incomplete):
+def _print_plan_receipt(core, plan, wanted, states, incomplete, open_done=()):
     observations = [(repo, number, states.get((repo, number)))
                     for repo, numbers in sorted(wanted.items()) for number in sorted(numbers)]
     rows = [{key: row[key] for key in ("id", "state", "ref", "owner", "threads", "thread_harnesses")}
             for row in core._item_rows(plan)]
     receipt = {"plan": os.path.basename(plan["path"]), "items": rows, "observations": observations,
-               "incomplete": incomplete}
+               "incomplete": incomplete, **({"open_done": [[row["id"], refs] for row, refs in open_done]} if open_done else {})}
     receipt["id"] = core._transition_key("plan", receipt)
     print("plan receipt: " + json.dumps(receipt, ensure_ascii=False, separators=(",", ":")))
 
@@ -416,6 +439,7 @@ def _sync_items(core, a, plan, options, ap, now):
     wanted = _collect_plan_refs(core, [plan], options)
     states = _forge_states(core, wanted, options, ap, now)
     lagging, incomplete = _lagging_rows(core, plan, states)
+    active, open_done = _active_refs(core, plan), _open_done_rows(core, plan, states)
     state = options["state_prefixes"]["done"][0]
     changed = False
     if (a.apply and lagging) or a.receipt:
@@ -433,6 +457,7 @@ def _sync_items(core, a, plan, options, ap, now):
             _collect_plan_refs(core, [plan], options)
             lagging, incomplete = _lagging_rows(core, plan, states)
             lagging = [r for r in lagging if (r["id"], r["state"], r["ref"], frozenset(r["forge_refs"])) in observed]
+            open_done = _open_done_rows(core, plan, states)
             changed = len(lagging) < len(observed)
             if a.apply and lagging:
                 for row in lagging:
@@ -443,10 +468,19 @@ def _sync_items(core, a, plan, options, ap, now):
                     plan = core._read_plan(plan["path"], strict=True)
                     plan["items_written"] = True
             if a.receipt:
-                _print_plan_receipt(core, plan, wanted, states, incomplete)
+                _print_plan_receipt(core, plan, active, states, incomplete, open_done)
     for line in core._capped(
         f"applied: {row['id']} -> {state}" if a.apply else core._item_action(a, None, plan["path"], row["id"], "--state", state)
         for row in lagging
+    ):
+        print(line)
+    ids = core._item_index(core._item_rows(plan))
+    pending = options["state_prefixes"]["pending"][0]
+    for line in core._capped(
+        f"advisory: done item {row['id']} has open {', '.join(refs)}; close the tracker item"
+        + (f" or reopen the row with {core._item_action(a, None, plan['path'], row['id'], '--state', pending)}"
+           if core._ITEM_ID.fullmatch(row["id"]) and len(ids[row["id"]]) == 1 else "")
+        for row, refs in open_done
     ):
         print(line)
     if incomplete:
@@ -459,4 +493,6 @@ def _sync_items(core, a, plan, options, ap, now):
         core._action(f"run the listed item commands or rerun item sync with --apply ({len(lagging)} lagging)")
     else:
         decision = core._item_owner_action(a, plan, options)
+        if decision == "none" and open_done:
+            decision = f"close or reopen {len(open_done)} done item(s) with open refs"
         core._action(decision if decision != "none" or not lagging else f"none; updated {len(lagging)} lagging item(s)")

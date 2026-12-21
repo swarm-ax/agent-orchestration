@@ -274,6 +274,7 @@ _EXPORTS = (
         '_forge_states',
         '_collect_plan_refs',
         '_lagging_rows',
+        '_open_done_refs',
         '_sync_items',
     )),
     ("_item_handoff_module", "orch_item_handoff", (), (
