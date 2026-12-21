@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 from contextlib import suppress
 from functools import partial
@@ -97,8 +98,68 @@ def _fresh_forge_state(core, entry, now, ttl):
         return state
 
 
+_MAX_OBSERVER_CACHE_BYTES = 8 * 1024 * 1024
+
+
+def _read_regular_json(core, path):
+    """Open path non-blocking without following symlinks and verify it is a regular file."""
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    nonblock = getattr(os, "O_NONBLOCK", None)
+    if nofollow is None or nonblock is None:
+        return {}
+    flags = os.O_RDONLY | nofollow | nonblock
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return {}
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_OBSERVER_CACHE_BYTES:
+            return {}
+        limit = _MAX_OBSERVER_CACHE_BYTES + 1
+        chunks, total = [], 0
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > _MAX_OBSERVER_CACHE_BYTES:
+            return {}
+        return core._map(json.loads(b"".join(chunks).decode("utf-8")))
+    except (OSError, ValueError):
+        return {}
+    finally:
+        with suppress(OSError):
+            os.close(fd)
+
+
+def _observer_cache_states(core, wanted, cache, options, now):
+    """Read optional daemon observer cache entries when enabled; return {} on miss or opt-out."""
+    if os.environ.get("AO_NO_DAEMON") == "1":
+        return {}
+    path = os.environ.get("AO_FORGE_OBSERVER_CACHE")
+    if not path:
+        return {}
+    ttl = options["forge_cache_ttl_seconds"]
+    snapshot = _read_regular_json(core, path)
+    if not snapshot:
+        return {}
+    hits = {}
+    for repo, numbers in wanted.items():
+        repo_entries = core._map(snapshot.get(repo))
+        for n in numbers:
+            entry = core._map(repo_entries.get(str(n)))
+            if entry.get("stale") is True:
+                continue
+            if _fresh_forge_state(core, entry, now, ttl):
+                hits[(repo, n)] = {"state": entry["state"], "ts": entry["ts"]}
+    return hits
+
+
 def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states):
     """Batch refs by repository. Fetch accepts (repo, numbers, timeout) and returns {number: state}."""
+    observer_hits = _observer_cache_states(core, wanted, cache, options, now) if fetch is _github_states else {}
     if fetch is _github_states:
         fetch = partial(fetch, core)
     ttl = options["forge_cache_ttl_seconds"]
@@ -110,6 +171,9 @@ def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states):
             entry = core._map(stored.get(str(n)))
             if _fresh_forge_state(core, entry, now, ttl):
                 next_repo[str(n)] = entry
+            elif (repo, n) in observer_hits:
+                hit = observer_hits[(repo, n)]
+                next_repo[str(n)] = {**entry, "state": hit["state"], "ts": hit["ts"]}
             else:
                 missing.append(n)
         step = options["forge_batch_size"]

@@ -63,6 +63,10 @@ export class EtagCache<T = unknown> {
     return { kind: "response", body, savedPoints: 0 };
   }
 
+  peek(key: string): T | undefined {
+    return this.#cache.get(key)?.body;
+  }
+
   metadata(key: string): { etag: string; validatedAtMs: number } | undefined {
     const entry = this.#cache.get(key);
     if (entry === undefined) return undefined;
