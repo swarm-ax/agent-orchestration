@@ -430,6 +430,12 @@ def _recv_line(sock, buf, limit, deadline):
     return line, rest
 
 
+def _unique_keys(pairs):
+    if len({k for k, _ in pairs}) != len(pairs):  # JSON keeps the last duplicate: "stale":true,"stale":false
+        raise ValueError("duplicate key")
+    return dict(pairs)
+
+
 def _daemon_call(method, params, deadline):
     """One JSON-RPC call over the verified daemon socket; None on AO_NO_DAEMON=1 or any failure."""
     sock_path = _daemon_socket_path() if os.environ.get("AO_NO_DAEMON") != "1" else None
@@ -457,16 +463,16 @@ def _daemon_call(method, params, deadline):
                         return None
                     view = view[sent:]
             greet_line, pending = _recv_line(sock, pending, 65536, deadline)
-            greet = json.loads(greet_line)
+            greet = json.loads(greet_line, object_pairs_hook=_unique_keys)
             if not isinstance(greet, dict):
                 return None
             res = greet.get("result")
             # ids must be exact ints: True == 1 and False == 0 in Python (F14)
-            if (greet.get("jsonrpc") != "2.0" or type(greet.get("id")) is not int or greet["id"] != 0
+            if (greet.get("jsonrpc") != "2.0" or type(greet.get("id")) is not int or greet["id"] != 0 or "error" in greet
                     or not isinstance(res, dict) or any(res.get(k) != identity[k] for k in identity)):
                 return None
             reply_line, _ = _recv_line(sock, pending, 12000000, deadline)
-        envelope = json.loads(reply_line)
+        envelope = json.loads(reply_line, object_pairs_hook=_unique_keys)
     except ERRORS:
         return None
     if (not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0"

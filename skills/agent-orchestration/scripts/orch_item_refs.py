@@ -147,10 +147,18 @@ def _daemon_reconcile(core, wanted):
     params = {"wanted": {repo: sorted(numbers) for repo, numbers in sorted(wanted.items())}, "timeoutMs": timeout_ms}
     deadline = time.monotonic() + timeout_ms / 1000 + 1
     reply = core._sibling_module("orch_projection")._daemon_call("daemon.fleet.reconcile", params, deadline)
-    return core._map(reply.get("states")) if isinstance(reply, dict) and reply.get("fallback") is False else {}
+    reply = core._map(reply)
+    missing = reply.get("missing")
+    if (reply.get("fallback") is not False or type(reply.get("timedOut")) is not bool or not isinstance(missing, dict)
+            or not all(isinstance(ns, list) and all(type(n) is int for n in ns) for ns in missing.values())):
+        return {}  # any malformed field discards the whole answer (cases.md H16-H19)
+    return {repo: {n: e for n, e in core._map(entries).items() if n not in map(str, missing.get(repo, ()))}
+            for repo, entries in core._map(reply.get("states")).items()}
 
 
 _DAEMON_CLOCK_SKEW = timedelta(seconds=60)
+# fromisoformat also takes week dates, basic format and +00:60 (read as +01:00): the daemon sends toISOString().
+_DAEMON_TS = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])")
 
 
 def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
@@ -180,7 +188,7 @@ def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
             entry = core._map(repo_entries.get(str(n)))
             # A daemon answer is live only when it says `stale: false`; any other value reads gh.
             flag = entry.get("stale")
-            if (flag is True) if path else (flag is not False):
+            if (flag is True) if path else (flag is not False or not _DAEMON_TS.fullmatch(str(entry.get("ts")))):
                 continue
             # The daemon dates live answers on receipt, after `now`; judge them then, within the skew.
             when = None if path else core._ts(entry, require_offset=True)

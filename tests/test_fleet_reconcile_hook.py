@@ -311,5 +311,154 @@ class ReconcileHook(unittest.TestCase):
             self.assertIsNone(orch_projection._daemon_call("daemon.fleet.reconcile", {}, 0))
 
 
+IDENTITY = {"engine_root": "/e", "engine_id": "1:2", "scripts_id": "3:4", "engine_version": "1"}
+DEL = object()  # a key to remove
+
+
+def _lines(greet=None, reply=None, result=None, entry=None):
+    """The two raw lines a daemon sends: a valid answer for org/a#1 with field overrides (DEL removes)."""
+    def merge(base, over):
+        if not isinstance(over, dict) or not isinstance(base, dict):
+            return base if over is None else over
+        out = dict(base)
+        for k, v in over.items():
+            if v is DEL:
+                out.pop(k, None)
+            else:
+                out[k] = v
+        return out
+    e = merge({"state": "open", "ts": FRESH, "stale": False}, entry)
+    res = merge({"fallback": False, "states": {"org/a": {"1": e}}, "missing": {}, "timedOut": False,
+                 "cursor": 3, "elapsedMs": 2, "telemetry": {}}, result)
+    g = merge({"jsonrpc": "2.0", "id": 0, "result": IDENTITY}, greet)
+    r = merge({"jsonrpc": "2.0", "id": 1, "result": res}, reply)
+    return [g if isinstance(g, bytes) else orch_projection.packet_bytes(g),
+            r if isinstance(r, bytes) else orch_projection.packet_bytes(r)]
+
+
+class DaemonFieldTable(unittest.TestCase):
+    """B round 9 (cases.md H5-H24): any violating greeting or reply field gives the gh result."""
+
+    def board(self, lines):
+        runtime = tempfile.mkdtemp(dir="/tmp", prefix="ao-h-")
+        self.addCleanup(shutil.rmtree, runtime, True)
+        os.mkdir(os.path.join(runtime, "ao"), 0o700)
+        path = os.path.join(runtime, "ao", "d.sock")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(server.close)
+        server.bind(path)
+        server.listen(1)
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                got = b""
+                while got.count(b"\n") < 2:
+                    got += conn.recv(65536)
+                conn.sendall(b"".join(line + b"\n" for line in lines))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        env = {"XDG_RUNTIME_DIR": runtime, "AO_NO_DAEMON": "0", "AO_FLEET_OBSERVER": "", "AO_FORGE_OBSERVER_CACHE": ""}
+        with (mock.patch.dict(os.environ, env, clear=False),
+              mock.patch.object(SIBLING("orch_projection"), "_checkout_identity", return_value=IDENTITY),
+              mock.patch.object(orch_item_refs, "_github_graphql", return_value={"r1": {"pullState": "MERGED"}})):
+            states, _ = orch_item_refs._forge_lookup(orch, {"org/a": {1}}, OPTIONS, {}, orch.get_now(NOW.isoformat()),
+                                                     daemon=True)
+        thread.join(timeout=5)
+        return states[("org/a", 1)]
+
+    def check(self, cases):
+        self.assertEqual(self.board(_lines()), "open", "control: the valid answer is served")
+        for name, lines in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.board(lines), "merged")
+
+    def test_h5_h11_a_line_that_is_not_an_object(self):
+        self.check({f"{side} {v!r}": _lines(**{side: orch_projection.packet_bytes(v)})
+                    for side in ("greet", "reply") for v in ([1], "x", 3, None)})
+
+    def test_h6_h12_jsonrpc_must_be_2_0(self):
+        self.check({f"{side} {v!r}": _lines(**{side: {"jsonrpc": v}})
+                    for side in ("greet", "reply") for v in (DEL, "1.0", 2.0)})
+
+    def test_h7_h13_ids_must_be_the_exact_integers(self):
+        cases = {f"greet {v!r}": _lines(greet={"id": v}) for v in (0.0, "0", None, False, DEL)}
+        cases.update({f"reply {v!r}": _lines(reply={"id": v}) for v in (1.0, "1", None, True, DEL)})
+        cases["greet NaN"] = _lines(greet=orch_projection.packet_bytes({"jsonrpc": "2.0", "result": IDENTITY})[:-1]
+                                    + b',"id":NaN}')
+        self.check(cases)
+
+    def test_h8_h15_result_must_be_an_object(self):
+        self.check({f"{side} {v!r}": _lines(**{side: {"result": v}})
+                    for side in ("greet", "reply") for v in (DEL, None, [])})
+
+    def test_h9_greeting_identity_must_match_this_checkout(self):
+        cases = {}
+        for key in IDENTITY:
+            for v in (DEL, "other", 1):
+                cases[f"{key} {v!r}"] = _lines(greet={"result": {**{k: x for k, x in IDENTITY.items() if k != key},
+                                                                 **({} if v is DEL else {key: v})}})
+        self.check(cases)
+        self.assertEqual(self.board(_lines(greet={"result": {**IDENTITY, "pid": 9}})), "open", "extra keys are ignored")
+
+    def test_h10_h14_an_error_field_rejects_the_line(self):
+        err = {"code": -32603, "message": "Internal error"}
+        self.check({f"{side} {v!r}": _lines(**{side: {"error": v}})
+                    for side in ("greet", "reply") for v in (err, None)})
+
+    def test_h16_fallback_must_be_false(self):
+        self.check({repr(v): _lines(result={"fallback": v}) for v in (True, 0, "false", None, DEL)})
+
+    def test_h17_states_shapes(self):
+        cases = {f"states {v!r}": _lines(result={"states": v}) for v in ([], None, "x")}
+        cases["repo value"] = _lines(result={"states": {"org/a": ["1"]}})
+        cases["entry value"] = _lines(result={"states": {"org/a": {"1": "open"}}})
+        self.check(cases)
+
+    def test_h18_missing_shapes_and_overlap(self):
+        cases = {f"missing {v!r}": _lines(result={"missing": v}) for v in (DEL, [], None, {"org/a": 1},
+                                                                            {"org/a": ["1"]}, {"org/a": [1.0]},
+                                                                            {"org/a": [True]})}
+        cases["listed as missing and answered"] = _lines(result={"missing": {"org/a": [1]}})
+        self.check(cases)
+
+    def test_h19_timed_out_must_be_a_bool(self):
+        self.check({repr(v): _lines(result={"timedOut": v}) for v in (DEL, 0, "false", None)})
+        self.assertEqual(self.board(_lines(result={"timedOut": True})), "open", "entries are judged one by one")
+
+    def test_h20_stale_must_be_false(self):
+        self.check({repr(v): _lines(entry={"stale": v}) for v in (DEL, None, 0, "false", True)})
+
+    def test_h21_state_must_be_a_forge_state(self):
+        self.check({repr(v): _lines(entry={"state": v}) for v in ("OPEN", 1, None, DEL)})
+
+    def test_h22_ts_must_be_a_well_formed_iso_instant(self):
+        # F16: +00:60 was normalized to +01:00, so a 55-minute-old answer passed as 5 s old.
+        five = NOW - timedelta(seconds=5)
+        bad = ["2026-12-21T12:59:55+00:60", "2026-12-21T11:00:55-00:60", "2026-12-22T11:59:55+24:00",
+               "2026-W52-1T11:59:55Z", "20261221T115955Z", "2026-12-21 11:59:55Z", "2026-12-21T11:59:55+0000",
+               "2026-12-21T11:59:55+00:00:00", five.strftime("%Y-%m-%dT%H:%MZ"), "2026-12-21T11:59:55",
+               "2026-12-21T11:59:5\u0665Z", 1797854395]
+        self.check({repr(v): _lines(entry={"ts": v}) for v in bad})
+        for good in (FRESH, five.isoformat(), "2026-12-21T12:59:55+01:00", "2026-12-21T11:59:55.123Z"):
+            with self.subTest(good=good):
+                self.assertEqual(self.board(_lines(entry={"ts": good})), "open")
+
+    def test_h23_duplicate_keys_reject_the_line(self):
+        greet = b'{"jsonrpc":"2.0","id":5,"id":0,"result":' + orch_projection.packet_bytes(IDENTITY) + b"}"
+        entry = b'{"state":"open","ts":"' + FRESH.encode() + b'","stale":true,"stale":false}'
+        reply = (b'{"jsonrpc":"2.0","id":1,"result":{"fallback":false,"missing":{},"timedOut":false,'
+                 b'"states":{"org/a":{"1":' + entry + b"}}}}")
+        self.check({"greeting id": _lines(greet=greet), "entry stale": _lines(reply=reply)})
+
+    def test_h24_unread_extras_never_change_the_output(self):
+        extras = _lines(result={"cursor": "x", "elapsedMs": None, "telemetry": [], "new": 1,
+                                "states": {"org/a": {"1": {"state": "open", "ts": FRESH, "stale": False, "etag": 1},
+                                                     "9": {"state": "closed", "ts": FRESH, "stale": False}},
+                                           "org/z": {}}})
+        self.assertEqual(self.board(extras), "open")
+
+
 if __name__ == "__main__":
     unittest.main()
