@@ -222,7 +222,12 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
         overlap_mode = queries.plans_overlap_mode(core, assets)
         receipts = core._dispatch_receipts(path)
         key = core._dispatch_key(plan, row, a.dispatch)
-        is_new_reservation = not a.abandon_dispatch and a.thread is None and key not in receipts
+        is_new_reservation = (
+            not a.abandon_dispatch
+            and a.thread is None
+            and key not in receipts
+            and not core._pending_dispatch(receipts, plan, options, row["id"])
+        )
         if overlap_mode != "off" and is_new_reservation:
             for ref_key, item_ids in queries.open_item_overlaps(core._item_rows(plan), options, core._state_kind):
                 if row["id"] in item_ids:
@@ -380,7 +385,8 @@ def item_cmd(core, a):
         changes, retired, report = _item_update_fields(core, a, mode, options)
         if by_ref is not None:
             if (mode or a.item or a.new or a.dispatch is not None or a.complete_event is not None
-                    or a.apply or a.receipt or a.only is not None or a.event_file or a.snapshot
+                    or a.apply or a.receipt or a.only is not None
+                    or a.event_file is not None or a.snapshot is not None
                     or a.multi_item or a.check_plan or a.skip or a.abandon_dispatch):
                 raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID or mode flags")
             if changes:

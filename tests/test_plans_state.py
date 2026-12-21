@@ -187,6 +187,20 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         self.assertNotIn("overlap (", silent.stdout)
 
         _write_assets(self.assets, overlap="hold")
+        reconciled = _run_orch(
+            self.assets,
+            "item",
+            str(self.plan),
+            "a",
+            "--dispatch",
+            "step-other",
+            "--assets",
+            str(self.assets),
+        )
+        self.assertEqual(reconciled.returncode, 0, reconciled.stdout + reconciled.stderr)
+        self.assertNotIn("overlap (hold)", reconciled.stdout + reconciled.stderr)
+        self.assertIn("reconcile", reconciled.stdout + reconciled.stderr)
+
         abandoned = _run_orch(
             self.assets,
             "item",
@@ -205,12 +219,15 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         _write_plan(self.plan, [
             "| a | First | pending | #42 | no | | | |",
         ])
+        before = self.plan.read_bytes()
         for extra, expected_msg in (
             (["--apply"], "mode flags"),
             (["--skip", "a"], "mode flags"),
             (["--only", "a"], "mode flags"),
             (["--abandon-dispatch"], "--abandon-dispatch"),
             (["--receipt", "r1"], "mode flags"),
+            (["--event-file="], "mode flags"),
+            (["--snapshot="], "mode flags"),
         ):
             with self.subTest(extra=extra):
                 res = _run_orch(
@@ -225,6 +242,7 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
                 )
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn(expected_msg, res.stdout + res.stderr)
+                self.assertEqual(self.plan.read_bytes(), before)
 
     def test_atomic_by_ref_update_single_multi_and_missing(self) -> None:
         _write_plan(self.plan, [
