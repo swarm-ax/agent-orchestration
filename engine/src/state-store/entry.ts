@@ -41,7 +41,6 @@ export type {
   LineageGuardResult,
   LineageInference,
   PrLineageEntry,
-  RecordCertifiedBlobInput,
   RecordPrLineageInput,
 } from "./lineage.ts";
 export { claimOutboxBatch, enqueueEvidence, markOutboxDone, markOutboxFailed } from "./outbox.ts";

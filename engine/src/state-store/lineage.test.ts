@@ -512,40 +512,38 @@ void test("re-evaluating a recorded PR excludes itself before SQL LIMIT (F5)", (
 
 void test("re-recording root PR does not move reset boundary forward (F6)", (t) => {
   const { store } = openTempStore(t);
-  const files = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
-  const base = {
-    repo: "owner/repo",
-    lineageId: "lin-f6",
-    prodFiles: files,
-    prodLoc: 1200,
-    linkedIssues: [],
-  };
-  recordPrLineage(store, { ...base, prRef: "pr:1", depth: 0, closedHeadSha: "s1", nowMs: 100 });
-  recordPrLineage(store, { ...base, prRef: "pr:2", depth: 1, closedHeadSha: "s2", nowMs: 200 });
-  recordPrLineage(store, { ...base, prRef: "pr:1", depth: 0, closedHeadSha: "s1b", nowMs: 300 });
-  const inferred = inferLineage(store, {
+  const f = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+  const put = (prRef: string, depth: number, sha: string, nowMs: number) =>
+    recordPrLineage(store, {
+      repo: "owner/repo",
+      prRef,
+      lineageId: "lin-f6",
+      depth,
+      closedHeadSha: sha,
+      prodFiles: f,
+      prodLoc: 1200,
+      linkedIssues: [],
+      nowMs,
+    });
+  put("pr:1", 0, "s1", 100);
+  put("pr:2", 1, "s2", 200);
+  put("pr:1", 0, "s1b", 300);
+  const got = inferLineage(store, {
     repo: "owner/repo",
     prRef: "pr:3",
-    prodFiles: files,
+    prodFiles: f,
     prodLoc: 1200,
     linkedIssues: [],
   });
-  assert.equal(inferred.depth, 2);
-  assert.equal(inferred.parent?.prRef, "pr:2");
-  assert.deepEqual(
-    evaluateLineageGuard({
-      depth: inferred.depth,
-      prodLoc: 1200,
-      parentProdLoc: inferred.parent.prodLoc,
-    }),
-    {
-      allow: false,
-      reason: "lineage-split-required",
-      depth: 2,
-      prodLoc: 1200,
-      parentProdLoc: 1200,
-    },
-  );
+  assert.equal(got.depth, 2);
+  assert.equal(got.parent?.prRef, "pr:2");
+  assert.deepEqual(evaluateLineageGuard({ depth: 2, prodLoc: 1200, parentProdLoc: 1200 }), {
+    allow: false,
+    reason: "lineage-split-required",
+    depth: 2,
+    prodLoc: 1200,
+    parentProdLoc: 1200,
+  });
 });
 
 void test("reset boundary is detected across all candidates in winning lineageId (F7)", (t) => {
@@ -564,5 +562,39 @@ void test("reset boundary is detected across all candidates in winning lineageId
     depth: 2,
     prodLoc: 750,
     parentProdLoc: 750,
+  });
+});
+
+void test("re-recording an existing PR as simplified bumps epoch and allows successor (F8)", (t) => {
+  const { store } = openTempStore(t);
+  const f = ["a", "b"];
+  const put = (prRef: string, depth: number, prodLoc: number, nowMs: number) =>
+    recordPrLineage(store, {
+      repo: "owner/repo",
+      prRef,
+      lineageId: "lin-f8",
+      depth,
+      closedHeadSha: `s-${prRef}`,
+      prodFiles: f,
+      prodLoc,
+      linkedIssues: [],
+      nowMs,
+    });
+  put("pr:1", 0, 850, 100);
+  put("pr:2", 1, 850, 200);
+  put("pr:3", 2, 580, 300);
+  put("pr:2", 0, 350, 400);
+  const got = inferLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:4",
+    prodFiles: f,
+    prodLoc: 750,
+    linkedIssues: [],
+  });
+  assert.equal(got.depth, 1);
+  assert.equal(got.epoch, 1);
+  assert.equal(got.parent?.prRef, "pr:2");
+  assert.deepEqual(evaluateLineageGuard({ depth: 1, prodLoc: 750, parentProdLoc: 350 }), {
+    allow: true,
   });
 });

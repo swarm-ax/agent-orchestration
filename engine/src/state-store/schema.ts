@@ -88,6 +88,7 @@ CREATE TABLE IF NOT EXISTS pr_lineage(
   pr_ref TEXT NOT NULL,
   lineage_id TEXT NOT NULL,
   depth INTEGER NOT NULL CHECK(depth >= 0),
+  epoch INTEGER NOT NULL DEFAULT 0 CHECK(epoch >= 0),
   closed_head_sha TEXT NOT NULL,
   prod_files_json TEXT NOT NULL,
   prod_loc INTEGER NOT NULL CHECK(prod_loc >= 0),

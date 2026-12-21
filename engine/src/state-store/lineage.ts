@@ -10,19 +10,20 @@ import {
   type StateStore,
 } from "./store.ts";
 
-const JACCARD_MATCH_THRESHOLD = 0.6;
-const ISSUE_JACCARD_MATCH_THRESHOLD = 0.4;
-const SIMPLIFICATION_LOC_RATIO = 0.65;
-const MONOLITH_LOC_THRESHOLD = 600;
-const MONOLITH_RATIO_THRESHOLD = 0.5;
+const MATCH_JACCARD = 0.6;
+const ISSUE_JACCARD = 0.4;
+const SIMPLIFY_RATIO = 0.65;
+const MONOLITH_LOC = 600;
+const MONOLITH_RATIO = 0.5;
 const MIN_BLOCKED_DEPTH = 2;
-const DEFAULT_LINEAGE_CANDIDATE_LIMIT = 200;
+const DEFAULT_LIMIT = 200;
 
 export type PrLineageEntry = {
   readonly repo: string;
   readonly prRef: string;
   readonly lineageId: string;
   readonly depth: number;
+  readonly epoch: number;
   readonly closedHeadSha: string;
   readonly prodFiles: readonly string[];
   readonly prodLoc: number;
@@ -31,7 +32,8 @@ export type PrLineageEntry = {
   readonly updatedAtMs: number;
 };
 
-export type RecordPrLineageInput = Omit<PrLineageEntry, "createdAtMs" | "updatedAtMs"> & {
+export type RecordPrLineageInput = Omit<PrLineageEntry, "createdAtMs" | "updatedAtMs" | "epoch"> & {
+  readonly epoch?: number;
   readonly nowMs: number;
 };
 
@@ -48,6 +50,7 @@ export type InferLineageInput = {
 export type LineageInference = {
   readonly lineageId: string;
   readonly depth: number;
+  readonly epoch: number;
   readonly parent?: PrLineageEntry;
   readonly similarity: number;
   readonly sharedIssues: readonly string[];
@@ -79,8 +82,6 @@ export type CertifiedBlob = {
   readonly verifiedHeadSha: string;
   readonly createdAtMs: number;
 };
-
-export type RecordCertifiedBlobInput = CertifiedBlob;
 
 export type FindCertifiedBlobInput = Omit<CertifiedBlob, "verifiedHeadSha" | "createdAtMs">;
 
@@ -121,6 +122,7 @@ function toPrLineageEntry(row: Record<string, SQLOutputValue>): PrLineageEntry {
     prRef: readText(row.pr_ref, "pr_ref"),
     lineageId: readText(row.lineage_id, "lineage_id"),
     depth: readCount(row.depth, "depth"),
+    epoch: readCount(row.epoch, "epoch"),
     closedHeadSha: readText(row.closed_head_sha, "closed_head_sha"),
     prodFiles: parseStringArrayJson(row.prod_files_json, "prod_files_json"),
     prodLoc: readCount(row.prod_loc, "prod_loc"),
@@ -164,27 +166,42 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const nowMs = assertNonNegativeInt(input.nowMs, "nowMs");
+  const requestedEpoch =
+    input.epoch === undefined ? undefined : assertNonNegativeInt(input.epoch, "epoch");
 
   return store.tx((db) => {
-    db.prepare(`
-      INSERT INTO pr_lineage(
-        repo, pr_ref, lineage_id, depth, closed_head_sha, prod_files_json,
+    const existing = db
+      .prepare("SELECT depth, epoch FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
+      .get(repo, prRef);
+    const maxRow = db
+      .prepare("SELECT MAX(epoch) AS max_epoch FROM pr_lineage WHERE repo = ? AND lineage_id = ?")
+      .get(repo, lineageId);
+    const hasLineage = maxRow?.max_epoch !== null && maxRow?.max_epoch !== undefined;
+    const maxEpoch = hasLineage ? readCount(maxRow.max_epoch, "max_epoch") : 0;
+    let epoch = requestedEpoch ?? 0;
+    if (existing !== undefined) {
+      const prevDepth = readCount(existing.depth, "depth");
+      const prevEpoch = readCount(existing.epoch, "epoch");
+      epoch =
+        prevDepth > 0 && depth === 0 ? Math.max(maxEpoch + 1, epoch) : Math.max(prevEpoch, epoch);
+    } else if (hasLineage && requestedEpoch === undefined) {
+      epoch = depth === 0 ? maxEpoch + 1 : maxEpoch;
+    }
+
+    db.prepare(`INSERT INTO pr_lineage(
+        repo, pr_ref, lineage_id, depth, epoch, closed_head_sha, prod_files_json,
         prod_loc, linked_issues_json, created_at_ms, updated_at_ms
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(repo, pr_ref) DO UPDATE SET
-        lineage_id = excluded.lineage_id,
-        depth = excluded.depth,
-        closed_head_sha = excluded.closed_head_sha,
-        prod_files_json = excluded.prod_files_json,
-        prod_loc = excluded.prod_loc,
-        linked_issues_json = excluded.linked_issues_json,
-        updated_at_ms = MAX(pr_lineage.updated_at_ms, excluded.updated_at_ms)
-    `).run(
+        lineage_id=excluded.lineage_id, depth=excluded.depth, epoch=excluded.epoch,
+        closed_head_sha=excluded.closed_head_sha, prod_files_json=excluded.prod_files_json,
+        prod_loc=excluded.prod_loc, linked_issues_json=excluded.linked_issues_json,
+        updated_at_ms=MAX(pr_lineage.updated_at_ms, excluded.updated_at_ms)`).run(
       repo,
       prRef,
       lineageId,
       depth,
+      epoch,
       closedHeadSha,
       JSON.stringify(prodFiles),
       prodLoc,
@@ -245,21 +262,20 @@ function selectEpochParent(
   matches: readonly { readonly entry: PrLineageEntry }[],
   winningId: string,
   fallback: PrLineageEntry,
-): PrLineageEntry {
-  let latestReset: PrLineageEntry | undefined;
+): { readonly parent: PrLineageEntry; readonly epoch: number } {
+  let currentEpoch = -1;
+  let epochFallback = fallback;
   for (const entry of candidates) {
-    if (entry.lineageId !== winningId || entry.depth !== 0) continue;
-    if (latestReset === undefined || entry.createdAtMs > latestReset.createdAtMs)
-      latestReset = entry;
+    if (entry.lineageId === winningId && entry.epoch > currentEpoch) {
+      currentEpoch = entry.epoch;
+      epochFallback = entry;
+    }
   }
+  const epoch = Math.max(0, currentEpoch);
   const epochMatches = matches.filter(
-    ({ entry }) =>
-      entry.lineageId === winningId &&
-      (latestReset === undefined ||
-        entry.createdAtMs > latestReset.createdAtMs ||
-        (entry.createdAtMs === latestReset.createdAtMs && entry.depth >= latestReset.depth)),
+    ({ entry }) => entry.lineageId === winningId && entry.epoch === epoch,
   );
-  let parent = epochMatches[0]?.entry ?? latestReset ?? fallback;
+  let parent = epochMatches[0]?.entry ?? epochFallback;
   for (const { entry } of epochMatches) {
     if (
       entry.depth > parent.depth ||
@@ -267,7 +283,7 @@ function selectEpochParent(
     )
       parent = entry;
   }
-  return parent;
+  return { parent, epoch };
 }
 
 export function inferLineage(store: StateReader, input: InferLineageInput): LineageInference {
@@ -277,8 +293,7 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const sinceMs = assertNonNegativeInt(input.sinceMs ?? 0, "sinceMs");
-  const limit = assertPositiveInt(input.limit ?? DEFAULT_LINEAGE_CANDIDATE_LIMIT, "limit");
-
+  const limit = assertPositiveInt(input.limit ?? DEFAULT_LIMIT, "limit");
   const candidates = listRecentPrLineage(store, repo, sinceMs, limit, prRef);
   type Match = {
     readonly entry: PrLineageEntry;
@@ -287,36 +302,32 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   };
   const matches: Match[] = [];
   let best: Match | undefined;
-
   for (const entry of candidates) {
     const similarity = jaccardSimilarity(prodFiles, entry.prodFiles);
     const sharedIssues = findSharedIssues(linkedIssues, entry.linkedIssues);
-    if (
-      similarity >= JACCARD_MATCH_THRESHOLD ||
-      (sharedIssues.length > 0 && similarity >= ISSUE_JACCARD_MATCH_THRESHOLD)
-    ) {
+    if (similarity >= MATCH_JACCARD || (sharedIssues.length > 0 && similarity >= ISSUE_JACCARD)) {
       const match: Match = { entry, similarity, sharedIssues };
       matches.push(match);
       if (best === undefined || similarity > best.similarity) best = match;
     }
   }
-
   if (best === undefined) {
     return {
       lineageId: `${repo}#${prRef}`,
       depth: 0,
+      epoch: 0,
       similarity: 0,
       sharedIssues: [],
       resetBySimplification: false,
     };
   }
-
   const winningId = best.entry.lineageId;
-  const parent = selectEpochParent(candidates, matches, winningId, best.entry);
-  const resetBySimplification = prodLoc <= SIMPLIFICATION_LOC_RATIO * parent.prodLoc;
+  const { parent, epoch } = selectEpochParent(candidates, matches, winningId, best.entry);
+  const resetBySimplification = prodLoc <= SIMPLIFY_RATIO * parent.prodLoc;
   return {
     lineageId: winningId,
     depth: resetBySimplification ? 0 : parent.depth + 1,
+    epoch: resetBySimplification ? epoch + 1 : epoch,
     parent,
     similarity: best.similarity,
     sharedIssues: best.sharedIssues,
@@ -329,69 +340,57 @@ export function evaluateLineageGuard(input: LineageGuardInput): LineageGuardResu
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   if (input.parentProdLoc === undefined) return { allow: true };
   const parentProdLoc = assertNonNegativeInt(input.parentProdLoc, "parentProdLoc");
-
-  if (
-    depth >= MIN_BLOCKED_DEPTH &&
-    prodLoc > MONOLITH_LOC_THRESHOLD &&
-    prodLoc > MONOLITH_RATIO_THRESHOLD * parentProdLoc
-  ) {
-    return {
-      allow: false,
-      reason: "lineage-split-required",
-      depth,
-      prodLoc,
-      parentProdLoc,
-    };
-  }
-  return { allow: true };
+  return depth >= MIN_BLOCKED_DEPTH &&
+    prodLoc > MONOLITH_LOC &&
+    prodLoc > MONOLITH_RATIO * parentProdLoc
+    ? { allow: false, reason: "lineage-split-required", depth, prodLoc, parentProdLoc }
+    : { allow: true };
 }
 
-export function recordCertifiedBlob(
-  store: StateStore,
-  input: RecordCertifiedBlobInput,
-): CertifiedBlob {
-  const repo = assertNonEmptyText(input.repo, "repo");
-  const prRef = assertNonEmptyText(input.prRef, "prRef");
-  const path = assertNonEmptyText(input.path, "path");
-  const blobSha = assertNonEmptyText(input.blobSha, "blobSha");
-  const depsFingerprint = assertNonEmptyText(input.depsFingerprint, "depsFingerprint");
+function assertBlobInput(input: FindCertifiedBlobInput): FindCertifiedBlobInput {
+  return {
+    repo: assertNonEmptyText(input.repo, "repo"),
+    prRef: assertNonEmptyText(input.prRef, "prRef"),
+    path: assertNonEmptyText(input.path, "path"),
+    blobSha: assertNonEmptyText(input.blobSha, "blobSha"),
+    depsFingerprint: assertNonEmptyText(input.depsFingerprint, "depsFingerprint"),
+  };
+}
+
+export function recordCertifiedBlob(store: StateStore, input: CertifiedBlob): CertifiedBlob {
+  const key = assertBlobInput(input);
   const verifiedHeadSha = assertNonEmptyText(input.verifiedHeadSha, "verifiedHeadSha");
   const createdAtMs = assertNonNegativeInt(input.createdAtMs, "createdAtMs");
-
   store.tx((db) => {
-    db.prepare(`
-      INSERT INTO certified_blobs(
+    db.prepare(`INSERT INTO certified_blobs(
         repo, pr_ref, path, blob_sha, deps_fingerprint, verified_head_sha, created_at_ms
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(repo, pr_ref, path) DO UPDATE SET
-        blob_sha = excluded.blob_sha,
-        deps_fingerprint = excluded.deps_fingerprint,
-        verified_head_sha = excluded.verified_head_sha,
-        created_at_ms = excluded.created_at_ms
-    `).run(repo, prRef, path, blobSha, depsFingerprint, verifiedHeadSha, createdAtMs);
+        blob_sha=excluded.blob_sha, deps_fingerprint=excluded.deps_fingerprint,
+        verified_head_sha=excluded.verified_head_sha, created_at_ms=excluded.created_at_ms`).run(
+      key.repo,
+      key.prRef,
+      key.path,
+      key.blobSha,
+      key.depsFingerprint,
+      verifiedHeadSha,
+      createdAtMs,
+    );
   });
-
-  return { repo, prRef, path, blobSha, depsFingerprint, verifiedHeadSha, createdAtMs };
+  return { ...key, verifiedHeadSha, createdAtMs };
 }
 
 export function findCertifiedBlob(
   store: StateReader,
   input: FindCertifiedBlobInput,
 ): CertifiedBlob | undefined {
-  const repo = assertNonEmptyText(input.repo, "repo");
-  const prRef = assertNonEmptyText(input.prRef, "prRef");
-  const path = assertNonEmptyText(input.path, "path");
-  const blobSha = assertNonEmptyText(input.blobSha, "blobSha");
-  const depsFingerprint = assertNonEmptyText(input.depsFingerprint, "depsFingerprint");
-
+  const key = assertBlobInput(input);
   return store.read((db) => {
     const row = db
       .prepare(
-        `SELECT * FROM certified_blobs
-         WHERE repo = ? AND pr_ref = ? AND path = ? AND blob_sha = ? AND deps_fingerprint = ?`,
+        "SELECT * FROM certified_blobs WHERE repo=? AND pr_ref=? AND path=? AND blob_sha=? AND deps_fingerprint=?",
       )
-      .get(repo, prRef, path, blobSha, depsFingerprint);
+      .get(key.repo, key.prRef, key.path, key.blobSha, key.depsFingerprint);
     return row === undefined ? undefined : toCertifiedBlob(row);
   });
 }
