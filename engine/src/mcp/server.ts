@@ -63,7 +63,7 @@ export function createHandler(
   options: ServerOptions,
 ): (line: string) => Promise<string | undefined> {
   const info = { name: "orch", version: options.version };
-  const capabilities = { tools: {}, resources: {} };
+  const capabilities = { tools: { listChanged: true }, resources: {} };
 
   async function route(method: string, params: unknown): Promise<object> {
     const asked = record(params) ? params.protocolVersion : undefined;

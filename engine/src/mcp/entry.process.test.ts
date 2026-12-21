@@ -157,3 +157,15 @@ await test("a guide is read through the tool and describe works against real Pyt
     (board.options as { flags: string[] }[]).some((option) => option.flags.includes("--limit")),
   );
 });
+
+await test("orch mcp starts the same server from the CLI", () => {
+  const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+  const run = spawnSync(process.execPath, [cli, "mcp"], {
+    input: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n',
+    encoding: "utf8",
+    cwd: repository,
+    env: { ...process.env, AO_NO_DAEMON: "1" },
+  });
+  assert.equal(run.status, 0);
+  assert.deepEqual(JSON.parse(run.stdout), { jsonrpc: "2.0", id: 1, result: {} });
+});

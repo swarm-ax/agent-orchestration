@@ -1,0 +1,45 @@
+import { record } from "../contracts.ts";
+import type { Send } from "./tools.ts";
+
+export interface DaemonLink {
+  enabled: () => Promise<boolean>;
+  keyed: (request: unknown) => boolean;
+  remote: (raw: string) => Promise<string | undefined>;
+}
+
+async function liveLink(): Promise<DaemonLink> {
+  const { settings, keyed } = await import("../daemon-rpc.ts");
+  return {
+    enabled: async () => (await settings()).enabled,
+    keyed,
+    remote: async (raw) => {
+      const { remote } = await import("../daemon-checkout.ts");
+      return remote(raw);
+    },
+  };
+}
+
+function parse(reply: string): object | undefined {
+  try {
+    const parsed: unknown = JSON.parse(reply);
+    return record(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function daemonSend(fallback: Send, link: () => Promise<DaemonLink> = liveLink): Send {
+  let ready: Promise<DaemonLink | undefined> | undefined;
+  const open = (): Promise<DaemonLink | undefined> =>
+    (ready ??= link().then(async (found) => ((await found.enabled()) ? found : undefined)));
+  return async (request) => {
+    const found = await open().catch(() => undefined);
+    const safe = record(request) && (request.method === "query" || found?.keyed(request) === true);
+    if (found !== undefined && safe) {
+      const reply = await found.remote(JSON.stringify(request)).catch(() => undefined);
+      const parsed = reply === undefined ? undefined : parse(reply);
+      if (parsed !== undefined) return parsed;
+    }
+    return fallback(request);
+  };
+}

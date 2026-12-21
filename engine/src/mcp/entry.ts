@@ -3,8 +3,10 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
+import { daemonSend } from "./daemon.ts";
 import { pythonSend } from "./proxy.ts";
 import { createHandler, serveStdio } from "./server.ts";
+import { freshHandler, guardSkew } from "./skew.ts";
 
 const limits = {
   AO_MCP_BYTE_BUDGET: { fallback: 16_384, min: 1024, max: 1_048_576 },
@@ -30,17 +32,33 @@ function skillVersion(): string {
   return readFileSync(skill, "utf8").split('version: "')[1]?.split('"')[0] ?? "unknown";
 }
 
+function installedVersion(started: string): string {
+  try {
+    return skillVersion();
+  } catch {
+    return started;
+  }
+}
+
 export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   try {
     const enabled = env.AO_MCP !== "0";
     if (!enabled) console.error("action: AO_MCP=0 serves no tools; unset it or use the orch CLI");
-    const handle = createHandler({
-      send: pythonSend(setting(env, "AO_MCP_CALL_TIMEOUT_MS")),
-      version: skillVersion(),
+    const timeout = setting(env, "AO_MCP_CALL_TIMEOUT_MS");
+    const started = skillVersion();
+    const served = createHandler({
+      send: daemonSend(pythonSend(timeout)),
+      version: started,
       enabled,
       byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
       outputDir: outputDirectory(env),
     });
+    const handle = guardSkew(
+      served,
+      () => installedVersion(started),
+      started,
+      freshHandler(timeout + 5000),
+    );
     await serveStdio(handle, process.stdin, process.stdout);
     return 0;
   } catch (error) {
