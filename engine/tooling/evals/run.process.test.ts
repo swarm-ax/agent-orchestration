@@ -67,3 +67,12 @@ await test("a timeout kills the adapter's descendants too", async () => {
   }
   assert.equal(alive, false);
 });
+
+await test("a record with a malformed call or a missing binary is rejected with an action line", async () => {
+  const command = script("console.log(JSON.stringify({calls:[null]}))");
+  await assert.rejects(processAgent(command, 5000)(request), action);
+  await assert.rejects(
+    processAgent(["/nonexistent-adapter-binary"], 5000)(request),
+    (error: unknown) => action(error) && String(error).includes("could not start"),
+  );
+});

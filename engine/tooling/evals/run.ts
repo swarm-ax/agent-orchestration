@@ -40,7 +40,11 @@ const quiet = 200;
 function parseRecord(output: string): Answer | undefined {
   try {
     const parsed: unknown = JSON.parse(output);
-    return record(parsed) && Array.isArray(parsed.calls)
+    return record(parsed) &&
+      Array.isArray(parsed.calls) &&
+      parsed.calls.every(
+        (call: unknown) => record(call) && (call.kind === "cli" || call.kind === "mcp"),
+      )
       ? (parsed as unknown as Answer)
       : undefined;
   } catch {
@@ -77,6 +81,8 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         throw new Error(
           "action: the agent command timed out; raise --timeout-ms or check the adapter",
         );
+      if (exit.error !== null)
+        throw new Error(`action: the agent command could not start (${exit.error}); check --agent`);
       const answer = exit.code === 0 ? parseRecord(output) : undefined;
       if (answer === undefined)
         throw new Error(

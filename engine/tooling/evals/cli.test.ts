@@ -127,3 +127,22 @@ await test("an unwritable --out directory exits 2 before any trial is reserved",
   assert.equal(await main(["--out", join(dir, "missing/report.json")], io), 2);
   assert.throws(() => readFileSync(join(dir, "agent-orchestration/evals/budget.json"), "utf8"));
 });
+
+await test("bad syntax, splits and report targets exit 2 before any reservation", async () => {
+  const { dir } = rig();
+  const budget = join(dir, "agent-orchestration/evals/budget.json");
+  const cases = [["--bogus"], ["--k"], ["--split", "heldout"], ["--out", dir], ["--out", budget]];
+  for (const args of cases) {
+    const fresh = rig(solving());
+    const target =
+      args[0] === "--out" && args[1] === budget
+        ? join(fresh.dir, "agent-orchestration/evals/budget.json")
+        : args[1];
+    const final =
+      args[0] === "--out" ? ["--out", args[1] === dir ? fresh.dir : (target ?? "")] : args;
+    assert.equal(await main(final, fresh.io), 2);
+    assert.throws(() =>
+      readFileSync(join(fresh.dir, "agent-orchestration/evals/budget.json"), "utf8"),
+    );
+  }
+});

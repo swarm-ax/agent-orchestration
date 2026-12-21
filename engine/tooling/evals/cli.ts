@@ -1,5 +1,5 @@
-import { accessSync, constants, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { accessSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -78,16 +78,53 @@ function loadBaseline(path: string, k: number, modes: Mode[]): Report {
   return report;
 }
 
+function options(argv: string[]) {
+  try {
+    return parseArgs({
+      args: argv,
+      options: {
+        mode: { type: "string", default: "both" },
+        k: { type: "string", default: "3" },
+        split: { type: "string", default: "held-out" },
+        model: { type: "string" },
+        out: { type: "string" },
+        baseline: { type: "string" },
+        agent: { type: "string" },
+        "timeout-ms": { type: "string", default: "600000" },
+      },
+    }).values;
+  } catch (error) {
+    return `action: ${error instanceof Error ? error.message : String(error)}; see evals/README.md for the options`;
+  }
+}
+
+function outFault(out: string, budget: string): string | undefined {
+  try {
+    if (
+      resolve(out) === resolve(budget) ||
+      statSync(out, { throwIfNoEntry: false })?.isDirectory() === true
+    )
+      return `action: pass a new report file path to --out, not ${out}`;
+    accessSync(dirname(out), constants.W_OK);
+    return undefined;
+  } catch {
+    return `action: create the directory of --out ${out} and make it writable`;
+  }
+}
+
 function validated(
   rawK: string,
   asked: string,
   rawTimeout: string,
+  split: string,
 ): { k: number; modes: Mode[]; timeout: number } | string {
   const k = Number(rawK);
   const modes: Mode[] | undefined =
     asked === "both" ? ["cli", "mcp"] : asked === "cli" || asked === "mcp" ? [asked] : undefined;
   if (!Number.isSafeInteger(k) || k < 1 || modes === undefined)
     return "action: pass --k as a positive integer and --mode as cli, mcp or both";
+  if (split !== "held-out" && split !== "dev" && split !== "all")
+    return "action: pass --split as held-out, dev or all";
   const timeout = Number(rawTimeout);
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > maxTimeout)
     return `action: pass --timeout-ms as an integer from 1 to ${maxTimeout}`;
@@ -95,20 +132,12 @@ function validated(
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
-  const { values } = parseArgs({
-    args: argv,
-    options: {
-      mode: { type: "string", default: "both" },
-      k: { type: "string", default: "3" },
-      split: { type: "string", default: "held-out" },
-      model: { type: "string" },
-      out: { type: "string" },
-      baseline: { type: "string" },
-      agent: { type: "string" },
-      "timeout-ms": { type: "string", default: "600000" },
-    },
-  });
-  const limits = validated(values.k, values.mode, values["timeout-ms"]);
+  const values = options(argv);
+  if (typeof values === "string") {
+    console.error(values);
+    return 2;
+  }
+  const limits = validated(values.k, values.mode, values["timeout-ms"], values.split);
   if (typeof limits === "string") {
     console.error(limits);
     return 2;
@@ -121,10 +150,9 @@ export async function main(argv: string[], io: Io): Promise<number> {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
   }
-  try {
-    if (values.out !== undefined) accessSync(dirname(values.out), constants.W_OK);
-  } catch {
-    console.error(`action: create the directory of --out ${values.out ?? ""} and make it writable`);
+  const unusable = values.out === undefined ? undefined : outFault(values.out, budgetFile(io.env));
+  if (unusable !== undefined) {
+    console.error(unusable);
     return 2;
   }
   const command = (values.agent ?? io.env.AO_EVALS_AGENT ?? "")
