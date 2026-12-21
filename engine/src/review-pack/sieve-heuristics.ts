@@ -152,7 +152,7 @@ function commentStartStep(text: string, offset: number, state: StripState): Step
   }
   if (!state.isHash && text.startsWith("/*", offset)) {
     state.delimiter.active = "*/";
-    return { step: 2 };
+    return { step: 2, emit: " " };
   }
   return undefined;
 }

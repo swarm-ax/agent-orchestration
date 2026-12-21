@@ -219,6 +219,21 @@ void test("debugFindings skips generated files and uses multi-language comments 
     ],
   });
   assert.deepEqual(result.blockers, []);
+
+  const boundaryPreserved = runReviewSieve({
+    ...scope,
+    files: [
+      changed("db/query.sql", added(1, "select/* explanation */breakpoint();")),
+      changed("src/lib.rs", added(1, "return/* explanation */breakpoint();")),
+    ],
+  });
+  assert.deepEqual(
+    boundaryPreserved.blockers.map(({ file, rule }) => ({ file, rule })),
+    [
+      { file: "db/query.sql", rule: "debug-leftover" },
+      { file: "src/lib.rs", rule: "debug-leftover" },
+    ],
+  );
 });
 
 void test("sizeBudgetLoc: 0 disables size-budget and rejects invalid values (P3-1)", () => {
