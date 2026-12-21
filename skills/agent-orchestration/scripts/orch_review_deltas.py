@@ -330,7 +330,7 @@ def _intermediate_delta_ranges(core, repo_dir, rows, base, start, end):
 class _DeltaEvidence:
     """Index review rows and cache each Git span for one evidence walk."""
 
-    def __init__(self, core, repo_dir, rows, options, errors, qualifies_fix=None):
+    def __init__(self, core, repo_dir, rows, options, errors, qualifies_fix=None, *, verified_fixes=()):
         self.core = core
         self.repo_dir = repo_dir
         self.options = options
@@ -350,6 +350,7 @@ class _DeltaEvidence:
         self.reviewed_merges = {}
         self.preserved_spans = {}
         self.qualifies_fix = qualifies_fix
+        self.verified_fixes = frozenset(verified_fixes)
         for n, row in rows:
             self._index(n, row, n not in errors)
 
@@ -387,12 +388,14 @@ class _DeltaEvidence:
             self.intermediate[key] = [(head, findings[head]) for head in heads]
         return {(base, head) for head, n in self.intermediate[key] if before is None or n < before}
 
-    def qualifies(self, n, row, *, enclosing=None):
-        key = n, enclosing
+    def qualifies(self, n, row, *, enclosing=None, optional=False):
+        key = n, enclosing, optional
         if key not in self.qualification:
             self.qualification[key] = bool(
                 self.qualifies_fix and not row.get("_implementer_run")
-                and self.qualifies_fix(row, [prior for m, prior in self.verified if m <= n], enclosing=enclosing)
+                and (id(row) in self.verified_fixes
+                     or self.qualifies_fix(row, [prior for m, prior in self.verified if m <= n],
+                                           enclosing=enclosing, optional=optional))
             )
         return self.qualification[key]
 
@@ -443,16 +446,18 @@ class _DeltaEvidence:
 
 
 def _contained_fix_qualifier(core, catalog, author_for, allow_same_family, author_runs=(), *, required=True):
-    def qualifies(row, reviewed, *, enclosing=None):
-        if core._runs.key(row.get("run_id")) in author_runs:
+    def qualifies(row, reviewed, *, enclosing=None, verified_fixes=(), optional=False):
+        if core._runs.key(row.get("run_id")) in author_runs or row.get("role") == "implementer":
             return False
-        examined = row["base"], row["head"]
+        examined = row.get("base"), row.get("head")
+        if not all(isinstance(sha, str) and sha for sha in examined):
+            return False
         author = author_for(*examined)
         # A contained review may have no scope of its own. Use the enclosing
         # implementation receipt only for findings in that verified range.
         if not author and enclosing and examined != enclosing:
             author = author_for(*enclosing)
-        if enclosing and not required and not author:
+        if (enclosing or optional) and not required and not author:
             # As in _landing_receipt, an unscoped optional review needs no identity receipt.
             return True
         if row.get("role") != "reviewer":
@@ -463,6 +468,7 @@ def _contained_fix_qualifier(core, catalog, author_for, allow_same_family, autho
             return False
         return core._qualifying_review(
             reviewed, (row,), models, author, family, verified_transitions=True,
+            verified_fixes=verified_fixes,
             same_family_range=examined if allow_same_family is None or allow_same_family(family) else None,
         )
 
@@ -491,6 +497,8 @@ def _delta_review_requirements(core, rows, n, row, options, rebase_errors, *, re
                  for prior in history if prior.get("delta_from"))
     resolved = {run for prior in history if prior.get("resolves")
                 and core._review_outcome(prior, earlier[id(prior)], options) in ("clean", "nonblocking")
+                and (evidence.qualifies_fix is None
+                     or evidence.qualifies(earlier[id(prior)], prior, optional=True))
                 for run in prior["resolves"]}
     nested = set()
     for before, span_base, start, end in spans:
