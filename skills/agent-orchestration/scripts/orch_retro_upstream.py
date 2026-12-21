@@ -4,6 +4,7 @@ import json
 import re
 import secrets
 import subprocess
+from datetime import timedelta, timezone
 from pathlib import Path
 
 
@@ -145,22 +146,63 @@ def _check_consumer_refs(core, path, tracking, target, title, body, aliases):
                                  "then retry the same retro-check command")
 
 
-def _find_or_create(core, target, title, body, marker):
+def _signatures(core, text):
+    valid = core._sibling_module("orch_friction_signal").valid_signature
+    return {value for value in core._sibling_module("orch_item_refs")._SIGNATURE_MARKER.findall(text) if valid(value)}
+
+
+def _setting(core, value, default):
+    return value if core._POSITIVE_INT(value) else default
+
+
+def _closed_duplicate(core, ap, target, signatures, now, days):
+    """Return the newest cached closed issue URL with one of the signatures inside the window."""
+    forge = core._sibling_module("orch_item_refs")
+    found = None
+    for repo, entries in forge._read_forge_cache(core, forge._forge_cache_path(ap)).items():
+        if core._forge_repo(repo) != target:
+            continue
+        for number, entry in core._map(entries).items():
+            entry = core._map(entry)
+            closed = core._ts({"ts": entry.get("closed_at")}, require_offset=True)
+            if (entry.get("state") == "closed" and not entry.get("signature_unverified") and closed
+                    and now - timedelta(days=days) <= closed <= now
+                    and isinstance(entry.get("signatures"), list) and signatures.intersection(entry["signatures"])
+                    and (not found or closed > found[0])):
+                found = closed, _issue_url(target, number)
+    return found[1] if found else None
+
+
+def _created_today(core, path, target, now):
+    day, prefix = now.astimezone(timezone.utc).date(), _issue_url(target, "")
+    return sum(1 for _, row in core._ledger.backend(path).iter_entries(strict=True)
+               if row.get("event") == "retro-upstream" and row.get("created") is True
+               and isinstance(row.get("issue"), str) and row["issue"].startswith(prefix)
+               and (stamp := core._ts(row)) and stamp.astimezone(timezone.utc).date() == day)
+
+
+def _find_or_create(core, target, title, body, marker, guard):
+    """Return (issue number, created); guard(signatures) raises ValueError to hold a new filing."""
     source = f"<!-- retro-tracking: {marker} -->"
     resource = f"repos/{target}/issues"
-    candidate = None
+    signatures = _signatures(core, body)
+    candidate = by_signature = None
     for issue in _pages(resource + "?state=open&per_page=100"):
         if "pull_request" in issue:
             continue
-        if source in (issue.get("body") or ""):
-            return issue["number"]
+        text = issue.get("body") or ""
+        if source in text:
+            return issue["number"], False
+        if by_signature is None and signatures & _signatures(core, text):
+            by_signature = issue["number"]
         if (issue.get("title") or "").strip().casefold() == title.casefold():
             candidate = issue["number"]
-    if candidate is not None:
-        return candidate
+    if (adopted := by_signature or candidate) is not None:
+        return adopted, False
     content = f"{body}\n\n{source}"
     _check_private_terms(core, title, content)
-    return _upstream_github("-X", "POST", resource, body={"title": title, "body": content, "labels": ["retro-finding"]})["number"]
+    guard(signatures)
+    return _upstream_github("-X", "POST", resource, body={"title": title, "body": content, "labels": ["retro-finding"]})["number"], True
 
 
 def _link_tracking(tracking, number, upstream_url):
@@ -208,7 +250,7 @@ def _tracking_marker(core, path, row, target):
     return marker
 
 
-def route(core, a, repo, path, now, approved, aliases, events, marker):
+def route(core, a, repo, path, now, approved, aliases, events, marker, assets, ap):
     try:
         target = core._forge_repo(a.target_repo)
         if not target:
@@ -237,6 +279,7 @@ def route(core, a, repo, path, now, approved, aliases, events, marker):
             raise ValueError("apply the retro:upstream label to the local tracking issue")
         row = {"event": "retro-upstream", "ts": now.isoformat(timespec="seconds"), "repo": repo,
                "claim": marker["claim"], "ref": tracking_url}
+        created = False
         if a.upstream_issue:
             issue_repo, issue_number = _issue(core, a.upstream_issue)
             if issue_repo != target or "pull_request" in _upstream_github(f"repos/{target}/issues/{issue_number}"):
@@ -244,10 +287,20 @@ def route(core, a, repo, path, now, approved, aliases, events, marker):
         else:
             title, body = _upstream_draft(target, a.issue_body)
             _check_consumer_refs(core, path, tracking, target, title, body, aliases)
-            issue_number = _find_or_create(core, target, title, body, _tracking_marker(core, path, row, target))
+            days = _setting(core, core._preference(assets, "retro.closed_dedup_days"), 30)
+            cap = _setting(core, core._preference(assets, "retro.upstream_new_cap_per_day"), 5)
+
+            def guard(signatures):
+                if closed := _closed_duplicate(core, ap, target, signatures, now, days):
+                    raise ValueError(f"{closed} closed within {days} days with this signature; verify or reopen it, "
+                                     "or rerun with --upstream-issue URL if the finding is distinct")
+                if _created_today(core, path, target, now) >= cap:
+                    raise ValueError(f"{target} reached {cap}/day new upstream issues on {now.astimezone(timezone.utc).date()} UTC; "
+                                     "rerun with --upstream-issue URL to adopt an existing issue, or retry after 00:00 UTC")
+            issue_number, created = _find_or_create(core, target, title, body, _tracking_marker(core, path, row, target), guard)
         upstream_url = _issue_url(target, issue_number)
         _link_tracking(tracking, number, upstream_url)
-        core._append_ledger(path, {**row, "issue": upstream_url}, dedup_keys=("event", "repo", "claim", "ref", "issue"))
+        core._append_ledger(path, {**row, "issue": upstream_url, "created": created}, dedup_keys=("event", "repo", "claim", "ref", "issue"))
     except (OSError, subprocess.SubprocessError, KeyError, AttributeError, TypeError, UnicodeError, json.JSONDecodeError):
         core._action("check GitHub authentication, issue and comment permissions, and ledger access; retry the same retro-check command")
         return 1

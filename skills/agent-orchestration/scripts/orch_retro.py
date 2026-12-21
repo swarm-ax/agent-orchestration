@@ -537,7 +537,7 @@ def _retro_mode_valid(core, a, *, dispatch, issue):
     return True
 
 
-def _retro_route(core, a, repo, path, now, approved, aliases):
+def _retro_route(core, a, repo, path, now, approved, aliases, assets, ap):
     try:
         with _retro_lock(core, path):
             marker, _, _, _ = _retro_state(core, path, repo)
@@ -545,7 +545,7 @@ def _retro_route(core, a, repo, path, now, approved, aliases):
                 core._action("pass the active retro's --claim before routing upstream")
                 return 1
             events = _retro_events(core, path, repo)
-            return core._sibling_module("orch_retro_upstream").route(core, a, repo, path, now, approved, aliases, events, marker)
+            return core._sibling_module("orch_retro_upstream").route(core, a, repo, path, now, approved, aliases, events, marker, assets, ap)
     except (OSError, UnicodeError):
         core._action("restore access to the retro ledger and rerun retro-check")
         return 1
@@ -585,7 +585,7 @@ def retro_check_cmd(core, a):
     upstream = core._sibling_module("orch_retro_upstream")
     approved = upstream.configured_repos(core, assets)
     if core._opt_str(a, "upstream") is not None:
-        return _retro_route(core, a, repo, ledger_path, now, approved, aliases)
+        return _retro_route(core, a, repo, ledger_path, now, approved, aliases, assets, ap)
     routes = upstream.component_routes(core, approved, aliases)
     try:
         if dispatch or filing:

@@ -587,6 +587,8 @@ def _process_preference_errors(core, assets):
          "list of owner/repo names"),
         ("retro.reservation_hours", core._preference(assets, "retro.reservation_hours"), retro["reservation_hours"], "positive integer up to 2147483647"),
         ("retro.max_groups_per_day", core._preference(assets, "retro.max_groups_per_day"), retro["max_groups_per_day"], "positive integer"),
+        ("retro.closed_dedup_days", core._preference(assets, "retro.closed_dedup_days"), core._POSITIVE_INT, "positive integer"),
+        ("retro.upstream_new_cap_per_day", core._preference(assets, "retro.upstream_new_cap_per_day"), core._POSITIVE_INT, "positive integer"),
         ("retro.gate_manual_clear_ratio", core._preference(assets, "retro.gate_manual_clear_ratio"), core._RATIO, "number in [0, 1]"),
         ("retro.gate_min_resolved", core._preference(assets, "retro.gate_min_resolved"), core._POSITIVE_INT, "positive integer"),
         ("retro.min_gap_hours", core._preference(assets, "retro.min_gap_hours"), retro["min_gap_hours"], "non-negative integer"),

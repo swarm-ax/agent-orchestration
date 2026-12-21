@@ -1,5 +1,7 @@
+import json
 import re
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +15,7 @@ TRACKER = "https://github.com/team/demo-app/issues/12"
 TARGET = "maintainers/sample-skill"
 UPSTREAM = f"https://github.com/{TARGET}/issues/42"
 SAFE_UPSTREAM = f"https://redirect.github.com/{TARGET}/issues/42"
+SIG = "gate:review:cap"
 
 
 class RetroComponentTests(_OrchCliFixture):
@@ -133,7 +136,7 @@ class RetroUpstreamTests(_OrchCliFixture):
             self.assertNotIn(TRACKER, body["body"])
             self.assertNotIn("demo-app", body["body"].casefold())
             match = re.fullmatch(
-                r"## Observed problem\n\nRouting goes to the source repo\.\n\n<!-- retro-tracking: ([0-9a-f]{32}) -->",
+                r"## Observed problem\n\nRouting goes to the source repo\.(?:\n\n<!-- orch:friction-signature [^ ]+ -->)?\n\n<!-- retro-tracking: ([0-9a-f]{32}) -->",
                 body["body"])
             self.assertIsNotNone(match)
             pending = self.rows()[-1]
@@ -412,3 +415,78 @@ class RetroUpstreamTests(_OrchCliFixture):
         self.body.write_text("# retro: Fix routing\n\nUnstructured text.\n", encoding="utf-8")
         self.assertIn("fill in the upstream repository", self.route("--issue-body", self.body, want=1))
         self.assertEqual(self.issues, [])
+
+    def sign(self, extra=""):
+        self.write_assets(f"  retro: {{upstream_auto: [{TARGET}]{extra}}}\n")
+        self.body.write_text(self.body.read_text(encoding="utf-8") + f"\n<!-- orch:friction-signature {SIG} -->\n",
+                             encoding="utf-8")
+
+    def closed(self, days, **entry):
+        cache = self.assets.parent / ".forge-states.json"
+        stamp = (datetime.fromisoformat(CLI_NOW) - timedelta(days=days)).isoformat()
+        cache.write_text(json.dumps({TARGET: {"7": {"state": "closed", "closed_at": stamp, "ts": stamp,
+                                                     "signatures": [SIG], **entry}}}), encoding="utf-8")
+
+    def created(self, count, hours_ago=1):
+        self.seed(*({"event": "retro-upstream", "ts": _hours_ago(hours_ago), "repo": "demo-app", "claim": "c1",
+                     "ref": f"https://github.com/team/demo-app/issues/{100 + n}", "created": True,
+                     "issue": f"https://github.com/{TARGET}/issues/{200 + n}"} for n in range(count)))
+
+    def test_signature_adopts_open_issue_with_a_different_title_and_ignores_the_cap(self):
+        self.sign()
+        self.created(5)
+        self.issues.append({"number": 9, "title": "Another title", "body": f"x\n<!-- orch:friction-signature {SIG} -->"})
+        self.assertIn("issues/9", self.route("--issue-body", self.body).replace("redirect.", ""))
+        self.assertEqual(len(self.issues), 1)
+        self.assertIs(self.rows()[-1]["created"], False)
+
+    def test_closed_signature_inside_the_window_holds_and_outside_or_unverified_allows(self):
+        self.sign()
+        self.closed(10)
+        out = self.route("--issue-body", self.body, want=1)
+        self.assertIn(f"https://github.com/{TARGET}/issues/7 closed within 30 days", out)
+        self.assertIn("--upstream-issue URL", out)
+        self.assertEqual(self.issues, [])
+        self.closed(10, signature_unverified=True)
+        self.route("--issue-body", self.body)
+        self.assertEqual(len(self.issues), 1)
+        self.assertIs(self.rows()[-1]["created"], True)
+
+    def test_closed_signature_older_than_the_window_allows_creation(self):
+        self.sign()
+        self.closed(45)
+        self.route("--issue-body", self.body)
+        self.assertEqual(len(self.issues), 1)
+
+    def test_closed_dedup_days_preference_overrides_the_default(self):
+        self.sign(", closed_dedup_days: 5")
+        self.closed(10)
+        self.route("--issue-body", self.body)
+        self.assertEqual(len(self.issues), 1)
+
+    def test_daily_cap_allows_the_last_slot_and_holds_the_next(self):
+        self.sign()
+        self.created(4)
+        self.route("--issue-body", self.body)
+        self.assertEqual(len(self.issues), 1)
+        self.assertIs(self.rows()[-1]["created"], True)
+
+    def test_daily_cap_holds_new_issue_and_honors_the_override(self):
+        self.sign()
+        self.created(5)
+        out = self.route("--issue-body", self.body, want=1)
+        self.assertIn(f"{TARGET} reached 5/day new upstream issues on 2026-11-20 UTC", out)
+        self.assertIn("--upstream-issue URL", out)
+        self.assertEqual(self.issues, [])
+        self.write_assets(f"  retro: {{upstream_auto: [{TARGET}], upstream_new_cap_per_day: 6}}\n")
+        self.route("--issue-body", self.body)
+        self.assertEqual(len(self.issues), 1)
+
+    def test_cap_counts_only_todays_creations_for_the_same_target(self):
+        self.sign()
+        self.created(5, hours_ago=22)
+        self.seed(*({"event": "retro-upstream", "ts": _hours_ago(1), "repo": "demo-app", "claim": "c1", "created": True,
+                     "ref": f"https://github.com/team/demo-app/issues/{300 + n}",
+                     "issue": f"https://github.com/other/skill/issues/{n + 1}"} for n in range(5)))
+        self.route("--issue-body", self.body)
+        self.assertEqual(len(self.issues), 1)
