@@ -1,5 +1,5 @@
 import { accessSync, constants, lstatSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -49,6 +49,7 @@ function wellFormed(report: unknown): report is Report {
     (entry) =>
       record(entry) &&
       Array.isArray(entry.outcomes) &&
+      entry.outcomes.length > 0 &&
       entry.outcomes.every(
         (outcome: unknown) =>
           record(outcome) &&
@@ -100,8 +101,8 @@ function options(argv: string[]) {
   }
 }
 
-function outFault(out: string, budget: string): string | undefined {
-  if (out === "" || out.endsWith("/") || resolve(out) === resolve(budget))
+function outFault(out: string): string | undefined {
+  if (out === "" || out.endsWith("/"))
     return `action: pass a new report file path to --out, not ${out === "" ? "an empty value" : out}`;
   try {
     if (lstatSync(out, { throwIfNoEntry: false }) !== undefined)
@@ -114,16 +115,6 @@ function outFault(out: string, budget: string): string | undefined {
 }
 
 function agentCommand(text: string): string[] {
-  if (text.startsWith("[")) {
-    try {
-      const parsed: unknown = JSON.parse(text);
-      if (Array.isArray(parsed) && parsed.every((part: unknown) => typeof part === "string"))
-        return parsed;
-    } catch {
-      return [];
-    }
-    return [];
-  }
   return text.split(" ").filter((part) => part !== "");
 }
 
@@ -165,7 +156,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
   }
-  const unusable = values.out === undefined ? undefined : outFault(values.out, budgetFile(io.env));
+  const unusable = values.out === undefined ? undefined : outFault(values.out);
   if (unusable !== undefined) {
     console.error(unusable);
     return 2;

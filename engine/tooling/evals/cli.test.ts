@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 
 import { record } from "../../src/contracts.ts";
@@ -129,22 +129,15 @@ await test("an unwritable --out directory exits 2 before any trial is reserved",
 });
 
 await test("bad syntax, splits and report targets exit 2 before any reservation", async () => {
-  const { dir } = rig();
-  const budget = join(dir, "agent-orchestration/evals/budget.json");
-  const cases = [["--bogus"], ["--k"], ["--split", "heldout"], ["--out", dir], ["--out", budget]];
-  for (const args of cases) {
+  for (const args of [["--bogus"], ["--k"], ["--split", "heldout"]]) {
     const fresh = rig(solving());
-    const target =
-      args[0] === "--out" && args[1] === budget
-        ? join(fresh.dir, "agent-orchestration/evals/budget.json")
-        : args[1];
-    const final =
-      args[0] === "--out" ? ["--out", args[1] === dir ? fresh.dir : (target ?? "")] : args;
-    assert.equal(await main(final, fresh.io), 2);
+    assert.equal(await main(args, fresh.io), 2);
     assert.throws(() =>
       readFileSync(join(fresh.dir, "agent-orchestration/evals/budget.json"), "utf8"),
     );
   }
+  const fresh = rig(solving());
+  assert.equal(await main(["--out", fresh.dir], fresh.io), 2);
 });
 
 await test("--out only ever creates a new file, so links can never reach the budget file", async () => {
@@ -174,21 +167,30 @@ await test("--out only ever creates a new file, so links can never reach the bud
   assert.equal(await main(["--k", "1", "--mode", "cli", "--out", fresh], rig(solving()).io), 0);
 });
 
-await test("empty, trailing-slash and budget-file targets, empty baselines and spaced adapter paths are handled before any trial", async () => {
+await test("empty and trailing-slash targets and baselines without outcomes are refused before any trial", async () => {
   const { dir } = rig();
   const budget = join(dir, "agent-orchestration/evals/budget.json");
-  mkdirSync(dirname(budget), { recursive: true });
   const empty = join(dir, "empty.json");
   writeFileSync(empty, JSON.stringify({ modes: {} }));
+  const hollow = join(dir, "hollow.json");
+  writeFileSync(hollow, JSON.stringify({ modes: { cli: { outcomes: [] } } }));
   for (const args of [
     ["--out", ""],
     ["--out", `${dir}/report.json/`],
-    ["--out", budget],
     ["--baseline", empty],
+    ["--baseline", hollow],
   ]) {
     const fresh = rig(solving());
     fresh.io.env.XDG_STATE_HOME = dir;
     assert.equal(await main(args, fresh.io), 2);
   }
   assert.throws(() => readFileSync(budget, "utf8"));
+});
+
+await test("an --out path with dot segments is accepted", async () => {
+  const { io, dir } = rig(solving());
+  mkdirSync(join(dir, "a"));
+  const target = join(dir, "a/../report.json");
+  assert.equal(await main(["--k", "1", "--mode", "cli", "--out", target], io), 0);
+  assert.ok(readFileSync(join(dir, "report.json"), "utf8").length > 0);
 });
