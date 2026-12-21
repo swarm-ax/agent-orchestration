@@ -4,7 +4,7 @@ import json
 import re
 import secrets
 import subprocess
-from datetime import timedelta, timezone
+from datetime import timezone
 from pathlib import Path
 
 
@@ -166,7 +166,7 @@ def _closed_duplicate(core, ap, target, signatures, now, days):
             entry = core._map(entry)
             closed = core._ts({"ts": entry.get("closed_at")}, require_offset=True)
             if (entry.get("state") == "closed" and not entry.get("signature_unverified") and closed
-                    and now - timedelta(days=days) <= closed <= now
+                    and 0 <= (now - closed).total_seconds() <= days * 86400
                     and isinstance(entry.get("signatures"), list) and signatures.intersection(entry["signatures"])
                     and (not found or closed > found[0])):
                 found = closed, _issue_url(target, number)
