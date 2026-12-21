@@ -23,16 +23,18 @@ export function budgetFile(env: NodeJS.ProcessEnv = process.env): string {
   return join(state, "agent-orchestration/evals/budget.json");
 }
 
+function digits(text: string, length: number): boolean {
+  return text.length === length && [...text].every((char) => char >= "0" && char <= "9");
+}
+
 function validMonth(month: string): boolean {
   const [year = "", number = "", extra] = month.split("-");
   return (
     extra === undefined &&
-    year.length === 4 &&
-    number.length === 2 &&
-    Number.isInteger(Number(year)) &&
+    digits(year, 4) &&
+    digits(number, 2) &&
     Number(number) >= 1 &&
-    Number(number) <= 12 &&
-    !month.includes(" ")
+    Number(number) <= 12
   );
 }
 
@@ -63,11 +65,12 @@ export function reserve(path: string, trials: number, cap: number, now = new Dat
     );
   mkdirSync(dirname(path), { recursive: true });
   const staged = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(staged, JSON.stringify({ month, used: before + trials }), { flag: "wx" });
   try {
-    writeFileSync(staged, JSON.stringify({ month, used: before + trials }), { flag: "wx" });
     renameSync(staged, path);
-  } finally {
+  } catch (error) {
     rmSync(staged, { force: true });
+    throw error;
   }
   return before + trials;
 }
