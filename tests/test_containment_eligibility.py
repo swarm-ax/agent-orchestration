@@ -129,3 +129,60 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
         self.git("fetch", str(other), "HEAD")
         self.cli("review-round", *(values.get(arg, arg) for arg in args))
         self.assertIn("action: land now", self.land(risk="low"))
+
+    def _side_branch_dropped_merge(self, *, use_resolves):
+        finding_head = self.parent
+        self.git("checkout", "-qb", "fix-branch", finding_head)
+        (self.checkout / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        self.git("add", "fix.txt")
+        self.git("commit", "-qm", "Fix on side branch")
+        fixed = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.git("checkout", "-q", "--detach", finding_head)
+        (self.checkout / "main.txt").write_text("main change\n", encoding="utf-8")
+        self.git("add", "main.txt")
+        self.git("commit", "-qm", "Main change")
+        self.git("merge", "--no-ff", "-s", "ours", "-qm", "Discard fix branch", "fix-branch")
+        merged = self.git("rev-parse", "HEAD")
+        self.head = merged
+        self.range = ["--base", self.base, "--head", merged]
+        self.scope()
+        self.record("first", merged)
+        self.finding(finding_head)
+        if use_resolves:
+            self.record("side-fix", fixed, "--delta-from", finding_head, "--resolves", "late")
+        else:
+            self.record("side-full", fixed)
+        held = self.land(rc=3)
+        self.assertIn("review findings: late on", held)
+        self.assertIn(f"--head {merged}", held)
+        self.record("verified", merged, "--delta-from", finding_head, "--resolves", "late")
+        self.assertIn("action: land now", self.land())
+
+    def test_dropped_side_branch_fix_cannot_retire_pending_finding(self):
+        self._side_branch_dropped_merge(use_resolves=True)
+
+    def test_dropped_side_branch_full_review_cannot_retire_pending_finding(self):
+        self._side_branch_dropped_merge(use_resolves=False)
+
+    def test_preserved_side_branch_fix_retires_pending_finding(self):
+        finding_head = self.parent
+        self.git("checkout", "-qb", "fix-branch", finding_head)
+        (self.checkout / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        self.git("add", "fix.txt")
+        self.git("commit", "-qm", "Fix on side branch")
+        fixed = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.git("checkout", "-q", "--detach", finding_head)
+        (self.checkout / "main.txt").write_text("main change\n", encoding="utf-8")
+        self.git("add", "main.txt")
+        self.git("commit", "-qm", "Main change")
+        self.git("merge", "--no-ff", "-qm", "Keep fix branch", "fix-branch")
+        merged = self.git("rev-parse", "HEAD")
+        self.head = merged
+        self.range = ["--base", self.base, "--head", merged]
+        self.scope()
+        self.record("first", merged)
+        self.finding(finding_head)
+        self.record("side-fix", fixed, "--delta-from", finding_head, "--resolves", "late")
+        self.assertIn("action: land now", self.land())

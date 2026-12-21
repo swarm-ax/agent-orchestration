@@ -103,3 +103,103 @@ class DeltaFindings(ReceiptFixture, unittest.TestCase):
         self.assertIn("--resolves side is outside review", error)
         self.record("delta", current, "--delta-from", original)
         self.assertIn("action: land now", self.land())
+
+    def _branch_fix_merge(self, merge_args, *, extra_branch=False, evil=False):
+        original = self.head
+        self.scope()
+        self.record("original", original)
+        (self.checkout / "index.txt").write_text("flagged content\n", encoding="utf-8")
+        self.git("commit", "-qam", "Introduce finding")
+        finding_head = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.record("finding", finding_head, "--finding-class", "security", result="findings")
+
+        self.git("checkout", "-qb", "fix-branch", finding_head)
+        (self.checkout / "index.txt").write_text("fixed content\n", encoding="utf-8")
+        self.git("commit", "-qam", "Fix the finding")
+        fixed = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "finding")
+
+        extra = None
+        if extra_branch:
+            self.git("checkout", "-qb", "extra-branch", finding_head)
+            (self.checkout / "extra.txt").write_text("extra\n", encoding="utf-8")
+            self.git("add", "extra.txt")
+            self.git("commit", "-qm", "Extra branch commit")
+            extra = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-q", "--detach", finding_head)
+        (self.checkout / "main.txt").write_text("main line update\n", encoding="utf-8")
+        self.git("add", "main.txt")
+        self.git("commit", "-qm", "Main line update")
+        targets = ["fix-branch", *(("extra-branch",) if extra else ())]
+        if evil:
+            self.git("merge", "--no-ff", "--no-commit", *targets)
+            (self.checkout / "index.txt").write_text("flagged content\n", encoding="utf-8")
+            self.git("add", "index.txt")
+            self.git("commit", "-qm", "Evil merge dropping fix")
+        else:
+            self.git("merge", "--no-ff", "-qm", "Merge fix branch", *merge_args, *targets)
+        merged = self.git("rev-parse", "HEAD")
+        self.head = merged
+        self.range = ["--base", self.base, "--head", merged]
+        self.scope()
+        self.record("wide", merged, "--delta-from", original)
+        return original, finding_head, fixed, merged
+
+    def test_delta_rejects_contained_fix_dropped_by_ours_merge(self):
+        original, _, _, merged = self._branch_fix_merge(["-s", "ours"])
+        held = self.land(rc=3)
+        self.assertIn("--resolves finding", held)
+        self.record("verified", merged, "--delta-from", original, "--resolves", "finding")
+        self.assertIn("action: land now", self.land())
+
+    def test_delta_rejects_contained_fix_in_octopus_merge(self):
+        original, _, _, merged = self._branch_fix_merge(["-s", "ours"], extra_branch=True)
+        held = self.land(rc=3)
+        self.assertIn("--resolves finding", held)
+        self.record("verified", merged, "--delta-from", original, "--resolves", "finding")
+        self.assertIn("action: land now", self.land())
+
+    def test_delta_rejects_contained_fix_dropped_by_evil_merge(self):
+        original, _, _, merged = self._branch_fix_merge([], evil=True)
+        held = self.land(rc=3)
+        self.assertIn("--resolves finding", held)
+        self.record("verified", merged, "--delta-from", original, "--resolves", "finding")
+        self.assertIn("action: land now", self.land())
+
+    def test_delta_accepts_contained_fix_kept_by_clean_merge(self):
+        self._branch_fix_merge([])
+        self.assertIn("action: land now", self.land())
+
+    def test_delta_rejects_contained_fix_dropped_by_conflict_ours_merge(self):
+        original = self.head
+        self.scope()
+        self.record("original", original)
+        (self.checkout / "index.txt").write_text("flagged content\n", encoding="utf-8")
+        self.git("commit", "-qam", "Introduce finding")
+        finding_head = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.record("finding", finding_head, "--finding-class", "security", result="findings")
+
+        self.git("checkout", "-qb", "fix-branch", finding_head)
+        (self.checkout / "index.txt").write_text("fixed content\n", encoding="utf-8")
+        self.git("commit", "-qam", "Fix the finding")
+        fixed = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "finding")
+
+        self.git("checkout", "-q", "--detach", finding_head)
+        (self.checkout / "index.txt").write_text("still flagged\n", encoding="utf-8")
+        self.git("commit", "-qam", "Conflicting main update")
+        self.git("merge", "--no-ff", "-X", "ours", "-qm", "Conflict merge keeping ours", "fix-branch")
+        merged = self.git("rev-parse", "HEAD")
+        self.head = merged
+        self.range = ["--base", self.base, "--head", merged]
+        self.scope()
+        self.record("wide", merged, "--delta-from", original)
+        held = self.land(rc=3)
+        self.assertIn("--resolves finding", held)
+        self.record("verified", merged, "--delta-from", original, "--resolves", "finding")
+        self.assertIn("action: land now", self.land())

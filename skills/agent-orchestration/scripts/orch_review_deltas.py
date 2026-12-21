@@ -85,6 +85,40 @@ def _delta_commits(core, repo_dir, start, end):
     return set(commits.splitlines())
 
 
+def _commits_preserved(core, repo_dir, start, end, merge_checks=None, reviewed_merges=None):
+    if start == end:
+        return True
+    if not repo_dir or not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (start, end)):
+        return False
+    rc, output = core._git(repo_dir, "--no-replace-objects", "rev-list", "--ancestry-path", "--parents",
+                            f"{start}..{end}")
+    if rc or not output:
+        return False
+    rows = [line.split() for line in output.splitlines()]
+    lineage = {start, *(row[0] for row in rows)}
+    merge_review = core._sibling_module("orch_merge_review")
+    for sha, *parents in rows:
+        if len(parents) == 1:
+            continue
+        if len(parents) != 2:
+            return False
+        if reviewed_merges and parents[0] in lineage and (parents[1], parents[0]) in reviewed_merges.get(sha, ()):
+            continue
+        if merge_checks is not None and sha in merge_checks:
+            if not merge_checks[sha]:
+                return False
+            continue
+        try:
+            ok = merge_review._remerge_empty(core, repo_dir, sha)
+        except ValueError:
+            ok = False
+        if merge_checks is not None:
+            merge_checks[sha] = ok
+        if not ok:
+            return False
+    return True
+
+
 def _delta_diff_status(core, repo_dir, start, end):
     return core._git(repo_dir, "--no-replace-objects", "diff", "--quiet", "--no-ext-diff", "--no-textconv",
                      "--ignore-submodules=none", start, end, "--")[0]
@@ -121,6 +155,9 @@ class _DeltaEvidence:
         self.contained = {}
         self.intermediate = {}
         self.qualification = {}
+        self.merge_checks = {}
+        self.reviewed_merges = {}
+        self.preserved_spans = {}
         self.qualifies_fix = qualifies_fix
         for n, row in rows:
             self._index(n, row, n not in errors)
@@ -137,6 +174,10 @@ class _DeltaEvidence:
                 and not row.get("_implementer_run")
                 and self.core._review_rounds._resolution_source_ready(self.core, row, n, self.options)):
             self.fixes.setdefault(base, {}).setdefault(head, []).append((n, row))
+        if (verified and row.get("scope") == "merge-resolution" and row.get("result") == "clean"
+                and row.get("dirty") is False and not row.get("_implementer_run")
+                and row.get("old_head") and head):
+            self.reviewed_merges.setdefault(head, set()).add((base, row["old_head"]))
 
     def _commits(self, start, end):
         key = start, end
@@ -164,6 +205,14 @@ class _DeltaEvidence:
             )
         return self.qualification[key]
 
+    def preserved(self, start, end):
+        key = start, end
+        if key not in self.preserved_spans:
+            self.preserved_spans[key] = _commits_preserved(
+                self.core, self.repo_dir, start, end, self.merge_checks, self.reviewed_merges,
+            )
+        return self.preserved_spans[key]
+
     def resolutions(self, base, start, end, before):
         if not self.fixes.get(base):
             return set()
@@ -185,7 +234,7 @@ class _DeltaEvidence:
                 if not targets:
                     continue
                 reviewed = self._commits(first, last)
-                if last not in reviewed or not self.qualifies(n, fix):
+                if last not in reviewed or not self.qualifies(n, fix) or not self.preserved(last, end):
                     continue
                 for run, head in targets:
                     if head == first or head in reviewed:
