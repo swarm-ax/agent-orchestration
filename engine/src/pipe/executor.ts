@@ -14,6 +14,7 @@ import {
   type StateStore,
 } from "../state-store/entry.ts";
 import {
+  startsWith,
   validateDag,
   type DagGuard,
   type DagObject,
@@ -21,17 +22,26 @@ import {
   type DagStep,
   type DagValue,
 } from "./dag.ts";
-export { resolveTemplate, validateDag } from "./entry.ts";
+import {
+  buildArgv,
+  canonical,
+  checkSafe,
+  RESERVED,
+  finalAction,
+  holds,
+  pickAction,
+} from "./step-io.ts";
+export { resolveTemplate } from "./entry.ts";
 export type { DagObject } from "./entry.ts";
 
 export const DEFAULT_MAX_BATCH_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_BATCH_LINE_BYTES = 64 * 1024;
 const MAX_BATCH_STEPS = 64;
+const DEFAULT_MAX_OUTPUT_BYTES = 16_384;
 const DEFAULT_TTL_MS = 86_400_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
-const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
-const GATE_OPS = new Set(["land-check", "select", "dispatch-check", "review-round"]);
+const GATE_OPS = new Set(["land-check", "select", "dispatch-check", "review-round", "scope"]);
 const isGateOp = (op: string): boolean => GATE_OPS.has(op.trim().split(" ")[0] ?? "");
 
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
@@ -83,61 +93,8 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
 const isArr = (v: DagValue): v is readonly DagValue[] => Array.isArray(v);
 const nonEmpty = (v: string | undefined): v is string => v !== undefined && v !== "";
 
-function checkSafe(v: unknown, label: string): void {
-  if (v === null || typeof v !== "object") return;
-  if (Array.isArray(v)) return v.forEach((x) => checkSafe(x, label));
-  for (const [k, x] of Object.entries(v)) {
-    if (RESERVED.has(k)) throw new Error(`${label}: invalid key "${k}"`);
-    checkSafe(x, label);
-  }
-}
-
-function canonical(v: unknown): string {
-  if (v === null || typeof v !== "object") return JSON.stringify(v);
-  if (Array.isArray(v)) return `[${v.map(canonical).join(",")}]`;
-  const r = v as Record<string, unknown>;
-  return `{${Object.keys(r)
-    .sort()
-    .map((k) => `${JSON.stringify(k)}:${canonical(r[k])}`)
-    .join(",")}}`;
-}
-
-function actionLine(text: string): string | undefined {
-  let fallback: string | undefined;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (!line.includes("action:")) continue;
-    if (line.includes("action: hold")) return line;
-    fallback ??= line;
-  }
-  return fallback;
-}
-
-function pickAction(stdout: string, stderr: string): string | undefined {
-  const errAction = actionLine(stderr);
-  const outAction = actionLine(stdout);
-  if (outAction?.includes("action: hold") === true && errAction?.includes("action: hold") !== true)
-    return outAction;
-  return errAction ?? outAction;
-}
-
 const stepKeyOf = (base: string | undefined, id: string, iter?: number) =>
   !nonEmpty(base) ? undefined : iter === undefined ? `${base}:${id}` : `${base}:${id}:${iter}`;
-
-function toArgv(operation: string, args: DagObject, key?: string): string[] {
-  const argv = operation.trim().split(" ").filter(Boolean);
-  for (const [k, v] of Object.entries(args)) {
-    if (k === "argv" && Array.isArray(v) && v.every((x) => typeof x === "string")) argv.push(...v);
-    else if (v === true) argv.push(`--${k}`);
-    else if (v === false || v === null) continue;
-    else if (Array.isArray(v)) {
-      for (const x of v) argv.push(`--${k}`, typeof x === "object" ? JSON.stringify(x) : String(x));
-    } else argv.push(`--${k}`, typeof v === "object" ? JSON.stringify(v) : String(v));
-  }
-  const hasKey = argv.some((t) => t === "--idempotency-key" || t.startsWith("--idempotency-key="));
-  if (nonEmpty(key) && !hasKey) argv.push("--idempotency-key", key);
-  return argv;
-}
 
 export function checkPipeKillSwitch(env: NodeJS.ProcessEnv = process.env): void {
   if (env.AO_PIPE === "0")
@@ -181,16 +138,15 @@ function parseJsonOut(stdout: string): DagObject {
     const p: unknown = JSON.parse(t);
     return isObj(p) ? (p as DagObject) : { value: p as DagValue };
   } catch {
-    return { stdout: t };
+    // Primitives print text; their decision is the final `action:` line, so expose it for guards.
+    const action = finalAction(t);
+    return action === undefined ? { stdout: t } : { stdout: t, action };
   }
 }
 
 function toOutcome(id: string, operation: string, raw: RawStepOutput): ExecutionStepResult {
   const action = pickAction(raw.stdout, raw.stderr);
-  const held =
-    raw.exitCode === 3 ||
-    raw.stdout.includes("action: hold") ||
-    raw.stderr.includes("action: hold");
+  const held = raw.exitCode === 3 || holds(raw.stdout, raw.stderr);
   if (raw.exitCode === 0 && !held)
     return {
       id,
@@ -241,7 +197,7 @@ function runOne(
       };
     }
   }
-  const raw = exec(toArgv(step.operation, step.args, key), {
+  const raw = exec(buildArgv(step.operation, step.args, key, gate), {
     stepId: step.id,
     operation: step.operation,
     ...(key !== undefined ? { idempotencyKey: key } : {}),
@@ -285,7 +241,28 @@ function guardOk(g: DagGuard, out: ReadonlyMap<string, DagObject>): boolean {
   if (!("operand" in g)) return Boolean(val) === (g.op === "truthy");
   const op = resolve(g.operand, out);
   if (g.op === "in") return Array.isArray(op) && op.some((e) => isDeepStrictEqual(e, val));
+  if (g.op === "startsWith") return startsWith(val, op);
   return g.op === "equals" ? isDeepStrictEqual(val, op) : !isDeepStrictEqual(val, op);
+}
+
+// validateDag proves every binding names a declared output, so a binding that is missing at run
+// time means its producer was skipped or printed no such field: skip the dependent (fail closed).
+function guardPasses(g: DagGuard, out: ReadonlyMap<string, DagObject>): boolean {
+  try {
+    return guardOk(g, out);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Missing binding")) return false;
+    throw error;
+  }
+}
+
+function decision(binding: string, out: ReadonlyMap<string, DagObject>): string | undefined {
+  try {
+    const value = resolve(binding, out);
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function runDagStep(
@@ -293,8 +270,24 @@ function runDagStep(
   out: Map<string, DagObject>,
   opts: PipeExecuteOptions,
 ): ExecutionStepResult {
-  if (step.when && !guardOk(step.when, out))
-    return { id: step.id, operation: step.operation, status: "skipped", reason: "guard" };
+  if (step.when && !guardPasses(step.when, out)) {
+    if (step.gate !== true)
+      return { id: step.id, operation: step.operation, status: "skipped", reason: "guard" };
+    // The primitive before this step exited 0 but did not clear it: stop and say why.
+    const said = step.when.value;
+    const action = typeof said === "string" ? decision(said, out) : undefined;
+    return {
+      id: step.id,
+      operation: step.operation,
+      status: "held",
+      exitCode: 3,
+      error: action ?? `Step "${step.id}" did not clear its guard`,
+      ...(action === undefined ? {} : { action }),
+      stdout: "",
+      stderr: "",
+      replayed: false,
+    };
+  }
   if (!step.for_each) {
     const res = runOne(
       { id: step.id, operation: step.operation, args: resolve(step.args ?? {}, out) as DagObject },
@@ -381,7 +374,16 @@ function stopOnHold<S extends StepRef>(
         ...(r.action !== undefined ? { action: r.action } : {}),
       };
   }
-  if (!halted) return { ok: true, exitCode: 0, results };
+  if (!halted) {
+    const last = results.findLast((r) => r.status === "completed");
+    const said = last?.status === "completed" ? last.output.action : undefined;
+    return {
+      ok: true,
+      exitCode: 0,
+      ...(typeof said === "string" ? { action: said } : {}),
+      results,
+    };
+  }
   return {
     ok: false,
     exitCode: halted.exitCode,
@@ -397,14 +399,9 @@ function project(raw: BatchResult, maxBytes: number): PipeResult {
   for (const step of raw.results) {
     const bytes = Buffer.byteLength(JSON.stringify(step)) + Number(count > 0);
     const left = raw.results.length - count - 1;
+    const { results: _all, ...head } = raw;
     const env = Buffer.byteLength(
-      JSON.stringify({
-        ok: raw.ok,
-        exitCode: raw.exitCode,
-        steps: [],
-        truncated: left > 0,
-        omitted: left,
-      }),
+      JSON.stringify({ ...head, steps: [], truncated: left > 0, omitted: left }),
     );
     if (prefix + bytes + env > maxBytes) break;
     prefix += bytes;
@@ -415,14 +412,21 @@ function project(raw: BatchResult, maxBytes: number): PipeResult {
   return { ...summary, steps: results.slice(0, count), truncated: omitted > 0, omitted };
 }
 
+/** The steps in run order. Refuses any step a pipe may not run, before one runs (also for --dry-run). */
+export function validatePipe(spec: DagSpec): DagStep[] {
+  const ordered = validateDag(spec);
+  for (const step of ordered) buildArgv(step.operation, step.args ?? {});
+  return ordered;
+}
+
 export function executePipe(spec: DagSpec, opts: PipeExecuteOptions = {}): PipeResult {
   checkPipeKillSwitch(opts.env);
-  const ordered = validateDag(spec);
+  const ordered = validatePipe(spec);
   return withStore(opts, (o) => {
     const out = new Map<string, DagObject>();
     return project(
       stopOnHold(ordered, (s) => runDagStep(s, out, o)),
-      o.maxOutputBytes ?? 2048,
+      o.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
     );
   });
 }
@@ -481,6 +485,7 @@ export function executeBatch(
   steps: readonly BatchStepInput[],
   opts: PipeExecuteOptions & { dryRun?: boolean } = {},
 ): BatchResult {
+  for (const step of steps) buildArgv(step.operation, step.args); // refuse before any step runs
   if (opts.dryRun === true)
     return {
       ok: true,
@@ -489,7 +494,12 @@ export function executeBatch(
         id: s.id,
         operation: s.operation,
         status: "dry-run",
-        argv: toArgv(s.operation, s.args, stepKeyOf(s.idempotencyKey ?? opts.idempotencyKey, s.id)),
+        argv: buildArgv(
+          s.operation,
+          s.args,
+          stepKeyOf(s.idempotencyKey ?? opts.idempotencyKey, s.id),
+          isGateOp(s.operation),
+        ),
       })),
     };
   checkPipeKillSwitch(opts.env);
