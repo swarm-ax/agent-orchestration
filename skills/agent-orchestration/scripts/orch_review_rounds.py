@@ -243,8 +243,10 @@ def _moved_review(core, peers, record, aliases):
 def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, rebase_from, merge_from, catalog, assets, options,
                    command_args, retry):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
-        core._sibling_module("orch_review_cap").refresh_locked_scope(core)
+    snap_mod = core._sibling_module("orch_ledger_snapshot")
+    with core._file_lock(os.path.realpath(path) + ".reviews.lock"), snap_mod.ledger_snapshot(path) as snap:
+        if core._sibling_module("orch_review_cap").refresh_locked_scope(core) or snap.refresh_if_changed(core._ledger.backend(path)):
+            snap.invalidate()
         event, run_id = record["event"], record["run_id"]
         revision = record.get("base") if record.get("_candidate") else record.get("head")
         names = core._repo_identity.checkout_identity(core, repo_dir, base_tip=None, aliases=aliases, revision=revision or "HEAD")
@@ -602,6 +604,8 @@ def _round_policy(core, a, target, root, aliases, repo, assets):
 
 
 def _review_round(core, a):
+    if (err := core._sibling_module("orch_review_land").validate_land_args(core, a)) is not None:
+        return err
     receipt_fields = (getattr(a, "adjudicate", None), a.result, a.reviewer, a.implementer, a.report, a.finding_class,
                       a.rebase_from is not None, a.merge_from is not None, a.evidence, a.dirty, a.resolves, a.from_report,
                       core._opt_str(a, "forge_state"))
@@ -648,63 +652,65 @@ def _review_round(core, a):
         core._action("pass --repo-name with the canonical repository name")
         return 1
     path = core._opt_str(a, "ledger") or core.def_ledger(ap)
-    router = core._sibling_module("orch_identity_shadow_router")
-    if hold := router.admission_hold(core, repo=repo, path=path, reader="review-round"):
-        core._action(hold)
-        return 3
-    now = core.get_now(core._opt_str(a, "now"))
-    gate = core._Gate(a, "review-round", a.ref, assets=assets, repo=repo, now=now)
-    try:
-        policy, options = _round_policy(core, a, target, repo_dir, aliases, repo, assets)
-        self_limit = options["max_self_passes"]
-        ref = core._review_checkout_ref(repo_dir, a.ref)
-        if a.cap:
-            cap = core._sibling_module("orch_review_cap")
-            return cap.decide(core, a, repo_dir, repo, ref, path, assets, options, now, receipt_fields)
-        if inspection:
-            return _inspect_review(core, a, receipt_fields, repo_dir, repo, ref, assets, policy, path, aliases)
+    with core._sibling_module("orch_ledger_snapshot").ledger_snapshot(path):
+        router = core._sibling_module("orch_identity_shadow_router")
+        if hold := router.admission_hold(core, repo=repo, path=path, reader="review-round"):
+            core._action(hold)
+            return 3
+        now = core.get_now(core._opt_str(a, "now"))
+        gate = core._Gate(a, "review-round", a.ref, assets=assets, repo=repo, now=now)
+        try:
+            policy, options = _round_policy(core, a, target, repo_dir, aliases, repo, assets)
+            self_limit = options["max_self_passes"]
+            ref = core._review_checkout_ref(repo_dir, a.ref)
+            if a.cap:
+                return core._sibling_module("orch_review_cap").decide(
+                    core, a, repo_dir, repo, ref, path, assets, options, now, receipt_fields,
+                )
+            if inspection:
+                return _inspect_review(core, a, receipt_fields, repo_dir, repo, ref, assets, policy, path, aliases)
 
-        def retry(review, runs, *, fix=False):
-            rebase = ((review["old_base"], review["old_head"])
-                      if not fix and review.get("scope") == "range-diff" and review.get("delta_from") else None)
-            return core._review_fix_command(a, repo_dir, repo, ref, review.get("base"),
-                                            None if fix else review.get("head"),
-                                            delta=review.get("head") if fix else review.get("delta_from"),
-                                            rebase=rebase, resolves=runs)
+            def retry(review, runs, *, fix=False):
+                rebase = ((review["old_base"], review["old_head"])
+                          if not fix and review.get("scope") == "range-diff" and review.get("delta_from") else None)
+                return core._review_fix_command(a, repo_dir, repo, ref, review.get("base"),
+                                                None if fix else review.get("head"),
+                                                delta=review.get("head") if fix else review.get("delta_from"),
+                                                rebase=rebase, resolves=runs)
 
-        row = {"repo": repo, "ref": ref, "run_id": a.run_id}
-        review_catalog = None
-        if a.self_review:
-            row.update(event="self-review", role="implementer")
-        else:
-            items = []
-            result, counts, unexecuted = core._sibling_module("orch_review_report").review_result(core, a, items)
-            if items:
-                row["items"] = items
-            identity, review_catalog = _review_identity(core, a, ap, repo_dir, repo, ref)
-            row.update(event="review-round", role="reviewer", **identity)
-            row.update(core._review_range(a, repo_dir, result, counts))
-            if reader.promote(core, a, repo_dir, target, row.get("base"), row.get("head")):
-                row["risk"] = "high"
-            if result is not None:
-                row["result"] = result
-            if counts:
-                row["finding_classes"] = counts
-            if unexecuted:
-                row["unexecuted"] = unexecuted
-            if a.resolves:
-                row["resolves"] = list(dict.fromkeys(a.resolves))
-        n, recorded, ci, report, written, fix_round = _record_review(
-            core, path, row, now, self_limit, aliases, repo_dir,
-            rebase_from=a.rebase_from, merge_from=a.merge_from, assets=assets, options=options, command_args=a, retry=retry,
-            catalog=lambda: review_catalog if review_catalog is not None else
-            core._range_diff_catalog(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap),
-        )
-    except (OSError, UnicodeError):
-        core._action("restore ledger access before recording the review round")
-        return 1
-    except ValueError as exc:
-        return _report_review_record_error(core, exc)
+            row = {"repo": repo, "ref": ref, "run_id": a.run_id}
+            review_catalog = None
+            if a.self_review:
+                row.update(event="self-review", role="implementer")
+            else:
+                items = []
+                result, counts, unexecuted = core._sibling_module("orch_review_report").review_result(core, a, items)
+                if items:
+                    row["items"] = items
+                identity, review_catalog = _review_identity(core, a, ap, repo_dir, repo, ref)
+                row.update(event="review-round", role="reviewer", **identity)
+                row.update(core._review_range(a, repo_dir, result, counts))
+                if reader.promote(core, a, repo_dir, target, row.get("base"), row.get("head")):
+                    row["risk"] = "high"
+                if result is not None:
+                    row["result"] = result
+                if counts:
+                    row["finding_classes"] = counts
+                if unexecuted:
+                    row["unexecuted"] = unexecuted
+                if a.resolves:
+                    row["resolves"] = list(dict.fromkeys(a.resolves))
+            n, recorded, ci, report, written, fix_round = _record_review(
+                core, path, row, now, self_limit, aliases, repo_dir,
+                rebase_from=a.rebase_from, merge_from=a.merge_from, assets=assets, options=options, command_args=a, retry=retry,
+                catalog=lambda: review_catalog if review_catalog is not None else
+                core._range_diff_catalog(core._opt_str(a, "catalog") or core.DEF_CATALOG, ap),
+            )
+        except (OSError, UnicodeError):
+            core._action("restore ledger access before recording the review round")
+            return 1
+        except ValueError as exc:
+            return _report_review_record_error(core, exc)
     if not written and recorded.get("candidate_sha256") and not recorded.get("unexecuted"):
         core._action("candidate already recorded for this reviewer run")
         return 0
@@ -713,6 +719,11 @@ def _review_round(core, a):
         verification = core._sibling_module("orch_review_verification")
         return verification.hold(core, a, gate, repo_dir, repo, ref,
                                  recorded.get("base"), recorded.get("head"), [recorded], options)
+    if core._opt_bool(a, "land"):
+        return core._sibling_module("orch_review_land").finish_and_land(
+            core, a, path, repo_dir, repo, ref, options, gate, self_limit,
+            n, recorded, row, retry, ci, report, fix_round, _finish_recording,
+        )
     return _finish_recording(core, a, path, repo_dir, repo, ref, options, gate, self_limit,
                              n, recorded, row, retry, ci, report, fix_round)
 

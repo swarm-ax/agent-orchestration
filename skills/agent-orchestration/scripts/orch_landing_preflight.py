@@ -124,7 +124,7 @@ def _report_landing_forge_ci(core, state, ledger_path):
             print(f"advisory: CI at {state['head']}: {message}; {advisories[message]}")
 
 
-def _report_github_landing_ci(core, replay, prepared):
+def _report_github_landing_ci(core, replay, prepared, *, deadline=None):
     item, state = prepared.item, prepared.state
     head = state["head"]
     cached = getattr(replay, "_github_check_rollup", None)
@@ -134,7 +134,7 @@ def _report_github_landing_ci(core, replay, prepared):
             state["checks"] = checks
         return
 
-    checks, unavailable = core._sibling_module("orch_landing").github_check_evidence(item, head)
+    checks, unavailable = core._sibling_module("orch_landing").github_check_evidence(item, head, deadline=deadline)
     replay._github_check_rollup = (item, head, None if unavailable else checks)
     if unavailable:
         print(f"advisory: GitHub CI for {item.ref} at {head} unavailable ({unavailable}); "
@@ -181,8 +181,9 @@ def _landing_checkout(core, root, repo):
         raise ValueError("choose a checkout remote whose effective fetch URL matches the canonical forge repository")
 
 
-def _landing_merge_base(core, root, tip, head):
-    rc, out = core._git(root, "--no-replace-objects", "merge-base", "--all", tip, head)
+def _landing_merge_base(core, root, tip, head, *, deadline=None):
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    rc, out = core._git(root, "--no-replace-objects", "merge-base", "--all", tip, head, timeout=timeout)
     base = out.strip()
     return base if rc == 0 and core.COMMIT_SHA.fullmatch(base) else None
 
@@ -208,24 +209,27 @@ class ReviewBase(NamedTuple):
     on_target: bool
 
 
-def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, discover_ref=None):
+def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, discover_ref=None, deadline=None):
     """Resolve a review base and verify ancestry before substituting a supplied base."""
     start = supplied or target_tip
-    merge_base = _landing_merge_base(core, root, start, head) if start and head else None
+    merge_base = _landing_merge_base(core, root, start, head, deadline=deadline) if start and head else None
     if target_tip is None and discover_ref is not None and merge_base == supplied:
         return ReviewBase(merge_base, merge_base, None, False)
     if target_tip is None and discover_ref is not None:
         _, tips = _fetched_default_tips(core, root, core.ForgeItem.parse(discover_ref))
         if len(tips) == 1:
             target_tip = next(iter(tips))
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
     on_target = bool(target_tip and (not supplied or supplied == target_tip or not core._git(
-        root, "--no-replace-objects", "merge-base", "--is-ancestor", supplied, target_tip,
+        root, "--no-replace-objects", "merge-base", "--is-ancestor", supplied, target_tip, timeout=timeout,
     )[0]))
     base = merge_base if on_target or merge_base == supplied else None
     return ReviewBase(base, merge_base, target_tip, on_target)
 
 
-def _landing_forge_call(core, a, operation, current=None, *, attestation=None, recover_queue=False):
+def _landing_forge_call(core, a, operation, current=None, *, attestation=None, recover_queue=False,
+                        verify_base=None, merge_queue_checks=None, pending_checks=(),
+                        timeout=None, deadline=None, before_mutate=None):
     request = {"operation": operation, "target": a.target}
     if attestation is not None:
         request["attestation"] = attestation
@@ -243,26 +247,25 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
             request["one_call"] = True
             if operation == "read" and (vars(a).get("_observed_landing") or (None,))[0] == "merged":
                 request["merged"] = True
+        if operation == "queue":
+            if merge_queue_checks:
+                request["merge_queue_checks"] = merge_queue_checks
+            if current is not None and "linked_issues" in current:
+                request["expected_linked_issues"] = list(
+                    core._sibling_module("orch_landing_base").canonical_linked_issues(current.get("linked_issues"))
+                )
         if operation == "status":
             request["admitted"] = current["decision"] == "queued"
             request["enqueued_at"] = current.get("enqueued_at")
-        current = module.github_landing(request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD)
+        current = module.github_landing(
+            request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD, verify_base=verify_base,
+            timeout=timeout, deadline=deadline, before_mutate=before_mutate,
+        )
     else:
-        try:
-            result = subprocess.run(
-                [os.path.abspath(os.path.expanduser(a.adapter))], input=json.dumps(request),
-                capture_output=True, encoding="utf-8", check=True,
-            )
-            current = json.loads(result.stdout) if operation in ("read", "status") else None
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            if operation in ("queue", "merge"):
-                module = core._sibling_module("orch_landing")
-                error = module.LandingRetry
-                if recover_queue and not module.adapter_queue_rejected(exc):
-                    error = module.QueueOutcomeUnknown
-                detail = module._command_error(exc, "adapter", redact=core._ledger.redact_secret_values)
-                raise error(f"forge adapter {operation} failed: {detail}") from None
-            raise ValueError(f"check the forge adapter's {operation} operation before retrying") from None
+        current = core._sibling_module("orch_landing_base").run_executable_adapter(
+            core, a, operation, request, current, recover_queue=recover_queue,
+            pending_checks=pending_checks, timeout=timeout, deadline=deadline,
+        )
     if operation != "read":
         return current
     if attestation is not None:
@@ -303,6 +306,7 @@ def _one_call(a):
 
 
 def _read_landing_range(core, a, repo_dir, one_call):
+    deadline = vars(a).get("_wait_checks_deadline")
     if one_call:
         once = core._sibling_module("orch_landing_once")
         target = core.ForgeItem.parse(a.target)
@@ -310,14 +314,14 @@ def _read_landing_range(core, a, repo_dir, one_call):
             raise ValueError("pass a canonical --target HOST/REPO-PATH#ITEM")
         _landing_checkout(core, repo_dir, target.repo)
         if a.adapter == "github":
-            live_head, live_branch, a._linked_issues = once._github_landing_state(core, a)
+            live_head, live_branch, a._linked_issues = once._github_landing_state(core, a, deadline=deadline)
     try:
-        current: ForgeRange = _landing_forge_call(core, a, "read")
+        current: ForgeRange = _landing_forge_call(core, a, "read", deadline=deadline)
     except ValueError as exc:
         retry = _landing_retry(core, a, exc)
         if one_call and a.adapter == "github":
             a._landing_recovery = retry
-            once._github_landing_state(core, a)
+            once._github_landing_state(core, a, deadline=deadline)
         elif retry:
             raise ValueError(f"{exc}; retry with {retry}") from None
         raise
@@ -329,19 +333,25 @@ def _read_landing_range(core, a, repo_dir, one_call):
         if a.adapter == "github":
             if (live_head, live_branch) != (current["head"], current["base_ref"]):
                 raise ValueError("PR head or target changed while reading the live range")
+            current["linked_issues"] = list(a._linked_issues)
         else:
-            once._adapter_admission(core, a, current)
+            once._adapter_admission(core, a, current, deadline=deadline)
             a._linked_issues = tuple(current.get("linked_issues", ()))
         key = core._sibling_module("orch_forge").landing_ref_key(core, item.ref, issues=a._linked_issues)
         if key(a.ref) != key(item.ref):
             raise ValueError("use the PR ref or a forge-confirmed linked issue with --ref")
-    elif a.ref != item.ref:
-        pf = core._sibling_module("orch_gate_identity_preflight")
-        target = pf.normalize_canonical_target(item.ref)
-        if not target or (not a.adapter and not pf.normalize_canonical_target(a.ref)) or not pf._check_ref_against_target(
-                core._sibling_module("orch_gate_contract"), authority=target[0], path=target[1],
-                item=target[2], ref_raw=a.ref, ref_row=None)[0]:
-            raise ValueError("use the same canonical forge item for --ref and --target")
+    else:
+        if a.adapter == "github" and not a.forge_state:
+            current["linked_issues"] = list(core._sibling_module("orch_landing").github_closing_issues(
+                item.ref, expected_head=current["head"], expected_base_ref=current["base_ref"], deadline=deadline,
+            ))
+        if a.ref != item.ref:
+            pf = core._sibling_module("orch_gate_identity_preflight")
+            target = pf.normalize_canonical_target(item.ref)
+            if not target or (not a.adapter and not pf.normalize_canonical_target(a.ref)) or not pf._check_ref_against_target(
+                    core._sibling_module("orch_gate_contract"), authority=target[0], path=target[1],
+                    item=target[2], ref_raw=a.ref, ref_row=None)[0]:
+                raise ValueError("use the same canonical forge item for --ref and --target")
     return item, current
 
 
@@ -390,9 +400,13 @@ def _prepare_landing(core, a, repo_dir):
         raise ValueError(f"forge range changed since approval; run {retry}")
     coordinates = dict(repo=item.repo, target=item.ref, base_tip=current["base"],
                        base_ref=current["base_ref"], head=current["head"], ref=item.ref, risk=a.risk)
-    if saved is not None and any(saved.get(key) != value for key, value in coordinates.items()
-                                 if key != "base_tip" or saved.get("decision") != "queued"):
-        raise ValueError("receipt does not match the forge range or item; rerun " + _fresh_receipt(core, a))
+    landing_base = core._sibling_module("orch_landing_base")
+    a._auto_fetched_commits = landing_base.ensure_commits_local(
+        core, repo_dir, item, (current["base"], current["head"]), pr_head=current["head"],
+        adapter=a.adapter, deadline=vars(a).get("_wait_checks_deadline"),
+    )
+    if saved is not None:
+        landing_base.check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved, _fresh_receipt(core, a))
     base = resolve_review_base(core, repo_dir, current["head"], target_tip=current["base"]).base
     if not base:
         if one_call:
@@ -416,20 +430,28 @@ def _landing_retry(core, a, exc):
     module = core._sibling_module("orch_landing")
     if "changed before" in str(exc):
         return _fresh_receipt(core, a) if a.receipt else core._land_check_command(a, omit=("head", "base"))
-    if isinstance(exc, module.LandingRetry):
+    if isinstance(exc, module.LandingRetry) or (_one_call(a) and isinstance(exc, module.QueueOutcomeUnknown)):
         return vars(a).get("_landing_retry_command") or core._land_check_command(a)
     return None
 
 
 def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence, action, adapter_attestation, gate):
-    _, current, coordinates, saved = prepared
+    item, current, coordinates, saved = prepared
     use_queue = inputs.get("enqueue") is True
     if _one_call(a):
         return core._sibling_module("orch_landing_once")._execute_one_call(
-            core, a, current, use_queue, adapter_attestation, gate,
+            core, a, current, use_queue, adapter_attestation, gate, inputs=inputs,
         )
-    decision: LandingDecision = dict(version=1, decision="land", **coordinates, base=a.base, ledger_repo=repo,
-                                     policy=core._landing_fingerprint(inputs), evidence=core._landing_fingerprint(evidence))
+    repo_dir = core._default_repo_dir(a.repo or ".")
+    landing_base = core._sibling_module("orch_landing_base")
+    policy_blob = landing_base.policy_blob_oid_local(core, repo_dir, current["base"])
+    decision: LandingDecision = dict(
+        version=1, decision="land", **coordinates, base=a.base, ledger_repo=repo,
+        linked_issues=list(landing_base.canonical_linked_issues(current.get("linked_issues"))),
+        policy=core._landing_fingerprint(inputs), evidence=core._landing_fingerprint(evidence),
+    )
+    if policy_blob:
+        decision["policy_blob_oid"] = policy_blob
     if waived := evidence.get("waived_verification"):
         decision["waived_verification"] = waived
     if use_queue:
@@ -454,42 +476,27 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
                 next_step = f"pass the receipt to land-check --receipt FILE --operation {operation}"
             final_action = next_step + suffix
         else:
-            if use_queue and saved["decision"] == "queued":
-                saved = dict(saved, base_tip=current["base"])
+            raw_saved = saved
+            merged_check = inputs.get("merged_result_check")
+            saved = landing_base.align_saved_receipt(
+                core, a, repo_dir, item, current, saved,
+                use_queue=use_queue, merged_check=merged_check, policy_blob=policy_blob, fresh_receipt=_fresh_receipt(core, a),
+            )
             if saved["decision"] == "queued":
                 if not use_queue or a.operation != "merge" or a.adapter == "github":
                     raise ValueError("already queued; run " + _status_command(core, a))
                 decision["decision"] = "queued"
             if saved != decision:
                 raise ValueError("receipt does not match current policy or evidence; rerun " + _fresh_receipt(core, a))
-            status = adapter_attestation and adapter_attestation.get("signal", "").startswith("status:review/cross-family/")
-            live = _landing_forge_call(core, a, "read", attestation=None if status else adapter_attestation)
-            if not _same_forge_range(live, current):
-                raise ValueError("forge range changed before execution; rerun " + _fresh_receipt(core, a))
-            core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
-            core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
-                core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
+            final_action = landing_base.execute_queue_or_merge(
+                core, a, repo_dir, item, current, raw_saved, decision, inputs, adapter_attestation, gate,
+                use_queue=use_queue, policy_blob=policy_blob, status_command=_status_command(core, a),
+                fresh_receipt=_fresh_receipt(core, a), suffix=suffix,
             )
-            if saved["decision"] == "queued":
-                gate.passed()
-                core._action("receipt confirms queued; check current status with " + _status_command(core, a) + suffix)
+            if isinstance(final_action, tuple) and final_action[0] == "recheck-hold":
+                return final_action[1]
+            if final_action is None:
                 return 0
-            operation = "queue" if use_queue else a.operation
-            if use_queue:
-                queue_receipt = core._sibling_module("orch_landing_queue_receipt")
-                print("status: " + _status_command(core, a))
-                if a.adapter == "github":
-                    queue_receipt.queue_with_github(core, a, current, live, decision, adapter_attestation, inputs["land"])
-                    final_action = "queued; run the status command above" + suffix
-                else:
-                    final_action = queue_receipt.queue_with_executable(
-                        core, a, current, live, saved, decision, adapter_attestation,
-                    ) + suffix
-            else:
-                _landing_forge_call(core, a, operation, current, attestation=adapter_attestation)
-                final_action = ("queued" if operation == "queue" else "merged") + suffix
-                if operation == "merge":
-                    final_action += core._sibling_module("orch_worktrees").landing_advice(core, a, current["head"])
     except OSError:
         gate.inputs = None
         return gate.hold("receipt-unwritable", "hold landing; make the landing receipt path writable")
@@ -590,7 +597,7 @@ def _observe_check_descendants(process, stop, leftovers):
                 leftovers.append((pid, name))
 
 
-def _run_check(command, checkout, check_env):
+def _run_check(command, checkout, check_env, *, deadline=None):
     """Run the check like subprocess.run(timeout=...), but wait for exit instead of end of output.
 
     The deadline, kill and Ctrl-C handling follow subprocess.run: Popen.wait(timeout) plus
@@ -600,7 +607,11 @@ def _run_check(command, checkout, check_env):
     reach it as before.
     """
     tail = bytearray()
-    deadline = time.monotonic() + MERGED_RESULT_TIMEOUT
+    now = time.monotonic()
+    limit = MERGED_RESULT_TIMEOUT if deadline is None else min(deadline - now, MERGED_RESULT_TIMEOUT)
+    if limit <= 0:
+        return "timeout", tail, []
+    check_deadline = now + limit
     # Created before the check starts: if it fails, the check fails at once instead of timing out.
     ready = selectors.DefaultSelector()
     try:
@@ -634,7 +645,7 @@ def _run_check(command, checkout, check_env):
             reader = threading.Thread(target=read_output, daemon=True)
             reader.start()
             try:
-                process.wait(timeout=MERGED_RESULT_TIMEOUT)
+                process.wait(timeout=max(0.0, check_deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 timed_out = True
                 process.kill()
@@ -649,7 +660,7 @@ def _run_check(command, checkout, check_env):
             else:
                 ready.close()
                 stream.close()
-    timed_out = timed_out or time.monotonic() > deadline
+    timed_out = timed_out or time.monotonic() > check_deadline
     if observer is not None:
         observer.join()
     output = bytes(tail)
@@ -658,7 +669,7 @@ def _run_check(command, checkout, check_env):
     return "timeout" if timed_out else cause, output.lstrip(bytes(range(0x80, 0xc0))), leftovers
 
 
-def _merged_result_check(root, tip, head, command, extra_env=()):
+def _merged_result_check(root, tip, head, command, extra_env=(), *, deadline=None):
     """Run the configured command against a clean materialization of the merged tree."""
     if not command:
         return False
@@ -671,8 +682,11 @@ def _merged_result_check(root, tip, head, command, extra_env=()):
             os.mkdir(env["TMPDIR"])
 
             def git(*args):
+                eff = 60 if deadline is None else min(deadline - time.monotonic(), 60)
+                if eff <= 0:
+                    raise subprocess.TimeoutExpired(["git", *args], 0)
                 return subprocess.run(["git", "-C", root, "--no-replace-objects", *args], env=env,
-                                      capture_output=True, text=True, check=True, timeout=60)
+                                      capture_output=True, text=True, check=True, timeout=eff)
             try:
                 tree = git("merge-tree", "--write-tree", tip, head).stdout.strip()
             except subprocess.CalledProcessError as exc:
@@ -688,7 +702,7 @@ def _merged_result_check(root, tip, head, command, extra_env=()):
             check_env = {key: os.environ[key] for key in extra_env if key in os.environ}
             check_env.update(env)
             check_env.pop("GIT_INDEX_FILE", None)
-            cause, output, leftovers = _run_check(command, checkout, check_env)
+            cause, output, leftovers = _run_check(command, checkout, check_env, deadline=deadline)
             for pid, name in leftovers:
                 safe = "".join(c if c.isprintable() else "?" for c in name)
                 print(f"warning: Merged-result check left PID {pid} ({safe[:120]}) running")
@@ -741,7 +755,9 @@ def _detected_queue(core, a, preflight):
     cache = getattr(preflight.replay, "_branch_queues", {})
     key = (preflight.item.repo, branch)
     if key not in cache:
-        cache[key] = core._sibling_module("orch_landing").github_queue(preflight.item, branch)
+        cache[key] = core._sibling_module("orch_landing").github_queue(
+            preflight.item, branch, deadline=vars(a).get("_wait_checks_deadline"),
+        )
         preflight.replay._branch_queues = cache
         if cache[key] is None:
             if _one_call(a):

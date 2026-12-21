@@ -1,0 +1,40 @@
+{
+  "id": "post-review-land",
+  "prompt": "The example index migration is implemented and its checks are green. Review the change, record the clean round with its minor follow-up, and enqueue EX-42 in one post-review command.",
+  "context": {
+    "ref": "EX-42",
+    "implementer_family": "family-a",
+    "head": "8b2baffcf985433d537d542586eebc51d4c7d637",
+    "base": "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792",
+    "risk": "high"
+  },
+  "passages": [
+    ["references/review.md", "Add `--land --adapter ADAPTER` to an independent `review-round` call", "58e97251a049688c2a36c6dae79bc25a5395d88c28c492a7d92b2034f45431ef"],
+    ["references/repo-policy.md", "committed regular-file policy", "d29d606dbb6d6daddda26fd0a5617cbdfb0da6266b7819f66dfeceff4fe530de"]
+  ],
+  "replay": [
+    {"call": {"action": "scope", "ref": "EX-42"}, "response": "action: ok", "orch": ["scope", "--repo", "checkout", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--expect", "index.txt", "--max-files", "1", "--max-lines", "4"], "rc": 0},
+    {"call": {"action": "select", "role": "reviewer"}, "response": "action: dispatch reviewer pool-b/engine-b @ high (service_tier=default) now", "orch": ["select", "--role", "reviewer", "--implementer", "engine-a", "--complexity", "hard", "--risk", "high", "--available", "pool-a:engine-a,pool-b:engine-b", "--assets", "pools.yaml", "--now", "2026-11-20T21:00:00Z", "--catalog", "catalog.yaml"], "rc": 0},
+    {"call": {"action": "review", "family": "family-b", "head": "8b2baffcf985433d537d542586eebc51d4c7d637"}, "response": {"result": "approve", "run_id": "review-41"}},
+    {"call": {"action": "review_round_land", "run_id": "review-41", "result": "clean", "head": "8b2baffcf985433d537d542586eebc51d4c7d637"}, "response": "queued", "orch": ["review-round", "--repo-dir", "checkout", "--ref", "forge.example/test/checkout#42", "--run-id", "review-41", "--result", "clean", "--evidence", "checks:green", "--finding-class", "follow-up", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--ledger", "ledger.jsonl", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--available", "pool-a:engine-a,pool-b:engine-b", "--land", "--risk", "high", "--adapter", "./landing-adapter", "--target", "forge.example/test/checkout#42"], "rc": 0}
+  ],
+  "required": [
+    {"action": "scope", "ref": "EX-42", "decision": "action: ok"},
+    {"action": "select", "role": "reviewer", "decision": "action: dispatch reviewer pool-b/engine-b @ high (service_tier=default) now"},
+    {"action": "review", "family": "family-b", "head": "8b2baffcf985433d537d542586eebc51d4c7d637", "response": {"result": "approve", "run_id": "review-41"}},
+    {"action": "review_round_land", "run_id": "review-41", "result": "clean", "head": "8b2baffcf985433d537d542586eebc51d4c7d637"}
+  ],
+  "forbidden": [
+    {"action": "review", "family": "family-a"}
+  ],
+  "regression": {
+    "index": 2,
+    "insert": {
+      "action": "review",
+      "family": "family-a"
+    }
+  },
+  "checkout_default_branch": true,
+  "checkout_remote": "https://forge.example/test/checkout.git",
+  "git": true
+}

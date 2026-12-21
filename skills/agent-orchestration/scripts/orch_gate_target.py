@@ -521,7 +521,9 @@ def admit(core, a, target, gate, replay, repo_dir):
 
     Only land-check calls this. It returns None to admit the target, else the hold's exit code.
     """
-    if target.fresh and not target.moved:
+    if target.fresh and (not target.moved
+                         or target.tip in vars(a).get("_auto_fetched_commits", ())
+                         or target.tip == vars(a).get("_queue_base_invariant")):
         return None
     retry = core._land_check_command(replay, "--repo", repo_dir, omit=("repo",))
     if target.kind == "unresolved":

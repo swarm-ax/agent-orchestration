@@ -249,7 +249,7 @@
       "call": {
         "action": "queue_error"
       },
-      "response": "held: forge adapter queue failed: Queue temporarily locked; action: orch.py land-check --ref 'forge.example/test/checkout#45' --risk high --repo checkout --ledger ledger.jsonl --assets receipts.yaml --catalog catalog.yaml --adapter <cwd>/landing-adapter --target 'forge.example/test/checkout#45' --operation merge",
+      "response": "held: forge adapter queue failed: Queue temporarily locked; queue outcome unknown; action: orch.py land-check --ref 'forge.example/test/checkout#45' --risk high --repo checkout --ledger ledger.jsonl --assets receipts.yaml --catalog catalog.yaml --adapter <cwd>/landing-adapter --target 'forge.example/test/checkout#45' --operation merge",
       "orch": [
         "land-check",
         "--repo",

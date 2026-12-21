@@ -346,10 +346,10 @@ def run_case(argv):
         real = [revisions.get(x, x).replace("<TMP>", tmp).replace("<REPO>", REPO_ROOT) for x in argv]
         git = orch._git
 
-        def fixture_git(cwd, *args):
+        def fixture_git(cwd, *args, **kwargs):
             if args == ("rev-parse", "--show-toplevel") and os.fspath(cwd) == tmp and not Path(tmp, ".git").exists():
                 return 128, ""
-            return git(cwd, *args)
+            return git(cwd, *args, **kwargs)
 
         with patch.object(orch, "_git", fixture_git):
             rc, stdout = run_orch(orch, ORCH, real, tmp, env)
