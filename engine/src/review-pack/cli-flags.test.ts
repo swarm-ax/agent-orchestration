@@ -58,7 +58,7 @@ const unavailableLineage = pythonRegex(
 );
 
 void test("review-pack --generated-globs exempts matching production files from sieve heuristics", (t) => {
-  const { diff, sieve } = harness(t);
+  const { diff, run, sieve } = harness(t);
   const generated = diff(change("src/gen/out.ts", "debugger;"), change("dist/app.ts", "debugger;"));
   const plain = sieve("--diff", generated);
   assert.equal(plain.status, 1, plain.stderr);
@@ -84,6 +84,13 @@ void test("review-pack --generated-globs exempts matching production files from 
   );
   assert.equal(repeated.status, 0, repeated.stderr);
   assert.deepEqual(repeated.json.blockers, []);
+  // The matcher implements only "*", "**" and "?"; a bracket range would match literally.
+  const numbered = diff(change("gen/out7.ts", "debugger;"));
+  const range = run("--diff", numbered, "--generated-globs", "gen/out[0-9].ts", "--json");
+  assert.equal(range.status, 2, range.stdout);
+  assert.match(range.stderr, pythonRegex(String.raw`--generated-globs expects`));
+  for (const glob of ["gen/out?.ts", "**/out?.ts", "gen/*", "gen/**"])
+    assert.equal(sieve("--diff", numbered, "--generated-globs", glob).status, 0, glob);
 });
 
 void test("review-pack --parity-pairs opts into the dual-engine smell per suffix pair", (t) => {
@@ -161,6 +168,13 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
     ["--generated-globs", " gen/**", pythonRegex(String.raw`--generated-globs expects`)],
     ["--generated-globs", "C:/gen/**", pythonRegex(String.raw`--generated-globs expects`)],
     ["--generated-globs", "gen/a:b", pythonRegex(String.raw`--generated-globs expects`)],
+    ...["[", "]", "{", "}", "!", "(", ")", "|", "+", "@"].map((char): [string, string, RegExp] => [
+      "--generated-globs",
+      `gen/a${char}b.ts`,
+      pythonRegex(String.raw`--generated-globs expects`),
+    ]),
+    ["--generated-globs", "gen/{a,b}.ts", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "!gen/**", pythonRegex(String.raw`--generated-globs expects`)],
     ["--parity-pairs", "", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
     ["--parity-pairs", ".py", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
     ["--parity-pairs", ".py:", pythonRegex(String.raw`--parity-pairs expects`)],
@@ -281,6 +295,10 @@ void test("review-pack validates lineage flags with exit 2 and keeps the sieve e
     assert.equal(valid.stdout, "");
     assert.match(valid.stderr, unavailableLineage);
   }
+  // The refusal comes before any input is read, so a missing diff cannot hide it.
+  const missing = run("--diff", `${clean}.missing`, "--repo", "owner/repo", "--pr", "7", "--json");
+  assert.equal(missing.status, 2, missing.stdout);
+  assert.match(missing.stderr, unavailableLineage);
   assert.equal(sieve("--diff", blocked).status, 1);
 });
 
