@@ -1,9 +1,11 @@
-import {
-  ForgeRateLimitError,
-  type BatchObserver,
-  type ObservedState,
-  type ObserverTelemetry,
+import type {
+  BatchObserver,
+  ObservedState,
+  ObserveTarget,
+  ObserverTelemetry,
 } from "../singleflight/entry.ts";
+// Not through entry.ts: its ForgeClient value export would pull Singleflight into the native build.
+import { ForgeRateLimitError } from "../singleflight/forge-graphql.ts";
 import type { CapacityLedger } from "./capacity.ts";
 
 export type ReconcileWanted = Readonly<Record<string, readonly number[]>>;
@@ -59,7 +61,7 @@ export async function reconcileFleet(
   const reconcileRepo = async ([repo, numbers]: [string, readonly number[]]) => {
     try {
       const { items } = await deps.observer.observe(
-        numbers.map((number) => ({ repo, number })),
+        numbers.map((number): ObserveTarget => ({ repo, number })),
         { mode: "board" },
       );
       const entries: Record<string, ReconcileEntry> = {};

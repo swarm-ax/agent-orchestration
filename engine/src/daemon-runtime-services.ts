@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 
-import { FleetRuntime } from "./fleet/entry.ts";
+import { FleetRuntime } from "./fleet/runtime.ts";
 import {
   BurstShaper,
   detectPrOverlaps,
