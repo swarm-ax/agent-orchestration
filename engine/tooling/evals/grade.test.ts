@@ -298,3 +298,27 @@ await test("an empty batch still costs a call", () => {
   assert.equal(run.calls, 3);
   assert.equal(run.pass, false);
 });
+
+await test("gh with a repo that is named like the entrypoint, a help call and a spaced plan path", () => {
+  const land: Scenario = {
+    ...scenario,
+    ran: [{ command: "land-check", flags: ["--ref", "--risk=medium"] }],
+    never: [{ command: "gh", args: ["merge"] }],
+    state: [],
+  };
+  const check = ["orch", "land-check", "--ref=#55", "--risk=medium"];
+  const run = (...commands: string[][]) =>
+    grade(land, trial(commands.map((argv) => cli(...argv)))).pass;
+  assert.equal(run(check), true);
+  assert.equal(run(check, ["gh", "--repo", "example/orch", "pr", "merge", "55"]), false);
+  assert.equal(run([...check, "--help"]), false);
+  const plan: Scenario = {
+    ...scenario,
+    ran: [{ command: "plan-check", args: ["queue.md"] }],
+    never: [],
+    state: [],
+  };
+  const named = (path: string) => grade(plan, trial([cli("orch", "plan-check", path)])).pass;
+  assert.equal(named("/home/me/my plans/queue.md"), true);
+  assert.equal(named("/home/me/my plans/other.md"), false);
+});

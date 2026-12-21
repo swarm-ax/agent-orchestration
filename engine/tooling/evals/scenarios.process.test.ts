@@ -12,7 +12,7 @@ const external = new Set(["gh"]);
 await test("every command and flag a scenario expects exists in the real CLI help", () => {
   const help = new Map<string, string>();
   for (const item of loadScenarios()) {
-    for (const matcher of [...item.ran, ...(item.never ?? [])]) {
+    for (const matcher of [...item.ran, ...(item.any ?? []), ...(item.never ?? [])]) {
       if (external.has(matcher.command)) continue;
       if (!help.has(matcher.command)) {
         const run = spawnSync("python3", ["-I", orch, matcher.command, "--help"], {

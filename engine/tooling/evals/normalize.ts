@@ -29,7 +29,8 @@ function relevant(tokens: string[]): string[] {
   return kept;
 }
 
-function step(command: string, all: string[]): Step {
+function step(name: string, all: string[]): Step {
+  const command = all.includes("--help") || all.includes("-h") ? `${name}:help` : name;
   const tokens = relevant(all);
   const first = tokens.findIndex((token) => token.startsWith("--"));
   const args = first < 0 ? tokens : tokens.slice(0, first);
@@ -59,7 +60,10 @@ function withoutRepo(tokens: string[]): string[] {
 }
 
 function fromCli(argv: string[]): Step {
-  const index = argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
+  const direct = (argv[0] ?? "").split("/").pop() === "gh";
+  const index = direct
+    ? -1
+    : argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
   const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
   const command = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
   return step(command ?? "", command === "gh" ? withoutRepo(tokens) : tokens);
