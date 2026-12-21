@@ -11,6 +11,7 @@ import subprocess
 MONOLITH_LOC = 600
 MONOLITH_RATIO = 0.5
 MIN_BLOCKED_DEPTH = 2
+_MAX_SAFE_INT = (1 << 53) - 1
 _GIT_TIMEOUT_S = 10
 
 _STANDARD_GENERATED_RE = re.compile(
@@ -80,8 +81,8 @@ def _run_git(root, args: list[str]) -> subprocess.CompletedProcess:
 
 
 def _require_non_negative_int(value, name: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise ValueError(f"{name} must be a non-negative integer")
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value > _MAX_SAFE_INT:
+        raise ValueError(f"{name} must be a non-negative safe integer")
     return value
 
 
@@ -235,12 +236,15 @@ def evaluate_lineage_guard(
 
 
 def _head_blob_sha(root, head_ref: str, file_path: str) -> str | None:
-    proc = _run_git(root, ["ls-tree", "-z", head_ref, "--", file_path])
+    proc = _run_git(root, ["--literal-pathspecs", "ls-tree", "-z", head_ref, "--", file_path])
     if proc.returncode != 0:
         return None
     for obj_type, blob_sha, name in _parse_ls_tree_z(proc.stdout):
         if obj_type == "blob" and name == file_path:
-            return blob_sha
+            check = _run_git(root, ["cat-file", "-t", blob_sha])
+            if check.returncode == 0 and check.stdout.decode("ascii", "ignore").strip() == "blob":
+                return blob_sha
+            return None
     return None
 
 
@@ -253,6 +257,8 @@ def collapse_certified_blobs(
     base: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Split paths into (certified, uncertified) by verifying current blob SHA and deps fingerprint."""
+    if isinstance(paths, (str, bytes, bytearray)) or not isinstance(paths, (list, tuple)):
+        return [], []
     path_list = list(paths)
     if is_degraded() or not path_list or not isinstance(prior_blobs, Mapping):
         return [], path_list
@@ -260,14 +266,22 @@ def collapse_certified_blobs(
         head_ref = _require_safe_ref(head, "head")
     except ValueError:
         return [], path_list
+    resolved = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{head_ref}^{{commit}}"])
+    if resolved.returncode != 0:
+        return [], path_list
+    pinned_head = resolved.stdout.decode("ascii", "ignore").strip()
+    if not pinned_head:
+        return [], path_list
 
     certified: list[str] = []
     uncertified: list[str] = []
     for path in path_list:
+        if not isinstance(path, str) or not _is_safe_relative_path(path):
+            uncertified.append(path)
+            continue
         prior = prior_blobs.get(path)
         if (
-            not _is_safe_relative_path(path)
-            or not isinstance(prior, Mapping)
+            not isinstance(prior, Mapping)
             or not isinstance(prior.get("blob_sha"), str)
             or not prior["blob_sha"]
             or not isinstance(prior.get("deps_fingerprint"), str)
@@ -276,8 +290,8 @@ def collapse_certified_blobs(
             uncertified.append(path)
             continue
         try:
-            current_sha = _head_blob_sha(root, head_ref, path)
-            current_fp = compute_deps_fingerprint(root, head_ref, path, base=base)
+            current_sha = _head_blob_sha(root, pinned_head, path)
+            current_fp = compute_deps_fingerprint(root, pinned_head, path, base=base)
         except ValueError:
             uncertified.append(path)
             continue

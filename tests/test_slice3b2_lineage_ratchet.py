@@ -140,6 +140,46 @@ class LineageRatchetTests(unittest.TestCase):
             self.assertEqual(cert3, [])
             self.assertEqual(uncert3, ["pkg/target.py"])
 
+    def test_collapse_rejects_missing_blob_invalid_paths_and_literal_colon(self):
+        target_sha = _git(self.repo, "rev-parse", f"{self.base}:pkg/target.py")
+        target_fp = lineage.compute_deps_fingerprint(self.repo, self.base, "pkg/target.py", base=self.base)
+        prior = {"pkg/target.py": {"blob_sha": target_sha, "deps_fingerprint": target_fp}}
+
+        cert_str, uncert_str = lineage.collapse_certified_blobs(
+            self.repo, self.base, "ab", {"a": prior["pkg/target.py"]}, base=self.base
+        )
+        self.assertEqual((cert_str, uncert_str), ([], []))
+        cert_nested, uncert_nested = lineage.collapse_certified_blobs(
+            self.repo, self.base, [["pkg/target.py"]], prior, base=self.base
+        )
+        self.assertEqual((cert_nested, uncert_nested), ([], [["pkg/target.py"]]))
+
+        colon_file = self.repo / ":notes.py"
+        colon_file.write_text("X = 1\n")
+        _git(self.repo, "--literal-pathspecs", "add", "--", ":notes.py")
+        _git(self.repo, "commit", "-m", "add colon path")
+        colon_head = _git(self.repo, "rev-parse", "HEAD")
+        colon_sha = _git(self.repo, "rev-parse", f"{colon_head}::notes.py")
+        colon_fp = lineage.compute_deps_fingerprint(self.repo, colon_head, ":notes.py", base=colon_head)
+        cert_colon, uncert_colon = lineage.collapse_certified_blobs(
+            self.repo, colon_head, [":notes.py"], {":notes.py": {"blob_sha": colon_sha, "deps_fingerprint": colon_fp}},
+            base=colon_head,
+        )
+        self.assertEqual((cert_colon, uncert_colon), ([":notes.py"], []))
+
+        obj_path = self.repo / ".git" / "objects" / target_sha[:2] / target_sha[2:]
+        if obj_path.exists():
+            obj_path.chmod(0o644)
+            obj_path.unlink()
+            cert_miss, uncert_miss = lineage.collapse_certified_blobs(
+                self.repo, self.base, ["pkg/target.py"], prior, base=self.base
+            )
+            self.assertEqual((cert_miss, uncert_miss), ([], ["pkg/target.py"]))
+
+    def test_guard_rejects_unsafe_integer(self):
+        with self.assertRaises(ValueError):
+            lineage.evaluate_lineage_guard(2, 700, 800, monolith_loc=2**53)
+
     def test_scope_ratchet_in_projected(self):
         base_row = {"finding_classes": {"other": 2, "security": 1}, "lineage_depth": 0}
         self.assertEqual(audit.projected(base_row, {}), {"other": 2, "security": 1})
