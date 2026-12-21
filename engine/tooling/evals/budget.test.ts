@@ -67,3 +67,12 @@ await test("staging never touches another file that sits next to the budget file
   reserve(path, 1, 10);
   assert.equal(readFileSync(neighbour, "utf8"), "keep");
 });
+
+await test("a stored month that is not YYYY-MM is a corrupt file, not a new month", () => {
+  const path = scratch();
+  mkdirSync(dirname(path), { recursive: true });
+  for (const month of ["2026-12 ", "2026-13", "26-12", "2026-12-01", "abcd-ef"]) {
+    writeFileSync(path, JSON.stringify({ month, used: 10 }));
+    assert.throws(() => reserve(path, 1, 10, new Date("2026-12-05T00:00:00Z")), action);
+  }
+});

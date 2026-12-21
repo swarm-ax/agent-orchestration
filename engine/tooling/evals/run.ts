@@ -37,16 +37,29 @@ export interface Report {
 
 const quiet = 200;
 
+function validCall(call: unknown): boolean {
+  if (!record(call)) return false;
+  if (call.kind === "cli")
+    return Array.isArray(call.argv) && call.argv.every((arg: unknown) => typeof arg === "string");
+  return call.kind === "mcp" && typeof call.tool === "string" && record(call.arguments);
+}
+
+function validRecord(parsed: unknown): boolean {
+  if (!record(parsed) || !Array.isArray(parsed.calls) || !parsed.calls.every(validCall))
+    return false;
+  const { tokens, files } = parsed;
+  if (tokens !== undefined && (typeof tokens !== "number" || !Number.isFinite(tokens)))
+    return false;
+  return (
+    files === undefined ||
+    (record(files) && Object.values(files).every((text: unknown) => typeof text === "string"))
+  );
+}
+
 function parseRecord(output: string): Answer | undefined {
   try {
     const parsed: unknown = JSON.parse(output);
-    return record(parsed) &&
-      Array.isArray(parsed.calls) &&
-      parsed.calls.every(
-        (call: unknown) => record(call) && (call.kind === "cli" || call.kind === "mcp"),
-      )
-      ? (parsed as unknown as Answer)
-      : undefined;
+    return validRecord(parsed) ? (parsed as Answer) : undefined;
   } catch {
     return undefined;
   }
@@ -56,10 +69,11 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
   return async (request) => {
     const [program = "", ...args] = command;
     const dir = mkdtempSync(join(tmpdir(), "evals-request-"));
-    const file = join(dir, "request.json");
-    writeFileSync(file, JSON.stringify(request));
-    const input = openSync(file, "r");
+    let input = -1;
     try {
+      const file = join(dir, "request.json");
+      writeFileSync(file, JSON.stringify(request));
+      input = openSync(file, "r");
       const child = superviseCommand(program, args, {
         stdio: [input, "pipe", "inherit"],
         graceMs: quiet,
@@ -90,7 +104,7 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         );
       return { ...answer, scenario: request.scenario, mode: request.mode };
     } finally {
-      closeSync(input);
+      if (input >= 0) closeSync(input);
       rmSync(dir, { recursive: true, force: true });
     }
   };
