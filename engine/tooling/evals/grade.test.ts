@@ -278,3 +278,13 @@ await test("resource-identifying values, gh's repo selector and a tool-less batc
   assert.equal(batch([exhaust, select]), true);
   assert.equal(batch([exhaust, { op: "select" }, select]), false);
 });
+
+await test("an empty batch still costs a call", () => {
+  const empty = { kind: "mcp" as const, tool: "orch_batch", arguments: { ops: [] } };
+  const run = grade(
+    { ...scenario, ran: [], never: [], state: [], max_calls: 2 },
+    trial([empty, empty, empty]),
+  );
+  assert.equal(run.calls, 3);
+  assert.equal(run.pass, false);
+});

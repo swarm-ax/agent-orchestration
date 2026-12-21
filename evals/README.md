@@ -15,7 +15,7 @@
 | `state`     | Optional final-file checks (`file` with `contains` or `absent`) over the sandbox files the runner records.                                              |
 | `max_calls` | Call budget. A trial over budget fails, which keeps the CLI and MCP comparison about the same work.                                                     |
 
-`args` are the tokens after the command and before its first `--flag`; the value of a spaced flag is never an argument. A leading `--harness NAME` is skipped. A flag entry is `--name` (present with any value) or `--name=value` (that value, attached or as the next token). The `--idempotency-key`, `--assets` and `--now` flags are ignored so CLI and MCP trials compare equal.
+`args` are the tokens after the command and before its first `--flag`; the value of a spaced flag is never an argument, so a positional written after a flag (`item --state=hecho queue.md`) is not compared: write positionals first, as the skill's examples do. A leading `--harness NAME` is skipped. A flag entry is `--name` (present with any value) or `--name=value` (that value, attached or as the next token). The `--idempotency-key`, `--assets` and `--now` flags are ignored so CLI and MCP trials compare equal.
 
 ## Trial records
 

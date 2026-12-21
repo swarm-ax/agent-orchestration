@@ -114,7 +114,7 @@ export function callCount(calls: Call[]): number {
     (total, call) =>
       total +
       (call.kind === "mcp" && call.tool === "orch_batch" && Array.isArray(call.arguments.ops)
-        ? call.arguments.ops.length
+        ? Math.max(1, call.arguments.ops.length)
         : 1),
     0,
   );

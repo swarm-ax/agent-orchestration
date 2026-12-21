@@ -42,7 +42,9 @@ function hasFlag(step: Step, wanted: string): boolean {
 
 function hasArg(step: Step, wanted: string): boolean {
   return step.args.some(
-    (token, index) => token === wanted || (index === 0 && token.split("/").pop() === wanted),
+    (token, index) =>
+      token === wanted ||
+      (index === 0 && !token.includes(" ") && token.split("/").pop() === wanted),
   );
 }
 
