@@ -6,6 +6,7 @@
 // preferences.tick.sources; invalid values keep the default and return a repair note.
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { own } from "./text.ts";
 
 export type TickSource = "llm" | "local";
 
@@ -26,7 +27,7 @@ const REPAIR = "set preferences.tick.sources to llm, local, auto, or a list of l
 
 export function parseTickSources(value: YamlValue | undefined): TickSources {
   if (value === undefined || value === null) return { sources: DEFAULT_TICK_SOURCES };
-  const named = typeof value === "string" ? NAMES[value] : undefined;
+  const named = typeof value === "string" ? own(NAMES, value) : undefined;
   if (named !== undefined) return { sources: named };
   if (Array.isArray(value) && value.length > 0) {
     const sources = new Set<TickSource>();

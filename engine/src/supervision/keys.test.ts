@@ -54,8 +54,8 @@ void test("F2: a work type named after an Object.prototype member uses the defau
       },
     ],
   });
-  assert.equal(result.observations[0]?.classification, "stalled");
-  assert.equal(result.observations[0]?.stall_minutes, 60);
+  const [row] = result.observations;
+  assert.deepEqual([row?.classification, row?.stall_minutes], ["stalled", 60]);
 });
 
 void test("F2: thread IDs named after Object.prototype members keep their observation", () => {
@@ -81,8 +81,8 @@ void test("F2: thread IDs named after Object.prototype members keep their observ
       ],
       listing: { coverage: "open", harness: "t3" },
     });
-    assert.equal(result.observations[0]?.classification, "failed", tid);
-    assert.equal(result.observations[0]?.harness, "t3", tid);
+    const [row] = result.observations;
+    assert.deepEqual([row?.classification, row?.harness], ["failed", "t3"], tid);
   }
 });
 

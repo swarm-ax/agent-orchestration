@@ -10,8 +10,10 @@ import { consultsLocal, type TickSources } from "./sources.ts";
 import {
   CAP,
   PLAN_LINE_MAX,
+  append,
   filled,
   more,
+  own,
   parseInstant,
   pyDumps,
   shellQuote,
@@ -37,10 +39,10 @@ function groupAlerts(
         : pyDumps(
             filled(alert.thread) ? [recipient, alert.thread] : [recipient, alert.plan, alert.item],
           );
-    if (claimed[key] === day) continue;
+    if (own(claimed, key) === day) continue;
     const records = groups.get(owner) ?? new Map<string, Observation[]>();
     groups.set(owner, records);
-    records.set(key, [...(records.get(key) ?? []), alert]);
+    append(records, key, [alert]);
   }
   return groups;
 }
@@ -103,13 +105,13 @@ function blockDecisions(
   mine: string | null | undefined,
 ): string[] {
   const decisions: string[] = [];
-  const own = selected.flatMap((block) =>
+  const selfAssigned = selected.flatMap((block) =>
     block.assignments.filter((alert) => alert.classification === "self-assigned"),
   );
   if (selected.some((block) => block.assignments[0]?.classification !== "self-assigned")) {
     decisions.push(filled(mine) ? "follow the listed recovery steps" : "route the listed blocks");
   }
-  decisions.push(...own.map(reconcileAction));
+  decisions.push(...selfAssigned.map(reconcileAction));
   return decisions;
 }
 

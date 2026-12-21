@@ -12,13 +12,13 @@ import type {
   PlanItemInput,
   StallLimits,
 } from "./model.ts";
-import { filled, parseInstant, type Instant } from "./text.ts";
+import { append, filled, own, parseInstant, type Instant } from "./text.ts";
 
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const MINUTE_MICROS = 60_000_000;
 
 export function stallLimit(stall: StallLimits, workType: string | undefined): number {
-  return stall.byWorkType?.[workType ?? "implementer"] ?? stall.minutes;
+  return own(stall.byWorkType, workType ?? "implementer") ?? stall.minutes;
 }
 
 export function classify(row: ConversationRow, stall: StallLimits, now: Instant): Classification {
@@ -79,9 +79,10 @@ function assignment(
   tid: string | null,
 ): Observation {
   const listing = context.input.listing ?? {};
-  const assigned = tid === null ? undefined : item.thread_harnesses?.[tid];
+  const assigned = tid === null ? undefined : own(item.thread_harnesses, tid);
   const found = tid === null ? undefined : context.threads.get(tid);
-  const observed = found !== undefined && "harness" in found ? found.harness : listing.harness;
+  const observed =
+    found !== undefined && Object.hasOwn(found, "harness") ? found.harness : listing.harness;
   const thread = filled(assigned) && filled(observed) && assigned !== observed ? undefined : found;
   const kind = kindOf(context, thread, tid, assigned);
   const record: Observation = {
@@ -116,8 +117,7 @@ export function observe(context: Context): {
   for (const plan of plans) {
     const items = activeItems(plan, context.prefixes);
     const planHolds = plan.holds ?? [];
-    if (planHolds.length > 0)
-      holds.set(plan.owner, [...(holds.get(plan.owner) ?? []), ...planHolds]);
+    if (planHolds.length > 0) append(holds, plan.owner, planHolds);
     for (const item of items) {
       if (item.held === true) continue;
       const tids = item.threads.length > 0 ? [...new Set(item.threads)] : [null];
