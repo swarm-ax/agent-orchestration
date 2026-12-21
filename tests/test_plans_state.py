@@ -177,8 +177,8 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         for extra in (
             ["--apply"], ["--skip", "a"], ["--only", "a"], ["--receipt", "r1"],
             ["--event-file="], ["--snapshot="], ["--abandon-dispatch"],
-            ["--catalog", "missing.yaml"], ["--role", "review"],
-            ["--complexity", "low"], ["--risk", "low"],
+            ["--catalog", "missing.yaml"], ["--role", "reviewer"],
+            ["--complexity", "standard"], ["--risk", "low"],
         ):
             with self.subTest(extra=extra):
                 res = _run_orch(self.assets, "item", str(self.plan), "--by-ref", "org/repo#42", *extra, "--assets", str(self.assets))

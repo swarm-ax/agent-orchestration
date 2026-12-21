@@ -50,13 +50,29 @@ export async function planLookupCommand(options: Options): Promise<string> {
   const { parseTable } = await import("./plan-catalog/boundary.ts");
   const { importTable } = await import("./plan-catalog/projection.ts");
   const { nextClock } = await import("./plan-catalog/crdt.ts");
-  const { blankIndentedHeadings, extractPlanRepo, lookupByRef } =
+  const { blankIndentedHeadings, decodeCellNoBom, extractPlanRepo, lookupByRef } =
     await import("./plan-catalog/queries.ts");
-  const text = readStable(path, readFileSync).bytes.toString("utf8");
+  const rawBytes = readStable(path, readFileSync).bytes;
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes);
+  } catch {
+    throw new Error("Invalid Items table: invalid UTF-8");
+  }
   const table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"));
   if (!table) throw new SessionContextError("Add an Items table inside Current state");
   const order = [...table.rows.keys()];
   const state = importTable(table, nextClock("markdown-import", 0));
+  const prIssueIdx = table.columns.findIndex((c) => c.key === "prIssue");
+  if (prIssueIdx !== -1) {
+    for (const [id, row] of table.rows) {
+      const rawCell = row[prIssueIdx];
+      const item = state[id];
+      if (rawCell !== undefined && item?.fields.prIssue) {
+        item.fields.prIssue = { ...item.fields.prIssue, value: decodeCellNoBom(rawCell) };
+      }
+    }
+  }
   const res = lookupByRef(state, ref, order, extractPlanRepo(text));
   const matches = res.matches.map(({ id, state: s, title, prIssue, matchedRef }) => ({
     id,

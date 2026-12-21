@@ -113,13 +113,49 @@ function scanRepoValues(scan: readonly string[]): string[] {
   return values;
 }
 
-const indentedHeadingRe = pythonRegex(String.raw`^ +#{1,6}[ \t]+`);
+const indentedHeadingRe = pythonRegex(String.raw`^( +)(#{1,6})([ \t]+)`);
+const cellEscapeRe = pythonRegex(String.raw`\\([\\|])`);
 
 export function blankIndentedHeadings(text: string): string {
   const vis = visibleLines(text);
+  let inCurrent = false;
+  let inTable = false;
+  let tableClosed = false;
   return text
     .split("\n")
-    .map((line, i) => (vis[i] !== "" && indentedHeadingRe.test(line) ? "" : line))
+    .map((line, i) => {
+      const v = vis[i] ?? "";
+      if (v === "") return line;
+      const lead = v.length - v.trimStart().length;
+      if (!inCurrent) {
+        if (lead <= 3 && currentRe.test(v.trimStart())) {
+          inCurrent = true;
+          inTable = false;
+          tableClosed = false;
+        }
+        return line;
+      }
+      if (tableClosed) return line;
+      if (v.trimStart().startsWith("|")) {
+        inTable = true;
+        return line;
+      }
+      if (inTable) {
+        tableClosed = true;
+        return line;
+      }
+      if (sectionRe.test(v)) {
+        inCurrent = false;
+        return line;
+      }
+      if (indentedHeadingRe.test(line)) {
+        return line.replace(
+          indentedHeadingRe,
+          (_, sp: string, hashes: string, ws: string) => sp + "x".repeat(hashes.length) + ws,
+        );
+      }
+      return line;
+    })
     .join("\n");
 }
 
@@ -152,6 +188,10 @@ function trimNoBom(value: string): string {
   while (a < b && " \t\r\n".includes(value[a] ?? "")) a += 1;
   while (b > a && " \t\r\n".includes(value[b - 1] ?? "")) b -= 1;
   return value.slice(a, b);
+}
+
+export function decodeCellNoBom(raw: string): string {
+  return trimNoBom(raw).split(cellEscapeRe).join("");
 }
 
 function normalizeRef(input: string): NormalizedRef | undefined {
