@@ -8,6 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { record } from "../contracts.ts";
+import { ops } from "./ops.ts";
 
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
 const repository = fileURLToPath(new URL("../../..", import.meta.url));
@@ -114,4 +115,45 @@ await test("a call past the timeout fails with the next action and the server ke
   } finally {
     rmSync(fake, { recursive: true, force: true });
   }
+});
+
+await test("every inline flag in the op table exists in the real CLI help", () => {
+  const names = Object.keys(ops);
+  const { results, status, stderr } = session(
+    names.map((name, index) => call(index + 1, "orch_query", { op: "describe", name })),
+  );
+  assert.equal(status, 0, stderr);
+  names.forEach((name, index) => {
+    const op = ops[name];
+    const described = json(json(json(results.get(index + 1)).structuredContent).output);
+    assert.equal(described.command, op?.command);
+    const known = new Set(
+      (described.options as { flags: string[] }[]).flatMap((option) => option.flags),
+    );
+    for (const flag of [...Object.values(op?.flags ?? {}), ...(op?.fixed ?? [])]) {
+      assert.ok(
+        known.has(flag) || String(described.usage).includes(flag),
+        `${name}: ${flag} is not a flag of ${String(op?.command)}`,
+      );
+    }
+    assert.equal(
+      (described.arguments as unknown[]).length >= (op?.positional.length ?? 0) || name === "item",
+      true,
+      name,
+    );
+  });
+});
+
+await test("a guide is read through the tool and describe works against real Python", () => {
+  const { results } = session([
+    call(1, "orch_query", { op: "guide", topic: "escalation" }),
+    call(2, "orch_query", { op: "describe", name: "board" }),
+  ]);
+  assert.ok(
+    String(json(json(results.get(1)).structuredContent).stdout).startsWith("# Quality escalation"),
+  );
+  const board = json(json(json(results.get(2)).structuredContent).output);
+  assert.ok(
+    (board.options as { flags: string[] }[]).some((option) => option.flags.includes("--limit")),
+  );
 });
