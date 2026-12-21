@@ -455,6 +455,8 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
             "acme/alpha#42único",
             "acme/alpha#42\u1ab0",
             "acme/alpha#42\u093e",
+            "acme/alpha#42\u1acf",
+            "github.com/acme/alpha#42\u1acf",
             "acme/alpha#42-foo",
             "acme/alpha#42-#45",
             "acme/alpha#42–#45",

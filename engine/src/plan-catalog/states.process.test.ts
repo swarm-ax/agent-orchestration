@@ -127,3 +127,71 @@ void test("plan ready handles astral states, long-s casefold, and configured sta
     ["astral-row", "longs-row", "default-done"],
   );
 });
+
+void test("hecho and finished satisfy graph dependencies and avoid overlap without custom prefixes", () => {
+  const state: PlanState = {
+    "hecho-row": item({ state: "hecho", item: "Hecho", prIssue: "acme/alpha#42" }),
+    "finished-row": item({ state: "finished", item: "Finished", prIssue: "acme/alpha#42" }),
+    "dep-row": item({
+      state: "pending",
+      item: "Dependent",
+      prIssue: "acme/alpha#42",
+      after: "hecho-row, finished-row",
+    }),
+  };
+  const result = computeReadyPlan(
+    state,
+    ["hecho-row", "finished-row", "dep-row"],
+    "hold",
+    undefined,
+    "acme/alpha",
+    "acme/alpha",
+  );
+  assert.deepEqual(result.overlaps, []);
+  assert.equal(result.blockedByOverlap, false);
+  assert.deepEqual(
+    result.ready.map((entry) => entry.id),
+    ["dep-row"],
+  );
+});
+
+void test("states YAML parser handles flow-style, quoted comma/#, invalid fallbacks, and eszett casefold", async (t) => {
+  const { isClosedState, readProfileStatePrefixes } = await import("./states.ts");
+  const root = mkdtempSync(join(tmpdir(), "orch-state-yaml-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const writeAssets = (name: string, text: string) => {
+    const p = join(root, name);
+    writeFileSync(p, text);
+    return p;
+  };
+
+  assert.deepEqual(
+    readProfileStatePrefixes(
+      writeAssets("flow.yaml", "preferences: {board: {state_prefixes: {done: [archived]}}}\n"),
+    ),
+    { done: ["archived"] },
+  );
+  const quoted = readProfileStatePrefixes(
+    writeAssets(
+      "quoted.yaml",
+      'preferences:\n  board:\n    state_prefixes:\n      done: ["archived, shipped", "archived # final"]\n',
+    ),
+  );
+  assert.deepEqual(quoted, { done: ["archived, shipped", "archived # final"] });
+  assert.equal(isClosedState("archived, shipped", quoted), true);
+  assert.equal(isClosedState("archived # final", quoted), true);
+
+  for (const [name, content] of [
+    ["bool.yaml", "preferences:\n  board:\n    state_prefixes:\n      done: [archived, false]\n"],
+    ["unclosed.yaml", "preferences:\n  board:\n    state_prefixes:\n      done: [archived\n"],
+    ["scalar.yaml", "preferences:\n  board:\n    state_prefixes:\n      done: archived\n"],
+    ["empty.yaml", "preferences:\n  board:\n    state_prefixes:\n      done: []\n"],
+  ] as const) {
+    assert.equal(readProfileStatePrefixes(writeAssets(name, content)), undefined, name);
+  }
+
+  assert.equal(isClosedState("STRASSE", { done: ["straße"] }), true);
+  assert.equal(isClosedState("straße", { done: ["STRASSE"] }), true);
+  assert.equal(isClosedState("done\u{10400}"), false);
+  assert.equal(isClosedState("clo\u017fed"), true);
+});

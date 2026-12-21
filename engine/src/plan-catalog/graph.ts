@@ -1,7 +1,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 import { splitIds } from "./crdt.ts";
 import type { PlanItem, PlanState } from "./crdt.ts";
-import { isClosedState } from "./states.ts";
+import { isGraphClosedState } from "./states.ts";
 import type { StatePrefixes } from "./states.ts";
 
 type Node = { waiting: number; depth: number; dependents: string[]; after: Set<string> };
@@ -64,7 +64,7 @@ export function computeGraphDepth(
     const item = state[id];
     if (item && !needsOwner(item) && satisfied(parent.after, complete)) {
       const status = item.fields.state?.value.trim() ?? "";
-      if (isClosedState(status, statePrefixes)) complete.add(id);
+      if (isGraphClosedState(status, statePrefixes)) complete.add(id);
       else if (readyState.test(status)) eligible.add(id);
     }
     for (const dependent of parent.dependents) {

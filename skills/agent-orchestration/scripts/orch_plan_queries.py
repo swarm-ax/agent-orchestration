@@ -82,7 +82,7 @@ def _valid_ref_end(text, end):
     if end >= len(text):
         return True
     ch = text[end]
-    if ch in "_-" or unicodedata.category(ch)[0] in ("L", "M", "N"):
+    if ch in "_-" or unicodedata.category(ch)[0] in ("L", "M", "N", "C"):
         return False
     return _REF_TRAILING_RANGE_RE.match(text, end) is None
 

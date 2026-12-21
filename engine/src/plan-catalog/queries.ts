@@ -4,7 +4,7 @@ import type { PlanItem, PlanState } from "./crdt.ts";
 import { computeGraphDepth } from "./graph.ts";
 import { isItemPaused } from "./pauses.ts";
 import type { PlanPauses } from "./pauses.ts";
-import { isClosedState } from "./states.ts";
+import { isGraphClosedState } from "./states.ts";
 import type { StatePrefixes } from "./states.ts";
 
 export type OverlapMode = "off" | "advisory" | "hold";
@@ -214,7 +214,7 @@ function computeCriticalHeights(
   const openChildren = new Map<string, number>(ids.map((id) => [id, 0]));
   const parents = new Map<string, string[]>(ids.map((id) => [id, []]));
   const isOpen = (id: string): boolean =>
-    !isClosedState(state[id]?.fields.state?.value.trim() ?? "", statePrefixes);
+    !isGraphClosedState(state[id]?.fields.state?.value.trim() ?? "", statePrefixes);
 
   for (const id of ids) {
     const item = state[id];
@@ -263,7 +263,7 @@ function collectOpenRefs(
   const repoKeysByNumber = new Map<string, Set<string>>();
   for (const id of ids) {
     const item = state[id];
-    if (!item || isClosedState(item.fields.state?.value.trim() ?? "", statePrefixes)) continue;
+    if (!item || isGraphClosedState(item.fields.state?.value.trim() ?? "", statePrefixes)) continue;
     for (const ref of extractRefs(item.fields.prIssue?.value ?? "")) {
       if (ref.kind === "number" && repo !== undefined) {
         const key = `${repo}#${ref.number}`;
