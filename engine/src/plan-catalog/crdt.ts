@@ -1,5 +1,5 @@
 import { pythonRegex } from "../parity/regex.ts";
-import { assertNonNegativeInt, assertNonEmptyText, assertSafeAdd } from "../state-store/entry.ts";
+import { assertNonNegativeInt, assertNonEmptyText, assertSafeAdd } from "../state-store/store.ts";
 
 export type Clock = { tsMs: number; counter: number; actorId: string };
 type Register = { clock: Clock; value: string };

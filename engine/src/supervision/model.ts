@@ -18,7 +18,9 @@ const ALERT_KINDS = [
 
 export type Classification = (typeof ALERT_KINDS)[number] | "healthy" | "slow" | "unobserved";
 
-export const ALERTS: ReadonlySet<Classification> = new Set<Classification>(ALERT_KINDS);
+const alertSet = new Set<Classification>();
+for (const kind of ALERT_KINDS) alertSet.add(kind);
+export const ALERTS: ReadonlySet<Classification> = alertSet;
 
 /** A conversation snapshot row that already passed `_conversation_snapshot` validation. */
 export interface ConversationRow {

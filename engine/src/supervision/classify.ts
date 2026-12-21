@@ -85,23 +85,25 @@ function assignment(
     found !== undefined && Object.hasOwn(found, "harness") ? found.harness : listing.harness;
   const thread = filled(assigned) && filled(observed) && assigned !== observed ? undefined : found;
   const kind = kindOf(context, thread, tid, assigned);
-  const record: Observation = {
+  // #498: the plan owner's own finished thread has no child result to collect.
+  const classification =
+    kind === "finished-unreported" && tid === plan.owner ? "self-assigned" : kind;
+  const harness = filled(assigned) ? assigned : thread !== undefined ? observed : undefined;
+  const reset = thread === undefined ? undefined : parseInstant(thread.reset_at);
+  // One literal in the declared key order, so native builds enumerate keys as Node does.
+  return {
     plan: plan.slug,
     item: item.id,
     thread: tid,
     owning_thread: plan.owner,
-    // #498: the plan owner's own finished thread has no child result to collect.
-    classification: kind === "finished-unreported" && tid === plan.owner ? "self-assigned" : kind,
+    classification,
+    ...(filled(harness) ? { harness } : {}),
+    ...(thread === undefined ? {} : { last_activity_at: thread.last_activity_at }),
+    ...(classification === "quota" && reset !== undefined ? { reset_at: reset.iso } : {}),
+    ...(classification === "stalled" && thread !== undefined
+      ? { stall_minutes: stallLimit(context.input.stall, thread.work_type) }
+      : {}),
   };
-  const harness = filled(assigned) ? assigned : thread !== undefined ? observed : undefined;
-  if (filled(harness)) record.harness = harness;
-  if (thread === undefined) return record;
-  record.last_activity_at = thread.last_activity_at;
-  const reset = parseInstant(thread.reset_at);
-  if (record.classification === "quota" && reset !== undefined) record.reset_at = reset.iso;
-  if (record.classification === "stalled")
-    record.stall_minutes = stallLimit(context.input.stall, thread.work_type);
-  return record;
 }
 
 /** Observations in plan-slug order, and each owner's plan holds. */

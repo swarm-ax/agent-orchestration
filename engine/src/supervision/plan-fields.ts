@@ -1,0 +1,95 @@
+import { pythonRegex } from "../parity/regex.ts";
+// Plan fields the local tick reads from one plan: the Owner thread, pause hold texts and the
+// Items table rows, as `_owning_thread`, `_hold` and `_items_layout` read them in Python.
+import { decode, type Table } from "../plan-catalog/boundary.ts";
+import { emptyItem, nextClock, type PlanState } from "../plan-catalog/crdt.ts";
+import { scanFieldValues, trimNoBom } from "../plan-catalog/queries.ts";
+import { stripUrlCredentials } from "../plan-catalog/ref-credentials.ts";
+import type { PlanItemInput } from "./model.ts";
+import { threadId } from "./snapshot.ts";
+
+const NEEDS = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
+const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
+const OWNER = new Set(["owner thread"]);
+/** `_owning_thread` without a snapshot: the single valid `Owner thread:` of Current state. */
+export function owner(plain: readonly string[], end: number, maxChars: number): string | null {
+  const values = scanFieldValues(plain.slice(0, end), OWNER).map(trimTicks);
+  const [only] = values;
+  const placeholder = only === "<owning-thread-id>";
+  return values.length === 1 && !placeholder && threadId(only, maxChars) ? only : null;
+}
+
+/** `_hold`: the text of one plan pause record. */
+export function hold(slug: string, key: string): string {
+  let shownKey = key;
+  if (key.startsWith("ref ")) {
+    try {
+      shownKey = "ref " + stripUrlCredentials(key.slice(4));
+    } catch {
+      shownKey = "ref <invalid URL>";
+    }
+  }
+  const space = shownKey.indexOf(" ");
+  const [kind, value] =
+    space === -1 ? [shownKey, ""] : [shownKey.slice(0, space), shownKey.slice(space + 1)];
+  return `hold ${kind} ${slug}${value === "" ? "" : `/${value}`} until the owner resumes it`;
+}
+
+export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] {
+  const column = (key: string) => table.columns.findIndex((entry) => entry.key === key);
+  const [state, needs, threads, harnesses] = ["state", "needsOwner", "threads", "harnesses"].map(
+    column,
+  );
+  return [...table.rows].map(([id, row]) => {
+    const cell = (index: number | undefined) => decode(row[index ?? -1] ?? "");
+    const list = cell(threads);
+    const tids = list === "" ? [] : list.split(",").map(trimNoBom);
+    let stored: unknown;
+    try {
+      stored = JSON.parse(cell(harnesses) || "{}");
+    } catch {
+      stored = {};
+    }
+    const tags =
+      typeof stored === "object" && stored !== null && !Array.isArray(stored) ? stored : {};
+    const thread_harnesses = Object.fromEntries(
+      tids.flatMap((tid) => {
+        const tag: unknown = Object.hasOwn(tags, tid)
+          ? (tags as Record<string, unknown>)[tid]
+          : undefined;
+        return typeof tag === "string" && HARNESS.test(tag) ? [[tid, tag]] : [];
+      }),
+    );
+    const owned = NEEDS.exec(cell(needs));
+    return {
+      id,
+      state: cell(state),
+      needs: owned === null || owned[1] === undefined,
+      threads: tids,
+      thread_harnesses,
+      held: held.has(id),
+    };
+  });
+}
+
+/** Python `str.strip("`")`. */
+function trimTicks(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value[start] === "`") start += 1;
+  while (end > start && value[end - 1] === "`") end -= 1;
+  return value.slice(start, end);
+}
+
+/** The PR / issue cells `heldItems` matches pause refs against. */
+export function refState(table: Table): PlanState {
+  const index = table.columns.findIndex((entry) => entry.key === "prIssue");
+  const clock = nextClock("markdown-import", 0);
+  return Object.fromEntries(
+    [...table.rows].map(([id, row]) => {
+      const item = emptyItem();
+      if (index !== -1) item.fields.prIssue = { value: decode(row[index] ?? ""), clock };
+      return [id, item];
+    }),
+  );
+}
