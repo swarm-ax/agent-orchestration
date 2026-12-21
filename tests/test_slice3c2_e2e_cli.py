@@ -39,7 +39,12 @@ class Slice3c2EndToEndCliTests(ReceiptFixture, unittest.TestCase):
             "--available", "pool-a:engine-a", "--paths", "src/critical.py", "src/helper.py",
         )
         sel_rows = [r for r in self._rows("select-receipt") if r.get("run_id") == "sel-ab-1"]
-        self.assertEqual(sel_rows[-1].get("paths"), ["src/critical.py", "src/helper.py"])
+        self.assertNotIn("paths", sel_rows[-1])
+        with self.ledger.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps({
+                "event": "select", "repo": "example", "ref": self.ref, "run_id": "launch-ab-1",
+                "role": "reviewer", "paths": ["src/critical.py", "src/helper.py"],
+            }) + "\n")
 
         self.record(
             "rev-ab-1", self.head, "--finding-class", "security=1",

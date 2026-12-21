@@ -184,8 +184,6 @@ def receipt_row(core, a, assets, now, repo, result, run_id, rubric):
         row["quota_reason_mask"] = result["quota_reason_mask"]
     if surface_rule := core._opt_str(a, "surface_rule"):
         row["surface_rule"] = surface_rule
-    if paths := core._opt_list(a, "paths"):
-        row["paths"] = paths
     return row
 
 

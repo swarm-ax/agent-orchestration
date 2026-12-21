@@ -349,7 +349,7 @@ def annotate_round(core, repo_dir, row, earlier, options, policy=None, *, args=N
         same_patch = bool(row.get("patch_id") and row.get("patch_id") in prior_patches)
         if row.get("resolves") and not same_patch:
             depth = max_depth + 1
-        elif row.get("delta_from") or row.get("scope") in ("range-diff", "merge-resolution"):
+        elif row.get("delta_from") or row.get("scope") == "range-diff":
             depth = max(max_depth, 1)
         else:
             depth = max_depth
@@ -400,8 +400,9 @@ def check_divergence(core, row, earlier, options):
     run_id = row.get("run_id")
     prior_rows = list(earlier or ())
     if run_id is not None:
+        same_run = core._runs.same if (core is not None and hasattr(core, "_runs")) else lambda a, b: a == b
         for idx, candidate in enumerate(prior_rows):
-            if isinstance(candidate, dict) and candidate.get("run_id") == run_id:
+            if isinstance(candidate, dict) and same_run(candidate.get("run_id"), run_id):
                 prior_rows = prior_rows[:idx]
                 break
     prior_counts = []
