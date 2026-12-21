@@ -564,6 +564,40 @@ def _plan_owner(core, plan, limit):
     return owner
 
 
+def _close_advisories(core, plan, rows, options, path, ap, plan_arg, outcome):
+    """One-line advisories for what `plan close` just settled; reads local files only, never the forge."""
+    name, advice, closed = shlex.quote(plan_arg), [], plan["closed"]
+    names = lambda ids: ", ".join(ids[:3]) + (f" (+{len(ids) - 3} more)" if len(ids) > 3 else "")
+    undo = lambda first: f"undo with orch.py plan reopen {name}, then orch.py item {name} {shlex.quote(first)} --state pending"
+    if not closed and outcome != "dropped":
+        ids = [row["id"] for row in rows if _state_kind(row["state"], options) != "done"]
+        if ids:
+            advice.append(f"advisory: plan close marked {len(ids)} non-done item(s) done: {names(ids)}; "
+                          f"{undo(ids[0])}, or pass --outcome dropped to drop them")
+    try:
+        receipts = core._dispatch_receipts(path)
+    except ValueError:
+        receipts = {}
+    pending = sorted({(r["item"], r["step"]) for r in receipts.values() if core._unsettled_dispatch(r)})
+    if pending:
+        item, step = pending[0]
+        advice.append(f"advisory: plan close retired {len(pending)} pending dispatch receipt(s): {names([i for i, _ in pending])}; "
+                      f"confirm no child was created with orch.py item {name} {shlex.quote(item)} --dispatch {shlex.quote(step)} --abandon-dispatch")
+    if not closed:
+        forge = core._sibling_module("orch_item_refs")
+        cache = forge._read_forge_cache(core, forge._forge_cache_path(ap))
+        default_repo, open_ids = _plan_repo(core, plan, options), []
+        for row in rows:
+            if _state_kind(row["state"], options) == "done" and row["state"].casefold().strip() != "dropped":
+                refs = core._forge_refs(row["ref"], default_repo, options["forge_batch_size"])[0]
+                if any(core._map(core._map(cache.get(repo)).get(str(n))).get("state") == "open" for repo, n in refs):
+                    open_ids.append(row["id"])
+        if open_ids:
+            advice.append(f"advisory: plan close kept {len(open_ids)} done item(s) with cached open refs: {names(open_ids)}; "
+                          f"{undo(open_ids[0])}")
+    return advice
+
+
 def plan_cmd(core, a):
     core._begin(a)
     ap = core._opt_str(a, "assets") or core.def_assets()
@@ -577,7 +611,7 @@ def plan_cmd(core, a):
     if a.operation == "close" and (not note or not note.isprintable()):
         core._action("give --note a single-line closing reason")
         return 1
-    closed_text = None
+    closed_text, advice = None, []
     try:
         os.stat(path)
         with core._file_lock(path + ".items.lock"):
@@ -594,6 +628,7 @@ def plan_cmd(core, a):
             rows = _item_rows(plan)
             if not plan["layout"] or any(not row["wide"] for row in rows):
                 raise ValueError("repair the Items table before closing this plan")
+            advice = _close_advisories(core, plan, rows, options, path, ap, a.plan, a.outcome or DEFAULT_PLAN_CLOSE_OUTCOME)
             if not plan["closed"]:
                 for row in rows:
                     if _state_kind(row["state"], options) != "done" or row["owner"] != "no":
@@ -614,6 +649,8 @@ def plan_cmd(core, a):
             core, assets, os.path.basename(path), closed_text, ledger_path=core.def_ledger(ap),
             checkout=os.path.expanduser(a.repo or "."),
             repo=_plan_repo(core, plan, options), identity=("plan-close", os.path.realpath(path)))
+    for line in advice:
+        print(line)
     core._action("none; plan closed")
     return 0
 

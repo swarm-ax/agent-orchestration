@@ -153,7 +153,7 @@ sys.exit(mode == "failure")
                 if mode == "success" and enabled is True:
                     settings["enable"] = True
                 result = self.invoke("plan", "close", str(plan), "--note", "Done", mode=mode, config=settings)
-                self.assertEqual((result.returncode, result.stdout, plan.read_bytes()),
+                self.assertEqual((result.returncode, result.stdout.replace(str(plan), str(self.plan)), plan.read_bytes()),
                                  (reference.returncode, reference.stdout, local))
                 self.assertEqual(self.captured.exists(), called)
                 if called:
