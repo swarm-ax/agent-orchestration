@@ -67,6 +67,7 @@ function fromMcp(tool: string, args: Record<string, unknown>): Run {
     for (const item of items) {
       if (!record(item) || typeof item.tool !== "string") continue;
       const { tool: inner, ...rest } = item;
+      if (!toolNames.has(inner)) return { steps: run.steps, rejected: true };
       const done = fromMcp(inner, rest);
       run.steps.push(...done.steps);
       if (done.rejected) return { steps: run.steps, rejected: true };
@@ -82,7 +83,10 @@ function fromMcp(tool: string, args: Record<string, unknown>): Run {
       rejected: false,
     };
   } catch {
-    return { steps: [step(`mcp:${op}`, [])], rejected: !localOps.has(op) };
+    return {
+      steps: [step(`mcp:${op}`, [])],
+      rejected: !(tool === "orch_query" && localOps.has(op)),
+    };
   }
 }
 

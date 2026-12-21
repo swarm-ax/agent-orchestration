@@ -43,7 +43,9 @@ function matches(step: Step, matcher: Matcher): boolean {
   return (
     step.command === matcher.command &&
     (matcher.flags ?? []).every((flag) => hasFlag(step, flag)) &&
-    (matcher.args ?? []).every((arg) => step.args.includes(arg))
+    (matcher.args ?? []).every((arg) =>
+      step.args.some((token) => token === arg || token.split("/").pop() === arg),
+    )
   );
 }
 

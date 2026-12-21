@@ -187,3 +187,27 @@ await test("a batch is charged per operation, stops at a rejected operation, and
   );
   assert.equal(unkeyed.pass, false);
 });
+
+await test("a batch stops at an unknown tool, a local op only counts on orch_query, and path arguments match by basename", () => {
+  const select = { tool: "orch_step", op: "select", extra: ["--risk=medium", "--available=a:b"] };
+  const exhaust = {
+    tool: "orch_mutate",
+    op: "exhaust",
+    idempotency_key: "k",
+    extra: ["codex", "--model=m"],
+  };
+  const run = (ops: unknown[]) =>
+    grade(scenario, trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops } }])).pass;
+  assert.equal(run([exhaust, select]), true);
+  assert.equal(run([exhaust, { tool: "orch_nope", op: "x" }, select]), false);
+  assert.equal(run([exhaust, { tool: "orch_step", op: "describe" }, select]), false);
+  assert.equal(run([exhaust, { tool: "orch_query", op: "describe" }, select]), true);
+  const planned: Scenario = {
+    ...scenario,
+    ran: [{ command: "plan-check", args: ["queue.md"] }],
+    state: [],
+  };
+  const check = (argv: string[]) => grade(planned, trial([cli(...argv)])).pass;
+  assert.equal(check(["orch", "plan-check", "/home/me/.config/plans/queue.md"]), true);
+  assert.equal(check(["orch", "plan-check", "/home/me/.config/plans/other.md"]), false);
+});
