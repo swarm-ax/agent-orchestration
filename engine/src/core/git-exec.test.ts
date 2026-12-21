@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { GIT_NONINTERACTIVE_ENV, decodeOutput, gitEnv, runGit, spawnOutcome } from "./entry.ts";
+import {
+  GIT_NONINTERACTIVE_ENV,
+  decodeOutput,
+  gitEnv,
+  runGit,
+  spawnExec,
+  spawnOutcome,
+} from "./entry.ts";
 import type { ExecOutcome, ExecRequest } from "./entry.ts";
 
 type SpawnResult = Parameters<typeof spawnOutcome>[0];
@@ -62,6 +69,7 @@ void test("passes argv without a shell and scrubs the environment", () => {
   });
   assert.deepEqual(Object.keys(gitEnv({ GIT_DIR: "x", GIT_TRACE: "1" }, ["GIT_TRACE"])).sort(), [
     "GCM_INTERACTIVE",
+    "GIT_ASKPASS",
     "GIT_EDITOR",
     "GIT_MERGE_AUTOEDIT",
     "GIT_PAGER",
@@ -69,6 +77,8 @@ void test("passes argv without a shell and scrubs the environment", () => {
     "GIT_TERMINAL_PROMPT",
     "GIT_TRACE",
     "PAGER",
+    "SSH_ASKPASS",
+    "SSH_ASKPASS_REQUIRE",
   ]);
 });
 
@@ -119,4 +129,39 @@ void test("maps spawnSync results to outcomes", () => {
     stderr: base.stderr,
   });
   assert.equal(spawnOutcome(result({ status: 3 })).kind, "exit");
+});
+
+void test("normalises timeouts like _run_git and rejects NUL in cwd and env", () => {
+  const ok = { kind: "exit", status: 0, stdout: bytes(""), stderr: bytes("") } as const;
+  const timeouts = [0.5, 1234.5, Number.POSITIVE_INFINITY, Number.NaN].map((timeoutMs) => {
+    const { exec, requests } = fake(ok);
+    assert.equal(runGit(exec, ["status"], { ...options, timeoutMs }).code, 0);
+    return requests[0]?.timeoutMs;
+  });
+  assert.deepEqual(timeouts, [1, 1235, undefined, undefined]);
+  const never = fake(ok);
+  for (const bad of [
+    { cwd: "/re\0po", env: {} },
+    { cwd: "/repo", env: { "BAD\0KEY": "x" } },
+    { cwd: "/repo", env: { KEY: "va\0lue" } },
+  ]) {
+    assert.deepEqual(
+      [runGit(never.exec, ["status"], bad).code, runGit(never.exec, ["status"], bad).text],
+      [127, "embedded null byte"],
+    );
+  }
+  assert.equal(never.requests.length, 0);
+});
+
+void test("spawnExec never throws on arguments spawnSync rejects", () => {
+  const request = { file: "git", args: ["--version"], cwd: "/", env: {}, input: new Uint8Array() };
+  for (const extra of [
+    { timeoutMs: 0.5 },
+    { timeoutMs: -1 },
+    { cwd: "/\0" },
+    { env: { "A\0": "b" } },
+  ]) {
+    const outcome = spawnExec({ ...request, timeoutMs: undefined, ...extra });
+    assert.equal(outcome.kind, "error");
+  }
 });

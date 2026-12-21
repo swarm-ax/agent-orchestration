@@ -1,5 +1,6 @@
 // Node adapter for `Exec`: spawnSync with an argv array, no shell, piped stdio and no output cap
 // (Python subprocess pipes have none). A timeout kills git with SIGKILL, as Python does.
+// Arguments spawnSync rejects (a fractional timeout, NUL bytes) become an error outcome.
 import { spawnSync } from "node:child_process";
 import type { SpawnSyncReturns } from "node:child_process";
 import { constants } from "node:os";
@@ -22,16 +23,21 @@ export function spawnOutcome(result: SpawnSyncReturns<Buffer>): ExecOutcome {
   };
 }
 
-export const spawnExec: Exec = (request) =>
-  spawnOutcome(
-    spawnSync(request.file, request.args, {
-      cwd: request.cwd,
-      env: request.env,
-      input: request.input,
-      timeout: request.timeoutMs,
-      killSignal: "SIGKILL",
-      maxBuffer: Number.POSITIVE_INFINITY,
-      stdio: "pipe",
-      shell: false,
-    }),
-  );
+export const spawnExec: Exec = (request) => {
+  try {
+    return spawnOutcome(
+      spawnSync(request.file, request.args, {
+        cwd: request.cwd,
+        env: request.env,
+        input: request.input,
+        timeout: request.timeoutMs,
+        killSignal: "SIGKILL",
+        maxBuffer: Number.POSITIVE_INFINITY,
+        stdio: "pipe",
+        shell: false,
+      }),
+    );
+  } catch (error) {
+    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+};
