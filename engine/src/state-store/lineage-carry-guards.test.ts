@@ -196,7 +196,7 @@ void test("donor admission checks the lineage, the repo, and both join keys", (t
   recordPrLineage(store, {
     repo: OTHER_REPO,
     prRef: "pr:41",
-    lineageId: `${REPO}#pr:10`,
+    lineageId: child.status === "lineage" ? child.lineageId : "",
     depth: 1,
     closedHeadSha: oid("7"),
     prodFiles: FILES,
@@ -233,24 +233,6 @@ void test("collapse refuses when access and start disagree", (t) => {
   const python = openLineageReader(store.path, { AO_ENGINE: "python" });
   assert.equal(python.ok ? "ok" : python.reason, "python-engine");
   assert.equal(lineageAccess(store, { AO_ENGINE: "python" }).ok, false);
-});
-
-void test("a first-time or re-closed root keeps its default lineage id", (t) => {
-  const store = openTemp(t);
-  recordPrLineage(store, {
-    repo: OTHER_REPO,
-    prRef: "pr:41",
-    lineageId: `${REPO}#pr:10`,
-    depth: 0,
-    closedHeadSha: oid("7"),
-    prodFiles: FILES,
-    prodLoc: 100,
-    linkedIssues: [],
-    nowMs: 100,
-  });
-  close(store, "pr:50", oid("5"), ["other/x.ts"]);
-  assert.equal(close(store, "pr:10", oid("1")).lineageId, `${REPO}#pr:10`);
-  assert.equal(close(store, "pr:10", oid("2")).lineageId, `${REPO}#pr:10`);
 });
 
 void test("malformed or ambiguous observations refuse only their own path", (t) => {

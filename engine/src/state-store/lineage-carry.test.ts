@@ -106,7 +106,7 @@ void test("a follow-up PR with a new number inherits persisted lineage and start
   const store = openTemp(t);
   const root = close(store, "pr:10", oid("1"), 100);
   assert.equal(root.entry.depth, 0);
-  assert.equal(root.entry.lineageId, `${REPO}#pr:10`);
+  assert.equal(root.entry.lineageId.startsWith("~"), true);
 
   const b = start(store, "pr:11").start;
   assert.equal(b.status, "lineage");
@@ -340,7 +340,7 @@ void test("PR number reuse after close cannot carry certifications across incarn
   certify(store, "pr:30", "pkg/b.ts", "abc1234");
   assert.deepEqual(carry(store, "pr:30", ["pkg/b.ts"], [seen("pkg/b.ts")]).certified, []);
 
-  // Reused for unrelated work, pr:10 is a new root whose id equals its old lineage id.
+  // Reused for unrelated work, pr:10 is a new root: its provisional id is never a key.
   close(store, "pr:11", oid("4"), 500);
   certify(store, "pr:11", "pkg/c.ts", oid("4"));
   const unrelated = start(store, "pr:10", ENV, ["elsewhere/x.ts"]).start;

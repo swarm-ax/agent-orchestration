@@ -29,6 +29,10 @@ const id = Number(process.env.ID);
 const files = ${JSON.stringify(FILES)};
 console.log("ready");
 for await (const _ of createInterface({ input: process.stdin })) break;
+if (process.env.HANG !== "1") lineage.recordInferredLineage(store, {
+  repo: ${JSON.stringify(REPO)}, prRef: "pr:root", prodFiles: files, prodLoc: 100,
+  linkedIssues: [], closedHeadSha: "f".repeat(40), nowMs: 5000 + id,
+});
 const depths = [];
 for (let i = 0; i < ${PER_PROCESS}; i++) {
   const prRef = "pr:" + id + "-" + i;
@@ -73,7 +77,10 @@ function runWorker(db: string, id: number, hang = false): Worker {
   });
   const exited = new Promise<number | null>((resolve, reject) => {
     child.on("error", reject);
-    child.on("close", (code) => resolve(code));
+    child.on("close", (code) => {
+      deliver([]); // A worker that died before reporting fails the test instead of hanging it.
+      resolve(code);
+    });
   });
   return {
     ready,
@@ -94,7 +101,7 @@ void test("concurrent writer processes record inferred lineage serializably", as
   const db = tempDb(t);
   const parent = openStateStore(db);
   t.after(() => parent.close());
-  recordInferredLineage(parent, {
+  const root = recordInferredLineage(parent, {
     repo: REPO,
     prRef: "pr:root",
     prodFiles: FILES,
@@ -117,7 +124,12 @@ void test("concurrent writer processes record inferred lineage serializably", as
   );
   const rows = listRecentPrLineage(parent, REPO, 0);
   assert.equal(rows.length, total + 1);
-  assert.equal(new Set(rows.map((row) => row.lineageId)).size, 1);
+  assert.deepEqual([...new Set(rows.map((row) => row.lineageId))], [root.entry.lineageId]);
+  // Every process replayed the root closing first: the replays wrote nothing.
+  assert.deepEqual(
+    rows.find((row) => row.prRef === "pr:root"),
+    root.entry,
+  );
 });
 
 void test("lineage and certified blobs committed before a SIGKILL replay from the WAL", async (t) => {

@@ -7,6 +7,7 @@ import { record } from "../contracts.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   isFullOid,
+  isIncarnationKey,
   storeError,
   type LineageAccess,
   type LineageStart,
@@ -85,26 +86,30 @@ const DONORS_SQL = `SELECT c.pr_ref, c.verified_head_sha, l.lineage_id, l.closed
   WHERE c.repo = ? AND c.path = ? AND c.blob_sha = ? AND c.deps_fingerprint = ?
   ORDER BY c.created_at_ms DESC, c.pr_ref ASC`;
 
-type DonorContext = {
+type DonorQuery = {
+  readonly repo: string;
   readonly prRef: string;
-  readonly closed: boolean;
   readonly start: LineageStart;
+  readonly paths: readonly string[];
+  readonly observed: ReadonlyMap<string, ObservedBlob | null>;
 };
 
 /**
  * A PR that never closed reuses its own certifications. Another PR's certification carries only
- * into a PR that inherited that PR's lineage, and only if it was verified at the head the donor
- * closed at, so a reused PR number or a later push cannot donate.
+ * into a PR that inherited an allocated incarnation key, only from a donor whose current row has
+ * that key, and only if it was verified at the head the donor closed at. Keys are never reused,
+ * so a stale start, a reused PR number, or a later push cannot donate.
  */
-function admits(row: Record<string, SQLOutputValue>, context: DonorContext): boolean {
+function admits(row: Record<string, SQLOutputValue>, query: DonorQuery, closed: boolean): boolean {
   const donor = readText(row.pr_ref, "pr_ref");
   const verified = readText(row.verified_head_sha, "verified_head_sha");
   if (!isFullOid(verified)) return false;
-  if (donor === context.prRef) return !context.closed;
-  const { start } = context;
+  if (donor === query.prRef) return !closed;
+  const { start } = query;
   return (
     start.status === "lineage" &&
     start.parent !== undefined &&
+    isIncarnationKey(start.lineageId) &&
     row.lineage_id === start.lineageId &&
     row.closed_head_sha === verified
   );
@@ -114,16 +119,8 @@ function refused(paths: string[], why: Omit<Refusal, "ok">): CollapseCertifiedBl
   return { certified: [], uncertified: paths, carried: [], reason: why.reason, detail: why.detail };
 }
 
-type DonorQuery = {
-  readonly repo: string;
-  readonly prRef: string;
-  readonly start: LineageStart;
-  readonly paths: readonly string[];
-  readonly observed: ReadonlyMap<string, ObservedBlob | null>;
-};
-
 function readDonors(store: StateReader, query: DonorQuery): CarriedBlob[] {
-  const { repo, prRef, start, paths, observed } = query;
+  const { repo, prRef, paths, observed } = query;
   return store.read((db) => {
     const closed =
       db
@@ -136,7 +133,7 @@ function readDonors(store: StateReader, query: DonorQuery): CarriedBlob[] {
       if (blob === undefined || blob === null) continue;
       const row = donors
         .all(repo, path, blob.blobSha, blob.depsFingerprint)
-        .find((candidate) => admits(candidate, { prRef, closed, start }));
+        .find((candidate) => admits(candidate, query, closed));
       if (row !== undefined)
         found.push({
           path,

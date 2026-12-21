@@ -1,25 +1,43 @@
 // Cross-PR lineage on the v4 state store: atomic infer + record for a closing PR, and the
 // v2+ r1 Scope Ratchet start for a follow-up PR with another number. Degrades to "no lineage"
 // with a reason under AO_NO_DAEMON=1, AO_ENGINE=python, or without a readable v4 store.
+// Incarnation design and case table: the #1460 description (rows I1-I16 and C1).
+import crypto from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
   inferLineage,
+  listRecentPrLineage,
   recordPrLineage,
   type InferLineageInput,
   type LineageInference,
   type PrLineageEntry,
 } from "./lineage.ts";
-import { openStateReader, SchemaVersionError, type StateReader, type StateStore } from "./store.ts";
+import {
+  openStateReader,
+  readCount,
+  SchemaVersionError,
+  type StateReader,
+  type StateStore,
+} from "./store.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 const FULL_OID_RE = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
+const KEY_RE = pythonRegex("^~[0-9a-f]{32}\\Z");
+const SEQ = "SELECT rowid AS seq, closed_head_sha FROM pr_lineage WHERE repo = ? AND pr_ref = ?";
+const V1_R1 = { depth: 0, version: 1, round: 1, scopeRatchet: false } as const;
+const ROOT = { depth: 0, epoch: 0, similarity: 0, sharedIssues: [], resetBySimplification: false };
 
 /** True for a full lowercase hex SHA-1 or SHA-256 object id (never an abbreviation). */
 export function isFullOid(value: unknown): value is string {
   return typeof value === "string" && FULL_OID_RE.test(value);
+}
+
+/** True for an incarnation key allocated by recordInferredLineage (never a derived id). */
+export function isIncarnationKey(value: string): boolean {
+  return KEY_RE.test(value);
 }
 
 export type NoLineageReason =
@@ -59,6 +77,7 @@ export type LineageAccess = { readonly ok: true; readonly store: StateReader } |
 export type LineageStart =
   | {
       readonly status: "lineage";
+      /** The inherited incarnation key; a root has inferLineage's provisional id, never a key. */
       readonly lineageId: string;
       readonly depth: number;
       readonly epoch: number;
@@ -69,15 +88,7 @@ export type LineageStart =
       readonly scopeRatchet: boolean;
       readonly parent?: PrLineageEntry;
     }
-  | {
-      readonly status: "no-lineage";
-      readonly reason: NoLineageReason;
-      readonly detail: string;
-      readonly depth: 0;
-      readonly version: 1;
-      readonly round: 1;
-      readonly scopeRatchet: false;
-    };
+  | ({ readonly status: "no-lineage" } & Omit<Refusal, "ok"> & typeof V1_R1);
 
 export type RecordInferredLineageInput = InferLineageInput & {
   /** Full object id of the head the PR closed at; certified blobs bind to it. */
@@ -137,63 +148,54 @@ export function openLineageReader(path: string | undefined, env: Env = process.e
 }
 
 function inTransaction(store: StateStore, db: DatabaseSync): StateStore {
-  return {
-    db,
-    path: store.path,
-    read<T>(fn: (connection: DatabaseSync) => T): T {
-      return fn(db);
-    },
-    tx<T>(fn: (connection: DatabaseSync) => T): T {
-      return fn(db);
-    },
-    close(): void {
-      return undefined;
-    },
-  };
+  const inline = <T>(fn: (connection: DatabaseSync) => T): T => fn(db);
+  return { db, path: store.path, read: inline, tx: inline, close: () => undefined };
+}
+
+/** A fresh incarnation key from the CSPRNG; the closing aborts if any row already has it. */
+function allocateKey(db: DatabaseSync): string {
+  const key = `~${crypto.randomBytes(16).toString("hex")}`;
+  if (db.prepare("SELECT 1 AS hit FROM pr_lineage WHERE lineage_id = ?").get(key) !== undefined)
+    throw new Error("lineage key collision; retry recordInferredLineage");
+  return key;
 }
 
 /**
  * Infers a closing PR's lineage from the persisted entries of other PRs and records it in one
- * write transaction, so concurrent writers serialize and each follow-up sees earlier ones. A
- * number reused as the root of unrelated work gets a new incarnation id (`<id>@<closed head>`)
- * when PRs of its earlier incarnation still carry the default id, so they never mix.
+ * write transaction, so concurrent writers serialize and each follow-up sees earlier ones.
+ * - Replaying a stored closing (same repo, PR and head) writes nothing and returns the stored
+ *   record without `inference`.
+ * - A root gets a fresh random incarnation key, so a reused number never joins old work, and a
+ *   follow-up adopts its parent's key.
+ * - A PR that closes again follows only PRs first recorded before it (lower rowid); otherwise
+ *   it becomes a root, so no PR can follow its own descendant.
  */
 export function recordInferredLineage(
   store: StateStore,
   input: RecordInferredLineageInput,
-): { readonly entry: PrLineageEntry; readonly inference: LineageInference } {
+): { readonly entry: PrLineageEntry; readonly inference?: LineageInference } {
   if (!isFullOid(input.closedHeadSha))
     throw new RangeError("closedHeadSha must be a full lowercase hex object id");
   return store.tx((db) => {
     const view = inTransaction(store, db);
+    const seq = db.prepare(SEQ);
+    const own = seq.get(input.repo, input.prRef);
+    const replay =
+      own?.closed_head_sha === input.closedHeadSha
+        ? listRecentPrLineage(view, input.repo, 0).find((row) => row.prRef === input.prRef)
+        : undefined;
+    if (replay !== undefined) return { entry: replay };
     const inferred = inferLineage(view, input);
-    const taken =
-      inferred.parent === undefined &&
-      db
-        .prepare(
-          "SELECT 1 AS hit FROM pr_lineage WHERE repo = ? AND lineage_id = ? AND pr_ref <> ?",
-        )
-        .get(input.repo, inferred.lineageId, input.prRef) !== undefined;
-    const lineageId = taken ? `${inferred.lineageId}@${input.closedHeadSha}` : inferred.lineageId;
-    const inference = { ...inferred, lineageId };
-    const entry = recordPrLineage(view, {
-      repo: input.repo,
-      prRef: input.prRef,
-      lineageId: inference.lineageId,
-      depth: inference.depth,
-      epoch: inference.epoch,
-      closedHeadSha: input.closedHeadSha,
-      prodFiles: input.prodFiles,
-      ...(input.allFiles === undefined ? {} : { allFiles: input.allFiles }),
-      prodLoc: input.prodLoc,
-      linkedIssues: input.linkedIssues,
-      nowMs: input.nowMs,
-    });
-    return { entry, inference };
+    const { parent } = inferred;
+    const follows =
+      parent !== undefined &&
+      (own === undefined ||
+        readCount(seq.get(input.repo, parent.prRef)?.seq, "rowid") < readCount(own.seq, "rowid"));
+    const inference = follows ? inferred : { ...ROOT, lineageId: allocateKey(db) };
+    const { lineageId, depth, epoch } = inference;
+    return { entry: recordPrLineage(view, { ...input, lineageId, depth, epoch }), inference };
   });
 }
-
-const V1_R1 = { depth: 0, version: 1, round: 1, scopeRatchet: false } as const;
 
 function noLineage({ reason, detail }: Omit<Refusal, "ok">): LineageStart {
   return { status: "no-lineage", reason, detail, ...V1_R1 };
