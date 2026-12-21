@@ -221,4 +221,17 @@ void test("sieve treats an isolated closing docstring delimiter in context as cl
     followedByRawString.warnings.map(({ rule }) => rule),
     ["multi-layer-concurrency-smell"],
   );
+
+  const inlineColonR = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/worker.py",
+        { kind: "context", line: 1, text: '"""' },
+        added(2, "Uses a cache and a mutex."),
+        { kind: "context", line: 3, text: 'File mode: r"""' },
+      ),
+    ],
+  });
+  assert.deepEqual(inlineColonR.warnings, []);
 });
