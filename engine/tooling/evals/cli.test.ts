@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -145,4 +145,29 @@ await test("bad syntax, splits and report targets exit 2 before any reservation"
       readFileSync(join(fresh.dir, "agent-orchestration/evals/budget.json"), "utf8"),
     );
   }
+});
+
+await test("--out cannot reach the budget file through links and valid paths with .. still work", async () => {
+  const { io, dir } = rig(solving());
+  const evalsDir = join(dir, "agent-orchestration/evals");
+  mkdirSync(evalsDir, { recursive: true });
+  const alias = join(dir, "alias");
+  symlinkSync(evalsDir, alias);
+  assert.equal(await main(["--out", join(alias, "budget.json")], io), 2);
+  const reports = join(dir, "reports/nested");
+  mkdirSync(reports, { recursive: true });
+  symlinkSync(reports, join(evalsDir, "link"));
+  const fresh = rig(solving());
+  assert.equal(
+    await main(["--k", "1", "--mode", "cli", "--out", join(dir, "reports/ok.json")], fresh.io),
+    0,
+  );
+  const tricky = rig(solving(), { XDG_STATE_HOME: dir });
+  assert.equal(
+    await main(
+      ["--k", "1", "--mode", "cli", "--out", join(evalsDir, "link/../ok2.json")],
+      tricky.io,
+    ),
+    0,
+  );
 });

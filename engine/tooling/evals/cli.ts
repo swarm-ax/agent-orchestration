@@ -1,5 +1,12 @@
-import { accessSync, constants, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -98,11 +105,24 @@ function options(argv: string[]) {
   }
 }
 
+function located(path: string): string {
+  const parent = dirname(path);
+  let real = resolve(parent);
+  try {
+    real = realpathSync(parent);
+  } catch {
+    real = resolve(parent);
+  }
+  return join(real, basename(path));
+}
+
 function outFault(out: string, budget: string): string | undefined {
   try {
+    const entry = lstatSync(out, { throwIfNoEntry: false });
     if (
-      resolve(out) === resolve(budget) ||
-      statSync(out, { throwIfNoEntry: false })?.isDirectory() === true
+      located(out) === located(budget) ||
+      entry?.isDirectory() === true ||
+      entry?.isSymbolicLink() === true
     )
       return `action: pass a new report file path to --out, not ${out}`;
     accessSync(dirname(out), constants.W_OK);
