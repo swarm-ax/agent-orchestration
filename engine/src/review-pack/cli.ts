@@ -39,8 +39,8 @@ type RunOptions = {
   readonly rangeDiff?: () => readonly string[];
 };
 
-const control = pythonRegex("[\\x00-\\x1f\\x7f]");
-const spaceOrControl = pythonRegex("[\\s\\x00-\\x1f\\x7f]");
+const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
+const spaceOrControl = pythonRegex(String.raw`[\s\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const suffixSeparator = pythonRegex("[,|]");
 // `\Z`, not `$`: Python `$` also matches before a trailing newline.
 const layerName = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);

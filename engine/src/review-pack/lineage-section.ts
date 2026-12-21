@@ -56,6 +56,14 @@ const nonProdPath = pythonRegex(
 );
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
 const gitTimeoutMs = 10_000;
+// Pins every Git setting that changes numstat counts: diff.relative, diff.renames,
+// diff.algorithm, diff.ignoreSubmodules, submodule.*.ignore, core.bigFileThreshold; ext-diff,
+// textconv and color are defensive. Count-neutral: -z never quotes paths, and diff.context,
+// prefixes, the indent heuristic and diff.orderFile only shape patches. Binary files follow
+// gitattributes, as in Python.
+const numstatArgs = `--no-replace-objects -c core.bigFileThreshold=512m diff --numstat -z
+  --no-relative --no-renames --ignore-submodules=none --diff-algorithm=myers
+  --no-ext-diff --no-textconv --no-color`.split(pythonRegex(String.raw`\s+`));
 // Same switches as orch_review_lineage.is_degraded().
 const degradedModes = [
   ["AO_NO_DAEMON", "1"],
@@ -95,20 +103,11 @@ function count(field: string): number {
 /** Port of `collect_lineage_metrics` over the pack's own `base...head` range. */
 function collectMetrics(base: string, head: string): LineageMetrics | undefined {
   const range = `${base}...${head}`;
-  const result = runGit(
-    spawnExec,
-    [
-      "--no-replace-objects",
-      "diff",
-      "--no-relative",
-      "--numstat",
-      "-z",
-      "--no-renames",
-      range,
-      "--",
-    ],
-    { cwd: process.cwd(), env: process.env, timeoutMs: gitTimeoutMs },
-  );
+  const result = runGit(spawnExec, [...numstatArgs, range, "--"], {
+    cwd: process.cwd(),
+    env: process.env,
+    timeoutMs: gitTimeoutMs,
+  });
   if (result.code !== 0) throw new Error(`cannot compute lineage diff for ${range}`);
   const loc = new Map<string, number>();
   const output = Buffer.from(result.stdoutBytes).toString("utf8");
