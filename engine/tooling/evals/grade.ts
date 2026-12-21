@@ -31,13 +31,20 @@ export interface Grade {
   failures: string[];
 }
 
+// argparse accepts any unique prefix of a long option, so `--oper=merge` is `--operation=merge`.
+function sameFlag(token: string, name: string): boolean {
+  return token === name || (token.length >= 5 && name.startsWith(token));
+}
+
 function hasFlag(step: Step, wanted: string): boolean {
   const [name = "", value] = wanted.split("=");
   if (value === undefined)
-    return step.flags.some((flag) => flag === name || flag.startsWith(`${name}=`));
-  return step.tokens.some(
-    (token, index) => token === wanted || (token === name && step.tokens[index + 1] === value),
-  );
+    return step.flags.some((flag) => sameFlag(flag.split("=")[0] ?? flag, name));
+  return step.tokens.some((token, index) => {
+    const [head = "", attached] = token.split("=");
+    if (!sameFlag(head, name)) return false;
+    return attached === undefined ? step.tokens[index + 1] === value : attached === value;
+  });
 }
 
 function hasArg(step: Step, wanted: string): boolean {

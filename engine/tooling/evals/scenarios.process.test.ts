@@ -24,8 +24,9 @@ await test("every command and flag a scenario expects exists in the real CLI hel
       }
       for (const flag of matcher.flags ?? []) {
         const name = flag.split("=")[0] ?? flag;
+        const text = help.get(matcher.command) ?? "";
         assert.ok(
-          help.get(matcher.command)?.includes(name) === true,
+          [" ", "=", ",", "\n", "[", "]", "|", ")"].some((end) => text.includes(`${name}${end}`)),
           `${item.id}: ${matcher.command} has no ${name}`,
         );
       }
