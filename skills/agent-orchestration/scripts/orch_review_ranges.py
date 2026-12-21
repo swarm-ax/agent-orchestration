@@ -110,22 +110,45 @@ def _merge_source_reviews(core, repo_dir, old, earlier, old_reviews, prefix_head
 
 def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, options):
     """Return qualified delta links and resolved-chain fixes for target ranges."""
-    if not qualifying or not any(fix.get("delta_from") for _, fix in qualifying):
+    if not qualifying or not any(row.get("delta_from") for _, row in earlier if row.get("dirty") is False):
         return set(), set()
-    relevant = {(fix["base"], fix["head"]) for _, fix in qualifying if fix.get("delta_from")}
+    relevant = set()
+    for _, fix in qualifying:
+        if fix.get("dirty") is not False:
+            continue
+        examined = fix.get("base"), fix.get("head")
+        if not all(isinstance(sha, str) and sha for sha in examined):
+            continue
+        if fix.get("delta_from"):
+            relevant.add(examined)
+        if fix.get("scope") in ("merge-resolution", "range-diff"):
+            old = fix.get("old_base"), fix.get("old_head")
+            if all(isinstance(sha, str) and sha for sha in old):
+                relevant.add(old)
     for _, row in reversed(earlier):
         examined = row.get("base"), row.get("head")
-        if examined in relevant and (delta := row.get("delta_from")):
+        if (examined not in relevant or row.get("dirty") is not False
+                or row.get("_implementer_run") or "unexecuted" in row
+                or not all(isinstance(sha, str) and sha for sha in examined)):
+            continue
+        if row.get("scope") in ("merge-resolution", "range-diff"):
+            old = row.get("old_base"), row.get("old_head")
+            if all(isinstance(sha, str) and sha for sha in old):
+                relevant.add(old)
+        if delta := row.get("delta_from"):
             relevant.add((examined[0], delta))
+    if not relevant:
+        return set(), set()
     deltas = core._review_deltas
     rounds = core._review_rounds
-    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, qualifying[0][1]["ref"])
+    ref = next((fix["ref"] for _, fix in qualifying if isinstance(fix.get("ref"), str)), "")
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, ref)
     covered_ranges, resolved_ranges, targets = set(), set(), {}
     qualified_links, verified_fixes = set(), set()
     for n, row in earlier:
         examined = row.get("base"), row.get("head")
-        if (row.get("_implementer_run") or "unexecuted" in row or core._has_range_diff(row)
-                or not all(isinstance(sha, str) and sha for sha in examined)):
+        if (row.get("dirty") is not False or row.get("_implementer_run") or "unexecuted" in row
+                or core._has_range_diff(row) or not all(isinstance(sha, str) and sha for sha in examined)):
             continue
         delta = row.get("delta_from")
         if delta:
@@ -586,7 +609,11 @@ def _landing_matched_review(
         for line in core._capped([f"review evidence: {'automatic merge' if merge_review._automatic_merge(core, repo_dir, (old_base, old_head), (base, head)) else 'equivalent patch'} {old_base}..{old_head}"
                              for old_base, old_head in sorted(equivalent_ranges)]):
             print(line)
-        evidence = core._review_deltas._DeltaEvidence(core, repo_dir, bound, options, rebase_errors, qualify_fix)
+        verified_rows = [(n, row) for n, row in bound if n not in rebase_errors]
+        qualified_links, _ = (_merge_fix_coverage(core, repo_dir, matching, verified_rows, qualify_fix, options)
+                              if qualify_fix is not None else (set(), set()))
+        evidence = core._review_deltas._DeltaEvidence(core, repo_dir, bound, options, rebase_errors, qualify_fix,
+                                                      verified_fixes=qualified_links)
         record_delta = functools.partial(_delta_review_action, core, a, repo_dir, repo, ref, bound, options,
                                          verified=evidence.verified)
         inherited = _inherited_review_findings(core, bound, matching, rebase_errors, matches_range, options,

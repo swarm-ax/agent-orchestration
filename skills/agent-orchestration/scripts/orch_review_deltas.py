@@ -161,7 +161,8 @@ class _DeltaEvidence:
         if key not in self.qualification:
             self.qualification[key] = bool(
                 self.qualifies_fix and not row.get("_implementer_run")
-                and self.qualifies_fix(row, [prior for m, prior in self.verified if m <= n], enclosing=enclosing)
+                and (id(row) in self.verified_fixes
+                     or self.qualifies_fix(row, [prior for m, prior in self.verified if m <= n], enclosing=enclosing))
             )
         return self.qualification[key]
 
@@ -252,10 +253,7 @@ def _delta_review_requirements(core, rows, n, row, options, rebase_errors, *, re
                  for prior in history if prior.get("delta_from"))
     resolved = {run for prior in history if prior.get("resolves")
                 and core._review_outcome(prior, earlier[id(prior)], options) in ("clean", "nonblocking")
-                and (evidence.qualifies_fix is None
-                     or (not prior.get("_implementer_run")
-                         and (evidence.qualifies(earlier[id(prior)], prior)
-                              or id(prior) in evidence.verified_fixes)))
+                and (evidence.qualifies_fix is None or evidence.qualifies(earlier[id(prior)], prior))
                 for run in prior["resolves"]}
     nested = set()
     for before, span_base, start, end in spans:
