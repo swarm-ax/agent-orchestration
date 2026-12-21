@@ -107,3 +107,8 @@ await test("AO_MCP_TRANSPORT=stdio switches the HTTP route off", () => {
   assert.equal(transportEnabled({ AO_MCP_TRANSPORT: "stdio" }), false);
   assert.equal(transportEnabled({}), true);
 });
+
+await test("a request whose method is not a string is a 400, not a server error", async () => {
+  const reply = await call({ jsonrpc: "2.0", method: { toString: 0 } }, listed);
+  assert.equal(reply.status, 400);
+});

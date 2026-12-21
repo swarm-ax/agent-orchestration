@@ -84,6 +84,15 @@ function validHttpReply(raw: string, reply: string): boolean {
   return isInvalidRpcErrorReply(res);
 }
 
+function hasKey(request: Record<string, unknown>): boolean {
+  const params = request.params;
+  const argv = record(params) && Array.isArray(params.argv) ? params.argv : [];
+  return argv.some(
+    (arg: unknown) =>
+      typeof arg === "string" && arg.startsWith("--idempotency-key=") && arg.length > 18,
+  );
+}
+
 async function mcp(
   req: IncomingMessage,
   res: ServerResponse,
@@ -105,7 +114,8 @@ async function mcp(
   const send = async (request: unknown): Promise<unknown> => {
     const left = deadline - performance.now();
     if (closed.signal.aborted || left <= 0) throw new Error("closed");
-    const safe = record(request) && (request.method === "query" || keyed(request));
+    const safe =
+      record(request) && (request.method === "query" || (keyed(request) && hasKey(request)));
     if (!safe) return pythonSend(left)(request);
     const line = JSON.stringify(request);
     const out = await respond(line, "null", false, undefined, closed.signal, left);

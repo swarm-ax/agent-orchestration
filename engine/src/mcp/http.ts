@@ -89,7 +89,7 @@ export async function serveMcp(
   if (
     record(message) &&
     message.id === undefined &&
-    !String(message.method).startsWith("notifications/")
+    !(typeof message.method === "string" && message.method.startsWith("notifications/"))
   )
     return { status: 400, body: invalidRequest };
   const handle = createHandler({
