@@ -240,5 +240,13 @@ await test("daemon health preserves legacy fields and exposes only aggregate ser
     wakeup: { pending: 0, groups: 0 },
     ambientProbe: { fresh: 0, stale: 0 },
     effortCeilings: 1,
+    observer: {
+      requests: 0,
+      cacheHits: 0,
+      staleServed: 0,
+      revalidated304: 0,
+      rateLimitWaitMs: 0,
+      cursor: 0,
+    },
   });
 });

@@ -1,6 +1,18 @@
 import { Buffer } from "node:buffer";
 
-import { BurstShaper, EtagCache, Singleflight } from "./singleflight/entry.ts";
+import {
+  BatchObserver,
+  BurstShaper,
+  detectPrOverlaps,
+  EtagCache,
+  ForgeClient,
+  Singleflight,
+  type CachedPrEntry,
+  type CursorAdvanceInput,
+  type ObserverCursorResult,
+  type ObserverEnvelope,
+  type PrOverlapReport,
+} from "./singleflight/entry.ts";
 import {
   assertNonEmptyText,
   assertNonNegativeInt,
@@ -35,8 +47,10 @@ const memoryEtag = { etag: '"entry"' };
 
 export class DaemonRuntimeServices {
   readonly burstShaper = new BurstShaper({ capacity: 16, maxRate: 16 });
+  readonly observer: BatchObserver;
   readonly evaluateCleanLand = evaluateCleanLand;
   readonly evaluatePreBriefReview = evaluatePreBriefReview;
+  readonly #observerShaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16 });
   readonly #singleflight = new Singleflight<unknown>();
   readonly #wakeup = new WakeupCoalescer({ maxGroups: capacity });
   readonly #probe = new AmbientProbeScheduler<unknown>({ maxEntries: capacity });
@@ -56,6 +70,10 @@ export class DaemonRuntimeServices {
   constructor(injectedStore?: StateStore, statePath?: string) {
     this.#injectedStore = injectedStore;
     this.#statePath = statePath;
+    this.observer = new BatchObserver({
+      client: new ForgeClient({ shaper: this.#observerShaper }),
+      shaper: this.#observerShaper,
+    });
   }
 
   #store(): StateStore | undefined {
@@ -221,24 +239,58 @@ export class DaemonRuntimeServices {
     return this.#ceilings.delete(scopeKey);
   }
 
+  getObserverCursor(key?: string): { cursor: number; entry: ObserverEnvelope | null } {
+    return this.observer.getCursor(key);
+  }
+
+  advanceObserverCursor(input: CursorAdvanceInput): ObserverCursorResult {
+    return this.observer.advanceCursor(input);
+  }
+
+  detectPrOverlaps(repo?: string, entries?: readonly CachedPrEntry[]): PrOverlapReport {
+    if (entries !== undefined) {
+      const filtered =
+        repo === undefined ? entries : entries.filter((entry) => entry.repo === repo);
+      return detectPrOverlaps(filtered);
+    }
+    return this.observer.detectOverlaps(repo);
+  }
+
   status(nowMs = Date.now()): {
     singleflight: { requests: number; loads: number; inFlight: number };
     burstShaper: { pending: number };
     wakeup: { pending: number; groups: number };
     ambientProbe: { fresh: number; stale: number };
     effortCeilings: number | undefined;
+    observer: {
+      requests: number;
+      cacheHits: number;
+      staleServed: number;
+      revalidated304: number;
+      rateLimitWaitMs: number;
+      cursor: number;
+    };
   } {
     const ambientProbe = { fresh: 0, stale: 0 };
     for (const key of this.#probeKeys.keys()) {
       const { status } = this.#probe.getState(key, nowMs);
       if (status !== "missing") ambientProbe[status]++;
     }
+    const telemetry = this.observer.telemetry();
     return {
       singleflight: { requests: this.#requests, loads: this.#loads, inFlight: this.#inFlight },
       burstShaper: { pending: this.burstShaper.stats().pending },
       wakeup: { pending: this.#pendingWakeups.size, groups: this.#groups.size },
       ambientProbe,
       effortCeilings: this.#activeCeilingCount(nowMs),
+      observer: {
+        requests: telemetry.requests,
+        cacheHits: telemetry.cacheHits,
+        staleServed: telemetry.staleServed,
+        revalidated304: telemetry.revalidated304,
+        rateLimitWaitMs: telemetry.rateLimitWaitMs,
+        cursor: telemetry.cursor,
+      },
     };
   }
   #activeCeilingCount(nowMs: number): number | undefined {

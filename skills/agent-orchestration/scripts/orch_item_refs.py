@@ -97,8 +97,31 @@ def _fresh_forge_state(core, entry, now, ttl):
         return state
 
 
+def _observer_cache_states(core, wanted, cache, options, now):
+    """Read optional daemon observer cache entries when enabled; return {} on miss or opt-out."""
+    if os.environ.get("AO_NO_DAEMON") == "1":
+        return {}
+    path = os.environ.get("AO_FORGE_OBSERVER_CACHE")
+    if not path:
+        return {}
+    ttl = options["forge_cache_ttl_seconds"]
+    try:
+        snapshot = core._map(core._read_json(path))
+    except (OSError, ValueError):
+        return {}
+    hits = {}
+    for repo, numbers in wanted.items():
+        repo_entries = core._map(snapshot.get(repo))
+        for n in numbers:
+            entry = core._map(repo_entries.get(str(n)))
+            if _fresh_forge_state(core, entry, now, ttl):
+                hits[(repo, n)] = entry["state"]
+    return hits
+
+
 def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states):
     """Batch refs by repository. Fetch accepts (repo, numbers, timeout) and returns {number: state}."""
+    observer_hits = _observer_cache_states(core, wanted, cache, options, now) if fetch is _github_states else {}
     if fetch is _github_states:
         fetch = partial(fetch, core)
     ttl = options["forge_cache_ttl_seconds"]
@@ -110,6 +133,8 @@ def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states):
             entry = core._map(stored.get(str(n)))
             if _fresh_forge_state(core, entry, now, ttl):
                 next_repo[str(n)] = entry
+            elif (repo, n) in observer_hits:
+                next_repo[str(n)] = {**entry, "state": observer_hits[(repo, n)], "ts": now.isoformat()}
             else:
                 missing.append(n)
         step = options["forge_batch_size"]
