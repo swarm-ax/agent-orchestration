@@ -186,3 +186,145 @@ void test("Markdown projection restores exact mode under a restrictive umask", (
   assert.equal(result.status, 0, result.stderr);
   assert.equal(statSync(path).mode & 0o7777, 0o2775);
 });
+
+void test("plan lookup and ready expose by-ref queries, critical-path order and overlap modes", (t) => {
+  const root = temporary(t);
+  const path = join(root, "wave.md");
+  writeFileSync(
+    path,
+    [
+      "# Wave",
+      "## Current state",
+      "| ID | Item | State | PR / issue | After | Needs owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| leaf | Standalone | pending | org/repo#42 |  | no |",
+      "| head | Chain head | pending | #42 |  | no |",
+      "| tail | Chain tail | pending | #99 | head | no |",
+      "",
+      "## Notes",
+      "keep me",
+      "",
+    ].join("\n"),
+  );
+
+  const lookup = JSON.parse(
+    output("plan", "lookup", "--file", path, "--ref", "PR-42", "--json"),
+  ) as { normalized: string; matches: Array<{ id: string }> };
+  assert.equal(lookup.normalized, "#42");
+  assert.deepEqual(
+    lookup.matches.map((match) => match.id),
+    ["leaf", "head"],
+  );
+
+  const mdLookup = JSON.parse(
+    output(
+      "plan",
+      "lookup",
+      "--file",
+      path,
+      "--ref",
+      "[#42](https://github.com/org/repo/pull/42)",
+      "--json",
+    ),
+  ) as { normalized: string; matches: Array<{ id: string }> };
+  assert.equal(mdLookup.normalized, "org/repo#42");
+  assert.deepEqual(
+    mdLookup.matches.map((match) => match.id),
+    ["leaf"],
+  );
+
+  const ready = JSON.parse(
+    output("plan", "ready", "--file", path, "--overlap", "advisory", "--json"),
+  ) as {
+    ready: Array<{ id: string }>;
+    overlaps: Array<{ key: string; items: string[] }>;
+    blockedByOverlap: boolean;
+  };
+  assert.deepEqual(
+    ready.ready.map((entry) => entry.id),
+    ["head", "leaf"],
+  );
+  assert.deepEqual(ready.overlaps, [{ key: "org/repo#42", items: ["leaf", "head"] }]);
+  assert.equal(ready.blockedByOverlap, false);
+
+  const held = run("plan", "ready", "--file", path, "--overlap", "hold", "--json");
+  assert.equal(held.status, 2);
+  assert.equal((JSON.parse(held.stdout) as { blockedByOverlap: boolean }).blockedByOverlap, true);
+});
+
+void test("plan lookup enforces Repo: scoping on cross-repo short refs and plan ready respects orch:paused", (t) => {
+  const root = temporary(t);
+  const scopedPath = join(root, "scoped.md");
+  writeFileSync(
+    scopedPath,
+    [
+      "# Scoped wave",
+      "## Current state",
+      "Repo: acme/alpha",
+      "| ID | Item | State | PR / issue | After | Needs owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| local-row | Local item | pending | #42 |  | no |",
+      "| open-row | Open item | pending | #99 |  | no |",
+      "",
+      '<!-- orch:paused {"item local-row": "Owner requests a pause"} -->',
+      "",
+    ].join("\n"),
+  );
+
+  const wrongRepo = JSON.parse(
+    output("plan", "lookup", "--file", scopedPath, "--ref", "other/beta#42", "--json"),
+  ) as { matches: Array<{ id: string }> };
+  assert.deepEqual(wrongRepo.matches, []);
+
+  const rightRepo = JSON.parse(
+    output("plan", "lookup", "--file", scopedPath, "--ref", "acme/alpha#42", "--json"),
+  ) as { matches: Array<{ id: string }> };
+  assert.deepEqual(
+    rightRepo.matches.map((match) => match.id),
+    ["local-row"],
+  );
+
+  const unscopedPath = join(root, "unscoped.md");
+  writeFileSync(
+    unscopedPath,
+    [
+      "# Unscoped wave",
+      "## Current state",
+      "| ID | Item | State | PR / issue | After | Needs owner |",
+      "| --- | --- | --- | --- | --- | --- |",
+      "| bare-row | Bare item | pending | #42 |  | no |",
+      "",
+    ].join("\n"),
+  );
+  const unscoped = JSON.parse(
+    output("plan", "lookup", "--file", unscopedPath, "--ref", "other/beta#42", "--json"),
+  ) as { matches: Array<{ id: string }> };
+  assert.deepEqual(unscoped.matches, []);
+
+  const readyItemPaused = JSON.parse(output("plan", "ready", "--file", scopedPath, "--json")) as {
+    ready: Array<{ id: string }>;
+    paused: string[];
+    planPaused: boolean;
+  };
+  assert.deepEqual(
+    readyItemPaused.ready.map((entry) => entry.id),
+    ["open-row"],
+  );
+  assert.deepEqual(readyItemPaused.paused, ["local-row"]);
+  assert.equal(readyItemPaused.planPaused, false);
+
+  writeFileSync(
+    scopedPath,
+    readFileSync(scopedPath, "utf8").replace(
+      '<!-- orch:paused {"item local-row": "Owner requests a pause"} -->',
+      '<!-- orch:paused {"plan": "Freeze everything"} -->',
+    ),
+  );
+  const readyPlanPaused = JSON.parse(output("plan", "ready", "--file", scopedPath, "--json")) as {
+    ready: Array<{ id: string }>;
+    paused: string[];
+    planPaused: boolean;
+  };
+  assert.deepEqual(readyPlanPaused.ready, []);
+  assert.equal(readyPlanPaused.planPaused, true);
+});
