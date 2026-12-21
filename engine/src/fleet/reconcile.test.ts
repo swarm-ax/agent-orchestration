@@ -13,7 +13,7 @@ function setup(state?: (repo: string, number: number) => "OPEN" | "CLOSED" | "ME
     token: "s3cret",
   });
   const observer = runtime.createObserver(runtime.observerShaper());
-  const deps = { observer, enabled: true, token: runtime.forgeToken, capacity: runtime.capacity };
+  const deps = runtime.reconcileDeps(observer);
   return { forge, runtime, deps };
 }
 
@@ -61,6 +61,11 @@ void test("a failing repository is reported missing without failing the others",
     repo === "org/b" && number === 9 ? null : "OPEN",
   );
   forge.erroring.add("org/bad");
+  // Throttle every repo to 1 slot: errors must not hand slots back.
+  for (const repo of ["org/a", "org/bad", "not a repo/x/y"]) {
+    runtime.capacity.observe(repo, true);
+    runtime.capacity.observe(repo, true);
+  }
   const result = await reconcileFleet(
     deps,
     { "org/a": [1], "org/bad": [3, 1], "org/b": [9, 8], "not a repo/x/y": [1] },
@@ -70,8 +75,11 @@ void test("a failing repository is reported missing without failing the others",
   assert.deepEqual(Object.keys(result.states).sort(), ["org/a", "org/b"]);
   assert.deepEqual(result.missing, { "org/bad": [1, 3], "org/b": [9], "not a repo/x/y": [1] });
   assert.equal(result.timedOut, false);
-  // A plain forge error is not contention; only rate limits and aged answers shrink slots.
-  assert.equal(runtime.capacity.limit("org/bad"), fleetDefaults.capacity.perRepo);
+  // GraphQL and invalid-repo errors are neither contention nor a clean answer.
+  assert.equal(runtime.capacity.limit("org/bad"), 1);
+  assert.equal(runtime.capacity.limit("not a repo/x/y"), 1);
+  // Counterexample: the live answer for org/a gives one slot back.
+  assert.equal(runtime.capacity.limit("org/a"), 2);
 });
 
 void test("the forge credential is GH_TOKEN, then GITHUB_TOKEN, else none", () => {

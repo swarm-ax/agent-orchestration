@@ -9,6 +9,7 @@ import {
 } from "./config.ts";
 import { OwnerDigest, type DigestInput, type DigestResult } from "./digest.ts";
 import { ownershipSnapshot, type DoctorEntry } from "./doctor.ts";
+import type { ReconcileDeps } from "./reconcile.ts";
 
 /** Test seams: the forge transport and credential. Defaults: ForgeClient's fetch, forgeToken. */
 export type FleetForge = { readonly fetchImpl?: typeof fetch; readonly token?: string | undefined };
@@ -45,6 +46,11 @@ export class FleetRuntime {
       ...(this.#fetch === undefined ? {} : { fetchImpl: this.#fetch }),
     });
     return new BatchObserver({ client, shaper, maxConcurrency: this.config.observer.concurrency });
+  }
+
+  reconcileDeps(observer: BatchObserver): ReconcileDeps {
+    const { enabled, concurrency } = this.config.observer;
+    return { observer, enabled, token: this.forgeToken, capacity: this.capacity, concurrency };
   }
 
   // Kill switch AO_FLEET_DIGEST=off: an empty digest, nothing remembered.

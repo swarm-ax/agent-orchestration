@@ -338,7 +338,7 @@ export function handleServiceRpc(
   };
   try {
     const result = routes[request.method](services, request.params);
-    return result instanceof Promise ? result.then(reply, fail) : reply(result);
+    return result instanceof Promise ? result.then(reply).catch(fail) : reply(result);
   } catch (error) {
     return fail(error);
   }

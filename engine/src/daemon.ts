@@ -341,11 +341,12 @@ async function runServer(
   }, idle * 1000);
   async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal) {
     const serviceReply = handleServiceRpc(args.services, batch);
-    if (serviceReply !== undefined) return serviceReply;
-    const ledgerReply = handleLedgerRpc(args.ledger, batch);
-    if (ledgerReply !== undefined) return ledgerReply;
-    pending++;
+    if (typeof serviceReply === "string") return serviceReply;
+    const reply = serviceReply ?? handleLedgerRpc(args.ledger, batch);
+    if (typeof reply === "string") return reply;
+    pending++; // An async service reply (daemon.fleet.reconcile) also holds the idle timer.
     try {
+      if (reply !== undefined) return await reply;
       return classifyLane(batch) === "slow-io"
         ? await lanePool.dispatch(line, batch, reqSignal)
         : await dispatcher.dispatch(line, batch);
