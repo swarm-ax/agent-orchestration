@@ -107,8 +107,16 @@ export class BatchObserver {
     const preferStale = mode === "board" && (options.busy === true || rateLimited);
     const { items, batches } = this.#partitionTargets(targets, mode, now, preferStale);
     const envelopes: ObserverEnvelope[] = [];
+    const targetMeta = new Map<string, ObserveTarget>();
+    for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
     const fetched = await this.#runBounded(batches, mode, priority);
-    for (const item of fetched) {
+    for (const rawItem of fetched) {
+      const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
+      const item: ObservedItem = {
+        ...rawItem,
+        ...(target?.runId === undefined ? {} : { runId: target.runId }),
+        ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
+      };
       items.push(item);
       if (item.stale) continue;
       this.#cache.set(itemKey(item.repo, item.number), { ...item });
@@ -216,13 +224,7 @@ export class BatchObserver {
         if (batch === undefined) continue;
         await this.#acquireSlot();
         try {
-          const chunk = await this.#fetchBatch(
-            batch.repo,
-            batch.numbers,
-            batch.meta,
-            mode,
-            priority,
-          );
+          const chunk = await this.#fetchBatch(batch.repo, batch.numbers, mode, priority);
           for (const item of chunk) results.push(item);
         } finally {
           this.#releaseSlot();
@@ -237,7 +239,6 @@ export class BatchObserver {
   async #fetchBatch(
     repo: string,
     numbers: readonly number[],
-    meta: ReadonlyMap<number, ObserveTarget>,
     mode: ObserveMode,
     priority: Priority,
   ): Promise<ObservedItem[]> {
@@ -252,7 +253,7 @@ export class BatchObserver {
           priority,
           query,
           cacheKey,
-          validate: (data) => parseBatchNodes(repo, numbers, data, this.#nowMs(), meta),
+          validate: (data) => parseBatchNodes(repo, numbers, data, this.#nowMs()),
         });
         if (response.status === 304) this.#revalidated304++;
         return response.data;

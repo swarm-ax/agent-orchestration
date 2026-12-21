@@ -1,7 +1,7 @@
 import { BurstShaper, type Priority } from "./burst-shaper.ts";
-import { buildPreflightGraphqlQuery, EtagCache } from "./etag-cache.ts";
+import { EtagCache } from "./etag-cache.ts";
 import {
-  createReadOnlyGraphqlQuery,
+  buildPreflightGraphqlDocument,
   ForgeRateLimitError,
   graphqlEndpoint,
   hasGraphqlErrors,
@@ -208,44 +208,70 @@ export class ForgeClient {
       variables === undefined ? { query: query.query } : { query: query.query, variables },
     );
     const key = JSON.stringify([this.#clientId, "GQL", repo, cacheKey ?? "", payload]);
-    return this.#singleflight.run(key, async () => {
-      const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
-      const headers = { "Content-Type": "application/json", ...etagHeaders };
-      const init = { method: "POST", headers, body: payload };
-      const response = await this.#request(
-        graphqlEndpoint(this.#baseUrl),
-        { repo, priority },
-        init,
-      );
-      if (response.status === 304) {
-        if (cacheKey === undefined) throw new Error("Forge returned 304 without a cache key");
-        const applied = this.#etagCache.applyResponse(cacheKey, 304, response.headers, undefined);
-        if (applied.kind !== "revalidated")
-          throw new Error("Forge returned 304 without a cached body");
-        const data = validate === undefined ? (applied.body as T) : validate(applied.body);
-        this.#shaper.recordSuccess();
-        return { data, status: 304 as const, fromCache: true, revalidated: true };
+    const raw = (await this.#singleflight.run(key, () =>
+      this.#fetchGraphqlRaw(repo, priority, payload, cacheKey),
+    )) as {
+      rawData: unknown;
+      status: 200 | 304;
+      fromCache: boolean;
+      revalidated: boolean;
+      headers: Headers;
+      applied: boolean;
+    };
+    const data = validate === undefined ? (raw.rawData as T) : validate(raw.rawData);
+    if (!raw.applied) {
+      raw.applied = true;
+      if (cacheKey !== undefined) {
+        this.#etagCache.applyResponse(
+          cacheKey,
+          raw.status,
+          raw.headers,
+          raw.status === 200 ? raw.rawData : undefined,
+        );
       }
-      const envelope = record(await readJson(response));
-      if (hasGraphqlRateLimitError(envelope)) {
-        const delay = retryDelay(response.headers, this.#nowMs());
-        this.#shaper.recordRateLimit(delay);
-        throw new ForgeRateLimitError(delay, "Forge GraphQL returned errors");
-      }
-      if (hasGraphqlErrors(envelope)) throw new Error("Forge GraphQL returned errors");
-      const dataObj = record(envelope?.data);
-      if (dataObj === undefined) throw new Error("Invalid forge GraphQL response: missing data");
-      // Validate before persisting ETag so rejected payloads never poison conditional revalidation.
-      const data = validate === undefined ? (dataObj as T) : validate(dataObj);
-      if (cacheKey !== undefined)
-        this.#etagCache.applyResponse(cacheKey, 200, response.headers, dataObj);
       this.#shaper.recordSuccess();
-      return { data, status: 200 as const, fromCache: false, revalidated: false };
-    }) as Promise<ForgeGraphqlResponse<T>>;
+    }
+    return { data, status: raw.status, fromCache: raw.fromCache, revalidated: raw.revalidated };
+  }
+  async #fetchGraphqlRaw(repo: string, priority: Priority, payload: string, cacheKey?: string) {
+    const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
+    const headers = { "Content-Type": "application/json", ...etagHeaders };
+    const init = { method: "POST", headers, body: payload };
+    const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
+    if (response.status === 304) {
+      if (cacheKey === undefined) throw new Error("Forge returned 304 without a cache key");
+      const rawData = this.#etagCache.peek(cacheKey);
+      if (rawData === undefined) throw new Error("Forge returned 304 without a cached body");
+      return {
+        rawData,
+        status: 304 as const,
+        fromCache: true,
+        revalidated: true,
+        headers: response.headers,
+        applied: false,
+      };
+    }
+    const envelope = record(await readJson(response));
+    if (hasGraphqlRateLimitError(envelope)) {
+      const delay = retryDelay(response.headers, this.#nowMs());
+      this.#shaper.recordRateLimit(delay);
+      throw new ForgeRateLimitError(delay, "Forge GraphQL returned errors");
+    }
+    if (hasGraphqlErrors(envelope)) throw new Error("Forge GraphQL returned errors");
+    const dataObj = record(envelope?.data);
+    if (dataObj === undefined) throw new Error("Invalid forge GraphQL response: missing data");
+    return {
+      rawData: dataObj,
+      status: 200 as const,
+      fromCache: false,
+      revalidated: false,
+      headers: response.headers,
+      applied: false,
+    };
   }
   async preflightPullRequest(request: ForgePreflightRequest): Promise<ForgePreflightData> {
     const { owner, repo, number, priority } = request;
-    const query = createReadOnlyGraphqlQuery(buildPreflightGraphqlQuery(owner, repo, number));
+    const query = buildPreflightGraphqlDocument(owner, repo, number);
     const { data } = await this.graphql<unknown>({ repo: owner + "/" + repo, priority, query });
     const pullRequest = record(record(record(data)?.repository)?.pullRequest);
     if (pullRequest === undefined) throw new Error("Invalid forge GraphQL preflight response");

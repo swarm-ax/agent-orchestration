@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 
 import type { Priority } from "./burst-shaper.ts";
+import { buildPreflightGraphqlQuery } from "./etag-cache.ts";
 
 const READ_ONLY_QUERY_BRAND = Symbol("ReadOnlyGraphqlQuery");
 const registeredReadOnlyQueries = new WeakSet<ReadOnlyGraphqlQuery>();
@@ -14,13 +15,79 @@ export type ReadOnlyGraphqlQuery = {
   readonly query: string;
 };
 
-export function createReadOnlyGraphqlQuery(query: string): ReadOnlyGraphqlQuery {
+// Module-private: only concrete client-owned read-only query builders below may register handles.
+function createReadOnlyGraphqlQuery(query: string): ReadOnlyGraphqlQuery {
   const doc: ReadOnlyGraphqlQuery = Object.freeze({
     [READ_ONLY_QUERY_BRAND]: true as const,
     query,
   });
   registeredReadOnlyQueries.add(doc);
   return doc;
+}
+
+const alphanumeric = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+function validRepoSegment(value: string, allowed: string, maxLength: number): boolean {
+  if (value.length === 0 || value.length > maxLength) return false;
+  for (const char of value) {
+    if (!allowed.includes(char)) return false;
+  }
+  return true;
+}
+
+export function splitRepo(full: string): [string, string] {
+  const parts = full.split("/");
+  if (parts.length !== 2) throw new RangeError("Invalid repository identifier");
+  const [owner, repo] = parts;
+  if (
+    owner === undefined ||
+    repo === undefined ||
+    !validRepoSegment(owner, alphanumeric + "-", 39) ||
+    owner.startsWith("-") ||
+    owner.endsWith("-") ||
+    owner.includes("--") ||
+    !validRepoSegment(repo, alphanumeric + "_.-", 100) ||
+    repo === "." ||
+    repo === ".."
+  ) {
+    throw new RangeError("Invalid repository identifier");
+  }
+  return [owner, repo];
+}
+
+export function buildBatchedRepoQuery(
+  owner: string,
+  repo: string,
+  numbers: readonly number[],
+): string {
+  splitRepo(`${owner}/${repo}`);
+  if (numbers.length === 0) throw new RangeError("Batch query requires at least one number");
+  const fields: string[] = [];
+  for (const num of numbers) {
+    if (!Number.isInteger(num) || num < 1 || num > 2_147_483_647) {
+      throw new RangeError("Invalid issue or pull request number");
+    }
+    fields.push(
+      `r${num}: issueOrPullRequest(number: ${num}) { ... on Issue { issueState: state } ... on PullRequest { pullState: state headRefOid baseRefName files(first: 100) { pageInfo { hasNextPage } nodes { path } } } }`,
+    );
+  }
+  return `query BatchObserve { repository(owner: "${owner}", name: "${repo}") { ${fields.join(" ")} } }`;
+}
+
+export function buildBatchGraphqlDocument(
+  owner: string,
+  repo: string,
+  numbers: readonly number[],
+): ReadOnlyGraphqlQuery {
+  return createReadOnlyGraphqlQuery(buildBatchedRepoQuery(owner, repo, numbers));
+}
+
+export function buildPreflightGraphqlDocument(
+  owner: string,
+  repo: string,
+  prNumber: number,
+): ReadOnlyGraphqlQuery {
+  return createReadOnlyGraphqlQuery(buildPreflightGraphqlQuery(owner, repo, prNumber));
 }
 
 export function isReadOnlyGraphqlQuery(value: unknown): value is ReadOnlyGraphqlQuery {

@@ -2,10 +2,12 @@ import type { BurstShaper, Priority } from "./burst-shaper.ts";
 import type { EtagCache } from "./etag-cache.ts";
 import type { ForgeClient } from "./forge-client.ts";
 import {
-  createReadOnlyGraphqlQuery,
+  buildBatchedRepoQuery,
+  buildBatchGraphqlDocument,
   isRecord,
-  type ReadOnlyGraphqlQuery,
+  splitRepo,
 } from "./forge-graphql.ts";
+export { buildBatchedRepoQuery, buildBatchGraphqlDocument, splitRepo };
 import type { PrFileEntry } from "./overlap.ts";
 import type { Singleflight } from "./singleflight.ts";
 
@@ -102,36 +104,6 @@ export type BatchObserverOptions = {
   readonly shaper?: BurstShaper<() => void>;
 };
 
-const alphanumeric = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-
-function validName(value: string, allowed: string, maxLength: number): boolean {
-  if (value.length === 0 || value.length > maxLength) return false;
-  for (const char of value) {
-    if (!allowed.includes(char)) return false;
-  }
-  return true;
-}
-
-export function splitRepo(full: string): [string, string] {
-  const parts = full.split("/");
-  if (parts.length !== 2) throw new RangeError("Invalid repository identifier");
-  const [owner, repo] = parts;
-  if (
-    owner === undefined ||
-    repo === undefined ||
-    !validName(owner, alphanumeric + "-", 39) ||
-    owner.startsWith("-") ||
-    owner.endsWith("-") ||
-    owner.includes("--") ||
-    !validName(repo, alphanumeric + "_.-", 100) ||
-    repo === "." ||
-    repo === ".."
-  ) {
-    throw new RangeError("Invalid repository identifier");
-  }
-  return [owner, repo];
-}
-
 export function formatObserverCursorKey(parts: {
   readonly repo: string;
   readonly number?: number | undefined;
@@ -146,33 +118,6 @@ export function formatObserverCursorKey(parts: {
     parts.run ?? null,
     parts.attempt ?? null,
   ]);
-}
-
-export function buildBatchedRepoQuery(
-  owner: string,
-  repo: string,
-  numbers: readonly number[],
-): string {
-  splitRepo(`${owner}/${repo}`);
-  if (numbers.length === 0) throw new RangeError("Batch query requires at least one number");
-  const fields: string[] = [];
-  for (const num of numbers) {
-    if (!Number.isInteger(num) || num < 1 || num > 2_147_483_647) {
-      throw new RangeError("Invalid issue or pull request number");
-    }
-    fields.push(
-      `r${num}: issueOrPullRequest(number: ${num}) { ... on Issue { issueState: state } ... on PullRequest { pullState: state headRefOid baseRefName files(first: 100) { pageInfo { hasNextPage } nodes { path } } } }`,
-    );
-  }
-  return `query BatchObserve { repository(owner: "${owner}", name: "${repo}") { ${fields.join(" ")} } }`;
-}
-
-export function buildBatchGraphqlDocument(
-  owner: string,
-  repo: string,
-  numbers: readonly number[],
-): ReadOnlyGraphqlQuery {
-  return createReadOnlyGraphqlQuery(buildBatchedRepoQuery(owner, repo, numbers));
 }
 
 function parseState(value: unknown): ObservedState | undefined {
@@ -237,7 +182,7 @@ export function parseBatchNodes(
   numbers: readonly number[],
   data: unknown,
   nowMs: number,
-  meta: ReadonlyMap<number, ObserveTarget>,
+  meta?: ReadonlyMap<number, ObserveTarget>,
 ): ObservedItem[] {
   const repository = isRecord(data) && isRecord(data.repository) ? data.repository : undefined;
   if (repository === undefined) {
@@ -254,7 +199,7 @@ export function parseBatchNodes(
     if (!isRecord(node)) {
       throw new Error(`Invalid forge GraphQL batch response for ${repo}: malformed alias ${alias}`);
     }
-    items.push(parseBatchNode(repo, num, node, nowMs, meta.get(num)));
+    items.push(parseBatchNode(repo, num, node, nowMs, meta?.get(num)));
   }
   return items;
 }

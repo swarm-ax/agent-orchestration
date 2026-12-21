@@ -116,18 +116,22 @@ def _read_regular_json(core, path):
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_OBSERVER_CACHE_BYTES:
             return {}
-        with os.fdopen(fd, "r", encoding="utf-8") as handle:
-            fd = -1
-            raw = handle.read(_MAX_OBSERVER_CACHE_BYTES + 1)
-        if len(raw) > _MAX_OBSERVER_CACHE_BYTES:
+        limit = _MAX_OBSERVER_CACHE_BYTES + 1
+        chunks, total = [], 0
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > _MAX_OBSERVER_CACHE_BYTES:
             return {}
-        return core._map(json.loads(raw))
+        return core._map(json.loads(b"".join(chunks).decode("utf-8")))
     except (OSError, ValueError):
         return {}
     finally:
-        if fd >= 0:
-            with suppress(OSError):
-                os.close(fd)
+        with suppress(OSError):
+            os.close(fd)
 
 
 def _observer_cache_states(core, wanted, cache, options, now):

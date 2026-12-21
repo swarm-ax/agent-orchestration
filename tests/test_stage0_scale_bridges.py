@@ -221,6 +221,16 @@ class TestBridge2ForgeStatesLockRelease(unittest.TestCase):
                         {},
                     )
 
+            # Multibyte UTF-8 file exceeding 8 MiB in bytes (under 8M chars) must be rejected.
+            big = os.path.join(tmp, "big.json")
+            with open(big, "wb") as fh:
+                fh.write("é".encode("utf-8") * (4 * 1024 * 1024 + 1))
+            with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": big}, clear=False):
+                self.assertEqual(
+                    orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1}}, {}, options, now),
+                    {},
+                )
+
             with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": target}, clear=False):
                 hits = orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1, 2}}, {}, options, now)
                 self.assertEqual(hits, {("org/repo-a", 1): {"state": "open", "ts": observed}})

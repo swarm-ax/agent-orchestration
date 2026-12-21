@@ -429,3 +429,28 @@ void test("maxConcurrency is shared across concurrent observe calls on the same 
   ]);
   assert.equal(maxInFlight, 1);
 });
+
+void test("concurrent land-check calls for same item preserve per-caller runId and attempt envelopes", async () => {
+  const fetchImpl: typeof fetch = (_url, init) => {
+    const { numbers } = parseQueryNumbers(bodyText(init));
+    return Promise.resolve(jsonResponse(repoBatchPayload(numbers, "OPEN")));
+  };
+  const observer = new BatchObserver({
+    client: new ForgeClient({ fetchImpl }),
+    freshTtlMs: 30_000,
+  });
+  const [resA, resB] = await Promise.all([
+    observer.observe([{ repo: "org/repo", number: 1, runId: "run-a", attempt: 1 }], {
+      mode: "land-check",
+    }),
+    observer.observe([{ repo: "org/repo", number: 1, runId: "run-b", attempt: 2 }], {
+      mode: "land-check",
+    }),
+  ]);
+  assert.equal(resA.items[0]?.runId, "run-a");
+  assert.equal(resA.items[0].attempt, 1);
+  assert.equal(resA.envelopes[0]?.runId, "run-a");
+  assert.equal(resB.items[0]?.runId, "run-b");
+  assert.equal(resB.items[0].attempt, 2);
+  assert.equal(resB.envelopes[0]?.runId, "run-b");
+});
