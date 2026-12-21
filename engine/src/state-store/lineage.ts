@@ -240,6 +240,36 @@ function findSharedIssues(left: readonly string[], right: readonly string[]): st
   return shared;
 }
 
+function selectEpochParent(
+  candidates: readonly PrLineageEntry[],
+  matches: readonly { readonly entry: PrLineageEntry }[],
+  winningId: string,
+  fallback: PrLineageEntry,
+): PrLineageEntry {
+  let latestReset: PrLineageEntry | undefined;
+  for (const entry of candidates) {
+    if (entry.lineageId !== winningId || entry.depth !== 0) continue;
+    if (latestReset === undefined || entry.createdAtMs > latestReset.createdAtMs)
+      latestReset = entry;
+  }
+  const epochMatches = matches.filter(
+    ({ entry }) =>
+      entry.lineageId === winningId &&
+      (latestReset === undefined ||
+        entry.createdAtMs > latestReset.createdAtMs ||
+        (entry.createdAtMs === latestReset.createdAtMs && entry.depth >= latestReset.depth)),
+  );
+  let parent = epochMatches[0]?.entry ?? latestReset ?? fallback;
+  for (const { entry } of epochMatches) {
+    if (
+      entry.depth > parent.depth ||
+      (entry.depth === parent.depth && entry.prodLoc > parent.prodLoc)
+    )
+      parent = entry;
+  }
+  return parent;
+}
+
 export function inferLineage(store: StateReader, input: InferLineageInput): LineageInference {
   const repo = assertNonEmptyText(input.repo, "repo");
   const prRef = assertNonEmptyText(input.prRef, "prRef");
@@ -282,33 +312,12 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   }
 
   const winningId = best.entry.lineageId;
-  const lineageMatches = matches.filter((m) => m.entry.lineageId === winningId);
-  const latestReset = lineageMatches.find((m) => m.entry.depth === 0)?.entry;
-  const epochMatches =
-    latestReset === undefined
-      ? lineageMatches
-      : lineageMatches.filter(
-          (m) =>
-            m.entry.updatedAtMs > latestReset.updatedAtMs ||
-            (m.entry.updatedAtMs === latestReset.updatedAtMs &&
-              m.entry.createdAtMs >= latestReset.createdAtMs),
-        );
-  let parentMatch = epochMatches[0] ?? best;
-  for (const match of epochMatches) {
-    if (
-      match.entry.depth > parentMatch.entry.depth ||
-      (match.entry.depth === parentMatch.entry.depth &&
-        match.entry.prodLoc > parentMatch.entry.prodLoc)
-    ) {
-      parentMatch = match;
-    }
-  }
-
-  const resetBySimplification = prodLoc <= SIMPLIFICATION_LOC_RATIO * parentMatch.entry.prodLoc;
+  const parent = selectEpochParent(candidates, matches, winningId, best.entry);
+  const resetBySimplification = prodLoc <= SIMPLIFICATION_LOC_RATIO * parent.prodLoc;
   return {
     lineageId: winningId,
-    depth: resetBySimplification ? 0 : parentMatch.entry.depth + 1,
-    parent: parentMatch.entry,
+    depth: resetBySimplification ? 0 : parent.depth + 1,
+    parent,
     similarity: best.similarity,
     sharedIssues: best.sharedIssues,
     resetBySimplification,
