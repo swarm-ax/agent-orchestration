@@ -164,7 +164,8 @@ def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
     elif daemon and ttl > 0:  # Ask only for refs the local cache cannot answer; answers are not persisted.
         stale = {repo: [n for n in numbers if not _fresh_forge_state(
             core, core._map(core._map(cache.get(repo)).get(str(n))), now, ttl)] for repo, numbers in wanted.items()}
-        started = time.monotonic()
+        # Receipt is measured from when get_now() took `now` (board preparation included), else from the RPC.
+        started = time.monotonic() - (core._now_elapsed(now) or 0)
         snapshot = _daemon_reconcile(core, {repo: numbers for repo, numbers in stale.items() if numbers})
         received = now + timedelta(seconds=time.monotonic() - started)
     else:

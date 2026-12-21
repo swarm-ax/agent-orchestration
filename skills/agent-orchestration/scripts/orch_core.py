@@ -291,12 +291,22 @@ def _atomic_text(path, text, *, mode=None, expected=None, transient=False):
 
 
 # ---------- model data ----------
+_NOW_ANCHORS = {}  # get_now() value -> time.monotonic() when first returned, so ages err old
+
+
 def get_now(iso_arg=None):
     base = datetime.now(timezone.utc).astimezone()
-    if not iso_arg:
-        return base
-    parsed = parse_time(iso_arg, base)
-    return parsed if parsed else base
+    now = (parse_time(iso_arg, base) if iso_arg else None) or base
+    _NOW_ANCHORS.setdefault(now, time.monotonic())
+    if len(_NOW_ANCHORS) > 64:  # long-lived callers keep only recent clocks
+        del _NOW_ANCHORS[next(iter(_NOW_ANCHORS))]
+    return now
+
+
+def _now_elapsed(now):
+    """Seconds since get_now() returned `now`; None when it did not."""
+    anchor = _NOW_ANCHORS.get(now)
+    return None if anchor is None else time.monotonic() - anchor
 
 
 def parse_time(s, now):

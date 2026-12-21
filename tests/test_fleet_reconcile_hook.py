@@ -31,7 +31,7 @@ def _answer(states):
 
 
 class ReconcileHook(unittest.TestCase):
-    def lookup(self, reply, *, cache=None, daemon=True, env=None, options=OPTIONS):
+    def lookup(self, reply, *, cache=None, daemon=True, env=None, options=OPTIONS, on_call=None):
         """Run the real lookup with the daemon reply and a fake gh; return states, cache, gh refs, calls."""
         gh_refs, calls = [], []
 
@@ -42,6 +42,8 @@ class ReconcileHook(unittest.TestCase):
 
         def call(method, params, deadline):
             calls.append((method, params))
+            if on_call:
+                on_call()
             return reply
 
         environ = {"AO_FLEET_OBSERVER": "", "AO_FORGE_OBSERVER_CACHE": "", "AO_NO_DAEMON": "0", **(env or {})}
@@ -77,13 +79,34 @@ class ReconcileHook(unittest.TestCase):
 
     def test_answers_dated_after_the_board_clock_are_fresh_within_the_skew(self):
         # The daemon dates a live answer on receipt, after the board read its clock.
-        late = (NOW + timedelta(seconds=2)).isoformat()
-        broken = (NOW + timedelta(seconds=61)).isoformat()
-        reply = _answer({"org/a": {"1": {"state": "open", "ts": late, "stale": False},
-                                   "2": {"state": "open", "ts": broken, "stale": False}}})
-        states, _, gh_refs, _ = self.lookup(reply)
+        at = lambda seconds: (NOW + timedelta(seconds=seconds)).isoformat()
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": at(60), "stale": False},
+                                   "2": {"state": "open", "ts": at(60.001), "stale": False}}})
+        with mock.patch.object(orch_item_refs.time, "monotonic", return_value=50.0):
+            states, _, gh_refs, _ = self.lookup(reply)
         self.assertEqual(states[("org/a", 1)], "open")
         self.assertEqual(gh_refs, [("org/a", 2), ("org/b", 7)])
+
+    def test_daemon_answers_are_judged_on_the_whole_time_since_the_board_clock(self):
+        # Ages count the board's own preparation, not only the RPC: TTL 10 s, 3 s of
+        # preparation after get_now(), then a 1 s RPC, so receipt is 4 s after `now`.
+        clock = [100.0]
+        ttl = {**OPTIONS, "forge_cache_ttl_seconds": 10}
+        old = lambda seconds: (NOW + timedelta(seconds=4 - seconds)).isoformat()
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": old(9), "stale": False},
+                                   "2": {"state": "open", "ts": old(12), "stale": False}},
+                         "org/b": {"7": {"state": "open", "ts": old(10), "stale": False}}})
+
+        def rpc():
+            clock[0] += 1
+
+        with (mock.patch.dict(orch._NOW_ANCHORS, clear=True),
+              mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0])):
+            self.assertEqual(orch.get_now(NOW.isoformat()), NOW)
+            clock[0] += 3
+            states, _, gh_refs, _ = self.lookup(reply, options=ttl, on_call=rpc)
+        self.assertEqual(states[("org/a", 1)], "open", "9 s old at receipt is fresh")
+        self.assertEqual(gh_refs, [("org/a", 2), ("org/b", 7)], "12 s and exactly 10 s go to gh")
 
     def test_missing_stale_and_expired_refs_go_to_gh(self):
         old = (NOW - timedelta(seconds=OPTIONS["forge_cache_ttl_seconds"] + 1)).isoformat()
