@@ -136,3 +136,49 @@ void test("daemon.fleet.reconcile rejects repo keys the observer cannot read", a
     assert.partialDeepStrictEqual(reply?.result, { fallback: false }, repo);
   }
 });
+
+void test("capacity routes claim, queue, release and report", async (t) => {
+  const { instance } = services(t, { AO_FLEET_CAPACITY_PER_REPO: "1" });
+  const first = (
+    await call(instance, "daemon.fleet.capacity.claim", { agent: "a", repo: "o/r", nowMs: 1 })
+  )?.result as { claimId: string };
+  assert.partialDeepStrictEqual(first, { granted: true, reason: "granted", limit: 1 });
+  assert.partialDeepStrictEqual(
+    (await call(instance, "daemon.fleet.capacity.claim", { agent: "b", repo: "o/r", nowMs: 2 }))
+      ?.result,
+    { granted: false, reason: "repo-full", position: 1 },
+  );
+  assert.deepEqual((await call(instance, "daemon.fleet.capacity.status", { nowMs: 3 }))?.result, {
+    enabled: true,
+    repos: [{ repo: "o/r", limit: 1, used: 1, waiting: 1 }],
+  });
+  const released = await call(instance, "daemon.fleet.capacity.release", {
+    claimId: first.claimId,
+  });
+  assert.deepEqual(released?.result, { released: true });
+  assert.deepEqual(
+    (await call(instance, "daemon.fleet.capacity.release", { claimId: first.claimId }))?.result,
+    {
+      released: false,
+    },
+  );
+  for (const [method, params] of [
+    ["daemon.fleet.capacity.claim", { agent: "", repo: "o/r" }],
+    ["daemon.fleet.capacity.claim", { agent: "a" }],
+    ["daemon.fleet.capacity.release", {}],
+    ["daemon.fleet.capacity.status", { nowMs: -1 }],
+  ] as const)
+    assert.partialDeepStrictEqual((await call(instance, method, params))?.error, { code: -32602 });
+});
+
+void test("capacity kill switch AO_FLEET_CAPACITY=off is reported by status", async (t) => {
+  const { instance } = services(t, { AO_FLEET_CAPACITY: "off" });
+  assert.partialDeepStrictEqual(
+    (await call(instance, "daemon.fleet.capacity.claim", { agent: "a", repo: "o/r" }))?.result,
+    { granted: true, reason: "unmanaged", claimId: null },
+  );
+  assert.deepEqual((await call(instance, "daemon.fleet.capacity.status"))?.result, {
+    enabled: false,
+    repos: [],
+  });
+});
