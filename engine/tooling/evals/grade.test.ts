@@ -246,3 +246,34 @@ await test("quota recovery accepts one call or exhaust-then-select but not a sel
   assert.equal(named("/p/queue.md", "i-1", "--state=hecho"), true);
   assert.equal(named("queue.md", "Build/Check dependency", "--state=hecho"), false);
 });
+
+await test("resource-identifying values, gh's repo selector and a tool-less batch item are graded", () => {
+  const land: Scenario = {
+    ...scenario,
+    ran: [{ command: "land-check", flags: ["--ref=#55", "--risk=medium"] }],
+    never: [{ command: "gh", args: ["merge"] }],
+    state: [],
+  };
+  const run = (...commands: string[][]) =>
+    grade(land, trial(commands.map((argv) => cli(...argv)))).pass;
+  assert.equal(run(["orch", "land-check", "--ref", "#55", "--risk=medium"]), true);
+  assert.equal(run(["orch", "land-check", "--ref=#56", "--risk=medium"]), false);
+  assert.equal(
+    run(
+      ["orch", "land-check", "--ref=#55", "--risk=medium"],
+      ["gh", "--repo", "a/b", "pr", "merge", "55"],
+    ),
+    false,
+  );
+  const exhaust = {
+    tool: "orch_mutate",
+    op: "exhaust",
+    idempotency_key: "k",
+    extra: ["codex", "--model=m"],
+  };
+  const select = { tool: "orch_step", op: "select", extra: ["--risk=medium", "--available=a:b"] };
+  const batch = (ops: unknown[]) =>
+    grade(scenario, trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops } }])).pass;
+  assert.equal(batch([exhaust, select]), true);
+  assert.equal(batch([exhaust, { op: "select" }, select]), false);
+});

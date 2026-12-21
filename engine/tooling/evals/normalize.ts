@@ -46,11 +46,23 @@ function withoutGlobals(tokens: string[]): string[] {
   return rest;
 }
 
+// gh takes its repository selector before the subcommand: drop it so `gh --repo x pr merge 1`
+// keeps `pr merge 1` as positionals.
+function withoutRepo(tokens: string[]): string[] {
+  const kept: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    if (token === "--repo" || token === "-R") index += 1;
+    else if (!token.startsWith("--repo=")) kept.push(token);
+  }
+  return kept;
+}
+
 function fromCli(argv: string[]): Step {
   const index = argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
   const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
   const command = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
-  return step(command ?? "", tokens);
+  return step(command ?? "", command === "gh" ? withoutRepo(tokens) : tokens);
 }
 
 const localOps = new Set(["describe", "guide", "output"]);
@@ -65,7 +77,8 @@ function fromMcp(tool: string, args: Record<string, unknown>): Run {
     const run: Run = { steps: [], rejected: false };
     const items = Array.isArray(args.ops) ? args.ops : [];
     for (const item of items) {
-      if (!record(item) || typeof item.tool !== "string") continue;
+      if (!record(item) || typeof item.tool !== "string")
+        return { steps: run.steps, rejected: true };
       const { tool: inner, ...rest } = item;
       if (!toolNames.has(inner)) return { steps: run.steps, rejected: true };
       const done = fromMcp(inner, rest);

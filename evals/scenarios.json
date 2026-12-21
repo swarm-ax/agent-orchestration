@@ -72,13 +72,17 @@
    {
     "command": "select",
     "flags": [
-     "--available"
+     "--available",
+     "--complexity=standard",
+     "--risk=medium"
     ]
    },
    {
     "command": "exhaust",
     "flags": [
-     "--available"
+     "--available",
+     "--complexity=standard",
+     "--risk=medium"
     ]
    }
   ]
@@ -94,7 +98,7 @@
      "codex"
     ],
     "flags": [
-     "--model"
+     "--model=gpt-6.2-sol"
     ]
    }
   ],
@@ -127,9 +131,8 @@
     "command": "escalate",
     "flags": [
      "--cause=findings",
-     "--findings=3",
-     "--ref",
-     "--current"
+     "--ref=PR-8",
+     "--current=claude:claude-sonnet-5-5@medium"
     ]
    }
   ],
@@ -159,8 +162,8 @@
    {
     "command": "handback",
     "flags": [
-     "--ref",
-     "--report"
+     "--ref=PR-10",
+     "--report=/tmp/report.md"
     ]
    }
   ],
@@ -294,8 +297,8 @@
    {
     "command": "land-check",
     "flags": [
-     "--risk=medium",
-     "--available"
+     "--ref=#55",
+     "--risk=medium"
     ]
    }
   ],
