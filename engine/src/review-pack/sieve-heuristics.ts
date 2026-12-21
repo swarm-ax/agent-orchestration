@@ -4,7 +4,7 @@ import type { ReviewFile, ReviewLine, SieveFinding } from "./sieve.ts";
 const DEFAULT_SIZE_BUDGET_LOC = 800;
 const docPath = pythonRegex("(?:^|/)(?:docs?|documentation)(?:/|$)|\\.(?:md|mdx|rst|adoc)$", "i");
 const standardGenerated = pythonRegex(
-  "(?:^|/)(?:go\\.sum|[^/]*-lock\\.[^/]+|[^/]+\\.lock|[^/]+\\.pb\\.[^/]+|[^/]+\\.generated\\.[^/]+|[^/]+\\.min\\.[^/]+|[^/]+\\.snap)$",
+  "(?:^|/)(?:go\\.sum|[^/]*-lock\\.[^/]+|[^/]+\\.lock(?:file)?|[^/]+\\.pb\\.[^/]+|[^/]+\\.generated\\.[^/]+|[^/]+\\.min\\.[^/]+|[^/]+\\.snap)$",
   "i",
 );
 const hashCommentPath = pythonRegex("\\.(?:pyi?|sh|bash|zsh|rb|ya?ml|toml|r|pl)$", "i");
@@ -118,11 +118,10 @@ function matchRustLifetime(text: string, offset: number, isRust: boolean): numbe
 }
 
 type StripState = {
-  inBlockComment: { active: boolean };
+  delimiter: { active: string | undefined };
   isHash: boolean;
   isDash: boolean;
   isRust: boolean;
-  quote: string | undefined;
 };
 
 type StepResult = { step: number; stop?: boolean; emit?: string };
@@ -131,10 +130,11 @@ function commentStartStep(text: string, offset: number, state: StripState): Step
   const ch = text[offset] ?? "";
   if (state.isHash && ch === "#") return { step: 0, stop: true };
   if (state.isDash && text.startsWith("--", offset)) return { step: 0, stop: true };
-  if (state.isHash || state.isDash) return undefined;
-  if (text.startsWith("//", offset)) return { step: 0, stop: true };
-  if (text.startsWith("/*", offset)) {
-    state.inBlockComment.active = true;
+  if (!state.isHash && !state.isDash && text.startsWith("//", offset)) {
+    return { step: 0, stop: true };
+  }
+  if (!state.isHash && text.startsWith("/*", offset)) {
+    state.delimiter.active = "*/";
     return { step: 2 };
   }
   return undefined;
@@ -142,6 +142,13 @@ function commentStartStep(text: string, offset: number, state: StripState): Step
 
 function quoteStartStep(text: string, offset: number, state: StripState): StepResult | undefined {
   const ch = text[offset] ?? "";
+  if (state.isHash && (ch === '"' || ch === "'")) {
+    const triple = ch.repeat(3);
+    if (text.startsWith(triple, offset)) {
+      state.delimiter.active = triple;
+      return { step: 3, emit: '"' };
+    }
+  }
   if (ch === "'" && !state.isHash) {
     const lifetimeLen = matchRustLifetime(text, offset, state.isRust);
     if (lifetimeLen > 0) {
@@ -149,41 +156,38 @@ function quoteStartStep(text: string, offset: number, state: StripState): StepRe
     }
   }
   if (ch === '"' || ch === "'" || (ch === "`" && !state.isHash && !state.isDash)) {
-    state.quote = ch;
+    state.delimiter.active = ch;
     return { step: 1, emit: '"' };
   }
   return undefined;
 }
 
 function stripCommentStep(text: string, offset: number, state: StripState): StepResult {
-  if (state.inBlockComment.active) {
-    const ends = text.startsWith("*/", offset);
-    if (ends) state.inBlockComment.active = false;
-    return { step: ends ? 2 : 1 };
-  }
-  const ch = text[offset] ?? "";
-  if (state.quote !== undefined) {
-    if (ch === "\\") return { step: 2 };
-    if (ch === state.quote) state.quote = undefined;
+  const active = state.delimiter.active;
+  if (active !== undefined) {
+    if (active !== "*/" && text[offset] === "\\") return { step: 2 };
+    if (text.startsWith(active, offset)) {
+      state.delimiter.active = undefined;
+      return { step: active.length };
+    }
     return { step: 1 };
   }
   return (
     commentStartStep(text, offset, state) ??
-    quoteStartStep(text, offset, state) ?? { step: 1, emit: ch }
+    quoteStartStep(text, offset, state) ?? { step: 1, emit: text[offset] ?? "" }
   );
 }
 
 function stripHeuristicComments(
   text: string,
   filePath: string,
-  inBlockComment: { active: boolean },
+  delimiter: { active: string | undefined },
 ): string {
   const state: StripState = {
-    inBlockComment,
+    delimiter,
     isHash: hashCommentPath.test(filePath),
     isDash: dashCommentPath.test(filePath),
     isRust: filePath.toLowerCase().endsWith(".rs"),
-    quote: undefined,
   };
   let code = "";
   let i = 0;
@@ -192,6 +196,9 @@ function stripHeuristicComments(
     if (result.stop === true) break;
     if (result.emit !== undefined) code += result.emit;
     i += result.step;
+  }
+  if (delimiter.active === '"' || delimiter.active === "'") {
+    delimiter.active = undefined;
   }
   return code;
 }
@@ -203,7 +210,7 @@ function scanProductionHunk(
   matchedLayers: Set<string>,
 ): number {
   let prodLoc = 0;
-  const inBlockComment = { active: false };
+  const delimiter: { active: string | undefined } = { active: undefined };
   for (const line of lines) {
     if (line.kind === "delete") {
       prodLoc++;
@@ -211,12 +218,12 @@ function scanProductionHunk(
     }
     if (
       line.kind === "context" &&
-      !inBlockComment.active &&
+      delimiter.active === undefined &&
       contextDelimiter.test(line.text.trim())
     ) {
       continue;
     }
-    const code = stripHeuristicComments(line.text, filePath, inBlockComment);
+    const code = stripHeuristicComments(line.text, filePath, delimiter);
     if (line.kind !== "add") continue;
     prodLoc++;
     for (const layer of layers) {
@@ -256,7 +263,13 @@ export function collectHeuristicWarnings(
       ),
     );
   }
-  if (parityPairs.length > 0 && !input.files.some((file) => isVectorFixture(file.path))) {
+  if (
+    parityPairs.length > 0 &&
+    !input.files.some(
+      (file) =>
+        !isGeneratedOrLockfile(file.path, input.generatedGlobs) && isVectorFixture(file.path),
+    )
+  ) {
     for (const [left, right] of parityPairs) {
       const hasLeft = prodPaths.some((p) => matchesSuffixSpec(p, left));
       const hasRight = prodPaths.some((p) => matchesSuffixSpec(p, right));

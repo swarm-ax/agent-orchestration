@@ -1,8 +1,9 @@
 import type { SQLOutputValue } from "node:sqlite";
 
 import {
+  assertUnitRatio,
+  effectiveTrackedFiles,
   findSharedIssues,
-  isStandardGeneratedFile,
   normalizeStringList,
   normalizeStringSet,
   parseStringArrayJson,
@@ -40,6 +41,7 @@ export type PrLineageEntry = {
 };
 
 export type RecordPrLineageInput = Omit<PrLineageEntry, "createdAtMs" | "updatedAtMs" | "epoch"> & {
+  readonly allFiles?: readonly string[];
   readonly epoch?: number;
   readonly nowMs: number;
 };
@@ -143,7 +145,7 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
   const lineageId = assertNonEmptyText(input.lineageId, "lineageId");
   const depth = assertNonNegativeInt(input.depth, "depth");
   const closedHeadSha = assertNonEmptyText(input.closedHeadSha, "closedHeadSha");
-  const prodFiles = normalizeStringList(input.prodFiles, "prodFiles");
+  const prodFiles = effectiveTrackedFiles(input.prodFiles, input.allFiles);
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const nowMs = assertNonNegativeInt(input.nowMs, "nowMs");
@@ -264,14 +266,8 @@ function selectEpochParent(
 export function inferLineage(store: StateReader, input: InferLineageInput): LineageInference {
   const repo = assertNonEmptyText(input.repo, "repo");
   const prRef = assertNonEmptyText(input.prRef, "prRef");
-  const prodFilesRaw = normalizeStringList(input.prodFiles, "prodFiles");
-  const prodFiles =
-    prodFilesRaw.length > 0
-      ? prodFilesRaw
-      : normalizeStringList(input.allFiles ?? [], "allFiles").filter(
-          (path) => !isStandardGeneratedFile(path),
-        );
-  const simplifyRatio = input.simplifyRatio ?? SIMPLIFY_RATIO;
+  const prodFiles = effectiveTrackedFiles(input.prodFiles, input.allFiles);
+  const simplifyRatio = assertUnitRatio(input.simplifyRatio, SIMPLIFY_RATIO, "simplifyRatio");
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const sinceMs = assertNonNegativeInt(input.sinceMs ?? 0, "sinceMs");
@@ -320,11 +316,14 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
 export function evaluateLineageGuard(input: LineageGuardInput): LineageGuardResult {
   const depth = assertNonNegativeInt(input.depth, "depth");
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
+  const minBlockedDepth = assertNonNegativeInt(
+    input.minBlockedDepth ?? MIN_BLOCKED_DEPTH,
+    "minBlockedDepth",
+  );
+  const monolithLoc = assertNonNegativeInt(input.monolithLoc ?? MONOLITH_LOC, "monolithLoc");
+  const monolithRatio = assertUnitRatio(input.monolithRatio, MONOLITH_RATIO, "monolithRatio");
   if (input.parentProdLoc === undefined) return { allow: true };
   const parentProdLoc = assertNonNegativeInt(input.parentProdLoc, "parentProdLoc");
-  const minBlockedDepth = input.minBlockedDepth ?? MIN_BLOCKED_DEPTH;
-  const monolithLoc = input.monolithLoc ?? MONOLITH_LOC;
-  const monolithRatio = input.monolithRatio ?? MONOLITH_RATIO;
   return depth >= minBlockedDepth &&
     prodLoc > monolithLoc &&
     prodLoc > monolithRatio * parentProdLoc

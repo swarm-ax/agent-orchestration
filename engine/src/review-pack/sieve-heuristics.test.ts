@@ -22,6 +22,7 @@ void test("sieve excludes lockfiles and generated files from size-budget and heu
     parityPairs: [[".py", ".ts"]],
     files: [
       changed("Cargo.lock", ...manyLines),
+      changed("gradle.lockfile", ...manyLines),
       changed("pnpm-lock.yaml", ...manyLines),
       changed("go.sum", ...manyLines),
       changed("proto/api.pb.ts", ...manyLines),
@@ -61,6 +62,51 @@ void test("sieve strips SQL -- comments and preserves Rust lifetimes during conc
   assert.deepEqual(
     rustLifetimes.warnings.map(({ rule }) => rule),
     ["multi-layer-concurrency-smell"],
+  );
+});
+
+void test("sieve strips multiline Python docstrings and SQL block comments (F2)", () => {
+  const pyDocstring = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/service.py",
+        added(1, '"""'),
+        added(2, "cache mutex AbortController"),
+        added(3, '"""'),
+      ),
+    ],
+  });
+  assert.deepEqual(pyDocstring.warnings, []);
+
+  const sqlBlock = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "db/query.sql",
+        added(1, "/* cache mutex"),
+        added(2, "   AbortController */"),
+        added(3, "SELECT 1;"),
+      ),
+    ],
+  });
+  assert.deepEqual(sqlBlock.warnings, []);
+});
+
+void test("sieve ignores generated vector fixtures for dual-engine smell (F4)", () => {
+  const result = runReviewSieve({
+    ...scope,
+    parityPairs: [[".py", ".ts"]],
+    generatedGlobs: ["generated/**"],
+    files: [
+      changed("src/engine.py", added(1, "def run(): return 1")),
+      changed("src/engine.ts", added(1, "export const run = () => 1;")),
+      { path: "generated/vectors.json" },
+    ],
+  });
+  assert.deepEqual(
+    result.warnings.map(({ rule }) => rule),
+    ["dual-engine-smell"],
   );
 });
 

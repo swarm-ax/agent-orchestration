@@ -210,6 +210,18 @@ void test("convergence input overrides surgical and divergence thresholds", () =
   assert.equal(divergeWithOverride.action, "continue");
 });
 
+void test("convergence rejects invalid explicit numeric threshold overrides (F1)", () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+    assert.throws(() => evaluateConvergence(baseInput({ surgicalMaxProdLoc: bad })), RangeError);
+    assert.throws(
+      () => evaluateConvergence(baseInput({ surgicalMaxHardBlocking: bad })),
+      RangeError,
+    );
+    assert.throws(() => evaluateConvergence(baseInput({ divergenceRoundLimit: bad })), RangeError);
+  }
+  assert.throws(() => evaluateConvergence(baseInput({ divergenceRoundLimit: 0 })), RangeError);
+});
+
 void test("verified clean r3 delta avoids delta-at-cap trap and lands", () => {
   const decision = evaluateConvergence(
     baseInput({

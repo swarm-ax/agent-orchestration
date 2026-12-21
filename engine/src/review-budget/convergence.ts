@@ -169,14 +169,29 @@ export function transitionReviewBudget(
   return { ok: true, next };
 }
 
+function assertIntMin(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  name: string,
+): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < min) {
+    throw new RangeError(`${name} must be an integer >= ${min}`);
+  }
+  return value;
+}
+
 function hasValidPatchProdLoc(patchProdLoc: number | undefined): patchProdLoc is number {
   return typeof patchProdLoc === "number" && Number.isFinite(patchProdLoc) && patchProdLoc >= 0;
 }
 
-function isSurgicalEligible(input: ConvergenceInput): boolean {
+function isSurgicalEligible(
+  input: ConvergenceInput,
+  maxHardBlocking: number,
+  maxProdLoc: number,
+): boolean {
   if (!hasValidPatchProdLoc(input.patchProdLoc)) return false;
-  const maxHardBlocking = input.surgicalMaxHardBlocking ?? SURGICAL_MAX_HARD_BLOCKING;
-  const maxProdLoc = input.surgicalMaxProdLoc ?? SURGICAL_MAX_PROD_LOC;
   return (
     input.hardBlocking <= maxHardBlocking &&
     !input.designGap &&
@@ -271,6 +286,24 @@ function evaluateSurgicalBoundFindings(input: ConvergenceInput): ConvergenceDeci
 }
 
 export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecision {
+  const maxHardBlocking = assertIntMin(
+    input.surgicalMaxHardBlocking,
+    SURGICAL_MAX_HARD_BLOCKING,
+    0,
+    "surgicalMaxHardBlocking",
+  );
+  const maxProdLoc = assertIntMin(
+    input.surgicalMaxProdLoc,
+    SURGICAL_MAX_PROD_LOC,
+    0,
+    "surgicalMaxProdLoc",
+  );
+  const divergenceLimit = assertIntMin(
+    input.divergenceRoundLimit,
+    DIVERGENCE_ROUND_LIMIT,
+    1,
+    "divergenceRoundLimit",
+  );
   if (input.state === "landed_review" && input.ciHygieneOnly === true) {
     return decide(
       input.state,
@@ -304,7 +337,6 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
   if (input.verdict === "clean") return evaluateClean(input);
   if (input.state === "surgical_bound") return evaluateSurgicalBoundFindings(input);
 
-  const divergenceLimit = input.divergenceRoundLimit ?? DIVERGENCE_ROUND_LIMIT;
   const divergingStreak =
     input.newBlocking >= input.resolvedBlocking ? input.consecutiveDivergingRounds + 1 : 0;
   const isDiverging =
@@ -322,7 +354,7 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
     );
   }
   if (atCap) {
-    if (isSurgicalEligible(input)) {
+    if (isSurgicalEligible(input, maxHardBlocking, maxProdLoc)) {
       return input.state === "surgical_reserved"
         ? decide(
             input.state,

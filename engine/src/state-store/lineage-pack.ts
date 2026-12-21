@@ -4,11 +4,21 @@ import { pythonRegex } from "../parity/regex.ts";
 import { assertNonEmptyText, readText } from "./store.ts";
 
 const STANDARD_GENERATED_RE = pythonRegex(
-  "(?:^|/)(?:go\\.sum|[^/]*-lock\\.[^/]+|[^/]+\\.lock|[^/]+\\.pb\\.[^/]+|[^/]+\\.generated\\.[^/]+|[^/]+\\.min\\.[^/]+|[^/]+\\.snap)$",
+  "(?:^|/)(?:go\\.sum|[^/]*-lock\\.[^/]+|[^/]+\\.lock(?:file)?|[^/]+\\.pb\\.[^/]+|[^/]+\\.generated\\.[^/]+|[^/]+\\.min\\.[^/]+|[^/]+\\.snap)$",
   "i",
 );
 
 const MONOREPO_ROOTS = new Set(["packages", "apps"]);
+
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+export function assertUnitRatio(value: number | undefined, fallback: number, name: string): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+    throw new RangeError(`${name} must be a finite number in [0, 1]`);
+  }
+  return value;
+}
 
 export type SplitGroup = {
   readonly prefix: string;
@@ -60,14 +70,32 @@ export function findSharedIssues(left: readonly string[], right: readonly string
   return shared;
 }
 
+export function effectiveTrackedFiles(
+  prodFiles: readonly string[],
+  allFiles?: readonly string[],
+): string[] {
+  const prod = normalizeStringList(prodFiles, "prodFiles");
+  if (prod.length > 0) return prod;
+  return normalizeStringList(allFiles ?? [], "allFiles").filter(
+    (path) => !isStandardGeneratedFile(path),
+  );
+}
+
 export function computeDepsFingerprint(
   filePath: string,
   siblingBlobs: Readonly<Record<string, string>>,
 ): string {
-  const entries = Object.entries(siblingBlobs).sort(([a], [b]) => a.localeCompare(b));
+  const entries = Object.entries(siblingBlobs).sort(([a], [b]) => compareText(a, b));
   return createHash("sha256")
     .update(JSON.stringify([filePath, entries]))
     .digest("hex");
+}
+
+function isSafeRelativePath(filePath: string): boolean {
+  if (filePath.startsWith("/") || filePath.includes("\0") || filePath.includes("\\")) {
+    return false;
+  }
+  return !filePath.split("/").includes("..");
 }
 
 function groupPrefix(filePath: string): string {
@@ -80,9 +108,11 @@ function groupPrefix(filePath: string): string {
   return first;
 }
 
+/** Groups safe relative paths by top-level directory or monorepo package prefix; skips absolute, backslash, NUL, or `..` paths. */
 export function suggestSplitGroups(files: readonly string[]): SplitGroup[] {
   const buckets = new Map<string, string[]>();
   for (const file of files) {
+    if (!isSafeRelativePath(file)) continue;
     const prefix = groupPrefix(file);
     let bucket = buckets.get(prefix);
     if (bucket === undefined) {
@@ -92,9 +122,9 @@ export function suggestSplitGroups(files: readonly string[]): SplitGroup[] {
     bucket.push(file);
   }
   return [...buckets.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareText(a, b))
     .map(([prefix, groupFiles]) => ({
       prefix,
-      files: [...new Set(groupFiles)].sort(),
+      files: [...new Set(groupFiles)].sort(compareText),
     }));
 }
