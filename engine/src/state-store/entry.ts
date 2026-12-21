@@ -25,6 +25,12 @@ export {
 } from "./idempotency.ts";
 export type { IdempotencyReceipt, RecordReceiptInput, RecordReceiptResult } from "./idempotency.ts";
 export {
+  computeDepsFingerprint,
+  isStandardGeneratedFile,
+  suggestSplitGroups,
+} from "./lineage-pack.ts";
+export type { SplitGroup } from "./lineage-pack.ts";
+export {
   evaluateLineageGuard,
   findCertifiedBlob,
   inferLineage,

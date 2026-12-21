@@ -441,12 +441,23 @@ void test("sieve warns when production added+deleted lines exceed sizeBudgetLoc"
   assert.deepEqual(within.warnings, []);
 });
 
-void test("sieve warns on dual-engine smell unless a shared vector fixture is included", () => {
-  const smelled = runReviewSieve({
+void test("sieve skips dual-engine smell by default and warns when parityPairs opt in without a shared fixture", () => {
+  const defaultFullStack = runReviewSieve({
     ...scope,
     files: [
       changed("src/engine.py", added(1, "def run(): return 1")),
-      changed("src/engine.ts", added(1, "export const run = () => 1;")),
+      changed("src/App.tsx", added(1, "export const App = () => null;")),
+    ],
+  });
+  assert.equal(defaultFullStack.pass, true);
+  assert.deepEqual(defaultFullStack.warnings, []);
+
+  const smelled = runReviewSieve({
+    ...scope,
+    parityPairs: [[".rs", ".swift"]],
+    files: [
+      changed("src/core.rs", added(1, "pub fn run() -> i32 { 1 }")),
+      changed("ios/Core.swift", added(1, "func run() -> Int { 1 }")),
     ],
   });
   assert.equal(smelled.pass, true);
@@ -457,6 +468,7 @@ void test("sieve warns on dual-engine smell unless a shared vector fixture is in
 
   const withFixture = runReviewSieve({
     ...scope,
+    parityPairs: [[".py", ".ts"]],
     files: [
       changed("src/engine.py", added(1, "def run(): return 1")),
       changed("src/engine.ts", added(1, "export const run = () => 1;")),
@@ -470,6 +482,7 @@ void test("sieve warns on dual-engine smell for JS/TS variants and ignores doc v
   for (const ext of [".jsx", ".cjs", ".cts", ".mts"]) {
     const smelled = runReviewSieve({
       ...scope,
+      parityPairs: [[".py", ".jsx,.cjs,.cts,.mts"]],
       files: [
         changed("src/engine.py", added(1, "def run(): return 1")),
         changed(`src/ui${ext}`, added(1, "export const run = () => 1;")),

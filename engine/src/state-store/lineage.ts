@@ -1,6 +1,15 @@
 import type { SQLOutputValue } from "node:sqlite";
 
 import {
+  assertNonNegativeIntOrDefault,
+  assertUnitRatio,
+  effectiveTrackedFiles,
+  findSharedIssues,
+  normalizeStringList,
+  normalizeStringSet,
+  parseStringArrayJson,
+} from "./lineage-pack.ts";
+import {
   assertNonEmptyText,
   assertNonNegativeInt,
   assertPositiveInt,
@@ -33,6 +42,7 @@ export type PrLineageEntry = {
 };
 
 export type RecordPrLineageInput = Omit<PrLineageEntry, "createdAtMs" | "updatedAtMs" | "epoch"> & {
+  readonly allFiles?: readonly string[];
   readonly epoch?: number;
   readonly nowMs: number;
 };
@@ -41,10 +51,12 @@ export type InferLineageInput = {
   readonly repo: string;
   readonly prRef: string;
   readonly prodFiles: readonly string[];
+  readonly allFiles?: readonly string[];
   readonly prodLoc: number;
   readonly linkedIssues: readonly string[];
   readonly sinceMs?: number;
   readonly limit?: number;
+  readonly simplifyRatio?: number;
 };
 
 export type LineageInference = {
@@ -61,6 +73,9 @@ export type LineageGuardInput = {
   readonly depth: number;
   readonly prodLoc: number;
   readonly parentProdLoc?: number;
+  readonly monolithLoc?: number;
+  readonly monolithRatio?: number;
+  readonly minBlockedDepth?: number;
 };
 
 export type LineageGuardResult =
@@ -84,37 +99,6 @@ export type CertifiedBlob = {
 };
 
 export type FindCertifiedBlobInput = Omit<CertifiedBlob, "verifiedHeadSha" | "createdAtMs">;
-
-function normalizeStringSet(values: readonly string[]): Set<string> {
-  const result = new Set<string>();
-  for (const value of values) {
-    if (typeof value === "string" && value.length > 0) result.add(value);
-  }
-  return result;
-}
-
-function normalizeStringList(values: readonly string[], name: string): string[] {
-  const input: unknown = values;
-  if (!Array.isArray(input)) throw new TypeError(`${name} must be an array of strings`);
-  const seen = new Set<string>();
-  const sorted: string[] = [];
-  for (const value of values) {
-    assertNonEmptyText(value, `${name}[]`);
-    if (!seen.has(value)) {
-      seen.add(value);
-      sorted.push(value);
-    }
-  }
-  sorted.sort();
-  return sorted;
-}
-
-function parseStringArrayJson(raw: unknown, name: string): string[] {
-  const text = readText(raw, name);
-  const parsed: unknown = JSON.parse(text);
-  if (!Array.isArray(parsed)) throw new TypeError(`${name} must be a JSON array`);
-  return parsed.map((item) => readText(item, `${name}[]`));
-}
 
 function toPrLineageEntry(row: Record<string, SQLOutputValue>): PrLineageEntry {
   return {
@@ -162,7 +146,7 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
   const lineageId = assertNonEmptyText(input.lineageId, "lineageId");
   const depth = assertNonNegativeInt(input.depth, "depth");
   const closedHeadSha = assertNonEmptyText(input.closedHeadSha, "closedHeadSha");
-  const prodFiles = normalizeStringList(input.prodFiles, "prodFiles");
+  const prodFiles = effectiveTrackedFiles(input.prodFiles, input.allFiles);
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const nowMs = assertNonNegativeInt(input.nowMs, "nowMs");
@@ -253,16 +237,6 @@ export function listRecentPrLineage(
   );
 }
 
-function findSharedIssues(left: readonly string[], right: readonly string[]): string[] {
-  const rightSet = normalizeStringSet(right);
-  const shared: string[] = [];
-  for (const issue of normalizeStringSet(left)) {
-    if (rightSet.has(issue)) shared.push(issue);
-  }
-  shared.sort();
-  return shared;
-}
-
 function selectEpochParent(
   candidates: readonly PrLineageEntry[],
   matches: readonly { readonly entry: PrLineageEntry }[],
@@ -293,7 +267,8 @@ function selectEpochParent(
 export function inferLineage(store: StateReader, input: InferLineageInput): LineageInference {
   const repo = assertNonEmptyText(input.repo, "repo");
   const prRef = assertNonEmptyText(input.prRef, "prRef");
-  const prodFiles = normalizeStringList(input.prodFiles, "prodFiles");
+  const prodFiles = effectiveTrackedFiles(input.prodFiles, input.allFiles);
+  const simplifyRatio = assertUnitRatio(input.simplifyRatio, SIMPLIFY_RATIO, "simplifyRatio");
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const sinceMs = assertNonNegativeInt(input.sinceMs ?? 0, "sinceMs");
@@ -327,7 +302,7 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   }
   const winningId = best.entry.lineageId;
   const { parent, epoch } = selectEpochParent(candidates, matches, winningId, best.entry);
-  const resetBySimplification = prodLoc <= SIMPLIFY_RATIO * parent.prodLoc;
+  const resetBySimplification = prodLoc <= simplifyRatio * parent.prodLoc;
   return {
     lineageId: winningId,
     depth: resetBySimplification ? 0 : parent.depth + 1,
@@ -342,11 +317,18 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
 export function evaluateLineageGuard(input: LineageGuardInput): LineageGuardResult {
   const depth = assertNonNegativeInt(input.depth, "depth");
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
+  const minBlockedDepth = assertNonNegativeIntOrDefault(
+    input.minBlockedDepth,
+    MIN_BLOCKED_DEPTH,
+    "minBlockedDepth",
+  );
+  const monolithLoc = assertNonNegativeIntOrDefault(input.monolithLoc, MONOLITH_LOC, "monolithLoc");
+  const monolithRatio = assertUnitRatio(input.monolithRatio, MONOLITH_RATIO, "monolithRatio");
   if (input.parentProdLoc === undefined) return { allow: true };
   const parentProdLoc = assertNonNegativeInt(input.parentProdLoc, "parentProdLoc");
-  return depth >= MIN_BLOCKED_DEPTH &&
-    prodLoc > MONOLITH_LOC &&
-    prodLoc > MONOLITH_RATIO * parentProdLoc
+  return depth >= minBlockedDepth &&
+    prodLoc > monolithLoc &&
+    prodLoc > monolithRatio * parentProdLoc
     ? { allow: false, reason: "lineage-split-required", depth, prodLoc, parentProdLoc }
     : { allow: true };
 }
