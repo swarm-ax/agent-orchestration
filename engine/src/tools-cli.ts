@@ -53,6 +53,8 @@ const usage = {
     "       pipe batch [--file FILE] [--dry-run] [--idempotency-key KEY]",
     "                  [--state-db PATH] [--max-line-bytes N] [--json]",
     "Defaults: --max-line-bytes 65536, live execution enabled unless AO_PIPE=0.",
+    "Params use orch.py flag names. Required: @post-impl ref,report,base,implementer,available,",
+    "complexity,risk; @post-review ref,risk,result; @batch-dispatch items [{spec}] (launch specs).",
   ].join("\n"),
 };
 
@@ -308,6 +310,7 @@ function pipe(args: string[]): number {
     return 0;
   }
   const target = operand(positionals, "<template or spec.json>");
+  if (values["dry-run"] !== true) checkPipeKillSwitch();
   const { maxOutputBytes } = integer("maxOutputBytes", values["max-output-bytes"]);
   const template = target.startsWith("@") ? target : null;
   if (template === null && values.params !== undefined)
@@ -327,12 +330,6 @@ function pipe(args: string[]): number {
       maxOutputBytes,
       values.json === true,
     );
-  checkPipeKillSwitch();
-  if (template !== null) {
-    throw new Error(
-      `Template ${template} cannot run live (uses unmapped operations or fields); pass --dry-run or execute a spec.json / pipe batch with real orch.py commands`,
-    );
-  }
   const result = executePipe(spec, {
     ...(values["idempotency-key"] === undefined
       ? {}

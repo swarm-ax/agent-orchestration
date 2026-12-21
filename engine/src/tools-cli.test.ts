@@ -160,6 +160,16 @@ void test("review-pack handles quoted paths and hunk lines that resemble file he
   assert.ok(result.stdout.includes("src/café.ts"));
 });
 
+const implParams = {
+  ref: "PR-1",
+  report: "report.txt",
+  base: "origin/main",
+  implementer: "claude-opus-5-5",
+  available: "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+  complexity: "standard",
+  risk: "low",
+};
+
 void test("pipe prints the validated template order in dry-run and supports batch dry-run", (t) => {
   const { write } = fixture(t);
   const run = capture(t);
@@ -167,7 +177,7 @@ void test("pipe prints the validated template order in dry-run and supports batc
     "pipe",
     "@post-impl",
     "--params",
-    '{"repo":"example"}',
+    JSON.stringify(implParams),
     "--idempotency-key",
     "abc",
     "--max-output-bytes",
@@ -185,7 +195,7 @@ void test("pipe prints the validated template order in dry-run and supports batc
   assert.equal(plan.idempotencyKey, "abc");
   assert.deepEqual(
     plan.steps.map(({ id }) => id),
-    ["handback", "failure", "scope", "select", "pack"],
+    ["handback", "scope", "select"],
   );
   const batchFile = write(
     "batch.jsonl",
@@ -203,14 +213,20 @@ void test("pipe prints the validated template order in dry-run and supports batc
   );
   const badBatch = write("bad.jsonl", "not-json\n");
   assert.equal(run("pipe", "batch", "--file", badBatch, "--dry-run").status, 2);
-  for (const tmpl of ["@post-impl", "@batch-dispatch", "@post-review"]) {
-    const live = run(
-      "pipe",
-      tmpl,
-      ...(tmpl === "@batch-dispatch" ? ["--params", '{"items":[]}'] : []),
-    );
-    assert.equal(live.status, 2, live.stderr);
-    assert.ok(live.stderr.includes("cannot run live"), live.stderr);
+  for (const [tmpl, params] of [
+    ["@post-impl", implParams],
+    ["@batch-dispatch", { items: [{ spec: "a.launch.yaml" }] }],
+    ["@post-review", { ref: "PR-1", risk: "low", result: "clean" }],
+  ] as const) {
+    const dry = run("pipe", tmpl, "--dry-run", "--params", JSON.stringify(params), "--json");
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.equal((JSON.parse(dry.stdout) as { template: string }).template, tmpl);
+    const missing = run("pipe", tmpl, "--params", "{}");
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.ok(missing.stderr.includes(" requires "), missing.stderr);
+    const unknown = run("pipe", tmpl, "--dry-run", "--params", '{"bogus":1}');
+    assert.equal(unknown.status, 2, unknown.stderr);
+    assert.ok(unknown.stderr.includes("action: see pipe --help"));
   }
   const prevKill = process.env.AO_PIPE;
   process.env.AO_PIPE = "0";

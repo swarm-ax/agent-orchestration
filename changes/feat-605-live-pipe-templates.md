@@ -1,0 +1,5 @@
+---
+bump: minor
+---
+
+- Run `pipe @post-impl`, `@batch-dispatch` and `@post-review` live instead of rejecting them (#605). Each step is a real `orch.py` primitive: `handback`, `scope` and reviewer `select` for `@post-impl`; one `launch` per item for `@batch-dispatch`; `review-round` then `land-check` for `@post-review`. A PR lifecycle now takes at most five CLI calls, holds stop the pipe with the primitive's exit code and exact `action:` line, and a repeated `--idempotency-key` replays recorded steps. `--params` takes the primitives' own flag names (`repo-dir`, `expect-pr`), and missing, unknown or malformed params exit 2 before anything runs. Later steps run only when the earlier primitive's final `action:` line says to continue (`verify delivery`, `ok`, `review complete`); otherwise they are skipped and that line is in the step output. `AO_PIPE=0` and `--dry-run` behave as before; `@post-impl` no longer lists the placeholder `failure` and `review-pack` steps, and pipes never pass `--operation`, so they cannot queue or merge.

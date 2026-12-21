@@ -121,7 +121,11 @@ void test("for_each requires a bound and checks the entire array before dispatch
   assert.deepEqual(result.steps, [
     { id: "loop", status: "failed", error: "for_each requires an array of at most 1 items" },
   ]);
-  assert.equal(validateDag(batchDispatchTemplate({ items: [], maxIterations: 64 })).length, 1);
+  assert.equal(
+    validateDag(batchDispatchTemplate({ items: [{ spec: "a.launch.yaml" }], maxIterations: 64 }))
+      .length,
+    1,
+  );
 });
 
 void test("resume retains completed steps and loop iterations and retries the failed iteration", async () => {
@@ -197,35 +201,121 @@ void test("output projection keeps whole UTF-8 records within the byte budget", 
   );
 });
 
-void test("built-in templates validate and execute their intended paths", async () => {
+const impl = {
+  ref: "PR-1",
+  report: "r.txt",
+  base: "origin/main",
+  implementer: "claude-opus-5-5",
+  available: "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+  complexity: "standard",
+  risk: "low",
+};
+const review = { ref: "PR-1", risk: "low", result: "clean" };
+
+void test("built-in templates map to real orch.py operations and execute their intended paths", async () => {
   const cases = [
-    { spec: postImplTemplate({}), names: ["handback", "scope", "select", "review-pack"] },
+    { spec: postImplTemplate(impl), names: ["handback", "scope", "select"] },
     {
-      spec: batchDispatchTemplate({ items: [{ job: "a" }, { job: "b" }] }),
-      names: ["dispatch", "dispatch"],
+      spec: batchDispatchTemplate({
+        items: [{ spec: "a.launch.yaml" }, { spec: "b.launch.yaml" }],
+      }),
+      names: ["launch", "launch"],
     },
-    { spec: postReviewTemplate({}), names: ["review-action", "land-check"] },
+    { spec: postReviewTemplate(review), names: ["review-round", "land-check"] },
   ];
   for (const { spec, names } of cases) {
     const calls: string[] = [];
     const runner: DagRunner = (operation) => {
       calls.push(operation);
-      if (operation === "handback") return { outcome: "ready" };
-      if (operation === "scope") return { inScope: true };
-      if (operation === "select") return { reviewer: "reviewer" };
-      return { action: "land" };
+      if (operation === "handback") return { action: "action: verify delivery for PR-1 using x" };
+      if (operation === "scope") return { action: "action: ok" };
+      return { action: "action: review complete" };
     };
     assert.equal(validateDag(spec).length, spec.steps.length);
     assert.equal((await executeDag(spec, runner)).ok, true);
     assert.deepEqual(calls, names);
   }
-  assert.deepEqual(resolveTemplate("@post-impl", {}), cases[0]?.spec);
-  assert.deepEqual(
-    resolveTemplate("@batch-dispatch", { items: [{ job: "a" }, { job: "b" }] }),
-    cases[1]?.spec,
-  );
-  assert.deepEqual(resolveTemplate("@post-review", {}), cases[2]?.spec);
+  assert.deepEqual(resolveTemplate("@post-impl", impl), cases[0]?.spec);
+  assert.deepEqual(resolveTemplate("@post-review", review), cases[2]?.spec);
   assert.throws(() => resolveTemplate("@missing", {}), withMessage("Unknown pipe template"));
+});
+
+void test("template args use real primitive flags and list flags stay one flag with many values", () => {
+  const [, scope, select] = postImplTemplate({
+    ...impl,
+    expect: ["src/**", "tests/**"],
+    paths: ["a.ts"],
+    "repo-dir": "/repo",
+    "expect-pr": true,
+  }).steps;
+  assert.deepEqual(scope?.args, {
+    argv: ["--expect", "src/**", "tests/**"],
+    base: "origin/main",
+    "repo-dir": "/repo",
+  });
+  assert.deepEqual(select?.args, {
+    argv: ["--paths", "a.ts"],
+    ref: "PR-1",
+    implementer: "claude-opus-5-5",
+    available: impl.available,
+    complexity: "standard",
+    risk: "low",
+    "repo-dir": "/repo",
+    role: "reviewer",
+  });
+  const { steps } = batchDispatchTemplate({
+    available: "claude:claude-opus-5-5",
+    items: [{ spec: "a.yaml", harness: "t3", paths: ["x", "y"] }],
+  });
+  assert.deepEqual(steps[0]?.args, {
+    argv: ["a.yaml", "--paths", "x", "y"],
+    available: "claude:claude-opus-5-5",
+    harness: "t3",
+  });
+});
+
+void test("template params are validated strictly", () => {
+  for (const [name, params, message] of [
+    ["@post-impl", {}, "requires params: ref, report, base"],
+    ["@post-impl", { ...impl, repo: "x" }, "unknown params repo"],
+    ["@post-impl", { ...impl, base: "" }, "invalid values for base"],
+    ["@post-impl", { ...impl, expect: "src/**" }, "invalid values for expect"],
+    ["@post-review", { ref: "PR-1", risk: "low" }, "requires params: result"],
+    // A pipe decides; it never lands. These land-check flags are not routable.
+    ["@post-review", { ...review, operation: "merge" }, "unknown params operation"],
+    ["@batch-dispatch", { items: [] }, "requires 1 to"],
+    ["@batch-dispatch", { items: [null] }, "item 0 requires a spec"],
+    ["@batch-dispatch", { items: [{ job: "x" }] }, "item 0 requires a spec"],
+    ["@batch-dispatch", { items: [{ spec: "a", bogus: 1 }] }, "unknown params bogus"],
+    ["@batch-dispatch", { items: [{ spec: "a" }], maxIterations: "2" }, "positive integer"],
+    ["@batch-dispatch", { items: [{ spec: "a" }, { spec: "b" }], maxIterations: 1 }, "1 to 1"],
+  ] as const) {
+    assert.throws(() => resolveTemplate(name, params), withMessage(message), `${name} ${message}`);
+  }
+});
+
+void test("startsWith guards run a step only when the bound text has the prefix", async () => {
+  const spec: DagSpec = {
+    steps: [
+      { id: "a", operation: "a", outputs: ["action"] },
+      {
+        id: "b",
+        operation: "b",
+        when: { op: "startsWith", value: "$a.action", operand: "action: go" },
+      },
+    ],
+  };
+  for (const [action, ran] of [
+    ["action: go now", true],
+    ["action: stop", false],
+  ] as const) {
+    const calls: string[] = [];
+    await executeDag(spec, (operation) => {
+      calls.push(operation);
+      return { action };
+    });
+    assert.equal(calls.includes("b"), ran);
+  }
 });
 
 void test("heal plan coalesces errors and bounds fetch-only commands", () => {

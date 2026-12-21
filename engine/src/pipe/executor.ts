@@ -13,6 +13,7 @@ import {
   recordReceipt,
   type StateStore,
 } from "../state-store/entry.ts";
+import { finalAction, pickAction } from "./actions.ts";
 import {
   validateDag,
   type DagGuard,
@@ -31,7 +32,7 @@ const DEFAULT_TTL_MS = 86_400_000;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const RESERVED = new Set(["__proto__", "constructor", "prototype"]);
-const GATE_OPS = new Set(["land-check", "select", "dispatch-check", "review-round"]);
+const GATE_OPS = new Set(["land-check", "select", "dispatch-check", "review-round", "scope"]);
 const isGateOp = (op: string): boolean => GATE_OPS.has(op.trim().split(" ")[0] ?? "");
 
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
@@ -102,25 +103,6 @@ function canonical(v: unknown): string {
     .join(",")}}`;
 }
 
-function actionLine(text: string): string | undefined {
-  let fallback: string | undefined;
-  for (const raw of text.split("\n")) {
-    const line = raw.trim();
-    if (!line.includes("action:")) continue;
-    if (line.includes("action: hold")) return line;
-    fallback ??= line;
-  }
-  return fallback;
-}
-
-function pickAction(stdout: string, stderr: string): string | undefined {
-  const errAction = actionLine(stderr);
-  const outAction = actionLine(stdout);
-  if (outAction?.includes("action: hold") === true && errAction?.includes("action: hold") !== true)
-    return outAction;
-  return errAction ?? outAction;
-}
-
 const stepKeyOf = (base: string | undefined, id: string, iter?: number) =>
   !nonEmpty(base) ? undefined : iter === undefined ? `${base}:${id}` : `${base}:${id}:${iter}`;
 
@@ -181,7 +163,9 @@ function parseJsonOut(stdout: string): DagObject {
     const p: unknown = JSON.parse(t);
     return isObj(p) ? (p as DagObject) : { value: p as DagValue };
   } catch {
-    return { stdout: t };
+    // Primitives print text; their decision is the final `action:` line, so expose it for guards.
+    const action = finalAction(t);
+    return action === undefined ? { stdout: t } : { stdout: t, action };
   }
 }
 
@@ -285,7 +269,20 @@ function guardOk(g: DagGuard, out: ReadonlyMap<string, DagObject>): boolean {
   if (!("operand" in g)) return Boolean(val) === (g.op === "truthy");
   const op = resolve(g.operand, out);
   if (g.op === "in") return Array.isArray(op) && op.some((e) => isDeepStrictEqual(e, val));
+  if (g.op === "startsWith")
+    return typeof val === "string" && typeof op === "string" && val.startsWith(op);
   return g.op === "equals" ? isDeepStrictEqual(val, op) : !isDeepStrictEqual(val, op);
+}
+
+// validateDag proves every binding names a declared output, so a binding that is missing at run
+// time means its producer was skipped or printed no such field: skip the dependent (fail closed).
+function guardPasses(g: DagGuard, out: ReadonlyMap<string, DagObject>): boolean {
+  try {
+    return guardOk(g, out);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Missing binding")) return false;
+    throw error;
+  }
 }
 
 function runDagStep(
@@ -293,7 +290,7 @@ function runDagStep(
   out: Map<string, DagObject>,
   opts: PipeExecuteOptions,
 ): ExecutionStepResult {
-  if (step.when && !guardOk(step.when, out))
+  if (step.when && !guardPasses(step.when, out))
     return { id: step.id, operation: step.operation, status: "skipped", reason: "guard" };
   if (!step.for_each) {
     const res = runOne(

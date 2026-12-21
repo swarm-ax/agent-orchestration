@@ -7,7 +7,7 @@ export type DagObject = { readonly [field: string]: DagValue };
 export type DagGuard =
   | { readonly op: "truthy" | "falsy"; readonly value: DagValue }
   | {
-      readonly op: "equals" | "notEquals" | "in";
+      readonly op: "equals" | "notEquals" | "in" | "startsWith";
       readonly value: DagValue;
       readonly operand: DagValue;
     };
@@ -55,7 +55,7 @@ export type DagResult = {
 };
 
 const activeRuns = new WeakMap<DagJournal, Set<string>>();
-const guardOps = new Set(["equals", "notEquals", "truthy", "falsy", "in"]);
+const guardOps = new Set(["equals", "notEquals", "truthy", "falsy", "in", "startsWith"]);
 const reserved = new Set(["__proto__", "constructor", "prototype"]);
 
 function safeSegment(segment: string): boolean {
@@ -178,6 +178,8 @@ function matches(guard: DagGuard, bind: (value: string) => DagValue): boolean {
     if (!isArray(operand)) throw new Error("The in guard requires an array operand");
     return operand.some((item) => isDeepStrictEqual(item, value));
   }
+  if (guard.op === "startsWith")
+    return typeof value === "string" && typeof operand === "string" && value.startsWith(operand);
   return guard.op === "equals"
     ? isDeepStrictEqual(value, operand)
     : !isDeepStrictEqual(value, operand);
