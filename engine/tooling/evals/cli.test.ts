@@ -147,27 +147,29 @@ await test("bad syntax, splits and report targets exit 2 before any reservation"
   }
 });
 
-await test("--out cannot reach the budget file through links and valid paths with .. still work", async () => {
+await test("--out only ever creates a new file, so links can never reach the budget file", async () => {
   const { io, dir } = rig(solving());
   const evalsDir = join(dir, "agent-orchestration/evals");
   mkdirSync(evalsDir, { recursive: true });
-  const alias = join(dir, "alias");
-  symlinkSync(evalsDir, alias);
-  assert.equal(await main(["--out", join(alias, "budget.json")], io), 2);
-  const reports = join(dir, "reports/nested");
-  mkdirSync(reports, { recursive: true });
-  symlinkSync(reports, join(evalsDir, "link"));
-  const fresh = rig(solving());
-  assert.equal(
-    await main(["--k", "1", "--mode", "cli", "--out", join(dir, "reports/ok.json")], fresh.io),
-    0,
-  );
-  const tricky = rig(solving(), { XDG_STATE_HOME: dir });
-  assert.equal(
-    await main(
-      ["--k", "1", "--mode", "cli", "--out", join(evalsDir, "link/../ok2.json")],
-      tricky.io,
-    ),
-    0,
-  );
+  const budget = join(evalsDir, "budget.json");
+  writeFileSync(budget, JSON.stringify({ month: "2026-12", used: 1 }));
+  const inner = join(evalsDir, "inner");
+  mkdirSync(inner);
+  const reports = join(dir, "reports");
+  mkdirSync(reports);
+  symlinkSync(inner, join(reports, "alias"));
+  symlinkSync(evalsDir, join(dir, "dirlink"));
+  symlinkSync(budget, join(reports, "filelink.json"));
+  for (const target of [
+    `${reports}/alias/../budget.json`,
+    join(dir, "dirlink/budget.json"),
+    join(reports, "filelink.json"),
+    budget,
+  ])
+    assert.equal(await main(["--k", "1", "--mode", "cli", "--out", target], io), 2);
+  const kept: unknown = JSON.parse(readFileSync(budget, "utf8"));
+  assert.ok(record(kept));
+  assert.equal(kept.used, 1);
+  const fresh = join(reports, "fresh.json");
+  assert.equal(await main(["--k", "1", "--mode", "cli", "--out", fresh], rig(solving()).io), 0);
 });

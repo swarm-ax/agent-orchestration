@@ -1,12 +1,5 @@
-import {
-  accessSync,
-  constants,
-  lstatSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { accessSync, constants, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -105,26 +98,10 @@ function options(argv: string[]) {
   }
 }
 
-function located(path: string): string {
-  const parent = dirname(path);
-  let real = resolve(parent);
+function outFault(out: string): string | undefined {
   try {
-    real = realpathSync(parent);
-  } catch {
-    real = resolve(parent);
-  }
-  return join(real, basename(path));
-}
-
-function outFault(out: string, budget: string): string | undefined {
-  try {
-    const entry = lstatSync(out, { throwIfNoEntry: false });
-    if (
-      located(out) === located(budget) ||
-      entry?.isDirectory() === true ||
-      entry?.isSymbolicLink() === true
-    )
-      return `action: pass a new report file path to --out, not ${out}`;
+    if (lstatSync(out, { throwIfNoEntry: false }) !== undefined)
+      return `action: pass a new report file path to --out; ${out} already exists`;
     accessSync(dirname(out), constants.W_OK);
     return undefined;
   } catch {
@@ -170,7 +147,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
   }
-  const unusable = values.out === undefined ? undefined : outFault(values.out, budgetFile(io.env));
+  const unusable = values.out === undefined ? undefined : outFault(values.out);
   if (unusable !== undefined) {
     console.error(unusable);
     return 2;
@@ -195,7 +172,17 @@ export async function main(argv: string[], io: Io): Promise<number> {
     return 1;
   }
   const report = await runEvals({ scenarios, agent, modes, k, model: values.model });
-  if (values.out !== undefined) writeFileSync(values.out, JSON.stringify(report, null, 1));
+  if (values.out !== undefined) {
+    try {
+      writeFileSync(values.out, JSON.stringify(report, null, 1), { flag: "wx" });
+    } catch {
+      io.write(summarize(report, baseline).join("\n") + "\n");
+      console.error(
+        `action: the report could not be created at ${values.out}; the trials ran and are summarized above`,
+      );
+      return 1;
+    }
+  }
   io.write(summarize(report, baseline).join("\n") + "\n");
   return 0;
 }
