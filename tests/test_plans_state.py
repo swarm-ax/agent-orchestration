@@ -81,6 +81,8 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             "acme/alpha #42\t- 2026",
             "acme/alpha #42 - 2026",
             "github.com/acme/alpha#42 - 2026",
+            "github.com/acme/alpha #42 - 2026",
+            "github.com/acme/alpha #42\t- 2026",
             "(acme/alpha#42 - 2026)",
             "acme/alpha #42 - #45",
             "acme/alpha#42, acme/alpha#43",
@@ -98,15 +100,18 @@ class PlansByRefSlice1Tests(unittest.TestCase):
                 self.assertEqual(json.loads(wrong.stdout)["data"]["matches"], [])
 
     def test_tab_qualified_ref_preserves_reservation_on_wrong_repo(self) -> None:
-        _write_plan(self.plan, ["| local-row | Work | pending | acme/alpha #42\t- 2026 | no | | | |"], repo="other/beta")
-        disp = _run_orch(self.assets, "item", str(self.plan), "local-row", "--dispatch", "step-1", "--assets", str(self.assets))
-        self.assertEqual(disp.returncode, 0, disp.stdout + disp.stderr)
-        receipts = Path(f"{self.plan}.dispatch.json")
-        r_before, p_before = receipts.read_text(encoding="utf-8"), self.plan.read_text(encoding="utf-8")
-        bad = _run_orch(self.assets, "item", str(self.plan), "--by-ref", "other/beta#42", "--state", "done", "--json", "--assets", str(self.assets))
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertEqual(self.plan.read_text(encoding="utf-8"), p_before)
-        self.assertEqual(receipts.read_text(encoding="utf-8"), r_before)
+        for idx, cell in enumerate(("acme/alpha #42\t- 2026", "github.com/acme/alpha #42\t- 2026", "github.com/acme/alpha #42 - 2026")):
+            with self.subTest(cell=cell):
+                plan = self.plans / f"tab_{idx}.md"
+                _write_plan(plan, [f"| local-row | Work | pending | {cell} | no | | | |"], repo="other/beta")
+                disp = _run_orch(self.assets, "item", str(plan), "local-row", "--dispatch", "step-1", "--assets", str(self.assets))
+                self.assertEqual(disp.returncode, 0, disp.stdout + disp.stderr)
+                receipts = Path(f"{plan}.dispatch.json")
+                r_before, p_before = receipts.read_text(encoding="utf-8"), plan.read_text(encoding="utf-8")
+                bad = _run_orch(self.assets, "item", str(plan), "--by-ref", "other/beta#42", "--state", "done", "--json", "--assets", str(self.assets))
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertEqual(plan.read_text(encoding="utf-8"), p_before)
+                self.assertEqual(receipts.read_text(encoding="utf-8"), r_before)
 
     def test_rejected_prefix_unicode_and_range_suffixes(self) -> None:
         for idx, literal in enumerate((
@@ -169,11 +174,28 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertNotEqual(missing.returncode, 0)
 
         before = self.plan.read_bytes()
-        for extra in (["--apply"], ["--skip", "a"], ["--only", "a"], ["--receipt", "r1"], ["--event-file="], ["--snapshot="], ["--abandon-dispatch"]):
+        for extra in (
+            ["--apply"], ["--skip", "a"], ["--only", "a"], ["--receipt", "r1"],
+            ["--event-file="], ["--snapshot="], ["--abandon-dispatch"],
+            ["--catalog", "missing.yaml"], ["--role", "review"],
+            ["--complexity", "low"], ["--risk", "low"],
+        ):
             with self.subTest(extra=extra):
                 res = _run_orch(self.assets, "item", str(self.plan), "--by-ref", "org/repo#42", *extra, "--assets", str(self.assets))
                 self.assertNotEqual(res.returncode, 0)
+                self.assertNotIn("TypeError", res.stdout + res.stderr)
                 self.assertEqual(self.plan.read_bytes(), before)
+
+        for mode_cmd in ("ready", "sync", "handoff", "lifecycle"):
+            with self.subTest(mode_cmd=mode_cmd):
+                res = _run_orch(self.assets, "item", mode_cmd, "--by-ref", "#42", "--assets", str(self.assets))
+                self.assertNotEqual(res.returncode, 0)
+                self.assertNotIn("TypeError", res.stdout + res.stderr)
+
+        empty_pos = _run_orch(self.assets, "item", str(self.plan), "", "--by-ref", "org/repo#42", "--assets", str(self.assets))
+        self.assertNotEqual(empty_pos.returncode, 0)
+        self.assertNotIn("TypeError", empty_pos.stdout + empty_pos.stderr)
+        self.assertEqual(self.plan.read_bytes(), before)
 
         self.plan.write_text("# Plan\n\n## Current state\n<!-- orch:items:start -->\n| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n| a | First | pending | #10 | no |\n<!-- orch:items:broken -->\n", encoding="utf-8")
         bad_marker = _run_orch(self.assets, "item", str(self.plan), "--by-ref", "#10", "--json", "--assets", str(self.assets))

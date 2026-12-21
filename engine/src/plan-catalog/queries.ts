@@ -30,7 +30,7 @@ const bulletRe = pythonRegex(String.raw`^\s*[-*]\s+(.+)$`);
 const forgeRepoRe = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`, "i");
 const repoAliases = new Set(["repo", "forge repo", "repository"]);
 
-const endBound = String.raw`(?![\p{L}\p{M}\p{N}_-]|[-–—]#?[0-9])`;
+const endBound = String.raw`(?![\p{L}\p{M}\p{N}_-]|(?!\s)\p{C}|[-–—]#?[0-9])`;
 const urlRe = pythonRegex(
   String.raw`^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$`,
   "i",
@@ -49,7 +49,7 @@ const urlSpanRe = pythonRegex(
   "i",
 );
 const ghAdjRe = pythonRegex(
-  String.raw`(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)${endBound}`,
+  String.raw`(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)${endBound}`,
   "iu",
 );
 const repoSpacedRe = pythonRegex(
@@ -113,15 +113,30 @@ function scanRepoValues(scan: readonly string[]): string[] {
   return values;
 }
 
+const indentedHeadingRe = pythonRegex(String.raw`^ +#{1,6}[ \t]+`);
+
+export function blankIndentedHeadings(text: string): string {
+  const vis = visibleLines(text);
+  return text
+    .split("\n")
+    .map((line, i) => (vis[i] !== "" && indentedHeadingRe.test(line) ? "" : line))
+    .join("\n");
+}
+
 export function extractPlanRepo(text: string): string | undefined {
   const vis = visibleLines(text);
   const start = vis.findIndex((line) => currentRe.test(line));
   const next = start === -1 ? -1 : vis.findIndex((line, i) => i > start && sectionRe.test(line));
-  const last = scanRepoValues(start === -1 ? vis : vis.slice(0, next === -1 ? vis.length : next))
-    .at(-1)
-    ?.replaceAll("`", "")
-    .trim();
-  if (last === undefined || !forgeRepoRe.test(last)) return undefined;
+  const rawLast = scanRepoValues(
+    start === -1 ? vis : vis.slice(0, next === -1 ? vis.length : next),
+  ).at(-1);
+  if (rawLast === undefined) return undefined;
+  let a = 0;
+  let b = rawLast.length;
+  while (a < b && rawLast[a] === "`") a += 1;
+  while (b > a && rawLast[b - 1] === "`") b -= 1;
+  const last = rawLast.slice(a, b);
+  if (!forgeRepoRe.test(last)) return undefined;
   const repoName = last.split("/")[1];
   return repoName !== "." && repoName !== ".." ? last.toLowerCase() : undefined;
 }
@@ -131,8 +146,16 @@ function repoRef(repo: string, number: string, raw: string): NormalizedRef {
   return { kind: "repo_number", repo: low, number, key: `${low}#${number}`, raw };
 }
 
+function trimNoBom(value: string): string {
+  let a = 0;
+  let b = value.length;
+  while (a < b && " \t\r\n".includes(value[a] ?? "")) a += 1;
+  while (b > a && " \t\r\n".includes(value[b - 1] ?? "")) b -= 1;
+  return value.slice(a, b);
+}
+
 function normalizeRef(input: string): NormalizedRef | undefined {
-  const trimmed = input.trim();
+  const trimmed = trimNoBom(input);
   const base = fullMdLinkRe.exec(trimmed)?.[1] ?? trimmed;
   let end = base.length;
   while (end > 0 && ".,;:)]}>".includes(base[end - 1] ?? "")) end -= 1;
@@ -216,7 +239,7 @@ export function lookupByRef(
   for (const id of ids) {
     const item = state[id];
     if (!item) continue;
-    const prIssue = item.fields.prIssue?.value.trim() ?? "";
+    const prIssue = trimNoBom(item.fields.prIssue?.value ?? "");
     let hit = extractRefs(prIssue).find((c) => refsMatch(normalized, c, defaultRepo))?.raw;
     if (hit === undefined && normalized.kind === "literal" && id.toLowerCase() === normalized.value)
       hit = id;

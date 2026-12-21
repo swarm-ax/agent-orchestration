@@ -308,6 +308,15 @@ def item_cmd(core, a):
             or ((a.multi_item or a.check_plan) and mode != "handoff") or (a.skip and mode != "ready")):
         core._action("pass a plan and item, or use item lifecycle <plan> with --event-file or --snapshot; see item --help")
         return 1
+    if by_ref is not None and (
+            mode or a.item is not None or a.new or a.dispatch is not None or a.complete_event is not None
+            or a.apply or a.receipt or a.only is not None
+            or a.event_file is not None or a.snapshot is not None
+            or a.multi_item or a.check_plan or a.skip or a.abandon_dispatch
+            or getattr(a, "catalog", None) is not None or getattr(a, "role", None) is not None
+            or getattr(a, "complexity", None) is not None or getattr(a, "risk", None) is not None):
+        core._action("use --by-ref with optional item update flags or --json, without positional item ID or mode flags")
+        return 1
     ap = core._opt_str(a, "assets") or core.def_assets()
     assets, policy = core._assets_at(ap), core._project_options(a.repo)
     options = core._board_options(assets, policy)
@@ -317,11 +326,6 @@ def item_cmd(core, a):
     try:
         changes, retired, report = _item_update_fields(core, a, mode, options)
         if by_ref is not None:
-            if (mode or a.item or a.new or a.dispatch is not None or a.complete_event is not None
-                    or a.apply or a.receipt or a.only is not None
-                    or a.event_file is not None or a.snapshot is not None
-                    or a.multi_item or a.check_plan or a.skip or a.abandon_dispatch):
-                raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID or mode flags")
             if changes or a.relayed_from is not None:
                 return _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now, report)
             return _print_by_ref_lookup(core, a, path, by_ref)

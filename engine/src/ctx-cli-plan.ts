@@ -43,9 +43,21 @@ export async function planLookupCommand(options: Options): Promise<string> {
     typeof options.ref === "string" ? options.ref : undefined,
     "--ref (required)",
   );
-  const { path, order, state, repo } = await readPlanTable(file, "--file");
-  const { lookupByRef } = await import("./plan-catalog/queries.ts");
-  const res = lookupByRef(state, ref, order, repo);
+  assertWellFormedNoNul(file, "--file");
+  if (!file.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
+  const path = join(realpathSync(dirname(file)), basename(file));
+  const { readStable } = await import("./plan-catalog/files.ts");
+  const { parseTable } = await import("./plan-catalog/boundary.ts");
+  const { importTable } = await import("./plan-catalog/projection.ts");
+  const { nextClock } = await import("./plan-catalog/crdt.ts");
+  const { blankIndentedHeadings, extractPlanRepo, lookupByRef } =
+    await import("./plan-catalog/queries.ts");
+  const text = readStable(path, readFileSync).bytes.toString("utf8");
+  const table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"));
+  if (!table) throw new SessionContextError("Add an Items table inside Current state");
+  const order = [...table.rows.keys()];
+  const state = importTable(table, nextClock("markdown-import", 0));
+  const res = lookupByRef(state, ref, order, extractPlanRepo(text));
   const matches = res.matches.map(({ id, state: s, title, prIssue, matchedRef }) => ({
     id,
     state: s,

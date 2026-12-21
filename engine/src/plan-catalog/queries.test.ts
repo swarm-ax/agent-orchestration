@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { parseTable } from "./boundary.ts";
 import { emptyItem, nextClock } from "./entry.ts";
 import type { PlanItem, PlanState } from "./entry.ts";
-import { extractPlanRepo, lookupByRef } from "./queries.ts";
+import { importTable } from "./projection.ts";
+import { blankIndentedHeadings, extractPlanRepo, lookupByRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
 
@@ -80,6 +82,29 @@ void test("extractPlanRepo matches Python _plan_fields and ignores fenced exampl
     undefined,
   );
   assert.equal(extractPlanRepo("## Current state\nRepo: acme/alpha\nRepo: acme/..\n"), undefined);
+  assert.equal(extractPlanRepo("## Current state\nRepo: ac`me/alpha\n"), undefined);
+  assert.equal(extractPlanRepo("## Current state\nRepo: `Acme/Alpha `\n"), undefined);
+  const indented = [
+    "# Plan",
+    "## Current state",
+    "Repo: acme/alpha",
+    "  ## Later",
+    "| ID | Item | State | PR / issue | Needs owner |",
+    "| --- | --- | --- | --- | --- |",
+    "| a | Row | pending | #42 | no |",
+    "",
+  ].join("\n");
+  const table = parseTable(Buffer.from(blankIndentedHeadings(indented), "utf8"));
+  assert.ok(table);
+  assert.deepEqual(
+    lookupByRef(
+      importTable(table, clock),
+      "acme/alpha#42",
+      [...table.rows.keys()],
+      extractPlanRepo(indented),
+    ).matches.map((m) => m.id),
+    ["a"],
+  );
 });
 
 void test("spaced, tab, punctuation, prefix, Unicode, and range boundaries match Python", () => {
@@ -87,6 +112,8 @@ void test("spaced, tab, punctuation, prefix, Unicode, and range boundaries match
     "acme/alpha #42\t- 2026",
     "acme/alpha #42 - 2026",
     "github.com/acme/alpha#42 - 2026",
+    "github.com/acme/alpha #42 - 2026",
+    "github.com/acme/alpha #42\t- 2026",
     "(acme/alpha#42 - 2026)",
     "acme/alpha #42 - #45",
     "acme/alpha#42, acme/alpha#43",
@@ -115,6 +142,8 @@ void test("spaced, tab, punctuation, prefix, Unicode, and range boundaries match
     "acme/alpha#42-foo",
     "acme/alpha#42-#45",
     "acme/alpha#42–#45",
+    "acme/alpha#42\u200b",
+    "acme/alpha#42\ufeff",
   ]) {
     const state = { p: item({ state: "pending", item: "Work", prIssue: literal }) };
     assert.deepEqual(lookupByRef(state, "acme/alpha#42", ["p"], "acme/alpha").matches, [], literal);
