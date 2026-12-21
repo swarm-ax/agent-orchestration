@@ -212,6 +212,15 @@ class TestBridge2ForgeStatesLockRelease(unittest.TestCase):
                     {},
                 )
 
+            if hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"):
+                fifo = os.path.join(tmp, "observer.fifo")
+                os.mkfifo(fifo)
+                with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": fifo}, clear=False):
+                    self.assertEqual(
+                        orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1, 2}}, {}, options, now),
+                        {},
+                    )
+
             with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": target}, clear=False):
                 hits = orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1, 2}}, {}, options, now)
                 self.assertEqual(hits, {("org/repo-a", 1): {"state": "open", "ts": observed}})

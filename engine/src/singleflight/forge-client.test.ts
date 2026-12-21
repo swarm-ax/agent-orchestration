@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
-import { BurstShaper, EtagCache, ForgeClient, type ForgeEtagEntry } from "./entry.ts";
+import {
+  buildBatchGraphqlDocument,
+  BurstShaper,
+  EtagCache,
+  ForgeClient,
+  type ForgeEtagEntry,
+  type ReadOnlyGraphqlQuery,
+} from "./entry.ts";
 import { ForgeAmbiguousWriteError, shouldRetryForgeFailure } from "./forge-client.ts";
 
 const rest = {
@@ -482,38 +489,81 @@ void test("write safety taxonomy never retries once-only writes on ambiguous fai
   assert.equal(clientErrCalls, 1);
 });
 
-void test("graphql rejects mutations, subscriptions, hidden ops, and missing data before dispatch", async () => {
+void test("graphql accepts only client-constructed query documents, validates before saving ETag, and rejects invalid 304", async () => {
   let calls = 0;
+  let mode: "empty" | "valid-200" | "304" = "empty";
+  const seenIfNoneMatch: (string | null)[] = [];
   const client = new ForgeClient({
-    fetchImpl: () => {
+    fetchImpl: (_url, init) => {
       calls++;
-      return Promise.resolve(Response.json({}));
+      seenIfNoneMatch.push(new Headers(init?.headers).get("If-None-Match"));
+      if (mode === "empty")
+        return Promise.resolve(Response.json({}, { headers: { etag: '"e1"' } }));
+      if (mode === "valid-200") {
+        return Promise.resolve(
+          Response.json({ data: { repository: { r1: null } } }, { headers: { etag: '"e2"' } }),
+        );
+      }
+      return Promise.resolve(new Response(null, { status: 304 }));
     },
   });
-  const badDocs = [
+  const forged = [
     "mutation { createIssue(input: {}) { issue { id } } }",
     "subscription { issueCreated { id } }",
-    "query A { viewer { login } } mutation B { deleteRef(input: {}) { clientMutationId } }",
-    "# query { viewer { login } }\nmutation { createIssue(input: {}) { issue { id } } }",
-    'query A { node(id: "query") { id } } mutation { x }',
-    'query { viewer { login } } # comment\n"""query { ok }"""\nsubscription { y }',
-    "   # only comment\n",
+    { query: "query { viewer { login } }" },
+    null,
+    undefined,
   ];
-  for (const query of badDocs) {
-    await assert.rejects(() => client.graphql({ repo: "acme/widgets", priority: "P1", query }));
+  for (const query of forged) {
+    await assert.rejects(
+      () =>
+        client.graphql({
+          repo: "acme/widgets",
+          priority: "P1",
+          query: query as unknown as ReadOnlyGraphqlQuery,
+        }),
+      { message: "Forge GraphQL only accepts client-constructed read-only query documents" },
+    );
   }
   assert.equal(calls, 0);
 
-  // Valid query with mutation word inside comment/string passes the guard,
-  // then fails because the server returned `{}` with no `data` object.
+  const doc = buildBatchGraphqlDocument("acme", "widgets", [1]);
   await assert.rejects(
     () =>
       client.graphql({
         repo: "acme/widgets",
         priority: "P1",
-        query: '# mutation decoy\nquery { node(id: "mutation") { id } }',
+        query: doc,
+        cacheKey: "gql:test",
       }),
     { message: "Invalid forge GraphQL response: missing data" },
   );
-  assert.equal(calls, 1);
+  assert.equal(seenIfNoneMatch[0], null);
+
+  mode = "valid-200";
+  const ok = await client.graphql({
+    repo: "acme/widgets",
+    priority: "P1",
+    query: doc,
+    cacheKey: "gql:test",
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(seenIfNoneMatch[1], null);
+
+  // Subsequent 304 whose cached body fails caller validation MUST reject.
+  mode = "304";
+  await assert.rejects(
+    () =>
+      client.graphql({
+        repo: "acme/widgets",
+        priority: "P1",
+        query: doc,
+        cacheKey: "gql:test",
+        validate: () => {
+          throw new Error("cached body invalid");
+        },
+      }),
+    { message: "cached body invalid" },
+  );
+  assert.equal(seenIfNoneMatch[2], '"e2"');
 });

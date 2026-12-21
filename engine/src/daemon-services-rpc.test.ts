@@ -343,6 +343,7 @@ void test("forge observer cursor and overlap routes enforce W2-23 envelopes with
     overlaps: [{ repo: "org/app", file: "src/a.ts", pullRequests: [1, 2] }],
     incomplete: true,
     truncatedPullRequests: [{ repo: "org/app", number: 2 }],
+    renamesUnknownPullRequests: [],
     apiCalls: 0,
   });
   assert.deepEqual(await call("daemon.services.status"), {

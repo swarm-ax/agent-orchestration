@@ -174,8 +174,12 @@ void test("board mode serves aged cache as stale when busy or rate-limited; land
   );
   assert.deepEqual(observer.detectOverlaps("org/app"), {
     overlaps: [{ repo: "org/app", file: "src/shared.ts", pullRequests: [1, 2] }],
-    incomplete: false,
+    incomplete: true,
     truncatedPullRequests: [],
+    renamesUnknownPullRequests: [
+      { repo: "org/app", number: 1 },
+      { repo: "org/app", number: 2 },
+    ],
     apiCalls: 0,
   });
 
@@ -331,10 +335,22 @@ void test("issues without head or run stay distinct and stale 429 fallback never
   assert.equal(fallback.cursor, 2);
 });
 
-void test("land-check rejects empty GraphQL payload and marks truncated file lists incomplete", async () => {
-  let mode: "empty" | "truncated" = "empty";
-  const fetchImpl: typeof fetch = () => {
+void test("land-check rejects invalid payloads before saving ETag and marks truncated/rename-unknown incomplete", async () => {
+  const seenIfNoneMatch: (string | null)[] = [];
+  let mode: "empty" | "missing-alias" | "malformed-node" | "truncated" = "empty";
+  const fetchImpl: typeof fetch = (_url, init) => {
+    seenIfNoneMatch.push(new Headers(init?.headers).get("If-None-Match"));
     if (mode === "empty") return Promise.resolve(jsonResponse({}));
+    if (mode === "missing-alias") {
+      return Promise.resolve(jsonResponse({ data: { repository: {} } }, 200, { etag: '"bad"' }));
+    }
+    if (mode === "malformed-node") {
+      return Promise.resolve(
+        jsonResponse({ data: { repository: { r7: { headRefOid: "sha-7" } } } }, 200, {
+          etag: '"bad2"',
+        }),
+      );
+    }
     return Promise.resolve(
       jsonResponse({
         data: {
@@ -357,15 +373,29 @@ void test("land-check rejects empty GraphQL payload and marks truncated file lis
   await assert.rejects(() =>
     observer.observe([{ repo: "org/repo", number: 7 }], { mode: "land-check" }),
   );
+  mode = "missing-alias";
+  await assert.rejects(() =>
+    observer.observe([{ repo: "org/repo", number: 7 }], { mode: "land-check" }),
+  );
+  mode = "malformed-node";
+  await assert.rejects(() =>
+    observer.observe([{ repo: "org/repo", number: 7 }], { mode: "land-check" }),
+  );
   assert.equal(observer.getCursor().cursor, 0);
+  assert.equal(observer.telemetry().revalidated304, 0);
+  // None of the rejected responses saved an ETag, so every request sent no If-None-Match.
+  assert.deepEqual(seenIfNoneMatch, [null, null, null]);
 
   mode = "truncated";
   const res = await observer.observe([{ repo: "org/repo", number: 7 }], { mode: "land-check" });
+  assert.equal(seenIfNoneMatch[3], null);
   assert.equal(res.items[0]?.filesTruncated, true);
+  assert.equal(res.items[0].renamesKnown, false);
   assert.deepEqual(observer.detectOverlaps("org/repo"), {
     overlaps: [],
     incomplete: true,
     truncatedPullRequests: [{ repo: "org/repo", number: 7 }],
+    renamesUnknownPullRequests: [{ repo: "org/repo", number: 7 }],
     apiCalls: 0,
   });
 });

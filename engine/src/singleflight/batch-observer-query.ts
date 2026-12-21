@@ -1,7 +1,11 @@
 import type { BurstShaper, Priority } from "./burst-shaper.ts";
 import type { EtagCache } from "./etag-cache.ts";
 import type { ForgeClient } from "./forge-client.ts";
-import { isRecord } from "./forge-graphql.ts";
+import {
+  createReadOnlyGraphqlQuery,
+  isRecord,
+  type ReadOnlyGraphqlQuery,
+} from "./forge-graphql.ts";
 import type { PrFileEntry } from "./overlap.ts";
 import type { Singleflight } from "./singleflight.ts";
 
@@ -26,6 +30,7 @@ export type ObservedItem = {
   readonly attempt?: number;
   readonly files?: readonly PrFileEntry[];
   readonly filesTruncated?: boolean;
+  readonly renamesKnown?: boolean;
   readonly stale: boolean;
   readonly fetchedAtMs: number;
 };
@@ -162,6 +167,14 @@ export function buildBatchedRepoQuery(
   return `query BatchObserve { repository(owner: "${owner}", name: "${repo}") { ${fields.join(" ")} } }`;
 }
 
+export function buildBatchGraphqlDocument(
+  owner: string,
+  repo: string,
+  numbers: readonly number[],
+): ReadOnlyGraphqlQuery {
+  return createReadOnlyGraphqlQuery(buildBatchedRepoQuery(owner, repo, numbers));
+}
+
 function parseState(value: unknown): ObservedState | undefined {
   if (value === "OPEN" || value === "open") return "open";
   if (value === "CLOSED" || value === "closed") return "closed";
@@ -193,10 +206,12 @@ function parseBatchNode(
   node: Record<string, unknown>,
   nowMs: number,
   target: ObserveTarget | undefined,
-): ObservedItem | undefined {
+): ObservedItem {
   const isPr = node.pullState !== undefined;
   const state = parseState(isPr ? node.pullState : node.issueState);
-  if (state === undefined) return undefined;
+  if (state === undefined) {
+    throw new Error(`Invalid forge GraphQL batch response for ${repo}: invalid node r${num}`);
+  }
   const parsedFiles = isPr ? parseFiles(node) : { files: undefined, filesTruncated: false };
   const headRefOid = typeof node.headRefOid === "string" ? node.headRefOid : undefined;
   const baseRefName = typeof node.baseRefName === "string" ? node.baseRefName : undefined;
@@ -211,6 +226,7 @@ function parseBatchNode(
     ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
     ...(parsedFiles.files === undefined ? {} : { files: parsedFiles.files }),
     ...(parsedFiles.filesTruncated ? { filesTruncated: true } : {}),
+    ...(isPr ? { renamesKnown: false } : {}),
     stale: false,
     fetchedAtMs: nowMs,
   };
@@ -234,9 +250,11 @@ export function parseBatchNodes(
       throw new Error(`Invalid forge GraphQL batch response for ${repo}: missing alias ${alias}`);
     }
     const node = repository[alias];
-    if (!isRecord(node)) continue;
-    const item = parseBatchNode(repo, num, node, nowMs, meta.get(num));
-    if (item !== undefined) items.push(item);
+    if (node === null) continue;
+    if (!isRecord(node)) {
+      throw new Error(`Invalid forge GraphQL batch response for ${repo}: malformed alias ${alias}`);
+    }
+    items.push(parseBatchNode(repo, num, node, nowMs, meta.get(num)));
   }
   return items;
 }

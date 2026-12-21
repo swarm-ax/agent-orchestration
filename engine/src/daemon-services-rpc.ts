@@ -106,6 +106,7 @@ const cachedPrEntry: Shape<CachedPrEntry> = {
   baseRefName: optional(text),
   files: prFileList,
   filesTruncated: optional(boolean),
+  renamesKnown: optional(boolean),
 };
 const cachedPrList: Validator<CachedPrEntry[] | undefined> = (
   value,

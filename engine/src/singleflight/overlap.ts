@@ -14,6 +14,8 @@ export type CachedPrEntry = {
   readonly files: readonly PrFileEntry[];
   /** True when the forge file list hit pagination limits (coverage is partial). */
   readonly filesTruncated?: boolean;
+  /** False when the source (e.g. GitHub GraphQL) cannot provide previous paths for renames. */
+  readonly renamesKnown?: boolean;
 };
 
 export type PrOverlap = {
@@ -31,6 +33,7 @@ export type PrOverlapReport = {
   readonly overlaps: readonly PrOverlap[];
   readonly incomplete: boolean;
   readonly truncatedPullRequests: readonly TruncatedPrRef[];
+  readonly renamesUnknownPullRequests: readonly TruncatedPrRef[];
   readonly apiCalls: 0;
 };
 
@@ -63,31 +66,57 @@ function collectFiles(files: readonly PrFileEntry[]): Set<string> {
   return paths;
 }
 
+function addRef(seen: Set<string>, out: TruncatedPrRef[], repo: string, number: number): void {
+  const key = JSON.stringify([repo, number]);
+  if (seen.has(key)) return;
+  seen.add(key);
+  out.push({ repo, number });
+}
+
+function buildOverlapPairs(byRepoFile: Map<string, Map<string, Set<number>>>): PrOverlap[] {
+  const overlaps: PrOverlap[] = [];
+  for (const repo of [...byRepoFile.keys()].sort(compareText)) {
+    const fileMap = byRepoFile.get(repo);
+    if (fileMap === undefined) continue;
+    for (const file of [...fileMap.keys()].sort(compareText)) {
+      const prs = [...(fileMap.get(file) ?? [])].sort((a, b) => a - b);
+      for (let i = 0; i < prs.length; i++) {
+        const first = prs[i];
+        if (first === undefined) continue;
+        for (let j = i + 1; j < prs.length; j++) {
+          const second = prs[j];
+          if (second !== undefined) overlaps.push({ repo, file, pullRequests: [first, second] });
+        }
+      }
+    }
+  }
+  return overlaps;
+}
+
 /**
  * Detect overlapping modified files across open pull requests strictly from
  * cached observer metadata with zero API calls.
  *
  * Note: GitHub GraphQL `PullRequestChangedFile` exposes only `path` (not
  * `previousPath` from REST). Callers may still supply `{ path, previousPath }`
- * objects when available, and any open PR with `filesTruncated: true` sets
- * `incomplete: true` so partial coverage is never mistaken for zero conflicts.
+ * objects when available, and any open PR with `filesTruncated: true` or
+ * `renamesKnown: false` sets `incomplete: true` so partial coverage is never
+ * mistaken for zero conflicts.
  */
 export function detectPrOverlaps(entries: readonly CachedPrEntry[]): PrOverlapReport {
   const byRepoFile = new Map<string, Map<string, Set<number>>>();
   const truncated: TruncatedPrRef[] = [];
   const seenTruncated = new Set<string>();
+  const renamesUnknown: TruncatedPrRef[] = [];
+  const seenRenamesUnknown = new Set<string>();
 
   for (const entry of entries) {
     if (entry.state !== "open") continue;
     const repo = entry.repo.trim();
     if (repo === "" || !Number.isSafeInteger(entry.number) || entry.number < 1) continue;
-    if (entry.filesTruncated === true) {
-      const refKey = JSON.stringify([repo, entry.number]);
-      if (!seenTruncated.has(refKey)) {
-        seenTruncated.add(refKey);
-        truncated.push({ repo, number: entry.number });
-      }
-    }
+    if (entry.filesTruncated === true) addRef(seenTruncated, truncated, repo, entry.number);
+    if (entry.renamesKnown === false)
+      addRef(seenRenamesUnknown, renamesUnknown, repo, entry.number);
     const files = collectFiles(entry.files);
     if (files.size === 0) continue;
 
@@ -106,29 +135,15 @@ export function detectPrOverlaps(entries: readonly CachedPrEntry[]): PrOverlapRe
     }
   }
 
-  const overlaps: PrOverlap[] = [];
-  for (const repo of [...byRepoFile.keys()].sort(compareText)) {
-    const fileMap = byRepoFile.get(repo);
-    if (fileMap === undefined) continue;
-    for (const file of [...fileMap.keys()].sort(compareText)) {
-      const prs = [...(fileMap.get(file) ?? [])].sort((a, b) => a - b);
-      for (let i = 0; i < prs.length; i++) {
-        const first = prs[i];
-        if (first === undefined) continue;
-        for (let j = i + 1; j < prs.length; j++) {
-          const second = prs[j];
-          if (second === undefined) continue;
-          overlaps.push({ repo, file, pullRequests: [first, second] });
-        }
-      }
-    }
-  }
-
-  truncated.sort((a, b) => compareText(a.repo, b.repo) || a.number - b.number);
+  const sortRefs = (a: TruncatedPrRef, b: TruncatedPrRef) =>
+    compareText(a.repo, b.repo) || a.number - b.number;
+  truncated.sort(sortRefs);
+  renamesUnknown.sort(sortRefs);
   return {
-    overlaps,
-    incomplete: truncated.length > 0,
+    overlaps: buildOverlapPairs(byRepoFile),
+    incomplete: truncated.length > 0 || renamesUnknown.length > 0,
     truncatedPullRequests: truncated,
+    renamesUnknownPullRequests: renamesUnknown,
     apiCalls: 0,
   };
 }

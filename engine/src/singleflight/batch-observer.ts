@@ -1,5 +1,6 @@
 import {
   buildBatchedRepoQuery,
+  buildBatchGraphqlDocument,
   formatObserverCursorKey,
   parseBatchNodes,
   splitRepo,
@@ -22,6 +23,7 @@ import { Singleflight } from "./singleflight.ts";
 
 export {
   buildBatchedRepoQuery,
+  buildBatchGraphqlDocument,
   formatObserverCursorKey,
   type BatchObserverOptions,
   type CursorAdvanceInput,
@@ -240,14 +242,20 @@ export class BatchObserver {
     priority: Priority,
   ): Promise<ObservedItem[]> {
     const [owner, name] = splitRepo(repo);
-    const query = buildBatchedRepoQuery(owner, name, numbers);
+    const query = buildBatchGraphqlDocument(owner, name, numbers);
     const cacheKey = `batch:${repo}:${numbers.join(",")}`;
     return this.#singleflight.run(`${mode}:${cacheKey}`, async () => {
       this.#requests++;
       try {
-        const response = await this.#client.graphql<unknown>({ repo, priority, query, cacheKey });
+        const response = await this.#client.graphql<ObservedItem[]>({
+          repo,
+          priority,
+          query,
+          cacheKey,
+          validate: (data) => parseBatchNodes(repo, numbers, data, this.#nowMs(), meta),
+        });
         if (response.status === 304) this.#revalidated304++;
-        return parseBatchNodes(repo, numbers, response.data, this.#nowMs(), meta);
+        return response.data;
       } catch (error) {
         if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
         if (mode === "board") {
@@ -334,6 +342,7 @@ export class BatchObserver {
         ...(item.baseRefName === undefined ? {} : { baseRefName: item.baseRefName }),
         files: item.files ?? [],
         ...(item.filesTruncated === true ? { filesTruncated: true } : {}),
+        ...(item.renamesKnown === undefined ? {} : { renamesKnown: item.renamesKnown }),
       });
     }
     return out;

@@ -32,6 +32,7 @@ export {
   type ForgeSafeRequest,
   type ForgeSafeResponse,
   type ForgeSafetyClass,
+  type ReadOnlyGraphqlQuery,
 } from "./forge-client.ts";
 export {
   classifyCiFailure,
@@ -50,6 +51,7 @@ export {
 export {
   BatchObserver,
   buildBatchedRepoQuery,
+  buildBatchGraphqlDocument,
   formatObserverCursorKey,
   type BatchObserverOptions,
   type CursorAdvanceInput,

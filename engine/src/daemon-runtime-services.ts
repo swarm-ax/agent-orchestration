@@ -50,9 +50,10 @@ export class DaemonRuntimeServices {
   readonly observer: BatchObserver;
   readonly evaluateCleanLand = evaluateCleanLand;
   readonly evaluatePreBriefReview = evaluatePreBriefReview;
-  // Default daemon budget (16 burst, 16 req/s): 100 cold repos spend 16 immediately and
-  // refill 84 at 16 req/s (~5.25s floor). For <=5s cold board with headroom, configure
-  // capacity >= 100 or maxRate >= 25 on the observer shaper.
+  // Default daemon budget (16 burst, 16 req/s, 25% P0 reserve): 12 tokens are available
+  // immediately to P2 board requests, leaving 88 to refill at 16 req/s (~5.5s theoretical
+  // floor for 100 cold repos before transport). For <=5s cold board with headroom, configure
+  // capacity >= 134 or maxRate >= 25 on the observer shaper.
   readonly #observerShaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16 });
   readonly #singleflight = new Singleflight<unknown>();
   readonly #wakeup = new WakeupCoalescer({ maxGroups: capacity });
@@ -261,6 +262,7 @@ export class DaemonRuntimeServices {
         ...(entry.baseRefName === undefined ? {} : { baseRefName: entry.baseRefName }),
         files: entry.files,
         ...(entry.filesTruncated === true ? { filesTruncated: true } : {}),
+        ...(entry.renamesKnown === undefined ? {} : { renamesKnown: entry.renamesKnown }),
         stale: false,
         fetchedAtMs,
       })),

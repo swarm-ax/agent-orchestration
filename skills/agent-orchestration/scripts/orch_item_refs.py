@@ -98,19 +98,30 @@ def _fresh_forge_state(core, entry, now, ttl):
         return state
 
 
+_MAX_OBSERVER_CACHE_BYTES = 8 * 1024 * 1024
+
+
 def _read_regular_json(core, path):
-    """Open path without following symlinks and verify it is a regular file before parsing."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    """Open path non-blocking without following symlinks and verify it is a regular file."""
+    nofollow = getattr(os, "O_NOFOLLOW", None)
+    nonblock = getattr(os, "O_NONBLOCK", None)
+    if nofollow is None or nonblock is None:
+        return {}
+    flags = os.O_RDONLY | nofollow | nonblock
     try:
         fd = os.open(path, flags)
     except OSError:
         return {}
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_OBSERVER_CACHE_BYTES:
             return {}
         with os.fdopen(fd, "r", encoding="utf-8") as handle:
             fd = -1
-            return core._map(json.load(handle))
+            raw = handle.read(_MAX_OBSERVER_CACHE_BYTES + 1)
+        if len(raw) > _MAX_OBSERVER_CACHE_BYTES:
+            return {}
+        return core._map(json.loads(raw))
     except (OSError, ValueError):
         return {}
     finally:
