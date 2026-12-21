@@ -235,7 +235,7 @@ function scanProductionHunk(
       line.kind === "context" &&
       delimiter.active === undefined &&
       contextDelimiter.test(trimmed) &&
-      !lines.slice(index + 1).some((next) => next.kind !== "delete" && next.text.includes(trimmed))
+      !lines.slice(index + 1).some((next) => next.kind !== "delete" && next.text.trim() === trimmed)
     ) {
       continue;
     }
