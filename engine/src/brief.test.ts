@@ -528,3 +528,24 @@ void test("PATH ANTIBODIES is injected in Zone B only when matching and stays wi
   assert.ok(Buffer.byteLength(line.slice("PATH ANTIBODIES: ".length), "utf8") <= 120);
   assert.deepEqual(checkBrief(capped, "implementer"), []);
 });
+
+void test("omitting nowMs decays stale antibodies against compile time", () => {
+  const now = Date.now();
+  const staleMs = now - 120 * 86_400_000;
+  const recentMs = now - 1_000;
+  const compiled = compileBrief({
+    ...fixture,
+    paths: ["engine/src/brief.ts"],
+    antibodies: [
+      { path: "engine/src", invariant: "stale-invariant", weight: 5, recordedAtMs: staleMs },
+      { path: "engine/src", invariant: "recent-1", weight: 4, recordedAtMs: recentMs },
+      { path: "engine/src", invariant: "recent-2", weight: 4, recordedAtMs: recentMs },
+      { path: "engine/src", invariant: "recent-3", weight: 4, recordedAtMs: recentMs },
+    ],
+  }).brief;
+
+  assert.ok(!compiled.includes("stale-invariant"));
+  assert.ok(compiled.includes("recent-1"));
+  assert.ok(compiled.includes("recent-2"));
+  assert.ok(compiled.includes("recent-3"));
+});

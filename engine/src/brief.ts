@@ -341,7 +341,7 @@ function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const review = selfReview(req);
   const antibodies =
     req.antibodies !== undefined && req.antibodies.length > 0
-      ? selectPathAntibodies(req.antibodies, req.paths, req.nowMs ?? 0)
+      ? selectPathAntibodies(req.antibodies, req.paths, req.nowMs ?? Date.now())
       : "";
   const phase =
     req.phase === "prepare"
