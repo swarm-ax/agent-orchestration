@@ -771,25 +771,25 @@ sys.setprofile(observe)""")
 class CatalogLookups(unittest.TestCase):
     """The serve worker reuses catalog lookups per caller locale, never across locales."""
 
-    def test_lookup_follows_the_caller_locale(self):
+    def test_lookup_follows_each_locale_variable(self):
         import gettext
         import runpy
 
-        self.addCleanup(setattr, gettext, "find", gettext.find)
+        self.addCleanup(setattr, gettext, "find", real := gettext.find)
+        calls = []
+        gettext.find = lambda *args: calls.append(args) or real(*args)
         runpy.run_path(str(BRIDGE), run_name="bridge_probe")["_reuse_catalog_lookups"]()
-        root = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, root)
+        self.addCleanup(shutil.rmtree, root := tempfile.mkdtemp())
         os.makedirs(os.path.join(root, "xx", "LC_MESSAGES"))
         Path(catalog := os.path.join(root, "xx", "LC_MESSAGES", "probe.mo")).write_bytes(b"")
-        locale = {"LANGUAGE": "", "LC_ALL": "", "LC_MESSAGES": "", "LANG": ""}
-        answers = []
-        for language in ("xx", "yy", "xx"):
-            with mock.patch.dict(os.environ, {**locale, "LANGUAGE": language}):
-                answers.append(gettext.find("probe", root))
-                found = gettext.find("probe", root, all=True)
-                found.append("changed")
-                answers.append(gettext.find("probe", root, all=True))
-        self.assertEqual(answers, [catalog, [catalog], None, [], catalog, [catalog]])
+        for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+            for language, found in (("xx", catalog), ("yy", None), ("xx", catalog)):
+                with mock.patch.dict(os.environ, {"LANGUAGE": "", "LC_ALL": "", "LC_MESSAGES": "", "LANG": "",
+                                                  name: language}):
+                    self.assertEqual(gettext.find("probe", root), found)
+                    gettext.find("probe", root, all=True).append("changed")
+                    self.assertEqual(gettext.find("probe", root, all=True), [found] if found else [])
+        self.assertEqual(len(calls), 4 * 2 * 2)
         self.assertIsNone(gettext.find("probe", root, ["yy"]))
 
 

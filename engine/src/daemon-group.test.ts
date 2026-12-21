@@ -106,3 +106,31 @@ await test("lineReader pauses unread lines and rejects an oversize frame after t
   assert.equal(await lines.next(), "c");
   await assert.rejects(lines.next(), FrameOverflow);
 });
+
+await test("lineReader rejects with a stream error and keeps an error listener", async () => {
+  const input = new PassThrough();
+  const lines = lineReader(input);
+  input.write("a\npartial");
+  const failure = new Error("reset");
+  const [first, second] = [lines.next(), lines.next()];
+  input.destroy(failure);
+  assert.equal(await first, "a");
+  await assert.rejects(second, failure);
+  await assert.rejects(lines.next(), failure);
+  assert.equal(input.listenerCount("error") > 0, true);
+  input.emit("error", new Error("late reset"));
+});
+
+await test("lineReader bounds unread bytes, not only unread lines", async () => {
+  const input = new PassThrough({ highWaterMark: 64 * 1024 * 1024 });
+  const limit = 1024 * 1024;
+  const lines = lineReader(input, limit, 64, 256 * 1024);
+  const line = Buffer.alloc(limit, 120);
+  line[limit - 1] = 10;
+  for (let i = 0; i < 64; i++) input.write(line);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(input.isPaused(), true);
+  const consumed = 64 * limit - input.readableLength - input.writableLength;
+  assert.ok(consumed <= 256 * 1024 + limit, `reader holds ${consumed} bytes`);
+  for (let i = 0; i < 64; i++) assert.equal((await lines.next())?.length, limit - 1);
+});

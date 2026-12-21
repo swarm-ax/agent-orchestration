@@ -38,18 +38,35 @@ export type LineReader = { next: () => Promise<string | undefined>; close: () =>
 
 /**
  * The same LF framing as `frames`, read from `data` events. Each line skips the async
- * iterator and generator hops; readers queue in order and get `undefined` at EOF.
+ * iterator and generator hops; readers queue in order and get `undefined` at EOF, or the
+ * stream error after any complete lines. Unread lines pause `input` at `highWater` lines or
+ * `highWaterBytes` bytes. The error listener stays for the stream's lifetime, so a late reset
+ * after the reader stopped is not an uncaught exception.
  */
-export function lineReader(input: Readable, limit = Infinity, highWater = 64): LineReader {
+export function lineReader(
+  input: Readable,
+  limit = Infinity,
+  highWater = 64,
+  highWaterBytes = 256 * 1024,
+): LineReader {
   const parts: Buffer[] = [];
   const ready: string[] = [];
+  const sizes: number[] = [];
   const waiters: { resolve: (line: string | undefined) => void; reject: (e: Error) => void }[] = [];
   let size = 0;
+  let readyBytes = 0;
   let failure: Error | undefined;
   let done = false;
   let paused = false;
+  function take(): string | undefined {
+    readyBytes -= sizes.shift() ?? 0;
+    return ready.shift();
+  }
+  function full() {
+    return ready.length >= highWater || readyBytes >= highWaterBytes;
+  }
   function settle() {
-    while (waiters.length > 0 && ready.length > 0) waiters.shift()?.resolve(ready.shift());
+    while (waiters.length > 0 && ready.length > 0) waiters.shift()?.resolve(take());
     if (!done || ready.length > 0) return;
     for (const waiter of waiters.splice(0))
       if (failure === undefined) waiter.resolve(undefined);
@@ -62,11 +79,14 @@ export function lineReader(input: Readable, limit = Infinity, highWater = 64): L
     input.off("data", onData);
     input.off("end", onEnd);
     input.off("close", onEnd);
-    input.off("error", onEnd);
+    input.pause();
     settle();
   }
   function onEnd() {
     stop();
+  }
+  function onError(error: Error) {
+    stop(error);
   }
   function onData(chunk: unknown) {
     if (!Buffer.isBuffer(chunk)) return stop(new Error("Expected binary stream"));
@@ -79,12 +99,14 @@ export function lineReader(input: Readable, limit = Infinity, highWater = 64): L
       parts.push(part);
       if (end < 0) break;
       ready.push((parts.length === 1 ? part : Buffer.concat(parts, size)).toString("utf8"));
+      sizes.push(size);
+      readyBytes += size;
       parts.length = 0;
       size = 0;
       start = end + 1;
     }
     settle();
-    if (ready.length >= highWater && !paused) {
+    if (full() && !paused) {
       paused = true;
       input.pause();
     }
@@ -92,12 +114,12 @@ export function lineReader(input: Readable, limit = Infinity, highWater = 64): L
   input.on("data", onData);
   input.once("end", onEnd);
   input.once("close", onEnd);
-  input.once("error", onEnd);
+  input.on("error", onError);
   return {
     next() {
-      const line = ready.shift();
-      if (line !== undefined) {
-        if (paused && ready.length < highWater && !done) {
+      if (ready.length > 0) {
+        const line = take();
+        if (paused && !full() && !done) {
           paused = false;
           input.resume();
         }
@@ -108,7 +130,6 @@ export function lineReader(input: Readable, limit = Infinity, highWater = 64): L
     },
     close() {
       stop();
-      input.pause();
     },
   };
 }

@@ -7,7 +7,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
-import { burst, burstLimitMs, hostFsyncPairMs } from "../tooling/daemon-perf-bench.ts";
+import { burst, overheadLimitMs, hostFsyncPairMs } from "../tooling/daemon-perf-bench.ts";
 import { runtimePath, socketPath } from "./daemon-client.ts";
 
 function write(dir: string, index: number, name = "ledger") {
@@ -113,9 +113,11 @@ await test("128 concurrent keyed writers all commit through durable groups", asy
   const child = start();
   await once(child.stdout, "data", timeout());
   const elapsed = await burst(dir, await client(dir), 0);
-  const expected = Array.from({ length: 128 }, (_, i) => "row-0-" + i);
+  const expected = Array.from({ length: 128 }, (_, i) => "burst-row-0-" + i);
   assert.deepEqual(rows(dir).sort(), expected.sort());
-  t.diagnostic(`burst ${elapsed.toFixed(1)} ms, limit ${burstLimitMs(hostFsyncPairMs(dir))} ms`);
+  t.diagnostic(
+    `burst ${elapsed.toFixed(1)} ms, overhead limit ${overheadLimitMs(hostFsyncPairMs(dir))} ms`,
+  );
 });
 
 await test("local append completes while a durable group is waiting to sync", async (t) => {
