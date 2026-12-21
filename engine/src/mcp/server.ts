@@ -2,19 +2,28 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
 import { record } from "../contracts.ts";
+import { guideScheme, guideTopics, readGuide } from "./guides.ts";
+import { ToolInputError } from "./ops.ts";
 import { callTool, disabled, listTools, type Send } from "./tools.ts";
 
 const legacyVersions = ["2025-11-25", "2025-06-18"];
 const modernVersions = ["2026-07-28"];
 const versionKey = "io.modelcontextprotocol/protocolVersion";
 const serverKey = "io.modelcontextprotocol/serverInfo";
-const cacheable = new Set(["tools/list", "server/discover"]);
+const cacheable = new Set([
+  "tools/list",
+  "server/discover",
+  "resources/list",
+  "resources/templates/list",
+  "resources/read",
+]);
 
 export interface ServerOptions {
   send: Send;
   version: string;
   enabled: boolean;
   byteBudget: number;
+  outputDir: string;
 }
 
 type Id = string | number | null;
@@ -33,6 +42,17 @@ const frame = (id: Id, body: object): string => JSON.stringify({ jsonrpc: "2.0",
 const failure = (id: Id, error: RpcError): string =>
   frame(id, { error: { code: error.code, message: error.message, data: error.data } });
 
+function readResource(uri: unknown): object {
+  const topic =
+    typeof uri === "string" && uri.startsWith(guideScheme) ? uri.slice(guideScheme.length) : "";
+  try {
+    return { uri, mimeType: "text/markdown", text: readGuide(topic) };
+  } catch (error) {
+    if (error instanceof ToolInputError) throw new RpcError(-32002, error.message, { uri });
+    throw error;
+  }
+}
+
 function envelopeVersion(params: unknown): string | undefined {
   const meta = record(params) ? params._meta : undefined;
   const version = record(meta) ? meta[versionKey] : undefined;
@@ -43,7 +63,7 @@ export function createHandler(
   options: ServerOptions,
 ): (line: string) => Promise<string | undefined> {
   const info = { name: "orch", version: options.version };
-  const capabilities = { tools: {} };
+  const capabilities = { tools: {}, resources: {} };
 
   async function route(method: string, params: unknown): Promise<object> {
     const asked = record(params) ? params.protocolVersion : undefined;
@@ -65,6 +85,22 @@ export function createHandler(
           throw new RpcError(-32602, "Invalid params: pass name and arguments");
         if (!options.enabled) return disabled();
         return callTool(params.name, params.arguments ?? {}, options);
+      case "resources/list":
+        return {
+          resources: guideTopics().map((topic) => ({
+            uri: guideScheme + topic,
+            name: topic,
+            mimeType: "text/markdown",
+          })),
+        };
+      case "resources/templates/list":
+        return {
+          resourceTemplates: [
+            { uriTemplate: guideScheme + "{topic}", name: "guide", mimeType: "text/markdown" },
+          ],
+        };
+      case "resources/read":
+        return { contents: [readResource(record(params) ? params.uri : undefined)] };
       default:
         throw new RpcError(-32601, "Method not found");
     }
@@ -102,10 +138,9 @@ export function createHandler(
       return frame(id, { result: stamped });
     } catch (error) {
       if (id === undefined) return undefined;
-      return failure(
-        id,
-        error instanceof RpcError ? error : new RpcError(-32603, "Internal error"),
-      );
+      const fault = error instanceof RpcError ? error : new RpcError(-32603, "Internal error");
+      const missing = modern && fault.code === -32002;
+      return failure(id, missing ? new RpcError(-32602, fault.message, fault.data) : fault);
     }
   };
 }

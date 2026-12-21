@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 
 import { pythonSend } from "./proxy.ts";
@@ -18,6 +20,11 @@ function setting(env: NodeJS.ProcessEnv, name: keyof typeof limits): number {
   return value;
 }
 
+function outputDirectory(env: NodeJS.ProcessEnv): string {
+  const state = env.XDG_STATE_HOME ?? join(homedir(), ".local/state");
+  return env.AO_MCP_OUTPUT_DIR ?? join(state, "agent-orchestration/mcp-output");
+}
+
 function skillVersion(): string {
   const skill = new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url);
   return readFileSync(skill, "utf8").split('version: "')[1]?.split('"')[0] ?? "unknown";
@@ -32,6 +39,7 @@ export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<numb
       version: skillVersion(),
       enabled,
       byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
+      outputDir: outputDirectory(env),
     });
     await serveStdio(handle, process.stdin, process.stdout);
     return 0;

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { record } from "../contracts.ts";
@@ -37,6 +40,7 @@ function harness(overrides: Partial<ServerOptions> = {}) {
     version: "9.9.9",
     enabled: true,
     byteBudget: 1024,
+    outputDir: mkdtempSync(join(tmpdir(), "mcp-output-")),
     ...overrides,
   });
   const raw = async (message: unknown): Promise<string | undefined> =>
@@ -62,7 +66,7 @@ await test("legacy clients negotiate through initialize", async () => {
   for (const asked of legacyVersions) {
     assert.deepEqual(await result("initialize", { protocolVersion: asked }), {
       protocolVersion: asked,
-      capabilities: { tools: {} },
+      capabilities: { tools: {}, resources: {} },
       serverInfo: { name: "orch", version: "9.9.9" },
     });
   }
@@ -78,7 +82,7 @@ await test("modern clients discover and get stamped results", async () => {
   const { result, error } = harness();
   assert.deepEqual(await result("server/discover"), {
     supportedVersions: modernVersions,
-    capabilities: { tools: {} },
+    capabilities: { tools: {}, resources: {} },
     resultType: "complete",
     ttlMs: 0,
     cacheScope: "private",
@@ -155,7 +159,9 @@ await test("a tool call becomes one dispatcher request and a bounded result", as
   const { structured } = await tool("orch_query", { op: "check" });
   assert.equal(Buffer.byteLength(String(structured.stdout)), 1024);
   assert.equal(Buffer.byteLength(String(structured.stderr)), 1024);
-  assert.deepEqual([structured.truncated, structured.omitted_bytes], [true, 4000 - 1024]);
+  assert.deepEqual([structured.truncated, structured.omitted_bytes], [true, 2976 + 976]);
+  assert.equal(String(structured.stdout_sha256).length, 64);
+  assert.notEqual(structured.stdout_sha256, structured.stderr_sha256);
 });
 
 await test("query ops use the read-only RPC and keyed writes carry their key", async () => {
@@ -246,6 +252,77 @@ await test("orch_batch keeps an error visible and never continues past one", asy
   replies.push(ok(3, "hold"), ok(1, "action: fix input\n"), ok(0, "c"));
   const mixed = await tool("orch_batch", { ops, continue_on_hold: true });
   assert.deepEqual([mixed.structured.status, mixed.reply.isError, requests.length], [1, true, 3]);
+});
+
+await test("a truncated result can be read back whole through output pages", async () => {
+  const { tool, replies } = harness();
+  const full = "é".repeat(1500) + "\nTypeError: boom\n";
+  replies.push(ok(0, full));
+  const first = (await tool("orch_query", { op: "check" })).structured;
+  const sha256 = String(first.stdout_sha256);
+  let joined = String(first.stdout);
+  let offset = Buffer.byteLength(joined);
+  for (;;) {
+    const page = (await tool("orch_query", { op: "output", sha256, offset })).structured;
+    joined += String(page.stdout);
+    if (page.next_offset === null) break;
+    offset = Number(page.next_offset);
+  }
+  assert.equal(joined, full);
+  const errors = (await tool("orch_query", { op: "output", sha256, view: "errors" })).structured;
+  assert.equal(errors.stdout, "TypeError: boom");
+  const missing = await tool("orch_query", { op: "output", sha256: "0".repeat(64) });
+  assert.equal(missing.reply.isError, true);
+  assert.ok(missing.text.startsWith("action: pass sha256 from a truncated result"));
+});
+
+await test("guides are served as resources and through orch_query op=guide", async () => {
+  const { result, error, tool } = harness({ byteBudget: 1_048_576 });
+  const listed = (await result("resources/list")).resources as Json[];
+  assert.ok(listed.some((resource) => resource.uri === "orch://guides/escalation"));
+  assert.deepEqual((await result("resources/templates/list")).resourceTemplates, [
+    { uriTemplate: "orch://guides/{topic}", name: "guide", mimeType: "text/markdown" },
+  ]);
+  const read = json(
+    (
+      (await result("resources/read", { uri: "orch://guides/escalation" })).contents as unknown[]
+    )[0],
+  );
+  const viaTool = await tool("orch_query", { op: "guide", topic: "escalation" });
+  assert.equal(viaTool.structured.stdout, read.text);
+  assert.deepEqual(await error(rpc(2, "resources/read", { uri: "orch://guides/nope" })), {
+    code: -32002,
+    message: "action: pass topic as one of " + listed.map((resource) => resource.name).join(", "),
+    data: { uri: "orch://guides/nope" },
+  });
+  const modern = {
+    _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" },
+    uri: "file:///etc/passwd",
+  };
+  assert.equal((await error(rpc(3, "resources/read", modern))).code, -32602);
+});
+
+await test("describe returns the typed schema through the dispatcher", async () => {
+  const { tool, requests, replies } = harness();
+  replies.push(
+    ok(
+      0,
+      "usage: orch.py check [options]\n\noptions:\n  --available PAIRS  provider:model pairs\n",
+    ),
+  );
+  const described = await tool("orch_query", { op: "describe", name: "check" });
+  assert.deepEqual(json(requests[0]).params, { command: "check", argv: ["--help"] });
+  assert.deepEqual(json(described.structured.output).options, [
+    { flags: ["--available"], metavar: "PAIRS", description: "provider:model pairs" },
+  ]);
+  assert.equal(described.text, "describe check");
+});
+
+await test("local ops reject parameters they do not take", async () => {
+  const { tool } = harness();
+  const refused = await tool("orch_query", { op: "guide", topic: "review", repo: "." });
+  assert.equal(refused.reply.isError, true);
+  assert.ok(refused.text.startsWith("action: guide does not take repo"));
 });
 
 await test("AO_MCP=0 serves no tools and every call says how to use the CLI", async () => {

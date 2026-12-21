@@ -15,7 +15,7 @@ export interface Op {
 
 export class ToolInputError extends Error {}
 
-const kinds: Record<string, Kind> = { limit: "integer", exceptions: "boolean" };
+const kinds: Record<string, Kind> = { limit: "integer", offset: "integer", exceptions: "boolean" };
 export const kindOf = (param: string): Kind => kinds[param] ?? "string";
 
 const rows = [

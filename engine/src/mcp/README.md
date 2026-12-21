@@ -13,13 +13,20 @@ Each operation takes its hot-path parameters inline. Pass any other flag as `ext
 
 Calls run `bridge.py` in an isolated Python child, so results match the CLI. Replies carry `structuredContent` (`op`, `status`, `output` or `stdout`, `stderr`) and one short text line. A hold (status 2 or higher) is a result; status 1 and dispatcher errors set `isError`.
 
+## Describe, guides and large output
+
+- `orch_query op=describe name=<op or CLI command>` returns the typed schema (usage, positionals, options with metavar and choices) parsed from the command's `--help`, so every flag stays reachable through `extra`.
+- Judgment guides are the `references/*.md` files, except the changelogs. Read them as `orch://guides/{topic}` resources or with `orch_query op=guide topic=<topic>`; both return the same bytes. Add `name=<section>` to get one rule card instead of the whole file.
+- A `stdout` or `stderr` past `AO_MCP_BYTE_BUDGET` is cut at a character boundary, and the result carries `truncated`, `omitted_bytes` and `stdout_sha256` or `stderr_sha256`. The full stream is stored under `AO_MCP_OUTPUT_DIR` (directory mode 0700, file mode 0600, named by its SHA-256). `orch_query op=output sha256=<hash>` reads it back verified, in pages (`offset`, answer `next_offset`), or as `view=errors` or `view=summary`.
+
 ## Settings
 
-| Variable                 | Default | Allowed         | Effect                                                                                                    |
-| ------------------------ | ------- | --------------- | --------------------------------------------------------------------------------------------------------- |
-| `AO_MCP`                 | enabled | `0` disables    | The server stays up, lists no tools and answers every call with the CLI route.                            |
-| `AO_MCP_BYTE_BUDGET`     | `16384` | 1024 to 1048576 | UTF-8 byte cap for each returned `stdout` and `stderr`; `truncated` and `omitted_bytes` report the rest.  |
-| `AO_MCP_CALL_TIMEOUT_MS` | `55000` | 1000 to 600000  | A call past this limit is stopped and tells the agent to check history before retrying with the same key. |
+| Variable                 | Default                                                                                                | Allowed          | Effect                                                                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------------------ | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AO_MCP`                 | enabled                                                                                                | `0` disables     | The server stays up, lists no tools and answers every call with the CLI route.                                                              |
+| `AO_MCP_BYTE_BUDGET`     | `16384`                                                                                                | 1024 to 1048576  | UTF-8 byte cap for each returned `stdout` and `stderr`; `truncated` and `omitted_bytes` report the rest.                                    |
+| `AO_MCP_OUTPUT_DIR`      | `$XDG_STATE_HOME/agent-orchestration/mcp-output`, else `~/.local/state/agent-orchestration/mcp-output` | an absolute path | Where full streams past the byte budget are stored. Files are content-addressed and never rewritten; delete the directory to reclaim space. |
+| `AO_MCP_CALL_TIMEOUT_MS` | `55000`                                                                                                | 1000 to 600000   | A call past this limit is stopped and tells the agent to check history before retrying with the same key.                                   |
 
 An invalid value stops startup with an `action:` line.
 
