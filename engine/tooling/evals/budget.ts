@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -23,6 +23,19 @@ export function budgetFile(env: NodeJS.ProcessEnv = process.env): string {
   return join(state, "agent-orchestration/evals/budget.json");
 }
 
+function validMonth(month: string): boolean {
+  const [year = "", number = "", extra] = month.split("-");
+  return (
+    extra === undefined &&
+    year.length === 4 &&
+    number.length === 2 &&
+    Number.isInteger(Number(year)) &&
+    Number(number) >= 1 &&
+    Number(number) <= 12 &&
+    !month.includes(" ")
+  );
+}
+
 function used(path: string, month: string): number {
   if (!existsSync(path)) return 0;
   try {
@@ -30,6 +43,7 @@ function used(path: string, month: string): number {
     if (
       !record(stored) ||
       typeof stored.month !== "string" ||
+      !validMonth(stored.month) ||
       !Number.isSafeInteger(stored.used) ||
       (stored.used as number) < 0
     )
@@ -49,7 +63,11 @@ export function reserve(path: string, trials: number, cap: number, now = new Dat
     );
   mkdirSync(dirname(path), { recursive: true });
   const staged = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(staged, JSON.stringify({ month, used: before + trials }), { flag: "wx" });
-  renameSync(staged, path);
+  try {
+    writeFileSync(staged, JSON.stringify({ month, used: before + trials }), { flag: "wx" });
+    renameSync(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+  }
   return before + trials;
 }

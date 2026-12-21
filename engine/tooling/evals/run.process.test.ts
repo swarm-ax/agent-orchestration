@@ -76,3 +76,16 @@ await test("a record with a malformed call or a missing binary is rejected with 
     (error: unknown) => action(error) && String(error).includes("could not start"),
   );
 });
+
+await test("records with a wrong field type are rejected instead of graded", async () => {
+  for (const body of [
+    '{calls:[{kind:"cli",argv:["orch","select"]}],files:{"plan.md":["done"]}}',
+    '{calls:[{kind:"cli",argv:["orch"]}],tokens:"bogus"}',
+    '{calls:[{kind:"cli"}]}',
+    '{calls:[{kind:"mcp",tool:"orch_query"}]}',
+  ])
+    await assert.rejects(
+      processAgent(script(`console.log(JSON.stringify(${body}))`), 5000)(request),
+      action,
+    );
+});
