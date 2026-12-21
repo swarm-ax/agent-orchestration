@@ -2,10 +2,20 @@
 
 import json
 import os
+from importlib.util import module_from_spec, spec_from_file_location
+from pathlib import Path
 import re
 import shlex
 import subprocess
 from urllib.parse import quote
+
+
+try:
+    import orch_landing_base as _landing_base
+except ModuleNotFoundError:
+    _base_spec = spec_from_file_location("orch_landing_base", Path(__file__).with_name("orch_landing_base.py"))
+    _landing_base = module_from_spec(_base_spec)
+    _base_spec.loader.exec_module(_landing_base)
 
 
 _TARGET = re.compile(r"([a-zA-Z0-9][a-zA-Z0-9.-]*)/([\w.-]+/[\w.-]+)#([1-9][0-9]*)", re.ASCII)
@@ -38,23 +48,72 @@ def _manual_check_route(host, slug, number, head):
 
 class PendingRequiredChecks(LandingRetry):
     def __init__(self, head, names):
+        self.head = head
+        self.names = list(names)
         super().__init__(f"wait for required checks on {head}, then rerun this command (pending: {', '.join(names)})")
 
 
-def check_adapter_pending(current):
+class FailedRequiredChecks(LandingRetry):
+    def __init__(self, head, names):
+        self.head = head
+        self.names = list(names)
+        super().__init__(f"required checks failed on {head} (failed: {', '.join(names)})")
+
+
+def adapter_required_checks(current):
     checks = current.get("checks")
     if not isinstance(checks, list):
-        return
-    names = set()
+        return [], []
+    pending, failed = set(), set()
     for check in checks:
         if isinstance(check, dict) and check.get("required") is True:
             name, status = check.get("name"), check.get("status")
             status = status.casefold() if isinstance(status, str) else None
-            if (status == "pending"
-                    and isinstance(name, str) and name.strip() and name.isprintable()):
-                names.add(name)
-    if names:
-        raise PendingRequiredChecks(current["head"], sorted(names))
+            if isinstance(name, str) and name.strip() and name.isprintable():
+                if status == "pending":
+                    pending.add(name)
+                elif status in ("failed", "failure", "error", "cancelled", "timed_out"):
+                    failed.add(name)
+    return sorted(pending), sorted(failed)
+
+
+def check_adapter_pending(current, *, regime="auto"):
+    pending, failed = adapter_required_checks(current)
+    if regime == "in-queue":
+        return pending
+    if regime == "before-enqueue" and failed:
+        raise FailedRequiredChecks(current["head"], failed)
+    if pending:
+        raise PendingRequiredChecks(current["head"], pending)
+    return []
+
+
+_PENDING_REJECT_RE = re.compile(
+    r"(?:required\s+status\s+check|status\s+check(?:s)?\s+(?:are|is)?\s*"
+    r"(?:expected|pending|in\s+progress|not\s+(?:yet\s+)?(?:complete|passed|met|satisfied))|"
+    r"checks?\s+(?:are|is)?\s*(?:pending|expected|in\s+progress)|"
+    r"expected\s+[\u2014-]\s+waiting\s+for\s+status|waiting\s+for\s+status)",
+    re.I,
+)
+_KNOWN_PENDING_REJECT_RE = re.compile(
+    r"(?:required|check|status|pending|expected|not\s+mergeable|cannot\s+be\s+enqueued|merge\s+queue)",
+    re.I,
+)
+
+
+def is_pending_checks_rejection(exc, *, known_pending=()):
+    """Return True iff a definite 4xx/GraphQL rejection indicates pending required checks."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        if not adapter_queue_rejected(exc):
+            return False
+        text = " ".join(part for part in (exc.stderr, exc.stdout) if isinstance(part, str))
+    elif isinstance(exc, ValueError):
+        text = str(exc)
+    else:
+        return False
+    if _PENDING_REJECT_RE.search(text):
+        return True
+    return bool(known_pending and _KNOWN_PENDING_REJECT_RE.search(text))
 
 
 def _forge_message(message, *, redact=None):
@@ -178,7 +237,7 @@ def _gh(host, *args):
     return data
 
 
-def github_landing(request, merge_method):
+def github_landing(request, merge_method, *, verify_base=None):
     operation = request["operation"]
     if operation not in ("read", "merge", "queue", "status"):
         raise ValueError("use read, merge, queue or status")
@@ -218,13 +277,15 @@ def github_landing(request, merge_method):
             if isinstance(pull.get("body"), str):
                 state["body"] = pull["body"]
             return state
-        if any(state[key] != request[field] for key, field in (
-                ("repo", "repo"), ("base", "expected_base"), ("base_ref", "expected_base_ref"),
-                ("head", "expected_head"))):
+        strict_fields = (("repo", "repo"), ("base_ref", "expected_base_ref"), ("head", "expected_head"))
+        if operation != "queue" or verify_base is None:
+            strict_fields = (*strict_fields, ("base", "expected_base"))
+        if any(state[key] != request[field] for key, field in strict_fields):
             raise LandingRetry("forge range changed before execution")
         if operation == "queue":
             step = "read the PR node ID"
-            return _enqueue(host, slug, number, request, pull["node_id"])
+            return _enqueue(host, slug, number, request, pull["node_id"],
+                            live_base=state["base"], verify_base=verify_base)
         raise ValueError("GitHub direct merge cannot condition on the target tip; use the repository merge queue "
                          "or rerun land-check with --adapter pointing to a target-conditional executable")
     except (OSError, UnicodeError, subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError, AttributeError) as exc:
@@ -237,9 +298,10 @@ def github_landing(request, merge_method):
         raise LandingRetry(f"GitHub merge pre-check failed ({step}): {_command_error(exc)}") from None
 
 
-def _enqueue(host, slug, number, request, node_id):
+def _enqueue(host, slug, number, request, node_id, *, live_base=None, verify_base=None):
+    policy_ref = request.get("expected_base_ref")
     try:
-        status = _github_status(host, slug, number, dict(request, admitted=False))
+        status = _github_status(host, slug, number, dict(request, admitted=False), policy_ref=policy_ref)
     except UnknownRequiredChecks as exc:
         command, guidance = _manual_check_route(host, slug, number, request["expected_head"])
         raise UnknownRequiredChecks(f"{exc}; {guidance}", command) from None
@@ -247,17 +309,31 @@ def _enqueue(host, slug, number, request, node_id):
         raise LandingRetry(f"GitHub enqueue pre-check failed (read required checks): {_command_error(exc)}") from None
     if status.get("range_changed"):
         raise LandingRetry("forge range changed before execution")
+    if verify_base is not None:
+        live_blob = status.get("policy_blob_oid") if status.get("policy_blob_present") else None
+        if status.get("policy_blob_present") and live_blob is None:
+            raise LandingRetry("target policy blob could not be verified before execution")
+        verify_base(live_base or request["expected_base"], live_blob)
     if status["status"] == "pending":
         return status.get("enqueued_at")
     if status["status"] == "merged":
         raise LandingRetry("GitHub already reports the PR merged")
     head = request["expected_head"]
-    if pending := status.get("pending_checks"):
+    regime = request.get("merge_queue_checks") or "auto"
+    pending = status.get("pending_checks") or []
+    failed = status.get("failed_checks") or []
+    if regime == "before-enqueue" and failed:
+        raise FailedRequiredChecks(head, failed)
+    if regime != "in-queue" and pending:
         raise PendingRequiredChecks(head, pending)
     try:
         data = _graphql(host, ENQUEUE, expose_errors=True, id=node_id, head=head)
         entry = data["enqueuePullRequest"]["mergeQueueEntry"]
-    except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+    except (ValueError, subprocess.CalledProcessError) as exc:
+        if is_pending_checks_rejection(exc, known_pending=pending):
+            raise PendingRequiredChecks(head, pending or ["required checks"]) from None
+        raise LandingRetry(f"GitHub enqueuePullRequest failed: {_command_error(exc)}") from None
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
         raise LandingRetry(f"GitHub enqueuePullRequest failed: {_command_error(exc)}") from None
     if not isinstance(entry, dict) or not entry.get("id"):
         raise LandingRetry("GitHub enqueuePullRequest returned no queue entry")
@@ -354,9 +430,14 @@ def github_queue(item, branch):
     return None
 
 
-def _status_snapshot(host, slug, number, cursor=None, *, include_checks=True):
+def _status_snapshot(host, slug, number, cursor=None, *, include_checks=True, policy_ref=None):
     owner, name = slug.split("/")
     cursor_parameter = ", $cursor:String" if include_checks else ""
+    blob_params = ", $orchExpr:String!, $agentsExpr:String!" if policy_ref else ""
+    blob_fields = (
+        "orchestrationBlob: object(expression:$orchExpr) { __typename oid }\n"
+        "            agentsBlob: object(expression:$agentsExpr) { __typename oid }"
+    ) if policy_ref else ""
     rollup = """
               commits(last:1) { nodes { commit { oid statusCheckRollup {
                 contexts(first:100, after:$cursor) { pageInfo { endCursor hasNextPage } nodes {
@@ -365,8 +446,9 @@ def _status_snapshot(host, slug, number, cursor=None, *, include_checks=True):
                 } }
               } } } }""" if include_checks else ""
     query = """
-        query($owner:String!, $name:String!, $number:Int!%s) {
+        query($owner:String!, $name:String!, $number:Int!%s%s) {
           repository(owner:$owner, name:$name) {
+            %s
             pullRequest(number:$number) {
               headRefOid baseRefName merged mergeCommit { oid } mergeQueueEntry { id enqueuedAt } mergeStateStatus
               %s
@@ -375,10 +457,20 @@ def _status_snapshot(host, slug, number, cursor=None, *, include_checks=True):
               }
             }
           }
-        }""" % (cursor_parameter, rollup)
-    data = _graphql(host, query, expose_errors=True, owner=owner, name=name, number=int(number),
-                    **({"cursor": cursor} if cursor else {}))
-    return data["repository"]["pullRequest"]
+        }""" % (cursor_parameter, blob_params, blob_fields, rollup)
+    extra = {}
+    if cursor:
+        extra["cursor"] = cursor
+    if policy_ref:
+        extra["orchExpr"] = f"{policy_ref}:.agents/orchestration.md"
+        extra["agentsExpr"] = f"{policy_ref}:AGENTS.md"
+    data = _graphql(host, query, expose_errors=True, owner=owner, name=name, number=int(number), **extra)
+    repo_data = data["repository"]
+    pull = repo_data["pullRequest"]
+    present, digest = _landing_base.policy_blob_oid_from_graphql(repo_data)
+    if present:
+        pull = dict(pull, _policy_blob_present=True, _policy_blob_oid=digest)
+    return pull
 
 
 def _check_contexts(pull):
@@ -390,16 +482,16 @@ def _check_contexts(pull):
     return rollup["contexts"] if rollup else {"nodes": []}
 
 
-def _github_status(host, slug, number, request, *, allow_status_fallback=False):
+def _github_status(host, slug, number, request, *, allow_status_fallback=False, policy_ref=None):
     def snapshot(cursor=None):
-        return _status_snapshot(host, slug, number, cursor)
+        return _status_snapshot(host, slug, number, cursor, policy_ref=policy_ref)
 
     try:
         return _queue_status(snapshot(), request, snapshot)
     except (ValueError, subprocess.CalledProcessError) as exc:
         if not allow_status_fallback:
             raise
-        pull = _status_snapshot(host, slug, number, include_checks=False)
+        pull = _status_snapshot(host, slug, number, include_checks=False, policy_ref=policy_ref)
         result = _queue_status(pull, request, snapshot)
         result["checks_error"] = _command_error(exc)
         if isinstance(exc, UnknownRequiredChecks):
@@ -408,14 +500,16 @@ def _github_status(host, slug, number, request, *, allow_status_fallback=False):
 
 
 def _queue_status(pull, request, next_page):
+    blob_meta = ({"policy_blob_present": True, "policy_blob_oid": pull.get("_policy_blob_oid")}
+                 if pull.get("_policy_blob_present") else {})
     if pull["headRefOid"] != request["expected_head"] or pull["baseRefName"] != request["expected_base_ref"]:
         if not request["admitted"]:
-            return {"status": "not admitted", "reason": "PR head or target changed", "range_changed": True}
-        return {"status": "removed", "reason": "PR head or target changed"}
+            return {"status": "not admitted", "reason": "PR head or target changed", "range_changed": True, **blob_meta}
+        return {"status": "removed", "reason": "PR head or target changed", **blob_meta}
     if pull["merged"]:
-        return {"status": "merged", "sha": pull["mergeCommit"]["oid"]}
+        return {"status": "merged", "sha": pull["mergeCommit"]["oid"], **blob_meta}
     if pull["mergeQueueEntry"]:
-        return {"status": "pending", "enqueued_at": pull["mergeQueueEntry"].get("enqueuedAt")}
+        return {"status": "pending", "enqueued_at": pull["mergeQueueEntry"].get("enqueuedAt"), **blob_meta}
     if not request["admitted"]:
         nodes, cursors = [], set()
         contexts = _check_contexts(pull)
@@ -430,18 +524,19 @@ def _queue_status(pull, request, next_page):
             cursors.add(cursor)
             other = next_page(cursor)
             if (other["headRefOid"], other["baseRefName"]) != (pull["headRefOid"], pull["baseRefName"]):
-                return {"status": "not admitted", "reason": "PR head or target changed", "range_changed": True}
+                return {"status": "not admitted", "reason": "PR head or target changed", "range_changed": True, **blob_meta}
             if other["merged"] or other["mergeQueueEntry"]:
                 return _queue_status(other, request, next_page)
             contexts = _check_contexts(other)
-        pending = [check["name"] for check in _normalize_checks(nodes)
-                   if check.get("required") and check["status"] == "pending"]
+        normalized = _normalize_checks(nodes)
+        pending = [check["name"] for check in normalized if check.get("required") and check["status"] == "pending"]
+        failed = [check["name"] for check in normalized if check.get("required") and check["status"] == "failed"]
         state = _forge_message(pull.get("mergeStateStatus")) or "unknown"
         return {"status": "not admitted", "reason": f"no queue entry (merge state {state})",
-                "pending_checks": pending}
+                "pending_checks": pending, "failed_checks": failed, **blob_meta}
     events = pull["timelineItems"]["nodes"]
     admitted = request.get("enqueued_at")
     reason = None
     if events and isinstance(admitted, str) and events[-1]["createdAt"] > admitted:
         reason = events[-1]["reason"]
-    return {"status": "removed", "reason": reason or "no queue entry and GitHub supplied no reason"}
+    return {"status": "removed", "reason": reason or "no queue entry and GitHub supplied no reason", **blob_meta}

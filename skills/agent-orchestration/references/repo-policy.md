@@ -18,6 +18,7 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 |---|---|---|
 | `Skill-version` | `>=X.Y.Z`, optional | Set to the first release that enforces a stricter requirement. An older or unavailable installed version holds `land-check`, `review-round`, and `dispatch-check`. Read-only commands such as `policy` and `scope` warn. Follow the update instruction in the diagnostic. |
 | `Merge-queue` | `on` or `off` | Omit for [adapter detection](#landing-adapter). Set `on` for a queue that tests the merged result or `off` for direct landing. |
+| `Merge-queue-checks` | `auto`, `before-enqueue`, or `in-queue` | Default `auto` (holds on pending required checks before admission). Set `in-queue` to submit immediately while required checks are pending and degrade to `checks-pending` on a forge 4xx rejection; set `before-enqueue` to require green checks before calling `enqueue`. |
 | `Merged-result check` | JSON array of command arguments | Default unset. Run the command in a temporary directory containing the merged tree when the target has moved. |
 | `Merged-result env` | JSON array of environment variable names | Defaults to `[]`. Pass additional caller variables to the merged-result command; list only values safe to expose to candidate code. |
 | `Models` | `;`-separated `<task-type> → family:<catalog family>`, optional trailing `(<note>)` | Supply a rated catalog family or record the model for research. |
@@ -51,7 +52,7 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 | `Priority` | JSON object with `enabled`, `default_reach`, `skill_reach`, and `thresholds` | Override [effective priority settings](improvement.md#friction-and-the-retro-loop). |
 | `Retro` | JSON object with `advise_on_land` and `advise_on_item_done` (booleans, default true), `max_groups_per_day` (positive integer), `reservation_hours` (positive integer, default 2), `min_gap_hours` (nonnegative integer), `bypass_severity` (`critical`, `high`, `medium`, `low`, `off`), `cap_exempt_severity` (`off`, `critical`, `high`), `hold_dedupe_minutes` (nonnegative integer, default 60, zero disables cross-second dedupe), `gate_manual_clear_ratio` (0–1), and `gate_min_resolved` (positive integer), all optional | Configure [retro eligibility and the dispatch cap](improvement.md#friction-and-the-retro-loop) and [gate friction](improvement.md#gate-friction). |
 
-**Adopt**: update agent-orchestration to v0.82.0 or later before adding `Merge-queue`, `Merged-result check`, or `Merged-result env`. Older installations reject these keys and hold receipt-backed landings.
+**Adopt**: update agent-orchestration to v0.82.0 or later before adding `Merge-queue`, `Merged-result check`, or `Merged-result env`, and update before adding `Merge-queue-checks` (set `Skill-version` when strict enforcement is required). Older installations reject unrecognized top-level keys on receipt-backed landings.
 
 ### Repository path globs
 
@@ -127,8 +128,10 @@ effective fetch URL matches that repository. A fork checkout can use its upstrea
 Supply current discovery with `--available`. Use the PR ref for attestation attempt logs.
 `scope` and `review-round` can use a forge-confirmed linked issue for the same reviewed range.
 
-Fetch the live target tip and PR head. Preflight reads policy and ledger identity from the base
-tip's `.agents/orchestration.md` or `AGENTS.md` Orchestration section. Follow the final
+Fetch the live target tip and PR head; live adapters auto-fetch missing base or head SHAs
+read-only while keeping local refs intact. Preflight reads policy and ledger identity from the
+base tip's `.agents/orchestration.md` or `AGENTS.md` Orchestration section. Add `--wait-checks`
+with `--operation merge` for bounded polling while required checks finish. Follow the final
 `held: …; action: …` line for recovery. Reuse the one-call command to check a queued PR.
 *Done when*: the decision is `merged`, or a hold gives the next command.
 
@@ -220,13 +223,15 @@ or times out. A process that detaches between snapshots can escape detection.
   once per run or the adapter's optional `merge_queue` boolean. A failed GitHub queue
   lookup holds one-call landing. Use `required` to require confirmation or `off` to disable
   detection and explicit admission.
-  With a queue, `--operation merge` submits the reviewed head through `queue`. The target
-  tip may advance while the review range, evidence and policy stay current. A configured
-  `Merged-result check` still runs on a moved target. Keep merge-time gates on the forge.
-  A pending check marked `required: true` by the adapter holds admission. Follow the
-  printed command. GitHub receipt status identifies pending required checks, the merge
-  state, or a removal reason when available. Without a live adapter, use the target's
-  `Land` process to verify the receipt before admission.
+  With a queue and no `Merged-result check`, `--operation merge` submits the reviewed head
+  through `queue` and keeps receipts and in-flight admission valid across fast-forward target
+  advances (`M1 -> M2`) when `head`, `base_ref`, `linked_issues`, `merge-base(M2, head)`, and
+  the committed policy blobs (`.agents/orchestration.md` and `AGENTS.md`) stay unchanged. Policy
+  blob edits, force-pushes, merge-base shifts, or a configured `Merged-result check` fail closed.
+  Keep merge-time gates on the forge. Configure `Merge-queue-checks` ([typed fields](#typed-fields)) to
+  control admission when required checks are pending. GitHub receipt status identifies pending
+  required checks, the merge state, or a removal reason when available. Without a live adapter,
+  use the target's `Land` process to verify the receipt before admission.
 - **Attestation input**: supply JSON with `target` (the canonical item the signal came from),
   `head` (the full SHA it attests to), `signal`, `run_id`, `provider`, `model`, and `posted_by`
   (`reviewer` or `orchestrator`). Supply `author_run_id` for a reviewer post or `report` for a relay.

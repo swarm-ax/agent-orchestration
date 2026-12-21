@@ -58,6 +58,7 @@ _harness_offers = _compat["_harness_offers"]
 _ledger = _compat["_ledger"]
 _refs = _sibling_module("orch_gate_identity_refs")
 _ledger._refs = _refs
+_ledger._snapshot = _sibling_module("orch_ledger_snapshot")
 _ledger._repair = lambda: _sibling_module("orch_ledger_repair")
 _ledger._store_factory = lambda path, options: _sibling_module("orch_store").JsonlStore(_ledger, path, options)
 _print_assets_choice_errors = _compat["_print_assets_choice_errors"]

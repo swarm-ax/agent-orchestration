@@ -225,7 +225,8 @@ def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, dis
     return ReviewBase(base, merge_base, target_tip, on_target)
 
 
-def _landing_forge_call(core, a, operation, current=None, *, attestation=None, recover_queue=False):
+def _landing_forge_call(core, a, operation, current=None, *, attestation=None, recover_queue=False,
+                        verify_base=None, merge_queue_checks=None, pending_checks=()):
     request = {"operation": operation, "target": a.target}
     if attestation is not None:
         request["attestation"] = attestation
@@ -243,10 +244,12 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
             request["one_call"] = True
             if operation == "read" and (vars(a).get("_observed_landing") or (None,))[0] == "merged":
                 request["merged"] = True
+        if operation == "queue" and merge_queue_checks:
+            request["merge_queue_checks"] = merge_queue_checks
         if operation == "status":
             request["admitted"] = current["decision"] == "queued"
             request["enqueued_at"] = current.get("enqueued_at")
-        current = module.github_landing(request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD)
+        current = module.github_landing(request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD, verify_base=verify_base)
     else:
         try:
             result = subprocess.run(
@@ -257,6 +260,10 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if operation in ("queue", "merge"):
                 module = core._sibling_module("orch_landing")
+                if operation == "queue" and module.is_pending_checks_rejection(exc, known_pending=pending_checks):
+                    raise module.PendingRequiredChecks(
+                        current["head"], list(pending_checks) or ["required checks"],
+                    ) from None
                 error = module.LandingRetry
                 if recover_queue and not module.adapter_queue_rejected(exc):
                     error = module.QueueOutcomeUnknown
@@ -390,9 +397,12 @@ def _prepare_landing(core, a, repo_dir):
         raise ValueError(f"forge range changed since approval; run {retry}")
     coordinates = dict(repo=item.repo, target=item.ref, base_tip=current["base"],
                        base_ref=current["base_ref"], head=current["head"], ref=item.ref, risk=a.risk)
-    if saved is not None and any(saved.get(key) != value for key, value in coordinates.items()
-                                 if key != "base_tip" or saved.get("decision") != "queued"):
-        raise ValueError("receipt does not match the forge range or item; rerun " + _fresh_receipt(core, a))
+    landing_base = core._sibling_module("orch_landing_base")
+    a._auto_fetched_commits = landing_base.ensure_commits_local(
+        core, repo_dir, item, (current["base"], current["head"]), pr_head=current["head"], adapter=a.adapter,
+    )
+    if saved is not None:
+        landing_base.check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved, _fresh_receipt(core, a))
     base = resolve_review_base(core, repo_dir, current["head"], target_tip=current["base"]).base
     if not base:
         if one_call:
@@ -422,14 +432,19 @@ def _landing_retry(core, a, exc):
 
 
 def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence, action, adapter_attestation, gate):
-    _, current, coordinates, saved = prepared
+    item, current, coordinates, saved = prepared
     use_queue = inputs.get("enqueue") is True
     if _one_call(a):
         return core._sibling_module("orch_landing_once")._execute_one_call(
-            core, a, current, use_queue, adapter_attestation, gate,
+            core, a, current, use_queue, adapter_attestation, gate, inputs=inputs,
         )
+    repo_dir = core._default_repo_dir(a.repo or ".")
+    landing_base = core._sibling_module("orch_landing_base")
+    policy_blob = landing_base.policy_blob_oid_local(core, repo_dir, current["base"])
     decision: LandingDecision = dict(version=1, decision="land", **coordinates, base=a.base, ledger_repo=repo,
                                      policy=core._landing_fingerprint(inputs), evidence=core._landing_fingerprint(evidence))
+    if policy_blob:
+        decision["policy_blob_oid"] = policy_blob
     if waived := evidence.get("waived_verification"):
         decision["waived_verification"] = waived
     if use_queue:
@@ -454,42 +469,25 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
                 next_step = f"pass the receipt to land-check --receipt FILE --operation {operation}"
             final_action = next_step + suffix
         else:
-            if use_queue and saved["decision"] == "queued":
-                saved = dict(saved, base_tip=current["base"])
+            raw_saved = saved
+            merged_check = inputs.get("merged_result_check")
+            saved = landing_base.align_saved_receipt(
+                core, a, repo_dir, item, current, saved,
+                use_queue=use_queue, merged_check=merged_check, policy_blob=policy_blob, fresh_receipt=_fresh_receipt(core, a),
+            )
             if saved["decision"] == "queued":
                 if not use_queue or a.operation != "merge" or a.adapter == "github":
                     raise ValueError("already queued; run " + _status_command(core, a))
                 decision["decision"] = "queued"
             if saved != decision:
                 raise ValueError("receipt does not match current policy or evidence; rerun " + _fresh_receipt(core, a))
-            status = adapter_attestation and adapter_attestation.get("signal", "").startswith("status:review/cross-family/")
-            live = _landing_forge_call(core, a, "read", attestation=None if status else adapter_attestation)
-            if not _same_forge_range(live, current):
-                raise ValueError("forge range changed before execution; rerun " + _fresh_receipt(core, a))
-            core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
-            core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
-                core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
+            final_action = landing_base.execute_queue_or_merge(
+                core, a, repo_dir, item, current, raw_saved, decision, inputs, adapter_attestation, gate,
+                use_queue=use_queue, policy_blob=policy_blob, status_command=_status_command(core, a),
+                fresh_receipt=_fresh_receipt(core, a), suffix=suffix,
             )
-            if saved["decision"] == "queued":
-                gate.passed()
-                core._action("receipt confirms queued; check current status with " + _status_command(core, a) + suffix)
+            if final_action is None:
                 return 0
-            operation = "queue" if use_queue else a.operation
-            if use_queue:
-                queue_receipt = core._sibling_module("orch_landing_queue_receipt")
-                print("status: " + _status_command(core, a))
-                if a.adapter == "github":
-                    queue_receipt.queue_with_github(core, a, current, live, decision, adapter_attestation, inputs["land"])
-                    final_action = "queued; run the status command above" + suffix
-                else:
-                    final_action = queue_receipt.queue_with_executable(
-                        core, a, current, live, saved, decision, adapter_attestation,
-                    ) + suffix
-            else:
-                _landing_forge_call(core, a, operation, current, attestation=adapter_attestation)
-                final_action = ("queued" if operation == "queue" else "merged") + suffix
-                if operation == "merge":
-                    final_action += core._sibling_module("orch_worktrees").landing_advice(core, a, current["head"])
     except OSError:
         gate.inputs = None
         return gate.hold("receipt-unwritable", "hold landing; make the landing receipt path writable")
