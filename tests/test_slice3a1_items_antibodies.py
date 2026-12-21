@@ -185,6 +185,21 @@ class CompilePayloadAntibodyWiringTests(unittest.TestCase):
                 self.assertNotIn("antibodies", payload)
                 self.assertNotIn("nowMs", payload)
 
+    def test_skips_invalid_utf8_and_overflowing_counts(self):
+        good = json.dumps({
+            "event": "review-round",
+            "repo": "demo",
+            "ref": "PR-9",
+            "ts": "2026-12-09T00:00:00Z",
+            "paths": ["src/app.py"],
+            "finding_classes": {"security": 10**400, "hang": 2},
+        }).encode("utf-8")
+        self.ledger.write_bytes(b"\xff\xfeinvalid\n" + good + b"\n")
+        payload = self._compile(["src/app.py"])
+        self.assertEqual(len(payload["antibodies"]), 1)
+        self.assertEqual(payload["antibodies"][0]["invariant"], "Avoid hang regression (from PR-9)")
+        self.assertEqual(payload["antibodies"][0]["weight"], 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

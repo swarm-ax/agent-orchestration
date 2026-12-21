@@ -50,47 +50,51 @@ def recent_path_antibodies(core, ledger_path, repo, *, aliases=None, now_ms=None
         return []
     if not ledger_path or not repo or not isinstance(limit, int) or limit <= 0:
         return []
+    items = deque(maxlen=limit)
     try:
         alias_map = aliases or {}
         names = {core._alias_repo(repo, alias_map)}
-        stream = open(os.path.expanduser(str(ledger_path)), encoding="utf-8")
+        with open(os.path.expanduser(str(ledger_path)), encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or row.get("event") != "review-round":
+                    continue
+                if not core._repo_identity.matches_row(core, row, names, alias_map):
+                    continue
+                classes = row.get("finding_classes")
+                raw_paths = row.get("paths")
+                if not isinstance(classes, dict) or not isinstance(raw_paths, list) or not raw_paths:
+                    continue
+                recorded_at_ms = _parse_iso_ms(row.get("ts"))
+                if recorded_at_ms is None:
+                    continue
+                paths = [norm for raw in raw_paths if (norm := _normalized_antibody_path(raw))]
+                if not paths:
+                    continue
+                ref = row.get("ref") if isinstance(row.get("ref"), str) and row.get("ref").strip() else "review"
+                for cls in _ANTIBODY_BLOCKING_CLASSES:
+                    count = classes.get(cls)
+                    if isinstance(count, bool) or not isinstance(count, (int, float)):
+                        continue
+                    try:
+                        weight = float(count)
+                    except OverflowError:
+                        continue
+                    if not math.isfinite(weight) or weight <= 0:
+                        continue
+                    invariant = f"Avoid {cls} regression (from {ref})"
+                    for path in paths:
+                        items.append({
+                            "path": path,
+                            "invariant": invariant,
+                            "weight": weight,
+                            "recordedAtMs": recorded_at_ms,
+                        })
     except (OSError, UnicodeError, TypeError):
         return []
-    items = deque(maxlen=limit)
-    with stream:
-        for line in stream:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(row, dict) or row.get("event") != "review-round":
-                continue
-            if not core._repo_identity.matches_row(core, row, names, alias_map):
-                continue
-            classes = row.get("finding_classes")
-            raw_paths = row.get("paths")
-            if not isinstance(classes, dict) or not isinstance(raw_paths, list) or not raw_paths:
-                continue
-            recorded_at_ms = _parse_iso_ms(row.get("ts"))
-            if recorded_at_ms is None:
-                continue
-            paths = [norm for raw in raw_paths if (norm := _normalized_antibody_path(raw))]
-            if not paths:
-                continue
-            ref = row.get("ref") if isinstance(row.get("ref"), str) and row.get("ref").strip() else "review"
-            for cls in _ANTIBODY_BLOCKING_CLASSES:
-                count = classes.get(cls)
-                if isinstance(count, bool) or not isinstance(count, (int, float)) or not math.isfinite(count) or count <= 0:
-                    continue
-                invariant = f"Avoid {cls} regression (from {ref})"
-                weight = float(count)
-                for path in paths:
-                    items.append({
-                        "path": path,
-                        "invariant": invariant,
-                        "weight": weight,
-                        "recordedAtMs": recorded_at_ms,
-                    })
     return list(items)
 
 
