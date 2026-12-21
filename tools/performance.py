@@ -772,13 +772,14 @@ if __name__ == "__main__":
         ledger_benchmark(sys.argv[2], sys.argv[3])
         sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--record-weights-from-ci":
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("ci_weights", Path(__file__).with_name("ci_weights.py"))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        module = _load_sibling("ci_weights")
+        weights_path = Path(__file__).with_name("suite-weights.json")
         try:
-            count = module.refresh(sys.argv[2], Path(__file__).with_name("suite-weights.json"),
-                            lambda: (case.id() for case in test_cases(unittest.defaultTestLoader.discover("tests"))))
+            count = module.refresh(
+                sys.argv[2], weights_path,
+                lambda: (case.id() for case in test_cases(unittest.defaultTestLoader.discover("tests"))),
+                previous=suite_weights.partition_weights(weights_path),
+            )
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
             sys.exit(f"error: cannot refresh weights: {exc}")
         print(f"recorded {count} CI test weights; review tools/suite-weights.json")

@@ -1,6 +1,7 @@
 """CI timing log refresh validates coverage before replacing weights."""
 import io
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,10 +26,10 @@ class CITimings(unittest.TestCase):
     def test_log_parses_each_shard_and_rejects_duplicates(self):
         from tools import performance
 
-        self.assertEqual(ci_weights.parse_log('unit 1 suite-weights-json: {"a":1}\nunit 2 suite-weights-json: {"b":2}\n'),
-                         {'a': 1, 'b': 2})
+        self.assertEqual(ci_weights.parse_shards('unit 1 suite-weights-json: {"a":1}\nunit 2 suite-weights-json: {"b":2}\n'),
+                         [{'a': 1}, {'b': 2}])
         with self.assertRaisesRegex(ValueError, 'duplicate'):
-            ci_weights.parse_log('suite-weights-json: {"a":1}\nsuite-weights-json: {"a":2}')
+            ci_weights.parse_shards('suite-weights-json: {"a":1}\nsuite-weights-json: {"a":2}')
         with tempfile.TemporaryDirectory() as tmp:
             weights = Path(tmp) / 'tools/suite-weights.json'
             weights.parent.mkdir()
@@ -46,6 +47,56 @@ class CITimings(unittest.TestCase):
             self.assertEqual(performance.report_suite(tmp, 90, lambda _: None, lambda _: result), 0)
             weights.unlink()
             self.assertEqual(performance.report_suite(tmp, 90, lambda _: None, lambda _: result), 0)
+
+    def test_normalization_preserves_relative_predicted_load(self):
+        previous = {f"{group}{i}": cost for group, cost in (("a", 10), ("b", 20), ("c", 10))
+                    for i in range(10)}
+        shards = [{f"{group}{i}": cost for i in range(10)}
+                  for group, cost in (("a", 15), ("b", 20), ("c", 8))]
+        shards[0]["new"] = 3
+        shards.append({"uncalibrated": 12, "zero": 0})
+        weights = ci_weights.normalize_shards(shards, previous)
+        self.assertEqual(weights["b0"], 20)
+        self.assertAlmostEqual(weights["b0"], 2 * weights["a0"])
+        self.assertAlmostEqual(weights["a0"], weights["c0"])
+        self.assertAlmostEqual(weights["new"], weights["a0"] / 5)
+        self.assertEqual(weights["uncalibrated"], 12)
+        self.assertEqual(weights["zero"], 0)
+
+    def test_normalization_limits_outliers_and_needs_comparable_shards(self):
+        shards = [{f"{group}{i}": cost for i in range(10)}
+                  for group, cost in (("a", 1), ("b", 10), ("c", 10))]
+        raw = {name: cost for shard in shards for name, cost in shard.items()}
+        weights = ci_weights.normalize_shards(shards, dict.fromkeys(raw, 10))
+        self.assertAlmostEqual(weights["a0"] / weights["b0"], 0.155)
+        self.assertAlmostEqual(weights["a0"], 1.55)
+        for previous in ({}, shards[0]):
+            self.assertEqual(ci_weights.normalize_shards(shards, previous), raw)
+
+    def test_isolated_cpu_growth_and_eight_test_shards_keep_measured_weights(self):
+        baseline = [{f"{group}{i}": 5.0 for i in range(count)}
+                    for group, count in (("a", 10), ("b", 10), ("c", 10), ("small", 8))]
+        previous = {name: cost for shard in baseline for name, cost in shard.items()}
+        shards = [dict(shard) for shard in baseline]
+        shards[0]["a0"] *= 2
+        shards[-1] = dict.fromkeys(shards[-1], 90.3 / 8)
+        raw = {name: cost for shard in shards for name, cost in shard.items()}
+        self.assertEqual(ci_weights.normalize_shards(shards, previous), raw)
+        self.assertEqual(ci_weights.normalize_shards(shards, {}), raw)
+
+    def test_fast_vm_does_not_reduce_normal_shard_cpu(self):
+        baseline = [{f"{group}{i}": 8.98 for i in range(10)} for group in ("normal", "peer", "fast")]
+        previous = {name: cost for shard in baseline for name, cost in shard.items()}
+        normal, peer, fast = [dict(shard) for shard in baseline]
+        normal["normal0"] = 9.48
+        fast = {name: cost * 0.8 for name, cost in fast.items()}
+
+        weights = ci_weights.normalize_shards([normal, peer, fast], previous)
+
+        self.assertGreaterEqual(weights["normal0"], 9.48)
+        self.assertGreaterEqual(math.fsum(weights[name] for name in normal), 90.30)
+        self.assertEqual({name: weights[name] for name in peer}, peer)
+        self.assertAlmostEqual(weights["fast0"], 8.98)
 
     def test_refresh_is_atomic_when_run_has_missing_or_extra_tests(self):
         with tempfile.TemporaryDirectory() as tmp:

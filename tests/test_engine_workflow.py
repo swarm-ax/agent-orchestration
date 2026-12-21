@@ -2,6 +2,7 @@
 
 import ast
 from fnmatch import fnmatchcase
+import json
 from pathlib import Path
 import re
 import shlex
@@ -14,7 +15,32 @@ SCRIPTS = Path("skills/agent-orchestration/scripts")
 
 
 def local_imports(path):
-    tree = ast.parse((ROOT / path).read_text())
+    return python_imports(path, ast.parse((ROOT / path).read_text()))
+
+
+def command_handler_modules(tree, call):
+    """Resolve orch_core's dispatcher through its literal command table."""
+    for function in tree.body:
+        if not isinstance(function, ast.FunctionDef) or function.name != "_run_command_body":
+            continue
+        nodes = list(ast.walk(function))
+        if call not in nodes:
+            continue
+        assignments = {node for node in nodes if isinstance(node, ast.Name) and node.id == "module"
+                       and isinstance(node.ctx, ast.Store)}
+        template = ast.parse('module, separator, handler = _COMMAND_HANDLERS[a.cmd].rpartition(".")').body[0]
+        if len(assignments) != 1 or not any(ast.dump(node) == ast.dump(template) for node in nodes):
+            break
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and ast.dump(node.targets[0]) == ast.dump(ast.Name(
+                id="_COMMAND_HANDLERS", ctx=ast.Store(),
+            )):
+                return {module for value in ast.literal_eval(node.value).values()
+                        if (module := value.rpartition(".")[0])}
+    raise AssertionError("Cannot resolve orch_core.py command handler modules")
+
+
+def python_imports(path, tree):
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
@@ -23,16 +49,28 @@ def local_imports(path):
             if node.level:
                 package = ".".join((*path.parts[:-node.level], package)).rstrip(".")
             names = [package, *(f"{package}.{alias.name}" for alias in node.names)]
-        elif isinstance(node, ast.Call) and path.parts[0] in ("engine", "tests"):
+        elif isinstance(node, ast.Call):
             loader = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-            if loader == "_sibling_module":
-                yield SCRIPTS / (ast.literal_eval(node.args[0]) + ".py")
-            if loader not in ("import_module", "__import__"):
+            if loader not in ("_sibling_module", "import_module", "__import__"):
                 continue
-            names = [ast.literal_eval(node.args[0])]
+            argument = node.args[0] if node.args else None
+            if isinstance(argument, ast.Constant) and isinstance(argument.value, str):
+                names = [argument.value]
+            elif (path == SCRIPTS / "orch_core.py" and loader == "_sibling_module"
+                  and isinstance(argument, ast.Name) and argument.id == "module"):
+                names = command_handler_modules(tree, node)
+            else:
+                raise AssertionError(f"{path}:{node.lineno}: {loader} requires a literal module name")
+            if loader == "_sibling_module":
+                yield from (SCRIPTS / f"{name}.py" for name in names)
+                continue
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             if node.value.endswith(".py") and node.value.split("/")[-1].startswith("orch"):
                 yield SCRIPTS / node.value.split("/")[-1]
+            if re.fullmatch(r"orch_\w+", node.value):
+                sibling = SCRIPTS / f"{node.value}.py"
+                if (ROOT / sibling).is_file():
+                    yield sibling
             continue
         else:
             continue
@@ -163,12 +201,18 @@ call("launch ./engine/src/config.ts")
 
 
 class SuitePaths(unittest.TestCase):
-    def check_suite(self, workflow, roots, required):
+    def test_computed_imports_in_scripts_fail_closed(self):
+        for loader in ("_sibling_module", "import_module"):
+            with self.subTest(loader=loader), self.assertRaisesRegex(AssertionError, "requires a literal module name"):
+                tree = ast.parse(f'{loader}("orch_" + "slice_resolver")')
+                list(python_imports(SCRIPTS / "orch_core.py", tree))
+
+    def check_suite(self, workflow, roots, required, *, extra_commands=(), narrow_scripts=False):
         commands = (ROOT / workflow).read_text().replace("\\\n", " ")
         diff = commands.split("HEAD --", 1)[1].splitlines()[0]
         patterns = shlex.split(diff)
         pending = set()
-        for line in commands.splitlines():
+        for line in [*commands.splitlines(), *extra_commands]:
             if "python3 " not in line:
                 continue
             args = shlex.split(line.split("python3 ", 1)[1])
@@ -201,7 +245,13 @@ class SuitePaths(unittest.TestCase):
             fnmatchcase(str(path), pattern + "*" if pattern.endswith("/") else pattern)
             for pattern in patterns
         )}
-        missing.update(({f"{SCRIPTS}/"} | required) - set(patterns))
+        missing.update(required - set(patterns))
+        if narrow_scripts:
+            script_paths = {str(path) for path in paths if path.parent == SCRIPTS}
+            script_patterns = {pattern for pattern in patterns if pattern.startswith(f"{SCRIPTS}/")}
+            self.assertEqual(script_patterns, script_paths)
+        else:
+            self.assertIn(f"{SCRIPTS}/", patterns)
         self.assertFalse(missing, sorted(missing))
 
     def test_native_dependencies(self):
@@ -209,6 +259,17 @@ class SuitePaths(unittest.TestCase):
             Path(".github/workflows/native-engine.yml"),
             {"engine/tooling/bridge_checks.py", "tests/test_engine_oracle.py"},
             {"engine/", "tests/fixtures/", "skills/agent-orchestration/SKILL.md"},
+            narrow_scripts=True,
+        )
+
+    def test_typescript_dependencies(self):
+        package = json.loads((ROOT / "engine/package.json").read_text())
+        self.check_suite(
+            Path(".github/workflows/typescript.yml"),
+            {"tests/test_projection_vectors.py", "tests/test_projection_recovery.py"},
+            {"engine/", "tests/fixtures/"},
+            extra_commands=package["scripts"]["test"].split("&&"),
+            narrow_scripts=True,
         )
 
     def test_concurrency_dependencies(self):
