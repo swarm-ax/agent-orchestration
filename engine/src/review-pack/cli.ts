@@ -42,7 +42,8 @@ type RunOptions = {
 const control = pythonRegex("[\\x00-\\x1f\\x7f]");
 const spaceOrControl = pythonRegex("[\\s\\x00-\\x1f\\x7f]");
 const suffixSeparator = pythonRegex("[,|]");
-const layerName = pythonRegex("^[A-Za-z][A-Za-z0-9_-]*$");
+// `\Z`, not `$`: Python `$` also matches before a trailing newline.
+const layerName = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 const shown = (value: string) => ` (got ${JSON.stringify(value)})`;
 
 function generatedGlob(value: string): string {

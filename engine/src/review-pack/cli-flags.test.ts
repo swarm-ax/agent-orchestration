@@ -173,6 +173,7 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
     ["--concurrency-layers", "cache= , ", pythonRegex(String.raw`--concurrency-layers expects`)],
     ["--concurrency-layers", "9cache=ttl", pythonRegex(String.raw`--concurrency-layers expects`)],
     ["--concurrency-layers", "ca che=ttl", pythonRegex(String.raw`--concurrency-layers expects`)],
+    ["--concurrency-layers", "cache\n=ttl", pythonRegex(String.raw`--concurrency-layers expects`)],
     [
       "--concurrency-layers",
       "cache=tt\u0007l",

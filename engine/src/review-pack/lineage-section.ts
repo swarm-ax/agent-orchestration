@@ -54,7 +54,7 @@ const nonProdPath = pythonRegex(
   String.raw`(?:^|/)(?:docs?|tests?|__tests__|specs?)(?:/|$)|(?:^|/)test_[^/]*\.py$|(?:_test|\.(?:test|spec))\.[^/]+$|\.(?:md|rst|txt)$`,
   "i",
 );
-const digits = pythonRegex("^[0-9]+$");
+const digits = pythonRegex(String.raw`^[0-9]+\Z`);
 const gitTimeoutMs = 10_000;
 // Same switches as orch_review_lineage.is_degraded().
 const degradedModes = [
