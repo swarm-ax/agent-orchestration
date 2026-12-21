@@ -13,7 +13,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
-import { planLookupCommand, readPlanTable } from "./ctx-cli-plan.ts";
+import { planLookupCommand, planReadyCommand, readPlanTable } from "./ctx-cli-plan.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import {
   assertAbsolutePosixPath,
@@ -70,6 +70,11 @@ const commandFields = {
   "plan-lookup": {
     file: { flag: "--file", type: "string", required: true },
     ref: { flag: "--ref", type: "string", required: true },
+    json,
+  },
+  "plan-ready": {
+    file: { flag: "--file", type: "string", required: true },
+    statePrefixesJson: { flag: "--state-prefixes-json", type: "string" },
     json,
   },
   schema: {
@@ -271,6 +276,12 @@ function commandHelp(schema: CommandSchema): string {
       "\nReference-style and bracketed shortcut links in PR / issue cells are ignored; use bare refs like owner/repo#42 or inline GitHub URLs."
     );
   }
+  if (schema.name === "plan-ready") {
+    return (
+      usage(schema) +
+      "\nPass the data of orch.py item <plan> ready --json (or its state_prefixes map) to match configured state prefixes; the defaults are Python's."
+    );
+  }
   return usage(schema);
 }
 
@@ -310,6 +321,8 @@ export async function runCtxCli(group: "ctx" | "plan" | "schema", args: string[]
       console.log(values.json === true ? canonicalJson(result) : JSON.stringify(result, null, 2));
     } else if (name === "plan-lookup") {
       process.stdout.write(await planLookupCommand(values));
+    } else if (name === "plan-ready") {
+      process.stdout.write(await planReadyCommand(values));
     } else if (operand !== undefined) {
       if (group === "schema") console.log(schemaOutput(operand, values, now));
       else process.stdout.write(await planCommand(name as Command, operand, values));

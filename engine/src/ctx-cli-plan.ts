@@ -34,14 +34,10 @@ export async function readPlanTable(
   };
 }
 
-export async function planLookupCommand(options: Options): Promise<string> {
+async function readCheckedPlan(options: Options) {
   const file = assertNonEmptyText(
     typeof options.file === "string" ? options.file : undefined,
     "--file (required)",
-  );
-  const ref = assertNonEmptyText(
-    typeof options.ref === "string" ? options.ref : undefined,
-    "--ref (required)",
   );
   assertWellFormedNoNul(file, "--file");
   if (!file.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
@@ -53,8 +49,6 @@ export async function planLookupCommand(options: Options): Promise<string> {
   const {
     blankIndentedHeadings,
     decodeCellNoBom,
-    extractPlanRepo,
-    lookupByRef,
     validateItemMarkersNoBom,
     validateSingleCurrentState,
   } = await import("./plan-catalog/queries.ts");
@@ -81,6 +75,16 @@ export async function planLookupCommand(options: Options): Promise<string> {
       }
     }
   }
+  return { path, text, order, state };
+}
+
+export async function planLookupCommand(options: Options): Promise<string> {
+  const ref = assertNonEmptyText(
+    typeof options.ref === "string" ? options.ref : undefined,
+    "--ref (required)",
+  );
+  const { path, text, order, state } = await readCheckedPlan(options);
+  const { extractPlanRepo, lookupByRef } = await import("./plan-catalog/queries.ts");
   const res = lookupByRef(state, ref, order, extractPlanRepo(text));
   const matches = res.matches.map(({ id, state: s, title, prIssue, matchedRef }) => ({
     id,
@@ -96,4 +100,19 @@ export async function planLookupCommand(options: Options): Promise<string> {
   }
   if (matches.length === 0) return `lookup: 0 matches for ${ref}\n`;
   return matches.map((m) => `${m.id} [${m.state}] ${m.title} (${m.prIssue})`).join("\n") + "\n";
+}
+
+export async function planReadyCommand(options: Options): Promise<string> {
+  const { path, order, state } = await readCheckedPlan(options);
+  const { parseStatePrefixes } = await import("./plan-catalog/states.ts");
+  const { readyItems } = await import("./plan-catalog/ready.ts");
+  const json = options["state-prefixes-json"];
+  const ready = readyItems(
+    state,
+    order,
+    parseStatePrefixes(typeof json === "string" ? json : undefined),
+  );
+  if (options.json === true) return canonicalJson({ file: path, ready }) + "\n";
+  if (ready.length === 0) return "ready: 0 items\n";
+  return ready.map((r) => `${r.id} (height ${r.height}) ${r.title}`).join("\n") + "\n";
 }

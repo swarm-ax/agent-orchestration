@@ -246,13 +246,9 @@ void test("plan lookup preserves U+FEFF, malformed markers, second tables, and s
     ].join("\n"),
     "utf8",
   );
-  const twoParsed = JSON.parse(
-    output("plan", "lookup", "--file", twoTablePlan, "--ref", "acme/alpha#42", "--json"),
-  ) as { matches: Array<{ id: string }> };
-  assert.deepEqual(
-    twoParsed.matches.map((m) => m.id),
-    ["a"],
-  );
+  const twoTables = run("plan", "lookup", "--file", twoTablePlan, "--ref", "acme/alpha#42");
+  assert.equal(twoTables.status, 1);
+  assert.match(twoTables.stderr, pythonRegex("multiple Items tables"));
 
   const badUtf8 = join(root, "bad.md");
   writeFileSync(

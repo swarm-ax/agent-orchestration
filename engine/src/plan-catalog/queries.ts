@@ -111,38 +111,19 @@ function scanRepoValues(scan: readonly string[]): string[] {
   return values;
 }
 
+/** Python only sees headings at column 0; keep parseTable's heading checks from matching indented ones. */
 export function blankIndentedHeadings(text: string): string {
   const vis = visibleLines(text);
-  let state: "before" | "in" | "table" | "done" = "before";
   return text
     .split("\n")
-    .map((line, i) => {
-      const v = vis[i] ?? "";
-      if (v === "" || state === "done") return line;
-      const trimmed = v.trimStart();
-      if (state === "before") {
-        if (v.length - trimmed.length <= 3 && currentRe.test(trimmed)) state = "in";
-        return line;
-      }
-      if (trimmed.startsWith("|")) {
-        state = "table";
-        return line;
-      }
-      if (state === "table") {
-        state = "done";
-        return line;
-      }
-      if (sectionRe.test(v)) {
-        state = "before";
-        return line;
-      }
-      return indentedHeadingRe.test(line)
-        ? line.replace(
+    .map((line, i) =>
+      vis[i] === ""
+        ? line
+        : line.replace(
             indentedHeadingRe,
             (_, sp: string, hashes: string, ws: string) => sp + "x".repeat(hashes.length) + ws,
-          )
-        : line;
-    })
+          ),
+    )
     .join("\n");
 }
 
