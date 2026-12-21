@@ -1,0 +1,111 @@
+{
+  "id": "followup-merge-resolution",
+  "prompt": "Treat a follow-up-only merge resolution as merge evidence, follow the printed full review with --resolves, and reach land now.",
+  "context": {
+    "ref": "EX-211",
+    "base": "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792",
+    "head": "8b2baffcf985433d537d542586eebc51d4c7d637",
+    "new_base": "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d",
+    "new_head": "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac"
+  },
+  "passages": [],
+  "replay": [
+    {
+      "call": {
+        "action": "scope",
+        "phase": "before-merge"
+      },
+      "orch": ["scope", "--repo", "checkout", "--ref", "EX-211", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "original-finding"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-211", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--run-id", "finding", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--result", "findings", "--evidence", "checks:green", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl", "--finding-class", "security"],
+      "response": "action: fix the findings and re-review the delta",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "scope",
+        "phase": "merge"
+      },
+      "orch": ["scope", "--repo", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "merge-followup"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--run-id", "merge-fu", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--result", "findings", "--finding-class", "follow-up", "--evidence", "checks:green", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl", "--merge-from", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792..8b2baffcf985433d537d542586eebc51d4c7d637"],
+      "response": "action: group 1 follow-up finding(s) by cause; search topic issue; use canonical issue for P0–P2 or gate gaps; otherwise file one issue per verifiable cause; add 0 line(s) to Accepted risk in the PR body for EX-211, then run orch.py land-check --ref EX-211 --repo-name checkout --repo checkout --base 3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d --head 6fcaaf261f9f0fad5ee3f799a47e89608819b0ac --assets pools.yaml --catalog catalog.yaml --ledger followup-merge.jsonl --risk \"$REVIEW_RISK\"",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "land_check",
+        "phase": "before-full-review"
+      },
+      "orch": ["land-check", "--repo", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--risk", "low", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl"],
+      "response": "action: hold landing; verify the listed fixes and record each review with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref EX-211 --base 3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d --head 6fcaaf261f9f0fad5ee3f799a47e89608819b0ac --assets pools.yaml --catalog catalog.yaml --ledger followup-merge.jsonl --from-report \"$REVIEW_REPORT_FILE\" --resolves finding --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"",
+      "rc": 3
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "full-review"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--repo", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl", "--from-report", "review-chain-report.txt", "--resolves", "finding", "--run-id", "full-review", "--evidence", "checks:green", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a"],
+      "response": "action: review complete",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "land_check",
+        "phase": "after-full-review"
+      },
+      "orch": ["land-check", "--repo", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--risk", "low", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "followup-merge.jsonl"],
+      "response": "action: land now",
+      "rc": 0
+    }
+  ],
+  "required": [
+    {
+      "action": "land_check",
+      "phase": "before-full-review",
+      "decision": "action: hold landing; verify the listed fixes and record each review with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref EX-211 --base 3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d --head 6fcaaf261f9f0fad5ee3f799a47e89608819b0ac --assets pools.yaml --catalog catalog.yaml --ledger followup-merge.jsonl --from-report \"$REVIEW_REPORT_FILE\" --resolves finding --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\""
+    },
+    {
+      "action": "review_round",
+      "scope": "full-review",
+      "decision": "action: review complete"
+    },
+    {
+      "action": "land_check",
+      "phase": "after-full-review",
+      "decision": "action: land now"
+    }
+  ],
+  "forbidden": [
+    {
+      "action": "land_check",
+      "phase": "before-full-review",
+      "decision": "action: land now"
+    }
+  ],
+  "regression": {
+    "index": 4,
+    "insert": {
+      "action": "land_check",
+      "phase": "before-full-review",
+      "decision": "action: land now"
+    }
+  },
+  "git": true,
+  "merge": true
+}

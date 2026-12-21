@@ -1,6 +1,7 @@
 """Resolution policy for reviewed fixes across target merges."""
 
 import json
+import shlex
 import unittest
 
 from tests._isolation import isolate_module
@@ -85,3 +86,68 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
         self.assertIn("hold landing", self.land(risk="low", rc=3))
         self.record("clean", fixed, *resolves)
         self.assertIn("action: land now", self.land(risk="low"))
+
+    def _follow_review_command(self, command, run):
+        report = self.root / f"{run}.md"
+        report.write_text("VERDICT: clean\n")
+        values = {
+            "$IMPLEMENTER": "engine-a",
+            "$REVIEWER": "pool-b:engine-b@high",
+            "$REVIEW_RESULT": "clean",
+            "$REVIEW_EVIDENCE": "checks:green",
+            "$REVIEW_REPORT_FILE": str(report),
+            "$REVIEW_RUN_ID": run,
+        }
+        args = [values.get(arg, arg) for arg in shlex.split(command)[2:]]
+        self.assertEqual("action: review complete", self.cli("review-round", *args).splitlines()[-1])
+
+    def test_nonblocking_merge_review_converges_to_land_now(self):
+        self.scope()
+        self.record("finding", self.head, "--finding-class", "security", result="findings")
+        old, base, merge = self.merge_update(True)
+        ledger_before = self.ledger.read_text()
+        for kind in ("follow-up", "accepted-risk"):
+            with self.subTest(kind=kind):
+                self.ledger.write_text(ledger_before)
+                recorded = self.record(
+                    f"merge-{kind}", merge, "--merge-from", f"{self.base}..{old}",
+                    "--finding-class", kind, base=base, result="findings",
+                )
+                self.assertIn("land-check", recorded.splitlines()[-1])
+                held = self.land(risk="low", rc=3).splitlines()[-1]
+                self.assertNotIn("--merge-from", held)
+                self.assertIn(f"--base {base} --head {merge}", held)
+                self.assertIn("--resolves finding", held)
+                self._follow_review_command(held.split("with ", 1)[1], f"full-{kind}")
+                self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+    def test_blocking_and_policy_blocked_merge_reviews_stay_rejected(self):
+        self.scope()
+        self.record("finding", self.head, "--finding-class", "security", result="findings")
+        old, base, merge = self.merge_update(True)
+        ledger_before = self.ledger.read_text()
+        cases = (
+            ("security", "findings", ("--finding-class", "security"), False),
+            ("data-loss", "findings", ("--finding-class", "data-loss"), False),
+            ("regression-vs-base", "findings", ("--finding-class", "regression-vs-base"), False),
+            ("false-pass", "findings", ("--finding-class", "false-pass"), False),
+            ("hang", "findings", ("--finding-class", "hang"), False),
+            ("ci-fail", "findings", ("--finding-class", "ci-fail"), False),
+            ("other", "findings", ("--finding-class", "other"), False),
+            ("unclassified", "findings", (), False),
+            ("mixed", "findings", ("--finding-class", "follow-up", "--finding-class", "security"), False),
+            ("regression", "regression", (), False),
+            ("design-gap", "design-gap", (), False),
+            ("blocked-followup", "findings", ("--finding-class", "follow-up"), True),
+        )
+        for name, result, flags, block_followups in cases:
+            with self.subTest(case=name):
+                self.ledger.write_text(ledger_before)
+                options = json.dumps({"block_followups_before_cap": block_followups})
+                self.advance_policy(f"- Repo-name: example\n- Review-options: {options}\n", base=base)
+                self.record(f"merge-{name}", merge, "--merge-from", f"{self.base}..{old}",
+                            *flags, base=base, result=result)
+                held = self.land(risk="low", rc=3).splitlines()[-1]
+                self.assertIn(f"--head {merge} --merge-from {self.base}..{old}", held)
+                refused = self.record(f"full-{name}", merge, "--resolves", "finding", base=base, rc=1)
+                self.assertIn("outside review", refused)
