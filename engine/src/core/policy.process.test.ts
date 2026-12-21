@@ -137,13 +137,43 @@ const fixtures: Record<string, Record<string, string | Uint8Array>> = {
   "retro-risk-reject": {
     ".agents/orchestration.md": '- Retro lanes: {"default": "direct"}\n+ High risk: x\n',
   },
+  "heading-suffixes": {
+    "AGENTS.md":
+      "## Orchestration#\n- A: x\n## Orchestration  #  # \n- B: y\n## Orchestration \t## \t\n- PR: z\n",
+  },
+  "heading-hash-run": { "AGENTS.md": "## ORCHESTRATION ###\n- PR: z\n## Orchestration\n" },
+  "retro-whitespace-shapes": {
+    ".agents/orchestration.md": [
+      " \ufeff  Retro: preamble",
+      "\ufeff\ufeffRetro: two marks",
+      "\u00a0\ufeff 1. Retros = cap_exempt_severity",
+      "- Implement: x",
+      "\ufeff | Retro | y",
+      "\u3000\ufeff\u3000- retro: z",
+      "\ufeff\ufeff 2) Retro cap_exempt_severity",
+      "",
+    ].join("\n"),
+  },
+  "bullet-colon-shapes": {
+    ".agents/orchestration.md": "-   : blank key\n- \t Review : spaced\n-  \t\n- PR:\tx:y\n",
+  },
+};
+// Python fails these on typed checks that loadPolicy does not run.
+const typedInvalid: Record<string, Record<string, string>> = {
+  "typed-publish-mode": { ".agents/orchestration.md": "- Publish-mode: bogus\n" },
+  "typed-skill-version": { ".agents/orchestration.md": "- Skill-version: 1.0.0\n" },
+  "typed-high-risk": { ".agents/orchestration.md": "- High risk: ./foo/**\n" },
+  "typed-retro-cap": {
+    ".agents/orchestration.md": '- Retro: {"cap_exempt_severity": "bogus"}\n',
+  },
+  "typed-surface": { ".agents/orchestration.md": "- Surface: h\n" },
 };
 
 void test("discovers and parses policies exactly as the Python reference", () => {
   const dir = mkdtempSync(join(tmpdir(), "core-policy-"));
   try {
     const repos = [root];
-    for (const [name, files] of Object.entries(fixtures)) {
+    for (const [name, files] of Object.entries({ ...fixtures, ...typedInvalid })) {
       const repo = join(dir, name);
       mkdirSync(repo);
       for (const [file, data] of Object.entries(files)) {
@@ -152,8 +182,10 @@ void test("discovers and parses policies exactly as the Python reference", () =>
       }
       repos.push(repo);
     }
-    const expected = python(repos, join(dir, "assets.yaml"));
+    const expected = python(repos, join(dir, "assets.yaml")) as [unknown, string][];
     repos.forEach((repo, index) => {
+      const [structural, line] = expected[index] ?? [];
+      const rerun = `orch.py policy --check --repo ${repo}`;
       const policy = loadPolicy(repo, reader(repo));
       const actual = policy.found
         ? {
@@ -164,8 +196,27 @@ void test("discovers and parses policies exactly as the Python reference", () =>
             invalid: [...policy.invalidFields].sort(),
           }
         : null;
-      const decision = policyDecision(policy, `orch.py policy --check --repo ${repo}`).line;
-      assert.deepEqual([actual, decision], expected[index], repo);
+      assert.deepEqual(actual, structural, repo);
+      const untyped = policyDecision(policy, rerun);
+      if (policy.found) {
+        assert.deepEqual(untyped, {
+          ok: false,
+          typed: false,
+          line: `action: typed policy checks are not ported; run ${rerun}`,
+        });
+      } else {
+        assert.deepEqual(untyped, { ok: true, typed: true, line });
+      }
+      const name = repo.slice(dir.length + 1);
+      if (name in typedInvalid) {
+        assert.equal(line?.startsWith("ok:"), false, repo);
+      } else {
+        const checked = policyDecision(
+          loadPolicy(repo, reader(repo), () => []),
+          rerun,
+        );
+        assert.equal(checked.line, line, repo);
+      }
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
