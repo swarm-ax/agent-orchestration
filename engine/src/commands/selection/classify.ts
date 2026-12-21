@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 
-import { preferenceMap, readPreferences } from "./assets.ts";
+import { preference, type YamlMap } from "../../core/entry.ts";
+import { readAssets } from "./io.ts";
 import {
   action,
   flagText,
@@ -16,14 +17,14 @@ const KEYS = ["size", "uncertainty", "deps", "consequences", "verification", "co
 const usage = (message: string): SelectionResult =>
   handled(2, [], `usage: orch.py classify [options]\norch.py classify: error: ${message}\n`);
 
-function orchestratorTier(assets: string, coordination: number): string {
-  const configured = preferenceMap(readPreferences(assets), "orchestrator.tiers")
-    .filter(
-      ([key, value]) =>
-        key.trim() === String(coordination) && ["T1", "T2", "T3", "T4"].includes(String(value)),
-    )
-    .at(-1);
-  return String(configured?.[1] ?? ["T1", "T2", "T3"][coordination]);
+function orchestratorTier(assets: YamlMap, coordination: number): string {
+  const tiers = preference(assets, "orchestrator.tiers");
+  let tier = ["T1", "T2", "T3"][coordination] ?? "";
+  for (const [key, value] of tiers instanceof Map ? tiers : []) {
+    const named = typeof value === "string" && ["T1", "T2", "T3", "T4"].includes(value);
+    if (named && key.trim() === String(coordination)) tier = value;
+  }
+  return tier;
 }
 
 /** `orch.py classify`: rubric scores to complexity, risk and orchestrator tier. */
@@ -41,21 +42,20 @@ export function runClassify(argv: readonly string[], env: SelectionEnv): Selecti
     const missing = KEYS.filter((key) => !score.has(key)).map((key) => "--" + key);
     if (missing.length > 0)
       return usage(`the following arguments are required: ${missing.join(", ")}`);
-    const values = KEYS.map((key) => score.get(key) ?? 0) as [
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-    ];
-    const [size, uncertainty, deps, consequences, verification, coordination] = values;
+    const [
+      size = 0,
+      uncertainty = 0,
+      deps = 0,
+      consequences = 0,
+      verification = 0,
+      coordination = 0,
+    ] = KEYS.map((key) => score.get(key) ?? 0);
     const total = size + uncertainty + deps + verification;
     const complexity =
       total <= 1 ? "trivial" : total <= 3 ? "standard" : total <= 6 ? "hard" : "frontier";
     const risk = ["low", "medium", "high"][consequences] ?? "high";
     const tier = orchestratorTier(
-      resolve(env.cwd, flagText(flags, "--assets", env.assetsPath)),
+      readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath))),
       coordination,
     );
     return handled(0, [

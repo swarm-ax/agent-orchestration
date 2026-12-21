@@ -115,9 +115,8 @@ const cases: Case[] = [
   classify("negative score", ["--size", "-1", ...rubric(0, 0, 0, 0, 0, 0).slice(2)]),
   classify("missing scores", ["--size", "1"]),
   classify("no arguments", []),
-  classify("flow-style tiers need the Python reader", rubric(0, 0, 0, 0, 0, 0), {
+  classify("flow-style tiers", rubric(0, 0, 0, 0, 0, 0), {
     assets: prefs("orchestrator:", "  tiers: {0: T2}"),
-    defers: true,
   }),
   classify("assets without a top-level mapping", rubric(0, 0, 0, 0, 0, 0), {
     assets: "this is not yaml\n",
@@ -132,7 +131,6 @@ const cases: Case[] = [
   }),
   classify("irregular sibling indentation", rubric(0, 0, 0, 0, 0, 0), {
     assets: "preferences:\n  orchestrator:\n    tiers:\n       1: T2\n      0: T3\n",
-    defers: true,
   }),
   classify("empty assets file", rubric(0, 0, 0, 0, 0, 2), { assets: "" }),
   classify("unknown flag", [...rubric(0, 0, 0, 0, 0, 0), "--bogus"], { defers: true }),
@@ -156,7 +154,11 @@ const cases: Case[] = [
     assets: prefs("surface:", "  orchestrator_min_phases: 2"),
   }),
   surface("invalid asset values fall back", ["--phases", "3", "--approved"], {
-    assets: prefs("surface:", "  orchestrator_min_phases: 1.5", "  orchestrator_on_stacked: yes"),
+    assets: prefs("surface:", "  orchestrator_min_phases: 0", "  orchestrator_on_stacked: yes"),
+  }),
+  surface("decimal asset threshold needs the Python reader", ["--phases", "3", "--approved"], {
+    assets: prefs("surface:", "  orchestrator_min_phases: 1.5"),
+    defers: true,
   }),
   surface("policy overrides assets", ["--phases", "3", "--approved"], {
     assets: prefs("surface:", "  orchestrator_min_phases: 2"),
@@ -275,12 +277,10 @@ const cases: Case[] = [
     policy("- Skill-version: >=0.1.0", "- High risk: a/**", "- Models: ui → family:openai"),
     { defers: true },
   ),
-  policyCase("emphasised key markup", policy("- **Implement**: a"), { defers: true }),
-  policyCase(
-    "fenced block",
-    { ".agents/orchestration.md": "```\n- Implement: a\n```\n- Land: b\n" },
-    { defers: true },
-  ),
+  policyCase("emphasised key markup", policy("- **Implement**: a")),
+  policyCase("fenced block", {
+    ".agents/orchestration.md": "```\n- Implement: a\n```\n- Land: b\n",
+  }),
   policyCase("unknown key", policy("- Implement: a", "- Frobnicate: b"), { defers: true }),
   policyCase("nested bullet", policy("- Implement: a", "  - nested: b"), { defers: true }),
   policyCase("plus bullet", policy("+ Land: c"), { defers: true }),
@@ -294,11 +294,7 @@ const cases: Case[] = [
     defers: true,
   }),
   policyCase("unknown Surface option", policy('- Surface: {"nope": 1}'), { defers: true }),
-  policyCase(
-    "agents section",
-    { "AGENTS.md": "# A\n\n## Orchestration\n- Implement: a\n" },
-    { defers: true },
-  ),
+  policyCase("agents section", { "AGENTS.md": "# A\n\n## Orchestration\n- Implement: a\n" }),
   policyCase("retro settings", policy('- Retro lanes: {"default": "direct"}'), { defers: true }),
   policyCase("review gate settings", policy("- Review-options: {}"), { defers: true }),
   policyCase("check mode", policy("- Implement: a"), {

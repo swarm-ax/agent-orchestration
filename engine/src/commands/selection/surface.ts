@@ -1,9 +1,9 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { preference, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { preference, readPreferences, type Preferences } from "./assets.ts";
-import { checkoutRoot, loadPolicy, parseSurface } from "./policy-parse.ts";
+import { checkoutRoot, parseSurface, readAssets, readPolicy } from "./io.ts";
 import {
   action,
   deferNow,
@@ -28,7 +28,7 @@ const hours = pythonRegex(String.raw`^-?[0-9]+(\.[0-9]+)?$`);
 
 /** Policy `Surface` wins over a valid assets value, which wins over the default. */
 function option(
-  prefs: Preferences,
+  prefs: YamlMap,
   project: Map<string, number | boolean>,
   key: keyof typeof DEFAULTS,
 ): number | boolean {
@@ -37,7 +37,10 @@ function option(
   const valid =
     typeof fallback === "boolean"
       ? typeof value === "boolean"
-      : typeof value === "number" && value > 0 && value <= 2 ** 31 - 1;
+      : typeof value === "number" &&
+        Number.isSafeInteger(value) &&
+        value > 0 &&
+        value <= 2 ** 31 - 1;
   return project.get("orchestrator_" + key) ?? (valid ? (value as number | boolean) : fallback);
 }
 
@@ -58,8 +61,9 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     if (phases < 0 || children < 0 || Number(expected) < 0)
       return handled(1, [action("pass non-negative counts and finite expected hours")]);
     const assets = resolve(env.cwd, flagText(flags, "--assets", env.assetsPath));
-    const prefs = readPreferences(assets);
-    const policy = loadPolicy(checkoutRoot(env.cwd), true);
+    const prefs = readAssets(assets);
+    const policy = readPolicy(checkoutRoot(env.cwd), () => [], true);
+    if (policy.warnings.length + policy.errors.length > 0) deferNow("policy diagnostics");
     const project =
       parseSurface(policy.fields.get("Surface") ?? "{}") ?? deferNow("invalid Surface");
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
