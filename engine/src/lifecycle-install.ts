@@ -167,7 +167,7 @@ function editCodex(
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (line.startsWith("[")) {
-      table = line.replaceAll("[", "").replaceAll("]", "").trim();
+      table = (line.replaceAll("[", "").split("]")[0] ?? "").trim();
       const single = !line.startsWith("[[");
       if (single && table.startsWith("hooks.") && wanted.has(table.slice("hooks.".length))) {
         return { ok: false, reason: `\`[${table}]\` must be an array of tables` };

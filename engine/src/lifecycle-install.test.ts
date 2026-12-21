@@ -141,7 +141,7 @@ void test("codex inline hooks definitions are a conflict", (t) => {
   assert.equal(planHookInstall(options(root, "codex")).status, "conflict");
   write(root, ".codex/config.toml", "hooks = { }\n");
   assert.equal(planHookInstall(options(root, "codex")).status, "conflict");
-  write(root, ".codex/config.toml", "[hooks.Stop]\n");
+  write(root, ".codex/config.toml", "[hooks.Stop] # trailing comment\n");
   assert.equal(planHookInstall(options(root, "codex")).status, "conflict");
 });
 
