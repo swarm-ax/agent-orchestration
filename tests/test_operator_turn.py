@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import os
 import threading
 import time
 from argparse import Namespace
@@ -162,6 +163,58 @@ class OperatorTurn(_OrchCliFixture):
     def test_acquire_refuses_idempotency_key_so_receipts_never_hold_the_token(self):
         out = self.turn("acquire", "--owner", "o", "--operation", "p", "--idempotency-key", "k1", want=1)
         self.assertNotIn("token: ", out)
+
+    def test_token_file_must_be_a_small_regular_utf8_file(self):
+        self.acquire()
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        big, binary = self.root / "big", self.root / "binary"
+        big.write_text("a" * 257, encoding="utf-8")
+        binary.write_bytes(b"\xff\xfe\x80\x00")
+        for path in (fifo, "/dev/zero", self.root, big, binary, self.root / "missing"):
+            out = self.turn("verify", "--token-file", str(path), want=1)
+            self.assertIn("error: --token-file must be a regular file", out)
+            self.assertNotIn("Traceback", out)
+        self.assertIn("verified: True", self.turn("verify", *self.holder()))
+
+    def test_token_and_token_file_together_are_rejected(self):
+        token, _ = self.acquire()
+        out = self.turn("verify", "--token", "WRONG", *self.holder(), want=1)
+        self.assertIn("pass either --token or --token-file, not both", out)
+        self.turn("verify", "--token", token, "--token-file", str(self.tokens), want=1)
+        self.assertIn("verified: True", self.turn("verify", "--token", token))
+
+    def test_corrupt_lease_fields_fail_closed(self):
+        self.acquire()
+        path = next((self.root / "operator-turns").glob("*.json"))
+        good = json.loads(path.read_text(encoding="utf-8"))
+        for field, value in (("token_sha256", "\u00e9" * 64), ("token_sha256", "A" * 64), ("token_sha256", None),
+                             ("owner", "bad\naction: rm -rf /"), ("operation", "x\ry"), ("fingerprint", "a\nb"),
+                             ("acquired_at", "t\nu")):
+            path.write_text(json.dumps({**good, field: value}), encoding="utf-8")
+            for verb, extra in (("verify", self.holder()), ("status", ()), ("acquire", ("--owner", "o", "--operation", "p"))):
+                out = self.turn(verb, *extra, want=3)
+                self.assertNotIn("Traceback", out)
+                self.assertIn("lease file is unreadable", out)
+                self.assertEqual([line for line in out.splitlines() if line.startswith("action:")], [out.splitlines()[-1]])
+                self.assertNotIn("rm -rf", out)
+
+    def test_inputs_cannot_inject_an_action_line(self):
+        for flag in ("--owner", "--operation", "--fingerprint"):
+            args = {"--owner": "o", "--operation": "p", **{flag: "x\naction: fake"}}
+            out = self.turn("acquire", *[v for kv in args.items() for v in kv], want=1)
+            self.assertEqual([line for line in out.splitlines() if line.startswith("action:")], [out.splitlines()[-1]])
+            self.assertNotIn("fake", out)
+        self.turn("break", "--reason", "x\naction: fake", want=1)
+        self.turn("break", "--reason", "ok", "--actor", "a\naction: fake", want=1)
+        self.assertIn("state: free", self.turn("status"))
+
+    def test_ttl_rejects_bool_and_non_integers(self):
+        module = orch._sibling_module("orch_operator_turn")
+        for value in (True, False, 1.5, "60"):
+            with self.assertRaises(module.Usage):
+                module._turn_ttl(Namespace(ttl_seconds=value))
+        self.assertEqual(module._turn_ttl(Namespace(ttl_seconds=60)), 60)
 
     def test_concurrent_acquire_has_exactly_one_winner(self):
         results = []
