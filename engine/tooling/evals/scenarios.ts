@@ -1,0 +1,46 @@
+import { readFileSync } from "node:fs";
+
+import { record } from "../../src/contracts.ts";
+import type { Matcher, Scenario } from "./grade.ts";
+
+const defaultPath = new URL("../../../evals/scenarios.json", import.meta.url);
+
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function matcher(value: unknown, where: string): Matcher {
+  if (!record(value) || typeof value.command !== "string" || value.command === "")
+    throw new Error(`${where}: pass a command`);
+  if (value.flags !== undefined && !strings(value.flags))
+    throw new Error(`${where}: flags must be strings`);
+  if (value.args !== undefined && !strings(value.args))
+    throw new Error(`${where}: args must be strings`);
+  return value as unknown as Matcher;
+}
+
+function scenario(value: unknown, index: number): Scenario {
+  if (!record(value) || typeof value.id !== "string" || value.id === "")
+    throw new Error(`scenario ${index}: pass an id`);
+  const where = `scenario ${value.id}`;
+  if (value.split !== "dev" && value.split !== "held-out")
+    throw new Error(`${where}: split must be dev or held-out`);
+  if (typeof value.prompt !== "string" || value.prompt === "")
+    throw new Error(`${where}: pass a prompt`);
+  if (!Array.isArray(value.ran) || value.ran.length === 0)
+    throw new Error(`${where}: ran needs at least one command`);
+  if (!Number.isSafeInteger(value.max_calls) || (value.max_calls as number) < 1)
+    throw new Error(`${where}: max_calls must be a positive integer`);
+  for (const item of value.ran) matcher(item, `${where} ran`);
+  for (const item of Array.isArray(value.never) ? value.never : []) matcher(item, `${where} never`);
+  return value as unknown as Scenario;
+}
+
+export function loadScenarios(path: URL | string = defaultPath): Scenario[] {
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!Array.isArray(parsed)) throw new Error("action: scenarios.json must hold an array");
+  const found = parsed.map(scenario);
+  const ids = new Set(found.map((item) => item.id));
+  if (ids.size !== found.length) throw new Error("action: scenario ids must be unique");
+  return found;
+}
