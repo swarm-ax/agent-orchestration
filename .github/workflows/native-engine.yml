@@ -231,6 +231,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_review_cap.py' \
             'skills/agent-orchestration/scripts/orch_review_cap_report.py' \
             'skills/agent-orchestration/scripts/orch_review_containment.py' \
+            'skills/agent-orchestration/scripts/orch_review_carb.py' \
             'skills/agent-orchestration/scripts/orch_review_correction.py' \
             'skills/agent-orchestration/scripts/orch_review_deltas.py' \
             'skills/agent-orchestration/scripts/orch_review_identity_reporting.py' \
