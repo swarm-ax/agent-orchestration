@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { dirname, resolve } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
@@ -163,7 +163,7 @@ function verify(call: Call): SelectionResult {
   const lease = readLease(call);
   const token = turnToken(call);
   if (lease === undefined) refuse("not held", acquireAdvice(resource));
-  if (sha256(token) !== lease.token_sha256)
+  if (!timingSafeEqual(Buffer.from(sha256(token), "hex"), Buffer.from(lease.token_sha256, "hex")))
     refuse(
       "token does not match the current holder",
       `use the token from your acquire, or wait for ${retry(resource)}`,

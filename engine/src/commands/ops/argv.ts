@@ -3,7 +3,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../selection/types.ts";
 import { finish } from "./result.ts";
 
-export const plain = pythonRegex(String.raw`^[\x00-\x1b\x20-\x7f]*\Z`);
+export const plain = pythonRegex(String.raw`^[\x01-\x1b\x20-\x7f]*\Z`);
 
 export type Spec = {
   command: string;

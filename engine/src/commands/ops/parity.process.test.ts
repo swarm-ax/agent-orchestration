@@ -206,6 +206,9 @@ const cases: Case[] = [
   }),
   turn("verify token inline ok", withToken("--token", TOKEN), { files: held(), secret: TOKEN }),
   turn("verify not held", withToken("--token", TOKEN), { secret: TOKEN }),
+  turn("verify same-length wrong digest", withToken("--token", TOKEN), {
+    files: held({ token_sha256: sha("other_token") }),
+  }),
   turn("verify wrong token", withToken("--token", "other_token"), { files: held() }),
   turn("verify expired", withToken("--token", TOKEN), {
     files: held({ expires_at: PAST }),
@@ -529,6 +532,19 @@ await test("token files never leak descriptors", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+await test("a NUL byte in a path defers instead of reporting an unreadable file", () => {
+  const env = { HOME: "/nonexistent" };
+  for (const args of [
+    ["--available", "@a\0b"],
+    ["--previous-discovery", "a\0b"],
+  ])
+    assert.equal(runOpsCommand("check", args, { cwd: "/", env }).status, "defer");
+  assert.equal(
+    runOpsCommand("operator-turn", ["status", "--resource", "a\0b"], { cwd: "/", env }).status,
+    "defer",
+  );
 });
 
 await test("an unknown command defers", () => {
