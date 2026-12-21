@@ -81,6 +81,16 @@ The rollup keeps every JSONL row, including its order and identifiers. This redu
 
 Keep older ledgers separate. Inspect one with `orch.py history --ledger old.jsonl`. Copying older segments into a consolidated stream can conflict with archive numbers. Usage imports take original session data.
 
+## Structured plan state and rollback
+
+`preferences.plans.state` in the shared assets file is `markdown` (default) or `structured`. With `structured`, every `orch.py` plan write commits through `<plan>.catalog.sqlite`, which keeps the Markdown Items table, projected between the `orch:items` markers, in step with the catalog. It needs the TypeScript engine from a prepared checkout or `ORCH_BIN`. Prose, `orch:paused` and `orch:closed` markers outside the table are never rewritten, and `markdown` never reads the catalog.
+
+Run these with the engine CLI (`$ORCH_BIN`, or `node engine/src/cli.ts` in a checkout). Each exits `2` and edits nothing when it refuses, and prints the reason:
+
+- `plan sync --file <plan.md>` projects the catalog into the table. It refuses with `diverged` when the table was edited by hand. Edit the table back, or let a structured `orch.py` write adopt the edit, then sync again. A refusal for a pending projection clears with a plain `plan sync`.
+- `plan sync --file <plan.md> --rollback` stops structured writes so the plan can be edited as plain Markdown. Set `preferences.plans.state` to `markdown` as well. It refuses until the plan is synced, with no pending projection and no hand edit in the table.
+- `plan sync --file <plan.md> --resume-structured` resumes structured writes. It refuses with `changed during rollback` when any byte of the plan differs from the one recorded at rollback. Either restore that file, or delete `<plan>.catalog.sqlite` with its `-wal` and `-shm` files and run `plan sync --file <plan.md>`: the Markdown, including every edit, becomes the new source of truth.
+
 ## Contributing
 
 Prefer in-process calls for new tests. Keep a real subprocess smoke test for each CLI command and document why additional cases need a subprocess.
