@@ -10,11 +10,12 @@
 | `split`     | `held-out` scenarios gate changes; `dev` scenarios are for iterating on text and are never used to hold a PR.                                            |
 | `prompt`    | What the agent is asked, in the owner's words, with the discovered models inline.                                                                        |
 | `ran`       | Ordered commands the agent must have run (a subsequence of its calls). Each entry has `command`, optional `args` (positionals) and optional `flags`.    |
+| `any`       | At least one of these must have run (use it when the skill allows two routes, for example recovering with `exhaust --available` or a separate `select`).                |
 | `never`     | Commands that fail the trial when run, for example a hand-picked `select --override` or a direct merge.                                                  |
 | `state`     | Optional final-file checks (`file` with `contains` or `absent`) over the sandbox files the runner records.                                              |
 | `max_calls` | Call budget. A trial over budget fails, which keeps the CLI and MCP comparison about the same work.                                                     |
 
-A flag entry is `--name` (present with any value) or `--name=value` (that value, attached or as the next token). The `--idempotency-key`, `--assets` and `--now` flags are ignored so CLI and MCP trials compare equal.
+`args` are the tokens after the command and before its first `--flag`; the value of a spaced flag is never an argument. A leading `--harness NAME` is skipped. A flag entry is `--name` (present with any value) or `--name=value` (that value, attached or as the next token). The `--idempotency-key`, `--assets` and `--now` flags are ignored so CLI and MCP trials compare equal.
 
 ## Trial records
 
