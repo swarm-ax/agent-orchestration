@@ -3,7 +3,10 @@ import { Buffer } from "node:buffer";
 import test from "node:test";
 
 import { record } from "../contracts.ts";
-import { createHandler, legacyVersions, modernVersions, type ServerOptions } from "./server.ts";
+import { createHandler, type ServerOptions } from "./server.ts";
+
+const legacyVersions = ["2025-11-25", "2025-06-18"];
+const modernVersions = ["2026-07-28"];
 
 type Json = Record<string, unknown>;
 

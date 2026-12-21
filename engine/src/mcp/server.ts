@@ -4,8 +4,8 @@ import type { Readable, Writable } from "node:stream";
 import { record } from "../contracts.ts";
 import { callTool, disabled, listTools, type Send } from "./tools.ts";
 
-export const legacyVersions = ["2025-11-25", "2025-06-18"];
-export const modernVersions = ["2026-07-28"];
+const legacyVersions = ["2025-11-25", "2025-06-18"];
+const modernVersions = ["2026-07-28"];
 const versionKey = "io.modelcontextprotocol/protocolVersion";
 const serverKey = "io.modelcontextprotocol/serverInfo";
 const cacheable = new Set(["tools/list", "server/discover"]);
