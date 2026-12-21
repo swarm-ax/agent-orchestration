@@ -61,9 +61,11 @@ async function waitGroupGone(pgid: number, ms: number): Promise<boolean> {
   return true;
 }
 
-// Terminates whatever is still in the group once the leader has exited.
-async function drainGroup(pgid: number, graceMs: number, gentle: boolean): Promise<void> {
-  if (gentle && signalGroup(pgid, "SIGTERM") && (await waitGroupGone(pgid, graceMs))) return;
+// Terminates whatever is still in the group once the leader has exited: SIGTERM unless
+// cancellation already sent one, then SIGKILL once `graceMs` (the time left) runs out.
+async function drainGroup(pgid: number, graceMs: number, term: boolean): Promise<void> {
+  if (term) signalGroup(pgid, "SIGTERM");
+  if (await waitGroupGone(pgid, graceMs)) return;
   if (signalGroup(pgid, "SIGKILL")) await waitGroupGone(pgid, KILL_SETTLE_MS);
 }
 
@@ -84,11 +86,13 @@ export function superviseCommand(
   let cancelled = false;
   let exited = false;
   let killTimer: NodeJS.Timeout | undefined;
+  let killAt = Number.POSITIVE_INFINITY;
   // After the leader exits only drainGroup signals, so a recycled pgid is never targeted later.
   const cancel = (signal: NodeJS.Signals = "SIGTERM") => {
     if (pid === null || exited) return;
     cancelled = true;
     signalGroup(pid, signal);
+    killAt = Math.min(killAt, Date.now() + graceMs);
     killTimer ??= setTimeout(() => signalGroup(pid, "SIGKILL"), graceMs);
   };
   const done = new Promise<SupervisedExit>((resolve) => {
@@ -99,7 +103,8 @@ export function superviseCommand(
       exited = true;
       clearTimeout(killTimer);
       if (pid === null) return;
-      void drainGroup(pid, graceMs, !cancelled).then(() =>
+      const left = cancelled ? Math.max(0, killAt - Date.now()) : graceMs;
+      void drainGroup(pid, left, !cancelled).then(() =>
         resolve({ code, signal, cancelled, pid, error: null }),
       );
     });

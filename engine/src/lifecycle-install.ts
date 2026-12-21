@@ -1,5 +1,6 @@
 import {
   chmodSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -48,10 +49,7 @@ const DEFAULT_EVENTS: Record<HookHarness, readonly string[]> = {
   claude: [...EVENTS, "PostToolUseFailure"],
   codex: EVENTS,
 };
-const CONFIG_FILES: Record<HookHarness, string> = {
-  claude: join(".claude", "settings.json"),
-  codex: join(".codex", "config.toml"),
-};
+const CONFIG_FILES = { claude: ".claude/settings.json", codex: ".codex/config.toml" };
 
 type Edit = { ok: true; next: string; changed: boolean } | { ok: false; reason: string };
 
@@ -148,8 +146,19 @@ function tomlKeyConflict(table: string, line: string, events: ReadonlySet<string
   if (eq === -1 || line.startsWith("#")) return false;
   const key = [table, line.slice(0, eq).trim()].filter((part) => part !== "").join(".");
   if (key === "hooks") return true;
+  // Keys inside `[[hooks.<Event>...]]` arrays are ours to extend; from the root or `[hooks]`
+  // a dotted key reaching `hooks.<Event>` redefines the array we append to.
   const parts = key.split(".");
-  return parts.length === 2 && parts[0] === "hooks" && events.has(parts[1] ?? "");
+  const outside = table === "" || table === "hooks";
+  return outside && parts.length >= 2 && parts[0] === "hooks" && events.has(parts[1] ?? "");
+}
+
+// The table a header opens, or null when it makes a managed event (or its subtable) a single table.
+function tomlTable(line: string, wanted: ReadonlySet<string>): string | null {
+  const table = (line.replaceAll("[", "").split("]")[0] ?? "").trim();
+  const owner = table.slice("hooks.".length).split(".")[0] ?? "";
+  const single = !line.startsWith("[[");
+  return single && table.startsWith("hooks.") && wanted.has(owner) ? null : table;
 }
 
 function editCodex(
@@ -160,41 +169,45 @@ function editCodex(
 ): Edit {
   const wanted = new Set(events);
   const commandLine = `command = ${JSON.stringify(command)}`;
+  const timeoutLine = `timeout = ${timeout}`;
   const lines = text.split("\n");
+  let block = 0;
+  let managedBlock = -1;
   const present = new Set<string>();
   let table = "";
   let changed = false;
   for (const [index, raw] of lines.entries()) {
     const line = raw.trim();
     if (line.startsWith("[")) {
-      table = (line.replaceAll("[", "").split("]")[0] ?? "").trim();
-      const single = !line.startsWith("[[");
-      if (single && table.startsWith("hooks.") && wanted.has(table.slice("hooks.".length))) {
-        return { ok: false, reason: `\`[${table}]\` must be an array of tables` };
-      }
+      block += 1;
+      const opened = tomlTable(line, wanted);
+      if (opened === null) return { ok: false, reason: `\`${line}\` must be an array of tables` };
+      table = opened;
       continue;
     }
     if (tomlKeyConflict(table, line, wanted)) {
       return { ok: false, reason: "inline `hooks` definition; edit it by hand" };
     }
     const event = table.startsWith("hooks.") ? table.slice(6, -".hooks".length) : "";
-    if (!table.endsWith(".hooks") || !wanted.has(event) || !line.startsWith("command")) continue;
-    if (!line.includes(MARKER)) continue;
-    present.add(event);
-    if (line !== commandLine) {
-      lines[index] = commandLine;
+    if (!table.endsWith(".hooks") || !wanted.has(event)) continue;
+    const isCommand = line.startsWith("command") && line.includes(MARKER);
+    if (isCommand) present.add(event);
+    if (isCommand) managedBlock = block;
+    const isTimeout = line.startsWith("timeout") && managedBlock === block;
+    const wantedLine = isCommand ? commandLine : isTimeout ? timeoutLine : line;
+    if (wantedLine !== line) {
+      lines[index] = wantedLine;
       changed = true;
     }
   }
   const header = `# agent-orchestration lifecycle hook (${MARKER}); delete this block to uninstall`;
-  const body = `type = "command"\n${commandLine}\ntimeout = ${timeout}\n`;
+  const body = `type = "command"\n${commandLine}\n${timeoutLine}\n`;
   const blocks = events
     .filter((event) => !present.has(event))
     .map((event) => `${header}\n[[hooks.${event}]]\n\n[[hooks.${event}.hooks]]\n${body}`);
   let next = lines.join("\n");
   if (blocks.length === 0) return { ok: true, next, changed };
-  if (next !== "" && !next.endsWith("\n")) next += "\n";
-  if (next !== "") next += "\n";
+  if (next !== "") next += next.endsWith("\n") ? "\n" : "\n\n";
   return { ok: true, next: next + blocks.join("\n"), changed: true };
 }
 
@@ -243,13 +256,14 @@ export function applyHookInstall(options: HookInstallOptions): HookInstallPlan {
     return { ...plan, status: "disabled", reason: "hooks disabled via AO_HOOKS=0", next: null };
   }
   let path = plan.path;
-  let mode: number | undefined;
-  try {
-    path = realpathSync(path);
-    mode = statSync(path).mode & 0o7777;
-  } catch {
-    mkdirSync(dirname(path), { recursive: true });
+  const link = lstatSync(path, { throwIfNoEntry: false });
+  const target = statSync(path, { throwIfNoEntry: false });
+  if (link?.isSymbolicLink() === true && target === undefined) {
+    return { ...plan, status: "conflict", reason: "config path is a broken symlink", next: null };
   }
+  if (target === undefined) mkdirSync(dirname(path), { recursive: true });
+  else path = realpathSync(path);
+  const mode = target === undefined ? undefined : target.mode & 0o7777;
   const temp = `${path}.${process.pid}.tmp`;
   writeFileSync(temp, plan.next, { encoding: "utf8", mode: mode ?? 0o644 });
   if (mode !== undefined) chmodSync(temp, mode);

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { planHookInstall } from "./lifecycle-install.ts";
+import { applyHookInstall, planHookInstall } from "./lifecycle-install.ts";
 
 const engineDir = join(import.meta.dirname, "..");
 const cliPath = join(import.meta.dirname, "lifecycle-hook-cli.ts");
@@ -99,4 +99,28 @@ void test("install CLI dry run prints the diff and writes nothing", (t) => {
   assert.ok(dry.stderr.startsWith("changed: "));
   assert.throws(() => statSync(join(root, ".codex")), { code: "ENOENT" });
   assert.equal(run(["--harness", "gemini"]).status, 2);
+});
+
+// Parse-checks generated TOML with a real parser (stdlib tomllib, isolated mode).
+function tomlParses(path: string): boolean {
+  const code = "import sys, tomllib; tomllib.load(open(sys.argv[1], 'rb'))";
+  return spawnSync("python3", ["-I", "-c", code, path], { encoding: "utf8" }).status === 0;
+}
+
+void test("F2: generated codex config parses as TOML on fresh, existing and re-applied files", (t) => {
+  const root = fixture(t);
+  const path = join(root, ".codex/config.toml");
+  const base = { harness: "codex" as const, root, engineDir, cacheDir: root };
+  applyHookInstall(base);
+  assert.equal(tomlParses(path), true);
+  writeFileSync(path, '# c\n[[hooks.PreToolUse]]\nmatcher = "^Bash$"\n[hooks.extra]\nx = 1 # tail');
+  applyHookInstall(base);
+  assert.equal(tomlParses(path), true);
+  applyHookInstall({ ...base, timeoutSec: 30, cacheDir: join(root, "it's") });
+  assert.equal(tomlParses(path), true);
+  for (const text of ["[hooks.Stop.hooks]\n", "hooks.Stop.hooks = []\n"]) {
+    writeFileSync(path, text);
+    applyHookInstall(base);
+    assert.equal(tomlParses(path), true, text);
+  }
 });

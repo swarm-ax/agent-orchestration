@@ -1,7 +1,9 @@
 // Process tests: the supervisor owns a real POSIX process group, so these spawn real shells.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import test from "node:test";
@@ -132,3 +134,39 @@ void test(
     assert.equal(await gone(grandchild), true);
   },
 );
+
+void test(
+  "F1: a worker that outlives its cancelled leader keeps the grace period",
+  testTimeout,
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "ao-supervisor-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const flushed = join(dir, "flushed");
+    const worker = join(dir, "worker.sh");
+    writeFileSync(
+      worker,
+      `trap 'sleep 0.3; echo flushed > "${flushed}"; exit 0' TERM\necho ready\nwhile :; do sleep 0.05; done\n`,
+    );
+    const supervised = superviseCommand("sh", ["-c", `sh "${worker}" & wait`], {
+      stdio: ["ignore", "pipe", "ignore"],
+      graceMs: 3000,
+    });
+    for await (const chunk of supervised.stdout ?? []) if (String(chunk).includes("ready")) break;
+    supervised.cancel("SIGTERM");
+    const result = await supervised.done;
+    assert.equal(result.cancelled, true);
+    assert.equal(readFileSync(flushed, "utf8"), "flushed\n");
+  },
+);
+
+void test("F4: supervise rejects --grace-ms without a value", testTimeout, () => {
+  const run = spawnSync(
+    process.execPath,
+    [cliPath, "supervise", "--grace-ms", "--", "sh", "-c", "exit 3"],
+    {
+      encoding: "utf8",
+    },
+  );
+  assert.equal(run.status, 2);
+  assert.ok(run.stderr.startsWith("usage: supervise"));
+});

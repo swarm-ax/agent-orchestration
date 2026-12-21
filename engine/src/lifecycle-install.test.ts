@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -171,4 +180,46 @@ void test("unified diff marks missing final newlines and keeps 3 context lines",
     diff,
     "--- a/f\n+++ b/f\n@@ -3,4 +3,5 @@\n 3\n 4\n 5\n-end\n\\ No newline at end of file\n+end\n+new\n",
   );
+});
+
+void test("F2: codex subtables and dotted keys under a managed event are a conflict", (t) => {
+  const root = fixture(t);
+  for (const text of [
+    '[hooks.Stop.hooks]\ntype = "command"\n',
+    "hooks.Stop.hooks = []\n",
+    "[hooks]\nStop.hooks = []\n",
+  ]) {
+    const path = write(root, ".codex/config.toml", text);
+    assert.equal(applyHookInstall(options(root, "codex")).status, "conflict", text);
+    assert.equal(readFileSync(path, "utf8"), text);
+  }
+});
+
+void test("F3: a dangling config symlink is a conflict and stays a symlink", (t) => {
+  const root = fixture(t);
+  mkdirSync(join(root, ".claude"));
+  const link = join(root, ".claude/settings.json");
+  symlinkSync(join(root, "missing/settings.json"), link);
+  const plan = applyHookInstall(options(root, "claude"));
+  assert.equal(plan.status, "conflict");
+  assert.equal(plan.reason, "config path is a broken symlink");
+  assert.ok(lstatSync(link).isSymbolicLink());
+  const target = write(root, "dotfiles/settings.json", "{}\n");
+  rmSync(link);
+  symlinkSync(target, link);
+  assert.equal(applyHookInstall(options(root, "claude")).status, "changed");
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.ok(stopCommand(readFileSync(target, "utf8")).includes(": ao-lifecycle-hook"));
+});
+
+void test("F4: codex re-apply updates the managed timeout", (t) => {
+  const root = fixture(t);
+  const path = join(root, ".codex/config.toml");
+  applyHookInstall(options(root, "codex"));
+  const plan = applyHookInstall({ ...options(root, "codex"), timeoutSec: 30 });
+  assert.equal(plan.status, "changed");
+  const text = readFileSync(path, "utf8");
+  assert.equal(text.split("timeout = 30").length - 1, 6);
+  assert.ok(!text.includes("timeout = 10"));
+  assert.equal(applyHookInstall({ ...options(root, "codex"), timeoutSec: 30 }).status, "unchanged");
 });

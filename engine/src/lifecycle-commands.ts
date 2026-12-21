@@ -9,7 +9,7 @@ const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 function flagValue(argv: readonly string[], flag: string, end = argv.length): string | undefined {
   const index = argv.indexOf(flag);
-  return index === -1 || index >= end ? undefined : argv[index + 1];
+  return index === -1 || index + 1 >= end ? undefined : argv[index + 1];
 }
 
 // `install --harness claude|codex [--root DIR] [--config PATH] [--apply]`. Without --apply it is
@@ -39,12 +39,13 @@ export function runInstallCli(argv: readonly string[], env: NodeJS.ProcessEnv): 
 export async function runSupervisorCli(argv: readonly string[]): Promise<number> {
   const separator = argv.indexOf("--");
   const command = separator === -1 ? undefined : argv[separator + 1];
-  if (command === undefined) {
+  const grace = flagValue(argv, "--grace-ms", separator);
+  const graceFlag = argv.slice(0, Math.max(separator, 0)).includes("--grace-ms");
+  if (command === undefined || (graceFlag && !(Number(grace) >= 0))) {
     process.stderr.write("usage: supervise [--grace-ms N] -- <command> [args...]\n");
     return 2;
   }
   const options: SuperviseOptions = {};
-  const grace = flagValue(argv, "--grace-ms", separator);
   if (grace !== undefined) options.graceMs = Number(grace);
   const supervised = superviseCommand(command, argv.slice(separator + 2), options);
   const handlers = FORWARDED_SIGNALS.map((signal) => {
