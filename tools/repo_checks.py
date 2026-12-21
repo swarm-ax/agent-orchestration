@@ -305,7 +305,8 @@ def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     return report
 
 
-def cmd_check(root, base, out=print, full=False, *, merge_group=False):
+def cmd_check(root, base, out=print, full=False, *, merge_group=False,
+              skip_gate_diff=False, gate_diff_success_file=None):
     try:
         report = run_checks(root, base, merge_group=merge_group)
     except (OSError, UnicodeDecodeError) as exc:
@@ -313,9 +314,9 @@ def cmd_check(root, base, out=print, full=False, *, merge_group=False):
         return 1
     for line in report.render_compact(full):
         out(line)
-    if base and (Path(root) / "tests/fixtures/gate-stories").is_dir():
+    if base and not skip_gate_diff and (Path(root) / "tests/fixtures/gate-stories").is_dir():
         from . import gate_diff
         if gate_diff.replay_needed(root, base):
-            gate_diff.run(root, base, out, full=full, advisory=True)
+            gate_diff.run(root, base, out, full=full, advisory=True, success_file=gate_diff_success_file)
     out(report.closing())
     return 1 if report.errors else 0

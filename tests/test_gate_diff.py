@@ -72,6 +72,9 @@ class GateDiff(unittest.TestCase):
                 script.unlink()
                 repo_checks.cmd_check(root, base, out=lambda line: None)
                 run.assert_called_once()
+                run.reset_mock()
+                repo_checks.cmd_check(root, base, out=lambda line: None, skip_gate_diff=True)
+                run.assert_not_called()
                 gates.git(root, "reset", "-q", "HEAD")
                 for name in ("tests/fixtures/gate-stories/new.json", "unknown.txt",
                              ".agents/orchestration.md", f"{gates.SKILL}/references/policy.md",
@@ -616,7 +619,9 @@ class GateDiff(unittest.TestCase):
             lines = []
             with patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""), patch.object(
                     gates, "replay_story", return_value=[{"rc": 1}]):
-                self.assertEqual(gates.run(root, "HEAD", lines.append, advisory=True), 0)
+                proof = root / "proof"
+                self.assertEqual(gates.run(root, "HEAD", lines.append, advisory=True, success_file=proof), 0)
+                self.assertEqual(proof.read_text(), "passed\n")
             self.assertEqual(lines, ["note: gate-diff: 2 unchanged known failure(s) (#1, #2)"])
             warnings, errors = gates.compare_story(Path("a.json"), story, [{"rc": 1}], [{"rc": 0}], "", advisory=True)
             self.assertFalse(errors)
@@ -628,8 +633,10 @@ class GateDiff(unittest.TestCase):
             (root / gates.STORIES).mkdir(parents=True)
             (root / gates.STORIES / "invalid.json").write_text(json.dumps({"events": []}))
             lines = []
+            proof = root / "proof"
             with patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""):
-                self.assertEqual(gates.run(root, "HEAD", lines.append, advisory=True), 0)
+                self.assertEqual(gates.run(root, "HEAD", lines.append, advisory=True, success_file=proof), 0)
+            self.assertFalse(proof.exists())
             self.assertIn("warning: gate-diff: invalid.json: empty history", lines[0])
 
 

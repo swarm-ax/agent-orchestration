@@ -310,6 +310,9 @@ def build_parser():
     c = add("check", "run repo-wide rules", "check --base origin/main")
     c.add_argument("--base", help="git ref (e.g. origin/main): guarded changes since the merge-base need a fragment")
     c.add_argument("--merge-group", action="store_true", help="validate a CI merge-group candidate against --base")
+    gate_replay = c.add_mutually_exclusive_group()
+    gate_replay.add_argument("--skip-gate-diff", action="store_true", help="omit the advisory gate replay")
+    gate_replay.add_argument("--gate-diff-success-file", type=Path, help="record a successful advisory gate replay")
     c.add_argument("--self-test", action="store_true", help="assert every rule fires on a broken fixture tree")
     lint = add("lint", "run Ruff and repository conflict guards", "lint --base origin/main")
     lint.add_argument("--base", help="PR base ref for aggregate and baseline checks")
@@ -412,10 +415,11 @@ def _main(argv):
         check, kwargs = cmd_check, {}
         if a.cmd == "check-pr":
             check, kwargs = cmd_check_pr, dict(body_file=a.body_file, orch_line_warning=a.orch_line_warning)
-        elif a.merge_group:
-            if not a.base:
+        else:
+            if a.merge_group and not a.base:
                 parser.error("--merge-group requires --base")
-            kwargs["merge_group"] = True
+            kwargs = dict(merge_group=a.merge_group, skip_gate_diff=a.skip_gate_diff,
+                          gate_diff_success_file=a.gate_diff_success_file)
         return load_repo_tool("repo_lint").run_with_lint(a, root, cmd_lint, check, kwargs)
     if a.cmd == "load":
         return cmd_load(os.path.abspath(a.root), full=a.full)

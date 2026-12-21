@@ -769,7 +769,7 @@ def evaluate_story(root, old, new, modules, advisory, path, *, base_stories):
         return [], [f"{path.name}: {exc}"], Counter()
 
 
-def run(root, base, out=print, *, full=False, advisory=False):
+def run(root, base, out=print, *, full=False, advisory=False, success_file=None):
     location = [] if Path(root).resolve() == Path.cwd() else ["--root", str(root)]
     retry = shlex.join(["python3", "tools/repo.py", "gate-diff", "--base", base, "--full", *location])
     action = f"correct the reported gate or expectation in {STORIES}, then run {retry}"
@@ -788,6 +788,11 @@ def run(root, base, out=print, *, full=False, advisory=False):
     if len(lines) > 10 and not full:
         out(f"… {len(lines) - 10} more (rerun with --full); action: {retry}")
     if advisory:
+        if success_file is not None and count and not errors:
+            try:
+                success_file.write_text("passed\n")
+            except OSError:
+                out("warning: gate-diff: cannot record the successful replay; action: use a writable --gate-diff-success-file")
         return 0
     if errors:
         out(f"error: {len(errors)} problem(s); action: {action}")

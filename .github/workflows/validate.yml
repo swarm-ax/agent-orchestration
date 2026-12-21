@@ -144,6 +144,9 @@ jobs:
 
   repo-rules-check:
     needs: edited-metadata
+    permissions:
+      actions: read
+      contents: read
     if: ${{ !cancelled() }}
     env:
       METADATA_ONLY: ${{ needs.edited-metadata.result == 'success' && needs.edited-metadata.outputs.verified == 'true' }}
@@ -178,6 +181,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: env.METADATA_ONLY != 'true'
         with: { node-version: "22" } # skills needs Node.js 22.20+
+      - name: Probe reusable gate-diff
+        id: gate-reuse
+        if: github.event_name == 'merge_group'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: python3 -I tools/validation_key.py probe validate
+      - name: Compute validation marker
+        id: validation-key
+        if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request' && github.event.action != 'edited'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -I tools/validation_key.py compute validate
       - run: pip install skills-ref==0.1.1 && agentskills validate skills/agent-orchestration
         if: env.METADATA_ONLY != 'true'
       - run: python3 -I skills/agent-orchestration/scripts/orch.py check --assets skills/agent-orchestration/assets/assets.example.yaml
@@ -185,16 +203,32 @@ jobs:
       - run: python3 -I tools/repo.py check --self-test
         if: env.METADATA_ONLY != 'true'
       - name: Check repo rules (PRs also require a fragment for guarded changes)
+        id: rules
         if: env.METADATA_ONLY != 'true'
         env:
           BASE_REF: ${{ github.base_ref }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MARKER: ${{ steps.validation-key.outputs.marker }}
+          GATE_REUSED: ${{ steps.gate-reuse.outputs.verified }}
         run: |
-          # Manual runs without a PR or merge-group base check the current tree.
           if [ -n "$BASE_REF" ]; then
-            python3 -I tools/repo.py check --base "origin/$BASE_REF"
+            if [ -n "$MARKER" ]; then
+              result=$(mktemp)
+              trap 'rm -f "$result"' EXIT
+              python3 -I tools/repo.py check --base "$PR_BASE" --gate-diff-success-file "$result"
+              if [[ $(cat "$result") == passed ]]; then
+                echo 'gate_diff_passed=true' >> "$GITHUB_OUTPUT"
+              fi
+            else
+              python3 -I tools/repo.py check --base "${PR_BASE:-origin/$BASE_REF}"
+            fi
           elif [ -n "$MERGE_GROUP_BASE" ]; then
-            python3 -I tools/repo.py check --base "$MERGE_GROUP_BASE" --merge-group
+            args=()
+            if [ "$GATE_REUSED" = true ]; then
+              args+=(--skip-gate-diff)
+            fi
+            python3 -I tools/repo.py check --base "$MERGE_GROUP_BASE" --merge-group "${args[@]}"
           else
             python3 -I tools/repo.py check
           fi
@@ -209,6 +243,14 @@ jobs:
             echo "::error::npx skills did not list exactly agent-orchestration (exit $rc)"
             exit 1
           fi
+      - name: Upload validation marker
+        if: steps.validation-key.outputs.marker != '' && steps.rules.outputs.gate_diff_passed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.validation-key.outputs.marker }}
+          path: ${{ runner.temp }}/validation-key.txt
+          retention-days: 1
+          if-no-files-found: error
 
   gate-fuzz:
     needs: edited-metadata
