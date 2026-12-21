@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { test } from "node:test";
 
 import {
@@ -80,6 +80,26 @@ void test("hard-linked or group-readable logs and unsafe shard directories are r
       done();
     }
   }
+});
+
+void test("symlinked, hard-linked or group-readable lock sidecars are refused untouched", () => {
+  for (const suffix of ["-journal", "-wal", "-shm"])
+    for (const damage of ["symlink", "link", "chmod"]) {
+      const { root, dir, store, keep, done } = scene();
+      try {
+        store.append(shard, [{ n: 1 }]);
+        const sidecar = `${dir}/${LOCK_FILE}${suffix}`;
+        if (damage === "symlink") fs.symlinkSync(keep, sidecar);
+        else fs.writeFileSync(sidecar, "", { mode: damage === "chmod" ? 0o644 : 0o600 });
+        if (damage === "chmod") fs.chmodSync(sidecar, 0o644);
+        if (damage === "link") fs.linkSync(sidecar, join(root, "copy"));
+        assert.throws(() => store.append(shard, [{ n: 2 }]), refused);
+        assert.equal(fs.readFileSync(keep, "utf8"), "keep");
+        assert.equal(store.read(shard).entries.length, 1);
+      } finally {
+        done();
+      }
+    }
 });
 
 void test("a complete record left without a newline stays torn under a regressed clock", () => {
@@ -196,5 +216,103 @@ void test("a held shard lock blocks only that shard and is never reopened in-pro
     assert.equal(fs.existsSync(`${root}/shards/h1/cold/${LOG_FILE}`), true);
   } finally {
     done();
+  }
+});
+
+const probe = `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+try { db.exec("BEGIN IMMEDIATE"); process.stdout.write("ACQUIRED"); } catch (e) { process.stdout.write("BUSY:" + e.errcode); }
+db.close();
+`;
+const external = (lock: string) =>
+  spawnSync(process.execPath, ["-e", probe, lock], { encoding: "utf8" }).stdout;
+
+void test("a nested append through an aliased root is refused and keeps the lock held", () => {
+  const { root, dir, store, done } = scene();
+  try {
+    store.append(shard, [{ n: 0 }]);
+    fs.mkdirSync(join(root, "real"), { mode: 0o700 });
+    fs.symlinkSync(root, join(root, "real", "link"));
+    const aliases = [`${root}/`, relative(process.cwd(), root), join(root, "real", "link")];
+    const lock = `${dir}/${LOCK_FILE}`;
+    const expected = nodeShardFs.lstat(lock);
+    assert.ok(expected !== undefined);
+    nodeShardFs.lock(lock, expected, settings, () => {
+      assert.equal(external(lock), "BUSY:5");
+      for (const alias of aliases) {
+        const other = new LocalShardBackend({
+          root: alias,
+          host: "h1",
+          fs: nodeShardFs,
+          settings,
+          now: Date.now,
+        });
+        assert.throws(
+          () => other.append(shard, [{ n: 1 }]),
+          (error: unknown) =>
+            error instanceof Error && error.message.includes("held in this process"),
+        );
+        assert.equal(external(lock), "BUSY:5");
+      }
+    });
+  } finally {
+    done();
+  }
+});
+
+void test("lock retries back off in milliseconds", () => {
+  const { dir, store, done } = scene();
+  try {
+    store.append(shard, [{ n: 0 }]);
+    const lock = `${dir}/${LOCK_FILE}`;
+    const holder = `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("BEGIN EXCLUSIVE");
+process.stdout.write("locked\\n");
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+db.close();
+`;
+    const child = spawn(process.execPath, ["-e", holder, lock], {
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const slow = { ...settings, lockRetryMinMs: 50, lockRetryMaxMs: 50 };
+    const paced = new LocalShardBackend({
+      root: join(dir, "../../.."),
+      host: "h1",
+      fs: nodeShardFs,
+      settings: slow,
+      now: Date.now,
+    });
+    return new Promise<void>((resolve, reject) => {
+      child.stdout.once("data", () => {
+        const wait = Atomics.wait;
+        const count = { waits: 0 };
+        Object.defineProperty(Atomics, "wait", {
+          configurable: true,
+          writable: true,
+          value: (array: Int32Array, index: number, value: number, timeout?: number) => {
+            count.waits++;
+            return wait(array, index, value, timeout);
+          },
+        });
+        try {
+          assert.equal(paced.append(shard, [{ n: 1 }]).stamps.length, 1);
+          assert.ok(count.waits >= 2 && count.waits <= 12, `retries ${count.waits}`);
+          resolve();
+        } catch (error) {
+          reject(error instanceof Error ? error : new Error(String(error)));
+        } finally {
+          Object.defineProperty(Atomics, "wait", { value: wait });
+        }
+      });
+    }).finally(() => {
+      child.kill();
+      done();
+    });
+  } catch (error) {
+    done();
+    throw error;
   }
 });

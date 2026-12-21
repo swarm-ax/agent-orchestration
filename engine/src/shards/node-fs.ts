@@ -4,9 +4,13 @@
 // - The lock is BEGIN IMMEDIATE on the lock DB, opened as `file:…?mode=rw`: SQLite never creates
 //   the file (withPrivate() did), so a dangling symlink swapped in cannot make it create a target.
 // - POSIX record locks belong to the process and drop when any of its fds on the file closes, so
-//   this process never opens a lock DB or its sidecars while it holds that lock.
+//   this process never opens a lock DB or its sidecars while it holds that lock. A held lock is
+//   matched by its canonical path (realpath of the directory) and by its dev/inode, so aliases
+//   (trailing slash, relative root, symlinked ancestor, hard link) are refused before any open.
+// - Settings are in ms; index-store/locks.ts takes retry pauses in µs, so they are scaled here.
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
@@ -18,7 +22,8 @@ const READ = fs.constants.O_RDONLY | SAFE;
 const APPEND = fs.constants.O_RDWR | fs.constants.O_APPEND | fs.constants.O_CREAT | SAFE;
 const DIRECTORY = READ | fs.constants.O_DIRECTORY;
 const REFUSED = ["ELOOP", "EMLINK", "ENXIO", "EISDIR", "EOPNOTSUPP"];
-const held = new Set<string>();
+const SIDECARS = ["", "-journal", "-wal", "-shm"];
+const held: { canonical: string; dev: number; inode: number }[] = [];
 
 function code(error: unknown): unknown {
   return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
@@ -43,11 +48,25 @@ function info(stat: fs.Stats): FileInfo {
   };
 }
 
-function guard(path: string): void {
+function canonical(path: string): string {
+  try {
+    return join(fs.realpathSync(dirname(path)), basename(path));
+  } catch {
+    return resolve(path);
+  }
+}
+
+function guard(path: string, known?: FileInfo): void {
+  const stat = known === undefined ? fs.lstatSync(path, { throwIfNoEntry: false }) : undefined;
+  const file = known ?? (stat === undefined ? undefined : info(stat));
+  const name = canonical(path);
   for (const lock of held)
-    if (path === lock || path.startsWith(`${lock}-`))
+    if (
+      SIDECARS.some((suffix) => name === lock.canonical + suffix) ||
+      (file?.dev === lock.dev && file.inode === lock.inode)
+    )
       throw new Error(
-        `Shard lock ${lock} is held in this process; action: do not nest its appends`,
+        `Shard lock ${lock.canonical} is held in this process; action: do not nest its appends`,
       );
 }
 
@@ -122,11 +141,12 @@ export const nodeShardFs: ShardFs = {
     }
   },
   lock(path, expected, settings, critical) {
-    guard(path);
+    guard(path, expected);
     const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;
     let db: DatabaseSync;
     try {
-      db = retry(deadline({ timeout, min, max }), () => acquire(path, expected));
+      const limit = deadline({ timeout, min: min * 1000, max: max * 1000 });
+      db = retry(limit, () => acquire(path, expected));
     } catch (error) {
       if (error instanceof UnsafeShardPath) throw error;
       throw new Error(
@@ -134,11 +154,12 @@ export const nodeShardFs: ShardFs = {
         { cause: error },
       );
     }
-    held.add(path);
+    const entry = { canonical: canonical(path), dev: expected.dev, inode: expected.inode };
+    held.push(entry);
     try {
       return critical();
     } finally {
-      held.delete(path);
+      held.splice(held.indexOf(entry), 1);
       db.close();
     }
   },
