@@ -189,6 +189,65 @@ class TestBridge2ForgeStatesLockRelease(unittest.TestCase):
             self.assertEqual(saved["org/repo-a"]["1"]["state"], "merged")
             self.assertEqual(saved["org/repo-a"]["1"]["ts"], fresher.isoformat())
 
+    def test_observer_cache_rejects_symlinks_and_stale_entries_and_preserves_ts(self):
+        from datetime import timedelta
+        now = datetime(2026, 5, 1, 12, 0, tzinfo=timezone.utc)
+        observed = (now - timedelta(seconds=50)).isoformat()
+        options = {"forge_cache_ttl_seconds": 60, "forge_batch_size": 25, "forge_timeout_seconds": 5}
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "observer.json")
+            link = os.path.join(tmp, "observer-link.json")
+            payload = {
+                "org/repo-a": {
+                    "1": {"state": "open", "ts": observed},
+                    "2": {"state": "merged", "ts": observed, "stale": True},
+                }
+            }
+            _write(target, json.dumps(payload) + "\n")
+            os.symlink(target, link)
+
+            with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": link}, clear=False):
+                self.assertEqual(
+                    orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1, 2}}, {}, options, now),
+                    {},
+                )
+
+            if hasattr(os, "mkfifo") and hasattr(os, "O_NONBLOCK"):
+                fifo = os.path.join(tmp, "observer.fifo")
+                os.mkfifo(fifo)
+                with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": fifo}, clear=False):
+                    self.assertEqual(
+                        orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1, 2}}, {}, options, now),
+                        {},
+                    )
+
+            # Multibyte UTF-8 file exceeding 8 MiB in bytes (under 8M chars) must be rejected.
+            big = os.path.join(tmp, "big.json")
+            with open(big, "wb") as fh:
+                fh.write("é".encode("utf-8") * (4 * 1024 * 1024 + 1))
+            with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": big}, clear=False):
+                self.assertEqual(
+                    orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1}}, {}, options, now),
+                    {},
+                )
+
+            with mock.patch.dict(os.environ, {"AO_FORGE_OBSERVER_CACHE": target}, clear=False):
+                hits = orch_item_refs._observer_cache_states(orch, {"org/repo-a": {1, 2}}, {}, options, now)
+                self.assertEqual(hits, {("org/repo-a", 1): {"state": "open", "ts": observed}})
+                states, updated = orch_item_refs._forge_lookup(
+                    orch,
+                    {"org/repo-a": {1}},
+                    options,
+                    {},
+                    now,
+                    fetch=orch_item_refs._github_states,
+                )
+                self.assertEqual(states, {("org/repo-a", 1): "open"})
+                self.assertEqual(updated["org/repo-a"]["1"]["ts"], observed)
+                # 15 seconds later, the 50s-old snapshot is 65s old and expired against 60s TTL.
+                later = now + timedelta(seconds=15)
+                self.assertIsNone(orch_item_refs._fresh_forge_state(orch, updated["org/repo-a"]["1"], later, 60))
+
 
 class TestBridge4DecisionRowsStatCache(unittest.TestCase):
     def setUp(self):
