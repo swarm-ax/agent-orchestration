@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
+
+const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const scripts = fileURLToPath(
+  new URL("../../../skills/agent-orchestration/scripts", import.meta.url),
+);
+// The pack's probe: a blocked lineage guard is a lineage v3 monolith for the review budget.
+const monolithProbe = {
+  state: "ordinary",
+  round: 0,
+  maxRounds: 0,
+  verdict: "findings",
+  isDelta: false,
+  hardBlocking: 0,
+  resolvedBlocking: 0,
+  newBlocking: 0,
+  consecutiveDivergingRounds: 0,
+  designGap: false,
+  surgicalSlotsRemaining: 0,
+  lineageV3Monolith: true,
+};
+const oracle = String.raw`
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import orch_review_carb as carb
+import orch_review_lineage as lineage
+repo, base, head, depth, parent, probe = sys.argv[2:8]
+metrics = lineage.collect_lineage_metrics(repo, base, head)
+guard = lineage.evaluate_lineage_guard(int(depth), metrics["effective_loc"], None if parent == "" else int(parent))
+print(json.dumps({"metrics": metrics, "guard": guard, "convergence": carb.evaluate_carb_decision(json.loads(probe))}))
+`;
+
+type Metrics = { prodFiles: string[]; allFiles: string[]; prodLoc: number; effectiveLoc: number };
+type Section = {
+  status: string;
+  reason?: string;
+  action?: string;
+  lineageId?: string;
+  depth?: number;
+  epoch?: number;
+  parentPrRef?: string | null;
+  similarity?: number;
+  sharedIssues?: string[];
+  resetBySimplification?: boolean;
+  metrics?: Metrics;
+  guard?: Record<string, unknown>;
+  convergence?: Record<string, unknown> | null;
+};
+type Python = {
+  metrics: { prod_files: string[]; all_files: string[]; prod_loc: number; effective_loc: number };
+  guard: Record<string, unknown>;
+  convergence: Record<string, unknown>;
+};
+
+function repository(t: TestContext) {
+  const cwd = mkdtempSync(join(tmpdir(), "orch-review-pack-lineage-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args: string[]) => {
+    const result = spawnSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        ...args,
+      ],
+      { cwd, encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const write = (path: string, contents: string | Uint8Array) => {
+    mkdirSync(dirname(join(cwd, path)), { recursive: true });
+    writeFileSync(join(cwd, path), contents);
+  };
+  const commit = (message: string) => {
+    git("add", "-A");
+    git("commit", "--allow-empty", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  return { cwd, git, write, commit };
+}
+
+const env = (extra: Record<string, string> = {}) => {
+  const { AO_NO_DAEMON: _daemon, AO_ENGINE: _engine, ...rest } = process.env;
+  return { ...rest, ...extra };
+};
+
+function pack(cwd: string, extra: Record<string, string>, ...args: string[]) {
+  const result = spawnSync(process.execPath, [cli, "review-pack", ...args], {
+    cwd,
+    encoding: "utf8",
+    env: env(extra),
+  });
+  return { ...result, json: () => JSON.parse(result.stdout) as { lineage?: Section } };
+}
+
+function python(cwd: string, base: string, head: string, depth: number, parent?: number): Python {
+  const result = spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      oracle,
+      scripts,
+      cwd,
+      base,
+      head,
+      String(depth),
+      parent === undefined ? "" : String(parent),
+      JSON.stringify(monolithProbe),
+    ],
+    { cwd, encoding: "utf8", env: env() },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout) as Python;
+}
+
+function assertMetricsParity(section: Section, expected: Python) {
+  assert.deepEqual(section.metrics, {
+    prodFiles: expected.metrics.prod_files,
+    allFiles: expected.metrics.all_files,
+    prodLoc: expected.metrics.prod_loc,
+    effectiveLoc: expected.metrics.effective_loc,
+  });
+}
+
+const lines = (count: number, prefix: string) =>
+  Array.from({ length: count }, (_, index) => `${prefix}_${index} = ${index}\n`).join("");
+
+void test("review-pack infers read-only lineage and matches the Python lineage and CARB oracles", (t) => {
+  const { cwd, write, commit, git } = repository(t);
+  write("src/old.py", lines(5, "old"));
+  write("src/a.py", lines(3, "keep"));
+  write("docs/guide.md", "# Guide\n");
+  const base = commit("base");
+  write("src/engine.py", lines(400, "engine"));
+  write("src/engine.ts", lines(250, "engine"));
+  write("src/gen/vectors.json", '{"cases": []}\n');
+  write("tests/test_engine.py", lines(20, "check"));
+  write("docs/guide.md", "# Guide\n\nMore.\n");
+  write("README.md", "Read me.\n");
+  write("pnpm-lock.yaml", "lockfileVersion: 9\n");
+  write("assets/logo.bin", new Uint8Array([0, 1, 2, 0, 255]));
+  git("rm", "-q", "src/old.py");
+  git("mv", "src/a.py", "src/b.py");
+  const head = commit("head");
+  const stateDb = join(cwd, ".state.sqlite");
+  const store = openStateStore(stateDb, { nowMs: 10 });
+  const prodFiles = [
+    "assets/logo.bin",
+    "src/a.py",
+    "src/b.py",
+    "src/engine.py",
+    "src/engine.ts",
+    "src/gen/vectors.json",
+    "src/old.py",
+  ];
+  const seed = { repo: "owner/repo", lineageId: "owner/repo#1", closedHeadSha: base, nowMs: 20 };
+  recordPrLineage(store, {
+    ...seed,
+    prRef: "1",
+    depth: 0,
+    prodFiles,
+    prodLoc: 700,
+    linkedIssues: ["617"],
+  });
+  recordPrLineage(store, {
+    ...seed,
+    prRef: "2",
+    depth: 1,
+    prodFiles,
+    prodLoc: 900,
+    linkedIssues: ["617"],
+    nowMs: 30,
+  });
+  store.close();
+  const args = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "3"];
+  const result = pack(cwd, {}, ...args, "--state-db", stateDb, "--linked-issue", "617", "--json");
+  assert.equal(result.status, 0, result.stderr);
+  const section = result.json().lineage;
+  assert.ok(section);
+  assert.equal(section.status, "inferred", JSON.stringify(section));
+  assert.equal(section.lineageId, "owner/repo#1");
+  assert.equal(section.depth, 2);
+  assert.equal(section.epoch, 0);
+  assert.equal(section.parentPrRef, "2");
+  assert.equal(section.similarity, 1);
+  assert.deepEqual(section.sharedIssues, ["617"]);
+  assert.equal(section.resetBySimplification, false);
+  const expected = python(cwd, base, head, 2, 900);
+  assertMetricsParity(section, expected);
+  assert.equal(section.metrics?.effectiveLoc, 662);
+  assert.equal(expected.guard.allow, false);
+  assert.deepEqual(section.guard, {
+    allow: expected.guard.allow,
+    reason: expected.guard.reason,
+    depth: expected.guard.depth,
+    prodLoc: expected.guard.effective_loc,
+    parentProdLoc: expected.guard.parent_loc,
+  });
+  assert.deepEqual(section.convergence, expected.convergence);
+  assert.equal(section.convergence?.action, "redesign-required");
+
+  const text = pack(cwd, {}, ...args, "--state-db", stateDb, "--sieve-only");
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(text.stdout, /^Lineage owner\/repo#1: depth 2, epoch 0, 662 production LOC \(parent 2, 900\)\./mu);
+  assert.match(text.stdout, /^Lineage split required: redesign-required \(Lineage v3 monolith/mu);
+
+  write("docs/guide.md", "# Guide\n\nMore.\n\nEven more.\n");
+  write("tests/test_engine.py", lines(22, "check"));
+  const docsOnly = commit("docs only");
+  const fresh = pack(cwd, {}, "--base", head, "--head", docsOnly, "--repo", "owner/repo", "--pr", "9", "--state-db", stateDb, "--sieve-only", "--json");
+  assert.equal(fresh.status, 0, fresh.stderr);
+  const unmatched = fresh.json().lineage;
+  assert.equal(unmatched?.status, "inferred");
+  assert.equal(unmatched?.lineageId, "owner/repo#9");
+  assert.equal(unmatched?.depth, 0);
+  assert.equal(unmatched?.parentPrRef, null);
+  assert.deepEqual(unmatched?.guard, { allow: true });
+  assert.equal(unmatched?.convergence, null);
+  const docsExpected = python(cwd, head, docsOnly, 0);
+  assertMetricsParity(unmatched ?? { status: "missing" }, docsExpected);
+  assert.deepEqual(docsExpected.guard, unmatched?.guard);
+  assert.deepEqual(unmatched?.metrics?.prodFiles, []);
+});
+
+void test("review-pack lineage fails open with a visible reason and an unchanged exit code", (t) => {
+  const { cwd, write, commit } = repository(t);
+  const base = commit("base");
+  write("src/example.ts", "debugger;\n");
+  const head = commit("head");
+  const stateDb = join(cwd, ".state.sqlite");
+  openStateStore(stateDb, { nowMs: 1 }).close();
+  const args = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "4", "--sieve-only", "--json"];
+  const cases: [Record<string, string>, string[], RegExp, RegExp][] = [
+    [{ AO_NO_DAEMON: "1" }, ["--state-db", stateDb], /AO_NO_DAEMON=1/u, /unset AO_NO_DAEMON/u],
+    [{ AO_ENGINE: "python" }, ["--state-db", stateDb], /AO_ENGINE=python/u, /unset AO_ENGINE/u],
+    [{}, [], /no state store/u, /pass --state-db PATH/u],
+    [{}, ["--state-db", join(cwd, "missing.sqlite")], /state store unreadable/u, /--state-db PATH/u],
+    [{}, ["--state-db", join(cwd, "src")], /state store unreadable/u, /--state-db PATH/u],
+  ];
+  for (const [extra, flags, reason, action] of cases) {
+    const result = pack(cwd, extra, ...args, ...flags);
+    const label = `${JSON.stringify(extra)} ${flags.join(" ")}`;
+    assert.equal(result.status, 1, `${label}: ${result.stderr}`);
+    const json = result.json() as { pass: boolean; lineage?: Section };
+    assert.equal(json.pass, false, label);
+    assert.equal(json.lineage?.status, "unavailable", label);
+    assert.match(json.lineage?.reason ?? "", reason, label);
+    assert.match(json.lineage?.action ?? "", action, label);
+  }
+  const ok = pack(cwd, {}, ...args, "--state-db", stateDb);
+  assert.equal(ok.status, 1, ok.stderr);
+  assert.equal(ok.json().lineage?.status, "inferred");
+});
