@@ -5,12 +5,15 @@
 //   the file (withPrivate() did), so a dangling symlink swapped in cannot make it create a target.
 // - POSIX record locks belong to the process and drop when any of its fds on the file closes, so
 //   this process never opens a lock DB or its sidecars while it holds that lock. A held lock is
-//   matched by its canonical path (realpath of the directory) and by its dev/inode, so aliases
-//   (trailing slash, relative root, symlinked ancestor, hard link) are refused before any open.
+//   matched by its canonical path and by its dev/inode, so aliases (trailing slash, relative root,
+//   symlinked ancestor, `symlink/..`, hard link) are refused before any open.
+// - The canonical path is realpath(3) of the directory plus the name. Node's path helpers (and
+//   pathToFileURL) collapse `..` before the kernel resolves the symlink in front of it, so lock()
+//   opens, checks and records the lock DB only through that one canonical path.
 // - Settings are in ms; index-store/locks.ts takes retry pauses in µs, so they are scaled here.
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
@@ -48,26 +51,20 @@ function info(stat: fs.Stats): FileInfo {
   };
 }
 
-function canonical(path: string): string {
-  try {
-    return join(fs.realpathSync(dirname(path)), basename(path));
-  } catch {
-    return resolve(path);
-  }
-}
-
-function guard(path: string, known?: FileInfo): void {
-  const stat = known === undefined ? fs.lstatSync(path, { throwIfNoEntry: false }) : undefined;
-  const file = known ?? (stat === undefined ? undefined : info(stat));
-  const name = canonical(path);
+/** Refuse a held lock or its sidecars, by canonical path or by dev/inode; return the path. */
+function guard(path: string, known?: FileInfo): string {
+  const name = join(fs.realpathSync.native(dirname(path)), basename(path));
+  const stat = fs.lstatSync(name, { throwIfNoEntry: false });
+  const ids = [known, stat === undefined ? undefined : info(stat)];
   for (const lock of held)
     if (
       SIDECARS.some((suffix) => name === lock.canonical + suffix) ||
-      (file?.dev === lock.dev && file.inode === lock.inode)
+      ids.some((id) => id?.dev === lock.dev && id.inode === lock.inode)
     )
       throw new Error(
         `Shard lock ${lock.canonical} is held in this process; action: do not nest its appends`,
       );
+  return name;
 }
 
 function acquire(path: string, expected: FileInfo): DatabaseSync {
@@ -101,8 +98,8 @@ export const nodeShardFs: ShardFs = {
     }
   },
   open(path, intent) {
-    guard(path);
     try {
+      guard(path);
       return { handle: fs.openSync(path, intent === "read" ? READ : APPEND, 0o600) };
     } catch (error) {
       if (code(error) === "ENOENT" && intent === "read") return "missing";
@@ -141,12 +138,12 @@ export const nodeShardFs: ShardFs = {
     }
   },
   lock(path, expected, settings, critical) {
-    guard(path, expected);
+    const name = guard(path, expected);
     const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;
     let db: DatabaseSync;
     try {
       const limit = deadline({ timeout, min: min * 1000, max: max * 1000 });
-      db = retry(limit, () => acquire(path, expected));
+      db = retry(limit, () => acquire(name, expected));
     } catch (error) {
       if (error instanceof UnsafeShardPath) throw error;
       throw new Error(
@@ -154,7 +151,7 @@ export const nodeShardFs: ShardFs = {
         { cause: error },
       );
     }
-    const entry = { canonical: canonical(path), dev: expected.dev, inode: expected.inode };
+    const entry = { canonical: name, dev: expected.dev, inode: expected.inode };
     held.push(entry);
     try {
       return critical();

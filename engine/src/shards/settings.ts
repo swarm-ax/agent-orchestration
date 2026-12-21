@@ -5,8 +5,8 @@
 // | `layout`            | `split`  | `sharded` opts in to per-host/per-repository shards.     |
 // | `durability`        | `off`    | `on` fsyncs each append (and a new file's directory).     |
 // | `lock_timeout_ms`   | `5000`   | Positive integer: wait for a busy shard lock this long.  |
-// | `lock_retry_min_ms` | `1`      | Positive integer: shortest pause between lock attempts.   |
-// | `lock_retry_max_ms` | `10`     | Positive integer >= min: longest pause between attempts.  |
+// | `lock_retry_min_ms` | `1`      | Integer 1..9007199254740: shortest pause between attempts. |
+// | `lock_retry_max_ms` | `10`     | Integer min..9007199254740: longest pause between attempts. |
 // | `max_drift_ms`      | `86400000` | Positive integer: reject peer stamps this far ahead.    |
 //
 // `layout: split` is the kill switch: it keeps today's single-host ledger files.
@@ -29,11 +29,19 @@ export const SHARD_DEFAULTS: ShardSettings = {
   maxDriftMs: 86_400_000,
 };
 
-function field(storage: Record<string, unknown>, key: string, fallback: number): number {
+// Retry pauses are scaled to µs for index-store/locks.ts, so they must stay safe integers there.
+const RETRY_MAX_MS = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+
+function field(
+  storage: Record<string, unknown>,
+  key: string,
+  fallback: number,
+  max = Number.MAX_SAFE_INTEGER,
+): number {
   const value = storage[key] ?? fallback;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0 || value > max)
     throw new RangeError(
-      `Invalid ${key}; action: set preferences.storage.${key} to a positive integer or remove it`,
+      `Invalid ${key}; action: set preferences.storage.${key} to a positive integer up to ${max} or remove it`,
     );
   return value;
 }
@@ -57,8 +65,8 @@ export function resolveShardSettings(storage: unknown): ShardSettings {
     layout: choice(raw.layout ?? SHARD_DEFAULTS.layout, ["split", "sharded"], "layout"),
     durable: choice(raw.durability ?? "off", ["off", "on"], "durability") === "on",
     lockTimeoutMs: field(raw, "lock_timeout_ms", SHARD_DEFAULTS.lockTimeoutMs),
-    lockRetryMinMs: field(raw, "lock_retry_min_ms", SHARD_DEFAULTS.lockRetryMinMs),
-    lockRetryMaxMs: field(raw, "lock_retry_max_ms", SHARD_DEFAULTS.lockRetryMaxMs),
+    lockRetryMinMs: field(raw, "lock_retry_min_ms", SHARD_DEFAULTS.lockRetryMinMs, RETRY_MAX_MS),
+    lockRetryMaxMs: field(raw, "lock_retry_max_ms", SHARD_DEFAULTS.lockRetryMaxMs, RETRY_MAX_MS),
     maxDriftMs: field(raw, "max_drift_ms", SHARD_DEFAULTS.maxDriftMs),
   };
   if (settings.lockRetryMinMs > settings.lockRetryMaxMs)

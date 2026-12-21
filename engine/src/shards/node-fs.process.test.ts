@@ -227,6 +227,33 @@ db.close();
 `;
 const external = (lock: string) =>
   spawnSync(process.execPath, ["-e", probe, lock], { encoding: "utf8" }).stdout;
+const holder = `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("BEGIN EXCLUSIVE");
+process.stdout.write("locked\\n");
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.argv[2]));
+db.close();
+`;
+const says = (text: string) => (error: unknown) =>
+  error instanceof Error && error.message.includes(text);
+
+/** Run `body` while another process holds BEGIN EXCLUSIVE on `lock` for up to `ms`. */
+function whileHeld(lock: string, ms: number, body: () => void): Promise<void> {
+  const child = spawn(process.execPath, ["-e", holder, lock, String(ms)], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return new Promise<void>((resolve, reject) => {
+    child.stdout.once("data", () => {
+      try {
+        body();
+        resolve();
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }).finally(() => child.kill());
+}
 
 void test("a nested append through an aliased root is refused and keeps the lock held", () => {
   const { root, dir, store, done } = scene();
@@ -261,22 +288,10 @@ void test("a nested append through an aliased root is refused and keeps the lock
   }
 });
 
-void test("lock retries back off in milliseconds", () => {
+void test("lock retries back off in milliseconds", async () => {
   const { dir, store, done } = scene();
   try {
     store.append(shard, [{ n: 0 }]);
-    const lock = `${dir}/${LOCK_FILE}`;
-    const holder = `
-const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync(process.argv[1]);
-db.exec("BEGIN EXCLUSIVE");
-process.stdout.write("locked\\n");
-Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
-db.close();
-`;
-    const child = spawn(process.execPath, ["-e", holder, lock], {
-      stdio: ["ignore", "pipe", "ignore"],
-    });
     const slow = { ...settings, lockRetryMinMs: 50, lockRetryMaxMs: 50 };
     const paced = new LocalShardBackend({
       root: join(dir, "../../.."),
@@ -285,34 +300,65 @@ db.close();
       settings: slow,
       now: Date.now,
     });
-    return new Promise<void>((resolve, reject) => {
-      child.stdout.once("data", () => {
-        const wait = Atomics.wait;
-        const count = { waits: 0 };
-        Object.defineProperty(Atomics, "wait", {
-          configurable: true,
-          writable: true,
-          value: (array: Int32Array, index: number, value: number, timeout?: number) => {
-            count.waits++;
-            return wait(array, index, value, timeout);
-          },
-        });
-        try {
-          assert.equal(paced.append(shard, [{ n: 1 }]).stamps.length, 1);
-          assert.ok(count.waits >= 2 && count.waits <= 12, `retries ${count.waits}`);
-          resolve();
-        } catch (error) {
-          reject(error instanceof Error ? error : new Error(String(error)));
-        } finally {
-          Object.defineProperty(Atomics, "wait", { value: wait });
-        }
+    await whileHeld(`${dir}/${LOCK_FILE}`, 300, () => {
+      const wait = Atomics.wait;
+      const count = { waits: 0 };
+      Object.defineProperty(Atomics, "wait", {
+        configurable: true,
+        writable: true,
+        value: (array: Int32Array, index: number, value: number, timeout?: number) => {
+          count.waits++;
+          return wait(array, index, value, timeout);
+        },
       });
-    }).finally(() => {
-      child.kill();
-      done();
+      try {
+        assert.equal(paced.append(shard, [{ n: 1 }]).stamps.length, 1);
+      } finally {
+        Object.defineProperty(Atomics, "wait", { value: wait });
+      }
+      assert.ok(count.waits >= 2 && count.waits <= 12, `retries ${count.waits}`);
     });
-  } catch (error) {
+  } finally {
     done();
-    throw error;
+  }
+});
+
+void test("a root through symlink/.. locks and guards the file the kernel opens", async () => {
+  const base = fs.mkdtempSync(join(tmpdir(), "ao-shard-dots-"));
+  try {
+    const [a, b] = [join(base, "a"), join(base, "b")];
+    fs.mkdirSync(join(a, "sub"), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(b, { mode: 0o700 });
+    fs.symlinkSync(join(a, "sub"), join(b, "link"));
+    const dots = `${b}/link/..`; // the kernel resolves link first: a; Node's path helpers: b
+    const at = (root: string, lockTimeoutMs = 20000) =>
+      new LocalShardBackend({
+        root,
+        host: "h1",
+        fs: nodeShardFs,
+        settings: { ...settings, lockTimeoutMs },
+        now: Date.now,
+      });
+    const lockOf = (root: string) => `${shardDir(root, shard)}/${LOCK_FILE}`;
+    const count = (root: string) => at(root).read(shard).entries.length;
+    const hold = (root: string, body: () => void) => {
+      const expected = nodeShardFs.lstat(lockOf(root));
+      assert.ok(expected !== undefined);
+      nodeShardFs.lock(lockOf(root), expected, settings, body);
+    };
+    at(a).append(shard, [{ n: "a" }]);
+    at(b).append(shard, [{ n: "b" }]);
+    await whileHeld(lockOf(a), 2000, () => {
+      assert.throws(() => at(dots, 300).append(shard, [{ n: "bypass" }]), says("Cannot lock"));
+    });
+    assert.equal(count(a), 1);
+    hold(a, () => {
+      for (const suffix of ["", "-journal", "-wal", "-shm"])
+        assert.throws(() => nodeShardFs.open(`${lockOf(dots)}${suffix}`, "read"), says("held"));
+    });
+    hold(b, () => assert.equal(at(dots).append(shard, [{ n: "a" }]).stamps.length, 1));
+    assert.deepEqual([count(a), count(b)], [2, 1]);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });
