@@ -608,6 +608,7 @@ _COMMAND_HANDLERS = {
     "runtime-evidence": "orch_runtime_evidence.runtime_evidence_cmd",
     "board": "board_cmd",
     "worktrees": "orch_worktrees.worktrees_cmd",
+    "operator-turn": "orch_operator_turn.operator_turn_cmd",
 }
 
 
