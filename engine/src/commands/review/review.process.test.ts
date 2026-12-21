@@ -330,3 +330,48 @@ void test("reports scope like Python scope_cmd on real repositories", () => {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+void test("rejects a criss-cross scope range where Python picks one merge base", () => {
+  const box = sandbox();
+  const read = (path: string) => readFileSync(join(box.repo, path));
+  try {
+    box.raw("init", "-q", "-b", "main");
+    box.put("root.txt");
+    box.commit("root");
+    box.raw("switch", "-q", "-c", "side");
+    box.put("b.txt");
+    const b = box.commit("b");
+    box.raw("switch", "-q", "main");
+    box.put("a.txt");
+    const a = box.commit("a");
+    box.raw("merge", "-q", "--no-edit", b);
+    const x = box.raw("rev-parse", "HEAD");
+    box.raw("switch", "-q", "side");
+    box.raw("merge", "-q", "--no-edit", a);
+    const y = box.raw("rev-parse", "HEAD");
+    const bases = box.raw("merge-base", "--all", x, y).split("\n");
+    assert.deepEqual(bases.toSorted(), [a, b].toSorted());
+    const legacy = python(
+      [
+        ["scope", box.repo, "--base", x, "--head", y],
+        ["scope", box.repo, "--base", x],
+      ],
+      box.env,
+    );
+    assert.deepEqual(
+      legacy.map((result) => (result as unknown[])[0]),
+      [0, 0],
+      "Python silently picks one merge base",
+    );
+    for (const head of [y, undefined])
+      assert.deepEqual(runScope(box.git, read, { base: x, head, expect: [], full: false }), {
+        code: 1,
+        lines: [
+          `error: ${x} and ${head ?? "HEAD"} have 2 merge-bases (criss-cross history)`,
+          `action: rerun scope with --base set to one of: ${bases.join(", ")}`,
+        ],
+      });
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

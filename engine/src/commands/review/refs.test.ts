@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { ExecOutcome, ExecRequest } from "../../core/entry.ts";
 import {
   isCommitSha,
+  mergeBases,
   reviewCommit,
   reviewGit,
   reviewRange,
@@ -144,6 +145,18 @@ void test("returns only a unique merge base", () => {
   const skipped = fakeGit(() => exit(0, `${SHA}\n`));
   assert.equal(uniqueMergeBase(skipped.git, "", "y"), undefined);
   assert.equal(uniqueMergeBase(skipped.git, "x", undefined), undefined);
+  assert.deepEqual(skipped.calls, []);
+});
+
+void test("lists every merge base so callers can reject criss-cross history", () => {
+  const both = fakeGit(() => exit(0, `${SHA}\n${SHA256}\n`));
+  assert.deepEqual(mergeBases(both.git, "x", "y"), [SHA, SHA256]);
+  assert.deepEqual(both.calls, [["--no-replace-objects", "merge-base", "--all", "x", "y"]]);
+  assert.deepEqual(mergeBases(fakeGit(() => exit(0, `${SHA}\n`)).git, "x", "y"), [SHA]);
+  for (const outcome of [exit(1), exit(0), exit(0, `${SHA}\nmain\n`)])
+    assert.equal(mergeBases(fakeGit(() => outcome).git, "x", "y"), undefined);
+  const skipped = fakeGit(() => exit(0, `${SHA}\n`));
+  assert.equal(mergeBases(skipped.git, "-x", "y"), undefined);
   assert.deepEqual(skipped.calls, []);
 });
 
