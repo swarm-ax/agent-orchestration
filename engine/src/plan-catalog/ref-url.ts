@@ -1,5 +1,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 
+export type ScannedLinkRef = { repo: string; number: string; raw: string };
+
 export type ParsedGitHubUrl =
   | { kind: "issue"; repo: string; number: string }
   | { kind: "repo_num"; repo: string; number: string }
@@ -12,14 +14,39 @@ const ghIssuePathRe = pythonRegex(
 const ghRepoPathRe = pythonRegex(String.raw`^/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$`);
 const digitsRe = pythonRegex(String.raw`^[0-9]+$`);
 const anySpaceRe = pythonRegex(String.raw`\s`, "u");
+const endBound = String.raw`(?![\p{L}\p{M}\p{N}_-]|(?!\s)\p{C}|[-–—]#?[0-9])`;
+const validEndRe = pythonRegex(String.raw`^${endBound}`, "u");
+const spaceCharRe = pythonRegex(String.raw`^\s$`, "u");
+const preCharRe = pythonRegex(String.raw`^[\w./:@-]$`, "u");
 const openToClose: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+export function isSpace(ch: string): boolean {
+  if (ch.length !== 1) return false;
+  const c = ch.charCodeAt(0);
+  if (c <= 0x7f) return c === 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31);
+  return spaceCharRe.test(ch);
+}
+
+export function isValidRefEnd(text: string, end: number): boolean {
+  if (end >= text.length || isSpace(text[end] ?? "")) return true;
+  return validEndRe.test(text.slice(end, end + 6));
+}
+
+export function isPreCharAt(text: string, i: number): boolean {
+  if (i <= 0) return false;
+  const code = text.charCodeAt(i - 1);
+  const ch = text[i - 1] ?? "";
+  if (code <= 0x7f) return isAsciiAlnum(ch) || "_./:@-".includes(ch);
+  const prev = code >= 0xdc00 && code <= 0xdfff && i >= 2 ? text.slice(i - 2, i) : ch;
+  return preCharRe.test(prev);
+}
 
 function isAsciiAlpha(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 }
 
-function isAsciiDigit(ch: string): boolean {
+export function isAsciiDigit(ch: string): boolean {
   const c = ch.charCodeAt(0);
   return c >= 48 && c <= 57;
 }
@@ -165,4 +192,117 @@ export function looksLikeUrlAt(
     if (slash !== undefined) return { ok: true, end: slash };
   }
   return { ok: false, end: k };
+}
+
+function precomputeBacktickRuns(text: string): Map<number, number[]> {
+  const runs = new Map<number, number[]>();
+  for (let i = 0; i < text.length;) {
+    if (text[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < text.length && text[i] === "`") i += 1;
+    const len = i - start;
+    const list = runs.get(len);
+    if (list !== undefined) list.push(start);
+    else runs.set(len, [start]);
+  }
+  return runs;
+}
+
+function skipCodeSpan(
+  text: string,
+  j: number,
+  runs: Map<number, number[]>,
+  cursor: Map<number, number>,
+): number {
+  let runEnd = j;
+  while (runEnd < text.length && text[runEnd] === "`") runEnd += 1;
+  const k = runEnd - j;
+  const starts = runs.get(k);
+  if (starts === undefined) return runEnd;
+  let c = cursor.get(k) ?? 0;
+  while (c < starts.length && (starts[c] ?? -1) < runEnd) c += 1;
+  cursor.set(k, c);
+  const close = starts[c];
+  return close !== undefined ? close + k : runEnd;
+}
+
+export function matchBrackets(text: string): Map<number, number> {
+  const pairs = new Map<number, number>();
+  const stack: number[] = [];
+  const runs = text.includes("`") ? precomputeBacktickRuns(text) : undefined;
+  const cursor = new Map<number, number>();
+  for (let j = 0; j < text.length;) {
+    const ch = text[j];
+    if (ch === "\\") {
+      j += 2;
+    } else if (ch === "`" && runs !== undefined) {
+      j = skipCodeSpan(text, j, runs, cursor);
+    } else {
+      if (ch === "[") stack.push(j);
+      else if (ch === "]") {
+        const open = stack.pop();
+        if (open !== undefined) pairs.set(open, j);
+      }
+      j += 1;
+    }
+  }
+  return pairs;
+}
+
+function isRepoChar(ch: string): boolean {
+  return ch !== "" && (isAsciiAlnum(ch) || ch === "." || ch === "_" || ch === "-");
+}
+
+function matchRepoSpanAt(
+  text: string,
+  i: number,
+): { repo: string; number: string; end: number; next: number; matched: boolean } {
+  const n = text.length;
+  let ownerEnd = i;
+  while (ownerEnd < n && isRepoChar(text[ownerEnd] ?? "")) ownerEnd += 1;
+  if (text[ownerEnd] !== "/")
+    return { repo: "", number: "", end: i, next: ownerEnd, matched: false };
+  const repoStart = ownerEnd + 1;
+  let repoEnd = repoStart;
+  while (repoEnd < n && isRepoChar(text[repoEnd] ?? "")) repoEnd += 1;
+  if (repoEnd === repoStart)
+    return { repo: "", number: "", end: i, next: repoStart, matched: false };
+  let p = repoEnd;
+  while (p < n && isSpace(text[p] ?? "")) p += 1;
+  if (text[p] !== "#") return { repo: "", number: "", end: i, next: p, matched: false };
+  const numStart = p + 1;
+  let numEnd = numStart;
+  while (numEnd < n && isAsciiDigit(text[numEnd] ?? "")) numEnd += 1;
+  if (numEnd === numStart) return { repo: "", number: "", end: i, next: numStart, matched: false };
+  return {
+    repo: text.slice(i, repoEnd).toLowerCase(),
+    number: text.slice(numStart, numEnd),
+    end: numEnd,
+    next: numEnd,
+    matched: isValidRefEnd(text, numEnd),
+  };
+}
+
+export function scanRepoSpans(text: string, out: ScannedLinkRef[]): string {
+  const parts: string[] = [];
+  let pos = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (!isRepoChar(text[i] ?? "") || isPreCharAt(text, i)) {
+      i += 1;
+      continue;
+    }
+    const hit = matchRepoSpanAt(text, i);
+    if (hit.matched) {
+      parts.push(text.slice(pos, i), ",");
+      out.push({ repo: hit.repo, number: hit.number, raw: text.slice(i, hit.end) });
+      pos = hit.end;
+    }
+    i = hit.next;
+  }
+  parts.push(text.slice(pos));
+  return parts.join("");
 }

@@ -185,6 +185,10 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     "[bug\\] acme/alpha#42]",
     "[nested [a] acme/alpha#42]",
     "[issue]",
+    "[fix `]` acme/alpha#42](https://gitlab/team/app)",
+    "[fix ``]` `` acme/alpha#42](https://gitlab/team/app)",
+    "[fix ` acme/alpha#42](https://gitlab/team/app)",
+    "`foo [` [bar `]` acme/alpha#42](https://gitlab/team/app)",
     "[link](https://github.com/acme/alpha/issues/42,)",
     "[link](https://github.com/acme/alpha/issues/42/..)",
     "https://github.com/acme/alpha/issues/42/%2e%2e/43",
@@ -241,6 +245,7 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     '[issue](https://github.com/acme/alpha/issues/42 "Title")',
     "github.com/acme/alpha/issues/42?q=1#issuecomment-1",
     "[WIP] acme/alpha#42",
+    "[fix `]` issue](https://github.com/acme/alpha/issues/42)",
   ]) {
     const state = { a: item({ state: "pending", item: "Work", prIssue: cell }) };
     assert.deepEqual(
@@ -248,6 +253,38 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
       ["a"],
       cell,
     );
+  }
+  assert.deepEqual(
+    lookupByRef(
+      ghRow,
+      "[fix `]` issue](https://github.com/acme/alpha/issues/42)",
+      ["a"],
+      "other/beta",
+    ).matches.map((m) => m.id),
+    ["a"],
+  );
+  for (const [cell, extraRef] of [
+    ["acme/alpha other/beta#15 #42", "other/beta#15"],
+    ["acme/alpha [x] #42", undefined],
+    ["acme/alpha [link](https://github.com/other/beta/issues/15) #42", "other/beta#15"],
+  ] as const) {
+    const state = { a: item({ state: "pending", item: "Work", prIssue: cell }) };
+    assert.deepEqual(lookupByRef(state, "acme/alpha#42", ["a"], "other/beta").matches, [], cell);
+    assert.deepEqual(
+      lookupByRef(state, "other/beta#42", ["a"], "other/beta").matches.map((m) => [
+        m.id,
+        m.matchedRef,
+      ]),
+      [["a", "#42"]],
+      cell,
+    );
+    if (extraRef !== undefined) {
+      assert.deepEqual(
+        lookupByRef(state, extraRef, ["a"], "other/beta").matches.map((m) => m.id),
+        ["a"],
+        cell,
+      );
+    }
   }
   for (const cell of [
     "https://github.com/acme/alpha #42 #99",
@@ -301,6 +338,11 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     ["[x](a".repeat(32000) + " ".repeat(32000) + "z", []],
     ["[x](a (".repeat(32000) + ")" + " ".repeat(32000) + "z", []],
     ["[x] ".repeat(4000), []],
+    ["`".repeat(20000), []],
+    ["[`".repeat(8000) + "]", []],
+    ["a/b#1 ".repeat(64000), []],
+    ["github.com/a/b#1 ".repeat(32000), []],
+    ["https://gitlab/a/b ".repeat(32000), []],
     ["https://example.com/" + ")".repeat(40000), []],
     ["https://example.com/" + "]".repeat(40000), []],
     ["https://example.com/" + "}".repeat(40000), []],

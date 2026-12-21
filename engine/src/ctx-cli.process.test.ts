@@ -475,6 +475,22 @@ void test("plan lookup preserves U+FEFF, malformed markers, second tables, and s
     ],
     ["a3-bare-bracket.md", "[acme/alpha#42]", "acme/alpha#42", []],
     ["a3-escaped-bracket.md", "[bug\\] acme/alpha#42]", "acme/alpha#42", []],
+    ["f1-code-single.md", "[fix `]` acme/alpha#42](https://gitlab/team/app)", "acme/alpha#42", []],
+    [
+      "f1-code-double.md",
+      "[fix ``]` `` acme/alpha#42](https://gitlab/team/app)",
+      "acme/alpha#42",
+      [],
+    ],
+    ["f1-code-unclosed.md", "[fix ` acme/alpha#42](https://gitlab/team/app)", "acme/alpha#42", []],
+    [
+      "f1-code-pos.md",
+      "[fix `]` issue](https://github.com/acme/alpha/issues/42)",
+      "acme/alpha#42",
+      ["a"],
+    ],
+    ["f3-no-bridge-acme.md", "acme/alpha other/beta#15 #42", "acme/alpha#42", []],
+    ["f3-no-bridge-other.md", "acme/alpha other/beta#15 #42", "other/beta#42", ["a"]],
   ] as const) {
     checkLookup(name, planDoc("other/beta", cell), ref, [...expected]);
   }

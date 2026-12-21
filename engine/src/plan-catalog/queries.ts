@@ -8,6 +8,7 @@ import {
   parseGitHubUrl,
   scanLinksAndUrls,
   scanMdLink,
+  scanRepoSpans,
   stripUrlPunct,
 } from "./ref-scan.ts";
 import type { ScannedLinkRef } from "./ref-scan.ts";
@@ -50,10 +51,6 @@ const repoNumRe = pythonRegex(
 const prNumRe = pythonRegex(String.raw`^pr[-#\s]?([0-9]+)${endBound}$`, "iu");
 const hashNumRe = pythonRegex(String.raw`^#([0-9]+)${endBound}$`, "u");
 const sepRe = pythonRegex(String.raw`[,;\s]+`);
-const repoSpacedRe = pythonRegex(
-  String.raw`(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)${endBound}`,
-  "u",
-);
 const markerPrefixRe = pythonRegex(String.raw`<!--\s*orch:items\b`);
 const indentedHeadingRe = pythonRegex(String.raw`^( +)(#{1,6})([ \t]+)`);
 const cellEscapeRe = pythonRegex(String.raw`\\([\\|])`);
@@ -261,31 +258,11 @@ function normalizeRef(input: string): NormalizedRef | undefined {
   return { kind: "literal", value, key: value, raw };
 }
 
-function consume(
-  text: string,
-  pattern: RegExp,
-  toRef: (m: RegExpExecArray) => NormalizedRef | undefined,
-  out: NormalizedRef[],
-): string {
-  let rem = text;
-  for (let m = pattern.exec(rem); m !== null; m = pattern.exec(rem)) {
-    const ref = toRef(m);
-    if (ref !== undefined) out.push(ref);
-    rem = rem.slice(0, m.index) + " " + rem.slice(m.index + m[0].length);
-  }
-  return rem;
-}
-
 function extractRefs(prIssue: string): NormalizedRef[] {
   const scanned: ScannedLinkRef[] = [];
   const afterUrls = scanLinksAndUrls(prIssue, scanned);
+  const rem = scanRepoSpans(afterUrls, scanned);
   const out: NormalizedRef[] = scanned.map((s) => repoRef(s.repo, s.number, s.raw));
-  const rem = consume(
-    afterUrls,
-    repoSpacedRe,
-    (m) => (m[1] !== undefined && m[2] !== undefined ? repoRef(m[1], m[2], m[0]) : undefined),
-    out,
-  );
   for (const part of rem.split(sepRe)) {
     const ref = normalizeRef(part);
     if (ref !== undefined) out.push(ref);

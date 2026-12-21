@@ -296,6 +296,10 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             "[bug\\] acme/alpha#42]",
             "[nested [a] acme/alpha#42]",
             "[issue]",
+            "[fix `]` acme/alpha#42](https://gitlab/team/app)",
+            "[fix ``]` `` acme/alpha#42](https://gitlab/team/app)",
+            "[fix ` acme/alpha#42](https://gitlab/team/app)",
+            "`foo [` [bar `]` acme/alpha#42](https://gitlab/team/app)",
             "[link](https://github.com/acme/alpha/issues/42,)",
             "[link](https://github.com/acme/alpha/issues/42/..)",
             "https://github.com/acme/alpha/issues/42/%2e%2e/43",
@@ -327,8 +331,28 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             '[issue](https://github.com/acme/alpha/issues/42 "a)b")',
             "github.com/acme/alpha/issues/42?q=1#issuecomment-1",
             "[WIP] acme/alpha#42",
+            "[fix `]` issue](https://github.com/acme/alpha/issues/42)",
         ):
             self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], "acme/alpha#42", default_repo="other/beta")], ["a"], cell)
+        self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref(gh_rows, "[fix `]` issue](https://github.com/acme/alpha/issues/42)", default_repo="other/beta")], ["a"])
+
+        for cell, extra_ref in (
+            ("acme/alpha other/beta#15 #42", ("other/beta#15", "other/beta#15")),
+            ("acme/alpha [x] #42", None),
+            ("acme/alpha [link](https://github.com/other/beta/issues/15) #42", ("other/beta#15", "https://github.com/other/beta/issues/15")),
+        ):
+            self.assertEqual(qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], "acme/alpha#42", default_repo="other/beta"), [], cell)
+            self.assertEqual(
+                [(r["id"], r["matched_ref"]) for r in qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], "other/beta#42", default_repo="other/beta")],
+                [("a", "#42")],
+                cell,
+            )
+            if extra_ref is not None:
+                self.assertEqual(
+                    [(r["id"], r["matched_ref"]) for r in qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], extra_ref[0], default_repo="other/beta")],
+                    [("a", extra_ref[1])],
+                    cell,
+                )
 
         for cell in (
             "https://github.com/acme/alpha #42 #99",
@@ -355,6 +379,9 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             ("[x](a" * 32000 + " " * 32000 + "z", []),
             ("[x](a (" * 32000 + ")" + " " * 32000 + "z", []),
             ("[x] " * 4000, []),
+            ("`" * 20000, []),
+            ("[`" * 8000 + "]", []),
+            ("a/b#1 " * 64000, []),
             ("https://example.com/" + ")" * 40000, []),
             ("https://example.com/" + "]" * 40000, []),
             ("https://example.com/" + "}" * 40000, []),
@@ -371,6 +398,10 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             ("[acme/alpha#42]", "\n> [acme/alpha#42]: https://gitlab/team/app\n"),
             ("[issue]", "\nExample reference\n[issue]: https://github.com/acme/alpha/issues/42\n"),
             ("[acme/alpha#42]", ""),
+            ("[fix `]` acme/alpha#42](https://gitlab/team/app)", ""),
+            ("[fix ``]` `` acme/alpha#42](https://gitlab/team/app)", ""),
+            ("[fix ` acme/alpha#42](https://gitlab/team/app)", ""),
+            ("acme/alpha other/beta#15 #42", ""),
             ("https://github.com/acme/alpha/issues/42/%2e%2e/43", ""),
         )):
             plan = self.plans / f"cli_reject_{idx}.md"
@@ -391,6 +422,15 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         wip_hit = _run_orch(self.assets, "item", str(wip), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
         self.assertEqual(wip_hit.returncode, 0, wip_hit.stdout + wip_hit.stderr)
         self.assertEqual([m["id"] for m in json.loads(wip_hit.stdout)["data"]["matches"]], ["a"])
+
+        f3_cli = self.plans / "cli_f3_multi.md"
+        _write_plan(f3_cli, ["| a | Work | pending | acme/alpha other/beta#15 #42 | no | | | |"], repo="other/beta")
+        f3_42 = _run_orch(self.assets, "item", str(f3_cli), "--by-ref", "other/beta#42", "--json", "--assets", str(self.assets))
+        self.assertEqual(f3_42.returncode, 0, f3_42.stdout + f3_42.stderr)
+        self.assertEqual([(m["id"], m["matched_ref"]) for m in json.loads(f3_42.stdout)["data"]["matches"]], [("a", "#42")])
+        f3_15 = _run_orch(self.assets, "item", str(f3_cli), "--by-ref", "other/beta#15", "--json", "--assets", str(self.assets))
+        self.assertEqual(f3_15.returncode, 0, f3_15.stdout + f3_15.stderr)
+        self.assertEqual([(m["id"], m["matched_ref"]) for m in json.loads(f3_15.stdout)["data"]["matches"]], [("a", "other/beta#15")])
 
         d3_plan = self.plans / "cli_d3_repeat.md"
         _write_plan(d3_plan, [f"| a | Work | pending | {'[x] ' * 4000} | no | | | |"], repo="other/beta")

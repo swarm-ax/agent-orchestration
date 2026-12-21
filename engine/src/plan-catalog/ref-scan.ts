@@ -1,9 +1,25 @@
-import { pythonRegex } from "../parity/regex.ts";
-import { isAsciiAlnum, looksLikeUrlAt, parseGitHubUrl, stripUrlPunct } from "./ref-url.ts";
+import {
+  isAsciiAlnum,
+  isAsciiDigit,
+  isPreCharAt,
+  isSpace,
+  isValidRefEnd,
+  looksLikeUrlAt,
+  matchBrackets,
+  parseGitHubUrl,
+  stripUrlPunct,
+} from "./ref-url.ts";
+import type { ScannedLinkRef } from "./ref-url.ts";
 
-export { looksLikeUrlAt, parseGitHubUrl, stripUrlPunct } from "./ref-url.ts";
-
-export type ScannedLinkRef = { repo: string; number: string; raw: string };
+export {
+  isSpace,
+  looksLikeUrlAt,
+  matchBrackets,
+  parseGitHubUrl,
+  scanRepoSpans,
+  stripUrlPunct,
+} from "./ref-url.ts";
+export type { ScannedLinkRef } from "./ref-url.ts";
 
 type DestStop = { end: number; depth: number };
 type TitleCacheEntry = { lo: number; hi: number; found: boolean };
@@ -27,36 +43,6 @@ type LinkDest = {
   ok: boolean;
   hadAngle: boolean;
 };
-
-const endBound = String.raw`(?![\p{L}\p{M}\p{N}_-]|(?!\s)\p{C}|[-–—]#?[0-9])`;
-const validEndRe = pythonRegex(String.raw`^${endBound}`, "u");
-const trailingNumRe = pythonRegex(String.raw`^\s+#([0-9]+)`, "u");
-const spaceCharRe = pythonRegex(String.raw`^\s$`, "u");
-const preCharRe = pythonRegex(String.raw`^[\w./:@-]$`, "u");
-
-export function isSpace(ch: string): boolean {
-  if (ch.length !== 1) return false;
-  const c = ch.charCodeAt(0);
-  if (c <= 0x7f) return c === 32 || (c >= 9 && c <= 13) || (c >= 28 && c <= 31);
-  return spaceCharRe.test(ch);
-}
-
-export function matchBrackets(text: string): Map<number, number> {
-  const pairs = new Map<number, number>();
-  const stack: number[] = [];
-  for (let j = 0; j < text.length; j += 1) {
-    const ch = text[j];
-    if (ch === "\\") {
-      j += 1;
-    } else if (ch === "[") {
-      stack.push(j);
-    } else if (ch === "]") {
-      const open = stack.pop();
-      if (open !== undefined) pairs.set(open, j);
-    }
-  }
-  return pairs;
-}
 
 function precomputeNextNonWs(text: string): Int32Array {
   const n = text.length;
@@ -228,14 +214,27 @@ export function scanMdLink(
   return { end: n, dest: undefined, consumed: true };
 }
 
-function matchTrailingNum(text: string, offset: number): { num: string; end: number } | undefined {
-  const t = trailingNumRe.exec(text.slice(offset));
-  if (t?.[1] === undefined) return undefined;
-  const end = offset + t[0].length;
-  return validEndRe.test(text.slice(end)) ? { num: t[1], end } : undefined;
+function matchTrailingNum(
+  text: string,
+  offset: number,
+  nextNonWs: Int32Array,
+): { num: string; end: number } | undefined {
+  const p = nextNonWs[offset] ?? text.length;
+  if (p === offset || text[p] !== "#") return undefined;
+  const d0 = p + 1;
+  let d1 = d0;
+  while (d1 < text.length && isAsciiDigit(text[d1] ?? "")) d1 += 1;
+  if (d1 === d0) return undefined;
+  return isValidRefEnd(text, d1) ? { num: text.slice(d0, d1), end: d1 } : undefined;
 }
 
-function consumeBareUrl(text: string, i: number, tokLimit: number, out: ScannedLinkRef[]): number {
+function consumeBareUrl(
+  text: string,
+  i: number,
+  tokLimit: number,
+  nextNonWs: Int32Array,
+  out: ScannedLinkRef[],
+): number {
   const rawTok = text.slice(i, tokLimit);
   const tok = stripUrlPunct(rawTok);
   const tokEnd = i + tok.length;
@@ -246,12 +245,12 @@ function consumeBareUrl(text: string, i: number, tokLimit: number, out: ScannedL
     return tokEnd;
   }
   if (parsed?.kind === "repo_num") {
-    if (validEndRe.test(text.slice(tokEnd))) {
+    if (isValidRefEnd(text, tokEnd)) {
       out.push({ repo: parsed.repo, number: parsed.number, raw: tok });
     }
     return tokEnd;
   }
-  const trailing = hadPunct ? undefined : matchTrailingNum(text, tokLimit);
+  const trailing = hadPunct ? undefined : matchTrailingNum(text, tokLimit, nextNonWs);
   if (trailing !== undefined) {
     if (parsed?.kind === "repo") {
       out.push({ repo: parsed.repo, number: trailing.num, raw: text.slice(i, trailing.end) });
@@ -311,17 +310,17 @@ export function scanLinksAndUrls(text: string, out: ScannedLinkRef[]): string {
   while (i < n) {
     const linkEnd = tryConsumeBracketLink(text, i, brackets, memo, out);
     if (linkEnd !== undefined) {
-      free.push(" ");
+      free.push(",");
       i = linkEnd;
       continue;
     }
     const ch = text[i] ?? "";
-    if (i >= urlSkipUntil && (i === 0 || !preCharRe.test(text[i - 1] ?? "")) && isAsciiAlnum(ch)) {
+    if (i >= urlSkipUntil && !isPreCharAt(text, i) && isAsciiAlnum(ch)) {
       if (curTokEnd <= i) curTokEnd = findTokenEnd(text, i);
       const probe = looksLikeUrlAt(text, i, curTokEnd);
       if (probe.ok) {
-        free.push(" ");
-        i = consumeBareUrl(text, i, curTokEnd, out);
+        free.push(",");
+        i = consumeBareUrl(text, i, curTokEnd, memo.nextNonWs, out);
         continue;
       }
       urlSkipUntil = probe.end;

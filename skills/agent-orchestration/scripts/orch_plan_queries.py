@@ -200,12 +200,40 @@ def _looks_like_url_at(text, i, limit):
     return False, k
 
 
+def _precompute_backtick_runs(text):
+    runs = {}
+    i, n = 0, len(text)
+    while i < n:
+        if text[i] != "`":
+            i += 1
+            continue
+        start = i
+        while i < n and text[i] == "`":
+            i += 1
+        runs.setdefault(i - start, []).append(start)
+    return runs
+
+
 def _match_brackets(text):
     brackets, stack, j, n = {}, [], 0, len(text)
+    runs = _precompute_backtick_runs(text) if "`" in text else None
+    cursor = {}
     while j < n:
         ch = text[j]
         if ch == "\\":
             j += 2
+            continue
+        if ch == "`" and runs is not None:
+            run_end = j
+            while run_end < n and text[run_end] == "`":
+                run_end += 1
+            k = run_end - j
+            starts = runs.get(k, ())
+            c = cursor.get(k, 0)
+            while c < len(starts) and starts[c] < run_end:
+                c += 1
+            cursor[k] = c
+            j = starts[c] + k if c < len(starts) else run_end
             continue
         if ch == "[":
             stack.append(j)
@@ -356,14 +384,14 @@ def _scan_links_and_urls(text, refs):
                 end_i, dest, consumed = _scan_md_link(text, i, close_b, memo)
                 if consumed:
                     _emit_dest_ref(dest, refs)
-                    free.append(" ")
+                    free.append(",")
                     i = end_i
                     continue
             elif nxt == "[" and (close_b2 := brackets.get(close_b + 1)) is not None:
-                free.append(" ")
+                free.append(",")
                 i = close_b2 + 1
                 continue
-            free.append(" ")
+            free.append(",")
             i = close_b + 1
             continue
         if i >= url_skip_until and (i == 0 or not _is_word_pre(text[i - 1])) and text[i].isascii() and text[i].isalnum():
@@ -388,7 +416,7 @@ def _scan_links_and_urls(text, refs):
                     if parsed is not None and parsed[0] == "repo":
                         refs.append((("repo_number", parsed[1], t.group(1), f"{parsed[1]}#{t.group(1)}"), text[i:t.end()]))
                     next_i = t.end()
-                free.append(" ")
+                free.append(",")
                 i = next_i
                 continue
             url_skip_until = fail_end
@@ -426,7 +454,7 @@ def _consume_repo_spans(text, pattern, refs):
     parts, pos = [], 0
     for m in pattern.finditer(text):
         if _valid_ref_end(text, m.end()):
-            parts.extend((text[pos:m.start()], " "))
+            parts.extend((text[pos:m.start()], ","))
             repo, num = m.group(1).lower(), m.group(2)
             refs.append((("repo_number", repo, num, f"{repo}#{num}"), m.group(0)))
             pos = m.end()
