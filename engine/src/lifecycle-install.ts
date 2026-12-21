@@ -8,19 +8,29 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { record } from "./contracts.ts";
 import { isHooksEnabled } from "./lifecycle-events.ts";
+import {
+  defaultCacheDir,
+  GUARD_EVENT,
+  GUARD_MATCHER,
+  hookCommand,
+  MARKER,
+  nativeMissingReason,
+  nativeSupports,
+  resolveRoute,
+} from "./lifecycle-install-command.ts";
+import type { HookHarness, HookRoute } from "./lifecycle-install-command.ts";
 import { unifiedDiff } from "./lifecycle-install-diff.ts";
 import { controlChars } from "./lifecycle-sanitize.ts";
 
 // Hook-config installers for the lifecycle receiver (W2-17). `planHookInstall` only reads and
 // returns the exact diff; `applyHookInstall` is the separate explicit write. Entries carry
-// MARKER, so re-running updates them in place instead of adding duplicates.
-
-type HookHarness = "claude" | "codex";
+// MARKER, so re-running updates them in place instead of adding duplicates. `route` (else
+// AO_HOOK_ROUTE, default legacy) picks the command; see lifecycle-install-command.ts. The
+// PreToolUse command guard is opt-in: pass it in `events`.
 
 export type HookInstallOptions = {
   harness: HookHarness;
@@ -29,6 +39,7 @@ export type HookInstallOptions = {
   engineDir?: string;
   cacheDir?: string;
   events?: readonly string[];
+  route?: HookRoute;
   timeoutSec?: number;
   env?: NodeJS.ProcessEnv;
 };
@@ -41,7 +52,6 @@ type HookInstallPlan = {
   next: string | null;
 };
 
-const MARKER = "ao-lifecycle-hook";
 const DEFAULT_TIMEOUT_SEC = 10;
 const EVENTS = ["SessionStart", "SessionEnd", "Stop", "SubagentStop", "PreCompact", "PostCompact"];
 // Default event set per harness; override with `events`.
@@ -49,44 +59,14 @@ const DEFAULT_EVENTS: Record<HookHarness, readonly string[]> = {
   claude: [...EVENTS, "PostToolUseFailure"],
   codex: EVENTS,
 };
+export function defaultHookEvents(harness: HookHarness): readonly string[] {
+  return DEFAULT_EVENTS[harness];
+}
+
 const CONFIG_FILES = { claude: ".claude/settings.json", codex: ".codex/config.toml" };
 
 type Edit = { ok: true; next: string; changed: boolean } | { ok: false; reason: string };
-
-function shQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
-}
-
-// `<cache>`: AO_BIN_CACHE_DIR, else the platform cache dir + /agent-orchestration/bin.
-function defaultCacheDir(env: NodeJS.ProcessEnv): string {
-  const override = env.AO_BIN_CACHE_DIR;
-  if (override !== undefined && override !== "") return override;
-  const home = env.HOME ?? homedir();
-  const xdg = env.XDG_CACHE_HOME;
-  let base = join(home, ".cache");
-  if (xdg !== undefined && xdg !== "") base = xdg;
-  else if (process.platform === "darwin") base = join(home, "Library", "Caches");
-  return join(base, "agent-orchestration", "bin");
-}
-
-// Runs the native `<cache>/current/orch` when present, else the engine's pinned Node (then
-// `node` on PATH) on the TypeScript receiver; never through a package-manager wrapper. Output
-// is discarded and the exit forced to 0, so a receiver failure never blocks the session.
-function hookCommand(harness: HookHarness, engineDir: string, cacheDir: string): string {
-  const native = join(cacheDir, "current", "orch");
-  const node = join(engineDir, "node_modules", ".bin", "node");
-  const cli = join(engineDir, "src", "lifecycle-hook-cli.ts");
-  return [
-    `: ${MARKER}`,
-    `[ "\${AO_HOOKS:-1}" != 0 ] || exit 0`,
-    `b=${shQuote(native)}`,
-    `if [ -x "$b" ]; then "$b" hook lifecycle --harness ${harness} >/dev/null 2>&1; exit 0; fi`,
-    `n=${shQuote(node)}`,
-    `[ -x "$n" ] || n=$(command -v node) || exit 0`,
-    `"$n" ${shQuote(cli)} --harness ${harness} >/dev/null 2>&1`,
-    "exit 0",
-  ].join("; ");
-}
+type CommandFor = (event: string) => string;
 
 // Rewrites every managed (MARKER-carrying) entry in one event's matcher groups.
 function updateManaged(groups: unknown[], command: string, timeout: number) {
@@ -110,9 +90,10 @@ function updateManaged(groups: unknown[], command: string, timeout: number) {
 
 function editClaude(
   text: string,
-  command: string,
+  commandFor: CommandFor,
   events: readonly string[],
   timeout: number,
+  harness: HookHarness,
 ): Edit {
   let doc: unknown = {};
   try {
@@ -127,10 +108,13 @@ function editClaude(
   for (const event of events) {
     const groups = hooks[event] ?? [];
     if (!Array.isArray(groups)) return { ok: false, reason: `\`hooks.${event}\` is not an array` };
+    const command = commandFor(event);
     const managed = updateManaged(groups, command, timeout);
     changed ||= managed.changed;
     if (!managed.found) {
-      groups.push({ hooks: [{ type: "command", command, timeout }] });
+      const hook = { type: "command", command, timeout };
+      if (event === GUARD_EVENT) groups.push({ matcher: GUARD_MATCHER[harness], hooks: [hook] });
+      else groups.push({ hooks: [hook] });
       hooks[event] = groups;
       changed = true;
     }
@@ -163,12 +147,13 @@ function tomlTable(line: string, wanted: ReadonlySet<string>): string | null {
 
 function editCodex(
   text: string,
-  command: string,
+  commandFor: CommandFor,
   events: readonly string[],
   timeout: number,
+  harness: HookHarness,
 ): Edit {
   const wanted = new Set(events);
-  const commandLine = `command = ${JSON.stringify(command)}`;
+  const commandLine = (event: string) => `command = ${JSON.stringify(commandFor(event))}`;
   const timeoutLine = `timeout = ${timeout}`;
   const lines = text.split("\n");
   let block = 0;
@@ -194,17 +179,22 @@ function editCodex(
     if (isCommand) present.add(event);
     if (isCommand) managedBlock = block;
     const isTimeout = line.startsWith("timeout") && managedBlock === block;
-    const wantedLine = isCommand ? commandLine : isTimeout ? timeoutLine : line;
+    const wantedLine = isCommand ? commandLine(event) : isTimeout ? timeoutLine : line;
     if (wantedLine !== line) {
       lines[index] = wantedLine;
       changed = true;
     }
   }
   const header = `# agent-orchestration lifecycle hook (${MARKER}); delete this block to uninstall`;
-  const body = `type = "command"\n${commandLine}\n${timeoutLine}\n`;
+  const matcher = (event: string) =>
+    event === GUARD_EVENT ? `matcher = ${JSON.stringify(GUARD_MATCHER[harness])}\n` : "";
+  const body = (event: string) => `type = "command"\n${commandLine(event)}\n${timeoutLine}\n`;
   const blocks = events
     .filter((event) => !present.has(event))
-    .map((event) => `${header}\n[[hooks.${event}]]\n\n[[hooks.${event}.hooks]]\n${body}`);
+    .map(
+      (event) =>
+        `${header}\n[[hooks.${event}]]\n${matcher(event)}\n[[hooks.${event}.hooks]]\n${body(event)}`,
+    );
   let next = lines.join("\n");
   if (blocks.length === 0) return { ok: true, next, changed };
   if (next !== "") next += next.endsWith("\n") ? "\n" : "\n\n";
@@ -232,15 +222,23 @@ export function planHookInstall(options: HookInstallOptions): HookInstallPlan {
   const events = options.events ?? DEFAULT_EVENTS[options.harness];
   const timeout = options.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
   if (!Number.isSafeInteger(timeout) || timeout <= 0) return conflict("timeout must be positive");
+  const route = resolveRoute(options.route, target.env);
+  if (route === null) return conflict("AO_HOOK_ROUTE must be legacy or native");
+  if (route === "native") {
+    const native = join(target.cacheDir, "current", "orch");
+    const missing = events.find((event) => !nativeSupports(native, event, target.env));
+    if (missing !== undefined) return conflict(nativeMissingReason(native, missing));
+  }
   let before: string | null = null;
   try {
     before = readFileSync(target.path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return conflict("unreadable config");
   }
-  const command = hookCommand(options.harness, target.engineDir, target.cacheDir);
+  const commandFor = (event: string) =>
+    hookCommand(event, route, { ...target, harness: options.harness });
   const editor = options.harness === "claude" ? editClaude : editCodex;
-  const edit = editor(before ?? "", command, events, timeout);
+  const edit = editor(before ?? "", commandFor, events, timeout, options.harness);
   if (!edit.ok) return conflict(edit.reason);
   if (!edit.changed) return { ...base, status: "unchanged", reason: null };
   const diff = unifiedDiff(target.display, before, edit.next);
