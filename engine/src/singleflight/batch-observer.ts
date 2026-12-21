@@ -289,6 +289,11 @@ export class BatchObserver {
         },
         bypassTtl ? { bypassTtl: true } : undefined,
       );
+      flight.abort.signal.onabort ??= () => {
+        // the last reader left: free both keys now (R3-1)
+        if (this.#batchFlights.get(key) === flight) this.#batchFlights.delete(key);
+        this.#singleflight.forget(key, shared);
+      };
       return (await abortable(shared, ctx.abort.signal)) as BatchResult;
     } finally {
       flight.waiters.delete(ctx);

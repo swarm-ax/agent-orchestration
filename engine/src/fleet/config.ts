@@ -65,8 +65,7 @@ export function resolveFleetConfig(env: Env, base: FleetConfig = fleetDefaults):
   };
 }
 
-// The daemon's forge credential, read once: GH_TOKEN, then GITHUB_TOKEN (gh's order). Without
-// one daemon.fleet.reconcile answers fallback and callers keep their path.
+// Forge credential, read once: GH_TOKEN, then GITHUB_TOKEN; without one, reconcile falls back.
 export function forgeToken(env: Env): string | undefined {
   for (const value of [env.GH_TOKEN, env.GITHUB_TOKEN])
     if (value !== undefined && value.trim() !== "") return value.trim();

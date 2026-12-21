@@ -49,9 +49,7 @@ export class Singleflight<T> {
     return this.#load(key, load);
   }
 
-  inflight(key: string): Promise<T> | undefined {
-    return this.#inflight.get(key);
-  }
+  readonly inflight = (key: string): Promise<T> | undefined => this.#inflight.get(key);
 
   /** Drops `key`'s in-flight entry if it is still `pending`: the next run starts fresh work. */
   forget(key: string, pending: Promise<T>): void {

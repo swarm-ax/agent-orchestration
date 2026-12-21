@@ -34,8 +34,7 @@ export type ReconcileDeps = {
   readonly nowMs?: () => number;
 };
 
-// Board reconcile (never land-check): one batched read per repo, bounded concurrency, aged cache
-// on BUSY (stale: true). Each repo fails alone; at the deadline unanswered refs are missing.
+// Board only: one batched read per repo, aged cache on BUSY; failed or late refs are missing.
 export async function reconcileFleet(
   deps: ReconcileDeps,
   wanted: ReconcileWanted,

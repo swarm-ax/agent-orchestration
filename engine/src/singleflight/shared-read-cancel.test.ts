@@ -356,3 +356,68 @@ void test("O4: a pre-aborted observe rejects at once and sends nothing", async (
   assert.equal(forge.requests.length, 0);
   assert.equal(listeners(controller.signal), 0);
 });
+
+// A1 review r3 R3-1 (cases.md O5-O9): when the last reader leaves, the key is free in that same
+// tick, so a retry started right after gets a new promise and a fresh request.
+type ExitRow = {
+  readonly id: string;
+  readonly phase: "semaphore" | "headers" | "body";
+  readonly stay: boolean;
+  readonly via: "signal" | "deadline";
+};
+const exits: readonly ExitRow[] = [
+  { id: "O5", phase: "semaphore", stay: false, via: "signal" },
+  { id: "O6", phase: "headers", stay: false, via: "signal" },
+  { id: "O7", phase: "body", stay: false, via: "signal" },
+  { id: "O8", phase: "headers", stay: true, via: "signal" },
+  { id: "O9", phase: "headers", stay: false, via: "deadline" },
+];
+const key = "batch:acme/widgets:1";
+for (const row of exits) {
+  const label = `${row.id}: the last reader leaves${row.via === "deadline" ? " at its deadline" : ""} in ${row.phase}${row.stay ? ", another stays" : ""}`;
+  void test(label, async (t) => {
+    const { forge, client: api } = client(t, prBody);
+    const sf = new Singleflight<unknown>();
+    const obs = new BatchObserver({ client: api, singleflight: sf, maxConcurrency: 1 });
+    if (row.phase === "semaphore") void obs.observe([{ repo: "acme/widgets", number: 9 }]);
+    await ticks();
+    const controller = new AbortController();
+    const mode = row.via === "deadline" ? "board" : "land-check";
+    const own =
+      row.via === "deadline" ? { deadline: controller.signal } : { signal: controller.signal };
+    void obs.observe(target, { mode, ...own }).catch(() => undefined);
+    if (row.stay) void obs.observe(target, { mode });
+    await ticks();
+    if (row.phase === "body") forge.requests[0]?.headers();
+    await ticks();
+    const before = sf.inflight(key);
+    assert.notEqual(before, undefined);
+    controller.abort(new Error("stop"));
+    assert.equal(sf.inflight(key) === before, row.stay, "freed in the same tick unless one stays");
+    const retry = watch(obs.observe(target, { mode }));
+    assert.equal(sf.inflight(key) === before, row.stay, "a retry joins only a read someone keeps");
+    const fresh = sf.inflight(key);
+    await ticks();
+    assert.equal(sf.inflight(key), fresh, "the retry's own read is sent, not a cancelled copy");
+    const sent = forge.requests.length;
+    assert.equal(
+      sent,
+      row.stay || row.phase === "semaphore" ? 1 : 2,
+      "a fresh request unless kept",
+    );
+    for (const request of forge.requests.slice(sent - 1)) {
+      request.headers();
+      request.body();
+    }
+    if (row.phase === "semaphore") {
+      forge.requests[0]?.headers();
+      forge.requests[0]?.body();
+      await ticks();
+      forge.requests.at(-1)?.headers();
+      forge.requests.at(-1)?.body();
+      assert.equal(forge.requests.length, 2, "the abandoned queued read sends nothing");
+    }
+    await ticks();
+    assert.equal(retry.status, "ok");
+  });
+}
