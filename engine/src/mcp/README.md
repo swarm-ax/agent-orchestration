@@ -32,6 +32,14 @@ An invalid value stops startup with an `action:` line.
 
 A call past the timeout is answered at the deadline and its Python child is killed. Processes that child started (`git`, `gh`) are not tracked and finish on their own, so a timed-out write may still complete: check history before retrying with the same key.
 
+## Daemon fast path, updates and conformance
+
+Run it with `orch mcp` (`node engine/src/cli.ts mcp`). When `preferences.daemon.mode` is `on` or `auto` and `AO_NO_DAEMON` is not `1`, queries and mutations that carry an idempotency key go to the running `orchd` and fall back to the Python bridge when it is absent, silent or answers badly. Unkeyed mutations never use the daemon, because a lost reply could follow a committed write. Measured on one host against a warm daemon: a `history` query took 4.4 ms through the daemon and 64 ms through the bridge; the socket round trip alone is 0.4 ms.
+
+The server compares the installed `SKILL.md` version with the one it started with on every request. After an update it hands each later request to a fresh `orch mcp` child of the new install (`VERSION_SKEW`), so a long session never mixes the old tool table with the new Python. A client that opened with `initialize` also receives one `notifications/tools/list_changed` and re-lists. A fresh child that hangs or dies answers the request with an `action:` error at the deadline.
+
+`conformance.process.test.ts` drives the server with the 2025-11-25 `@modelcontextprotocol/sdk` client and the 2026-07-28 `@modelcontextprotocol/client` (both `auto` and pinned negotiation) over real stdio. The SDK validates every `structuredContent` against the advertised `outputSchema`.
+
 ## Adding an operation
 
 Add one row to `rows` in `ops.ts`: `tool command rpc positional flags required fixed`. A flag is `param` (sent as `--param=value`, underscores become hyphens) or `param:--flag`. Columns that do not apply are `-`. `query` rows must be on the dispatcher's read-only list; everything else uses `mutate`.

@@ -66,7 +66,7 @@ await test("legacy clients negotiate through initialize", async () => {
   for (const asked of legacyVersions) {
     assert.deepEqual(await result("initialize", { protocolVersion: asked }), {
       protocolVersion: asked,
-      capabilities: { tools: {}, resources: {} },
+      capabilities: { tools: { listChanged: true }, resources: {} },
       serverInfo: { name: "orch", version: "9.9.9" },
     });
   }
@@ -82,7 +82,7 @@ await test("modern clients discover and get stamped results", async () => {
   const { result, error } = harness();
   assert.deepEqual(await result("server/discover"), {
     supportedVersions: modernVersions,
-    capabilities: { tools: {}, resources: {} },
+    capabilities: { tools: { listChanged: true }, resources: {} },
     resultType: "complete",
     ttlMs: 0,
     cacheScope: "private",

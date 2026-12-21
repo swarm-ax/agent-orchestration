@@ -26,6 +26,8 @@
     "check:oxlint-config": "node tooling/oxlint-config-guard.ts"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@oxlint/plugins": "1.97.0",
     "@swarm-ax/swarmready": "0.7.1",
     "@types/node": "^26.6.12",
