@@ -40,6 +40,17 @@ The server compares the installed `SKILL.md` version with the one it started wit
 
 `conformance.process.test.ts` drives the server with the 2025-11-25 `@modelcontextprotocol/sdk` client and the 2026-07-28 `@modelcontextprotocol/client` (both `auto` and pinned negotiation) over real stdio. The SDK validates every `structuredContent` against the advertised `outputSchema`.
 
+## Streamable HTTP (2026-07-28)
+
+The daemon serves the same four tools over stateless `POST /mcp` on its loopback port. A request is MCP when it carries an `Mcp-Method` header; every other request keeps the daemon's own JSON-RPC route. There is no session, `initialize` or `GET` stream: each request stands alone, and the handler is the same `createHandler` the stdio server uses, so `tools/list`, `tools/call` and `resources/read` match stdio and the CLI.
+
+- Auth: `Authorization: Bearer <token>` from the daemon's `0600` runtime file (`http_url`, `token`). A missing or wrong bearer answers `401`; a `Host` or `Origin` that is not the loopback listener answers `403`.
+- Header checks: `Mcp-Method` must equal the body method, `Mcp-Name` must equal `params.name` (`tools/call`) or `params.uri` (`resources/read`), and `MCP-Protocol-Version`, when sent, must equal the request's protocol version. A mismatch answers `400` with JSON-RPC code `-32020` and is never dispatched.
+- Status: notifications answer `202`; parse and invalid-request errors `400`; an unknown method `404`; tool results stay `200`.
+- Kill switch: `AO_MCP_TRANSPORT=stdio` answers `404` with an `action:` line and keeps stdio as the only transport. `AO_MCP`, `AO_MCP_BYTE_BUDGET` and `AO_MCP_OUTPUT_DIR` apply as for stdio.
+
+`http.process.test.ts` drives a real daemon with the 2026-07-28 `@modelcontextprotocol/client` Streamable HTTP transport.
+
 ## Adding an operation
 
 Add one row to `rows` in `ops.ts`: `tool command rpc positional flags required fixed`. A flag is `param` (sent as `--param=value`, underscores become hyphens) or `param:--flag`. Columns that do not apply are `-`. `query` rows must be on the dispatcher's read-only list; everything else uses `mutate`.
