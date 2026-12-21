@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { FakeForge, virtualTime } from "../../tooling/fake-forge.ts";
 import { BatchObserver, ForgeClient } from "../singleflight/entry.ts";
@@ -21,7 +22,7 @@ function fleet(t: TestContext, forge: FakeForge, config: FleetConfig = fleetDefa
     token: "t",
   });
   const observer = runtime.createObserver(runtime.observerShaper());
-  const deps = { observer, enabled: true, token: runtime.forgeToken, capacity: runtime.capacity };
+  const deps = runtime.reconcileDeps(observer);
   return { runtime, observer, deps };
 }
 
@@ -101,19 +102,26 @@ void test("BUSY serves aged board cache while land-check revalidates live", asyn
   t.mock.timers.tick(40_000); // past the 30 s fresh TTL, inside the 300 s aged window
   merged = true;
   forge.busy = true;
-  const busy = await virtualTime(t, () => reconcileFleet(deps, one, 60_000));
+  const both = { ...one, "org/repo-1": [1] };
+  const busy = await virtualTime(t, () => reconcileFleet(deps, both, 60_000));
   assert.ok(!busy.value.fallback);
   const aged = { state: "open", ts: new Date(coldAt + latencyMs).toISOString(), stale: true };
   assert.deepEqual(busy.value.states, { "org/repo-0": { "1": aged } });
-  assert.deepEqual(busy.value.missing, {});
-  assert.equal(forge.limited, 1);
-  assert.equal(runtime.capacity.limit("org/repo-0"), 2, "a 429 is measured contention");
-  // While the forge asks to retry later, the board is answered from cache without requests.
+  assert.deepEqual(busy.value.missing, { "org/repo-1": [1] });
+  assert.equal(forge.limited, 2);
+  // The cold repo's 429 is measured contention; the aged answer is not.
+  const limits = () => ["org/repo-0", "org/repo-1"].map((repo) => runtime.capacity.limit(repo));
+  assert.deepEqual(limits(), [4, 2]);
+  // While the forge asks to retry later, the board is answered from cache without requests,
+  // and those cache answers never shrink (or restore) any repo's slots.
   const calls = forge.calls;
-  const again = await virtualTime(t, () => reconcileFleet(deps, one, 60_000));
-  assert.ok(!again.value.fallback);
-  assert.equal(again.value.states["org/repo-0"]?.["1"]?.stale, true);
+  for (let poll = 0; poll < 2; poll++) {
+    const again = await virtualTime(t, () => reconcileFleet(deps, one, 60_000));
+    assert.ok(!again.value.fallback);
+    assert.equal(again.value.states["org/repo-0"]?.["1"]?.stale, true);
+  }
   assert.equal(forge.calls, calls);
+  assert.deepEqual(limits(), [4, 2]);
   // land-check never takes the aged answer: it waits out retry-after and reads the forge.
   forge.busy = false;
   const live = await virtualTime(t, () =>
@@ -122,4 +130,27 @@ void test("BUSY serves aged board cache while land-check revalidates live", asyn
   assert.equal(forge.calls, calls + 1);
   assert.partialDeepStrictEqual(live.value.items, [{ state: "merged", stale: false }]);
   assert.ok(live.elapsedMs >= 60_000 - 1_000, `land-check waited ${live.elapsedMs} ms`);
+  // Counterexample: a fresh live answer gives a slot back.
+  await virtualTime(t, () => reconcileFleet(deps, { "org/repo-1": [1] }, 60_000));
+  assert.deepEqual(limits(), [4, 3]);
+});
+
+void test("at the deadline unstarted repos are skipped and late answers change no capacity", async (t) => {
+  const forge = new FakeForge({ latencyMs: 100 });
+  const config = resolveFleetConfig({ AO_FLEET_OBSERVER_CONCURRENCY: "2" });
+  const { deps, runtime } = fleet(t, forge, config);
+  const six = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`org/r${i}`, [1]]));
+  for (const repo of Object.keys(six)) runtime.capacity.observe(repo, true);
+  for (const repo of Object.keys(six)) runtime.capacity.observe(repo, true);
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, six, 120));
+  assert.ok(!value.fallback);
+  assert.equal(value.timedOut, true);
+  assert.deepEqual(Object.keys(value.states), ["org/r0", "org/r1"]);
+  assert.equal(forge.calls, 4, "two waves started by 120 ms");
+  t.mock.timers.tick(230); // the two in-flight reads land at 200 ms
+  for (let i = 0; i < 8; i++) await setImmediate();
+  assert.equal(forge.calls, 4, "nothing starts after the reply");
+  // Answers before the reply restore a slot; the two that landed at 200 ms change nothing.
+  const limits = Object.keys(six).map((repo) => runtime.capacity.limit(repo));
+  assert.deepEqual(limits, [2, 2, 1, 1, 1, 1]);
 });

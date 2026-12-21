@@ -2,7 +2,7 @@ import type { FleetConfig } from "./config.ts";
 
 type Claim = { readonly agent: string; readonly repo: string; readonly expiresAtMs: number };
 
-export type ClaimReason = "granted" | "unmanaged" | "repo-full" | "queued-behind" | "fair-share";
+type ClaimReason = "granted" | "unmanaged" | "repo-full" | "queued-behind" | "fair-share";
 export type ClaimDecision = {
   readonly granted: boolean;
   readonly reason: ClaimReason;

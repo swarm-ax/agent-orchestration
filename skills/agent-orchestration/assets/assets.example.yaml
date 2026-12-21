@@ -26,8 +26,9 @@ preferences:
   # AO_FLEET_CAPACITY_PER_REPO=4 (1-256 claim slots before measured contention halves them),
   # AO_FLEET_CAPACITY_LEASE_MS=600000 (1000-86400000) and AO_FLEET_CAPACITY_WAIT_MS=60000
   # (1000-3600000) size capacity claims. AO_FLEET_OBSERVER, AO_FLEET_DIGEST and AO_FLEET_CAPACITY
-  # (on|off) are independent kill switches. The forge credential is GH_TOKEN, then GITHUB_TOKEN,
-  # then `gh auth token`; without one reconcile answers fallback. AO_NO_DAEMON=1 disables them all.
+  # (on|off) are independent kill switches. The daemon's forge credential is GH_TOKEN, then
+  # GITHUB_TOKEN; without one reconcile answers fallback and the board keeps its gh path.
+  # AO_NO_DAEMON=1 disables them all.
   severity_scale: null  # null uses the default; override with all P0–P4 definitions
   models:
     avoid: []  # Catalog IDs or aliases to exclude across all providers and harnesses

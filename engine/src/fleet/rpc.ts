@@ -30,12 +30,7 @@ export const fleetRoutes = {
     { wanted, timeoutMs: optional(deadlineMs) },
     (services: DaemonRuntimeServices, params) =>
       reconcileFleet(
-        {
-          observer: services.observer,
-          enabled: services.fleet.config.observer.enabled,
-          token: services.fleet.forgeToken,
-          capacity: services.fleet.capacity,
-        },
+        services.fleet.reconcileDeps(services.observer),
         params.wanted,
         params.timeoutMs ?? services.fleet.config.observer.timeoutMs,
       ),

@@ -69,7 +69,8 @@ void test("daemon.fleet.reconcile honors the observer kill switch", async (t) =>
 });
 
 void test("daemon.fleet.reconcile rejects unbounded or malformed wanted maps", async (t) => {
-  const { instance, fake } = services(t);
+  // A 4096 burst admits the 256-repo edge call at once instead of over ~10 s of refill.
+  const { instance, fake } = services(t, { AO_FLEET_OBSERVER_CAPACITY: "4096" });
   const big = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [`o/r${i}`, [1]]));
   const many = { "o/r": Array.from({ length: 4097 }, (_, i) => i + 1) };
   for (const params of [
@@ -106,6 +107,14 @@ void test("an internal reconcile failure replies -32603 and a notification repli
   assert.deepEqual(reply?.error, { code: -32603, message: "Daemon service failed" });
   const params = { wanted: { "o/r": [1] } };
   assert.equal(await call(instance, "daemon.fleet.reconcile", params, true), undefined);
+});
+
+void test("an async result that cannot be serialized replies -32603", async (t) => {
+  const { instance } = services(t);
+  const telemetry = instance.observer.telemetry();
+  t.mock.method(instance.observer, "telemetry", () => ({ ...telemetry, requests: 1n }));
+  const reply = await call(instance, "daemon.fleet.reconcile", { wanted: { "o/r": [1] } });
+  assert.deepEqual(reply?.error, { code: -32603, message: "Daemon service failed" });
 });
 
 void test("capacity routes claim, queue, release and report", async (t) => {
