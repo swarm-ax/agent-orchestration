@@ -171,7 +171,7 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
 
   return store.tx((db) => {
     const existing = db
-      .prepare("SELECT depth, epoch FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
+      .prepare("SELECT depth, epoch, prod_loc FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
       .get(repo, prRef);
     const maxRow = db
       .prepare("SELECT MAX(epoch) AS max_epoch FROM pr_lineage WHERE repo = ? AND lineage_id = ?")
@@ -182,8 +182,13 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
     if (existing !== undefined) {
       const prevDepth = readCount(existing.depth, "depth");
       const prevEpoch = readCount(existing.epoch, "epoch");
+      const prevLoc = readCount(existing.prod_loc, "prod_loc");
       epoch =
-        prevDepth > 0 && depth === 0 ? Math.max(maxEpoch + 1, epoch) : Math.max(prevEpoch, epoch);
+        prevDepth === 0 && depth === 0 && prevLoc === prodLoc
+          ? prevEpoch
+          : prevDepth > 0 && depth === 0
+            ? Math.max(maxEpoch + 1, epoch)
+            : Math.max(prevEpoch, epoch);
     } else if (hasLineage && requestedEpoch === undefined) {
       epoch = depth === 0 ? maxEpoch + 1 : maxEpoch;
     }
@@ -263,15 +268,13 @@ function selectEpochParent(
   winningId: string,
   fallback: PrLineageEntry,
 ): { readonly parent: PrLineageEntry; readonly epoch: number } {
-  let currentEpoch = -1;
-  let epochFallback = fallback;
-  for (const entry of candidates) {
-    if (entry.lineageId === winningId && entry.epoch > currentEpoch) {
-      currentEpoch = entry.epoch;
-      epochFallback = entry;
-    }
-  }
-  const epoch = Math.max(0, currentEpoch);
+  const epochEntries = candidates.filter((e) => e.lineageId === winningId);
+  const epoch = epochEntries.reduce((max, e) => Math.max(max, e.epoch), 0);
+  const current = epochEntries.filter((e) => e.epoch === epoch);
+  const epochFallback =
+    current.filter((e) => e.depth === 0).sort((a, b) => a.createdAtMs - b.createdAtMs)[0] ??
+    current[0] ??
+    fallback;
   const epochMatches = matches.filter(
     ({ entry }) => entry.lineageId === winningId && entry.epoch === epoch,
   );
