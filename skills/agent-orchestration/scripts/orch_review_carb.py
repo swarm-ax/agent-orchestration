@@ -347,7 +347,9 @@ def annotate_round(core, repo_dir, row, earlier, options, policy=None, *, args=N
         )
         prior_patches = {r.get("patch_id") for r in prior_rounds if r.get("patch_id")}
         same_patch = bool(row.get("patch_id") and row.get("patch_id") in prior_patches)
-        if row.get("resolves") and not same_patch:
+        if row.get("scope") == "merge-resolution":
+            depth = 0
+        elif row.get("resolves") and not same_patch:
             depth = max_depth + 1
         elif row.get("delta_from") or row.get("scope") == "range-diff":
             depth = max(max_depth, 1)

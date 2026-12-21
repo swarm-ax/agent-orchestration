@@ -37,6 +37,8 @@ def parse_items(value, counts, allowed):
 
 
 def _is_lineage_ratchet(row):
+    if row.get("scope") == "merge-resolution":
+        return False
     depth = row.get("lineage_depth")
     return isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1
 
