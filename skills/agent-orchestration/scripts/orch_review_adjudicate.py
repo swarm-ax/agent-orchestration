@@ -4,6 +4,7 @@ from collections import Counter
 import hashlib
 from io import BytesIO
 import json
+import os
 import re
 import subprocess
 
@@ -36,12 +37,20 @@ def parse_items(value, counts, allowed):
     return items
 
 
+def _is_lineage_ratchet(row):
+    depth = row.get("lineage_depth")
+    if not (isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1):
+        return False
+    return os.environ.get("AO_NO_DAEMON") != "1" and os.environ.get("AO_ENGINE") != "python"
+
+
 def projected(row, options):
     counts = row.get("finding_classes")
     if not isinstance(counts, dict) or not counts:
         return counts
     delta = row.get("scope") == "delta" or row.get("delta_from")
-    if not row.get("items") and not (delta and "other" in counts):
+    ratchet = delta or _is_lineage_ratchet(row)
+    if not row.get("items") and not (ratchet and "other" in counts):
         return counts
     result = counts.copy()
     changes = {d["finding_id"]: d["adjudicated_class"] for d in row.get("_adjudications", ())}
@@ -55,7 +64,7 @@ def projected(row, options):
             if not result[kind]:
                 del result[kind]
             result[target] = result.get(target, 0) + 1
-    if delta and options.get("block_other_in_delta") is not True and "other" in result:
+    if ratchet and options.get("block_other_in_delta") is not True and "other" in result:
         result["follow-up"] = result.get("follow-up", 0) + result.pop("other")
     return result
 
