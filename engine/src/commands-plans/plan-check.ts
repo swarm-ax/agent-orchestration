@@ -1,12 +1,10 @@
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { pythonRegex } from "../parity/regex.ts";
 import { headingOf, ownerNeeds, splitLines, stateSpan, unfenced } from "./plan-table.ts";
 import {
   absent,
   deferNow,
-  flagValue,
   guarded,
   handled,
   isAscii,
@@ -18,13 +16,13 @@ import {
 } from "./types.ts";
 
 // `plan-check <plan.md>`: a read-only report on one plan file. Deferred: `--multi-item`,
-// `--plans-dir`, `--assets`, a plan that is not printable ASCII (Python's Unicode tables decide
+// `--max-lines`, `--max-kb`, `--plans-dir`, `--assets`, a plan that is not printable ASCII (Python's Unicode tables decide
 // there), an Items row the oracle would warn about, and an unreadable plan for any reason other
 // than a clean ENOENT.
 const LINE_MAX = 350;
-const digits = pythonRegex("^[0-9]{1,9}$");
-
-type Limits = { lines: number; kb: number };
+const MAX_LINES = 150;
+const MAX_KB = 40;
+const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 
 /** `_safe_path`: `~`-relative under the home folder, else the last segment. */
 function safePath(env: PlansEnv, plan: string): string {
@@ -67,7 +65,7 @@ function logNameOf(plan: string): string {
   return logged.length <= 60 ? logged : "<slug>.log.md";
 }
 
-function report(data: Buffer, plan: string, limits: Limits): PlanCommandResult {
+function report(data: Buffer, plan: string): PlanCommandResult {
   const lines = splitLines(data.toString("latin1"));
   const plain = unfenced(lines);
   const span = stateSpan(plain);
@@ -82,16 +80,14 @@ function report(data: Buffer, plan: string, limits: Limits): PlanCommandResult {
   const fixes: string[] = [];
   if (section === undefined) {
     warns.push('no "Current state" section');
-    fixes.push(
-      `add a "## Current state" section (at most ${limits.lines} lines) rewritten in place`,
-    );
-  } else if (section > limits.lines) {
-    warns.push(`current state ${section} lines > ${limits.lines}`);
-    fixes.push(`rewrite "Current state" in place (at most ${limits.lines} lines)`);
+    fixes.push(`add a "## Current state" section (at most ${MAX_LINES} lines) rewritten in place`);
+  } else if (section > MAX_LINES) {
+    warns.push(`current state ${section} lines > ${MAX_LINES}`);
+    fixes.push(`rewrite "Current state" in place (at most ${MAX_LINES} lines)`);
   }
-  const big = kb > limits.kb;
+  const big = kb > MAX_KB;
   if (big && (bulk.length > 40 || bulk === "")) deferNow("the oracle cuts or omits the heading");
-  if (big) warns.push(`file ${kb} KB > ${limits.kb} KB (largest section: ${bulk}, ${bulkKb} KB)`);
+  if (big) warns.push(`file ${kb} KB > ${MAX_KB} KB (largest section: ${bulk}, ${bulkKb} KB)`);
   else if (fixes.length > 0) fixes.push(`move history to ${logName}`);
   const rows = ownerNeeds(plain, span);
   if (rows?.includes(null) === true) deferNow("an Items row the oracle warns about");
@@ -103,7 +99,7 @@ function report(data: Buffer, plan: string, limits: Limits): PlanCommandResult {
       ...output,
       `action: ok; keep rewriting "Current state" in place and append history to ${logName}`,
     ]);
-  const bound = `bring the file under ${limits.kb} KB: `;
+  const bound = `bring the file under ${MAX_KB} KB: `;
   if (big)
     fixes.push(
       isState
@@ -116,33 +112,43 @@ function report(data: Buffer, plan: string, limits: Limits): PlanCommandResult {
   return handled(0, [...output, "action: " + text]);
 }
 
-const count = (text: string | undefined, fallback: number): number => {
-  if (text === undefined) return fallback;
-  if (!digits.test(text)) deferNow("integer text needs argparse");
-  return Number(text);
-};
+/**
+ * The plan's bytes, or `undefined` for a clean ENOENT. The open never blocks (a FIFO opens at once)
+ * and only a plain file within `MAX_PLAN_BYTES` is read, so no plan can hang or exhaust the caller.
+ */
+function readPlan(file: string): Buffer | undefined {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    if (!absent(file)) deferNow("plan unreadable for a reason other than absence");
+    return undefined;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_PLAN_BYTES)
+      deferNow("plan is not a plain file of sane size");
+    const buffer = Buffer.alloc(info.size + 1);
+    if (readSync(fd, buffer, 0, buffer.length, null) !== info.size)
+      deferNow("plan changed or read short");
+    return buffer.subarray(0, info.size);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function runPlanCheck(argv: readonly string[], env: PlansEnv): PlanCommandResult {
   return guarded(() => {
-    const args = readArgs(argv, ["--max-lines", "--max-kb"], ["--full"], true);
+    const args = readArgs(argv, [], ["--full"], true);
     const plan = args.positionals[0];
     if (args.positionals.length !== 1 || plan === undefined) deferNow("argparse decides");
     const odd = plan === "" || plan.startsWith("~") || plan.startsWith("//") || plan.endsWith("/");
     if (odd || !isPrintable(plan) || !isAscii(env.home) || !env.home.startsWith("/"))
       deferNow("path spelling needs Python");
-    const limits = {
-      lines: count(flagValue(args, "--max-lines"), 150),
-      kb: count(flagValue(args, "--max-kb"), 40),
-    };
     const file = plan.startsWith("/") ? plan : `${env.cwd}/${plan}`;
-    let data: Buffer;
-    try {
-      data = readFileSync(file);
-    } catch {
-      if (!absent(file)) deferNow("plan unreadable for a reason other than absence");
-      return unreadable(env, plan);
-    }
+    const data = readPlan(file);
+    if (data === undefined) return unreadable(env, plan);
     if (data.some((byte) => byte > 0x7f)) deferNow("non-ASCII plan");
-    return report(data, plan, limits);
+    return report(data, plan);
   });
 }

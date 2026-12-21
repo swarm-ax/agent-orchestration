@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  existsSync,
   readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,9 +73,10 @@ const plan = (rows: string[], head = "## Current state"): string =>
     "",
   ].join("\n");
 const good = plan(["| a | First | pending | no |", "| b | Second | blocked | yes: pick one |"]);
+const rows = (count: number): string[] =>
+  Array.from({ length: count }, (_, at) => `| r${at} | Row | pending | no |`);
 const bad = (count: number): string =>
   plan(Array.from({ length: count }, (_, at) => `| r${at} | Row ${at} | pending | maybe |`));
-const rough = ["# Notes", ...Array.from({ length: 80 }, (_, at) => `line ${at} of a long note`)];
 const check = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   name: "plan-check " + name,
   command: "plan-check",
@@ -170,37 +173,35 @@ const cases: Case[] = [
   check("bare CR and form feed split lines", ["p.md"], {
     files: { "p.md": "## Current state\rline\fmore\x1cmore\n" },
   }),
-  check("state section over the line bound", ["p.md", "--max-lines", "3"], {
-    files: { "p.md": good },
+  check("state section over the line bound", ["p.md"], {
+    files: { "p.md": plan(rows(160)) },
   }),
-  check("glued bounds", ["p.md", "--max-lines=2", "--max-kb=9"], { files: { "p.md": good } }),
-  check("padded integer", ["--max-lines", "007", "p.md"], { files: { "p.md": good } }),
-  check("file over the size bound names the state", ["p.md", "--max-kb", "0"], {
-    files: { "p.md": good },
+  check("bounds flags", ["p.md", "--max-lines", "3"], { files: { "p.md": good }, defers: true }),
+  check("glued bounds flags", ["p.md", "--max-kb=9"], { files: { "p.md": good }, defers: true }),
+  check("file over the size bound names the state", ["p.md"], {
+    files: { "p.md": plan(rows(1600)) },
   }),
-  check("file over the size bound names another section", ["p.md", "--max-kb", "0"], {
-    files: { "p.md": plan(["| a | One | pending | no |"]) + "\n" + "history\n".repeat(400) },
+  check("file over the size bound names another section", ["p.md"], {
+    files: { "p.md": plan(["| a | One | pending | no |"]) + "\n" + "history\n".repeat(6000) },
   }),
-  check("size bound without any heading", ["p.md", "--max-kb", "1"], {
-    files: { "p.md": rough.join("\n").repeat(2) },
+  check("size bound without any heading", ["p.md"], {
+    files: { "p.md": "plain line\n".repeat(5000) },
   }),
-  check("long heading is cut with an ellipsis", ["p.md", "--max-kb", "0"], {
-    files: { "p.md": "# " + "H".repeat(60) + "\n" + "x\n".repeat(5) },
+  check("long heading is cut with an ellipsis", ["p.md"], {
+    files: { "p.md": "# " + "H".repeat(60) + "\n" + "x\n".repeat(25000) },
     defers: true,
   }),
-  check("a 40-character heading is not cut", ["p.md", "--max-kb", "0"], {
-    files: { "p.md": "# " + "H".repeat(40) + "\n" + "x\n".repeat(5) },
+  check("a 40-character heading is not cut", ["p.md"], {
+    files: { "p.md": "# " + "H".repeat(40) + "\n" + "x\n".repeat(25000) },
   }),
-  check("an empty heading holds the bulk", ["p.md", "--max-kb", "0"], {
-    files: { "p.md": "# \n" + "x\n".repeat(5) },
+  check("an empty heading holds the bulk", ["p.md"], {
+    files: { "p.md": "# \n" + "x\n".repeat(25000) },
     defers: true,
   }),
-  check("log name over 60 characters", ["x".repeat(70) + ".md", "--max-lines", "1"], {
-    files: { ["x".repeat(70) + ".md"]: good },
+  check("log name over 60 characters", ["x".repeat(70) + ".md"], {
+    files: { ["x".repeat(70) + ".md"]: "# Plan\n" },
   }),
-  check("plan name without the md suffix", ["plan.txt", "--max-lines", "1"], {
-    files: { "plan.txt": good },
-  }),
+  check("plan name without the md suffix", ["plan.txt"], { files: { "plan.txt": "# Plan\n" } }),
   check("sub directory plan", ["sub/p.md"], { files: { "sub/p.md": good } }),
   check("dot slash plan", ["./p.md"], { files: { "p.md": good } }),
   check("--full is accepted", ["p.md", "--full"], { files: { "p.md": good } }),
@@ -442,6 +443,50 @@ for (const spec of cases) {
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+// A plan that is not a plain file of sane size must never block or exhaust the caller: the port
+// opens it without blocking and defers at once. The oracle is not run (it would block on these).
+const openFds = (): number =>
+  existsSync("/proc/self/fd") ? readdirSync("/proc/self/fd").length : 0;
+const specials: Array<[string, (dir: string) => string]> = [
+  ["a FIFO", (dir) => (execFileSync("mkfifo", [join(dir, "fifo")]), "fifo")],
+  [
+    "a symlink to a FIFO",
+    (dir) => {
+      execFileSync("mkfifo", [join(dir, "fifo")]);
+      symlinkSync(join(dir, "fifo"), join(dir, "link.md"));
+      return "link.md";
+    },
+  ],
+  ["/dev/zero", () => "/dev/zero"],
+  [
+    "a file over the size bound",
+    (dir) => (truncateSync(join(dir, "big.md"), 4 * 1024 * 1024 + 1), "big.md"),
+  ],
+];
+for (const [what, make] of specials) {
+  await test(`plan-check defers at once for ${what}`, { timeout: 5000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "plans-special-"));
+    try {
+      writeFileSync(join(dir, "big.md"), "");
+      const target = make(dir);
+      const env: PlansEnv = {
+        cwd: dir,
+        assetsPath: join(dir, "assets.yaml"),
+        home: dir,
+        repoRoot: dir,
+      };
+      const fds = openFds();
+      const started = Date.now();
+      const actual = runPlanCheck([target], env);
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.ok(Date.now() - started < 1000, "must not block");
+      assert.equal(openFds(), fds, "must not leak a descriptor");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
