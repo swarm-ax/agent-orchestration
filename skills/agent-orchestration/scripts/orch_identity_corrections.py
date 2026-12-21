@@ -15,7 +15,7 @@ EVENT = "identity-correction"
 PENDING = "recording a repository change is not available yet (#908)"
 # Bump when the segment index layout or its row filters change. Matches also follow the installed
 # release, whose rules decide which rows are uncertain; a release alone never rescans for corrections.
-_INDEX_FORMAT = 3
+_INDEX_FORMAT = 4
 _TELEMETRY = ("usage", "quota-sample")
 _NAME = re.compile(r"[A-Za-z0-9_.~-]+")
 _NUMERIC = re.compile(r"[1-9][0-9]*")
@@ -44,9 +44,10 @@ class RowProjection(dict):
 class Bindings(dict):
     """Validated bindings by row digest. Hints are exact fields of each bound row."""
 
-    def __init__(self, found=(), hints=()):
+    def __init__(self, found=(), hints=(), rehomes=()):
         super().__init__(found)
         self.hints = frozenset(hints)
+        self.rehomes = dict(rehomes)
 
 
 def digest(row):
@@ -356,27 +357,8 @@ def compatible(core, row, key, scope=None):
 
 def _resolve(core, corrections, matches, aliases=None):
     """Apply one rule to the whole stream: one prior uncertain row and one proven, agreeing identity."""
-    aliases = aliases or {}
-    requested, scopes, first = {}, {}, {}
-    for pos, key, fact, event_repo in corrections:
-        first.setdefault(key, pos)
-        requested.setdefault(key, set()).add(proven(core, fact))
-        if event_repo is not None:
-            scopes.setdefault(key, set()).add(event_repo)
-    found, hints = {}, set()
-    for key, rows in matches.items():
-        if key not in requested or not rows:
-            continue
-        choices = requested[key]
-        answer = next(iter(choices)) if len(choices) == 1 else None
-        pos, row = rows[0]
-        row_scopes = scopes.get(key)
-        scope_ok = (all(bool(s) and compatible(core, row, answer, (s, aliases)) for s in row_scopes)
-                    if row_scopes else compatible(core, row, answer))
-        valid = len(rows) == 1 and pos < first[key] and uncertain(core, row) and scope_ok
-        found[key] = answer if valid else None
-        hints.add(_hint(row))
-    return Bindings(found, hints - {None})
+    return core._sibling_module("orch_identity_rehome").resolve_bindings(
+        core, core._sibling_module("orch_identity_corrections"), corrections, matches, aliases=aliases)
 
 
 def _event_repo(row):
@@ -386,15 +368,19 @@ def _event_repo(row):
     return repo if isinstance(repo, str) and repo else ""
 
 
+def _rehome_from(row):
+    return (row["rehome_from"] if isinstance(row["rehome_from"], str) and row["rehome_from"] else "") if "rehome_from" in row else None
+
+
 def _corrections(entries):
-    return [(pos, row["row_digest"], row.get("identity"), _event_repo(row)) for pos, row in entries
+    return [(pos, row["row_digest"], row.get("identity"), _event_repo(row), _rehome_from(row)) for pos, row in entries
             if row.get("event") == EVENT and isinstance(row.get("row_digest"), str)]
 
 
 def bindings(core, entries, *, aliases=None):
     """Validate against the entire decision stream before any reader filters it."""
     corrections = _corrections(entries)
-    wanted = {key for _, key, _, _ in corrections}
+    wanted = {item[1] for item in corrections}
     matches = {}
     for pos, row in entries if wanted else ():
         if uncertain(core, row) and (key := digest(row)) in wanted:
@@ -428,7 +414,7 @@ def _rows_matching(view, start, end, needle):
 
 
 def _scan_corrections(view, start, end):
-    return [[pos, row["row_digest"], row.get("identity"), _event_repo(row)]
+    return [[pos, row["row_digest"], row.get("identity"), _event_repo(row), _rehome_from(row)]
             for pos, row in _rows_matching(view, start, end, b'"identity-correction"')
             if row.get("event") == EVENT and isinstance(row.get("row_digest"), str)]
 
@@ -475,8 +461,9 @@ def _valid(entry):
         return False
     corrections, matches = entry.get("corrections"), entry.get("matches")
     return (isinstance(corrections, list) and isinstance(matches, dict)
-            and all(isinstance(item, list) and len(item) == 4 and type(item[0]) is int
+            and all(isinstance(item, list) and len(item) == 5 and type(item[0]) is int
                     and isinstance(item[1], str) and (item[3] is None or isinstance(item[3], str))
+                    and (item[4] is None or isinstance(item[4], str))
                     for item in corrections)
             and all(isinstance(rows, list) and all(isinstance(pair, list) and len(pair) == 2 and type(pair[0]) is int
                                                    and isinstance(pair[1], dict) for pair in rows)
@@ -529,7 +516,8 @@ def load_bindings(core, path, *, aliases=None):
             _complete(core, view, end, entry, wanted, start, rules)
         corrections, matches = [], {}
         for ordinal, (_, _, _, entry, _) in enumerate(segments):
-            corrections += [((ordinal, pos), key, fact, event_repo) for pos, key, fact, event_repo in entry["corrections"]]
+            corrections += [((ordinal, pos), key, fact, event_repo, rehome_from)
+                            for pos, key, fact, event_repo, rehome_from in entry["corrections"]]
             for key, rows in entry["matches"].items():
                 matches.setdefault(key, []).extend(((ordinal, pos), row) for pos, row in rows)
     archives_after = {name: entry for name, _, _, entry, _ in segments if name is not None}
@@ -765,6 +753,10 @@ def correct(core, a):
                 print(line)
             core._action("verify the row and item, then validate a candidate by adding --dry-run")
             return 0
+        rehome_rc = core._sibling_module("orch_identity_rehome").maybe_correct(
+            core, core._sibling_module("orch_identity_corrections"), path, a, change, entries, key, verified, scope, command)
+        if rehome_rc is not None:
+            return rehome_rc
         state, kind_only, row = _validate(core, entries, a.digest, key, scope, command, change=change)
         proposal = f"{command} --digest {a.digest} --ref {shlex.quote(verified)}"
         if not core._ledger_writes().may_write(a):
