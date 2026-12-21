@@ -11,16 +11,13 @@ import { isSafeRef } from "./refs.ts";
 import type { Git } from "./refs.ts";
 
 export const POLICY_PATH = ".agents/orchestration.md";
-export const AUTO_GLOBS: readonly string[] = [
-  POLICY_PATH,
-  ...(
-    ".github/actions/** .github/CODEOWNERS .github/workflows/** .gitea/workflows/** " +
-    ".forgejo/workflows/** .gitlab-ci.yml .circleci/** azure-pipelines.yml bitbucket-pipelines.yml " +
-    ".buildkite/** .travis.yml Jenkinsfile .claude/settings*.json .claude/hooks/** .codex/** .pi/** " +
-    ".cursor/hooks.json .gemini/settings.json .husky/** .githooks/** .pre-commit-config.yaml " +
-    "hooks/** release/** lefthook*.yml lefthook*.yaml .lefthook*.yml .lefthook*.yaml"
-  ).split(" "),
-];
+export const AUTO_GLOBS: readonly string[] = (
+  `${POLICY_PATH} .github/actions/** .github/CODEOWNERS .github/workflows/** .gitea/workflows/** ` +
+  ".forgejo/workflows/** .gitlab-ci.yml .circleci/** azure-pipelines.yml bitbucket-pipelines.yml " +
+  ".buildkite/** .travis.yml Jenkinsfile .claude/settings*.json .claude/hooks/** .codex/** .pi/** " +
+  ".cursor/hooks.json .gemini/settings.json .husky/** .githooks/** .pre-commit-config.yaml " +
+  "hooks/** release/** lefthook*.yml lefthook*.yaml .lefthook*.yml .lefthook*.yaml"
+).split(" ");
 const DIFF = "diff --raw --no-renames --no-ext-diff --no-textconv --ignore-submodules=none -z";
 const DOCS = pythonRegex(
   String.raw`(?:^|/)(?:docs?|tests?|__tests__|fixtures)(?:/|$)|\.(?:md|rst|txt)$`,

@@ -41,12 +41,17 @@ export function reviewCommit(git: Git, revision: unknown): string | undefined {
   return result.code === 0 && isCommitSha(commit) && named ? commit : undefined;
 }
 
-/** The unique merge base, else undefined (criss-cross too); unlike Python, unsafe refs never reach git. */
-export function uniqueMergeBase(git: Git, left?: string, right?: string): string | undefined {
+/** Every merge base (two or more on criss-cross history); unlike Python, unsafe refs never reach git. */
+export function mergeBases(git: Git, left?: string, right?: string): string[] | undefined {
   if (!isSafeRef(left) || !isSafeRef(right)) return undefined;
   const result = git(["merge-base", "--all", left, right]);
-  const base = strip(result.text);
-  return result.code === 0 && isCommitSha(base) ? base : undefined;
+  const bases = strip(result.text).split("\n");
+  return result.code === 0 && bases.every(isCommitSha) ? bases : undefined;
+}
+/** The unique merge base, else undefined (criss-cross too), like Python merge_base. */
+export function uniqueMergeBase(git: Git, left?: string, right?: string): string | undefined {
+  const bases = mergeBases(git, left, right);
+  return bases?.length === 1 ? bases[0] : undefined;
 }
 
 export type ReviewRange = { ok: true; base: string; head: string } | { ok: false; action: string };

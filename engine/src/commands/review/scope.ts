@@ -1,11 +1,11 @@
-// The diff budget of `orch.py scope`, matching scope_cmd and _report_scope in
-// skills/agent-orchestration/scripts/orch_scope.py. Not ported here: the --task route, policy
+// The diff budget of `orch.py scope`, matching scope_cmd and _report_scope in orch_scope.py, except
+// that several merge bases fail instead of picking one. Not ported: the --task route, policy
 // compatibility warnings, implementation receipts (--author/--ref) and the projection compare.
 import type { GitResult } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { anyMatch, globRegExp } from "./glob.ts";
-import { isCommitSha, reviewCommit } from "./refs.ts";
+import { isCommitSha, mergeBases, reviewCommit } from "./refs.ts";
 import type { Git } from "./refs.ts";
 import { utf8Stdout } from "./risk-paths.ts";
 
@@ -21,12 +21,13 @@ const FIX = "action: fix the --base or --repo argument and rerun scope";
 const FETCH = "(run: git fetch origin; on a shallow clone run: git fetch --unshallow)";
 const NO_GIT = ["error: git not found", "action: install git, then rerun scope"];
 const NOT_REPO = ["error: not a git repository", "action: run scope inside the target repo"];
+const CHOOSE = "action: rerun scope with --base set to one of: ";
 const HEAD_ACTION =
   "action: pass --head with a full commit SHA available in the repository and rerun scope";
 // fnmatchcase on a basename: these globs use only `*`, which never meets a `/` there.
 const manifestPatterns = MANIFEST_GLOBS.map((glob) => globRegExp(glob, false));
 const strayPatterns = STRAY_GLOBS.map((glob) => globRegExp(glob, false));
-const failure = (message: string) => ({ code: 1, lines: [`error: ${message}`, FIX] });
+const failure = (text: string, action = FIX) => ({ code: 1, lines: [`error: ${text}`, action] });
 const output = (result: GitResult) => strip(result.text) || "no output";
 
 export interface ScopeRequest {
@@ -75,13 +76,9 @@ export function parseNumstat(text: string): Map<string, number> {
     const [deleted, named] = partition(rest);
     index += 1;
     if (rest === "") continue;
-    let path = named;
-    if (path === "") {
-      const renamed = tokens[index + 1];
-      if (renamed === undefined) throw new Error("incomplete numstat rename record");
-      path = renamed;
-      index += 2;
-    }
+    const path = named === "" ? tokens[index + 1] : named;
+    if (path === undefined) throw new Error("incomplete numstat rename record");
+    if (named === "") index += 2;
     const counted = DIGITS.test(added) && DIGITS.test(deleted);
     changed.set(path, counted ? Number(added) + Number(deleted) : 0);
   }
@@ -152,17 +149,17 @@ export function runScope(git: Git, read: ReadFile, request: ScopeRequest): Scope
   const head = reviewCommit(git, selected ?? "HEAD");
   if (selected !== undefined && (head === undefined || !isCommitSha(selected.toLowerCase())))
     return { code: 1, lines: [HEAD_ACTION] };
-  const found = git(["merge-base", "--", request.base, head ?? "HEAD"]);
-  const mergeBase = strip(found.text);
-  if (found.code !== 0 || mergeBase === "")
+  const bases = mergeBases(git, request.base, head ?? "HEAD") ?? [];
+  const [mergeBase] = bases;
+  const many = `${request.base} and ${request.head ?? "HEAD"} have ${bases.length} merge-bases`;
+  if (bases.length > 1) return failure(`${many} (criss-cross history)`, CHOOSE + bases.join(", "));
+  if (mergeBase === undefined)
     return failure(`cannot find a merge-base with ${request.base} ${FETCH}`);
   const committed = selected !== undefined && head !== undefined ? [head] : [];
-  const numstat = git(["diff", "--numstat", "-z", "-M", mergeBase, ...committed, "--"]);
-  const numstatText = utf8Stdout(numstat);
-  if (numstat.code !== 0)
-    return failure(
-      `git diff against merge-base ${mergeBase.slice(0, 7)} failed: ${output(numstat)}`,
-    );
+  const diff = git(["diff", "--numstat", "-z", "-M", mergeBase, ...committed, "--"]);
+  const numstatText = utf8Stdout(diff);
+  if (diff.code !== 0)
+    return failure(`git diff against merge-base ${mergeBase.slice(0, 7)} failed: ${output(diff)}`);
   let untracked: string[] = [];
   if (selected === undefined) {
     const others = git(["ls-files", "--others", "--exclude-standard", "-z"]);
