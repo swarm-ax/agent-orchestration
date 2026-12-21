@@ -23,7 +23,7 @@ class ItemsContractMirrorTests(unittest.TestCase):
         lines = report_mod.review_report_contract(orch)
         expected_findings = (
             "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for "
-            "follow-up or accepted-risk); when VERDICT is not clean, also include "
+            "follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with "
             "ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)"
         )
         self.assertEqual(len(lines), 4)

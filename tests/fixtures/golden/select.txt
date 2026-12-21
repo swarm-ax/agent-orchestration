@@ -1791,7 +1791,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ low (service_tier=default) now
 --- quota.yaml
@@ -1804,7 +1804,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): openai / gpt-6-2-sol
@@ -1824,7 +1824,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
@@ -1837,7 +1837,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
@@ -1855,7 +1855,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ medium (service_tier=default) now
 --- quota.yaml
@@ -1868,7 +1868,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): openai / gpt-6-2-sol
@@ -1887,7 +1887,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
@@ -1900,7 +1900,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
@@ -1918,7 +1918,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ medium (service_tier=default) now
 --- quota.yaml
@@ -1931,7 +1931,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): openai / gpt-6-2-sol
@@ -1949,7 +1949,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
@@ -1962,7 +1962,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
@@ -1979,7 +1979,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ high (service_tier=default) now
 --- quota.yaml
@@ -1992,7 +1992,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): openai / gpt-6-2-sol
@@ -2010,7 +2010,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
@@ -2023,7 +2023,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): openai / gpt-6-2-sol
@@ -2040,7 +2040,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ low (service_tier=default) now
 --- quota.yaml
@@ -2053,7 +2053,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): anthropic / claude-opus-5-5
@@ -2073,7 +2073,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
@@ -2086,7 +2086,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
@@ -2104,7 +2104,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ medium (service_tier=default) now
 --- quota.yaml
@@ -2117,7 +2117,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): anthropic / claude-opus-5-5
@@ -2136,7 +2136,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-neon @ high (service_tier=default) now
 --- quota.yaml
@@ -2149,7 +2149,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
@@ -2167,7 +2167,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ medium (service_tier=default) now
 --- quota.yaml
@@ -2180,7 +2180,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): anthropic / claude-opus-5-5
@@ -2198,7 +2198,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 [note] same-family review (same-model, fresh context): no other model meets T4; using the implementer's model in a fresh context.
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now; use a fresh review context
@@ -2212,7 +2212,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
@@ -2230,7 +2230,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer antigravity/gemini-4-hydrogen @ high (service_tier=default) now
 --- quota.yaml
@@ -2243,7 +2243,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): anthropic / claude-opus-5-5
@@ -2261,7 +2261,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 [note] same-family review (same-model, fresh context): no other model meets T4; using the implementer's model in a fresh context.
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now; use a fresh review context
@@ -2275,7 +2275,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): anthropic / claude-opus-5-5
@@ -2293,7 +2293,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ low (service_tier=default) now
 --- quota.yaml
@@ -2306,7 +2306,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer (given): google / gemini-4-neon
@@ -2326,7 +2326,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 note: pace unavailable: claudeAgent:claude-opus-5-5
 action: dispatch reviewer claudeAgent/claude-opus-5-5 @ xhigh (service_tier=default) now
@@ -2340,7 +2340,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer (given): google / gemini-4-neon
@@ -2358,7 +2358,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer codex/gpt-6.2-sol @ medium (service_tier=default) now
 --- quota.yaml
@@ -2371,7 +2371,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): google / gemini-4-neon
@@ -2390,7 +2390,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 note: pace unavailable: claudeAgent:claude-opus-5-5
 action: dispatch reviewer claudeAgent/claude-opus-5-5 @ xhigh (service_tier=default) now
@@ -2404,7 +2404,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer (given): google / gemini-4-neon
@@ -2422,7 +2422,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ medium (service_tier=default) now
 --- quota.yaml
@@ -2435,7 +2435,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T2 (>= 40); reviewer tier T2 (>= 40)
 implementer: previous implementation
@@ -2453,7 +2453,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
@@ -2466,7 +2466,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T4 (>= 57)
 implementer: previous implementation
@@ -2483,7 +2483,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ high (service_tier=default) now
 --- quota.yaml
@@ -2496,7 +2496,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer: previous implementation
@@ -2514,7 +2514,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 action: dispatch reviewer claudeAgent_secondary_01/claude-opus-5-5 @ xhigh (service_tier=default) now
 --- quota.yaml
@@ -2527,7 +2527,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T4 (>= 57); reviewer tier T4 (>= 57)
 implementer: previous implementation
@@ -2544,7 +2544,7 @@ followups:
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 [note] same-family review (same-model, fresh context): using the implementer's model in a fresh context.
 action: dispatch reviewer codex/gpt-6-2-sol @ medium (service_tier=default) now; use a fresh review context
@@ -2552,7 +2552,7 @@ action: dispatch reviewer codex/gpt-6-2-sol @ medium (service_tier=default) now;
 rc: 0
 REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.
 VERDICT: clean|findings|regression|design-gap
-FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
+FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for follow-up or accepted-risk); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)
 Finding classes: regression-vs-base, security, data-loss, follow-up, accepted-risk, false-pass, hang, ci-fail, other
 tier T3 (>= 50); reviewer tier T3 (>= 50)
 implementer (given): openai / gpt-6-2-sol
