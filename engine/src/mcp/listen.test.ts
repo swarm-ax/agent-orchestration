@@ -283,6 +283,9 @@ await test("listen keeps the header checks and needs a request id", async () => 
   assert.equal(bus.listenerCount, 0);
   const request = JSON.parse(body([fleet], null)) as Message;
   assert.equal(openListen(new Sink() as unknown as ServerResponse, request, bus, {})?.status, 400);
+  const long = JSON.parse(body([fleet], "x".repeat(129))) as Message;
+  assert.equal(openListen(new Sink() as unknown as ServerResponse, long, bus, {})?.status, 400);
+  assert.equal(bus.listenerCount, 0);
   const sink = new Sink();
   const old = { ...request, id: 2, params: { notifications: {}, _meta: {} } };
   assert.equal(openListen(sink as unknown as ServerResponse, old, bus, {})?.status, 400);

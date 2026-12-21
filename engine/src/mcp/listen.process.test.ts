@@ -119,6 +119,7 @@ await test("listen keeps the bearer, Origin and header checks", async (t) => {
   assert.equal(await post(data, auth), 200);
   assert.equal(await post(data, { ...auth, Authorization: "" }), 401);
   assert.equal(await post(data, { ...auth, Origin: "http://evil.test" }), 403);
+  assert.equal(await post(data, { ...auth, Host: "evil.test" }), 403);
   assert.equal(await post(data, { ...auth, "MCP-Protocol-Version": "2025-11-25" }), 400);
   assert.equal(await post(data, { ...auth, "Mcp-Method": "tools/list" }), 400);
 });

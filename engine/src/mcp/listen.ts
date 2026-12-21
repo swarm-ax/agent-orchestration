@@ -9,6 +9,7 @@ const maxUris = 64;
 const keepAliveMs = 15_000;
 // A graceful end gives a reader this long to take the final bytes before the socket goes.
 const drainMs = 5000;
+const maxIdLength = 128;
 const subscriptionKey = "io.modelcontextprotocol/subscriptionId";
 const seqKey = "orch/seq";
 const scheme = "orch://";
@@ -193,6 +194,9 @@ export function openListen(
   const { id, params } = request;
   if (typeof id !== "string" && typeof id !== "number")
     return refuse(400, null, -32600, "Invalid Request: subscriptions/listen needs an id");
+  // The id rides on every notification, so a long one would multiply by the 64-frame flush.
+  if (typeof id === "string" && id.length > maxIdLength)
+    return refuse(400, null, -32600, `Invalid Request: the id is longer than ${maxIdLength}`);
   const requested = envelopeVersion(params);
   if (requested === undefined || !modernVersions.includes(requested))
     return refuse(400, id, -32022, "Unsupported protocol version", {
