@@ -76,13 +76,14 @@ function settle(
 }
 
 /**
- * Python `item ready` without pause scopes or dispatch receipts: pending items whose prerequisites are all
+ * Python `item ready`: pending items (not in `exclude`, the held or reserved ones) whose prerequisites are all
  * finished, longest downstream chain first, plan order breaking ties. Iterative, so deep chains and cycles are safe.
  */
 export function readyItems(
   state: PlanState,
   order: readonly string[],
   prefixes: StatePrefixes,
+  exclude: ReadonlySet<string> = new Set(),
 ): ReadyRow[] {
   const ids = order.filter((id) => Object.hasOwn(state, id));
   const after = new Map(
@@ -95,7 +96,7 @@ export function readyItems(
     ),
   );
   return ids
-    .filter((id) => ready.has(id))
+    .filter((id) => ready.has(id) && !exclude.has(id))
     .sort((a, b) => (height.get(b) ?? 0) - (height.get(a) ?? 0))
     .map((id) => {
       const title = state[id]?.fields.item?.value.trim() ?? "";

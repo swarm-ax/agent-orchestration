@@ -150,7 +150,7 @@ function repoRef(repo: string, number: string, raw: string): NormalizedRef {
   return { kind: "repo_number", repo: low, number, key: `${low}#${number}`, raw };
 }
 
-function trimNoBom(value: string): string {
+export function trimNoBom(value: string): string {
   let a = 0;
   let b = value.length;
   while (a < b && isSpace(value[a] ?? "")) a += 1;

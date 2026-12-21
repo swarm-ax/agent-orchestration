@@ -1,0 +1,206 @@
+import { pythonRegex } from "../parity/regex.ts";
+import type { PlanState } from "./crdt.ts";
+import { extractPlanRepo, trimNoBom } from "./queries.ts";
+import { stripUrlCredentials } from "./ref-credentials.ts";
+import { isSpace } from "./ref-scan.ts";
+
+const marker = "<!-- orch:paused ";
+const markerEnd = " -->";
+const repo = String.raw`[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+`;
+const newline = pythonRegex(String.raw`\r\n|\r|\n`);
+const fenceOpen = pythonRegex("^\\s{0,3}(`{3,}|~{3,})", "u");
+const heading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`, "u");
+const currentState = pythonRegex(String.raw`^current state(?:\s*\(.*\))?:?\Z`);
+const separator = pythonRegex(String.raw`[,\s]+`, "u");
+const bareNumber = pythonRegex(String.raw`^#[0-9]+\Z`);
+const githubUrl = pythonRegex(String.raw`https://github\.com/(${repo})(?![\w.-])`, "iu");
+const shorthandRe = pythonRegex(String.raw`github\.com/(?=${repo}#[0-9])`, "iu");
+const shorthandBefore = pythonRegex(String.raw`^[\w./:@-]$`, "u");
+const forgeBefore = pythonRegex(String.raw`^[\w./-]$`, "u");
+const forgeRef = pythonRegex(
+  String.raw`(?:https://github\.com/(?P<url>${repo})/(?:issues|pull)/|(?:(?P<repo>${repo})\s*)?#)` +
+    String.raw`(?P<first>[0-9]+)(?:\s*[-–—]\s*#?(?P<last>[0-9]+))?`,
+  "iu",
+);
+const markdownLink = pythonRegex(
+  String.raw`\[[^\]\n]*\]\((https://github\.com/${repo}/(?:issues|pull)/[0-9]+[^\s()]*)\)`,
+  "iu",
+);
+
+type Records = Record<string, string>;
+
+type Hit = { start: number; end: number; m: RegExpExecArray };
+
+/** Python `finditer` for a pattern whose leading lookbehind is passed as `before`, since pythonRegex has no global flag. */
+function scan(pattern: RegExp, text: string, before?: RegExp): Hit[] {
+  const hits: Hit[] = [];
+  for (let pos = 0; pos <= text.length;) {
+    const m = pattern.exec(text.slice(pos));
+    if (m === null) break;
+    const start = pos + m.index;
+    const previous = Array.from(text.slice(0, start)).at(-1);
+    if (before !== undefined && previous !== undefined && before.test(previous)) {
+      pos = start + 1;
+    } else {
+      hits.push({ start, end: start + m[0].length, m });
+      pos = Math.max(start + m[0].length, start + 1);
+    }
+  }
+  return hits;
+}
+
+function replaceHits(text: string, hits: Hit[], replacement: (hit: Hit) => string): string {
+  let out = "";
+  let pos = 0;
+  for (const hit of hits) {
+    out += text.slice(pos, hit.start) + replacement(hit);
+    pos = hit.end;
+  }
+  return out + text.slice(pos);
+}
+
+function unfenced(lines: string[]): string[] {
+  let fence = "";
+  return lines.map((line) => {
+    const open = fenceOpen.exec(line)?.[1];
+    if (fence !== "") {
+      const closes =
+        open !== undefined &&
+        open[0] === fence[0] &&
+        open.length >= fence.length &&
+        trimNoBom(trimNoBom(line).slice(open.length)) === "";
+      if (closes) fence = "";
+      return "";
+    }
+    if (open === undefined) return line;
+    fence = open;
+    return "";
+  });
+}
+
+function currentSpan(plain: string[]): [number, number] | undefined {
+  for (const [start, line] of plain.entries()) {
+    const found = heading.exec(line);
+    const level = found?.[1]?.length ?? 0;
+    if (level === 0 || !currentState.test((found?.[2] ?? "").toLowerCase())) continue;
+    const next = plain.findIndex(
+      (other, i) => i > start && (heading.exec(other)?.[1]?.length ?? 7) <= level,
+    );
+    return [start, next === -1 ? plain.length : next];
+  }
+  return undefined;
+}
+
+function rstrip(value: string): string {
+  let end = value.length;
+  while (end > 0 && isSpace(value[end - 1] ?? "")) end -= 1;
+  return value.slice(0, end);
+}
+
+function readRecords(plain: string[], span: [number, number]): Records {
+  const lines = plain.slice(span[0] + 1, span[1]).map(rstrip);
+  const found = lines.filter((line) => line.startsWith(marker));
+  if (found.length === 0) return {};
+  const fail = () => new Error("Invalid pause state: repair the plan's orch:paused record");
+  const line = found[0] ?? "";
+  if (found.length > 1 || !line.endsWith(markerEnd)) throw fail();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line.slice(marker.length, line.length - markerEnd.length));
+  } catch {
+    throw fail();
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw fail();
+  const entries = Object.entries(parsed);
+  const valid = entries.every(
+    ([key, reason]) =>
+      (key === "plan" || key.startsWith("item ") || key.startsWith("ref ")) &&
+      typeof reason === "string",
+  );
+  if (!valid) throw fail();
+  return Object.fromEntries<string>(entries as [string, string][]);
+}
+
+function forgeMatches(text: string): { text: string; hits: Hit[] } {
+  const linked = replaceHits(text, scan(markdownLink, text), (hit) => hit.m[1] ?? "");
+  return { text: linked, hits: scan(forgeRef, linked, forgeBefore) };
+}
+
+function shorthand(text: string): string {
+  return replaceHits(text, scan(shorthandRe, text, shorthandBefore), () => "");
+}
+
+function canonical(hit: Hit, fallback: string | undefined): string {
+  const { url, repo: name, first } = hit.m.groups ?? {};
+  return `${(url ?? name ?? fallback ?? "").toLowerCase()}#${first ?? ""}`;
+}
+
+function pauseRepo(plain: string[], text: string): string | undefined {
+  const planRepo = extractPlanRepo(text);
+  if (planRepo !== undefined) return planRepo;
+  const content = plain.filter((line) => !line.startsWith(marker)).join("\n");
+  const repos = new Set(scan(githubUrl, content).map((hit) => (hit.m[1] ?? "").toLowerCase()));
+  for (const { m } of forgeMatches(shorthand(content)).hits) {
+    if (m.groups?.repo !== undefined) repos.add(m.groups.repo.toLowerCase());
+  }
+  return repos.size === 1 ? [...repos][0] : undefined;
+}
+
+function refKey(value: string, inferred: string | undefined): string {
+  let text = trimNoBom(value);
+  try {
+    text = stripUrlCredentials(text);
+  } catch {
+    return text;
+  }
+  const short = shorthand(text);
+  const [hit, ...more] = forgeMatches(short).hits;
+  const whole = hit?.start === 0 && hit.end === short.length;
+  return hit !== undefined && more.length === 0 && hit.m.groups?.last === undefined && whole
+    ? canonical(hit, inferred)
+    : text;
+}
+
+function labels(id: string, cell: string, inferred: string | undefined): Set<string> {
+  const raw = trimNoBom(cell);
+  const found = new Set([refKey(id, inferred)]);
+  for (const label of [raw, ...raw.split(separator)]) {
+    if (label !== "" && !bareNumber.test(label)) found.add(refKey(label, inferred));
+  }
+  for (const hit of forgeMatches(shorthand(raw)).hits) {
+    if (hit.m.groups?.last === undefined) found.add(canonical(hit, inferred));
+  }
+  return found;
+}
+
+/**
+ * Python `plan_hold(plan, ref=<item ID>)` for every row, reading the plan text as `orch_pause.py` does.
+ * An item ID has no `#`, so the ref comparison is exact equality against the labels of the rows that carry that ID.
+ */
+export function heldItems(text: string, state: PlanState, order: readonly string[]): Set<string> {
+  const plain = unfenced(text.split(newline));
+  const span = currentSpan(plain);
+  const records = span === undefined ? {} : readRecords(plain, span);
+  const keys = Object.keys(records);
+  if (keys.includes("plan")) return new Set(order);
+  if (keys.length === 0) return new Set();
+  const inferred = pauseRepo(plain, text);
+  const own = new Map(
+    order.map((id) => [id, labels(id, state[id]?.fields.prIssue?.value ?? "", inferred)] as const),
+  );
+  const holders = new Map<string, string[]>();
+  for (const [id, set] of own)
+    for (const label of set) holders.set(label, [...(holders.get(label) ?? []), id]);
+  const items = new Set(keys.filter((key) => key.startsWith("item ")).map((key) => key.slice(5)));
+  const refs = keys
+    .filter((key) => key.startsWith("ref "))
+    .map((key) => refKey(key.slice(4), inferred));
+  return new Set(
+    order.filter((id) => {
+      const matched = holders.get(refKey(id, inferred)) ?? [id];
+      return matched.some(
+        (other) => items.has(other) || refs.some((ref) => own.get(other)?.has(ref) === true),
+      );
+    }),
+  );
+}

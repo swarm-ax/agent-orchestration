@@ -1,0 +1,68 @@
+import { pythonRegex } from "../parity/regex.ts";
+import { trimNoBom } from "./queries.ts";
+
+const urlPrefix = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://`);
+const route = pythonRegex(
+  String.raw`^/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?\Z`,
+  "iu",
+);
+const querySeparator = pythonRegex(String.raw`(&|;(?=[^;&=]+=))`);
+const credentialKeys = new Set([
+  "access_token",
+  "private_token",
+  "x-amz-signature",
+  "x-amz-credential",
+  "x-amz-security-token",
+]);
+
+function queryKey(key: string): string {
+  const plus = key.replaceAll("+", " ");
+  try {
+    return decodeURIComponent(plus).toLowerCase();
+  } catch {
+    return plus.toLowerCase();
+  }
+}
+
+function publicQuery(marker: string, query: string, host: string): string {
+  const parts = query.split(querySeparator);
+  const kept: string[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const field = parts[i] ?? "";
+    const equals = field.indexOf("=");
+    const key = queryKey(equals === -1 ? field : field.slice(0, equals));
+    const token = key === "token" && (host === "github.com" || host === "gitlab.com");
+    if (equals !== -1 && (credentialKeys.has(key) || token)) continue;
+    if (kept.length > 0) kept.push(parts[i - 1] ?? "");
+    kept.push(field);
+  }
+  return kept.length > 0 ? marker + kept.join("") : "";
+}
+
+/** Python `strip_url_credentials`: keep a URL's identity without userinfo or credential query fields. */
+export function stripUrlCredentials(ref: string): string {
+  const value = trimNoBom(ref);
+  const prefix = urlPrefix.exec(value)?.[0];
+  if (prefix === undefined) return ref;
+  const cleaned = value.replaceAll("\t", "").replaceAll("\r", "").replaceAll("\n", "");
+  const scheme = cleaned.slice(0, cleaned.indexOf(":")).toLowerCase();
+  const rest = cleaned.slice(cleaned.indexOf(":") + 3);
+  const netEnd = rest.search(pythonRegex(String.raw`[/?#]`));
+  const netloc = netEnd === -1 ? rest : rest.slice(0, netEnd);
+  if (netloc.includes("[") !== netloc.includes("]")) throw new RangeError("Invalid IPv6 URL");
+  const path = rest.slice(netloc.length).split("#")[0]?.split("?")[0] ?? "";
+  const host = netloc.slice(netloc.lastIndexOf("@") + 1);
+  const hostname = (
+    host.includes("[") ? (host.split("[")[1]?.split("]")[0] ?? "") : (host.split(":")[0] ?? "")
+  ).toLowerCase();
+  const [beforeFragment = "", ...fragmentParts] = value.split("#");
+  const fragment = fragmentParts.join("#");
+  const fragmentMark = fragmentParts.length > 0 ? "#" : "";
+  const [, ...queryParts] = beforeFragment.split("?");
+  const query = queryParts.join("?");
+  const queryMark = queryParts.length > 0 ? "?" : "";
+  const routed = (scheme === "http" || scheme === "https") && route.test(path);
+  const suffix = routed ? "" : publicQuery(queryMark, query, hostname) + fragmentMark + fragment;
+  if (host === netloc && suffix === `${queryMark}${query}${fragmentMark}${fragment}`) return ref;
+  return `${prefix}${host}${path}${suffix}`;
+}
