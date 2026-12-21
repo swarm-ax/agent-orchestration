@@ -47,6 +47,9 @@ const udsOnly = process.argv.includes("--uds-only");
 const roundsArg = process.argv.indexOf("--rounds");
 const rounds = roundsArg > 0 ? Number(process.argv[roundsArg + 1]) : 5;
 
+/** A gate passes only on a finite value: NaN or a missing sample is a miss, never a pass. */
+const within = (value: number, limit: number) => Number.isFinite(value) && value <= limit;
+
 export function overheadLimitMs(fsyncPairMs: number): number {
   return Math.max(burstFloorMs, burstFsyncFactor * fsyncPairMs);
 }
@@ -191,6 +194,8 @@ function directWorker(dir: string) {
       stdio: ["pipe", "pipe", "inherit"],
     },
   );
+  child.stdin.on("error", () => child.kill());
+  const closed = once(child, "close");
   const replies = lineReader(child.stdout);
   const context = JSON.stringify({ ...callerContext(dir), cwd: process.cwd() });
   return {
@@ -209,7 +214,16 @@ function directWorker(dir: string) {
       );
       return elapsed;
     },
-    close: () => child.stdin.end(),
+    /** Wait for the worker to exit before the cleanups remove its directory. */
+    async close() {
+      child.stdin.end();
+      const timer = setTimeout(() => child.kill("SIGKILL"), 10000);
+      try {
+        await closed;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   };
 }
 
@@ -227,7 +241,7 @@ async function bursts(dir: string, copy: Copy) {
       if (round % 2 === 0) series.push(await worker.group(round));
     }
   } finally {
-    worker.close();
+    await worker.close();
   }
   const rows = readFileSync(dir + "/ledger", "utf8")
     .trim()
@@ -244,7 +258,8 @@ function rssAnonMb(pid: number): number | undefined {
   const line = readFileSync(`/proc/${pid}/status`, "utf8")
     .split("\n")
     .find((entry) => entry.startsWith("RssAnon:"));
-  return Number(line?.split(/\s+/u)[1] ?? Number.NaN) / 1024;
+  const kb = Number(line?.split(/\s+/u)[1]);
+  return line === undefined || !Number.isFinite(kb) ? undefined : kb / 1024;
 }
 
 /** Hold `httpSessions` keep-alive sessions open, each after one served query. */
@@ -294,7 +309,7 @@ async function run(dir: string, pid: number) {
   execFileSync("git", ["init", "-q", dir + "/repo"]);
   process.chdir(dir + "/repo");
   const uds = await udsLatency(copy, dir);
-  const misses = uds.persistent.p50 <= udsP50LimitMs ? [] : ["uds_persistent_p50"];
+  const misses = within(uds.persistent.p50, udsP50LimitMs) ? [] : ["uds_persistent_p50"];
   if (udsOnly) {
     console.log(JSON.stringify({ uds_persistent_ms: fixed(uds.persistent), misses }));
     return misses;
@@ -305,8 +320,8 @@ async function run(dir: string, pid: number) {
   const limit = overheadLimitMs(fsyncPair);
   const median = (values: number[]) => percentiles(values).p50;
   const ratio = median(raw) / median(series);
-  if (median(overhead) > limit) misses.push("burst_daemon_overhead");
-  if (ratio > burstSeriesFactor) misses.push("burst_series_ratio");
+  if (!within(median(overhead), limit)) misses.push("burst_daemon_overhead");
+  if (!within(ratio, burstSeriesFactor)) misses.push("burst_series_ratio");
   if (http.after !== undefined && http.after > rssAnonLimitMb) misses.push("orchd_rss_anon");
   const mb = (value: number | undefined) => (value === undefined ? "n/a" : round3(value));
   const report = {
@@ -349,6 +364,8 @@ async function runAll(cleanups: (() => unknown)[]) {
 }
 
 async function main() {
+  if (!Number.isInteger(rounds) || rounds < 1)
+    throw new Error("Invalid --rounds; action: pass --rounds with a whole number of at least 1");
   const cleanups: (() => unknown)[] = [];
   const context = { after: (fn: () => unknown) => cleanups.push(fn) } as unknown as TestContext;
   const origin = process.cwd();

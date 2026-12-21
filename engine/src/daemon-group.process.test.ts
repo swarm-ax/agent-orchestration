@@ -120,6 +120,21 @@ await test("128 concurrent keyed writers all commit through durable groups", asy
   );
 });
 
+await test("the bench rejects a missing or invalid round count before measuring", () => {
+  for (const args of [["--rounds", "0"], ["--rounds", "abc"], ["--rounds"], ["--rounds", "1.5"]]) {
+    const result = spawnSync(
+      process.execPath,
+      ["tooling/daemon-perf-bench.ts", ...args, "--check"],
+      {
+        encoding: "utf8",
+        timeout: 20000,
+      },
+    );
+    assert.notEqual(result.status, 0, args.join(" "));
+    assert.ok(result.stderr.includes("action: pass --rounds"), result.stderr);
+  }
+});
+
 await test("local append completes while a durable group is waiting to sync", async (t) => {
   const { dir, start } = fixture(t);
   barrier(dir);
