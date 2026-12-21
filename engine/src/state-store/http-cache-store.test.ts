@@ -98,7 +98,7 @@ void test("v2 migration preserves adjudications and all prior rollups", (t) => {
     INSERT INTO orchestrator_adjudication_rollup(actor_model, finding_tier, total_opportunities, last_event_ms)
       VALUES ('actor', 'hard', 3, 42);
   `);
-  assert.throws(() => openStateReader(path), { found: 2, expected: 3 });
+  assert.throws(() => openStateReader(path), { found: 2, expected: 4 });
 
   const tables = [
     "selection_rollup",
@@ -127,7 +127,7 @@ void test("v2 migration preserves adjudications and all prior rollups", (t) => {
     snapshot,
   );
   const meta = store.db.prepare("SELECT * FROM meta").get();
-  assert.equal(meta?.schema_version, 3);
+  assert.equal(meta?.schema_version, 4);
   assert.equal(meta.created_at_ms, 42);
   assert.equal(meta.updated_at_ms, 50);
   putEtagEntry(store, entry);
@@ -136,11 +136,11 @@ void test("v2 migration preserves adjudications and all prior rollups", (t) => {
   assert.deepEqual(getActiveEffortCeiling(store, ceiling.scopeKey, 199), ceiling);
 });
 
-void test("fresh v3 persists ETag entries and effort ceilings across reopen", (t) => {
+void test("fresh v4 persists ETag entries and effort ceilings across reopen", (t) => {
   const path = tempPath(t);
   const store = openStateStore(path);
   try {
-    assert.equal(store.db.prepare("SELECT schema_version FROM meta").get()?.schema_version, 3);
+    assert.equal(store.db.prepare("SELECT schema_version FROM meta").get()?.schema_version, 4);
     assert.equal(store.db.prepare("PRAGMA journal_mode").get()?.journal_mode, "wal");
     putEtagEntry(store, entry);
     recordEffortCeiling(store, ceiling);

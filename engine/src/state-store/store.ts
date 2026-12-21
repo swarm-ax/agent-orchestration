@@ -5,6 +5,7 @@ import {
   STATE_STORE_SCHEMA_VERSION,
   STATE_STORE_V2_DDL,
   STATE_STORE_V3_DDL,
+  STATE_STORE_V4_DDL,
 } from "./schema.ts";
 
 const MIN_SQLITE_VERSION = 3051003;
@@ -195,9 +196,10 @@ function initializeSchema(db: DatabaseSync, nowMs: number): void {
       ).run(STATE_STORE_SCHEMA_VERSION, nowMs, nowMs);
     } else {
       const version = readSchemaVersion(db);
-      if (version === 1 || version === 2) {
+      if (version === 1 || version === 2 || version === 3) {
         if (version === 1) db.exec(STATE_STORE_V2_DDL);
-        db.exec(STATE_STORE_V3_DDL);
+        if (version <= 2) db.exec(STATE_STORE_V3_DDL);
+        db.exec(STATE_STORE_V4_DDL);
         db.prepare("UPDATE meta SET schema_version = ?, updated_at_ms = ? WHERE singleton = 1").run(
           STATE_STORE_SCHEMA_VERSION,
           nowMs,
