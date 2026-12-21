@@ -412,9 +412,13 @@ class MergeUpdate(MergeFixture, unittest.TestCase):
         self.scope()
         original = self.head
         self.record("approved", original)
-        intermediate = self.advance("add a feature")
+        for text in ("add a feature", "fix before merging"):
+            (self.checkout / "feature.txt").write_text(text + "\n", encoding="utf-8")
+            self.git("add", "feature.txt")
+            self.git("commit", "-qm", text)
+        intermediate, fixed = self.git("rev-parse", "HEAD^"), self.git("rev-parse", "HEAD")
+        self.scope()
         self.record("finding", intermediate, "--finding-class", "security", result="findings")
-        fixed = self.advance("fix before merging")
         _, base, merge = self.merge_update(True, old_head=fixed)
         hold = self.land(risk="low", rc=3)
         self.assertIn(f"--head {merge}", hold)

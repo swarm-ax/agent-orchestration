@@ -129,3 +129,286 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
         self.git("fetch", str(other), "HEAD")
         self.cli("review-round", *(values.get(arg, arg) for arg in args))
         self.assertIn("action: land now", self.land(risk="low"))
+
+    def _side_branch_dropped_merge(self, *, use_resolves):
+        finding_head = self.parent
+        self.git("checkout", "-qb", "fix-branch", finding_head)
+        (self.checkout / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        self.git("add", "fix.txt")
+        self.git("commit", "-qm", "Fix on side branch")
+        fixed = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.git("checkout", "-q", "--detach", finding_head)
+        (self.checkout / "main.txt").write_text("main change\n", encoding="utf-8")
+        self.git("add", "main.txt")
+        self.git("commit", "-qm", "Main change")
+        self.git("merge", "--no-ff", "-s", "ours", "-qm", "Discard fix branch", "fix-branch")
+        merged = self.git("rev-parse", "HEAD")
+        self.head = merged
+        self.range = ["--base", self.base, "--head", merged]
+        self.scope()
+        self.record("first", merged)
+        self.finding(finding_head)
+        if use_resolves:
+            self.record("side-fix", fixed, "--delta-from", finding_head, "--resolves", "late")
+        else:
+            self.record("side-full", fixed)
+        held = self.land(rc=3)
+        self.assertIn("review findings: late on", held)
+        self.assertIn(f"--head {merged}", held)
+        self.record("verified", merged, "--delta-from", finding_head, "--resolves", "late")
+        self.assertIn("action: land now", self.land())
+
+    def test_dropped_side_branch_fix_cannot_retire_pending_finding(self):
+        self._side_branch_dropped_merge(use_resolves=True)
+
+    def test_dropped_side_branch_full_review_cannot_retire_pending_finding(self):
+        self._side_branch_dropped_merge(use_resolves=False)
+
+    def test_preserved_side_branch_fix_retires_pending_finding(self):
+        finding_head = self.parent
+        self.git("checkout", "-qb", "fix-branch", finding_head)
+        (self.checkout / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        self.git("add", "fix.txt")
+        self.git("commit", "-qm", "Fix on side branch")
+        fixed = self.git("rev-parse", "HEAD")
+        self.scope()
+        self.git("checkout", "-q", "--detach", finding_head)
+        (self.checkout / "main.txt").write_text("main change\n", encoding="utf-8")
+        self.git("add", "main.txt")
+        self.git("commit", "-qm", "Main change")
+        self.git("merge", "--no-ff", "-qm", "Keep fix branch", "fix-branch")
+        merged = self.git("rev-parse", "HEAD")
+        self.head = merged
+        self.range = ["--base", self.base, "--head", merged]
+        self.scope()
+        self.record("first", merged)
+        self.finding(finding_head)
+        self.record("side-fix", fixed, "--delta-from", finding_head, "--resolves", "late")
+        self.assertIn("action: land now", self.land())
+
+    def test_chained_auto_merge_before_reviewed_conflict_merge_preserves_fix(self):
+        base = self.base
+        self.git("checkout", "-q", "--detach", base)
+        (self.checkout / "conflict.txt").write_text("branch conflict\n", encoding="utf-8")
+        (self.checkout / "fix.txt").write_text("flagged\n", encoding="utf-8")
+        self.git("add", "conflict.txt", "fix.txt")
+        self.git("commit", "-qm", "Introduce finding and feature")
+        finding_head = self.git("rev-parse", "HEAD")
+
+        (self.checkout / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        self.git("commit", "-qam", "Fix finding")
+        fixed = self.git("rev-parse", "HEAD")
+        self.head = fixed
+        self.range = ["--base", base, "--head", fixed]
+        self.scope()
+        self.record("first", fixed)
+
+        self.git("checkout", "-q", "--detach", base)
+        (self.checkout / "u1.txt").write_text("upstream 1\n", encoding="utf-8")
+        self.git("add", "u1.txt")
+        self.git("commit", "-qm", "Upstream 1")
+        u1 = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", fixed)
+        self.git("merge", "--no-ff", "-qm", "Auto-merge u1", u1)
+        m1 = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-q", "--detach", u1)
+        (self.checkout / "conflict.txt").write_text("upstream conflict\n", encoding="utf-8")
+        self.git("add", "conflict.txt")
+        self.git("commit", "-qm", "Upstream 2")
+        u2 = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", u2)
+        self.git("checkout", "-q", "--detach", m1)
+        merge = subprocess.run(["git", "-C", str(self.checkout), "merge", "--no-ff", "--no-commit", u2],
+                               env=self.env, capture_output=True, text=True)
+        self.assertEqual(merge.returncode, 1, merge.stdout + merge.stderr)
+        (self.checkout / "conflict.txt").write_text("resolved conflict\n", encoding="utf-8")
+        self.git("add", "conflict.txt")
+        self.git("commit", "-qm", "Resolve unrelated conflict")
+        m2 = self.git("rev-parse", "HEAD")
+
+        self.cli("scope", "--repo", str(self.checkout), "--base", u2, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        ledger_before_merge = self.ledger.read_text(encoding="utf-8")
+        self.record("resolution", m2, "--merge-from", f"{base}..{fixed}", base=u2)
+        self.finding(finding_head, base=base)
+        self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+        self.head = m2
+        self.range = ["--base", u2, "--head", m2]
+        self.assertIn("action: land now", self.land(risk="low"))
+
+        self.ledger.write_text(ledger_before_merge, encoding="utf-8")
+        self.git("checkout", "-q", "--detach", u1)
+        (self.checkout / "u1b.txt").write_text("upstream 1b\n", encoding="utf-8")
+        self.git("add", "u1b.txt")
+        self.git("commit", "-qm", "Upstream 1b")
+        u1b = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", m1)
+        self.git("merge", "--no-ff", "-qm", "Auto-merge u1b", u1b)
+        m1b = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", u1b)
+        (self.checkout / "conflict.txt").write_text("upstream conflict 2\n", encoding="utf-8")
+        self.git("add", "conflict.txt")
+        self.git("commit", "-qm", "Upstream 3")
+        u3 = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", u3)
+        self.git("checkout", "-q", "--detach", m1b)
+        merge2 = subprocess.run(["git", "-C", str(self.checkout), "merge", "--no-ff", "--no-commit", u3],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(merge2.returncode, 1, merge2.stdout + merge2.stderr)
+        (self.checkout / "conflict.txt").write_text("resolved conflict 2\n", encoding="utf-8")
+        self.git("add", "conflict.txt")
+        self.git("commit", "-qm", "Resolve unrelated conflict after two auto-merges")
+        m3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", u3, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        self.record("resolution2", m3, "--merge-from", f"{base}..{fixed}", base=u3)
+        self.finding(finding_head, base=base)
+        self.record("fix2", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+        self.head = m3
+        self.range = ["--base", u3, "--head", m3]
+        self.assertIn("action: land now", self.land(risk="low"))
+
+    def _reviewed_merge_restoring_flagged(self, *, evil=False, resolution_after=False, full_fix=False):
+        base = self.base
+        self.git("checkout", "-q", "--detach", base)
+        (self.checkout / "index.txt").write_text("flagged\n", encoding="utf-8")
+        self.git("commit", "-qam", "Introduce flagged content")
+        finding_head = self.git("rev-parse", "HEAD")
+
+        (self.checkout / "index.txt").write_text("fixed\n", encoding="utf-8")
+        (self.checkout / "keep.txt").write_text("branch change\n", encoding="utf-8")
+        self.git("add", "keep.txt")
+        self.git("commit", "-qam", "Fix flagged content")
+        fixed = self.git("rev-parse", "HEAD")
+        self.head = fixed
+        self.range = ["--base", base, "--head", fixed]
+        self.scope()
+        self.record("first", fixed)
+
+        self.git("checkout", "-q", "--detach", base)
+        if evil:
+            (self.checkout / "upstream.txt").write_text("upstream\n", encoding="utf-8")
+            self.git("add", "upstream.txt")
+        else:
+            (self.checkout / "index.txt").write_text("upstream\n", encoding="utf-8")
+        self.git("commit", "-qam", "Upstream update")
+        u = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", u)
+        self.git("checkout", "-q", "--detach", fixed)
+        merge = subprocess.run(["git", "-C", str(self.checkout), "merge", "--no-ff", "--no-commit", u],
+                               env=self.env, capture_output=True, text=True)
+        self.assertEqual(merge.returncode, 0 if evil else 1, merge.stdout + merge.stderr)
+        (self.checkout / "index.txt").write_text("flagged\n", encoding="utf-8")
+        self.git("add", "index.txt")
+        self.git("commit", "-qm", "Merge restoring flagged")
+        merged = self.git("rev-parse", "HEAD")
+
+        self.cli("scope", "--repo", str(self.checkout), "--base", u, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        if resolution_after:
+            self.finding(finding_head, base=base)
+            if full_fix:
+                self.record("fix", fixed, base=base)
+            else:
+                self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+            self.record("resolution", merged, "--merge-from", f"{base}..{fixed}", base=u)
+        else:
+            self.record("resolution", merged, "--merge-from", f"{base}..{fixed}", base=u)
+            self.finding(finding_head, base=base)
+            self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+        self.head = merged
+        self.range = ["--base", u, "--head", merged]
+        held = self.land(risk="low", rc=3)
+        self.assertIn("review findings: late on", held)
+
+    def test_reviewed_conflict_or_evil_merge_restoring_flagged_cannot_retire_late_finding(self):
+        base = self.base
+        ledger_backup = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else ""
+        for evil in (False, True):
+            with self.subTest(evil=evil):
+                self.ledger.write_text(ledger_backup, encoding="utf-8")
+                self.base = base
+                self._reviewed_merge_restoring_flagged(evil=evil)
+
+    def test_post_fix_merge_resolution_restoring_flagged_holds(self):
+        base = self.base
+        ledger_backup = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else ""
+        for evil in (False, True):
+            for full_fix in (False, True):
+                with self.subTest(evil=evil, full_fix=full_fix):
+                    self.ledger.write_text(ledger_backup, encoding="utf-8")
+                    self.base = base
+                    self._reviewed_merge_restoring_flagged(evil=evil, resolution_after=True, full_fix=full_fix)
+
+    def _renamed_fix_conflict_merge(self, *, reuse_name=False):
+        base = self.base
+        self.git("checkout", "-q", "--detach", base)
+        (self.checkout / "fix.txt").write_text("base\n", encoding="utf-8")
+        self.git("add", "fix.txt")
+        self.git("commit", "-qm", "Add base fix file")
+        base = self.git("rev-parse", "HEAD")
+        self.base = base
+
+        (self.checkout / "conflict.txt").write_text("branch\n", encoding="utf-8")
+        (self.checkout / "fix.txt").write_text("flagged\n", encoding="utf-8")
+        self.git("add", "conflict.txt", "fix.txt")
+        self.git("commit", "-qm", "Introduce finding")
+        finding_head = self.git("rev-parse", "HEAD")
+
+        (self.checkout / "fix.txt").write_text("fixed\n", encoding="utf-8")
+        self.git("commit", "-qam", "Fix finding")
+        fixed = self.git("rev-parse", "HEAD")
+        self.head = fixed
+        self.range = ["--base", base, "--head", fixed]
+        self.scope()
+        self.record("first", fixed)
+
+        self.git("checkout", "-q", "--detach", base)
+        self.git("mv", "fix.txt", "renamed.txt")
+        self.git("commit", "-qm", "Rename fix file upstream")
+        u1 = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", fixed)
+        self.git("merge", "--no-ff", "-qm", "Auto-merge rename", u1)
+        m1 = self.git("rev-parse", "HEAD")
+
+        self.git("checkout", "-q", "--detach", u1)
+        (self.checkout / "conflict.txt").write_text("upstream\n", encoding="utf-8")
+        (self.checkout / "renamed.txt").write_text("upstream-renamed\n", encoding="utf-8")
+        files = ["conflict.txt", "renamed.txt"]
+        if reuse_name:
+            (self.checkout / "fix.txt").write_text("unrelated new file\n", encoding="utf-8")
+            files.append("fix.txt")
+        self.git("add", *files)
+        self.git("commit", "-qm", "Conflict on renamed file")
+        u2 = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", u2)
+        self.git("checkout", "-q", "--detach", m1)
+        merge = subprocess.run(["git", "-C", str(self.checkout), "merge", "--no-ff", "--no-commit", u2],
+                               env=self.env, capture_output=True, text=True)
+        self.assertEqual(merge.returncode, 1, merge.stdout + merge.stderr)
+        (self.checkout / "conflict.txt").write_text("resolved\n", encoding="utf-8")
+        (self.checkout / "renamed.txt").write_text("flagged\n", encoding="utf-8")
+        self.git("add", "conflict.txt", "renamed.txt")
+        self.git("commit", "-qm", "Resolve restoring flagged in renamed file")
+        m2 = self.git("rev-parse", "HEAD")
+
+        self.cli("scope", "--repo", str(self.checkout), "--base", u2, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        self.record("resolution", m2, "--merge-from", f"{base}..{fixed}", base=u2)
+        self.finding(finding_head, base=base)
+        self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+        self.head = m2
+        self.range = ["--base", u2, "--head", m2]
+        held = self.land(risk="low", rc=3)
+        self.assertIn("review findings: late on", held)
+
+    def test_reviewed_conflict_merge_after_renamed_fix_file_holds(self):
+        base = self.base
+        ledger_backup = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else ""
+        for reuse_name in (False, True):
+            with self.subTest(reuse_name=reuse_name):
+                self.ledger.write_text(ledger_backup, encoding="utf-8")
+                self.base = base
+                self._renamed_fix_conflict_merge(reuse_name=reuse_name)

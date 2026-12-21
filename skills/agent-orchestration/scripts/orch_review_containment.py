@@ -55,7 +55,7 @@ def _pending(core, evidence, destination, target, commits, start):
                 if is_full:
                     full.append(examined)
                 if row.get("resolves"):
-                    fixes.append((examined, row["resolves"]))
+                    fixes.append((examined, row.get("delta_from"), row["resolves"]))
         if n in direct or core._review_outcome(row, n, evidence.options) in ("clean", "nonblocking"):
             continue
         if not examined[0] or not examined[1]:
@@ -63,9 +63,16 @@ def _pending(core, evidence, destination, target, commits, start):
         source = commits(*examined)
         if not source or not source <= commits(*target):
             continue
-        if any(source <= commits(*review) <= commits(*target) for review in full):
+        if any(source <= commits(*review) <= commits(*target)
+               and evidence.preserved(review[1], target[1], fix_ranges=(review, (examined[1], review[1])))
+               for review in full):
             continue
-        if any(core._runs.key(row.get("run_id")) in runs and commits(*review) <= commits(*target) for review, runs in fixes):
+        if any(core._runs.key(row.get("run_id")) in runs and commits(*review) <= commits(*target)
+               and evidence.preserved(
+                   review[1], target[1],
+                   fix_ranges=((delta_from, review[1]),) if delta_from else (review, (examined[1], review[1])),
+               )
+               for review, delta_from, runs in fixes):
             continue
         yield n, row
 
