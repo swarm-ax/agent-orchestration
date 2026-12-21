@@ -402,6 +402,95 @@ void test("forge observer cursor and overlap routes enforce W2-23 envelopes with
   });
 });
 
+const transition = (n: number) => ({
+  cursor: n,
+  key: JSON.stringify(["org/app", n, null, null, null]),
+  repo: "org/app",
+  number: n,
+  state: "merged",
+  previousState: "open",
+  atMs: n,
+  requiresResponse: false,
+  requestsWork: false,
+});
+
+void test("fleet digest route caps at five per day, dedups, and never pushes non-breaking releases", async (t) => {
+  const { start, call, rpc } = await fixture(t);
+  await ready(start());
+  const envelopes = Array.from({ length: 8 }, (_, i) => transition(i + 1));
+  const release = { repo: "org/app", version: "v1.0.0", breaking: false, atMs: 99 };
+  const policyReuses = [{ id: "p1", policy: "reuse", atMs: 1 }];
+  const first = (await call("daemon.fleet.digest", { envelopes, policyReuses, nowMs: 5 })) as {
+    items: { atMs: number }[];
+    suppressed: number;
+    cap: number;
+    policyReuses: unknown[];
+  };
+  assert.deepEqual([first.cap, first.items.length, first.suppressed], [5, 5, 3]);
+  assert.deepEqual(
+    first.items.map((item) => item.atMs),
+    [1, 2, 3, 4, 5],
+  );
+  assert.equal(first.policyReuses.length, 1);
+  const again = (await call("daemon.fleet.digest", {
+    envelopes,
+    releases: [release],
+    nowMs: 6,
+  })) as {
+    items: unknown[];
+    pushNotices: unknown[];
+  };
+  assert.deepEqual([again.items.length, again.pushNotices.length], [0, 0]);
+  for (const params of [
+    { envelopes: [{ ...transition(1), requiresResponse: true }] },
+    { envelopes: Array.from({ length: 257 }, (_, i) => transition(i + 1)) },
+    { releases: [{ repo: "org/app", version: "v1", breaking: "no", atMs: 1 }] },
+    { scope: [""] },
+    { unknown: true },
+  ])
+    assert.partialDeepStrictEqual((await rpc("daemon.fleet.digest", params)).error, {
+      code: -32602,
+    });
+});
+
+void test("fleet schedule route is a stable per-key slot after nowMs", async (t) => {
+  const { start, call, rpc } = await fixture(t);
+  await ready(start());
+  const ask = (key: string, nowMs: number) =>
+    call("daemon.fleet.schedule", { key, intervalMs: 3_600_000, nowMs }) as Promise<{
+      nextAtMs: number;
+    }>;
+  const a = await ask("org/a", 0);
+  assert.deepEqual(await ask("org/a", 0), a);
+  assert.ok(a.nextAtMs > 0 && a.nextAtMs <= 3_600_000);
+  assert.notEqual((await ask("org/b", 0)).nextAtMs, a.nextAtMs);
+  assert.equal((await ask("org/a", a.nextAtMs)).nextAtMs, a.nextAtMs + 3_600_000);
+  assert.partialDeepStrictEqual((await rpc("daemon.fleet.schedule", { key: "k" })).error, {
+    code: -32602,
+  });
+});
+
+void test("fleet doctor route reports the answering daemon's ownership read-only", async (t) => {
+  const { dir, start, call, rpc } = await fixture(t);
+  const child = start();
+  await ready(child);
+  const owner = dir; // the fixture copies the checkout under dir/engine
+  const entry = { service: "daemon", ownerWorktree: owner, pid: child.pid };
+  assert.deepEqual(await call("daemon.fleet.doctor"), {
+    services: [{ ...entry, reusable: true, recommendedAction: "reuse" }],
+  });
+  assert.deepEqual(await call("daemon.fleet.doctor", { callerWorktree: owner + "/" }), {
+    services: [{ ...entry, reusable: true, recommendedAction: "reuse" }],
+  });
+  assert.deepEqual(await call("daemon.fleet.doctor", { callerWorktree: "/elsewhere" }), {
+    services: [{ ...entry, reusable: false, recommendedAction: "ask-user" }],
+  });
+  assert.deepEqual(await call("daemon.services.status"), counters);
+  assert.partialDeepStrictEqual((await rpc("daemon.fleet.doctor", { callerWorktree: "" })).error, {
+    code: -32602,
+  });
+});
+
 async function writeRecords(call: Call) {
   assert.deepEqual(await call("daemon.etag.put", { entry: etag }), { ok: true });
   assert.deepEqual(await call("daemon.effort.record", { entry: secondCeiling }), { ok: true });

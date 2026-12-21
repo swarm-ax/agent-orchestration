@@ -1,11 +1,23 @@
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { record } from "./contracts.ts";
 import { invalidRequestReply } from "./daemon-frames.ts";
 import type { DaemonRuntimeServices } from "./daemon-runtime-services.ts";
-import type { CachedPrEntry, CursorAdvanceInput, PrFileEntry } from "./singleflight/entry.ts";
+import { nextScheduleMs, type PolicyReuse, type ReleaseInfo } from "./fleet/digest.ts";
+import type {
+  CachedPrEntry,
+  CursorAdvanceInput,
+  ObserverEnvelope,
+  PrFileEntry,
+} from "./singleflight/entry.ts";
 import type { EffortCeiling, PutEtagEntryInput } from "./state-store/entry.ts";
 import type { CleanLandInput, PreBriefReviewInput, WakeupEvent } from "./wakeup/entry.ts";
 
 class InvalidParams extends Error {}
+
+// This file sits at <checkout>/engine/src; the doctor reports that checkout as the owner.
+const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
 type Validator<T> = (value: unknown) => value is T;
 type Shape<T> = { [K in keyof T]-?: Validator<T[K]> };
@@ -123,6 +135,45 @@ const cachedPrList: Validator<CachedPrEntry[] | undefined> = (
         return false;
       }
     }));
+const observerEnvelope: Shape<ObserverEnvelope> = {
+  cursor: timestamp,
+  key: text,
+  repo: text,
+  number: positiveInt,
+  state: prState,
+  previousState: optional(prState),
+  headRefOid: optional(text),
+  runId: optional(text),
+  attempt: optional(timestamp),
+  atMs: timestamp,
+  requiresResponse: (value): value is false => value === false,
+  requestsWork: (value): value is false => value === false,
+};
+const releaseInfo: Shape<ReleaseInfo> = {
+  repo: text,
+  version: text,
+  breaking: boolean,
+  atMs: timestamp,
+};
+const policyReuse: Shape<PolicyReuse> = { id: text, policy: text, atMs: timestamp };
+// Bounded lists keep one digest call from pinning memory; larger inputs belong in batches.
+function listOf<T>(shape: Shape<T>, label: string): Validator<T[] | undefined> {
+  return (value): value is T[] | undefined => {
+    if (value === undefined) return true;
+    if (!Array.isArray(value) || value.length > 256) return false;
+    value.forEach((item) => parse(item, shape, "params." + label + "[]"));
+    return true;
+  };
+}
+const digestParams = {
+  envelopes: listOf(observerEnvelope, "envelopes"),
+  releases: listOf(releaseInfo, "releases"),
+  policyReuses: listOf(policyReuse, "policyReuses"),
+  scope: optional(
+    (value): value is string[] => Array.isArray(value) && value.length <= 256 && value.every(text),
+  ),
+  ...clock,
+};
 const cleanLand: Shape<CleanLandInput> = {
   ...edgeGuards,
   verdict: optional(string),
@@ -235,6 +286,32 @@ const routes = {
   "daemon.forge.overlap": route(
     { repo: optional(text), entries: cachedPrList },
     (services, { repo, entries }) => services.detectPrOverlaps(repo, entries),
+  ),
+  "daemon.fleet.digest": route(
+    digestParams,
+    (services, { envelopes, releases, policyReuses, scope, nowMs }) =>
+      services.fleet.digest(
+        {
+          ...(envelopes === undefined ? {} : { envelopes }),
+          ...(releases === undefined ? {} : { releases }),
+          ...(policyReuses === undefined ? {} : { policyReuses }),
+          scope: { repos: scope },
+        },
+        nowMs,
+      ),
+  ),
+  // Deterministic jitter: the slot depends only on the key, so repos spread without randomness.
+  "daemon.fleet.schedule": route(
+    { key: text, intervalMs: positiveInt, spreadMs: optional(positiveInt), ...clock },
+    (_services, { key, intervalMs, spreadMs, nowMs = Date.now() }) => ({
+      nextAtMs: nextScheduleMs(key, nowMs, intervalMs, spreadMs),
+    }),
+  ),
+  "daemon.fleet.doctor": route(
+    { callerWorktree: optional(text) },
+    (services, { callerWorktree }) => ({
+      services: services.fleet.doctor(checkoutRoot, callerWorktree),
+    }),
   ),
   "daemon.autopilot.evaluate": route(
     { edge: oneOf("pre-brief", "clean-land"), input: object },

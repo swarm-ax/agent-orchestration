@@ -18,6 +18,11 @@ preferences:
     event_capacity: 4096  # Retain 1–65536 in-memory invalidations per daemon.
     http_port: null  # Disabled. Use 0 for an ephemeral port or 1–65535. Override with --http-port N.
     idle_exit_seconds: 1800  # Override with daemon --foreground --idle-seconds N.
+  # The daemon's fleet observer and owner digest read the environment only (no assets.yaml keys).
+  # Defaults and overrides: AO_FLEET_OWNER_DIGEST_DAILY_CAP=5 (0-1000 items per UTC day; policy
+  # reuses are always listed), AO_FLEET_OBSERVER_CAPACITY=136 (1-4096) and AO_FLEET_OBSERVER_MAX_RATE=16
+  # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER=on|off and AO_FLEET_DIGEST=on|off
+  # are independent kill switches. AO_NO_DAEMON=1 disables the daemon and so both.
   severity_scale: null  # null uses the default; override with all P0–P4 definitions
   models:
     avoid: []  # Catalog IDs or aliases to exclude across all providers and harnesses
