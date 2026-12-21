@@ -4,6 +4,7 @@ _COMMON = ("event", "repo", "ts")
 _ITEM = ("ref", "issue", "severity", "risk", "effort", "thread")
 _OCCURRENCE = (*_ITEM, "category", "component", "unlinked")
 _DISPATCH = (*_ITEM, "needs_owner", "hold_dedupe_minutes", "reservation_state", "signature", "expires_at")
+_CLUSTER_KEYS = ("event", "signature", "repo", "ref", "run_id", "ts", "idempotency_key", "skill_version")
 _FIELDS = {
     "select": (*_ITEM, "role"),
     "complete": (*_OCCURRENCE, "role", "select_missing", "outcome", "failure_class"),
@@ -21,9 +22,11 @@ _FIELDS = {
 }
 
 
-def _report_entries(core, path, *, full):
+def _report_entries(core, path, *, full, sink=None):
     for pos, row in core._ledger.backend(path).iter_entries(strict=True):
         event = row.get("event")
+        if sink is not None and (event == "select" or event == "friction" and row.get("signature")):
+            sink.append({key: row[key] for key in _CLUSTER_KEYS if key in row})
         # Keep gates for the retro gate-friction report.
         if (event != "gate" and event in core._ledger.REPO_OPTIONAL_EVENTS
                 or event == "friction" and row.get("signature")):
@@ -59,8 +62,9 @@ def _retro_print_friction(core, rows, name, since, backlog=""):
 
 
 def show(core, a, assets, ap, ledger_path, repo, now, cfg, *, policy, aliases, routes, claim, archive):
+    signed = []
     try:
-        entries = list(_report_entries(core, ledger_path, full=core._FULL))
+        entries = list(_report_entries(core, ledger_path, full=core._FULL, sink=signed))
     except (OSError, UnicodeError):
         core._action("restore access to the retro ledger and rerun retro-check")
         return 1
@@ -83,6 +87,9 @@ def show(core, a, assets, ap, ledger_path, repo, now, cfg, *, policy, aliases, r
                if rows or events else "")
     if _retro_print_friction(core, rows, name, since, backlog):
         tail += "; classify unknown friction when grouping evidence for filing"
+    clusters = core._sibling_module("orch_retro_clusters")
+    for line in clusters.format_advisories(core, clusters.cluster_signatures(core, signed)):
+        print(line)
     if gate_friction:
         tail += "; review gate clears in the next retro (history --gates)"
     if claim:
