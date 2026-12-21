@@ -21,8 +21,13 @@ preferences:
   # The daemon's fleet observer and owner digest read the environment only (no assets.yaml keys).
   # Defaults and overrides: AO_FLEET_OWNER_DIGEST_DAILY_CAP=5 (0-1000 items per UTC day; policy
   # reuses are always listed), AO_FLEET_OBSERVER_CAPACITY=136 (1-4096) and AO_FLEET_OBSERVER_MAX_RATE=16
-  # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER=on|off and AO_FLEET_DIGEST=on|off
-  # are independent kill switches. AO_NO_DAEMON=1 disables the daemon and so both.
+  # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER_CONCURRENCY=16 (1-64 requests in
+  # flight) and AO_FLEET_RECONCILE_TIMEOUT_MS=4000 (100-60000) bound daemon.fleet.reconcile,
+  # AO_FLEET_CAPACITY_PER_REPO=4 (1-256 claim slots before measured contention halves them),
+  # AO_FLEET_CAPACITY_LEASE_MS=600000 (1000-86400000) and AO_FLEET_CAPACITY_WAIT_MS=60000
+  # (1000-3600000) size capacity claims. AO_FLEET_OBSERVER, AO_FLEET_DIGEST and AO_FLEET_CAPACITY
+  # (on|off) are independent kill switches. The forge credential is GH_TOKEN, then GITHUB_TOKEN,
+  # then `gh auth token`; without one reconcile answers fallback. AO_NO_DAEMON=1 disables them all.
   severity_scale: null  # null uses the default; override with all P0–P4 definitions
   models:
     avoid: []  # Catalog IDs or aliases to exclude across all providers and harnesses
