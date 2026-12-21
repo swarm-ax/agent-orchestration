@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -409,4 +410,142 @@ void test("reviewer Zone A includes reachability bar and stays byte-identical ac
 
   const impl = compileBrief({ ...fixture, role: "implementer" }).brief;
   assert.ok(!impl.includes("REACHABILITY BAR:"));
+});
+
+void test("reviewer brief requests structured ITEMS line and trusts exact-SHA green CI without touching Zone A", () => {
+  const zoneA = (text: string) => {
+    const start = text.indexOf("\nIF BLOCKED:");
+    assert.ok(start > 0);
+    const end = text.indexOf("\n\n", start);
+    return text.slice(0, end === -1 ? text.length : end);
+  };
+  const verified = compileBrief({ ...fixture, role: "reviewer", review }).brief;
+  const rerun = compileBrief({
+    ...fixture,
+    role: "reviewer",
+    review: { ...review, checks: [], rerun: true },
+  }).brief;
+
+  assert.deepEqual(checkBrief(verified, "reviewer"), []);
+  assert.deepEqual(checkBrief(rerun, "reviewer"), []);
+
+  assert.ok(verified.includes("ITEMS: <id>:<class>:<real|ci|contrived>"));
+  assert.ok(verified.includes("ITEMS: F1:security:real F2:accepted-risk:contrived"));
+  assert.ok(verified.includes("When VERDICT is not clean"));
+  assert.ok(
+    verified.includes("VERDICT: Include one value from clean|findings|regression|design-gap."),
+  );
+  assert.ok(verified.includes("FINDINGS: CLASS=COUNT"));
+
+  assert.ok(
+    verified.includes(
+      "When reruns are false, do NOT rerun a full suite only when a verified passed check above at this exact head unambiguously covers it; run focused tests, finding reproductions, and any suite in VERIFICATION not unambiguously listed as passed above.",
+    ),
+  );
+  assert.ok(verified.includes("Passed CI checks at this head: lint. Rerun CI suites: false."));
+  assert.ok(rerun.includes("Passed CI checks at this head: none verified. Rerun CI suites: true."));
+
+  assert.equal(zoneA(verified), zoneA(rerun));
+  assert.ok(!zoneA(verified).includes("ITEMS:"));
+  assert.ok(!zoneA(verified).includes("do NOT rerun a full suite"));
+});
+
+void test("PATH ANTIBODIES is injected in Zone B only when matching and stays within 120 bytes", () => {
+  const zoneA = (text: string) => {
+    const start = text.indexOf("\nIF BLOCKED:");
+    assert.ok(start > 0);
+    const end = text.indexOf("\n\n", start);
+    return text.slice(0, end === -1 ? text.length : end);
+  };
+  const baseReq = { ...fixture, paths: ["engine/src/brief.ts"] };
+  const omitted = compileBrief(baseReq).brief;
+  const empty = compileBrief({ ...baseReq, antibodies: [] }).brief;
+  const nonMatching = compileBrief({
+    ...baseReq,
+    nowMs: 1_000,
+    antibodies: [
+      {
+        path: "other/module.ts",
+        invariant: "Must not match unrelated paths",
+        weight: 5,
+        recordedAtMs: 1_000,
+      },
+    ],
+  }).brief;
+
+  assert.ok(!omitted.includes("PATH ANTIBODIES:"));
+  assert.equal(empty, omitted);
+  assert.equal(nonMatching, omitted);
+
+  const populated = compileBrief({
+    ...baseReq,
+    nowMs: 1_000,
+    antibodies: [
+      {
+        path: "engine/src",
+        invariant: "Preserve Zone A byte identity",
+        weight: 4,
+        recordedAtMs: 1_000,
+      },
+      {
+        path: "other/module.ts",
+        invariant: "Unrelated invariant",
+        weight: 100,
+        recordedAtMs: 1_000,
+      },
+    ],
+  }).brief;
+
+  assert.equal(zoneA(populated), zoneA(omitted));
+  assert.ok(populated.includes("PATH ANTIBODIES: Preserve Zone A byte identity"));
+  assert.ok(!populated.includes("Unrelated invariant"));
+  assert.ok(populated.indexOf("PATHS:") < populated.indexOf("PATH ANTIBODIES:"));
+  assert.ok(populated.indexOf("PATH ANTIBODIES:") < populated.indexOf("GOAL:"));
+  assert.ok(populated.indexOf("PATH ANTIBODIES:") < populated.indexOf("SELECTION:"));
+
+  assert.deepEqual(checkBrief(populated, "implementer"), []);
+  assert.throws(
+    () =>
+      compileBrief({
+        ...baseReq,
+        text: inputs + "\nPATH ANTIBODIES: injected manually",
+      }),
+    pythonRegex("indent or quote a literal PATH ANTIBODIES"),
+  );
+
+  const capped = compileBrief({
+    ...baseReq,
+    nowMs: 1_000,
+    antibodies: [
+      { path: "engine/src", invariant: "A".repeat(80), weight: 10, recordedAtMs: 1_000 },
+      { path: "engine/src", invariant: "B".repeat(80), weight: 9, recordedAtMs: 1_000 },
+      { path: "engine/src", invariant: "C".repeat(80), weight: 8, recordedAtMs: 1_000 },
+      { path: "engine/src", invariant: "D".repeat(80), weight: 7, recordedAtMs: 1_000 },
+    ],
+  }).brief;
+  const line = capped.split("\n").find((entry) => entry.startsWith("PATH ANTIBODIES: "));
+  assert.ok(line !== undefined);
+  assert.ok(Buffer.byteLength(line.slice("PATH ANTIBODIES: ".length), "utf8") <= 120);
+  assert.deepEqual(checkBrief(capped, "implementer"), []);
+});
+
+void test("omitting nowMs decays stale antibodies against compile time", () => {
+  const now = Date.now();
+  const staleMs = now - 120 * 86_400_000;
+  const recentMs = now - 1_000;
+  const compiled = compileBrief({
+    ...fixture,
+    paths: ["engine/src/brief.ts"],
+    antibodies: [
+      { path: "engine/src", invariant: "stale-invariant", weight: 5, recordedAtMs: staleMs },
+      { path: "engine/src", invariant: "recent-1", weight: 4, recordedAtMs: recentMs },
+      { path: "engine/src", invariant: "recent-2", weight: 4, recordedAtMs: recentMs },
+      { path: "engine/src", invariant: "recent-3", weight: 4, recordedAtMs: recentMs },
+    ],
+  }).brief;
+
+  assert.ok(!compiled.includes("stale-invariant"));
+  assert.ok(compiled.includes("recent-1"));
+  assert.ok(compiled.includes("recent-2"));
+  assert.ok(compiled.includes("recent-3"));
 });

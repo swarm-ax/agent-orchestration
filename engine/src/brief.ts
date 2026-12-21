@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { pythonRegex } from "./parity/regex.ts";
 import { receiptFields, receiptInstructions } from "./receipt.ts";
+import { type PathAntibody, selectPathAntibodies } from "./review-pack/antibodies.ts";
 
 const fencePattern = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const fieldPattern = pythonRegex(
@@ -45,6 +46,7 @@ const generatedFields = [
   "PHASE",
   "REPOSITORY GUIDE",
   "PATHS",
+  "PATH ANTIBODIES",
   "EVIDENCE",
   "CHECKPOINTS",
   "DOC REVIEW",
@@ -94,6 +96,8 @@ type BriefRequest = {
   publishMode?: "draft+hold" | "ready+hold" | "queue-on-publish";
   review?: Review | null;
   adjudicated?: string[];
+  antibodies?: readonly PathAntibody[];
+  nowMs?: number;
 };
 type CheckRequest = { mode: "check"; text: string; role?: Role };
 
@@ -228,10 +232,10 @@ function reviewSections(review: Review): string[] {
     `REVIEWED HEAD: ${review.head}`,
     `PRIOR FINDINGS: ${priorFindings.join("; ") || "none recorded"}`,
     `REVIEWED RANGES: ${[...ranges].join(", ") || "none recorded"}`,
-    `REVIEW VERIFICATION: ${review.command}\nPassed CI checks at this head: ${review.checks.join(", ") || "none verified"}. Rerun CI suites: ${review.rerun}. With passed checks and reruns off, run focused tests and reproduce findings. Otherwise run the suites in VERIFICATION. Use property or fuzz checks only for grant/reject logic and size them to the change.`,
+    `REVIEW VERIFICATION: ${review.command}\nPassed CI checks at this head: ${review.checks.join(", ") || "none verified"}. Rerun CI suites: ${review.rerun}. When reruns are false, do NOT rerun a full suite only when a verified passed check above at this exact head unambiguously covers it; run focused tests, finding reproductions, and any suite in VERIFICATION not unambiguously listed as passed above. Otherwise run the suites in VERIFICATION. Use property or fuzz checks only for grant/reject logic and size them to the change.`,
     "REVIEW FINDINGS: Report every finding on the first pass. On a delta, preserve the class of unresolved blocking findings and classify additional findings as follow-up or accepted-risk with a reason.",
     `DELTA BLOCKING CLASSES: ${review.blocking.join(", ") || "none"}. Check user-visible copy for the surface, trigger, and limits of the behavior. Flag wording that could imply blocking, navigation, or a forced action the behavior does not perform.`,
-    "VERDICT: Include one value from clean|findings|regression|design-gap. Include FINDINGS: CLASS=COUNT for findings using the classes from orch.py review-round --help. A clean verdict permits only follow-up and accepted-risk counts. Read CI state once for the reviewed head before a clean verdict and list skipped lanes.",
+    "VERDICT: Include one value from clean|findings|regression|design-gap. Include FINDINGS: CLASS=COUNT for findings using the classes from orch.py review-round --help. When VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> (e.g., ITEMS: F1:security:real F2:accepted-risk:contrived) without changing VERDICT: or FINDINGS: CLASS=COUNT. A clean verdict permits only follow-up and accepted-risk counts. Read CI state once for the reviewed head before a clean verdict and list skipped lanes.",
   ];
 }
 
@@ -335,6 +339,10 @@ function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const dynamicInputs = inputs.filter(({ name }) => name !== "WORKSPACE");
   const headers = partitionHeader(req.header, req.role);
   const review = selfReview(req);
+  const antibodies =
+    req.antibodies !== undefined && req.antibodies.length > 0
+      ? selectPathAntibodies(req.antibodies, req.paths, req.nowMs ?? Date.now())
+      : "";
   const phase =
     req.phase === "prepare"
       ? ["PHASE: Preparation only. Read, plan, and write failing tests. Confirm red and hand back."]
@@ -362,6 +370,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
       ...workspace.map(({ name, text }) => `${name}: ${text.trim()}`),
       ...headers.zoneB,
       ...(req.paths.length ? [`PATHS: ${JSON.stringify(req.paths)}`] : []),
+      ...(antibodies ? [`PATH ANTIBODIES: ${antibodies}`] : []),
       ...review.cap,
       ...(req.parent !== undefined && req.parent !== null ? [`COORDINATOR: ${req.parent}`] : []),
       // Zone C: dynamic per turn
