@@ -100,19 +100,26 @@ async function mcp(
   }
   const closed = new AbortController();
   res.once("close", () => closed.abort());
+  const { keyed } = await import("./daemon-rpc.ts");
+  const { pythonSend } = await import("./mcp/proxy.ts");
   const send = async (request: unknown): Promise<unknown> => {
+    const left = deadline - performance.now();
+    if (closed.signal.aborted || left <= 0) throw new Error("closed");
+    const safe = record(request) && (request.method === "query" || keyed(request));
+    if (!safe) return pythonSend(left)(request);
     const line = JSON.stringify(request);
-    const out = await respond(
-      line,
-      "null",
-      false,
-      undefined,
-      closed.signal,
-      deadline - performance.now(),
-    );
+    const out = await respond(line, "null", false, undefined, closed.signal, left);
     return out === "" ? {} : JSON.parse(out);
   };
-  const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    res
+      .writeHead(400, { "Content-Type": "application/json", Connection: "close" })
+      .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
+    return;
+  }
   const reply = await serveMcp(req.headers, text, send, process.env, engineVersion);
   const type = { "Content-Type": "application/json" };
   res.writeHead(reply.status, reply.body === "" ? {} : type).end(reply.body);

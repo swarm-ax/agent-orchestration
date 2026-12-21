@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
@@ -24,6 +25,7 @@ function post(
   data: Runtime,
   headers: Record<string, string>,
   body: unknown,
+  raw?: Buffer,
 ): Promise<{ status: number | undefined }> {
   return new Promise((resolve, reject) => {
     const req = request(
@@ -35,11 +37,17 @@ function post(
       },
     );
     req.once("error", reject);
-    req.end(JSON.stringify(body));
+    req.end(raw ?? JSON.stringify(body));
   });
 }
 
-const listing = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+const version = "2026-07-28";
+const listing = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/list",
+  params: { _meta: { "io.modelcontextprotocol/protocolVersion": version } },
+};
 
 await test("the SDK client lists and calls the four tools over stateless HTTP", async (t) => {
   const { start } = isolate(t);
@@ -72,11 +80,21 @@ await test("the SDK client lists and calls the four tools over stateless HTTP", 
 await test("mismatched headers, missing bearer and foreign hosts are refused", async (t) => {
   const { start } = isolate(t);
   const data = await runtime(start("60", "0"));
-  const auth = { Authorization: "Bearer " + data.token, "Mcp-Method": "tools/list" };
+  const auth = {
+    Authorization: "Bearer " + data.token,
+    "Mcp-Method": "tools/list",
+    "MCP-Protocol-Version": version,
+  };
   assert.equal((await post(data, auth, listing)).status, 200);
   assert.equal((await post(data, { ...auth, "Mcp-Method": "tools/call" }, listing)).status, 400);
   assert.equal((await post(data, { "Mcp-Method": "tools/list" }, listing)).status, 401);
   assert.equal((await post(data, { ...auth, Authorization: "Bearer nope" }, listing)).status, 401);
   assert.equal((await post(data, { ...auth, Origin: "http://evil.test" }, listing)).status, 403);
   assert.equal((await post(data, { ...auth, Host: "evil.test" }, listing)).status, 403);
+  const bytes = Buffer.concat([
+    Buffer.from('{"jsonrpc":"2.0","id":"'),
+    Buffer.from([0xff]),
+    Buffer.from('","method":"tools/list"}'),
+  ]);
+  assert.equal((await post(data, auth, listing, bytes)).status, 400);
 });

@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import type { IncomingHttpHeaders } from "node:http";
 
 import { record } from "../contracts.ts";
@@ -6,6 +7,11 @@ import { createHandler, envelopeVersion } from "./server.ts";
 import type { Send } from "./tools.ts";
 
 const headerMismatch = -32020;
+const invalidRequest = JSON.stringify({
+  jsonrpc: "2.0",
+  id: null,
+  error: { code: -32600, message: "Invalid Request: requests carry an id" },
+});
 const statusByCode: Record<number, number> = {
   [-32700]: 400,
   [-32600]: 400,
@@ -34,6 +40,12 @@ function mismatch(raw: unknown, detail: string): HttpReply {
   return { status: 400, body: JSON.stringify({ jsonrpc: "2.0", id, error }) };
 }
 
+function decoded(value: string | undefined): string | undefined {
+  const open = "=?base64?";
+  if (value === undefined || !value.startsWith(open) || !value.endsWith("?=")) return value;
+  return Buffer.from(value.slice(open.length, -2), "base64").toString("utf8");
+}
+
 function headerFault(headers: IncomingHttpHeaders, message: unknown): string | undefined {
   if (!record(message) || typeof message.method !== "string") return undefined;
   const { method, params } = message;
@@ -41,11 +53,11 @@ function headerFault(headers: IncomingHttpHeaders, message: unknown): string | u
     return "Mcp-Method does not match the request method";
   const field = Object.hasOwn(nameField, method) ? nameField[method] : undefined;
   const wanted = field !== undefined && record(params) ? params[field] : undefined;
-  if (typeof wanted === "string" && single(headers["mcp-name"]) !== wanted)
+  if (typeof wanted === "string" && decoded(single(headers["mcp-name"])) !== wanted)
     return "Mcp-Name does not match the request";
+  if (message.id === undefined || method === "server/discover") return undefined;
   const claimed = envelopeVersion(params);
-  const announced = single(headers["mcp-protocol-version"]);
-  if (claimed !== undefined && announced !== undefined && claimed !== announced)
+  if (claimed === undefined || single(headers["mcp-protocol-version"]) !== claimed)
     return "MCP-Protocol-Version does not match the request";
   return undefined;
 }
@@ -69,6 +81,12 @@ export async function serveMcp(
   }
   const fault = headerFault(headers, message);
   if (fault !== undefined) return mismatch(message, fault);
+  if (
+    record(message) &&
+    message.id === undefined &&
+    !String(message.method).startsWith("notifications/")
+  )
+    return { status: 400, body: invalidRequest };
   const handle = createHandler({
     send,
     version,
