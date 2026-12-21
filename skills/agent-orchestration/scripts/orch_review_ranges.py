@@ -700,6 +700,17 @@ def _landing_stale_review(core, a, repo_dir, numbered, options, rebase_errors, r
         resolves = core._review_deltas._pending_delta_findings(
             core, repo_dir, bound, (base, prior["head"]), options, rebase_errors, end=head,
         )
+        if resolves:
+            targets = [(m, row) for m, row in bound
+                       if any(core._runs.same(row.get("run_id"), run) for run in resolves)
+                       and core._review_rounds._resolution_target(core, row)]
+            verified = [row for m, row in bound if m not in rebase_errors]
+            if advice := core._sibling_module("orch_review_receipts").empty_delta_resolution_action(
+                core, a, repo_dir, {"base": base, "head": head, "delta_from": prior["head"],
+                                    "repo": review_repo or repo, "ref": ref},
+                targets, options, verified,
+            ):
+                raise ValueError(advice)
         command = _review_fix_command(core, a, repo_dir, review_repo, ref, base, head, delta=prior["head"], resolves=resolves)
         paths = options.get("text_only_paths")
         bad = core._review_deltas._non_text_delta(core, repo_dir, prior["head"], head, paths) if paths else []

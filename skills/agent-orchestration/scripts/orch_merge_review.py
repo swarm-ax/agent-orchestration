@@ -255,7 +255,7 @@ def _reviewed_merge_sources(core, repo_dir, current, verified, *, options=None, 
     for old, new in planned:
         edges.setdefault(new, set()).add(old)
     pending = [destination for destination in edges if destination[0] == base
-               and _same_tree_merge_tail(core, repo_dir, destination[1], head)]
+               and _linear_merge_tail(core, repo_dir, destination[1], head)]
     sources = set()
     while pending:
         new = edges.get(pending.pop(), set()) - sources
@@ -264,10 +264,8 @@ def _reviewed_merge_sources(core, repo_dir, current, verified, *, options=None, 
     return sources
 
 
-def _same_tree_merge_tail(core, repo_dir, merge, head):
-    deltas = core._review_deltas
-    return merge == head or (deltas._linear_delta(core, repo_dir, merge, head)
-                             and deltas._delta_diff_status(core, repo_dir, merge, head) == 0)
+def _linear_merge_tail(core, repo_dir, merge, head):
+    return merge == head or core._review_deltas._linear_delta(core, repo_dir, merge, head)
 
 
 def _pending_merge_resolutions(core, a, repo_dir, repo, ref, current, sources, verified, *, options=None):
@@ -284,7 +282,7 @@ def _pending_merge_resolutions(core, a, repo_dir, repo, ref, current, sources, v
             route, _, _ = _merge_chain(core, repo_dir, source, current, allow_divergent=True)
         except ValueError:
             continue
-        if not route or route[-1][0] != current[0] or not _same_tree_merge_tail(core, repo_dir, route[-1][1], current[1]):
+        if not route or route[-1][0] != current[0] or not _linear_merge_tail(core, repo_dir, route[-1][1], current[1]):
             continue
         missing = [(old, new) for old, new in zip([source, *route], route) if new not in reviewed]
         future = _reviewed_merge_sources(
