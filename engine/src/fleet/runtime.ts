@@ -1,5 +1,4 @@
 import { BatchObserver, ForgeClient, type BurstShaper } from "../singleflight/entry.ts";
-import { CapacityLedger } from "./capacity.ts";
 import {
   fleetDefaults,
   forgeToken,
@@ -26,10 +25,9 @@ function boundedFetch(fetchImpl: typeof fetch, ms: number): typeof fetch {
   };
 }
 
-/** Daemon-side fleet state: config, digest ledger, capacity claims, forge access, doctor. */
+/** Daemon-side fleet state: config, digest ledger, forge access, doctor. */
 export class FleetRuntime {
   readonly config: FleetConfig;
-  readonly capacity: CapacityLedger;
   readonly forgeToken: string | undefined;
   readonly #digest: OwnerDigest;
   readonly #fetch: typeof fetch | undefined;
@@ -39,7 +37,6 @@ export class FleetRuntime {
     forge: FleetForge = {},
   ) {
     this.config = config;
-    this.capacity = new CapacityLedger(config.capacity);
     this.forgeToken = "token" in forge ? forge.token : forgeToken(process.env);
     this.#digest = new OwnerDigest({ cap: config.digest.dailyCap, nowMs: Date.now });
     this.#fetch = forge.fetchImpl;
@@ -60,7 +57,7 @@ export class FleetRuntime {
 
   reconcileDeps(observer: BatchObserver): ReconcileDeps {
     const { enabled, concurrency } = this.config.observer;
-    return { observer, enabled, token: this.forgeToken, capacity: this.capacity, concurrency };
+    return { observer, enabled, token: this.forgeToken, concurrency };
   }
 
   // Kill switch AO_FLEET_DIGEST=off: an empty digest, nothing remembered.

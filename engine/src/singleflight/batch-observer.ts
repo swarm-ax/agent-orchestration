@@ -124,7 +124,7 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const fetched = await this.#runBounded(batches, mode, priority, options);
+    const fetched = await this.#runBounded(batches, mode, priority, options.signal);
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
       const item: ObservedItem = {
@@ -187,14 +187,13 @@ export class BatchObserver {
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
-    { signal, onForge = () => {} }: ObserveOptions,
+    signal: AbortSignal | undefined,
   ): Promise<BatchEntry[]> {
     if (signal?.aborted === true) throw abortReason(signal);
     if (batches.length === 0) return [];
     const ctx: ObservationContext = {
       mode,
       abort: new AbortController(),
-      onForge,
       flights: new Set(),
       canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
@@ -322,15 +321,12 @@ export class BatchObserver {
         );
         if (bypassTtl && result.fromTtl) {
           if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
-          const live = `live:${cacheKey}`;
-          const fresh = await this.#runFlight(live, ctx, repo, numbers, priority, cacheKey, true);
-          ctx.onForge({ rateLimited: false, source: fresh });
-          return fresh.entries;
+          return (
+            await this.#runFlight(`live:${cacheKey}`, ctx, repo, numbers, priority, cacheKey, true)
+          ).entries;
         }
-        if (!result.fromTtl) ctx.onForge({ rateLimited: false, source: result });
         return result.entries;
       } catch (error) {
-        if (error instanceof ForgeRateLimitError) ctx.onForge({ rateLimited: true, source: error });
         if (isAborted(ctx)) throw error;
         if (error instanceof BatchCancelledError) continue;
         if (ctx.mode === "board") {

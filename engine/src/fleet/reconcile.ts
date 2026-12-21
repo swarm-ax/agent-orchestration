@@ -4,7 +4,6 @@ import type {
   ObserveTarget,
   ObserverTelemetry,
 } from "../singleflight/entry.ts";
-import type { CapacityLedger } from "./capacity.ts";
 
 export type ReconcileWanted = Readonly<Record<string, readonly number[]>>;
 /** The `AO_FORGE_OBSERVER_CACHE` entry shape that orch_item_refs.py already reads. */
@@ -30,7 +29,6 @@ export type ReconcileDeps = {
   readonly observer: BatchObserver;
   readonly enabled: boolean;
   readonly token: string | undefined;
-  readonly capacity: CapacityLedger;
   /** Repositories in flight at once (AO_FLEET_OBSERVER_CONCURRENCY). */
   readonly concurrency: number;
   readonly nowMs?: () => number;
@@ -40,7 +38,7 @@ export type ReconcileDeps = {
  * Board reconcile via the shared observer (never land-check, whose `live:` reads stay as they
  * are): one batched read per repo, bounded concurrency, aged cache on BUSY (stale: true). Each
  * repo fails alone; at the deadline unstarted repos are skipped, queued reads dropped and
- * unanswered refs missing. Capacity learns only from forge answers (429 halves, fresh adds one).
+ * unanswered refs missing.
  */
 export async function reconcileFleet(
   deps: ReconcileDeps,
@@ -56,12 +54,10 @@ export async function reconcileFleet(
   let done = false;
   const stop = new AbortController();
   const reconcileRepo = async ([repo, numbers]: [string, readonly number[]]) => {
-    const learn = (contended: boolean, source: object) =>
-      done || deps.capacity.observe(repo, contended, source);
     try {
       const { items } = await deps.observer.observe(
         numbers.map((number): ObserveTarget => ({ repo, number })),
-        { mode: "board", signal: stop.signal, onForge: (a) => learn(a.rateLimited, a.source) },
+        { mode: "board", signal: stop.signal },
       );
       const entries: Record<string, ReconcileEntry> = {};
       for (const item of items) {
@@ -70,7 +66,7 @@ export async function reconcileFleet(
       }
       answered.set(repo, entries);
     } catch {
-      // each repo fails alone; its answers and limits were already counted as they arrived
+      // each repo fails alone: its refs are reported missing
     }
   };
   const worker = async () => {

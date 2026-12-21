@@ -85,12 +85,7 @@ export type ObserveOptions = {
   readonly busy?: boolean;
   /** One per call: it rejects at once with the signal's reason; reads no other call awaits end. */
   readonly signal?: AbortSignal;
-  /** Called once per forge answer or rate limit behind this call, as soon as it arrives. */
-  readonly onForge?: (answer: ForgeSignal) => void;
 };
-
-/** A forge answer or rate limit; calls coalesced onto one flight share `source`: count it once. */
-type ForgeSignal = { readonly rateLimited: boolean; readonly source: object };
 
 export type ObserveResult = {
   readonly items: readonly ObservedItem[];
@@ -197,7 +192,6 @@ export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fr
 export type ObservationContext = {
   readonly mode: ObserveMode;
   readonly abort: AbortController;
-  readonly onForge: (answer: ForgeSignal) => void;
   readonly flights: Set<BatchFlight>;
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
