@@ -1,5 +1,11 @@
 # Orchestrator changelog
 
+## 0.139.0
+
+- `orch.py operator-turn status|acquire|renew|verify|release|break` adds an opt-in operator turn for any shared resource (`#607`). A tokenized TTL lease refuses a second holder with exit 3 and the holder's owner, operation and expiry. Only a SHA-256 of the token is stored, `break` needs an audited reason, and `--fingerprint` reports drift. No OS lock is held between calls, and normal tasks pay nothing.
+- `retro-check --upstream` auto-filing now adopts an open upstream issue that carries the draft's `orch:friction-signature` marker (after the tracking marker, before a title match), holds a new filing when an issue with that signature closed within `preferences.retro.closed_dedup_days` (default 30; reads the local forge cache, ignores unverified entries), and holds a sixth new issue per target and UTC day (`preferences.retro.upstream_new_cap_per_day`, default 5). Adopting an issue never counts against the cap; each hold names `--upstream-issue URL`. Routed ledger rows now record `created` (part of `#608`).
+- Polish CRA Slice 3d: honor `carb_decision == "redesign-required"` in `orch_review_policy._review_outcome`, retain `carb_decision`/`carb_state` in `orch_selection_history`, keep `orch_brief_bridge.recent_path_antibodies` active under `AO_NO_DAEMON=1`/`AO_ENGINE=python`, require `dirty is False` for `hygiene_delta`, and handle gitlinks (`160000`) in `is_hygiene_delta`. Part of #1329.
+
 ## 0.138.0
 
 - `plan close` now prints non-blocking `advisory:` lines for what the close just settled: non-done rows it marked done (not when `--outcome dropped`), pending dispatch receipts it retired, and done rows whose cached forge refs are still open (local cache only, no forge call). Each names the exact next command (part of `#1260`).
