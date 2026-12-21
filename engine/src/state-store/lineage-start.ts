@@ -28,7 +28,8 @@ export type NoLineageReason =
   | "no-state-store"
   | "state-store-outdated"
   | "state-store-unsupported"
-  | "state-store-unavailable";
+  | "state-store-unavailable"
+  | "state-store-error";
 
 const DETAILS: Readonly<Record<NoLineageReason, string>> = {
   "daemon-disabled":
@@ -42,11 +43,18 @@ const DETAILS: Readonly<Record<NoLineageReason, string>> = {
   "state-store-unsupported":
     "the state store has an unknown or newer schema; upgrade the engine before reading lineage from it",
   "state-store-unavailable": "the state store could not be opened",
+  "state-store-error":
+    "reading lineage from the state store failed; check or rebuild the store file",
 };
 
-export type LineageAccess =
-  | { readonly ok: true; readonly store: StateReader }
-  | { readonly ok: false; readonly reason: NoLineageReason; readonly detail: string };
+/** Why cross-PR lineage is off, with the next action in `detail`. */
+export type Refusal = {
+  readonly ok: false;
+  readonly reason: NoLineageReason;
+  readonly detail: string;
+};
+
+export type LineageAccess = { readonly ok: true; readonly store: StateReader } | Refusal;
 
 export type LineageStart =
   | {
@@ -84,12 +92,17 @@ export type ScopeRatchetOptions = {
   readonly blockOtherInDelta?: boolean;
 };
 
+/** Turns any store read failure into a visible fail-closed refusal. */
+export function storeError(error: unknown): Refusal {
+  return refuse("state-store-error", error);
+}
+
 function degradedReason(env: Env): NoLineageReason | undefined {
   if (env.AO_NO_DAEMON === "1") return "daemon-disabled";
   return env.AO_ENGINE === "python" ? "python-engine" : undefined;
 }
 
-function refuse(reason: NoLineageReason, cause?: unknown): LineageAccess {
+function refuse(reason: NoLineageReason, cause?: unknown): Refusal {
   const suffix = cause instanceof Error ? `: ${cause.message}` : "";
   return { ok: false, reason, detail: DETAILS[reason] + suffix };
 }
@@ -141,7 +154,9 @@ function inTransaction(store: StateStore, db: DatabaseSync): StateStore {
 
 /**
  * Infers a closing PR's lineage from the persisted entries of other PRs and records it in one
- * write transaction, so concurrent writers serialize and each follow-up sees earlier ones.
+ * write transaction, so concurrent writers serialize and each follow-up sees earlier ones. A
+ * number reused as the root of unrelated work gets a new incarnation id (`<id>@<closed head>`)
+ * when PRs of its earlier incarnation still carry the default id, so they never mix.
  */
 export function recordInferredLineage(
   store: StateStore,
@@ -151,7 +166,16 @@ export function recordInferredLineage(
     throw new RangeError("closedHeadSha must be a full lowercase hex object id");
   return store.tx((db) => {
     const view = inTransaction(store, db);
-    const inference = inferLineage(view, input);
+    const inferred = inferLineage(view, input);
+    const taken =
+      inferred.parent === undefined &&
+      db
+        .prepare(
+          "SELECT 1 AS hit FROM pr_lineage WHERE repo = ? AND lineage_id = ? AND pr_ref <> ?",
+        )
+        .get(input.repo, inferred.lineageId, input.prRef) !== undefined;
+    const lineageId = taken ? `${inferred.lineageId}@${input.closedHeadSha}` : inferred.lineageId;
+    const inference = { ...inferred, lineageId };
     const entry = recordPrLineage(view, {
       repo: input.repo,
       prRef: input.prRef,
@@ -169,25 +193,26 @@ export function recordInferredLineage(
   });
 }
 
+const V1_R1 = { depth: 0, version: 1, round: 1, scopeRatchet: false } as const;
+
+function noLineage({ reason, detail }: Omit<Refusal, "ok">): LineageStart {
+  return { status: "no-lineage", reason, detail, ...V1_R1 };
+}
+
 /**
  * Resolves where a PR's first review round starts. A PR that inherits a persisted lineage from
- * another PR number starts at v(depth + 1) r1 with the Scope Ratchet; without durable lineage
- * it starts at v1 r1 without it, and `reason` says why.
+ * another PR number starts at v(depth + 1) r1 with the Scope Ratchet; without durable lineage,
+ * or when any store read fails (including invalid input), it starts at v1 r1 without it, and
+ * `reason` says why. It never throws.
  */
 export function resolveLineageStart(access: LineageAccess, input: InferLineageInput): LineageStart {
-  if (!access.ok) {
-    const { reason, detail } = access;
-    return {
-      status: "no-lineage",
-      reason,
-      detail,
-      depth: 0,
-      version: 1,
-      round: 1,
-      scopeRatchet: false,
-    };
+  let inference: LineageInference;
+  try {
+    if (!access.ok) return noLineage(access);
+    inference = inferLineage(access.store, input);
+  } catch (error) {
+    return noLineage(storeError(error));
   }
-  const inference = inferLineage(access.store, input);
   return {
     status: "lineage",
     lineageId: inference.lineageId,
@@ -206,12 +231,8 @@ export function applyScopeRatchet(
   options: ScopeRatchetOptions,
 ): Record<string, number> {
   const result = { ...findingClasses };
-  const depth = options.lineageDepth;
-  const lineage =
-    options.scope !== "merge-resolution" &&
-    typeof depth === "number" &&
-    Number.isSafeInteger(depth) &&
-    depth >= 1;
+  const depth = options.lineageDepth ?? 0;
+  const lineage = options.scope !== "merge-resolution" && Number.isSafeInteger(depth) && depth >= 1;
   const ratchet = options.delta === true || options.scope === "delta" || lineage;
   const other = result.other;
   if (!ratchet || options.blockOtherInDelta === true || other === undefined) return result;

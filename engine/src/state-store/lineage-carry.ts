@@ -7,11 +7,13 @@ import { record } from "../contracts.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   isFullOid,
+  storeError,
   type LineageAccess,
   type LineageStart,
   type NoLineageReason,
+  type Refusal,
 } from "./lineage-start.ts";
-import { assertNonEmptyText, readText } from "./store.ts";
+import { assertNonEmptyText, readText, type StateReader } from "./store.ts";
 
 const FINGERPRINT_RE = pythonRegex("^[0-9a-f]{64}\\Z");
 const DRIVE_PREFIX_RE = pythonRegex("^[A-Za-z]:");
@@ -57,14 +59,15 @@ function isSafeRelativePath(path: unknown): path is string {
   return !path.split("/").some((part) => part === "" || part === "." || part === "..");
 }
 
-/** Keeps one complete observation per path; a duplicate or malformed one refuses the path. */
+/** Keeps one complete observation per safe path; a duplicate or malformed one refuses it. */
 function observedByPath(observed: readonly ObservedBlob[]): Map<string, ObservedBlob | null> {
   const byPath = new Map<string, ObservedBlob | null>();
   const list: unknown = observed;
   const items: readonly unknown[] = Array.isArray(list) ? list : [];
   for (const item of items) {
-    if (!record(item) || typeof item.path !== "string") continue;
-    const { path, blobSha, depsFingerprint } = item;
+    if (!record(item) || !isSafeRelativePath(item.path)) continue;
+    const path = item.path;
+    const { blobSha, depsFingerprint } = item;
     const blob =
       isFullOid(blobSha) &&
       typeof depsFingerprint === "string" &&
@@ -107,18 +110,49 @@ function admits(row: Record<string, SQLOutputValue>, context: DonorContext): boo
   );
 }
 
-function refused(
-  paths: string[],
-  why: { readonly reason: NoLineageReason; readonly detail: string },
-): CollapseCertifiedBlobsResult {
+function refused(paths: string[], why: Omit<Refusal, "ok">): CollapseCertifiedBlobsResult {
   return { certified: [], uncertified: paths, carried: [], reason: why.reason, detail: why.detail };
+}
+
+type DonorQuery = {
+  readonly repo: string;
+  readonly prRef: string;
+  readonly start: LineageStart;
+  readonly paths: readonly string[];
+  readonly observed: ReadonlyMap<string, ObservedBlob | null>;
+};
+
+function readDonors(store: StateReader, query: DonorQuery): CarriedBlob[] {
+  const { repo, prRef, start, paths, observed } = query;
+  return store.read((db) => {
+    const closed =
+      db
+        .prepare("SELECT 1 AS hit FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
+        .get(repo, prRef) !== undefined;
+    const donors = db.prepare(DONORS_SQL);
+    const found: CarriedBlob[] = [];
+    for (const path of new Set(paths)) {
+      const blob = observed.get(path);
+      if (blob === undefined || blob === null) continue;
+      const row = donors
+        .all(repo, path, blob.blobSha, blob.depsFingerprint)
+        .find((candidate) => admits(candidate, { prRef, closed, start }));
+      if (row !== undefined)
+        found.push({
+          path,
+          donorPrRef: readText(row.pr_ref, "pr_ref"),
+          verifiedHeadSha: readText(row.verified_head_sha, "verified_head_sha"),
+        });
+    }
+    return found;
+  });
 }
 
 /**
  * Splits `paths` into certified and uncertified. A path is certified only when the caller saw
  * a byte-identical blob and deps fingerprint at the pinned head and a committed record from an
- * admissible donor PR matches it exactly; everything else, including degraded access, is
- * uncertified.
+ * admissible donor PR matches it exactly; everything else, including degraded access and any
+ * store read failure, is uncertified, and nothing is certified partially.
  */
 export function collapseCertifiedBlobs(
   access: LineageAccess,
@@ -133,28 +167,12 @@ export function collapseCertifiedBlobs(
   const repo = assertNonEmptyText(input.repo, "repo");
   const prRef = assertNonEmptyText(input.prRef, "prRef");
   const observed = observedByPath(input.observed);
-  const carried = access.store.read((db) => {
-    const closed =
-      db
-        .prepare("SELECT 1 AS hit FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
-        .get(repo, prRef) !== undefined;
-    const donors = db.prepare(DONORS_SQL);
-    const found: CarriedBlob[] = [];
-    for (const path of new Set(paths)) {
-      const blob = isSafeRelativePath(path) ? observed.get(path) : undefined;
-      if (blob === undefined || blob === null) continue;
-      const row = donors
-        .all(repo, path, blob.blobSha, blob.depsFingerprint)
-        .find((candidate) => admits(candidate, { prRef, closed, start }));
-      if (row !== undefined)
-        found.push({
-          path,
-          donorPrRef: readText(row.pr_ref, "pr_ref"),
-          verifiedHeadSha: readText(row.verified_head_sha, "verified_head_sha"),
-        });
-    }
-    return found;
-  });
+  let carried: CarriedBlob[];
+  try {
+    carried = readDonors(access.store, { repo, prRef, start, paths, observed });
+  } catch (error) {
+    return refused(paths, storeError(error));
+  }
   const certifiedPaths = new Set(carried.map((blob) => blob.path));
   const certified: string[] = [];
   const uncertified: string[] = [];
