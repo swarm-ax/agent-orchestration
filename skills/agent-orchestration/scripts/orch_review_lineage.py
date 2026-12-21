@@ -296,7 +296,10 @@ def collapse_certified_blobs(
     if not pinned_head:
         return [], path_list
 
-    blob_map = _head_blob_map(root, pinned_head)
+    try:
+        blob_map = _head_blob_map(root, pinned_head)
+    except ValueError:
+        return [], path_list
     if blob_map is None:
         return [], path_list
 
@@ -319,7 +322,10 @@ def collapse_certified_blobs(
             candidates.append((path, prior, current_sha))
             candidate_oids.add(current_sha)
 
-    verified_oids = _verify_blob_oids(root, candidate_oids)
+    try:
+        verified_oids = _verify_blob_oids(root, candidate_oids)
+    except ValueError:
+        return [], path_list
     certified_set: set[str] = set()
     for path, prior, current_sha in candidates:
         if current_sha not in verified_oids:

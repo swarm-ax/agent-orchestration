@@ -193,6 +193,13 @@ class LineageRatchetTests(unittest.TestCase):
         )
         self.assertEqual((cert, uncert), ([], ["pkg/target.py"]))
 
+    def test_collapse_fails_closed_when_ls_tree_raises(self):
+        target_sha = _git(self.repo, "rev-parse", f"{self.base}:pkg/target.py")
+        prior = {"pkg/target.py": {"blob_sha": target_sha, "deps_fingerprint": "y"}}
+        with patch.object(lineage, "_head_blob_map", side_effect=ValueError("git command failed: timeout")):
+            cert, uncert = lineage.collapse_certified_blobs(self.repo, self.base, ["pkg/target.py"], prior)
+        self.assertEqual((cert, uncert), ([], ["pkg/target.py"]))
+
     def test_scope_ratchet_in_projected(self):
         base_row = {"finding_classes": {"other": 2, "security": 1}, "lineage_depth": 0}
         self.assertEqual(audit.projected(base_row, {}), {"other": 2, "security": 1})
