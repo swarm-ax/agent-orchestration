@@ -39,12 +39,10 @@ export type ReconcileDeps = {
 };
 
 /**
- * Board reconciliation through the shared observer: one batched read per repo, bounded
- * concurrency, aged cache on BUSY (stale: true) and a transition cursor. It never serves
- * land-check, so freshness-critical `live:` revalidation is untouched. Each repo fails alone.
- * At the deadline unstarted repos are skipped and every unanswered ref is reported missing.
- * Capacity learns only from live forge answers: a rate limit halves the repo's slots, a fresh
- * answer adds one back; cache hits, aged answers and other errors change nothing.
+ * Board reconcile via the shared observer (never land-check, whose `live:` reads stay as they
+ * are): one batched read per repo, bounded concurrency, aged cache on BUSY (stale: true). Each
+ * repo fails alone; at the deadline unstarted repos are skipped and unanswered refs missing.
+ * Capacity learns only from live forge answers (rate limit halves, fresh answer adds one).
  */
 export async function reconcileFleet(
   deps: ReconcileDeps,
@@ -60,7 +58,7 @@ export async function reconcileFleet(
   let done = false;
   const reconcileRepo = async ([repo, numbers]: [string, readonly number[]]) => {
     try {
-      const { items } = await deps.observer.observe(
+      const { items, live } = await deps.observer.observe(
         numbers.map((number): ObserveTarget => ({ repo, number })),
         { mode: "board" },
       );
@@ -70,7 +68,6 @@ export async function reconcileFleet(
         entries[String(item.number)] = { state: item.state, ts, stale: item.stale };
       }
       answered.set(repo, entries);
-      const live = items.some((item) => !item.stale && item.fetchedAtMs >= startedMs);
       if (live && !done && !items.some((item) => item.stale)) deps.capacity.observe(repo, false);
     } catch (error) {
       if (error instanceof ForgeRateLimitError && !done) deps.capacity.observe(repo, true);

@@ -87,6 +87,8 @@ export type ObserveOptions = {
 
 export type ObserveResult = {
   readonly items: readonly ObservedItem[];
+  /** True when a forge read in this call answered, not only the observer or TTL caches. */
+  readonly live: boolean;
   readonly envelopes: readonly ObserverEnvelope[];
   readonly cursor: number;
   readonly telemetry: ObserverTelemetry;
@@ -190,6 +192,7 @@ export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fr
 export type ObservationContext = {
   readonly mode: ObserveMode;
   aborted: boolean;
+  live: boolean;
   readonly flights: Set<BatchFlight>;
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };

@@ -124,7 +124,7 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const fetched = await this.#runBounded(batches, mode, priority);
+    const { fetched, live } = await this.#runBounded(batches, mode, priority);
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
       const item: ObservedItem = {
@@ -149,7 +149,7 @@ export class BatchObserver {
       if (res.envelope !== null) envelopes.push(res.envelope);
     }
     items.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
-    return { items, envelopes, cursor: this.#cursor, telemetry: this.telemetry() };
+    return { items, live, envelopes, cursor: this.#cursor, telemetry: this.telemetry() };
   }
 
   #advanceFromItem(item: ObservedItem): ObserverCursorResult {
@@ -187,11 +187,12 @@ export class BatchObserver {
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
-  ): Promise<BatchEntry[]> {
-    if (batches.length === 0) return [];
+  ): Promise<{ fetched: BatchEntry[]; live: boolean }> {
+    if (batches.length === 0) return { fetched: [], live: false };
     const ctx: ObservationContext = {
       mode,
       aborted: false,
+      live: false,
       flights: new Set(),
       canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
@@ -206,7 +207,7 @@ export class BatchObserver {
     );
     const results: BatchEntry[] = [];
     for (const chunk of await Promise.all(jobs)) results.push(...chunk);
-    return results;
+    return { fetched: results, live: ctx.live };
   }
 
   async #fetchLiveBatch(
@@ -309,10 +310,12 @@ export class BatchObserver {
         );
         if (bypassTtl && result.fromTtl) {
           if (isAborted(ctx)) throw new BatchCancelledError();
+          ctx.live = true;
           return (
             await this.#runFlight(`live:${cacheKey}`, ctx, repo, numbers, priority, cacheKey, true)
           ).entries;
         }
+        if (!result.fromTtl) ctx.live = true;
         return result.entries;
       } catch (error) {
         if (error instanceof BatchCancelledError) {

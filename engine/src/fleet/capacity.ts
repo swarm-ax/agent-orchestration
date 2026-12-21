@@ -14,6 +14,7 @@ export type ClaimDecision = {
 };
 
 const maxEntries = 4096;
+const total = (counts: Iterable<number>): number => [...counts].reduce((a, b) => a + b, 0);
 
 /**
  * Per-repo claim slots sized by measured forge contention (AIMD: a contended answer halves the
@@ -54,13 +55,10 @@ export class CapacityLedger {
       return { granted: true, reason: "unmanaged", claimId: null, limit, held: 0, position: 0 };
     this.#expire(nowMs);
     const holders = this.#holders(repo);
-    let used = 0;
-    for (const count of holders.values()) used += count;
+    const used = total(holders.values());
     const waiters = this.#waiters.get(repo) ?? new Map<string, number>();
-    const share = Math.max(
-      1,
-      Math.floor(limit / new Set([...holders.keys(), ...waiters.keys(), agent]).size),
-    );
+    const contenders = new Set([...holders.keys(), ...waiters.keys(), agent]).size;
+    const share = Math.max(1, Math.floor(limit / contenders));
     const held = holders.get(agent) ?? 0;
     const head = [...waiters.keys()].find((name) => (holders.get(name) ?? 0) < share);
     const othersWait = [...waiters.keys()].some((name) => name !== agent);
@@ -69,7 +67,7 @@ export class CapacityLedger {
     else if (othersWait && held >= share) reason = "fair-share";
     else if (head !== undefined && head !== agent) reason = "queued-behind";
     if (reason !== "granted") {
-      if (waiters.has(agent) || this.#waiting() < maxEntries) waiters.set(agent, nowMs);
+      if (waiters.has(agent) || this.#queued() < maxEntries) waiters.set(agent, nowMs);
       if (waiters.size > 0) this.#waiters.set(repo, waiters);
       const position = [...waiters.keys()].indexOf(agent) + 1;
       return { granted: false, reason, claimId: null, limit, held, position };
@@ -90,24 +88,18 @@ export class CapacityLedger {
     const repos = new Set([...this.#limits.keys(), ...this.#waiters.keys()]);
     for (const claim of this.#claims.values()) repos.add(claim.repo);
     return [...repos].sort().map((repo) => {
-      let used = 0;
-      for (const count of this.#holders(repo).values()) used += count;
-      const waiting = this.#waiters.get(repo)?.size ?? 0;
-      return { repo, limit: this.limit(repo), used, waiting };
+      const used = total(this.#holders(repo).values());
+      return { repo, limit: this.limit(repo), used, waiting: this.#waiters.get(repo)?.size ?? 0 };
     });
   }
+
+  #queued = (): number => total([...this.#waiters.values()].map((queue) => queue.size));
 
   #holders(repo: string): Map<string, number> {
     const holders = new Map<string, number>();
     for (const claim of this.#claims.values())
       if (claim.repo === repo) holders.set(claim.agent, (holders.get(claim.agent) ?? 0) + 1);
     return holders;
-  }
-
-  #waiting(): number {
-    let total = 0;
-    for (const queue of this.#waiters.values()) total += queue.size;
-    return total;
   }
 
   #expire(nowMs: number): void {

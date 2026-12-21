@@ -154,3 +154,46 @@ void test("at the deadline unstarted repos are skipped and late answers change n
   const limits = Object.keys(six).map((repo) => runtime.capacity.limit(repo));
   assert.deepEqual(limits, [2, 2, 1, 1, 1, 1]);
 });
+
+void test("a cache hit in the same millisecond as the call restores no capacity", async (t) => {
+  const forge = new FakeForge({ latencyMs: 0 });
+  const { deps, runtime } = fleet(t, forge);
+  runtime.capacity.observe("org/a", true);
+  runtime.capacity.observe("org/a", true);
+  await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));
+  assert.equal(runtime.capacity.limit("org/a"), 2, "the live answer adds one slot back");
+  const calls = forge.calls;
+  const { elapsedMs } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));
+  assert.equal(elapsedMs, 0, "same millisecond as the cached read");
+  assert.equal(forge.calls, calls, "served from the observer cache");
+  assert.equal(runtime.capacity.limit("org/a"), 2, "no network answer, no slot back");
+});
+
+void test("a hung forge read frees its observer slot after AO_FLEET_FORGE_TIMEOUT_MS", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const forge = new FakeForge({ latencyMs: 10 });
+  const hang: typeof fetch = (url, init) =>
+    (typeof init?.body === "string" ? init.body : "").includes('name: \\"hung')
+      ? new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        })
+      : forge.fetch(url, init);
+  const env = { AO_FLEET_OBSERVER_CONCURRENCY: "2", AO_FLEET_FORGE_TIMEOUT_MS: "1000" };
+  const runtime = new FleetRuntime(resolveFleetConfig(env), { fetchImpl: hang, token: "t" });
+  const deps = runtime.reconcileDeps(runtime.createObserver(runtime.observerShaper()));
+  const hung = { "org/hung-a": [1], "org/hung-b": [1] };
+  const first = (await virtualTime(t, () => reconcileFleet(deps, hung, 50))).value;
+  assert.ok(!first.fallback && first.timedOut);
+  const blocked = (await virtualTime(t, () => reconcileFleet(deps, { "org/ok": [1] }, 50))).value;
+  assert.ok(!blocked.fallback && blocked.timedOut, "both observer slots hang");
+  assert.equal(forge.calls, 0);
+  for (let ms = 0; ms < 10_000; ms += 100) {
+    t.mock.timers.tick(100);
+    for (let i = 0; i < 8; i++) await setImmediate();
+  }
+  const healthy = (await virtualTime(t, () => reconcileFleet(deps, { "org/ok": [1] }, 1_000)))
+    .value;
+  assert.ok(!healthy.fallback);
+  assert.equal(healthy.timedOut, false);
+  assert.deepEqual(Object.keys(healthy.states), ["org/ok"]);
+});

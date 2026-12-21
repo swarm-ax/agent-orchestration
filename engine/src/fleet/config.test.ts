@@ -47,6 +47,7 @@ void test("environment overrides each setting", () => {
     AO_FLEET_OBSERVER_MAX_RATE: "30",
     AO_FLEET_OBSERVER_CONCURRENCY: "4",
     AO_FLEET_RECONCILE_TIMEOUT_MS: "2500",
+    AO_FLEET_FORGE_TIMEOUT_MS: "5000",
     AO_FLEET_CAPACITY_PER_REPO: "7",
     AO_FLEET_CAPACITY_LEASE_MS: "5000",
     AO_FLEET_CAPACITY_WAIT_MS: "3000",
@@ -58,6 +59,7 @@ void test("environment overrides each setting", () => {
     maxRate: 30,
     concurrency: 4,
     timeoutMs: 2500,
+    forgeTimeoutMs: 5000,
   });
   assert.deepEqual(config.capacity, { enabled: true, perRepo: 7, leaseMs: 5000, waitMs: 3000 });
 });
@@ -67,6 +69,7 @@ void test("documented defaults for reconcile and capacity", () => {
     [fleetDefaults.observer.concurrency, fleetDefaults.observer.timeoutMs],
     [16, 4_000],
   );
+  assert.equal(fleetDefaults.observer.forgeTimeoutMs, 20_000);
   assert.deepEqual(fleetDefaults.capacity, {
     enabled: true,
     perRepo: 4,
@@ -105,6 +108,8 @@ void test("invalid values name the variable and the action", () => {
     ["AO_FLEET_OBSERVER_CONCURRENCY", "65"],
     ["AO_FLEET_RECONCILE_TIMEOUT_MS", "99"],
     ["AO_FLEET_RECONCILE_TIMEOUT_MS", "60001"],
+    ["AO_FLEET_FORGE_TIMEOUT_MS", "999"],
+    ["AO_FLEET_FORGE_TIMEOUT_MS", "300001"],
     ["AO_FLEET_CAPACITY", "no"],
     ["AO_FLEET_CAPACITY_PER_REPO", "0"],
     ["AO_FLEET_CAPACITY_PER_REPO", "257"],

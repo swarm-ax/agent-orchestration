@@ -3,9 +3,6 @@ import type { DaemonRuntimeServices } from "../daemon-runtime-services.ts";
 import { optional, positiveInt, route, text, timestamp, type Validator } from "../rpc-shape.ts";
 import { reconcileFleet, type ReconcileWanted } from "./reconcile.ts";
 
-const maxRepos = 256;
-const maxRefs = 4096;
-
 const refNumber: Validator<number> = (value): value is number =>
   positiveInt(value) && value < 2 ** 31;
 // {owner/name: [numbers]}: at most 256 repos and 4096 refs, so one call stays bounded.
@@ -18,7 +15,7 @@ const wanted: Validator<ReconcileWanted> = (value): value is ReconcileWanted => 
     if (!Array.isArray(numbers) || numbers.length === 0 || !numbers.every(refNumber)) return false;
     refs += numbers.length;
   }
-  return entries.length > 0 && entries.length <= maxRepos && refs <= maxRefs;
+  return entries.length > 0 && entries.length <= 256 && refs <= 4096;
 };
 const deadlineMs: Validator<number> = (value): value is number =>
   positiveInt(value) && value >= 100 && value <= 60_000;

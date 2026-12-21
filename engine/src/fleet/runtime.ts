@@ -16,6 +16,15 @@ export type FleetForge = { readonly fetchImpl?: typeof fetch; readonly token?: s
 
 const dayMs = 86_400_000;
 
+/** Aborts each forge request after ms (AO_FLEET_FORGE_TIMEOUT_MS), so a hung read frees its slot. */
+function boundedFetch(fetchImpl: typeof fetch, ms: number): typeof fetch {
+  return (input, init) => {
+    const abort = new AbortController();
+    setTimeout(() => abort.abort(new Error(`Forge request timed out after ${ms} ms`)), ms).unref();
+    return fetchImpl(input, { ...init, signal: abort.signal });
+  };
+}
+
 /** Daemon-side fleet state: config, digest ledger, capacity claims, forge access, doctor. */
 export class FleetRuntime {
   readonly config: FleetConfig;
@@ -42,8 +51,8 @@ export class FleetRuntime {
   createObserver(shaper: BurstShaper<() => void>): BatchObserver {
     const client = new ForgeClient({
       shaper,
+      fetchImpl: boundedFetch(this.#fetch ?? globalThis.fetch, this.config.observer.forgeTimeoutMs),
       ...(this.forgeToken === undefined ? {} : { token: this.forgeToken }),
-      ...(this.#fetch === undefined ? {} : { fetchImpl: this.#fetch }),
     });
     return new BatchObserver({ client, shaper, maxConcurrency: this.config.observer.concurrency });
   }
