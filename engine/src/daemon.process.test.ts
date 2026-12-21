@@ -380,7 +380,17 @@ await test("oversize requests fail before dispatch and the counter saturates", a
   const reply: unknown = (await once(socket, "data"))[0];
   assert.ok(String(reply).includes('"code":-32600'));
   socket.destroy();
+  // A peer gone before the oversize reply must not reach the daemon as an uncaught error.
+  for (let i = 0; i < 8; i++) {
+    const gone = createConnection(path).on("error", () => undefined);
+    await once(gone, "connect");
+    const closed = new Promise((resolve) => gone.once("close", resolve));
+    gone.end("x".repeat(1024 * 1024 + 1), () => gone.destroy());
+    await closed;
+  }
   assert.equal(await remote(query(1)), direct(query(1)));
+  assert.equal(child.exitCode, null);
+  assert.ok(!child.errors.includes("Daemon failed"), child.errors);
 });
 
 await test("daemon startup errors give a single actionable line", (t) => {

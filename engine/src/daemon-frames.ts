@@ -34,6 +34,122 @@ export async function* frames(input: Readable, limit = Infinity): AsyncGenerator
   }
 }
 
+export type LineReader = { next: () => Promise<string | undefined>; close: () => void };
+
+/**
+ * The same LF framing as `frames`, read from `data` events. Each line skips the async
+ * iterator and generator hops; readers queue in order and get `undefined` at EOF, or the
+ * stream error after any complete lines. Unread lines pause `input` at `highWater` lines or
+ * `highWaterBytes` bytes. The error listener stays for the stream's lifetime, so a late reset
+ * after the reader stopped is not an uncaught exception.
+ */
+export function lineReader(
+  input: Readable,
+  limit = Infinity,
+  highWater = 64,
+  highWaterBytes = 256 * 1024,
+): LineReader {
+  const parts: Buffer[] = [];
+  const ready: string[] = [];
+  const sizes: number[] = [];
+  const waiters: { resolve: (line: string | undefined) => void; reject: (e: Error) => void }[] = [];
+  let size = 0;
+  let readyBytes = 0;
+  let failure: Error | undefined;
+  let done = false;
+  let paused = false;
+  function take(): string | undefined {
+    readyBytes -= sizes.shift() ?? 0;
+    return ready.shift();
+  }
+  function full() {
+    return ready.length >= highWater || readyBytes >= highWaterBytes;
+  }
+  function settle() {
+    while (waiters.length > 0 && ready.length > 0) waiters.shift()?.resolve(take());
+    if (!done || ready.length > 0) return;
+    for (const waiter of waiters.splice(0))
+      if (failure === undefined) waiter.resolve(undefined);
+      else waiter.reject(failure);
+  }
+  function stop(error?: Error) {
+    if (done) return;
+    done = true;
+    failure = error;
+    input.off("data", onData);
+    input.off("end", onEnd);
+    input.off("close", onEnd);
+    input.pause();
+    settle();
+  }
+  function onEnd() {
+    stop();
+  }
+  function onError(error: Error) {
+    stop(error);
+  }
+  function onData(chunk: unknown) {
+    if (!Buffer.isBuffer(chunk)) return stop(new Error("Expected binary stream"));
+    let start = 0;
+    while (start < chunk.length) {
+      const end = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+      size += part.length;
+      if (size > limit) return stop(new FrameOverflow());
+      parts.push(part);
+      if (end < 0) break;
+      ready.push((parts.length === 1 ? part : Buffer.concat(parts, size)).toString("utf8"));
+      sizes.push(size);
+      readyBytes += size;
+      parts.length = 0;
+      size = 0;
+      start = end + 1;
+    }
+    settle();
+    if (full() && !paused) {
+      paused = true;
+      input.pause();
+    }
+  }
+  input.on("data", onData);
+  input.once("end", onEnd);
+  input.once("close", onEnd);
+  input.on("error", onError);
+  return {
+    next() {
+      if (ready.length > 0) {
+        const line = take();
+        if (paused && !full() && !done) {
+          paused = false;
+          input.resume();
+        }
+        return Promise.resolve(line);
+      }
+      if (done) return failure === undefined ? Promise.resolve(undefined) : Promise.reject(failure);
+      return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
+    },
+    close() {
+      stop();
+    },
+  };
+}
+
+/** `lineReader` as an iterable; leaving the loop stops reading without destroying `input`. */
+export function lines(input: Readable, limit = Infinity): AsyncIterable<string> {
+  const reader = lineReader(input, limit);
+  const done = { done: true, value: undefined } as const;
+  return {
+    [Symbol.asyncIterator]: () => ({
+      next: () =>
+        reader.next().then((value) => (value === undefined ? done : { done: false, value })),
+      return: () => {
+        reader.close();
+        return Promise.resolve(done);
+      },
+    }),
+  };
+}
+
 export const invalidRequestReply =
   '{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid Request"}}';
 

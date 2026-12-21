@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from tests._isolation import isolate_module, run_cli
 
@@ -765,6 +766,31 @@ sys.setprofile(observe)""")
         self.assertEqual(self.serve(unknown)[0]["error"]["message"],
                          "Invalid params; action: correct the command and its arguments, then retry")
         self.assertEqual(self.serve(self.request("log", "--nope"))[0]["error"]["message"], "Invalid params")
+
+
+class CatalogLookups(unittest.TestCase):
+    """The serve worker reuses catalog lookups per caller locale, never across locales."""
+
+    def test_lookup_follows_each_locale_variable(self):
+        import gettext
+        import runpy
+
+        self.addCleanup(setattr, gettext, "find", real := gettext.find)
+        calls = []
+        gettext.find = lambda *args: calls.append(args) or real(*args)
+        runpy.run_path(str(BRIDGE), run_name="bridge_probe")["_reuse_catalog_lookups"]()
+        self.addCleanup(shutil.rmtree, root := tempfile.mkdtemp())
+        os.makedirs(os.path.join(root, "xx", "LC_MESSAGES"))
+        Path(catalog := os.path.join(root, "xx", "LC_MESSAGES", "probe.mo")).write_bytes(b"")
+        for name in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+            for language, found in (("xx", catalog), ("yy", None), ("xx", catalog)):
+                with mock.patch.dict(os.environ, {"LANGUAGE": "", "LC_ALL": "", "LC_MESSAGES": "", "LANG": "",
+                                                  name: language}):
+                    self.assertEqual(gettext.find("probe", root), found)
+                    gettext.find("probe", root, all=True).append("changed")
+                    self.assertEqual(gettext.find("probe", root, all=True), [found] if found else [])
+        self.assertEqual(len(calls), 4 * 2 * 2)
+        self.assertIsNone(gettext.find("probe", root, ["yy"]))
 
 
 if __name__ == "__main__":

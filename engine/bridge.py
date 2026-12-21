@@ -13,6 +13,30 @@ class _CwdError(OSError):
     pass
 
 
+def _reuse_catalog_lookups():
+    """Each request builds parsers, and argparse probes the disk for catalogs on every message.
+    A worker's catalogs do not change while it runs, so keep one answer per caller locale."""
+    import functools
+    import gettext
+
+    find = gettext.find
+
+    @functools.lru_cache(maxsize=64)
+    def cached(domain, localedir, every, locale):
+        return find(domain, localedir, None, every)
+
+    def lookup(domain, localedir=None, languages=None, all=False):
+        if languages is not None:
+            return find(domain, localedir, languages, all)
+        found = cached(domain, localedir, all, tuple(os.environ.get(name) for name in _LOCALE_ENV))
+        return list(found) if isinstance(found, list) else found
+
+    gettext.find = lookup
+
+
+_LOCALE_ENV = ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
+
+
 def _split_caller(raw_context):
     context = json.loads(raw_context)
     if not isinstance(context, dict):
@@ -150,6 +174,7 @@ def main():
     if sys.argv[1:2] == ["--serve"]:
         if hasattr(os, "getpgrp") and os.getpgrp() == os.getpid():
             signal.signal(signal.SIGTERM, _terminate_own_group)
+        _reuse_catalog_lookups()
         dispatcher = runpy.run_path(str(script))["_implementation"].command_dispatcher()
         dispatcher.core._assets._worker_cache = {}
         if sys.argv[2:] == ["--durable"]:

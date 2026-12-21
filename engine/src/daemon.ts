@@ -122,7 +122,7 @@ async function serve(
   let acknowledge = false;
   const closed = new AbortController();
   socket.once("close", () => closed.abort());
-  for await (const line of df.frames(socket, df.maxRequest)) {
+  for await (const line of df.lines(socket, df.maxRequest)) {
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;

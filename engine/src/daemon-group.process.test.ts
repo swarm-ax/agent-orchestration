@@ -7,6 +7,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 
 import { client, direct, isolate, mutation, query } from "../tooling/daemon-fixture.ts";
+import { burst, overheadLimitMs, hostFsyncPairMs } from "../tooling/daemon-perf-bench.ts";
 import { runtimePath, socketPath } from "./daemon-client.ts";
 
 function write(dir: string, index: number, name = "ledger") {
@@ -106,6 +107,33 @@ async function crash(t: TestContext, worker: boolean) {
 for (let i = 0; i < Number(process.env.AO_CHAOS_RUNS ?? 2); i++) {
   await test("SIGKILL before sync, retry all 128 writers " + i, async (t) => crash(t, i % 2 === 1));
 }
+
+await test("128 concurrent keyed writers all commit through durable groups", async (t) => {
+  const { dir, start } = fixture(t);
+  const child = start();
+  await once(child.stdout, "data", timeout());
+  const elapsed = await burst(dir, await client(dir), 0);
+  const expected = Array.from({ length: 128 }, (_, i) => "burst-row-0-" + i);
+  assert.deepEqual(rows(dir).sort(), expected.sort());
+  t.diagnostic(
+    `burst ${elapsed.toFixed(1)} ms, overhead limit ${overheadLimitMs(hostFsyncPairMs(dir))} ms`,
+  );
+});
+
+await test("the bench rejects a missing or invalid round count before measuring", () => {
+  for (const args of [["--rounds", "0"], ["--rounds", "abc"], ["--rounds"], ["--rounds", "1.5"]]) {
+    const result = spawnSync(
+      process.execPath,
+      ["tooling/daemon-perf-bench.ts", ...args, "--check"],
+      {
+        encoding: "utf8",
+        timeout: 20000,
+      },
+    );
+    assert.notEqual(result.status, 0, args.join(" "));
+    assert.ok(result.stderr.includes("action: pass --rounds"), result.stderr);
+  }
+});
 
 await test("local append completes while a durable group is waiting to sync", async (t) => {
   const { dir, start } = fixture(t);
