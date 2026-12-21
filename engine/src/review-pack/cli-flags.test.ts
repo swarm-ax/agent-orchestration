@@ -53,6 +53,9 @@ function harness(t: TestContext) {
 }
 
 const rules = (findings: readonly Finding[]) => findings.map(({ rule }) => rule);
+const unavailableLineage = pythonRegex(
+  String.raw`^lineage flags need the review-pack lineage section \(not available in this build\); action: see review-pack --help$`,
+);
 
 void test("review-pack --generated-globs exempts matching production files from sieve heuristics", (t) => {
   const { diff, sieve } = harness(t);
@@ -84,7 +87,7 @@ void test("review-pack --generated-globs exempts matching production files from 
 });
 
 void test("review-pack --parity-pairs opts into the dual-engine smell per suffix pair", (t) => {
-  const { diff, sieve } = harness(t);
+  const { diff, run, sieve } = harness(t);
   const dual = diff(
     change("src/engine.py", "def run(): return 2", "x = 1"),
     change("src/engine.ts", "export const run = () => 2;"),
@@ -93,6 +96,10 @@ void test("review-pack --parity-pairs opts into the dual-engine smell per suffix
   const single = sieve("--diff", dual, "--parity-pairs", ".py:.ts");
   assert.equal(single.status, 0, single.stderr);
   assert.deepEqual(rules(single.json.warnings), ["dual-engine-smell"]);
+  // Suffixes match literally, so an escaped or glob-like suffix would never fire: reject it.
+  const escaped = run("--diff", dual, "--parity-pairs", String.raw`.py:\.ts`, "--json");
+  assert.equal(escaped.status, 2, escaped.stdout);
+  assert.match(escaped.stderr, pythonRegex(String.raw`--parity-pairs expects`));
   const repeated = sieve(
     "--diff",
     dual,
@@ -152,6 +159,8 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
     ["--generated-globs", "gen\\x", pythonRegex(String.raw`--generated-globs expects`)],
     ["--generated-globs", "gen\u0000x", pythonRegex(String.raw`--generated-globs expects`)],
     ["--generated-globs", " gen/**", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "C:/gen/**", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "gen/a:b", pythonRegex(String.raw`--generated-globs expects`)],
     ["--parity-pairs", "", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
     ["--parity-pairs", ".py", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
     ["--parity-pairs", ".py:", pythonRegex(String.raw`--parity-pairs expects`)],
@@ -162,6 +171,13 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
     ["--parity-pairs", ".p y:.ts", pythonRegex(String.raw`--parity-pairs expects`)],
     ["--parity-pairs", ".py:.PY", pythonRegex(String.raw`--parity-pairs expects`)],
     ["--parity-pairs", ".py|.ts:.ts", pythonRegex(String.raw`--parity-pairs expects`)],
+    ...[String.raw`\.ts`, "*.ts", ".t?", "[.]ts", ".ts]"].map(
+      (suffix): [string, string, RegExp] => [
+        "--parity-pairs",
+        `.py:${suffix}`,
+        pythonRegex(String.raw`--parity-pairs expects`),
+      ],
+    ),
     [
       "--concurrency-layers",
       "",
@@ -257,12 +273,15 @@ void test("review-pack validates lineage flags with exit 2 and keeps the sieve e
     );
     assert.match(result.stderr, pythonRegex(String.raw`; action: see review-pack --help$`));
   }
+  // Until the lineage section exists, a valid request exits 2 instead of being ignored.
   const lineageArgs = ["--repo", "owner/repo", "--pr", "7", "--linked-issue", "617"];
-  const valid = sieve("--diff", clean, ...lineageArgs, "--state-db", "state.sqlite");
-  assert.equal(valid.status, 0, valid.stderr);
-  assert.equal(valid.json.pass, true);
-  const stillBlocked = sieve("--diff", blocked, ...lineageArgs);
-  assert.equal(stillBlocked.status, 1, stillBlocked.stderr);
+  for (const target of [clean, blocked]) {
+    const valid = run("--diff", target, ...lineageArgs, "--state-db", "state.sqlite", "--json");
+    assert.equal(valid.status, 2, valid.stdout);
+    assert.equal(valid.stdout, "");
+    assert.match(valid.stderr, unavailableLineage);
+  }
+  assert.equal(sieve("--diff", blocked).status, 1);
 });
 
 void test("review-pack checks every occurrence of the lineage flags", (t) => {
@@ -294,8 +313,10 @@ void test("review-pack checks every occurrence of the lineage flags", (t) => {
         rejected(pack(...others, ...args), JSON.stringify(args));
     }
     const repeated = pack(...others, flag, good, flag, good);
-    if (flag === "--linked-issue") assert.equal(repeated.status, 0, repeated.stderr);
-    else {
+    if (flag === "--linked-issue") {
+      rejected(repeated, `${flag} twice`);
+      assert.match(repeated.stderr, unavailableLineage);
+    } else {
       rejected(repeated, `${flag} twice`);
       assert.match(repeated.stderr, pythonRegex(`${flag} takes one value`));
     }
