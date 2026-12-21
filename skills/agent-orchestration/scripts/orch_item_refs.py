@@ -177,7 +177,9 @@ def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
         repo_entries = core._map(snapshot.get(repo))
         for n in numbers:
             entry = core._map(repo_entries.get(str(n)))
-            if entry.get("stale") is True:
+            # A daemon answer is live only when it says `stale: false`; any other value reads gh.
+            flag = entry.get("stale")
+            if (flag is True) if path else (flag is not False):
                 continue
             # The daemon dates live answers on receipt, after `now`; judge them then, within the skew.
             when = None if path else core._ts(entry, require_offset=True)

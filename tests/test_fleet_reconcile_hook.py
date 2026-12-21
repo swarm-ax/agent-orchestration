@@ -74,6 +74,15 @@ class ReconcileHook(unittest.TestCase):
         self.assertEqual(calls, [("daemon.fleet.reconcile",
                                   {"wanted": {"org/a": [1, 2], "org/b": [7]}, "timeoutMs": 4000})])
 
+    def test_a_daemon_answer_counts_only_when_it_says_stale_false(self):
+        # Only a strict `stale: false` is a live answer; any other value is read from gh (F11).
+        expected = self.gh_only()[:3]
+        for flag in ("absent", None, 1, "true", 0, "false", True):
+            with self.subTest(stale=flag):
+                entry = {"state": "open", "ts": FRESH, **({} if flag == "absent" else {"stale": flag})}
+                reply = _answer({"org/a": {"1": entry, "2": entry}, "org/b": {"7": entry}})
+                self.assertEqual(self.lookup(reply)[:3], expected)
+
     def test_every_failure_shape_gives_the_gh_output(self):
         expected = self.gh_only()[:3]
         self.assertEqual(expected[2], [("org/a", 1), ("org/a", 2), ("org/b", 7)])
