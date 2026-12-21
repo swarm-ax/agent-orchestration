@@ -609,6 +609,7 @@ _COMMAND_HANDLERS = {
     "board": "board_cmd",
     "worktrees": "orch_worktrees.worktrees_cmd",
     "operator-turn": "orch_operator_turn.operator_turn_cmd",
+    "batch": "orch_batch.batch_cmd",
 }
 
 

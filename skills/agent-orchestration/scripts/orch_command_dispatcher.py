@@ -116,17 +116,22 @@ class CommandDispatcher:
                 return receipts.execute(self.core, args, self._capture)
             return self._capture(args)
 
-    def cli(self, args):
-        if not getattr(args, "json", False) and getattr(args, "idempotency_key", None) is None:
-            return self.run(args)
+    def result(self, args):
+        """Run one parsed command as the CLI would, receipts included; return its status, stdout and stderr."""
         try:
-            result = self._execute(args)
+            return self._execute(args)
         except (ValueError, OSError) as exc:
             line = f"action: {exc}" if isinstance(exc, ValueError) else (
                 "action: restore access to the idempotency receipts directory and check the mutation state before retrying")
             result = {"status": 1, "stdout": line + "\n", "stderr": ""}
             if getattr(args, "json", False):
                 result["stdout"] = self.core._sibling_module("orch_json").command_output(args, 1, result["stdout"])
+            return result
+
+    def cli(self, args):
+        if not getattr(args, "json", False) and getattr(args, "idempotency_key", None) is None:
+            return self.run(args)
+        result = self.result(args)
         sys.stdout.write(result["stdout"])
         sys.stderr.write(result["stderr"])
         return result["status"]

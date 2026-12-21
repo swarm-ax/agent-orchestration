@@ -53,6 +53,10 @@ class OrchContract(unittest.TestCase):
             "backlog": backlog_cases(w, assets, NOW),
             "worktrees": [Case(["worktrees", "--repo", w.dir, "--assets", assets], 1, ORCH_FINAL,
                                rc=1, env=env, cwd=w.dir)],
+            "batch": [Case(["batch", "--input", w.write("".join(json.dumps({"args": args}) + "\n" for args in (
+                ["check", "--assets", assets, "--now", NOW], ["classify", "--size", "1", "--uncertainty", "1", "--deps", "1", "--consequences", "1",
+                                                              "--verification", "1", "--coordination", "1", "--assets", assets])), "ops.jsonl")],
+                           4, ORCH_FINAL, env=env, cwd=w.dir, shows=("batch: 2 ran", "[1] check rc=0 ok:", "[2] classify rc=0 action:"))],
             "operator-turn": [Case(["operator-turn", "status", "--resource", "ci-runners", "--assets", assets], 2, ORCH_FINAL,
                                    env=env, cwd=w.dir, shows=("state: free",))],
             "severity": [Case(["severity", "--assets", assets], 5, re.compile(r"^P4:"), env=env, cwd=w.dir)],

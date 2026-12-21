@@ -92,6 +92,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_backlog.py' \
             'skills/agent-orchestration/scripts/orch_backlog_board.py' \
             'skills/agent-orchestration/scripts/orch_backlog_evidence.py' \
+            'skills/agent-orchestration/scripts/orch_batch.py' \
             'skills/agent-orchestration/scripts/orch_board.py' \
             'skills/agent-orchestration/scripts/orch_board_display.py' \
             'skills/agent-orchestration/scripts/orch_brief_bridge.py' \

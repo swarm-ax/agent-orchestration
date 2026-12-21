@@ -446,6 +446,10 @@ def _plan_and_snapshot_options(core, n, p):
         p.add_argument("--source", metavar="THREAD", help="conversation where the owner answered")
         p.add_argument("--repo", metavar="DIR", help="repository policy for the plan")
         p.add_argument("--plans-dir", metavar="DIR", help="plan files (default: plans/ next to assets.yaml)")
+    if n == "batch":
+        p.add_argument("--input", metavar="FILE", help="JSONL operations, at most 100 (default: - for stdin)")
+        p.add_argument("--continue-on-hold", action="store_true", help="run the remaining operations after a hold or failure")
+        p.add_argument("--json", action="store_true", help="print one result per operation as JSON")
     if n == "operator-turn":
         p.add_argument("verb", choices=("status", "acquire", "renew", "verify", "release", "break"))
         p.add_argument("--resource", required=True, help="shared resource name, e.g. ci-runners")

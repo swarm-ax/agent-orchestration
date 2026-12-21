@@ -75,11 +75,13 @@ def _limit(args):
 
 def command_output(args, status, stdout):
     try:
-        data = json.loads(stdout) if status == 0 else None
+        data = json.loads(stdout)
     except ValueError:
         data = None
     if isinstance(data, dict) and data.get("schema") == 1:
         return stdout
+    if status:
+        data = None
     lines = stdout.splitlines()
     decision = next((line for line in reversed(lines) if line.startswith(("action: ", "error: ", "ok: "))), "")
     notes = [line for line in lines if line != decision] if data is None else []
