@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders } from "node:http";
 
 import { record } from "../contracts.ts";
 import { outputDirectory, setting } from "./entry.ts";
-import { createHandler, envelopeVersion } from "./server.ts";
+import { createHandler, envelopeVersion, modernVersions } from "./server.ts";
 import type { Send } from "./tools.ts";
 
 const headerMismatch = -32020;
@@ -55,9 +55,14 @@ function headerFault(headers: IncomingHttpHeaders, message: unknown): string | u
   const wanted = field !== undefined && record(params) ? params[field] : undefined;
   if (typeof wanted === "string" && decoded(single(headers["mcp-name"])) !== wanted)
     return "Mcp-Name does not match the request";
-  if (message.id === undefined || method === "server/discover") return undefined;
+  const announced = single(headers["mcp-protocol-version"]);
+  if (method === "server/discover")
+    return announced === undefined || modernVersions.includes(announced)
+      ? undefined
+      : "MCP-Protocol-Version is not a supported version";
+  if (message.id === undefined) return undefined;
   const claimed = envelopeVersion(params);
-  if (claimed === undefined || single(headers["mcp-protocol-version"]) !== claimed)
+  if (claimed === undefined || announced !== claimed)
     return "MCP-Protocol-Version does not match the request";
   return undefined;
 }

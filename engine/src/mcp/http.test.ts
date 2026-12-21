@@ -62,6 +62,16 @@ await test("Mcp-Name may arrive base64 encoded", async () => {
   assert.equal((await call(body, { ...headers, "mcp-name": encoded })).status, 200);
 });
 
+await test("server/discover accepts no version header or a supported one, never a foreign one", async () => {
+  const body = { jsonrpc: "2.0", id: 5, method: "server/discover" };
+  const base = { "mcp-method": "server/discover" };
+  assert.equal((await call(body, base)).status, 200);
+  assert.equal((await call(body, { ...base, "mcp-protocol-version": version })).status, 200);
+  const foreign = await call(body, { ...base, "mcp-protocol-version": "1990-01-01" });
+  assert.equal(foreign.status, 400);
+  assert.equal(code(foreign), -32020);
+});
+
 await test("a request without an id is refused before dispatch", async () => {
   const body = {
     jsonrpc: "2.0",

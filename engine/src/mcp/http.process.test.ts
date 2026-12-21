@@ -94,7 +94,11 @@ await test("mismatched headers, missing bearer and foreign hosts are refused", a
   const bytes = Buffer.concat([
     Buffer.from('{"jsonrpc":"2.0","id":"'),
     Buffer.from([0xff]),
-    Buffer.from('","method":"tools/list"}'),
+    Buffer.from(
+      '","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"' +
+        version +
+        '"}}}',
+    ),
   ]);
   assert.equal((await post(data, auth, listing, bytes)).status, 400);
 });
