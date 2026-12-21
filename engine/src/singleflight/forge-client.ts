@@ -32,7 +32,7 @@ import {
   type ReadOnlyGraphqlQuery,
   type SafeAttempt,
 } from "./forge-graphql.ts";
-import { Singleflight } from "./singleflight.ts";
+import { abortable, abortReason, Singleflight } from "./singleflight.ts";
 export {
   ForgeAmbiguousWriteError,
   ForgeRateLimitError,
@@ -83,8 +83,6 @@ export type ForgePreflightRequest = { owner: string; number: number } & Priority
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
 const record = (value: unknown) => (isRecord(value) ? value : undefined);
-const abortReason = (signal: AbortSignal | undefined): Error =>
-  signal?.reason instanceof Error ? signal.reason : new Error("Forge request aborted");
 export class ForgeClient {
   readonly #options: ForgeClientOptions;
   readonly #baseUrl: string;
@@ -117,6 +115,7 @@ export class ForgeClient {
   }
   async graphql<T>(request: ForgeGraphqlRequest<T>): Promise<ForgeGraphqlResponse<T>> {
     const { repo, priority, query, variables, cacheKey, validate, signal } = request;
+    if (signal?.aborted === true) throw abortReason(signal);
     if (!isReadOnlyGraphqlQuery(query)) {
       throw new Error("Forge GraphQL only accepts client-constructed read-only query documents");
     }
@@ -138,11 +137,18 @@ export class ForgeClient {
     }
     tracked.remaining++;
     let flight = tracked;
+    let left = false as boolean;
+    const leave = () => {
+      left = true;
+      if (--flight.remaining > 0) return;
+      flight.abort.abort(abortReason(signal)); // the last waiter ends the read
+      this.#singleflight.forget(key, shared); // and a retry starts a new one
+    };
     let raw: GqlRaw;
     try {
-      raw = (await this.#join(shared, signal)) as GqlRaw;
+      raw = (await abortable(shared, signal, leave)) as GqlRaw;
     } catch (error) {
-      if (--flight.remaining === 0) flight.abort.abort(error);
+      if (!left) flight.remaining--;
       throw error;
     }
     // On a Singleflight TTL hit, `shared` is a new resolved Promise wrapping the original `GqlRaw`.
@@ -377,16 +383,6 @@ export class ForgeClient {
       throw new ForgeRateLimitError(delay, `Forge request failed with HTTP ${status}`);
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
-  }
-  /** A caller whose signal aborts leaves at once; the shared read ends with its last waiter. */
-  #join(shared: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> {
-    if (signal === undefined) return shared;
-    return new Promise((resolve, reject) => {
-      const leave = () => reject(abortReason(signal));
-      if (signal.aborted) leave();
-      else signal.addEventListener("abort", leave, { once: true });
-      void shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", leave));
-    });
   }
   /** An abort before admission leaves the shaper queue, so nothing is sent later. */
   #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {

@@ -273,3 +273,36 @@ void test("every batch of a repository adjusts capacity", async (t) => {
   assert.equal(forge.calls, 2, "two batches of at most 50 refs");
   assert.equal(runtime.capacity.limit("org/a"), 3, "each live answer adds one slot back");
 });
+
+// K1/K2 in ~/.local/share/gate-architecture/607-reconcile/cases.md: a batch that answered keeps
+// its slot even when a later batch of the same repository is limited, with or without aged cache.
+for (const aged of [false, true]) {
+  void test(`K${aged ? 2 : 1}: a late 429 after a 200 nets both answers (aged cache: ${aged})`, async (t) => {
+    const forge = new FakeForge({ latencyMs: 10 });
+    const limited = new FakeForge({ latencyMs: 50 }); // answers after batch 1
+    limited.busy = true;
+    const late429: typeof fetch = (url, init) =>
+      typeof init?.body === "string" && init.body.includes("r51: ")
+        ? limited.fetch(url, init)
+        : forge.fetch(url, init);
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+    const runtime = new FleetRuntime(fleetDefaults, { fetchImpl: late429, token: "t" });
+    const observer = runtime.createObserver(runtime.observerShaper());
+    const refs = Array.from({ length: 51 }, (_, i) => i + 1);
+    if (aged) {
+      const fetchedAtMs = Date.now() - 40_000; // past the fresh TTL, inside the aged window
+      observer.seedCache(
+        refs.map((number) => ({ repo: "org/a", number, state: "open", stale: false, fetchedAtMs })),
+      );
+    }
+    runtime.capacity.observe("org/a", true);
+    runtime.capacity.observe("org/a", false);
+    assert.equal(runtime.capacity.limit("org/a"), 3);
+    const deps = runtime.reconcileDeps(observer);
+    const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": refs }, 1_000));
+    assert.ok(!value.fallback);
+    assert.deepEqual([forge.calls, limited.limited], [1, 1], "batch 1 answered 200, batch 2 429");
+    assert.equal(value.states["org/a"]?.["51"]?.stale, aged ? true : undefined);
+    assert.equal(runtime.capacity.limit("org/a"), 2, "3, +1 for the 200, halved for the 429");
+  });
+}

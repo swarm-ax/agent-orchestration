@@ -4,8 +4,6 @@ import type {
   ObserveTarget,
   ObserverTelemetry,
 } from "../singleflight/entry.ts";
-// Not through entry.ts: its ForgeClient value export would pull Singleflight into the native build.
-import { ForgeRateLimitError } from "../singleflight/forge-graphql.ts";
 import type { CapacityLedger } from "./capacity.ts";
 
 export type ReconcileWanted = Readonly<Record<string, readonly number[]>>;
@@ -61,9 +59,9 @@ export async function reconcileFleet(
     const learn = (contended: boolean, source: object) =>
       done || deps.capacity.observe(repo, contended, source);
     try {
-      const { items, forge } = await deps.observer.observe(
+      const { items } = await deps.observer.observe(
         numbers.map((number): ObserveTarget => ({ repo, number })),
-        { mode: "board", signal: stop.signal },
+        { mode: "board", signal: stop.signal, onForge: (a) => learn(a.rateLimited, a.source) },
       );
       const entries: Record<string, ReconcileEntry> = {};
       for (const item of items) {
@@ -71,9 +69,8 @@ export async function reconcileFleet(
         entries[String(item.number)] = { state: item.state, ts, stale: item.stale };
       }
       answered.set(repo, entries);
-      for (const answer of forge) learn(answer.rateLimited, answer.source);
-    } catch (error) {
-      if (error instanceof ForgeRateLimitError) learn(true, error);
+    } catch {
+      // each repo fails alone; its answers and limits were already counted as they arrived
     }
   };
   const worker = async () => {

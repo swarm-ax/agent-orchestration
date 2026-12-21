@@ -83,17 +83,17 @@ export type ObserveOptions = {
   readonly mode?: ObserveMode;
   readonly priority?: Priority;
   readonly busy?: boolean;
-  /** One per call: abandons it, and flights no other call waits for send nothing. */
+  /** One per call: it rejects at once with the signal's reason; reads no other call awaits end. */
   readonly signal?: AbortSignal;
+  /** Called once per forge answer or rate limit behind this call, as soon as it arrives. */
+  readonly onForge?: (answer: ForgeSignal) => void;
 };
 
 /** A forge answer or rate limit; calls coalesced onto one flight share `source`: count it once. */
-export type ForgeSignal = { readonly rateLimited: boolean; readonly source: object };
+type ForgeSignal = { readonly rateLimited: boolean; readonly source: object };
 
 export type ObserveResult = {
   readonly items: readonly ObservedItem[];
-  /** One per forge answer behind this call (several when a repo needs several batches). */
-  readonly forge: readonly ForgeSignal[];
   readonly envelopes: readonly ObserverEnvelope[];
   readonly cursor: number;
   readonly telemetry: ObserverTelemetry;
@@ -196,8 +196,8 @@ export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fr
 
 export type ObservationContext = {
   readonly mode: ObserveMode;
-  aborted: boolean;
-  readonly forge: ForgeSignal[];
+  readonly abort: AbortController;
+  readonly onForge: (answer: ForgeSignal) => void;
   readonly flights: Set<BatchFlight>;
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
@@ -209,15 +209,15 @@ export type BatchFlight = {
   readonly abort: AbortController;
 };
 
-export function abortObservation(ctx: ObservationContext): void {
-  if (ctx.aborted) return;
-  ctx.aborted = true;
+export function abortObservation(ctx: ObservationContext, reason?: unknown): void {
+  if (ctx.abort.signal.aborted) return;
   for (const flight of ctx.flights) {
     flight.hadAbort = true;
     flight.waiters.delete(ctx);
     if (flight.waiters.size === 0) flight.abort.abort(new BatchCancelledError());
   }
   ctx.flights.clear();
+  ctx.abort.abort(reason ?? new BatchCancelledError());
 }
 
 export class FlightTelemetryDedup {
@@ -247,15 +247,16 @@ export function abortUnrecoverableWaiters(
   flight: BatchFlight,
   repo: string,
   numbers: readonly number[],
+  error: unknown,
 ): void {
   for (const waiter of flight.waiters) {
     if (waiter.mode === "land-check" || !waiter.canRecover(repo, numbers)) {
-      abortObservation(waiter);
+      abortObservation(waiter, error);
     }
   }
 }
 
-export const isAborted = (ctx: ObservationContext): boolean => ctx.aborted;
+export const isAborted = (ctx: ObservationContext): boolean => ctx.abort.signal.aborted;
 
 export function buildCursorEnvelope(
   cursor: number,

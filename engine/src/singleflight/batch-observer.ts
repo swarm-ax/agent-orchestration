@@ -22,7 +22,6 @@ import {
   type BatchResult,
   type BatchWork,
   type CursorAdvanceInput,
-  type ForgeSignal,
   type ObservationContext,
   type ObservedItem,
   type ObservedState,
@@ -37,14 +36,13 @@ import {
 import type { BurstShaper, Priority } from "./burst-shaper.ts";
 import { ForgeRateLimitError, type ForgeClient } from "./forge-client.ts";
 import { detectPrOverlaps, type CachedPrEntry, type PrOverlapReport } from "./overlap.ts";
-import { Singleflight } from "./singleflight.ts";
+import { abortable, abortReason, Singleflight } from "./singleflight.ts";
 
 export {
   buildBatchedRepoQuery,
   buildBatchGraphqlDocument,
   formatObserverCursorKey,
   type BatchObserverOptions,
-  type ForgeSignal,
   type CursorAdvanceInput,
   type ObservedItem,
   type ObservedState,
@@ -126,7 +124,7 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const { fetched, forge } = await this.#runBounded(batches, mode, priority, options.signal);
+    const fetched = await this.#runBounded(batches, mode, priority, options);
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
       const item: ObservedItem = {
@@ -151,7 +149,7 @@ export class BatchObserver {
       if (res.envelope !== null) envelopes.push(res.envelope);
     }
     items.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
-    return { items, forge, envelopes, cursor: this.#cursor, telemetry: this.telemetry() };
+    return { items, envelopes, cursor: this.#cursor, telemetry: this.telemetry() };
   }
 
   #advanceFromItem(item: ObservedItem): ObserverCursorResult {
@@ -189,16 +187,19 @@ export class BatchObserver {
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
-    signal: AbortSignal | undefined,
-  ): Promise<{ fetched: BatchEntry[]; forge: ForgeSignal[] }> {
-    if (batches.length === 0) return { fetched: [], forge: [] };
+    { signal, onForge = () => {} }: ObserveOptions,
+  ): Promise<BatchEntry[]> {
+    if (signal?.aborted === true) throw abortReason(signal);
+    if (batches.length === 0) return [];
     const ctx: ObservationContext = {
       mode,
-      aborted: false,
-      forge: [],
+      abort: new AbortController(),
+      onForge,
       flights: new Set(),
       canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
+    const stop = () => abortObservation(ctx, abortReason(signal));
+    signal?.addEventListener("abort", stop, { once: true });
     const jobs = batches.map((batch) =>
       this.#fetchBatch(
         batch.repo,
@@ -208,11 +209,13 @@ export class BatchObserver {
         batchKey(batch.repo, batch.numbers),
       ),
     );
-    if (signal?.aborted === true) abortObservation(ctx);
-    signal?.addEventListener("abort", () => abortObservation(ctx), { once: true });
     const results: BatchEntry[] = [];
-    for (const chunk of await Promise.all(jobs)) results.push(...chunk);
-    return { fetched: results, forge: ctx.forge };
+    try {
+      for (const chunk of await Promise.all(jobs)) results.push(...chunk);
+    } finally {
+      signal?.removeEventListener("abort", stop);
+    }
+    return results;
   }
 
   async #fetchLiveBatch(
@@ -270,7 +273,7 @@ export class BatchObserver {
   ): Promise<BatchResult> {
     const flight = this.#joinFlight(key, ctx);
     try {
-      return (await this.#singleflight.run(
+      const shared = this.#singleflight.run(
         key,
         async () => {
           await this.#semaphore.acquire();
@@ -280,7 +283,7 @@ export class BatchObserver {
             return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl, signal);
           } catch (error) {
             if (!(error instanceof BatchCancelledError)) {
-              abortUnrecoverableWaiters(flight, repo, numbers);
+              abortUnrecoverableWaiters(flight, repo, numbers, error);
             }
             throw error;
           } finally {
@@ -289,7 +292,8 @@ export class BatchObserver {
           }
         },
         bypassTtl ? { bypassTtl: true } : undefined,
-      )) as BatchResult;
+      );
+      return (await abortable(shared, ctx.abort.signal)) as BatchResult;
     } finally {
       flight.waiters.delete(ctx);
       ctx.flights.delete(flight);
@@ -305,7 +309,7 @@ export class BatchObserver {
   ): Promise<readonly BatchEntry[]> {
     const bypassTtl = ctx.mode === "land-check";
     for (;;) {
-      if (isAborted(ctx)) throw new BatchCancelledError();
+      if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
       try {
         const result = await this.#runFlight(
           cacheKey,
@@ -317,26 +321,24 @@ export class BatchObserver {
           bypassTtl,
         );
         if (bypassTtl && result.fromTtl) {
-          if (isAborted(ctx)) throw new BatchCancelledError();
+          if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
           const live = `live:${cacheKey}`;
           const fresh = await this.#runFlight(live, ctx, repo, numbers, priority, cacheKey, true);
-          ctx.forge.push({ rateLimited: false, source: fresh });
+          ctx.onForge({ rateLimited: false, source: fresh });
           return fresh.entries;
         }
-        if (!result.fromTtl) ctx.forge.push({ rateLimited: false, source: result });
+        if (!result.fromTtl) ctx.onForge({ rateLimited: false, source: result });
         return result.entries;
       } catch (error) {
-        if (error instanceof BatchCancelledError) {
-          if (!isAborted(ctx)) continue;
-          throw error;
-        }
+        if (error instanceof ForgeRateLimitError) ctx.onForge({ rateLimited: true, source: error });
+        if (isAborted(ctx)) throw error;
+        if (error instanceof BatchCancelledError) continue;
         if (ctx.mode === "board") {
           const fallback = this.#agedFallback(repo, numbers);
-          if (fallback !== undefined && error instanceof ForgeRateLimitError)
-            ctx.forge.push({ rateLimited: true, source: error });
           if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
         }
-        if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx);
+        if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers))
+          abortObservation(ctx, error);
         throw error;
       }
     }
