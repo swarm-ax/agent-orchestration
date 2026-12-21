@@ -89,6 +89,63 @@ void test("wakeup service batches routine events and handles urgent and expected
   assert.deepEqual(services.status().wakeup, { pending: 1, groups: 0 });
 });
 
+void test("wakeup state is isolated per targetThreadId", (t) => {
+  const services = withServices(t);
+  const routineA = wakeup("a1", 100);
+  const routineB = wakeup("b1", 100);
+  assert.equal(services.recordWakeupEvent(routineA, "t-a"), undefined);
+  assert.equal(services.recordWakeupEvent(routineB, "t-b"), undefined);
+  assert.equal(services.recordWakeupEvent(wakeup("d1", 100)), undefined);
+  services.expectWakeupGroup("g", ["x"], "t-a");
+  services.expectWakeupGroup("g", ["y", "z"], "t-b");
+  assert.deepEqual(services.status().wakeup, { pending: 3, groups: 2 });
+
+  // Urgent flush on t-a leaves t-b and the default bucket untouched.
+  const urgent = wakeup("a2", 101, { kind: "owner" });
+  assert.deepEqual(services.recordWakeupEvent(urgent, "t-a"), {
+    events: [routineA, urgent],
+    reason: "urgent",
+  });
+  assert.deepEqual(services.status().wakeup, { pending: 2, groups: 2 });
+
+  // The same group name completes on t-a only; t-b still expects it, and cancel is per thread.
+  const x = wakeup("x", 102, { expectedGroup: "g" });
+  assert.deepEqual(services.recordWakeupEvent(x, "t-a"), { events: [x], reason: "group-complete" });
+  assert.equal(services.cancelWakeupGroup("g", "t-a"), false);
+  assert.equal(services.cancelWakeupGroup("g"), false);
+  assert.deepEqual(services.status().wakeup, { pending: 2, groups: 1 });
+  const y = wakeup("y", 103, { expectedGroup: "g" });
+  assert.equal(services.recordWakeupEvent(y, "t-b"), undefined);
+  assert.deepEqual(services.status().wakeup, { pending: 3, groups: 1 });
+
+  // Expiry only flushes the polled thread.
+  assert.equal(services.pollWakeups(100_000, "t-unknown"), undefined);
+  assert.deepEqual(services.pollWakeups(20_100, "t-b"), {
+    events: [routineB, y],
+    reason: "expired",
+  });
+  assert.deepEqual(services.status().wakeup, { pending: 1, groups: 1 });
+  assert.deepEqual(services.pollWakeups(20_100), {
+    events: [wakeup("d1", 100)],
+    reason: "expired",
+  });
+  assert.equal(services.cancelWakeupGroup("g", "t-b"), true);
+  assert.deepEqual(services.status().wakeup, { pending: 0, groups: 0 });
+});
+
+void test("wakeup buckets stay bounded and evict the oldest thread", (t) => {
+  const services = withServices(t);
+  for (let index = 0; index < 300; index++)
+    services.recordWakeupEvent(wakeup("e" + index, index), "thread-" + index);
+  assert.deepEqual(services.status().wakeup, { pending: 256, groups: 0 });
+  // The oldest thread was evicted; the newest is still pending.
+  assert.equal(services.pollWakeups(1_000_000, "thread-0"), undefined);
+  assert.equal(services.pollWakeups(1_000_000, "thread-299")?.events.length, 1);
+  // A rejected event leaves no empty bucket behind.
+  assert.throws(() => services.recordWakeupEvent({ ...wakeup("", 1) }, "bad"), TypeError);
+  assert.deepEqual(services.status().wakeup, { pending: 255, groups: 0 });
+});
+
 void test("probe service reports TTL, exhaustion, and exponential retry backoff", (t) => {
   const services = withServices(t);
   const key = "private-probe";
