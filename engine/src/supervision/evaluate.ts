@@ -160,7 +160,10 @@ export function evaluate(input: EvaluatorInput): Evaluation {
 
 export interface Supervision {
   evaluation: Evaluation;
-  /** With `llm` among the sources, a snapshot that misses observations falls back to the LLM tick. */
+  /**
+   * The LLM tick must decide: a plan could not be parsed, or (with `llm` among the sources) the
+   * snapshot misses observations.
+   */
   llmFallback: boolean;
 }
 
@@ -171,5 +174,6 @@ export function supervise(input: EvaluatorInput, sources: TickSources): Supervis
   const missing =
     input.listing?.coverage === "partial" ||
     evaluation.observations.some((row) => row.classification === "unobserved");
-  return { evaluation, llmFallback: missing && sources.sources.includes("llm") };
+  const unparsed = (input.unparsed?.length ?? 0) > 0;
+  return { evaluation, llmFallback: unparsed || (missing && sources.sources.includes("llm")) };
 }

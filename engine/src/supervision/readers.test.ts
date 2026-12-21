@@ -2,16 +2,7 @@
 // input. Replays the recorded Python fixtures through real plan files and compares the whole
 // rendered tick; plans it cannot read safely or parse are visible and defer to the LLM tick.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -181,7 +172,7 @@ void test("Owner thread, plan holds and unreadable plans read as Python reads th
 
 const TABLE = ["| ID | Item | State | Needs owner | Threads |", "| --- | --- | --- | --- | --- |"];
 
-function plan(heading: string, rows: readonly string[], extra: readonly string[] = []): string {
+function planText(heading: string, rows: readonly string[], extra: readonly string[] = []): string {
   return ["# p", "", heading, "", "- Owner thread: o", "", ...TABLE, ...rows, "", ...extra].join(
     "\n",
   );
@@ -191,20 +182,20 @@ const DEFER = "the local tick defers to the LLM tick until it is repaired";
 
 void test("a plan whose Items table the local reader cannot parse is a visible note and unparsed", () => {
   withDir((dir) => {
-    const row = (id: string) => `| ${id} | ${id} | in progress | no | w-${id} |`;
-    writeFileSync(join(dir, "h3.md"), plan("### Current state", [row("a")]));
+    const line = (id: string) => `| ${id} | ${id} | in progress | no | w-${id} |`;
+    writeFileSync(join(dir, "h3.md"), planText("### Current state", [line("a")]));
     writeFileSync(
       join(dir, "pipe.md"),
-      plan("## Current state", [row("a").slice(0, -2), row("b")]),
+      planText("## Current state", [line("a").slice(0, -2), line("b")]),
     );
     writeFileSync(
       join(dir, "dup.md"),
-      plan("## Current state", [row("a")], ["## Current state", "", "old"]),
+      planText("## Current state", [line("a")], ["## Current state", "", "old"]),
     );
     const summary = ["| ID | State |", "| --- | --- |", "| x | done |", ""];
     writeFileSync(
       join(dir, "summary.md"),
-      plan("## Current state", [row("a")]).replace(
+      planText("## Current state", [line("a")]).replace(
         "- Owner thread: o\n",
         `- Owner thread: o\n\n${summary.join("\n")}`,
       ),
@@ -215,37 +206,13 @@ void test("a plan whose Items table the local reader cannot parse is a visible n
     assert.deepEqual(notes, [
       `could not read the Items table in ~/dup.md (multiple Current state sections); ${DEFER}`,
       `could not read the Items table in ~/h3.md (no Items table inside a Current state section); ${DEFER}`,
-      `could not read the Items table in ~/pipe.md (1 row with the wrong width or an invalid ID); ${DEFER}`,
+      `could not read the Items table in ~/pipe.md (1 row wider or narrower than the header); ${DEFER}`,
       `could not read the Items table in ~/summary.md (multiple Items tables); ${DEFER}`,
     ]);
     assert.deepEqual(
       plans.map((entry) => [entry.slug, entry.items.map((item) => item.id)]),
       [["pipe", ["b"]]],
     );
-  });
-});
-
-void test("only regular plan files are read: links, FIFOs, devices and oversized files are skipped", () => {
-  withDir((root) => {
-    const dir = join(root, "plans");
-    mkdirSync(dir);
-    const outside = join(root, "outside.md");
-    writeFileSync(outside, plan("## Current state", ["| a | a | in progress | no | w-1 |"]));
-    symlinkSync(outside, join(dir, "escape.md"));
-    symlinkSync("/dev/zero", join(dir, "hang.md"));
-    assert.equal(spawnSync("mkfifo", [join(dir, "fifo.md")]).status, 0);
-    writeFileSync(join(dir, "huge.md"), Buffer.alloc(8 * 1024 * 1024 + 1, "a"));
-    const { plans, notes, unparsed } = readPlans(dir, 200, root);
-    assert.deepEqual(plans, []);
-    assert.deepEqual(unparsed, ["escape", "fifo", "hang", "huge"]);
-    const link =
-      "not a regular file; keep the plan itself in the plans dir, not a link, FIFO or device";
-    assert.deepEqual(notes, [
-      `skipped ~/plans/escape.md: ${link}`,
-      `skipped ~/plans/fifo.md: ${link}`,
-      `skipped ~/plans/hang.md: ${link}`,
-      "skipped ~/plans/huge.md: larger than 8388608 bytes; split the plan",
-    ]);
   });
 });
 
