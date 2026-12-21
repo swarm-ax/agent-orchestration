@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 
-import { deadline, locked } from "../index-store/locks.ts";
+import { deadline, retry } from "../index-store/locks.ts";
+import { openProjection } from "../projection/sqlite.ts";
 import type { ShardFs } from "./log.ts";
 
 function withFd<T>(path: string, flags: string, use: (fd: number) => T): T {
@@ -14,10 +16,14 @@ function withFd<T>(path: string, flags: string, use: (fd: number) => T): T {
   }
 }
 
+const uid = process.getuid?.();
 const missing = (path: string) => fs.statSync(path, { throwIfNoEntry: false }) === undefined;
 const syncDir = (path: string) => withFd(path, "r", fs.fsyncSync);
 
-/** Node implementation of the shard file layer; locks reuse the index store's permanent 1-row lock DB. */
+/**
+ * Node implementation of the shard file layer. A lock is `BEGIN IMMEDIATE` on a private WAL lock DB;
+ * SQLite creates its -wal/-shm sidecars with the main file's mode, so only the main file is checked.
+ */
 export const nodeShardFs: ShardFs = {
   stat(path) {
     const stat = fs.statSync(path, { throwIfNoEntry: false });
@@ -55,20 +61,34 @@ export const nodeShardFs: ShardFs = {
     return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   },
   lock(path, settings, critical) {
+    withFd(path, "a", (fd) => {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 || stat.uid !== uid)
+        throw new Error(`Unsafe shard lock ${path}; action: delete it so it is recreated as 0600`);
+    });
     const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;
-    const state = { entered: false };
-    withFd(path, "a", () => undefined);
+    let db: DatabaseSync;
     try {
-      return locked(path, deadline({ timeout, min, max }), () => {
-        state.entered = true;
-        return critical();
+      db = retry(deadline({ timeout, min, max }), () => {
+        const handle = openProjection(path);
+        try {
+          handle.exec("BEGIN IMMEDIATE");
+          return handle;
+        } catch (error) {
+          handle.close();
+          throw error;
+        }
       });
     } catch (error) {
-      if (state.entered) throw error;
       throw new Error(
         `Cannot lock shard at ${path}; action: retry, or raise preferences.storage.lock_timeout_ms`,
         { cause: error },
       );
+    }
+    try {
+      return critical();
+    } finally {
+      db.close();
     }
   },
   digest(bytes) {
