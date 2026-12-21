@@ -83,12 +83,17 @@ export type ObserveOptions = {
   readonly mode?: ObserveMode;
   readonly priority?: Priority;
   readonly busy?: boolean;
+  /** Abandons the call: flights no other call waits for leave the queues and send nothing. */
+  readonly signal?: AbortSignal;
 };
+
+/** A forge answer or rate limit; calls coalesced onto one flight share `source`: count it once. */
+export type ForgeSignal = { readonly rateLimited: boolean; readonly source: object };
 
 export type ObserveResult = {
   readonly items: readonly ObservedItem[];
-  /** True when a forge read in this call answered, not only the observer or TTL caches. */
-  readonly live: boolean;
+  /** Set when the forge answered this call, not only the observer or TTL caches. */
+  readonly forge: ForgeSignal | undefined;
   readonly envelopes: readonly ObserverEnvelope[];
   readonly cursor: number;
   readonly telemetry: ObserverTelemetry;
@@ -192,7 +197,7 @@ export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fr
 export type ObservationContext = {
   readonly mode: ObserveMode;
   aborted: boolean;
-  live: boolean;
+  forge: ForgeSignal | undefined;
   readonly flights: Set<BatchFlight>;
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
@@ -201,6 +206,7 @@ export type BatchFlight = {
   readonly key: string;
   readonly waiters: Set<ObservationContext>;
   hadAbort: boolean;
+  readonly abort: AbortController;
 };
 
 export function abortObservation(ctx: ObservationContext): void {
@@ -209,6 +215,7 @@ export function abortObservation(ctx: ObservationContext): void {
   for (const flight of ctx.flights) {
     flight.hadAbort = true;
     flight.waiters.delete(ctx);
+    if (flight.waiters.size === 0) flight.abort.abort(new BatchCancelledError());
   }
   ctx.flights.clear();
 }
@@ -295,11 +302,7 @@ export function hasAgedCache(
   now: number,
   maxAgeMs: number,
 ): boolean {
-  for (const num of numbers) {
-    const cached = cache.get(`${repo}#${num}`);
-    if (cached === undefined || Math.max(0, now - cached.fetchedAtMs) >= maxAgeMs) return false;
-  }
-  return true;
+  return buildAgedFallback(cache, repo, numbers, now, maxAgeMs) !== undefined;
 }
 
 export function buildAgedFallback(
@@ -312,10 +315,11 @@ export function buildAgedFallback(
   const out: ObservedItem[] = [];
   for (const num of numbers) {
     const cached = cache.get(`${repo}#${num}`);
-    if (cached === undefined || Math.max(0, now - cached.fetchedAtMs) >= maxAgeMs) return undefined;
-    out.push({ ...cached, stale: true });
+    if (cached !== undefined && Math.max(0, now - cached.fetchedAtMs) < maxAgeMs)
+      out.push({ ...cached, stale: true });
   }
-  return out;
+  // Refs without aged cache stay out, so callers fetch only those.
+  return out.length > 0 ? out : undefined;
 }
 
 export function collectCachedPullRequests(

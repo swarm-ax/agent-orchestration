@@ -83,6 +83,8 @@ export type ForgePreflightRequest = { owner: string; number: number } & Priority
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
 const record = (value: unknown) => (isRecord(value) ? value : undefined);
+const abortReason = (signal: AbortSignal | undefined): Error =>
+  signal?.reason instanceof Error ? signal.reason : new Error("Forge request aborted");
 export class ForgeClient {
   readonly #options: ForgeClientOptions;
   readonly #baseUrl: string;
@@ -114,7 +116,7 @@ export class ForgeClient {
     return result as ForgeJsonResponse<T>;
   }
   async graphql<T>(request: ForgeGraphqlRequest<T>): Promise<ForgeGraphqlResponse<T>> {
-    const { repo, priority, query, variables, cacheKey, validate } = request;
+    const { repo, priority, query, variables, cacheKey, validate, signal } = request;
     if (!isReadOnlyGraphqlQuery(query)) {
       throw new Error("Forge GraphQL only accepts client-constructed read-only query documents");
     }
@@ -126,7 +128,7 @@ export class ForgeClient {
     let tracked: GqlFlight | undefined;
     const shared = this.#singleflight.run(
       key,
-      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight),
+      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight, signal),
       request.bypassTtl === true ? { bypassTtl: true } : undefined,
     );
     tracked = this.#gqlFlights.get(shared);
@@ -190,12 +192,14 @@ export class ForgeClient {
     payload: string,
     cacheKey: string | undefined,
     flight: GqlFlight,
+    signal: AbortSignal | undefined,
   ): Promise<GqlRaw> {
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const init = {
       method: "POST",
       headers: { "Content-Type": "application/json", ...etagHeaders },
       body: payload,
+      ...(signal === undefined ? {} : { signal }),
     };
     const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
     const fetchedAtMs = this.#nowMs();
@@ -357,8 +361,11 @@ export class ForgeClient {
     }
   }
   async #request(url: URL, scope: PriorityScope, init: RequestInit): Promise<Response> {
-    await this.#admit(scope);
-    const response = await sanitized("Forge request failed", () => this.#fetch(url, init));
+    const signal = init.signal ?? undefined;
+    await this.#admit(scope, signal);
+    const response = await sanitized("Forge request failed", () => this.#fetch(url, init)).catch(
+      (error: Error) => Promise.reject(signal?.aborted === true ? abortReason(signal) : error),
+    );
     if (!response.ok && response.status !== 304) await this.#httpError(response);
     return response;
   }
@@ -374,10 +381,23 @@ export class ForgeClient {
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
   }
-  #admit(scope: PriorityScope): Promise<void> {
+  /** An abort before admission leaves the shaper queue, so nothing is sent later. */
+  #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((admit, reject) => {
-      if (this.#shaper.enqueue({ ...scope, cost: 1, value: admit })) this.#drain();
-      else reject(new Error("Forge request queue is full"));
+      const value = () => {
+        signal?.removeEventListener("abort", drop);
+        admit();
+      };
+      const drop = () => {
+        if (this.#shaper.cancel({ ...scope, value })) reject(abortReason(signal));
+      };
+      if (signal?.aborted === true) reject(abortReason(signal));
+      else if (!this.#shaper.enqueue({ ...scope, cost: 1, value }))
+        reject(new Error("Forge request queue is full"));
+      else {
+        signal?.addEventListener("abort", drop, { once: true });
+        this.#drain();
+      }
     });
   }
   #fetch(url: URL, init: RequestInit): Promise<Response> {

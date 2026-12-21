@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
-import { BurstShaper, EtagCache, ForgeClient, type ForgeEtagEntry } from "./entry.ts";
+import {
+  BurstShaper,
+  buildBatchGraphqlDocument,
+  EtagCache,
+  ForgeClient,
+  type ForgeEtagEntry,
+} from "./entry.ts";
 import { ForgeAmbiguousWriteError, shouldRetryForgeFailure } from "./forge-client.ts";
 
 const rest = {
@@ -153,6 +159,34 @@ void test("queues requests during shaper backoff and dispatches after the clock 
   now++;
   await pending;
   assert.equal(fetchImpl.mock.callCount(), 1);
+});
+
+void test("an abort drops a request queued behind backoff, so nothing is sent later", async () => {
+  let now = 1000;
+  const nowMs = () => now;
+  const shaper = new BurstShaper<() => void>({ capacity: 8, maxRate: 8, nowMs });
+  shaper.recordRateLimit(1);
+  const fetchImpl = mock.fn(() => Promise.resolve(Response.json({ data: {} })));
+  const client = new ForgeClient({ nowMs, shaper, fetchImpl });
+  const query = buildBatchGraphqlDocument("acme", "widgets", [1]);
+  const abort = new AbortController();
+  const read = (signal: AbortSignal) =>
+    client.graphql({ repo: "acme/widgets", priority: "P2", query, signal });
+  const queued = read(abort.signal);
+  const kept = client.graphql({ repo: "acme/other", priority: "P2", query });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(shaper.stats().pending, 2);
+  const reason = new Error("deadline");
+  abort.abort(reason);
+  await assert.rejects(queued, (error) => error === reason);
+  assert.equal(shaper.stats().pending, 1, "the aborted request left the queue");
+  await assert.rejects(read(abort.signal), (error) => error === reason, "aborted before admission");
+  assert.equal(shaper.stats().pending, 1);
+  now++;
+  await kept;
+  assert.equal(fetchImpl.mock.callCount(), 1, "only the request still wanted is sent");
+  assert.equal(shaper.cancel({ repo: "acme/other", priority: "P2", value: () => {} }), false);
 });
 
 void test("preflight coalesces to one GraphQL POST and rejects partial data or malformed JSON", async () => {

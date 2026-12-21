@@ -109,9 +109,9 @@ void test("BUSY serves aged board cache while land-check revalidates live", asyn
   assert.deepEqual(busy.value.states, { "org/repo-0": { "1": aged } });
   assert.deepEqual(busy.value.missing, { "org/repo-1": [1] });
   assert.equal(forge.limited, 2);
-  // The cold repo's 429 is measured contention; the aged answer is not.
+  // Both 429s are measured contention, also the one answered from aged cache.
   const limits = () => ["org/repo-0", "org/repo-1"].map((repo) => runtime.capacity.limit(repo));
-  assert.deepEqual(limits(), [4, 2]);
+  assert.deepEqual(limits(), [2, 2]);
   // While the forge asks to retry later, the board is answered from cache without requests,
   // and those cache answers never shrink (or restore) any repo's slots.
   const calls = forge.calls;
@@ -121,7 +121,7 @@ void test("BUSY serves aged board cache while land-check revalidates live", asyn
     assert.equal(again.value.states["org/repo-0"]?.["1"]?.stale, true);
   }
   assert.equal(forge.calls, calls);
-  assert.deepEqual(limits(), [4, 2]);
+  assert.deepEqual(limits(), [2, 2]);
   // land-check never takes the aged answer: it waits out retry-after and reads the forge.
   forge.busy = false;
   const live = await virtualTime(t, () =>
@@ -132,7 +132,7 @@ void test("BUSY serves aged board cache while land-check revalidates live", asyn
   assert.ok(live.elapsedMs >= 60_000 - 1_000, `land-check waited ${live.elapsedMs} ms`);
   // Counterexample: a fresh live answer gives a slot back.
   await virtualTime(t, () => reconcileFleet(deps, { "org/repo-1": [1] }, 60_000));
-  assert.deepEqual(limits(), [4, 3]);
+  assert.deepEqual(limits(), [2, 3]);
 });
 
 void test("at the deadline unstarted repos are skipped and late answers change no capacity", async (t) => {
@@ -169,7 +169,7 @@ void test("a cache hit in the same millisecond as the call restores no capacity"
   assert.equal(runtime.capacity.limit("org/a"), 2, "no network answer, no slot back");
 });
 
-void test("a hung forge read frees its observer slot after AO_FLEET_FORGE_TIMEOUT_MS", async (t) => {
+void test("a hung forge read frees its observer slot at the deadline or the forge timeout", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
   const forge = new FakeForge({ latencyMs: 10 });
   const hang: typeof fetch = (url, init) =>
@@ -180,20 +180,83 @@ void test("a hung forge read frees its observer slot after AO_FLEET_FORGE_TIMEOU
       : forge.fetch(url, init);
   const env = { AO_FLEET_OBSERVER_CONCURRENCY: "2", AO_FLEET_FORGE_TIMEOUT_MS: "1000" };
   const runtime = new FleetRuntime(resolveFleetConfig(env), { fetchImpl: hang, token: "t" });
-  const deps = runtime.reconcileDeps(runtime.createObserver(runtime.observerShaper()));
+  const observer = runtime.createObserver(runtime.observerShaper());
+  const deps = runtime.reconcileDeps(observer);
   const hung = { "org/hung-a": [1], "org/hung-b": [1] };
+  const ok = { "org/ok": [1] };
   const first = (await virtualTime(t, () => reconcileFleet(deps, hung, 50))).value;
   assert.ok(!first.fallback && first.timedOut);
-  const blocked = (await virtualTime(t, () => reconcileFleet(deps, { "org/ok": [1] }, 50))).value;
+  const next = (await virtualTime(t, () => reconcileFleet(deps, ok, 50))).value;
+  assert.ok(!next.fallback && !next.timedOut, "the deadline aborted reads only it waited for");
+  assert.equal(forge.calls, 1);
+  // A caller without a deadline keeps both reads alive until AO_FLEET_FORGE_TIMEOUT_MS.
+  for (const repo of Object.keys(hung))
+    void observer.observe([{ repo, number: 1 }], { mode: "land-check" }).catch(() => undefined);
+  t.mock.timers.tick(40_000); // past the fresh TTL of org/ok
+  const blocked = (await virtualTime(t, () => reconcileFleet(deps, ok, 50))).value;
   assert.ok(!blocked.fallback && blocked.timedOut, "both observer slots hang");
-  assert.equal(forge.calls, 0);
+  assert.equal(forge.calls, 1);
   for (let ms = 0; ms < 10_000; ms += 100) {
     t.mock.timers.tick(100);
     for (let i = 0; i < 8; i++) await setImmediate();
   }
-  const healthy = (await virtualTime(t, () => reconcileFleet(deps, { "org/ok": [1] }, 1_000)))
-    .value;
+  const healthy = (await virtualTime(t, () => reconcileFleet(deps, ok, 1_000))).value;
   assert.ok(!healthy.fallback);
   assert.equal(healthy.timedOut, false);
   assert.deepEqual(Object.keys(healthy.states), ["org/ok"]);
+  assert.equal(forge.calls, 2);
+});
+
+void test("the deadline drops a read still queued behind retry-after", async (t) => {
+  const forge = new FakeForge({ latencyMs: 10, retryAfterS: 2 });
+  const { deps } = fleet(t, forge, resolveFleetConfig({ AO_FLEET_FORGE_TIMEOUT_MS: "1000" }));
+  forge.busy = true;
+  await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 60_000));
+  forge.busy = false;
+  const calls = forge.calls;
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/b": [1] }, 100));
+  assert.ok(!value.fallback && value.timedOut);
+  assert.deepEqual(value.missing, { "org/b": [1] });
+  for (let ms = 0; ms < 3_000; ms += 100) {
+    t.mock.timers.tick(100);
+    for (let i = 0; i < 8; i++) await setImmediate();
+  }
+  assert.equal(forge.calls, calls, "no request leaves after the reply");
+  const later = (await virtualTime(t, () => reconcileFleet(deps, { "org/b": [1] }, 1_000))).value;
+  assert.ok(!later.fallback);
+  assert.deepEqual(Object.keys(later.states), ["org/b"]);
+  assert.equal(forge.calls, calls + 1);
+});
+
+void test("coalesced reconciles adjust capacity once per forge answer", async (t) => {
+  const forge = new FakeForge({ latencyMs: 100 });
+  const { deps, runtime } = fleet(t, forge);
+  const one = { "org/a": [1] };
+  const both = () => Promise.all([0, 1].map(() => reconcileFleet(deps, one, 120_000)));
+  forge.busy = true;
+  await virtualTime(t, both);
+  assert.equal(forge.calls, 1, "one coalesced request");
+  assert.equal(runtime.capacity.limit("org/a"), 2, "one 429 halves the slots once");
+  forge.busy = false;
+  t.mock.timers.tick(61_000);
+  runtime.capacity.observe("org/a", true);
+  const [first] = (await virtualTime(t, both)).value;
+  assert.ok(first !== undefined && !first.fallback && first.states["org/a"] !== undefined);
+  assert.equal(forge.calls, 2, "one coalesced request");
+  assert.equal(runtime.capacity.limit("org/a"), 2, "one answer adds one slot back");
+});
+
+void test("a 429 answers cached refs stale and leaves only uncached refs missing", async (t) => {
+  const forge = new FakeForge({ latencyMs: 10 });
+  const { deps, runtime } = fleet(t, forge);
+  await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));
+  t.mock.timers.tick(40_000);
+  forge.busy = true;
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1, 2] }, 1_000));
+  assert.ok(!value.fallback);
+  assert.equal(forge.limited, 1);
+  assert.equal(value.states["org/a"]?.["1"]?.stale, true);
+  assert.deepEqual(Object.keys(value.states["org/a"] ?? {}), ["1"]);
+  assert.deepEqual(value.missing, { "org/a": [2] });
+  assert.equal(runtime.capacity.limit("org/a"), 2, "the 429 behind the aged answer counts");
 });
