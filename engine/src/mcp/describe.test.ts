@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { describe, parseHelp } from "./describe.ts";
+import { describe } from "./describe.ts";
 import { ToolInputError } from "./ops.ts";
+
+const reply = (stdout: string) => () =>
+  Promise.resolve({ jsonrpc: "2.0", id: 1, result: { status: 0, stdout, stderr: "" } });
+
+const parseHelp = (text: string) => describe("demo", reply(text));
 
 const help = [
   "usage: orch.py demo <plan> [options]",
@@ -23,8 +28,8 @@ const help = [
   "example: python3 scripts/orch.py demo q.md",
 ].join("\n");
 
-await test("help text becomes typed positionals and options", () => {
-  const parsed = parseHelp(help);
+await test("help text becomes typed positionals and options", async () => {
+  const parsed = await parseHelp(help);
   assert.equal(parsed.usage, "usage: orch.py demo <plan> [options]");
   assert.deepEqual(parsed.arguments, [
     { name: "plan", description: "plan file or slug" },
@@ -44,12 +49,12 @@ await test("help text becomes typed positionals and options", () => {
   ]);
 });
 
-await test("help without an options header still yields every flag", () => {
-  const parsed = parseHelp(
+await test("help without an options header still yields every flag", async () => {
+  const parsed = await parseHelp(
     "usage: orch.py x (scale: --full --help)\n  -h, --help  show help\n  --repo REPO  (required) name\n",
   );
   assert.deepEqual(
-    parsed.options.map((option) => option.flags),
+    (parsed.options as { flags: string[] }[]).map((option) => option.flags),
     [["-h", "--help"], ["--repo"]],
   );
 });

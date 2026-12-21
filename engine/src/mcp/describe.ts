@@ -31,7 +31,7 @@ function entry(spec: string, description: string, positional: boolean): Entry {
   };
 }
 
-export function parseHelp(help: string): { usage: string; arguments: Entry[]; options: Entry[] } {
+function parseHelp(help: string): { usage: string; arguments: Entry[]; options: Entry[] } {
   const usage: string[] = [];
   const found = { arguments: [] as Entry[], options: [] as Entry[] };
   let positional = false;
