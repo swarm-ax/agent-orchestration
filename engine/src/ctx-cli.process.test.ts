@@ -327,4 +327,35 @@ void test("plan lookup enforces Repo: scoping on cross-repo short refs and plan 
   };
   assert.deepEqual(readyPlanPaused.ready, []);
   assert.equal(readyPlanPaused.planPaused, true);
+
+  const fencedInvalidPausePath = join(root, "fenced-invalid-pause.md");
+  writeFileSync(
+    fencedInvalidPausePath,
+    [
+      "# Plan with fenced example",
+      "## Current state (rewrite in place)",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| open-row | Open | pending | #1 | no |",
+      "| paused-row | Paused | pending | github.com/acme/alpha#42 | no |",
+      "",
+      "```md",
+      "<!-- orch:paused [oops -->",
+      "```",
+      '<!-- orch:paused {"ref acme/alpha#42": "Owner requests a pause"} -->',
+      "",
+    ].join("\n"),
+  );
+  const capsuleRes = run("plan", "capsule", fencedInvalidPausePath, "--json");
+  assert.equal(capsuleRes.status, 0, capsuleRes.stderr);
+  const compactRes = run("plan", "compact", fencedInvalidPausePath, "--dry-run", "--json");
+  assert.equal(compactRes.status, 0, compactRes.stderr);
+  const readySuffixed = JSON.parse(
+    output("plan", "ready", "--file", fencedInvalidPausePath, "--json"),
+  ) as { ready: Array<{ id: string }>; paused: string[] };
+  assert.deepEqual(
+    readySuffixed.ready.map((entry) => entry.id),
+    ["open-row"],
+  );
+  assert.deepEqual(readySuffixed.paused, ["paused-row"]);
 });

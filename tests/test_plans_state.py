@@ -343,6 +343,55 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         self.assertNotEqual(unscoped_wrong.returncode, 0)
         self.assertIn("| bare-row | Bare work | pending |", unscoped.read_text(encoding="utf-8"))
 
+        default_repo_assets = self.dir / "assets_default_repo.yaml"
+        default_repo_assets.write_text(
+            ASSETS_EXAMPLE.read_text(encoding="utf-8").replace(
+                "    default_repo: null",
+                "    default_repo: other/beta",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        board_fallback_plan = self.plans / "board_fallback.md"
+        _write_plan(board_fallback_plan, [
+            "| local-row | Local work | pending | #42 | no | | | |",
+        ])
+        fb_dispatch = _run_orch(
+            default_repo_assets,
+            "item",
+            str(board_fallback_plan),
+            "local-row",
+            "--dispatch",
+            "step-1",
+            "--assets",
+            str(default_repo_assets),
+        )
+        self.assertEqual(fb_dispatch.returncode, 0, fb_dispatch.stdout + fb_dispatch.stderr)
+        fb_receipts = Path(str(board_fallback_plan).removesuffix(".md") + ".dispatch.json")
+        if not fb_receipts.exists():
+            fb_receipts = Path(str(board_fallback_plan) + ".dispatch.json")
+        fb_receipts_before = fb_receipts.read_text(encoding="utf-8") if fb_receipts.exists() else None
+        fb_plan_before = board_fallback_plan.read_text(encoding="utf-8")
+
+        fb_wrong = _run_orch(
+            default_repo_assets,
+            "item",
+            str(board_fallback_plan),
+            "--by-ref",
+            "other/beta#42",
+            "--state",
+            "done",
+            "--json",
+            "--assets",
+            str(default_repo_assets),
+        )
+        self.assertNotEqual(fb_wrong.returncode, 0)
+        self.assertEqual(board_fallback_plan.read_text(encoding="utf-8"), fb_plan_before)
+        self.assertIn("| local-row | Local work | pending |", board_fallback_plan.read_text(encoding="utf-8"))
+        if fb_receipts_before is not None:
+            self.assertEqual(fb_receipts.read_text(encoding="utf-8"), fb_receipts_before)
+            self.assertNotIn("retired", fb_receipts.read_text(encoding="utf-8"))
+
     def test_by_ref_relayed_from_matches_id_path_and_skips_noop_rewrite(self) -> None:
         plan_by_id = self.plans / "by_id.md"
         plan_by_ref = self.plans / "by_ref.md"

@@ -62,7 +62,7 @@ def _print_by_ref_lookup(core, a, path, ref, options):
         raise ValueError("use a plan with a Current state section")
     queries.validate_item_markers(plan)
     rows = core._item_rows(plan)
-    matches = queries.lookup_items_by_ref(rows, ref, default_repo=core._plan_repo(plan, options))
+    matches = queries.lookup_items_by_ref(rows, ref, default_repo=core._plan_repo(plan, {"default_repo": None}))
     if a.json:
         normalized = queries.normalize_plan_ref(ref)
         print(json.dumps({
@@ -125,7 +125,7 @@ def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy
             raise ValueError("use an open plan with a Current state section")
         queries.validate_item_markers(plan)
         rows = core._item_rows(plan)
-        matches = queries.lookup_items_by_ref(rows, by_ref, default_repo=core._plan_repo(plan, options))
+        matches = queries.lookup_items_by_ref(rows, by_ref, default_repo=core._plan_repo(plan, {"default_repo": None}))
         if not matches:
             raise ValueError(f"no item matching ref {core._shown(by_ref, 60)}")
         if len(matches) > 1:

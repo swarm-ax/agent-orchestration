@@ -24,8 +24,8 @@ export async function readPlanTable(
   path: string;
   order: string[];
   state: PlanState;
+  text: string;
   repo: string | undefined;
-  pauses: PlanPauses;
 }> {
   assertWellFormedNoNul(operand, flag);
   if (!operand.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
@@ -34,23 +34,17 @@ export async function readPlanTable(
   const { parseTable } = await import("./plan-catalog/boundary.ts");
   const { importTable } = await import("./plan-catalog/projection.ts");
   const { nextClock } = await import("./plan-catalog/crdt.ts");
-  const { extractPlanPauses, extractPlanRepo } = await import("./plan-catalog/queries.ts");
+  const { extractPlanRepo } = await import("./plan-catalog/pauses.ts");
   const bytes = readStable(path, readFileSync).bytes;
   const text = bytes.toString("utf8");
   const table = parseTable(bytes);
   if (!table) throw new SessionContextError("Add an Items table inside Current state");
-  let pauses: PlanPauses;
-  try {
-    pauses = extractPlanPauses(text);
-  } catch (error) {
-    throw new SessionContextError(error instanceof Error ? error.message : "Invalid pause marker");
-  }
   return {
     path,
     order: [...table.rows.keys()],
     state: importTable(table, nextClock("markdown-import", 0)),
+    text,
     repo: extractPlanRepo(text),
-    pauses,
   };
 }
 
@@ -87,9 +81,16 @@ export async function planReadyCommand(
   const rawMode = option(options, "overlap") ?? "advisory";
   if (rawMode !== "off" && rawMode !== "advisory" && rawMode !== "hold")
     throw new SessionContextError("--overlap must be off, advisory, or hold");
-  const { path, order, state, repo, pauses } = await readPlanTable(file, "--file");
+  const { path, order, state, text, repo } = await readPlanTable(file, "--file");
+  const { extractPlanPauses, inferPauseRepo } = await import("./plan-catalog/pauses.ts");
+  let pauses: PlanPauses;
+  try {
+    pauses = extractPlanPauses(text);
+  } catch (error) {
+    throw new SessionContextError(error instanceof Error ? error.message : "Invalid pause marker");
+  }
   const { computeReadyPlan } = await import("./plan-catalog/queries.ts");
-  const result = computeReadyPlan(state, order, rawMode, pauses, repo);
+  const result = computeReadyPlan(state, order, rawMode, pauses, inferPauseRepo(text, repo));
   const code = result.blockedByOverlap ? 2 : 0;
   if (options.json === true)
     return { output: canonicalJson({ file: path, ...result }) + "\n", code };

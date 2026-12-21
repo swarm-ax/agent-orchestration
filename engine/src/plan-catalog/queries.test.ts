@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { computeReadyPlan, emptyItem, findOverlaps, lookupByRef, nextClock } from "./entry.ts";
 import type { Clock, PlanItem, PlanState } from "./entry.ts";
-import { normalizeRef } from "./queries.ts";
+import { extractPlanPauses, extractPlanRepo, inferPauseRepo, normalizeRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
 
@@ -203,4 +203,93 @@ void test("computeReadyPlan excludes item-paused and plan-paused rows", () => {
   assert.deepEqual(planPaused.ready, []);
   assert.deepEqual(planPaused.paused, ["open-row", "paused-row"]);
   assert.equal(planPaused.planPaused, true);
+});
+
+void test("extractPlanRepo matches Python _plan_fields and ignores fenced examples", () => {
+  assert.equal(extractPlanRepo("## Current state\nRepo: acme/alpha\n"), "acme/alpha");
+  assert.equal(extractPlanRepo("## Current state\n- Repo: acme/alpha\n"), "acme/alpha");
+  assert.equal(extractPlanRepo("## Current state\nFoRgE RePo: acme/alpha\n"), "acme/alpha");
+  assert.equal(extractPlanRepo("## Current state\n**Repo:** `acme/alpha`\n"), "acme/alpha");
+  assert.equal(extractPlanRepo("# Plan\nRepo: acme/alpha\n\n## Current state\n"), "acme/alpha");
+  assert.equal(
+    extractPlanRepo("# Plan\n### Repository\n- acme/alpha\n\n## Current state\n"),
+    "acme/alpha",
+  );
+  assert.equal(
+    extractPlanRepo("## Current state\nRepo: acme/alpha\n```md\nRepo: other/beta\n```\n"),
+    "acme/alpha",
+  );
+  assert.equal(extractPlanRepo("## Current state\n```md\nRepo: other/beta\n```\n"), undefined);
+  assert.equal(
+    extractPlanRepo("## Current state\nRepo: acme/alpha\nRepo: placeholder\n"),
+    undefined,
+  );
+});
+
+void test("extractPlanPauses uses fence-aware suffixed Current state bounds and inferPauseRepo", () => {
+  const plan = [
+    "# Plan",
+    "```md",
+    "## Current state",
+    '<!-- orch:paused {"plan": "example"} -->',
+    "```",
+    "## Current state (rewrite in place)",
+    "```md",
+    '<!-- orch:paused {"item open-row": "fenced"} -->',
+    "```",
+    '<!-- orch:paused {"item paused-row": "real pause"} -->',
+    "# Another top-level section",
+    '<!-- orch:paused {"item open-row": "outside section"} -->',
+    "",
+  ].join("\n");
+  assert.deepEqual(extractPlanPauses(plan), {
+    planPaused: false,
+    items: ["paused-row"],
+    refs: [],
+  });
+
+  const inferredText = [
+    "## Current state",
+    "| ID | Item | State | PR / issue | Needs owner |",
+    "| --- | --- | --- | --- | --- |",
+    "| paused-row | Paused | pending | #42 | no |",
+    "| open-row | Open | pending | acme/alpha#43 | no |",
+    '<!-- orch:paused {"ref acme/alpha#42": "Owner pause"} -->',
+    "",
+  ].join("\n");
+  const pauseRepo = inferPauseRepo(inferredText, extractPlanRepo(inferredText));
+  assert.equal(pauseRepo, "acme/alpha");
+  const inferredState: PlanState = {
+    "paused-row": item({ state: "pending", item: "Paused", prIssue: "#42" }),
+    "open-row": item({ state: "pending", item: "Open", prIssue: "acme/alpha#43" }),
+  };
+  const ready = computeReadyPlan(
+    inferredState,
+    ["paused-row", "open-row"],
+    "off",
+    extractPlanPauses(inferredText),
+    pauseRepo,
+  );
+  assert.deepEqual(
+    ready.ready.map((entry) => entry.id),
+    ["open-row"],
+  );
+  assert.deepEqual(ready.paused, ["paused-row"]);
+
+  const shorthandState: PlanState = {
+    "paused-row": item({ state: "pending", item: "Paused", prIssue: "github.com/acme/alpha#42" }),
+    "open-row": item({ state: "pending", item: "Open", prIssue: "#43" }),
+  };
+  const shorthandReady = computeReadyPlan(
+    shorthandState,
+    ["paused-row", "open-row"],
+    "off",
+    { planPaused: false, items: [], refs: ["acme/alpha#42"] },
+    "acme/alpha",
+  );
+  assert.deepEqual(
+    shorthandReady.ready.map((entry) => entry.id),
+    ["open-row"],
+  );
+  assert.deepEqual(shorthandReady.paused, ["paused-row"]);
 });

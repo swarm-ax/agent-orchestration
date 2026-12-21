@@ -2,6 +2,11 @@ import { pythonRegex } from "../parity/regex.ts";
 import { isTerminal, splitIds } from "./crdt.ts";
 import type { PlanItem, PlanState } from "./crdt.ts";
 import { computeGraphDepth } from "./graph.ts";
+import { isItemPaused } from "./pauses.ts";
+import type { PlanPauses } from "./pauses.ts";
+
+export { extractPlanPauses, extractPlanRepo, inferPauseRepo } from "./pauses.ts";
+export type { PlanPauses } from "./pauses.ts";
 
 export type OverlapMode = "off" | "advisory" | "hold";
 
@@ -32,12 +37,6 @@ export type ReadyItem = {
   criticalPath: number;
   after: string[];
   prIssue: string;
-};
-
-export type PlanPauses = {
-  planPaused: boolean;
-  items: string[];
-  refs: string[];
 };
 
 const urlRef = pythonRegex(
@@ -106,62 +105,6 @@ function extractRefs(prIssue: string): NormalizedRef[] {
     if (normalized !== undefined) result.push(normalized);
   }
   return result;
-}
-
-const currentStateHeading = pythonRegex(String.raw`^##\s+Current state\s*$`, "i");
-const nextSectionHeading = pythonRegex(String.raw`^##\s+\S`);
-const repoFieldPattern = pythonRegex(
-  String.raw`^(?:[-*]\s+)?(?:\*\*)?(?:repo|forge repo|repository)(?:\*\*)?:\s*(.+)$`,
-  "i",
-);
-const forgeRepoPattern = pythonRegex(String.raw`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`);
-const pauseMarkerPrefix = "<!-- orch:paused ";
-const pauseMarkerSuffix = " -->";
-
-function currentStateLines(text: string): string[] {
-  const lines = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-  const start = lines.findIndex((line) => currentStateHeading.test(line.trim()));
-  if (start === -1) return [];
-  const next = lines.findIndex((line, index) => index > start && nextSectionHeading.test(line));
-  return lines.slice(start + 1, next === -1 ? lines.length : next);
-}
-
-export function extractPlanRepo(text: string): string | undefined {
-  let found: string | undefined;
-  for (const line of currentStateLines(text)) {
-    const match = repoFieldPattern.exec(line.trim());
-    if (match?.[1] === undefined) continue;
-    const candidate = match[1].trim().replaceAll("`", "").trim();
-    if (forgeRepoPattern.test(candidate)) found = candidate.toLowerCase();
-  }
-  return found;
-}
-
-export function extractPlanPauses(text: string): PlanPauses {
-  const markers = currentStateLines(text)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.startsWith(pauseMarkerPrefix));
-  if (markers.length === 0) return { planPaused: false, items: [], refs: [] };
-  if (markers.length > 1) throw new Error("Multiple orch:paused markers in Current state");
-  const line = markers[0] ?? "";
-  if (!line.endsWith(pauseMarkerSuffix)) throw new Error("Malformed orch:paused marker");
-  const raw = JSON.parse(
-    line.slice(pauseMarkerPrefix.length, -pauseMarkerSuffix.length),
-  ) as unknown;
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-    throw new Error("Malformed orch:paused payload");
-  }
-  let planPaused = false;
-  const items: string[] = [];
-  const refs: string[] = [];
-  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof value !== "string") throw new Error("Malformed orch:paused reason");
-    if (key === "plan") planPaused = true;
-    else if (key.startsWith("item ")) items.push(key.slice(5));
-    else if (key.startsWith("ref ")) refs.push(key.slice(4));
-    else throw new Error("Malformed orch:paused key");
-  }
-  return { planPaused, items, refs };
 }
 
 function refsMatch(query: NormalizedRef, candidate: NormalizedRef, defaultRepo?: string): boolean {
@@ -317,27 +260,6 @@ export function findOverlaps(
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
-function isItemPaused(
-  id: string,
-  item: PlanItem,
-  pauses: PlanPauses | undefined,
-  defaultRepo?: string,
-): boolean {
-  if (!pauses) return false;
-  if (pauses.planPaused) return true;
-  if (pauses.items.includes(id)) return true;
-  if (pauses.refs.length === 0) return false;
-  const itemRefs = extractRefs(item.fields.prIssue?.value.trim() ?? "");
-  return pauses.refs.some((pauseRef) => {
-    const normalized = normalizeRef(pauseRef);
-    if (normalized === undefined) return false;
-    return (
-      (normalized.kind === "literal" && normalized.value === id.toLowerCase()) ||
-      itemRefs.some((candidate) => refsMatch(normalized, candidate, defaultRepo))
-    );
-  });
-}
-
 export function computeReadyPlan(
   state: PlanState,
   order: readonly string[] = Object.keys(state),
@@ -371,7 +293,7 @@ export function computeReadyPlan(
     .flatMap((id) => {
       const item = state[id];
       if (!item) return [];
-      if (isItemPaused(id, item, pauses, defaultRepo)) {
+      if (isItemPaused(id, item, pauses, defaultRepo, extractRefs, normalizeRef, refsMatch)) {
         paused.push(id);
         return [];
       }
