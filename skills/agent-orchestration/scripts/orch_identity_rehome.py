@@ -22,7 +22,7 @@ def is_external_unverified(core, row):
     if not (isinstance(namespace, str) and namespace and isinstance(local_id, str) and _BARE_PR.fullmatch(local_id)):
         return False
     raw_ref = row.get("ref")
-    if not (isinstance(raw_ref, str) and _BARE_PR.fullmatch(raw_ref.strip()) and raw_ref.strip().lower() == local_id.lower()):
+    if not (isinstance(raw_ref, str) and _BARE_PR.fullmatch(raw_ref) and raw_ref.lower() == local_id.lower()):
         return False
     decoded = core._refs._decode(core, row)
     return bool(decoded and decoded[0] == "claim" and decoded[1] == namespace and decoded[2] == local_id)
@@ -56,7 +56,8 @@ def _rehome_label(corr_mod, key, route, raw=""):
 
 def can_rehome(core, corr, row, key, event_repo, rehome_from, aliases, *, fact=None):
     """Fail closed unless row is unattributed external='unverified' and target is fetch-proven in another project."""
-    if not (isinstance(event_repo, str) and event_repo and isinstance(rehome_from, str) and rehome_from):
+    if not (isinstance(event_repo, str) and event_repo.strip()
+            and isinstance(rehome_from, str) and rehome_from.strip()):
         return False
     if not key or not isinstance(key, tuple) or len(key) != 3 or key[0] != "pr":
         return False
@@ -65,7 +66,7 @@ def can_rehome(core, corr, row, key, event_repo, rehome_from, aliases, *, fact=N
     if not is_external_unverified(core, row):
         return False
     row_repo = row.get("repo")
-    if not isinstance(row_repo, str) or not row_repo:
+    if not isinstance(row_repo, str) or not row_repo.strip():
         return False
     alias_map = aliases or {}
     alias_row = core._alias_repo(row_repo, alias_map)
@@ -112,9 +113,9 @@ def resolve_bindings(core, corr, corrections, matches, aliases=None):
             scopes.setdefault(key, set()).add(event_repo)
         if rehome_from is not None:
             has_rehome.add(key)
-            if not event_repo:
+            if not (isinstance(event_repo, str) and event_repo.strip()):
                 bad_to.add(key)
-            if not rehome_from:
+            if not (isinstance(rehome_from, str) and rehome_from.strip()):
                 bad_from.add(key)
             else:
                 froms.setdefault(key, set()).add(rehome_from)
@@ -140,9 +141,9 @@ def resolve_bindings(core, corr, corrections, matches, aliases=None):
                     and answer is not None and key not in mixed and fetch_ok.get(key)
                     and key not in bad_from and key not in bad_to
                     and len(row_routes) <= 1 and row_scopes and row_froms):
-                to_aliases = {core._alias_repo(s, alias_map) for s in row_scopes if s}
-                from_aliases = {core._alias_repo(f, alias_map) for f in row_froms if f}
-                if (all(row_scopes) and len(to_aliases) == 1 and len(from_aliases) == 1):
+                to_aliases = {core._alias_repo(s, alias_map) for s in row_scopes if isinstance(s, str) and s.strip()}
+                from_aliases = {core._alias_repo(f, alias_map) for f in row_froms if isinstance(f, str) and f.strip()}
+                if all(isinstance(s, str) and s.strip() for s in row_scopes) and len(to_aliases) == 1 and len(from_aliases) == 1:
                     to_repo = next(iter(sorted(row_scopes)))
                     from_repo = next(iter(sorted(row_froms)))
                     if can_rehome(core, corr, row, answer, to_repo, from_repo, alias_map):

@@ -532,3 +532,90 @@ class CrossProjectRehome(unittest.TestCase):
                     ledger_path=str(self.ledger), fetch_remotes=(REPO_B_REMOTE,), load_corrections=True,
                 )
                 self.assertEqual(bundle_b.snapshot.same_items, ())
+
+    def test_rehome_rejects_whitespace_only_event_repo(self):
+        row = self._misattributed_row()
+        d = correction.digest(row)
+        repo_b_fact = refs.resolve_ref(orch, REPO_B_REF, "repo-b", [REPO_B_REMOTE])
+        alias_map = {".": "repo-b"}
+        raw_assets = {"preferences": {"ledger": {"repo_aliases": alias_map}}}
+        alias_assets = self.root / "dot-alias.yaml"
+        alias_assets.write_text(
+            "preferences:\n  review:\n    max_rounds: 1\n  ledger:\n    repo_aliases:\n      '.': repo-b\n",
+            encoding="utf-8",
+        )
+        complete = {
+            "event": correction.EVENT,
+            "repo": "repo-b",
+            "rehome_from": "repo-a",
+            "row_digest": d,
+            "identity": repo_b_fact,
+            "ts": "2026-12-20T00:01:00+00:00",
+        }
+        for bad_repo in ("  ", " \t"):
+            ws_event = dict(complete, repo=bad_repo, ts="2026-12-20T00:00:00+00:00")
+            for name, corr_rows, use_alias in (
+                ("standalone_plain", [ws_event], False),
+                ("standalone_alias", [ws_event], True),
+                ("ws_before_complete", [ws_event, complete], True),
+                ("complete_before_ws", [complete, ws_event], True),
+            ):
+                with self.subTest(bad_repo=repr(bad_repo), case=name):
+                    aliases = alias_map if use_alias else {}
+                    stream = [row, *corr_rows]
+                    self._write_rows(stream)
+                    direct = correction.bindings(orch, list(enumerate(stream)), aliases=aliases)
+                    self.assertIsNone(direct.get(d))
+                    self.assertNotIn(d, direct.rehomes)
+                    loaded = correction.load_bindings(orch, str(self.ledger), aliases=aliases)
+                    self.assertIsNone(loaded.get(d))
+                    self.assertNotIn(d, loaded.rehomes)
+                    bundle_b = scope_io.project_ledger_scope(
+                        orch, raw_ref=REPO_B_REF, repo_name="repo-b", repo_dir=str(self.repo_b),
+                        ledger_path=str(self.ledger), fetch_remotes=(REPO_B_REMOTE,),
+                        raw_assets=raw_assets if use_alias else None, load_corrections=True,
+                    )
+                    self.assertEqual(bundle_b.snapshot.same_items, ())
+                    assets_path = alias_assets if use_alias else self.assets
+                    err = self._orch(
+                        "correct-identity", "--repo-dir", str(self.repo_b), "--ledger", str(self.ledger),
+                        "--assets", str(assets_path), "--digest", d, "--ref", REPO_B_REF, rc=1,
+                    )
+                    self.assertIn("conflicting correction", err)
+
+    def test_rehome_rejects_whitespace_in_stored_ref(self):
+        rehome_mod = orch._sibling_module("orch_identity_rehome")
+        repo_b_fact = refs.resolve_ref(orch, REPO_B_REF, "repo-b", [REPO_B_REMOTE])
+        key = ("pr", REPO_B_REMOTE, "1297")
+        for bad_ref in ("PR-1297\n", " PR-1297 "):
+            with self.subTest(ref=repr(bad_ref)):
+                row = self._misattributed_row(ref="PR-1297", run_id=f"ws-{len(bad_ref)}")
+                row["ref"] = bad_ref
+                d = correction.digest(row)
+                self.assertFalse(rehome_mod.is_external_unverified(orch, row))
+                self.assertFalse(rehome_mod.can_rehome(orch, correction, row, key, "repo-b", "repo-a", {}, fact=repo_b_fact))
+                self._write_rows([row])
+                before = self.ledger.read_bytes()
+                self._correct(self.repo_b, "--digest", d, "--ref", REPO_B_REF, "--dry-run", rc=1)
+                self._correct(self.repo_b, "--digest", d, "--ref", REPO_B_REF, rc=1)
+                self.assertEqual(self.ledger.read_bytes(), before)
+                forged = {
+                    "event": correction.EVENT,
+                    "repo": "repo-b",
+                    "rehome_from": "repo-a",
+                    "row_digest": d,
+                    "identity": repo_b_fact,
+                    "ts": "2026-12-20T00:00:00+00:00",
+                }
+                self._write_rows([row, forged])
+                bound = correction.bindings(orch, list(enumerate([row, forged])))
+                self.assertIsNone(bound.get(d))
+                self.assertNotIn(d, bound.rehomes)
+                loaded = correction.load_bindings(orch, str(self.ledger))
+                self.assertIsNone(loaded.get(d))
+                self.assertNotIn(d, loaded.rehomes)
+                bundle_b = scope_io.project_ledger_scope(
+                    orch, raw_ref=REPO_B_REF, repo_name="repo-b", repo_dir=str(self.repo_b),
+                    ledger_path=str(self.ledger), fetch_remotes=(REPO_B_REMOTE,), load_corrections=True,
+                )
+                self.assertEqual(bundle_b.snapshot.same_items, ())
