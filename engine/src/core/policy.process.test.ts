@@ -42,6 +42,7 @@ function python(repos: string[], assets: string): unknown[] {
     encoding: "utf8",
     env: { ...process.env, PYTHONIOENCODING: "utf-8", AGENT_ORCHESTRATION_ASSETS: assets },
     input: JSON.stringify(repos),
+    maxBuffer: 64 * 1024 * 1024,
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout) as unknown[];
@@ -59,6 +60,7 @@ const reader = (repo: string) => (file: PolicyFile) => {
   return readFileSync(path);
 };
 
+const run = " ".repeat(1_000_000);
 const agents = (section: string) => `# Repo\n\nIntro.\n\n${section}\n## Next\n- Unknown: ignored\n`;
 const fixtures: Record<string, Record<string, string | Uint8Array>> = {
   empty: {},
@@ -156,6 +158,10 @@ const fixtures: Record<string, Record<string, string | Uint8Array>> = {
   },
   "bullet-colon-shapes": {
     ".agents/orchestration.md": "-   : blank key\n- \t Review : spaced\n-  \t\n- PR:\tx:y\n",
+  },
+  // #1438 cases 1-3: 1M-space interior runs in a value, in prose and in a key.
+  "interior-whitespace-runs": {
+    ".agents/orchestration.md": `- PR: a${run}b\na${run}b\n- P${run}R: x\n`,
   },
 };
 // Python fails these on typed checks that loadPolicy does not run.

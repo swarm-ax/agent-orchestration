@@ -180,7 +180,13 @@ export function parsePolicyLines(lines: readonly string[], full = false): Policy
     seenBullet: false,
     riskDiagnostics: [],
   };
-  for (const line of policyText(lines)) parseLine(state, line, full);
+  // Callers pass splitlines() output; an element with a line break is split the same way so
+  // the line regexes never see one (an empty element stays a blank line).
+  const split = lines.flatMap((line) => {
+    const parts = splitLines(line);
+    return parts.length === 0 ? [""] : parts;
+  });
+  for (const line of policyText(split)) parseLine(state, line, full);
   if (
     state.riskDiagnostics.length > 0 &&
     (state.fields.has("Retro lanes") || state.invalidFields.has("Retro lanes"))
