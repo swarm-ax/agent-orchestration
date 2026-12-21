@@ -181,8 +181,9 @@ class OperatorTurn(_OrchCliFixture):
         token, _ = self.acquire()
         out = self.turn("verify", "--token", "WRONG", *self.holder(), want=1)
         self.assertIn("pass either --token or --token-file, not both", out)
-        self.turn("verify", "--token", token, "--token-file", str(self.tokens), want=1)
-        self.assertIn("verified: True", self.turn("verify", "--token", token))
+        # A token_urlsafe token can start with "-"; the = form keeps argparse from reading it as an option.
+        self.turn("verify", f"--token={token}", "--token-file", str(self.tokens), want=1)
+        self.assertIn("verified: True", self.turn("verify", f"--token={token}"))
 
     def test_corrupt_lease_fields_fail_closed(self):
         self.acquire()
