@@ -55,8 +55,9 @@ export async function runDoctor(args: string[], io?: DoctorIo): Promise<number> 
   }
   for (const entry of found) {
     if (!record(entry)) continue;
+    const field = (value: unknown): string => JSON.stringify(String(value));
     live.write(
-      `${String(entry.service)} pid=${String(entry.pid)} owner=${String(entry.ownerWorktree)} action=${String(entry.recommendedAction)}\n`,
+      `${field(entry.service)} pid=${field(entry.pid)} owner=${field(entry.ownerWorktree)} action=${field(entry.recommendedAction)}\n`,
     );
   }
   return 0;

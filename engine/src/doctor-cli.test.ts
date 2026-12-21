@@ -34,7 +34,7 @@ await test("the text form prints one line per service", async () => {
     JSON.stringify({ jsonrpc: "2.0", id: 1, result: { services: [entry] } }),
   );
   assert.equal(await runDoctor([], io), 0);
-  assert.equal(seen.out.join(""), "daemon pid=7 owner=/w action=reuse\n");
+  assert.equal(seen.out.join(""), '"daemon" pid="7" owner="/w" action="reuse"\n');
 });
 
 await test("a missing or damaged daemon reply exits 1 with the next action", async () => {
@@ -49,4 +49,15 @@ await test("an unknown argument exits 2 before asking the daemon", async () => {
   const { io, seen } = rig(undefined);
   assert.equal(await runDoctor(["--fix"], io), 2);
   assert.deepEqual(seen.request, []);
+});
+
+await test("control characters in a service field cannot forge or erase output lines", async () => {
+  const hostile = { ...entry, ownerWorktree: "/w\nfake pid=1 action=reuse\u001b[2J" };
+  const { io, seen } = rig(
+    JSON.stringify({ jsonrpc: "2.0", id: 1, result: { services: [hostile] } }),
+  );
+  assert.equal(await runDoctor([], io), 0);
+  const text = seen.out.join("");
+  assert.equal(text.split("\n").length, 2);
+  assert.ok(!text.includes("\u001b"));
 });
