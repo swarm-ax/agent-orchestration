@@ -459,7 +459,7 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
             if inherited_findings or blocked:
                 verified = [row for n, row in enumerate(classified, 1) if n not in rebase_errors]
                 return _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited_findings, cap_recovery,
-                                             (core._opt_str(a, "base"), head), verified)
+                                             (core._opt_str(a, "base"), head), verified, policy.options)
     except (OSError, UnicodeError):
         return gate.hold("review-ledger", "hold landing; restore access to the review ledger")
     except ValueError as exc:
@@ -484,7 +484,7 @@ def _landing_review_evidence(core, a, preflight: _LandingInputs, policy: _Landin
     )
 
 
-def _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited, cap_recovery, current, verified):
+def _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited, cap_recovery, current, verified, options=None):
     inherited_ids = {id(row) for row in inherited}
     lines = [f"review findings: {core._shown(row.get('run_id') or 'unrecorded', 100)} "
              f"on {row['base']}..{row['head']}" for row in inherited]
@@ -509,14 +509,15 @@ def _hold_review_findings(core, a, repo_dir, repo, ref, gate, blocked, inherited
         if commands:
             action += "; record with " + "; then ".join(commands)
     else:
-        commands = recovery(core, a, repo_dir, repo, ref, inherited, current=current, verified=verified)
+        commands = recovery(core, a, repo_dir, repo, ref, inherited, current=current, verified=verified, options=options)
         dirty = next((row.get("_landing_target") for row in inherited if row.get("dirty") is not False), None)
         lead = (f"hold landing; review the committed range {dirty[0]}..{dirty[1]}; current evidence is from a dirty tree; record with "
-                if dirty else "hold landing; verify the listed fixes and record each review with ")
+                if dirty else "hold landing; " if any(getattr(cmd, "steps", ()) for cmd in commands)
+                else "hold landing; verify the listed fixes and record each review with ")
         action = lead + "; then ".join(commands) if commands else fallback
     if commands and (core._opt_bool(a, "plan") or core._preference(gate.assets, "review.chain_plan") == "advisory"):
         planner = core._sibling_module("orch_review_plan")
-        planner.review_advisory(core, gate, a, planner.Advice(action, *commands))
+        planner.review_advisory(core, gate, a, planner.Advice(action, *(s for c in commands for s in getattr(c, "steps", (c,)))))
     return gate.hold("review-findings", action)
 
 

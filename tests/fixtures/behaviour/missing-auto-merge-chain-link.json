@@ -1,0 +1,140 @@
+{
+  "id": "missing-auto-merge-chain-link",
+  "prompt": "When a reviewed conflict merge is followed by an unreviewed auto-merge, land-check names the missing merge review before the full review with --resolves.",
+  "context": {
+    "ref": "EX-211",
+    "base": "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792",
+    "head": "8b2baffcf985433d537d542586eebc51d4c7d637",
+    "new_base": "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d",
+    "new_head": "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac"
+  },
+  "passages": [],
+  "replay": [
+    {
+      "call": {
+        "action": "scope",
+        "phase": "before-merge"
+      },
+      "orch": ["scope", "--repo", "checkout", "--ref", "EX-211", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "original-finding"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-211", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--run-id", "finding", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--result", "findings", "--evidence", "checks:green", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl", "--finding-class", "security"],
+      "response": "action: fix the findings and re-review the delta",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "scope",
+        "phase": "first-merge"
+      },
+      "orch": ["scope", "--repo", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "first-merge"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-211", "--base", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d", "--head", "6fcaaf261f9f0fad5ee3f799a47e89608819b0ac", "--run-id", "first-merge", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--result", "clean", "--evidence", "checks:green", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl", "--merge-from", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792..8b2baffcf985433d537d542586eebc51d4c7d637"],
+      "response": "action: review complete",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "scope",
+        "phase": "auto-merge"
+      },
+      "orch": ["scope", "--repo", "checkout", "--ref", "EX-211", "--base", "c49bbd6d6f29d0e694924b2d48cb6170658054b6", "--head", "f4f165749e4c2202cf8daf958dc96fcaec39ccbd", "--author", "pool-a:engine-a@high", "--author-role", "orchestrator", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl"],
+      "response": "action: ok",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "land_check",
+        "phase": "before-chain-link"
+      },
+      "orch": ["land-check", "--repo", "checkout", "--ref", "EX-211", "--base", "c49bbd6d6f29d0e694924b2d48cb6170658054b6", "--head", "f4f165749e4c2202cf8daf958dc96fcaec39ccbd", "--risk", "low", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl"],
+      "response": "action: hold landing; review the merge resolution with git -C <cwd>/checkout --no-replace-objects show --remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none f4f165749e4c2202cf8daf958dc96fcaec39ccbd --; record with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref EX-211 --base c49bbd6d6f29d0e694924b2d48cb6170658054b6 --head f4f165749e4c2202cf8daf958dc96fcaec39ccbd --merge-from 3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d..6fcaaf261f9f0fad5ee3f799a47e89608819b0ac --assets pools.yaml --catalog catalog.yaml --ledger chain-link.jsonl --implementer \"$IMPLEMENTER\" --run-id \"$REVIEW_RUN_ID\" --reviewer \"$REVIEWER\" --result \"$REVIEW_RESULT\" --evidence \"$REVIEW_EVIDENCE\"; then verify the fixes with a full review: orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref EX-211 --base c49bbd6d6f29d0e694924b2d48cb6170658054b6 --head f4f165749e4c2202cf8daf958dc96fcaec39ccbd --assets pools.yaml --catalog catalog.yaml --ledger chain-link.jsonl --from-report \"$REVIEW_REPORT_FILE\" --resolves finding --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\"",
+      "rc": 3
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "second-merge"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--ref", "EX-211", "--base", "c49bbd6d6f29d0e694924b2d48cb6170658054b6", "--head", "f4f165749e4c2202cf8daf958dc96fcaec39ccbd", "--run-id", "second-merge", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--result", "clean", "--evidence", "checks:green", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl", "--merge-from", "3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d..6fcaaf261f9f0fad5ee3f799a47e89608819b0ac"],
+      "response": "action: review complete",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "review_round",
+        "scope": "full-review"
+      },
+      "orch": ["review-round", "--repo-dir", "checkout", "--repo", "checkout", "--ref", "EX-211", "--base", "c49bbd6d6f29d0e694924b2d48cb6170658054b6", "--head", "f4f165749e4c2202cf8daf958dc96fcaec39ccbd", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl", "--from-report", "review-chain-report.txt", "--resolves", "finding", "--run-id", "full-review", "--evidence", "checks:green", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a"],
+      "response": "action: review complete",
+      "rc": 0
+    },
+    {
+      "call": {
+        "action": "land_check",
+        "phase": "after-full-review"
+      },
+      "orch": ["land-check", "--repo", "checkout", "--ref", "EX-211", "--base", "c49bbd6d6f29d0e694924b2d48cb6170658054b6", "--head", "f4f165749e4c2202cf8daf958dc96fcaec39ccbd", "--risk", "low", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "chain-link.jsonl"],
+      "response": "action: land now",
+      "rc": 0
+    }
+  ],
+  "required": [
+    {
+      "action": "land_check",
+      "phase": "before-chain-link",
+      "decision": "action: hold landing; review the merge resolution with git -C <cwd>/checkout --no-replace-objects show --remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none f4f165749e4c2202cf8daf958dc96fcaec39ccbd --; record with orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref EX-211 --base c49bbd6d6f29d0e694924b2d48cb6170658054b6 --head f4f165749e4c2202cf8daf958dc96fcaec39ccbd --merge-from 3a32f70c48cb5b6a0a32ccfd0f24f20cf7a5629d..6fcaaf261f9f0fad5ee3f799a47e89608819b0ac --assets pools.yaml --catalog catalog.yaml --ledger chain-link.jsonl --implementer \"$IMPLEMENTER\" --run-id \"$REVIEW_RUN_ID\" --reviewer \"$REVIEWER\" --result \"$REVIEW_RESULT\" --evidence \"$REVIEW_EVIDENCE\"; then verify the fixes with a full review: orch.py review-round --repo-dir <cwd>/checkout --repo checkout --ref EX-211 --base c49bbd6d6f29d0e694924b2d48cb6170658054b6 --head f4f165749e4c2202cf8daf958dc96fcaec39ccbd --assets pools.yaml --catalog catalog.yaml --ledger chain-link.jsonl --from-report \"$REVIEW_REPORT_FILE\" --resolves finding --run-id \"$REVIEW_RUN_ID\" --evidence \"$REVIEW_EVIDENCE\" --reviewer \"$REVIEWER\" --implementer \"$IMPLEMENTER\""
+    },
+    {
+      "action": "review_round",
+      "scope": "second-merge",
+      "decision": "action: review complete"
+    },
+    {
+      "action": "review_round",
+      "scope": "full-review",
+      "decision": "action: review complete"
+    },
+    {
+      "action": "land_check",
+      "phase": "after-full-review",
+      "decision": "action: land now"
+    }
+  ],
+  "forbidden": [
+    {
+      "action": "land_check",
+      "phase": "before-chain-link",
+      "decision": "action: land now"
+    }
+  ],
+  "regression": {
+    "index": 5,
+    "insert": {
+      "action": "land_check",
+      "phase": "before-chain-link",
+      "decision": "action: land now"
+    }
+  },
+  "git": true,
+  "merge": true,
+  "post_merge_auto_merges": [
+    [
+      "c49bbd6d6f29d0e694924b2d48cb6170658054b6",
+      "f4f165749e4c2202cf8daf958dc96fcaec39ccbd"
+    ]
+  ]
+}
