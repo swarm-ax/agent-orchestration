@@ -21,7 +21,8 @@ function boundedFetch(fetchImpl: typeof fetch, ms: number): typeof fetch {
   return (input, init) => {
     const abort = new AbortController();
     setTimeout(() => abort.abort(new Error(`Forge request timed out after ${ms} ms`)), ms).unref();
-    return fetchImpl(input, { ...init, signal: abort.signal });
+    const signal = init?.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
+    return fetchImpl(input, { ...init, signal });
   };
 }
 

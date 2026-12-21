@@ -29,6 +29,7 @@ export class CapacityLedger {
   readonly #limits = new Map<string, number>();
   // repo -> agent -> last retry; insertion order is the queue order.
   readonly #waiters = new Map<string, Map<string, number>>();
+  readonly #counted = new WeakSet<object>();
   #seq = 0;
 
   constructor(config: FleetConfig["capacity"]) {
@@ -39,8 +40,11 @@ export class CapacityLedger {
     return this.#limits.get(repo) ?? this.#config.perRepo;
   }
 
-  observe(repo: string, contended: boolean): number {
+  /** Adjusts once per `source` (a forge answer or error shared by coalesced calls). */
+  observe(repo: string, contended: boolean, source?: object): number {
     const current = this.limit(repo);
+    if (source !== undefined && this.#counted.has(source)) return current;
+    if (source !== undefined) this.#counted.add(source);
     const next = contended
       ? Math.max(1, Math.floor(current / 2))
       : Math.min(this.#config.perRepo, current + 1);

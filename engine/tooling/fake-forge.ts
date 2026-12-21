@@ -9,6 +9,8 @@ export type FakeForgeOptions = {
   /** Requests arriving above this many in flight get the secondary rate limit. */
   readonly maxInFlight?: number;
   readonly state?: (repo: string, number: number) => State | null;
+  /** Seconds in the retry-after header of a limited answer (default 60). */
+  readonly retryAfterS?: number;
 };
 
 function parseQuery(body: unknown): { repo: string; numbers: number[] } {
@@ -31,7 +33,7 @@ export class FakeForge {
   limited = 0;
   inFlight = 0;
   peakInFlight = 0;
-  /** BUSY: every request answers 429 with retry-after 60. */
+  /** BUSY: every request answers 429 with retry-after (60 s by default). */
   busy = false;
   readonly erroring = new Set<string>();
   readonly authorization: (string | null)[] = [];
@@ -44,7 +46,12 @@ export class FakeForge {
   readonly fetch: typeof fetch = async (_url, init) => {
     this.calls++;
     this.authorization.push(new Headers(init?.headers).get("authorization"));
-    const { maxInFlight = Infinity, latencyMs, state = () => "OPEN" } = this.#options;
+    const {
+      maxInFlight = Infinity,
+      latencyMs,
+      state = () => "OPEN",
+      retryAfterS = 60,
+    } = this.#options;
     const limited = this.busy || this.inFlight >= maxInFlight;
     this.inFlight++;
     this.peakInFlight = Math.max(this.peakInFlight, this.inFlight);
@@ -52,7 +59,9 @@ export class FakeForge {
       await new Promise((resolve) => setTimeout(resolve, latencyMs));
       if (limited) {
         this.limited++;
-        return json({ message: "secondary rate limit" }, 429, { "retry-after": "60" });
+        return json({ message: "secondary rate limit" }, 429, {
+          "retry-after": String(retryAfterS),
+        });
       }
       const { repo, numbers } = parseQuery(init?.body);
       if (this.erroring.has(repo)) return json({ errors: [{ message: "Could not resolve" }] });
