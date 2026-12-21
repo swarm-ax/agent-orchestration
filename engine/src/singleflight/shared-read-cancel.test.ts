@@ -6,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 
 import { FakeForge, virtualTime } from "../../tooling/fake-forge.ts";
 import { BatchObserver, BurstShaper, buildBatchGraphqlDocument, ForgeClient } from "./entry.ts";
+import { Singleflight } from "./singleflight.ts";
 
 const okBody = '{"data":{"ok":1}}';
 const prBody = JSON.stringify({
@@ -190,6 +191,21 @@ void test("C10: leaving after the read resolved changes nothing", async (t) => {
   await ticks();
   assert.equal(outcome.status, "ok");
   assert.equal(listeners(controller.signal), 0);
+});
+
+void test("C13: an abandoned read that settles late never fills the TTL cache", async () => {
+  // R5-1: TTL 30 s; the first read is forgotten, a retry is pending, then the first one settles.
+  const flights = new Singleflight<string>({ freshTtlMs: 30_000 });
+  let settleOld = (_value: string) => {};
+  const old = flights.run("k", () => new Promise<string>((settle) => (settleOld = settle)));
+  await ticks();
+  flights.forget("k", old);
+  const retry = watch(flights.run("k", () => new Promise<string>(() => {})));
+  settleOld("old");
+  assert.equal(await old, "old");
+  const third = watch(flights.run("k", () => "unexpected"));
+  await ticks();
+  assert.deepEqual([retry.status, third.status], ["pending", "pending"], "joins the retry");
 });
 
 void test("C11: a pre-aborted signal rejects at once and starts nothing", async (t) => {

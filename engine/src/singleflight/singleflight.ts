@@ -65,6 +65,7 @@ export class Singleflight<T> {
     const pending = Promise.resolve()
       .then(load)
       .then((value) => {
+        if (this.#inflight.get(key) !== pending) return value; // forgotten: never cache it (R5-1)
         if (this.#maxEntries > 0 && (this.#freshTtlMs > 0 || this.#staleTtlMs > 0)) {
           this.#cache.delete(key);
           this.#cache.set(key, { value, storedAt: this.#nowMs() });
