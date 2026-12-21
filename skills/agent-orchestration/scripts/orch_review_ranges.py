@@ -106,16 +106,43 @@ def _merge_source_reviews(core, repo_dir, old, earlier, old_reviews, prefix_head
                                                       record_delta=record_delta, evidence=evidence)
 
 
-def _verified_merge_fixes(core, qualifying, earlier, qualify_fix, options):
-    """Check full coverage against the original author when a different author fixed the findings."""
-    full = {row["run_id"]: row for _, row in earlier
-            if isinstance(row.get("run_id"), str) and row.get("result") == "findings" and not row.get("_implementer_run")
-            and not row.get("delta_from") and not core._has_range_diff(row)}
-    return {id(fix) for n, fix in qualifying if fix.get("delta_from")
-            and core._review_rounds._resolution_source_ready(core, fix, n, options)
-            for run in fix.get("resolves", ()) if (prior := full.get(run))
-            and (prior.get("base"), prior.get("head")) == (fix["base"], fix["delta_from"])
-            and qualify_fix(prior, [prior])}
+def _verified_merge_fixes(core, repo_dir, qualifying, earlier, qualify_fix, options):
+    """Check full coverage through delta chains and equivalent patches when authors differ."""
+    if not qualifying or not any(fix.get("delta_from") for _, fix in qualifying):
+        return set()
+    deltas = core._review_deltas
+    rounds = core._review_rounds
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, qualifying[0][1]["ref"])
+    covered_ranges, targets, verified_fixes = set(), {}, set()
+    for n, row in earlier:
+        if row.get("_implementer_run") or "unexecuted" in row or core._has_range_diff(row):
+            continue
+        examined = row.get("base"), row.get("head")
+        delta = row.get("delta_from")
+        if delta:
+            predecessor = row["base"], delta
+            if (predecessor not in covered_ranges
+                    and not any(observation.preserves(seen, predecessor) for seen in covered_ranges)):
+                continue
+            if not qualify_fix(row, [row], verified_fixes={id(row)}):
+                continue
+            if rounds._resolution_source_ready(core, row, n, options):
+                history = [prior for m, prior in earlier if m < n]
+                covered, _ = deltas._delta_coverage(core, repo_dir, history, history, row["base"], delta, row["head"])
+                if any(
+                    (target := targets.get(run))
+                    and not rounds._resolution_issue(core, row, target[1], target[0], options)
+                    and ((source := (target[1]["base"], target[1]["head"])) == examined
+                         or source in covered or observation.preserves(source, examined))
+                    for run in row.get("resolves", ())
+                ):
+                    verified_fixes.add(id(row))
+            covered_ranges.add(examined)
+        elif qualify_fix(row, [row]):
+            covered_ranges.add(examined)
+        if rounds._resolution_target(core, row):
+            targets[row["run_id"]] = (n, row)
+    return verified_fixes
 
 
 def _missing_source_review(core, command_args, repo_dir, old, options, *, merge=False):
@@ -174,7 +201,7 @@ def _range_diff_prerequisites(core, old, current, earlier, repo_dir, catalog, au
         ready = [(n, row) for n, row in unresolved if (row["base"], row["head"]) == old]
     qualifying = [(n, prior) for n, prior in ready if core._runs.key(prior.get("run_id")) not in implementer_runs]
     same_family = allow_same_family is None or allow_same_family(old_family)
-    fixes = _verified_merge_fixes(core, qualifying, earlier, qualify_fix, options) if merge else ()
+    fixes = _verified_merge_fixes(core, repo_dir, qualifying, earlier, qualify_fix, options) if merge else ()
     if not core._qualifying_review([prior for _, prior in earlier], [row for _, row in qualifying], catalog, old_author, old_family,
                                    verified_fixes=fixes,
                                    same_family_range=reviewed if same_family else None, verified_transitions=True):

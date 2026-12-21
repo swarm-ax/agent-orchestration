@@ -200,7 +200,7 @@ class _DeltaEvidence:
 
 
 def _contained_fix_qualifier(core, catalog, author_for, allow_same_family, author_runs=(), *, required=True):
-    def qualifies(row, reviewed, *, enclosing=None):
+    def qualifies(row, reviewed, *, enclosing=None, verified_fixes=()):
         if core._runs.key(row.get("run_id")) in author_runs:
             return False
         examined = row["base"], row["head"]
@@ -220,6 +220,7 @@ def _contained_fix_qualifier(core, catalog, author_for, allow_same_family, autho
             return False
         return core._qualifying_review(
             reviewed, (row,), models, author, family, verified_transitions=True,
+            verified_fixes=verified_fixes,
             same_family_range=examined if allow_same_family is None or allow_same_family(family) else None,
         )
 

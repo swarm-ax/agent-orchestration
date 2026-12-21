@@ -85,3 +85,202 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
         self.assertIn("hold landing", self.land(risk="low", rc=3))
         self.record("clean", fixed, *resolves)
         self.assertIn("action: land now", self.land(risk="low"))
+
+    def test_merge_resolves_regression_and_design_gap(self):
+        self.scope()
+        old = self.head
+        (self.checkout / "index.txt").write_text("fix regression or design gap\n")
+        self.git("commit", "-qam", "fix")
+        fixed = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=fixed)
+        scopes = self.ledger.read_text()
+        options = json.dumps({"block_followups_before_cap": False})
+        self.advance_policy(f"- Repo-name: example\n- Review-options: {options}\n", base=base)
+        for target in ("regression", "design-gap"):
+            with self.subTest(target=target, mode="clean"):
+                self.ledger.write_text(scopes)
+                self.record("finding", old, result=target)
+                self.record("fix", fixed, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                            "--delta-from", old, "--resolves", "finding", result="clean", reviewer=None)
+                self.record("resolution", merge, "--merge-from", f"{self.base}..{fixed}", base=base)
+            with self.subTest(target=target, mode="follow-up-rejected"):
+                self.ledger.write_text(scopes)
+                self.record("finding", old, result=target)
+                self.record("fix", fixed, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                            "--delta-from", old, "--finding-class", "follow-up", "--resolves", "finding",
+                            result="findings", reviewer=None, rc=1)
+                self.record("fix", fixed, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                            "--delta-from", old, "--finding-class", "follow-up", result="findings", reviewer=None)
+                rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+                next(row for row in rows if row.get("run_id") == "fix")["resolves"] = ["finding"]
+                self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                output = self.record("resolution", merge, "--merge-from", f"{self.base}..{fixed}", base=base, rc=1)
+                self.assertIn(f"--base {self.base} --head {fixed}", output)
+
+    def test_merge_resolves_delta_chain(self):
+        self.scope()
+        h1 = self.head
+        (self.checkout / "index.txt").write_text("step two\n")
+        self.git("commit", "-qam", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        (self.checkout / "index.txt").write_text("step three\n")
+        self.git("commit", "-qam", "step three")
+        h3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=h3)
+        scopes = self.ledger.read_text()
+        options = json.dumps({"block_followups_before_cap": False})
+        self.advance_policy(f"- Repo-name: example\n- Review-options: {options}\n", base=base)
+        for case, r1_result, r1_class, r2_class, r3_result, r3_class in (
+            ("clean-after-blocking-chain", "findings", "security", "security", "clean", None),
+            ("followup-after-blocking-chain", "findings", "security", "security", "findings", "follow-up"),
+            ("clean-after-followup-chain", "findings", "security", "follow-up", "clean", None),
+            ("clean-regression-chain", "regression", None, "follow-up", "clean", None),
+            ("clean-design-gap-chain", "design-gap", None, "follow-up", "clean", None),
+        ):
+            with self.subTest(case=case):
+                self.ledger.write_text(scopes)
+                r1_args = ("--finding-class", r1_class) if r1_class else ()
+                self.record("r1", h1, *r1_args, result=r1_result)
+                self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                            "--delta-from", h1, "--finding-class", r2_class, result="findings", reviewer=None)
+                resolves = ("--resolves", "r1", "--resolves", "r2") if r2_class == "security" else ("--resolves", "r1",)
+                r3_args = ("--finding-class", r3_class) if r3_class else ()
+                self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                            "--delta-from", h2, *resolves, *r3_args, result=r3_result, reviewer=None)
+                self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base)
+
+    def test_merge_resolves_delta_chain_same_author_prefix(self):
+        self.scope()
+        h1 = self.head
+        (self.checkout / "index.txt").write_text("step two\n")
+        self.git("commit", "-qam", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        (self.checkout / "index.txt").write_text("step three\n")
+        self.git("commit", "-qam", "step three")
+        h3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=h3)
+        options = json.dumps({"block_followups_before_cap": False})
+        self.advance_policy(f"- Repo-name: example\n- Review-options: {options}\n", base=base)
+        self.record("r1", h1, "--finding-class", "security", result="findings")
+        self.record("r2", h2, "--delta-from", h1, "--finding-class", "follow-up", result="findings")
+        self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", h2, "--resolves", "r1", result="clean", reviewer=None)
+        self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base)
+
+    def test_merge_fails_closed_on_invalid_chain(self):
+        self.scope()
+        h1 = self.head
+        (self.checkout / "index.txt").write_text("step two\n")
+        self.git("commit", "-qam", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        (self.checkout / "index.txt").write_text("step three\n")
+        self.git("commit", "-qam", "step three")
+        h3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=h3)
+        scopes = self.ledger.read_text()
+        options = json.dumps({"block_followups_before_cap": False})
+        self.advance_policy(f"- Repo-name: example\n- Review-options: {options}\n", base=base)
+
+        with self.subTest(case="unverified-root"):
+            self.ledger.write_text(scopes)
+            self.record("r1", h1, "--finding-class", "security", result="findings")
+            self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--finding-class", "security", result="findings", reviewer=None)
+            self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, "--resolves", "r2", result="clean", reviewer=None)
+            rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+            rows = [row for row in rows if row.get("run_id") != "r1"]
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
+
+        with self.subTest(case="unqualified-intermediate-delta"):
+            self.ledger.write_text(scopes)
+            self.record("r1", h1, "--finding-class", "security", result="findings")
+            self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--finding-class", "follow-up", result="findings", reviewer=None)
+            self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, "--resolves", "r1", result="clean", reviewer=None)
+            rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+            next(row for row in rows if row.get("run_id") == "r2")["role"] = "implementer"
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
+
+        with self.subTest(case="unrelated-target-injected"):
+            self.ledger.write_text(scopes)
+            self.git("checkout", "-q", "--detach", self.base)
+            (self.checkout / "other.txt").write_text("unrelated branch\n")
+            self.git("add", "other.txt")
+            self.git("commit", "-qm", "unrelated")
+            other = self.git("rev-parse", "HEAD")
+            self.git("checkout", "-q", "--detach", merge)
+            self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                     "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+            self.record("unrelated", other, "--finding-class", "security", result="findings")
+            self.record("r1", h1, "--finding-class", "follow-up", result="findings")
+            self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--finding-class", "follow-up", result="findings", reviewer=None)
+            self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, result="clean", reviewer=None)
+            rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+            rows = [row for row in rows if row.get("run_id") != "r1"]
+            next(row for row in rows if row.get("run_id") == "r3")["resolves"] = ["unrelated"]
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
+
+        with self.subTest(case="unresolved-blocking-finding"):
+            self.ledger.write_text(scopes)
+            self.record("r1", h1, "--finding-class", "security", result="findings")
+            self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--finding-class", "security", result="findings", reviewer=None)
+            self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, "--resolves", "r2", result="clean", reviewer=None)
+            self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
+
+        with self.subTest(case="disqualified-intermediate-reviewer"):
+            self.ledger.write_text(scopes)
+            self.record("r1", h1, "--finding-class", "security", result="findings")
+            self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--finding-class", "follow-up", result="findings", reviewer=None)
+            self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, "--resolves", "r1", result="clean", reviewer=None)
+            rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+            r2 = next(row for row in rows if row.get("run_id") == "r2")
+            r2["model"] = "engine-b"
+            r2["relation"] = "cross-family"
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
+
+        with self.subTest(case="non-equivalent-target-with-valid-root"):
+            self.ledger.write_text(scopes)
+            self.git("checkout", "-q", "--detach", self.base)
+            (self.checkout / "other2.txt").write_text("unrelated branch two\n")
+            self.git("add", "other2.txt")
+            self.git("commit", "-qm", "unrelated two")
+            other = self.git("rev-parse", "HEAD")
+            self.git("checkout", "-q", "--detach", merge)
+            self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                     "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+            self.record("unrelated", other, "--finding-class", "security", result="findings")
+            self.record("r1", h1, "--finding-class", "follow-up", result="findings")
+            self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--finding-class", "follow-up", result="findings", reviewer=None)
+            self.record("r3", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, result="clean", reviewer=None)
+            rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+            next(row for row in rows if row.get("run_id") == "r3")["resolves"] = ["unrelated"]
+            self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
