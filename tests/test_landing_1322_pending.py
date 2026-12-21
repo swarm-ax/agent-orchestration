@@ -255,7 +255,11 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
             '        ' + needle
         )
         self.assertIn(needle, text)
-        gh.write_text(text.replace(needle, patch, 1))
+        text = text.replace(needle, patch, 1)
+        closed_needle = 'state="closed" if merged else "open"'
+        self.assertIn(closed_needle, text)
+        text = text.replace(closed_needle, 'state="closed" if (merged or state.get("status", {}).get("closed")) else "open"', 1)
+        gh.write_text(text)
 
     def test_r2_f1_receipt_preserves_admitted_marker_from_single_call(self):
         self.install_github_double()
@@ -317,58 +321,112 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
                     self.assertEqual(self._marker_states(), ["pending"])
                     self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
 
-    def test_r2_f3_pending_receipt_reconciles_already_merged_pr(self):
+    def _seed_pending_receipt(self, receipt_path=None):
         dup_body = '{"data":null,"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}}}'
-        self.install_github_double()
+        target_receipt = receipt_path or self.receipt
         self._clear_attempt_markers()
-        self.receipt.unlink(missing_ok=True)
+        target_receipt.unlink(missing_ok=True)
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
         self.set_forge(
-            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            base=self.base, pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
             enqueue_stdout=dup_body, enqueue_stderr="", enqueue_rc=0,
         )
-        self.github_gate("--write-receipt", str(self.receipt))
-        out1 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.github_gate("--write-receipt", str(target_receipt))
+        out1 = self.github_gate("--receipt", str(target_receipt), "--operation", "merge", rc=3)
         self.assertIn("queue outcome unknown", out1)
         self.assertEqual(self._marker_states(), ["pending"])
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+        return target_receipt
 
-        merged_status = {
-            **_status_payload(self.head),
-            "merged": True,
-            "closed": True,
-            "mergeCommit": {"oid": self.base},
-        }
-        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=merged_status)
-        out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=0)
-        self.assertIn("action: merged;", out2)
-        self.assertNotIn("PR is closed", out2)
-        self.assertEqual(self._marker_states(), [])
-        self.assertEqual(json.loads(self.receipt.read_text())["decision"], "queued")
-        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+    def test_r2_f3_pending_receipt_reconciles_two_parent_and_squash_merges(self):
+        self.install_github_double()
+        self._enable_status_unavailable_in_double()
+        tree = self.git("rev-parse", f"{self.head}^{{tree}}")
+        merge_sha = self.git("commit-tree", tree, "-p", self.base, "-p", self.head, "-m", "merge PR #7")
+        squash_sha = self.git("commit-tree", tree, "-p", self.base, "-m", "squash PR #7")
 
-        out_status = self.github_gate("--receipt", str(self.receipt), "--status", rc=0)
-        self.assertIn(f"merged at {self.base}", out_status)
+        for label, commit_sha, rest_base in (
+            ("two_parent_rest_M", merge_sha, merge_sha),
+            ("two_parent_rest_B", merge_sha, self.base),
+            ("squash_rest_S", squash_sha, squash_sha),
+        ):
+            with self.subTest(label=label):
+                self._seed_pending_receipt()
+                merged_status = {
+                    **_status_payload(self.head),
+                    "merged": True,
+                    "closed": True,
+                    "mergeCommit": {"oid": commit_sha},
+                }
+                self.set_forge(base=rest_base, pr_base=rest_base, queue={"id": "Q"}, status=merged_status)
+                self.git("update-ref", "refs/remotes/origin/main", commit_sha)
+                out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=0)
+                self.assertIn("action: merged", out2)
+                self.assertIn(commit_sha, out2)
+                self.assertNotIn("PR is closed", out2)
+                self.assertNotIn("head already in target", out2)
+                self.assertEqual(self._marker_states(), [])
+                saved = json.loads(self.receipt.read_text())
+                self.assertEqual(saved["decision"], "queued")
+                self.assertEqual(saved.get("merge_commit"), commit_sha)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+                out_status = self.github_gate("--receipt", str(self.receipt), "--status", rc=0)
+                self.assertIn(f"merged at {commit_sha}", out_status)
 
-        # Negative control: closed + merged for a different head must NOT reconcile or clear pending marker.
+        controls = (
+            ("closed_unmerged", {**_status_payload(self.head), "merged": False, "closed": True}, False),
+            ("wrong_head", {**_status_payload(self.base), "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}}, False),
+            ("wrong_base_ref", {**_status_payload(self.head), "baseRefName": "release", "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}}, False),
+            ("missing_merge_commit", {**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": None}, False),
+            ("invalid_merge_commit", {**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": {"oid": "not-a-sha"}}, False),
+            ("status_failure", {**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}}, True),
+        )
+        for label, status_override, status_unavail in controls:
+            with self.subTest(control=label):
+                self._seed_pending_receipt()
+                self.set_forge(
+                    base=merge_sha, pr_base=merge_sha, queue={"id": "Q"},
+                    status=status_override, status_unavailable=status_unavail,
+                )
+                self.git("update-ref", "refs/remotes/origin/main", merge_sha)
+                self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+                self.assertEqual(self._marker_states(), ["pending"])
+                self.assertEqual(json.loads(self.receipt.read_text())["decision"], "land")
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        ro_dir = self.root / "ro-receipt"
+        ro_dir.mkdir(exist_ok=True)
+        ro_receipt = self._seed_pending_receipt(ro_dir / "receipt.json")
+        self.set_forge(
+            base=merge_sha, pr_base=merge_sha, queue={"id": "Q"},
+            status={**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}},
+        )
+        self.git("update-ref", "refs/remotes/origin/main", merge_sha)
+        ro_dir.chmod(0o500)
+        try:
+            self.github_gate("--receipt", str(ro_receipt), "--operation", "merge", rc=3)
+            self.assertEqual(self._marker_states(), ["pending"])
+            self.assertEqual(json.loads(ro_receipt.read_text())["decision"], "land")
+            self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+        finally:
+            ro_dir.chmod(0o700)
+
         self._clear_attempt_markers()
         self.receipt.unlink(missing_ok=True)
-        self.set_forge(
-            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
-            enqueue_stdout=dup_body, enqueue_stderr="", enqueue_rc=0,
-        )
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.set_forge(base=self.base, pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
         self.github_gate("--write-receipt", str(self.receipt))
-        self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
-        self.assertEqual(self._marker_states(), ["pending"])
-        other_head_merged = {
-            **_status_payload(self.base),
-            "merged": True,
-            "closed": True,
-            "mergeCommit": {"oid": self.base},
-        }
-        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=other_head_merged)
-        out_diff = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
-        self.assertIn("PR is closed", out_diff)
-        self.assertEqual(self._marker_states(), ["pending"])
+        self.github_gate("--operation", "merge", rc=0)
+        self.assertEqual(self._marker_states(), ["admitted"])
+        self.set_forge(
+            base=merge_sha, pr_base=merge_sha, queue={"id": "Q"},
+            status={**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}},
+        )
+        self.git("update-ref", "refs/remotes/origin/main", merge_sha)
+        out_adm = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=0)
+        self.assertIn(f"merged at {merge_sha}", out_adm)
+        self.assertEqual(self._marker_states(), ["admitted"])
+        self.assertEqual(json.loads(self.receipt.read_text()).get("merge_commit"), merge_sha)
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
 
     def test_r2_f4_github_recovery_omits_queue_confirmation(self):

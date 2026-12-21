@@ -85,6 +85,10 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
     infer = not receipt_mode and core._opt_str(a, "base") is None
     try:
         if receipt_mode:
+            if (a.receipt and a.adapter == "github" and a.operation == "merge" and not a.forge_state
+                    and (reconciled := core._sibling_module("orch_landing_queue_receipt").reconcile_merged_github_receipt(
+                        core, a, repo_dir, gate)) is not None):
+                return reconciled
             prepared = core._prepare_landing(a, repo_dir)
             core._landing_preflight._report_landing_forge_ci(core, prepared.state, gate.path)
         reader = core._sibling_module("orch_gate_target")

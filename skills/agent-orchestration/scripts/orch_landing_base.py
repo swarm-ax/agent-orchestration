@@ -484,8 +484,7 @@ def wait_checks_config():
 
 def align_saved_receipt(core, a, repo_dir, item, current, saved, *, use_queue, merged_check, policy_blob, fresh_receipt):
     """Validate and align `saved` base_tip when queue base-invariance permits M1 -> M2."""
-    if use_queue and (saved["decision"] == "queued" or (
-            vars(a).get("_reconcile_merged_receipt") and policy_blob == saved.get("policy_blob_oid"))):
+    if use_queue and saved["decision"] == "queued":
         aligned = dict(saved, base_tip=current["base"])
         if policy_blob and "policy_blob_oid" not in aligned:
             aligned["policy_blob_oid"] = policy_blob
@@ -615,7 +614,7 @@ def check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved
         saved_issues = saved.get("linked_issues")
         if not isinstance(saved_issues, list) or canonical_linked_issues(saved_issues) != canonical_linked_issues(current.get("linked_issues")):
             raise ValueError(f"receipt linked_issues do not match live forge state; rerun {fresh_receipt}")
-    base_ok = saved.get("decision") == "queued" or bool(vars(a).get("_reconcile_merged_receipt"))
+    base_ok = saved.get("decision") == "queued"
     if not base_ok and saved.get("decision") == "land" and saved.get("queue") is True and saved.get("base_tip") != current["base"]:
         saved_blob = saved.get("policy_blob_oid")
         if not valid_policy_blob_oid(saved_blob):

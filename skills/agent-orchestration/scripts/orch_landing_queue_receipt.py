@@ -30,35 +30,97 @@ def _github_marker_path(core, a, current):
     )
 
 
-def can_reconcile_merged_github_receipt(core, a, saved):
-    if (a.adapter != "github" or a.operation != "merge" or not isinstance(saved, dict)
-            or saved.get("decision") != "land" or saved.get("queue") is not True
-            or saved.get("target") != a.target or not isinstance(saved.get("repo"), str)
-            or not isinstance(saved.get("base_ref"), str)
-            or not all(isinstance(saved.get(k), str) and core.COMMIT_SHA.fullmatch(saved[k])
-                       for k in ("head", "base_tip"))):
-        return False
-    landing_base = core._sibling_module("orch_landing_base")
-    marker = landing_base.read_attempt_marker(core, _github_marker_path(core, a, saved))
-    if marker is None or marker.get("state") not in ("pending", "admitted"):
-        return False
+def _valid_github_marker(marker, saved):
+    return (isinstance(marker, dict) and marker.get("state") in ("pending", "admitted")
+            and marker.get("target") == saved["target"] and marker.get("base_ref") == saved["base_ref"]
+            and marker.get("head") == saved["head"] and marker.get("operation") == "queue")
+
+
+def reconcile_merged_github_receipt(core, a, repo_dir, gate):
+    if (a.adapter != "github" or a.operation != "merge" or not a.receipt
+            or a.write_receipt or a.forge_state or core._opt_str(a, "now") is not None):
+        return None
+    pf = core._sibling_module("orch_gate_identity_preflight")
+    target = a.target
+    if (parsed := pf.normalize_canonical_target(target)) and parsed[0] == "github.com":
+        target = parsed[3]
+    item = core.ForgeItem.parse(target)
+    if not item or not core._checkout_has_forge_repo(repo_dir, item.repo):
+        return None
+    norm = pf.normalize_canonical_target(item.ref)
+    if not norm or not pf._check_ref_against_target(
+            core._sibling_module("orch_gate_contract"), authority=norm[0], path=norm[1],
+            item=norm[2], ref_raw=a.ref, ref_row=None)[0]:
+        return None
+    receipt_path = os.path.expanduser(a.receipt)
     try:
-        result = core._landing_forge_call(a, "status", dict(saved, base=saved["base_tip"]))
-    except ValueError:
-        return False
-    return (isinstance(result, dict) and result.get("status") == "merged"
-            and isinstance(result.get("sha"), str) and core.COMMIT_SHA.fullmatch(result["sha"]))
+        saved = core._read_json(receipt_path)
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(saved, dict) or type(saved.get("version")) is not int or saved["version"] != 1
+            or saved.get("decision") != "land" or saved.get("queue") is not True
+            or saved.get("risk") != a.risk or saved.get("target") != item.ref or saved.get("repo") != item.repo
+            or not isinstance(saved.get("base_ref"), str) or not saved["base_ref"].strip()
+            or not all(isinstance(saved.get(k), str) and core.COMMIT_SHA.fullmatch(saved[k])
+                       for k in ("head", "base_tip", "base"))
+            or any(val is not None and val.lower() != saved[key] for val, key in
+                   ((core._opt_str(a, "head"), "head"), (core._opt_str(a, "base"), "base")))):
+        return None
+    landing_base = core._sibling_module("orch_landing_base")
+    marker_path = _github_marker_path(core, a, saved)
+    if not _valid_github_marker(landing_base.read_attempt_marker(core, marker_path), saved):
+        return None
+    ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
+    with core._file_lock(landing_base.target_lock_path(ledger_path, saved["target"])):
+        try:
+            latest = core._read_json(receipt_path)
+        except (OSError, ValueError):
+            return None
+        marker = landing_base.read_attempt_marker(core, marker_path)
+        if latest != saved or not _valid_github_marker(marker, saved):
+            return None
+        state = dict(saved, base=saved["base_tip"])
+        prev_target = a.target
+        a.target = item.ref
+        try:
+            result = core._landing_forge_call(a, "status", state)
+        except ValueError:
+            a.target = prev_target
+            return None
+        sha = result.get("sha") if isinstance(result, dict) and result.get("status") == "merged" else None
+        if not (isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha)):
+            a.target = prev_target
+            return None
+        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+            core, a, reader="queue_receipt", current=dict(state, status="merged"),
+            recheck_live=result, active_allow=True,
+        )
+        status_command = core._landing_preflight._status_command(core, a)
+        print("status: " + status_command)
+        if not save_queued_receipt(core, a, saved, merge_commit=sha):
+            return gate.hold(
+                "receipt-unwritable",
+                f"hold landing; merged at {sha} but receipt update failed; make the landing receipt path writable and run {status_command}",
+            )
+        if marker.get("state") == "pending":
+            landing_base.clear_attempt_marker(marker_path)
+        gate.passed()
+        core._action(f"merged at {sha}; run the status command above")
+        return 0
 
 
-def save_queued_receipt(core, a, decision, enqueued_at=None):
+def save_queued_receipt(core, a, decision, enqueued_at=None, *, merge_commit=None):
     path = os.path.expanduser(a.receipt)
     queued = dict(decision, decision="queued")
     if enqueued_at:
         queued["enqueued_at"] = enqueued_at
+    if merge_commit:
+        queued["merge_commit"] = merge_commit
     try:
         core._atomic_text(path, json.dumps(queued, sort_keys=True) + "\n", mode=0o600, transient=True)
     except OSError:
-        print("advisory: queued but receipt update failed; run the status command above before retrying")
+        if not merge_commit:
+            print("advisory: queued but receipt update failed; run the status command above before retrying")
         return False
     return True
 
@@ -85,7 +147,7 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
             return "queued"
         if (isinstance(result, dict) and result.get("status") == "merged"
                 and isinstance(result.get("sha"), str) and core.COMMIT_SHA.fullmatch(result["sha"])):
-            if save_queued_receipt(core, a, decision) and marker_state == "pending":
+            if save_queued_receipt(core, a, decision, merge_commit=result["sha"]) and marker_state == "pending":
                 landing_base.clear_attempt_marker(marker_path)
             return "merged"
         status_command = core._landing_preflight._status_command(core, a)
