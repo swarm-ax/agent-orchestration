@@ -184,9 +184,8 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
     if (existing !== undefined && readText(existing.lineage_id, "lineage_id") === lineageId) {
       const prevDepth = readCount(existing.depth, "depth");
       const prevEpoch = readCount(existing.epoch, "epoch");
-      const prevLoc = readCount(existing.prod_loc, "prod_loc");
       epoch =
-        prevDepth === 0 && depth === 0 && prevLoc === prodLoc
+        prevDepth === 0 && depth === 0 && readCount(existing.prod_loc, "prod_loc") === prodLoc
           ? prevEpoch
           : prevDepth > 0 && depth === 0
             ? Math.max(maxEpoch + 1, epoch)
