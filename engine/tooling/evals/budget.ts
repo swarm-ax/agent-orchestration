@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -70,8 +79,10 @@ export function reserve(path: string, trials: number, cap: number, now = new Dat
     );
   mkdirSync(dirname(path), { recursive: true });
   const staged = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(staged, JSON.stringify({ month, used: before + trials }), { flag: "wx" });
+  const handle = openSync(staged, "wx");
   try {
+    writeFileSync(handle, JSON.stringify({ month, used: before + trials }));
+    closeSync(handle);
     renameSync(staged, path);
   } catch (error) {
     rmSync(staged, { force: true });
