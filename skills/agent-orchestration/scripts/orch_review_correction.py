@@ -55,6 +55,19 @@ def _changed(observation, prior, base, head):
     return result.kind == "patch-changed"
 
 
+def _nonblocking_correction_only(core, row, options):
+    if row.get("unexecuted"):
+        return False
+    result = row.get("result")
+    if result not in ("clean", "findings"):
+        return False
+    projected = core._sibling_module("orch_review_adjudicate").projected(row, options) or {}
+    if not projected:
+        return result == "clean"
+    nonblocking = set(options.get("after_cap_nonblocking", ()))
+    return all(kind in nonblocking for kind in projected)
+
+
 def _checked(rule, result):
     if isinstance(result, rule.c.CapRejected):
         raise ValueError("restore consistent review-cap reservations and their original reviewer receipts, then rerun land-check")
@@ -124,7 +137,7 @@ def replay_cycle(core, a, root, repo, ref, rounds, snapshots, options, *, propos
     final = next((r for r in rounds if r.get("cap_decision") and not cap.cap_rebase_receipt(r)
                   and core._runs.same(r.get("run_id"), slot.get("worker_run"))), {})
     if final:
-        if origin and final.get("cap_decision") == "land" and (final.get("result") != "clean" or final.get("finding_classes")):
+        if origin and final.get("cap_decision") == "land" and not _nonblocking_correction_only(core, final, options):
             raise ValueError("corrected review has findings; run " + cap.close_cap_command(core, a, ref, repo, root))
         if ((final.get("base"), final.get("head")) != (slot["base"], slot["head"]) or final.get("unexecuted")
                 or (slot.get("cap_v1") and (final.get("cap_cycle"), final.get("cap_selection")) != (cycle, slot.get("selection")))):
@@ -249,13 +262,13 @@ def validate(core, a, path, root, assets, options, row, cycle, *, landing=False)
         raise ValueError("restore the original eligible reviewer receipt and rerun review-round --selection " + core.shlex.quote(selection))
 
 
-def accept_verdict(core, cycle, row):
+def accept_verdict(core, cycle, row, options):
     rule = core._sibling_module("orch_gate_rule_budget")
     c = rule.c
     binding = rule._active_cap_binding(cycle.facts)
     if not binding:
         raise ValueError("restore the final review binding and rerun land-check")
-    if cycle.facts.fix_origin and (row["result"] != "clean" or row.get("finding_classes")):
+    if cycle.facts.fix_origin and not _nonblocking_correction_only(core, row, options):
         row["cap_decision"] = "close-and-redesign"
     verdict = c.CapVerdict(binding, row["run_id"], row["cap_decision"] == "land")
     _checked(rule, rule.transition_cap(cycle.facts, c.CapIntent(c.CapEvent.RECORD, verdict)))

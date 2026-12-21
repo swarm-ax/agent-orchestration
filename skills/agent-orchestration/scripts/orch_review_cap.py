@@ -417,7 +417,7 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
     else:
         check_result(core, command_args, row, decision, final, repo_dir, retry)
         if cycle:
-            correction.accept_verdict(core, cycle, row)
+            correction.accept_verdict(core, cycle, row, options)
             row.update(cap_cycle=decision["cycle"], cap_selection=decision.get("selection"))
     if core._runs.key(row["run_id"]) in core._review_author_runs(path, row["ref"], names, aliases, strict=True,
                                                  key=lambda label: cap_ref_key(core, label),
