@@ -1,22 +1,50 @@
-import type { BurstShaper } from "../singleflight/entry.ts";
-import { fleetDefaults, observerShaper, resolveFleetConfig, type FleetConfig } from "./config.ts";
+import { BatchObserver, ForgeClient, type BurstShaper } from "../singleflight/entry.ts";
+import { CapacityLedger } from "./capacity.ts";
+import {
+  fleetDefaults,
+  forgeToken,
+  observerShaper,
+  resolveFleetConfig,
+  type FleetConfig,
+} from "./config.ts";
 import { OwnerDigest, type DigestInput, type DigestResult } from "./digest.ts";
 import { ownershipSnapshot, type DoctorEntry } from "./doctor.ts";
 
+/** Test seams: the forge transport and credential. Defaults: ForgeClient's fetch, forgeToken. */
+export type FleetForge = { readonly fetchImpl?: typeof fetch; readonly token?: string | undefined };
+
 const dayMs = 86_400_000;
 
-/** Daemon-side state of the fleet features: config, the per-day digest ledger, the doctor. */
+/** Daemon-side fleet state: config, digest ledger, capacity claims, forge access, doctor. */
 export class FleetRuntime {
   readonly config: FleetConfig;
+  readonly capacity: CapacityLedger;
+  readonly forgeToken: string | undefined;
   readonly #digest: OwnerDigest;
+  readonly #fetch: typeof fetch | undefined;
 
-  constructor(config: FleetConfig = resolveFleetConfig(process.env, fleetDefaults)) {
+  constructor(
+    config: FleetConfig = resolveFleetConfig(process.env, fleetDefaults),
+    forge: FleetForge = {},
+  ) {
     this.config = config;
+    this.capacity = new CapacityLedger(config.capacity);
+    this.forgeToken = "token" in forge ? forge.token : forgeToken(process.env);
     this.#digest = new OwnerDigest({ cap: config.digest.dailyCap, nowMs: Date.now });
+    this.#fetch = forge.fetchImpl;
   }
 
   observerShaper(): BurstShaper<() => void> {
     return observerShaper(this.config.observer);
+  }
+
+  createObserver(shaper: BurstShaper<() => void>): BatchObserver {
+    const client = new ForgeClient({
+      shaper,
+      ...(this.forgeToken === undefined ? {} : { token: this.forgeToken }),
+      ...(this.#fetch === undefined ? {} : { fetchImpl: this.#fetch }),
+    });
+    return new BatchObserver({ client, shaper, maxConcurrency: this.config.observer.concurrency });
   }
 
   // Kill switch AO_FLEET_DIGEST=off: an empty digest, nothing remembered.

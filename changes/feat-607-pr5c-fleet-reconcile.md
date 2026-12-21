@@ -1,0 +1,6 @@
+---
+bump: patch
+---
+
+- The daemon adds `daemon.fleet.reconcile` (`#607`): it resolves `{repo: [numbers]}` through the shared observer with one batched GraphQL read per repository, at most `AO_FLEET_OBSERVER_CONCURRENCY` (default 16) requests in flight and a `AO_FLEET_RECONCILE_TIMEOUT_MS` (default 4000) deadline, and answers in the `AO_FORGE_OBSERVER_CACHE` shape (`state`, `ts`, `stale`) plus the refs it could not answer. On a forge BUSY answer the board gets the aged cache marked `stale`; land-check keeps its live revalidation. On a deterministic fake forge with the 420 ms per request behind the 42 s sequential baseline, 100 cold repositories reconcile in 2.94 s. `AO_FLEET_OBSERVER=off`, or no forge credential (`GH_TOKEN`, `GITHUB_TOKEN`, then `gh auth token`), answers `fallback` so callers keep their own path.
+- The daemon adds `daemon.fleet.capacity.claim`, `.release` and `.status`: per-repository claim slots (default `AO_FLEET_CAPACITY_PER_REPO=4`) that measured forge contention halves and clean answers restore, shared fairly between agents and served oldest-waiter-first. Claims lease for `AO_FLEET_CAPACITY_LEASE_MS` (default 600000) and a waiter keeps its place for `AO_FLEET_CAPACITY_WAIT_MS` (default 60000) between retries. `AO_FLEET_CAPACITY=off` grants every claim unmanaged, independently of the observer switch.

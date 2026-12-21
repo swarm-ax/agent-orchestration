@@ -3,12 +3,12 @@ import test from "node:test";
 
 import { fleetDefaults, observerShaper, resolveFleetConfig } from "./config.ts";
 
-const oldBudget = { enabled: true, capacity: 16, maxRate: 16 };
+const oldBudget = { capacity: 16, maxRate: 16 };
 
 // Drain 100 cold repos at P2 on a fake clock, ticking every 100 ms; returns elapsed ms.
 function coldBoardMs(budget: { capacity: number; maxRate: number }): number {
   let now = 0;
-  const shaper = observerShaper({ enabled: true, ...budget }, () => now);
+  const shaper = observerShaper(budget, () => now);
   for (let i = 0; i < 100; i++)
     assert.ok(shaper.enqueue({ repo: `r${i}`, priority: "P2", cost: 1, value: () => undefined }));
   let drained = 0;
@@ -45,9 +45,34 @@ void test("environment overrides each setting", () => {
     AO_FLEET_OWNER_DIGEST_DAILY_CAP: "9",
     AO_FLEET_OBSERVER_CAPACITY: "200",
     AO_FLEET_OBSERVER_MAX_RATE: "30",
+    AO_FLEET_OBSERVER_CONCURRENCY: "4",
+    AO_FLEET_RECONCILE_TIMEOUT_MS: "2500",
+    AO_FLEET_CAPACITY_PER_REPO: "7",
+    AO_FLEET_CAPACITY_LEASE_MS: "5000",
+    AO_FLEET_CAPACITY_WAIT_MS: "3000",
   });
   assert.equal(config.digest.dailyCap, 9);
-  assert.deepEqual(config.observer, { enabled: true, capacity: 200, maxRate: 30 });
+  assert.deepEqual(config.observer, {
+    enabled: true,
+    capacity: 200,
+    maxRate: 30,
+    concurrency: 4,
+    timeoutMs: 2500,
+  });
+  assert.deepEqual(config.capacity, { enabled: true, perRepo: 7, leaseMs: 5000, waitMs: 3000 });
+});
+
+void test("documented defaults for reconcile and capacity", () => {
+  assert.deepEqual(
+    [fleetDefaults.observer.concurrency, fleetDefaults.observer.timeoutMs],
+    [16, 4_000],
+  );
+  assert.deepEqual(fleetDefaults.capacity, {
+    enabled: true,
+    perRepo: 4,
+    leaseMs: 600_000,
+    waitMs: 60_000,
+  });
 });
 
 void test("kill switches are independent", () => {
@@ -56,6 +81,12 @@ void test("kill switches are independent", () => {
   const digestOff = resolveFleetConfig({ AO_FLEET_DIGEST: "off" });
   assert.deepEqual([digestOff.observer.enabled, digestOff.digest.enabled], [true, false]);
   assert.equal(resolveFleetConfig({ AO_FLEET_DIGEST: "on" }, digestOff).digest.enabled, true);
+  const capacityOff = resolveFleetConfig({ AO_FLEET_CAPACITY: "off" });
+  assert.deepEqual(
+    [capacityOff.observer.enabled, capacityOff.digest.enabled, capacityOff.capacity.enabled],
+    [true, true, false],
+  );
+  assert.equal(observerOff.capacity.enabled, true);
 });
 
 void test("invalid values name the variable and the action", () => {
@@ -70,6 +101,17 @@ void test("invalid values name the variable and the action", () => {
     ["AO_FLEET_OBSERVER_MAX_RATE", "1001"],
     ["AO_FLEET_OBSERVER_MAX_RATE", "2.5"],
     ["AO_FLEET_OBSERVER_MAX_RATE", "1e2"],
+    ["AO_FLEET_OBSERVER_CONCURRENCY", "0"],
+    ["AO_FLEET_OBSERVER_CONCURRENCY", "65"],
+    ["AO_FLEET_RECONCILE_TIMEOUT_MS", "99"],
+    ["AO_FLEET_RECONCILE_TIMEOUT_MS", "60001"],
+    ["AO_FLEET_CAPACITY", "no"],
+    ["AO_FLEET_CAPACITY_PER_REPO", "0"],
+    ["AO_FLEET_CAPACITY_PER_REPO", "257"],
+    ["AO_FLEET_CAPACITY_LEASE_MS", "999"],
+    ["AO_FLEET_CAPACITY_LEASE_MS", "86400001"],
+    ["AO_FLEET_CAPACITY_WAIT_MS", "999"],
+    ["AO_FLEET_CAPACITY_WAIT_MS", "3600001"],
   ] as const)
     assert.throws(
       () => resolveFleetConfig({ [name]: value }),
@@ -78,8 +120,34 @@ void test("invalid values name the variable and the action", () => {
   const top = resolveFleetConfig({
     AO_FLEET_OBSERVER_CAPACITY: "4096",
     AO_FLEET_OBSERVER_MAX_RATE: "1000",
+    AO_FLEET_OBSERVER_CONCURRENCY: "64",
+    AO_FLEET_RECONCILE_TIMEOUT_MS: "60000",
+    AO_FLEET_CAPACITY_PER_REPO: "256",
+    AO_FLEET_CAPACITY_LEASE_MS: "86400000",
+    AO_FLEET_CAPACITY_WAIT_MS: "3600000",
   });
-  assert.deepEqual([top.observer.capacity, top.observer.maxRate], [4096, 1000]);
+  assert.deepEqual(
+    [top.observer.capacity, top.observer.maxRate, top.observer.concurrency, top.observer.timeoutMs],
+    [4096, 1000, 64, 60_000],
+  );
+  assert.deepEqual(top.capacity, {
+    enabled: true,
+    perRepo: 256,
+    leaseMs: 86_400_000,
+    waitMs: 3_600_000,
+  });
+  const low = resolveFleetConfig({
+    AO_FLEET_OBSERVER_CONCURRENCY: "1",
+    AO_FLEET_RECONCILE_TIMEOUT_MS: "100",
+    AO_FLEET_CAPACITY_PER_REPO: "1",
+    AO_FLEET_CAPACITY_LEASE_MS: "1000",
+    AO_FLEET_CAPACITY_WAIT_MS: "1000",
+  });
+  assert.deepEqual(
+    [low.observer.concurrency, low.observer.timeoutMs, low.capacity.perRepo],
+    [1, 100, 1],
+  );
+  assert.deepEqual([low.capacity.leaseMs, low.capacity.waitMs], [1000, 1000]);
   // Zero is a valid cap: the digest then lists only policy reuses.
   assert.equal(resolveFleetConfig({ AO_FLEET_OWNER_DIGEST_DAILY_CAP: "0" }).digest.dailyCap, 0);
 });

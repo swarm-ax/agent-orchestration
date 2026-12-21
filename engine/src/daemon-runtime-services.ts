@@ -1,13 +1,12 @@
 import { Buffer } from "node:buffer";
 
-import { FleetRuntime } from "./fleet/runtime.ts";
+import { FleetRuntime } from "./fleet/entry.ts";
 import {
-  BatchObserver,
   BurstShaper,
   detectPrOverlaps,
   EtagCache,
-  ForgeClient,
   Singleflight,
+  type BatchObserver,
   type CachedPrEntry,
   type CursorAdvanceInput,
   type ObserverCursorResult,
@@ -61,7 +60,7 @@ export class DaemonRuntimeServices {
   readonly evaluateCleanLand = evaluateCleanLand;
   readonly evaluatePreBriefReview = evaluatePreBriefReview;
   readonly fleet: FleetRuntime;
-  // Budget from fleet/config.ts (136 burst, 16 req/s): 100 cold repos finish within 5 s.
+  // Budget from fleet/config.ts (136 burst, 16 req/s, 16 in flight): 100 cold repos within 5 s.
   readonly #observerShaper: BurstShaper<() => void>;
   readonly #singleflight = new Singleflight<unknown>();
   readonly #wakeups = new Map<string | symbol, WakeupBucket>();
@@ -82,10 +81,7 @@ export class DaemonRuntimeServices {
     this.#statePath = statePath;
     this.fleet = fleet;
     this.#observerShaper = fleet.observerShaper();
-    this.observer = new BatchObserver({
-      client: new ForgeClient({ shaper: this.#observerShaper }),
-      shaper: this.#observerShaper,
-    });
+    this.observer = fleet.createObserver(this.#observerShaper);
   }
 
   #store(): StateStore | undefined {
