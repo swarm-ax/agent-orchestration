@@ -39,3 +39,23 @@ await test("a scenario flipping from all trials to none, or back, is reported", 
   const after = [outcome("a", 0), outcome("b", 3), outcome("c", 2), outcome("d", 1)];
   assert.deepEqual(flips(before, after), ["a", "b"]);
 });
+
+await test("unequal scenario counts use the pooled binomial standard error", () => {
+  const small = [
+    outcome("a", 1),
+    outcome("b", 1),
+    outcome("c", 1),
+    ...[0, 0, 0].map((_, i) => outcome("d" + i, 0)),
+  ];
+  const large = [
+    ...Array.from({ length: 5 }, (_, i) => outcome("e" + i, 3)),
+    ...Array.from({ length: 15 }, (_, i) => outcome("f" + i, 0)),
+  ];
+  const result = compare(small, large, 3);
+  assert.ok(Math.abs(result.standardError - 0.2148) < 1e-3);
+  assert.equal(result.within, false);
+});
+
+await test("a large trial count does not overflow pass^k", () => {
+  assert.ok(Math.abs(passK(outcome("a", 1099, 1100), 550) - 0.5) < 1e-9);
+});

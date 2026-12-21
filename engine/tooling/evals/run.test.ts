@@ -52,3 +52,16 @@ await test("the request carries the scenario prompt, mode, trial number and mode
     { scenario: "a", mode: "mcp", prompt: "pa", trial: 2, model: "p:m@low" },
   ]);
 });
+
+await test("a trial whose calls do not match the requested mode is rejected, never graded", async () => {
+  const wrongMode: Agent = (request) =>
+    Promise.resolve({
+      scenario: request.scenario,
+      mode: request.mode,
+      calls: [{ kind: "cli", argv: ["orch", "select"] }],
+    });
+  await assert.rejects(
+    runEvals({ scenarios, agent: wrongMode, modes: ["mcp"], k: 1 }),
+    (error: unknown) => error instanceof Error && error.message.startsWith("action: "),
+  );
+});

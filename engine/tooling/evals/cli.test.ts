@@ -114,3 +114,9 @@ await test("a baseline only needs the modes being run and must be well formed", 
   }
   assert.equal(await main(["--timeout-ms", "2147483648"], rig(solving()).io), 2);
 });
+
+await test("an unwritable --out directory exits 2 before any trial is reserved", async () => {
+  const { io, dir } = rig(solving());
+  assert.equal(await main(["--out", join(dir, "missing/report.json")], io), 2);
+  assert.throws(() => readFileSync(join(dir, "agent-orchestration/evals/budget.json"), "utf8"));
+});

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -41,4 +41,29 @@ await test("a command that cannot start fails at once and leaves no timer behind
   const started = Date.now();
   await assert.rejects(processAgent(["/nonexistent-adapter-binary"], 600_000)(request));
   assert.ok(Date.now() - started < 5000);
+});
+
+await test("an adapter that exits non-zero is rejected even with a valid record", async () => {
+  const command = script(
+    'console.log(JSON.stringify({calls:[{kind:"cli",argv:["orch","select"]}]}));process.exitCode=1',
+  );
+  await assert.rejects(processAgent(command, 5000)(request), action);
+});
+
+await test("a timeout kills the adapter's descendants too", async () => {
+  const pidFile = join(mkdtempSync(join(tmpdir(), "evals-pid-")), "pid");
+  const command = ["sh", "-c", `sleep 30 & echo $! > ${pidFile}; wait`];
+  await assert.rejects(processAgent(command, 300)(request), action);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  const deadline = Date.now() + 3000;
+  let alive = true;
+  while (alive && Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false);
 });
