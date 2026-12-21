@@ -1,0 +1,205 @@
+import type { BurstShaper, Priority } from "./burst-shaper.ts";
+import type { EtagCache } from "./etag-cache.ts";
+import type { ForgeClient } from "./forge-client.ts";
+import {
+  buildBatchedRepoQuery,
+  buildBatchGraphqlDocument,
+  isRecord,
+  splitRepo,
+} from "./forge-graphql.ts";
+export { buildBatchedRepoQuery, buildBatchGraphqlDocument, splitRepo };
+import type { PrFileEntry } from "./overlap.ts";
+import type { Singleflight } from "./singleflight.ts";
+
+export type ObserveMode = "board" | "land-check";
+export type ObservedState = "open" | "closed" | "merged";
+
+export type ObserveTarget = {
+  readonly repo: string;
+  readonly number: number;
+  readonly runId?: string;
+  readonly attempt?: number;
+};
+
+export type ObservedItem = {
+  readonly repo: string;
+  readonly number: number;
+  readonly kind?: "issue" | "pull_request";
+  readonly state: ObservedState;
+  readonly headRefOid?: string;
+  readonly baseRefName?: string;
+  readonly runId?: string;
+  readonly attempt?: number;
+  readonly files?: readonly PrFileEntry[];
+  readonly filesTruncated?: boolean;
+  readonly renamesKnown?: boolean;
+  readonly stale: boolean;
+  readonly fetchedAtMs: number;
+};
+
+export type ObserverEnvelope = {
+  readonly cursor: number;
+  readonly key: string;
+  readonly repo: string;
+  readonly number: number;
+  readonly state: ObservedState;
+  readonly previousState: ObservedState | undefined;
+  readonly headRefOid: string | undefined;
+  readonly runId: string | undefined;
+  readonly attempt: number | undefined;
+  readonly atMs: number;
+  readonly requiresResponse: false;
+  readonly requestsWork: false;
+};
+
+export type CursorAdvanceInput = {
+  readonly repo: string;
+  readonly number: number;
+  readonly state: ObservedState;
+  readonly headRefOid?: string;
+  readonly runId?: string;
+  readonly attempt?: number;
+  readonly atMs?: number;
+};
+
+export type ObserverCursorResult = {
+  readonly changed: boolean;
+  readonly cursor: number;
+  readonly envelope: ObserverEnvelope | null;
+};
+
+export type ObserverTelemetry = {
+  readonly requests: number;
+  readonly cacheHits: number;
+  readonly staleServed: number;
+  readonly revalidated304: number;
+  readonly rateLimitWaitMs: number;
+  readonly emittedEnvelopes: number;
+  readonly dedupedPolls: number;
+  readonly cursor: number;
+};
+
+export type ObserveOptions = {
+  readonly mode?: ObserveMode;
+  readonly priority?: Priority;
+  readonly busy?: boolean;
+};
+
+export type ObserveResult = {
+  readonly items: readonly ObservedItem[];
+  readonly envelopes: readonly ObserverEnvelope[];
+  readonly cursor: number;
+  readonly telemetry: ObserverTelemetry;
+};
+
+export type BatchObserverOptions = {
+  readonly client: ForgeClient;
+  readonly maxBatchSize?: number;
+  readonly maxConcurrency?: number;
+  readonly freshTtlMs?: number;
+  readonly staleTtlMs?: number;
+  readonly nowMs?: () => number;
+  readonly singleflight?: Singleflight<unknown>;
+  readonly etagCache?: EtagCache;
+  readonly shaper?: BurstShaper<() => void>;
+};
+
+export function formatObserverCursorKey(parts: {
+  readonly repo: string;
+  readonly number?: number | undefined;
+  readonly head?: string | undefined;
+  readonly run?: string | undefined;
+  readonly attempt?: number | undefined;
+}): string {
+  return JSON.stringify([
+    parts.repo,
+    parts.number ?? null,
+    parts.head ?? null,
+    parts.run ?? null,
+    parts.attempt ?? null,
+  ]);
+}
+
+function parseState(value: unknown): ObservedState | undefined {
+  if (value === "OPEN" || value === "open") return "open";
+  if (value === "CLOSED" || value === "closed") return "closed";
+  if (value === "MERGED" || value === "merged") return "merged";
+  return undefined;
+}
+
+function parseFiles(node: Record<string, unknown>): {
+  files: string[] | undefined;
+  filesTruncated: boolean;
+} {
+  const container = isRecord(node.files) ? node.files : undefined;
+  const pageInfo = isRecord(container?.pageInfo) ? container.pageInfo : undefined;
+  const filesTruncated = pageInfo?.hasNextPage === true;
+  const nodes = container?.nodes;
+  if (!Array.isArray(nodes)) return { files: undefined, filesTruncated };
+  const out: string[] = [];
+  for (const item of nodes) {
+    if (isRecord(item) && typeof item.path === "string" && item.path.trim() !== "") {
+      out.push(item.path);
+    }
+  }
+  return { files: out, filesTruncated };
+}
+
+function parseBatchNode(
+  repo: string,
+  num: number,
+  node: Record<string, unknown>,
+  nowMs: number,
+  target: ObserveTarget | undefined,
+): ObservedItem {
+  const isPr = node.pullState !== undefined;
+  const state = parseState(isPr ? node.pullState : node.issueState);
+  if (state === undefined) {
+    throw new Error(`Invalid forge GraphQL batch response for ${repo}: invalid node r${num}`);
+  }
+  const parsedFiles = isPr ? parseFiles(node) : { files: undefined, filesTruncated: false };
+  const headRefOid = typeof node.headRefOid === "string" ? node.headRefOid : undefined;
+  const baseRefName = typeof node.baseRefName === "string" ? node.baseRefName : undefined;
+  return {
+    repo,
+    number: num,
+    kind: isPr ? "pull_request" : "issue",
+    state,
+    ...(headRefOid === undefined ? {} : { headRefOid }),
+    ...(baseRefName === undefined ? {} : { baseRefName }),
+    ...(target?.runId === undefined ? {} : { runId: target.runId }),
+    ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
+    ...(parsedFiles.files === undefined ? {} : { files: parsedFiles.files }),
+    ...(parsedFiles.filesTruncated ? { filesTruncated: true } : {}),
+    ...(isPr ? { renamesKnown: false } : {}),
+    stale: false,
+    fetchedAtMs: nowMs,
+  };
+}
+
+export function parseBatchNodes(
+  repo: string,
+  numbers: readonly number[],
+  data: unknown,
+  nowMs: number,
+  meta?: ReadonlyMap<number, ObserveTarget>,
+): ObservedItem[] {
+  const repository = isRecord(data) && isRecord(data.repository) ? data.repository : undefined;
+  if (repository === undefined) {
+    throw new Error(`Invalid forge GraphQL batch response for ${repo}: missing repository`);
+  }
+  const items: ObservedItem[] = [];
+  for (const num of numbers) {
+    const alias = `r${num}`;
+    if (!Object.hasOwn(repository, alias)) {
+      throw new Error(`Invalid forge GraphQL batch response for ${repo}: missing alias ${alias}`);
+    }
+    const node = repository[alias];
+    if (node === null) continue;
+    if (!isRecord(node)) {
+      throw new Error(`Invalid forge GraphQL batch response for ${repo}: malformed alias ${alias}`);
+    }
+    items.push(parseBatchNode(repo, num, node, nowMs, meta?.get(num)));
+  }
+  return items;
+}
