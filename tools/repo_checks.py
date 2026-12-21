@@ -317,6 +317,14 @@ def cmd_check(root, base, out=print, full=False, *, merge_group=False,
     if base and not skip_gate_diff and (Path(root) / "tests/fixtures/gate-stories").is_dir():
         from . import gate_diff
         if gate_diff.replay_needed(root, base):
-            gate_diff.run(root, base, out, full=full, advisory=True, success_file=gate_diff_success_file)
+            def record_success():
+                if gate_diff_success_file is not None:
+                    try:
+                        gate_diff_success_file.write_text("passed\n")
+                    except OSError:
+                        out("warning: gate-diff: cannot record the successful replay; "
+                            "action: use a writable --gate-diff-success-file")
+
+            gate_diff.run(root, base, out, full=full, advisory=True, on_success=record_success)
     out(report.closing())
     return 1 if report.errors else 0

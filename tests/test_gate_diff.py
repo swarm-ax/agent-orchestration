@@ -620,7 +620,8 @@ class GateDiff(unittest.TestCase):
             with patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""), patch.object(
                     gates, "replay_story", return_value=[{"rc": 1}]):
                 proof = root / "proof"
-                self.assertEqual(gates.run(root, "HEAD", lines.append, advisory=True, success_file=proof), 0)
+                status = gates.run(root, "HEAD", lines.append, advisory=True, on_success=lambda: proof.write_text("passed\n"))
+                self.assertEqual(status, 0)
                 self.assertEqual(proof.read_text(), "passed\n")
             self.assertEqual(lines, ["note: gate-diff: 2 unchanged known failure(s) (#1, #2)"])
             warnings, errors = gates.compare_story(Path("a.json"), story, [{"rc": 1}], [{"rc": 0}], "", advisory=True)
@@ -635,7 +636,8 @@ class GateDiff(unittest.TestCase):
             lines = []
             proof = root / "proof"
             with patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""):
-                self.assertEqual(gates.run(root, "HEAD", lines.append, advisory=True, success_file=proof), 0)
+                status = gates.run(root, "HEAD", lines.append, advisory=True, on_success=lambda: proof.write_text("passed\n"))
+                self.assertEqual(status, 0)
             self.assertFalse(proof.exists())
             self.assertIn("warning: gate-diff: invalid.json: empty history", lines[0])
 
