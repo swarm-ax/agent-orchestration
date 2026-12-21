@@ -1,0 +1,10 @@
+{
+  "change": [
+    "override",
+    "swarmready/no-direct-process-group-signals",
+    "off",
+    ["src/lifecycle-supervisor.ts"],
+    []
+  ],
+  "reason": "The lifecycle supervisor is the single module that signals its own process group; provisional until swarm-ax/swarmready#746 offers a sanctioned path."
+}
