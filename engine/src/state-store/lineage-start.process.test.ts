@@ -54,6 +54,9 @@ type Worker = {
   exited: Promise<number | null>;
 };
 
+/** Running workers: each test's cleanup kills and reaps them before it removes the store. */
+const live = new Set<Worker>();
+
 function runWorker(db: string, id: number, hang = false): Worker {
   const child = spawn(process.execPath, ["--input-type=module", "-e", worker], {
     env: { ...process.env, DB: db, ID: String(id), HANG: hang ? "1" : "0" },
@@ -61,8 +64,12 @@ function runWorker(db: string, id: number, hang = false): Worker {
   });
   let stdout = "";
   let announce = (): void => undefined;
+  let fail: (error: Error) => void = () => undefined;
   let deliver: (depths: number[]) => void = () => undefined;
-  const ready = new Promise<void>((resolve) => (announce = resolve));
+  const ready = new Promise<void>((resolve, reject) => {
+    announce = resolve;
+    fail = reject;
+  });
   const output = new Promise<number[]>((resolve) => (deliver = resolve));
   child.stdout.on("data", (chunk: Buffer) => {
     stdout += chunk.toString();
@@ -70,27 +77,57 @@ function runWorker(db: string, id: number, hang = false): Worker {
     const lines = stdout.split("\n");
     if (lines.length > 2 && lines[1] !== "") deliver(JSON.parse(lines[1] ?? "[]") as number[]);
   });
-  const exited = new Promise<number | null>((resolve, reject) => {
-    child.on("error", reject);
+  // A worker that dies before announcing or reporting fails the test instead of hanging it.
+  const early = (why: string): void => {
+    fail(new Error(`worker ${id} ${why} before ready`));
+    deliver([]);
+  };
+  const exited = new Promise<number | null>((resolve) => {
+    child.on("error", (error) => {
+      early(`failed (${error.message})`);
+      resolve(null);
+    });
     child.on("close", (code) => {
-      deliver([]); // A worker that died before reporting fails the test instead of hanging it.
+      early(`exited with ${code}`);
       resolve(code);
     });
   });
-  return {
+  const spawned = {
     ready,
     go: () => child.stdin.write("go\n"),
     output,
     kill: () => child.kill("SIGKILL"),
     exited,
   };
+  live.add(spawned);
+  void exited.then(() => live.delete(spawned));
+  return spawned;
 }
 
 function tempDb(t: TestContext): string {
   const root = mkdtempSync(join(tmpdir(), "lineage-start-process-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  // One hook, so a failed removal can never skip the kill: kill, reap, then remove.
+  t.after(async () => {
+    const running = [...live];
+    for (const w of running) w.kill();
+    await Promise.all(running.map((w) => w.exited));
+    rmSync(root, { recursive: true, force: true });
+  });
   return join(root, "state.sqlite");
 }
+
+void test(
+  "a worker that exits before ready fails the barrier instead of hanging it",
+  { timeout: 30_000 },
+  async (t) => {
+    const db = tempDb(t);
+    openStateStore(db).close();
+    const workers = [runWorker(join(db, "missing", "state.sqlite"), 1), runWorker(db, 2)];
+    await assert.rejects(Promise.all(workers.map((w) => w.ready)), {
+      message: "worker 1 exited with 1 before ready",
+    });
+  },
+);
 
 void test("concurrent writer processes record inferred lineage serializably", async (t) => {
   const db = tempDb(t);

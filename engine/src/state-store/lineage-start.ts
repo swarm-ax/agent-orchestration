@@ -28,7 +28,7 @@ type Row = Record<string, SQLOutputValue>;
 const FULL_OID_RE = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const SEQ = "SELECT rowid AS seq, closed_head_sha FROM pr_lineage WHERE repo = ? AND pr_ref = ?";
 const V1_R1 = { depth: 0, version: 1, round: 1, scopeRatchet: false } as const;
-const ROOT = { depth: 0, epoch: 0, similarity: 0, sharedIssues: [], resetBySimplification: false };
+const ADMITTED = "CREATE TEMP TABLE pr_lineage AS SELECT * FROM main.pr_lineage WHERE rowid < ?";
 
 /** True for a full lowercase hex SHA-1 or SHA-256 object id (never an abbreviation). */
 function isFullOid(value: unknown): value is string {
@@ -141,20 +141,19 @@ function rowOf(db: DatabaseSync, repo: string, prRef: string): Row | undefined {
 }
 
 /**
- * The one admission rule for parents: a PR that already has a row builds only on PRs first
- * recorded before it (lower rowid), so no PR builds on its own descendant.
+ * inferLineage under the one admission rule, inside `db`'s transaction: a PR that already has a
+ * row builds only on PRs first recorded before it (lower rowid), so no PR builds on its own
+ * descendant. Inference runs as if later rows did not exist: a TEMP table shadows pr_lineage,
+ * so every match, best match and epoch parent is admissible on the start and closing paths.
+ * It is dropped before returning; on a throw, the caller's rollback drops it.
  */
-function precedes(candidate: SQLOutputValue | undefined, own: Row | undefined): boolean {
-  return own === undefined || readCount(candidate, "rowid") < readCount(own.seq, "rowid");
-}
-
-/** inferLineage under the admission rule (a refused parent makes a root), inside `db`'s tx. */
 function inferAdmitted(db: DatabaseSync, path: string, input: InferLineageInput, own?: Row) {
-  const inferred = inferLineage(inTransaction(db, path), input);
-  const { parent } = inferred;
-  if (parent === undefined || precedes(rowOf(db, input.repo, parent.prRef)?.seq, own))
-    return inferred;
-  return { ...ROOT, lineageId: `${input.repo}#${input.prRef}` };
+  const view = inTransaction(db, path);
+  if (own === undefined) return inferLineage(view, input);
+  db.prepare(ADMITTED).run(readCount(own.seq, "rowid"));
+  const inferred = inferLineage(view, input);
+  db.exec("DROP TABLE temp.pr_lineage");
+  return inferred;
 }
 
 /** A fresh incarnation key from the CSPRNG; the closing aborts if any row already has it. */

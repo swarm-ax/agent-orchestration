@@ -1,4 +1,4 @@
-// Incarnation case table rows I1-I19 for starts and closings (see the B3a description).
+// Incarnation case table rows I1-I21 for starts and closings (see the B3a description).
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -10,6 +10,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import {
   lineageAccess,
   listRecentPrLineage,
+  openLineageReader,
   openStateStore,
   recordInferredLineage,
   recordPrLineage,
@@ -58,6 +59,14 @@ const begin = (access: LineageAccess, prRef: string, files = A): LineageStart =>
   });
 
 const keyOf = (start: LineageStart): string => (start.status === "lineage" ? start.lineageId : "");
+/** parent, depth, ratchet */
+const shape = (start: LineageStart): [string | undefined, number, boolean] => [
+  start.status === "lineage" ? start.parent?.prRef : undefined,
+  start.depth,
+  start.scopeRatchet,
+];
+const shadows = (db: StateStore["db"]): unknown =>
+  db.prepare("SELECT COUNT(*) AS n FROM temp.sqlite_master").get()?.n;
 const rowCount = (store: StateStore): unknown =>
   store.db.prepare("SELECT COUNT(*) AS n FROM pr_lineage").get()?.n;
 
@@ -168,6 +177,8 @@ void test("I16: a simplification reset keeps the incarnation key", (t) => {
 type Fixture = {
   readonly row: string;
   readonly setup: (store: StateStore) => void;
+  /** The same history without the PRs recorded after `prRef`: it must resolve the same. */
+  readonly twin?: (store: StateStore) => void;
   readonly prRef: string;
   readonly files: string[];
   /** parent, depth, ratchet */
@@ -186,6 +197,31 @@ function later(store: StateStore, prRef: string, lineageId: string, n: number) {
     linkedIssues: [],
     nowMs: 100,
   });
+}
+
+const files = (names: string): string[] => names.split("").map((name) => `${name}.ts`);
+
+/** B3A-01: A(abcde), C(abc), P(cde), B(cde) under P; C re-closes at 50 LOC into epoch 1. */
+function epochAfterDescendant(store: StateStore, withDescendant: boolean) {
+  close(store, "pr:A", head(1), { files: files("abcde") });
+  close(store, "pr:C", head(3), { files: files("abc"), nowMs: 200 });
+  close(store, "pr:P", head(16), { files: files("cde"), nowMs: 300 });
+  if (withDescendant) {
+    const b = close(store, "pr:B", head(2), { files: files("cde"), nowMs: 400 });
+    assert.deepEqual([b.inference?.parent?.prRef, b.entry.depth], ["pr:P", 2]);
+  }
+  const c = close(store, "pr:C", head(4), { files: files("abc"), prodLoc: 50, nowMs: 500 });
+  assert.deepEqual([c.inference?.resetBySimplification, c.entry.epoch], [true, 1]);
+}
+
+/** Mirror: R(abc), P(abc) under R, Q(abcd) under P, the deepest match of R's epoch. */
+function deeperLaterMatch(store: StateStore, withDescendant: boolean) {
+  close(store, "pr:R", head(1), { files: files("abc") });
+  close(store, "pr:P", head(2), { files: files("abc"), nowMs: 200 });
+  if (withDescendant) {
+    const q = close(store, "pr:Q", head(3), { files: files("abcd"), nowMs: 300 });
+    assert.deepEqual([q.inference?.parent?.prRef, q.entry.depth], ["pr:P", 2]);
+  }
 }
 
 const FIXTURES: Fixture[] = [
@@ -276,6 +312,22 @@ const FIXTURES: Fixture[] = [
     files: A,
     expected: ["pr:10", 1, true],
   },
+  {
+    row: "I20 epoch selection over a later descendant's only match (B3A-01)",
+    setup: (s) => epochAfterDescendant(s, true),
+    twin: (s) => epochAfterDescendant(s, false),
+    prRef: "pr:P",
+    files: files("cd"),
+    expected: [undefined, 0, false],
+  },
+  {
+    row: "I21 admissible best match whose epoch's deepest match is later",
+    setup: (s) => deeperLaterMatch(s, true),
+    twin: (s) => deeperLaterMatch(s, false),
+    prRef: "pr:P",
+    files: files("abc"),
+    expected: ["pr:R", 1, true],
+  },
 ];
 
 for (const fixture of FIXTURES)
@@ -284,15 +336,27 @@ for (const fixture of FIXTURES)
     fixture.setup(viaStart);
     const start = begin(lineageAccess(viaStart, {}), fixture.prRef, fixture.files);
     const parent = start.status === "lineage" ? start.parent : undefined;
-    const fromStart = [parent?.prRef, start.depth, start.scopeRatchet];
+    const fromStart = shape(start);
     assert.deepEqual([fixture.row, ...fromStart], [fixture.row, ...fixture.expected]);
     assert.equal(start.version, start.depth + 1);
+    // The daemon-free start path reads through a read-only connection.
+    const reader = openLineageReader(viaStart.path, {});
+    assert.equal(reader.ok, true);
+    t.after(() => reader.store.close());
+    const fromReader = shape(begin(reader, fixture.prRef, fixture.files));
+    assert.deepEqual([fixture.row, ...fromReader], [fixture.row, ...fromStart]);
 
     const viaClose = openTemp(t);
     fixture.setup(viaClose);
     const { entry, inference } = close(viaClose, fixture.prRef, head(99), { files: fixture.files });
     const fromClose = [inference?.parent?.prRef, entry.depth, entry.depth >= 1];
     assert.deepEqual([fixture.row, ...fromClose], [fixture.row, ...fromStart]);
+    if (fixture.twin !== undefined) {
+      const twin = openTemp(t);
+      fixture.twin(twin);
+      const fromTwin = shape(begin(lineageAccess(twin, {}), fixture.prRef, fixture.files));
+      assert.deepEqual([fixture.row, ...fromTwin], [fixture.row, ...fromStart]);
+    }
     // A root start keeps the provisional id: it never carries another incarnation's key.
     if (parent === undefined) return assert.equal(KEY_RE.test(keyOf(start)), false);
     assert.deepEqual(
@@ -300,3 +364,39 @@ for (const fixture of FIXTURES)
       [parent.lineageId, inference?.parent?.lineageId],
     );
   });
+
+void test("I20-I21 shadow: a failed reopen leaves no shadow, and the next one writes the store", (t) => {
+  const store = openTemp(t);
+  deeperLaterMatch(store, true);
+  const input = { files: files("abc"), prodLoc: -1 };
+  assert.throws(() => close(store, "pr:P", head(4), input), RangeError);
+  assert.equal(shadows(store.db), 0);
+  const reader = openLineageReader(store.path, {});
+  assert.equal(reader.ok, true);
+  t.after(() => reader.store.close());
+  for (let round = 0; round < 2; round++) {
+    const failed = resolveLineageStart(reader, {
+      ...input,
+      repo: REPO,
+      prRef: "pr:P",
+      prodFiles: input.files,
+      linkedIssues: [],
+    });
+    assert.equal(failed.status === "no-lineage" ? failed.reason : "", "state-store-error");
+    assert.deepEqual(shape(begin(reader, "pr:P", input.files)), ["pr:R", 1, true]);
+    assert.equal(shadows(reader.store.db), 0);
+  }
+  const closed = close(store, "pr:P", head(4), { files: input.files }).entry;
+  assert.equal(shadows(store.db), 0);
+  const rows = reader.store.read((db) =>
+    db.prepare("SELECT pr_ref, closed_head_sha, depth FROM pr_lineage WHERE pr_ref = 'pr:P'").all(),
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.pr_ref, row.closed_head_sha, row.depth]),
+    [["pr:P", head(4), 1]],
+  );
+  assert.equal(
+    closed.lineageId,
+    listRecentPrLineage(store, REPO, 0).find((row) => row.prRef === "pr:R")?.lineageId,
+  );
+});
