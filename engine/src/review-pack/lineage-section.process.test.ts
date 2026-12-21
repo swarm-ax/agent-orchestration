@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -106,10 +106,12 @@ const env = (extra: Record<string, string> = {}) => {
 };
 
 function pack(cwd: string, extra: Record<string, string>, ...args: string[]) {
+  // The timeout turns a blocking open (a FIFO --state-db) into a fast failure, not a hung run.
   const result = spawnSync(process.execPath, [cli, "review-pack", ...args], {
     cwd,
     encoding: "utf8",
     env: env(extra),
+    timeout: 30_000,
   });
   return { ...result, json: () => JSON.parse(result.stdout) as { lineage?: Section } };
 }
@@ -452,8 +454,8 @@ void test("review-pack lineage fails open with a visible reason and an unchanged
     [
       {},
       ["--state-db", join(cwd, "src")],
-      pythonRegex(String.raw`state store unreadable`),
-      pythonRegex(String.raw`--state-db PATH`),
+      pythonRegex(String.raw`state-db is not a regular file`),
+      pythonRegex(String.raw`--state-db`),
     ],
   ];
   for (const [extra, flags, reason, action] of cases) {
@@ -469,4 +471,35 @@ void test("review-pack lineage fails open with a visible reason and an unchanged
   const ok = pack(cwd, {}, ...args, "--state-db", stateDb);
   assert.equal(ok.status, 1, ok.stderr);
   assert.equal(ok.json().lineage?.status, "inferred");
+});
+
+void test("review-pack lineage opens --state-db only when it is a regular file", (t) => {
+  const { cwd, write, commit, stateDb } = repository(t);
+  const base = commit("base");
+  write("src/example.ts", "export const value = 1;\n");
+  const head = commit("head");
+  openStateStore(stateDb, { nowMs: 1 }).close();
+  // mkfifo is POSIX and ships with every supported platform (Linux and macOS).
+  const fifo = join(dirname(stateDb), "state.fifo");
+  const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
+  assert.equal(made.status, 0, made.stderr);
+  const link = join(dirname(stateDb), "link.sqlite");
+  symlinkSync(stateDb, link);
+  const flags = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "8"];
+  const lineage = (path: string) => {
+    const result = pack(cwd, {}, ...flags, "--state-db", path, "--sieve-only", "--json");
+    assert.equal(result.status, 0, `${path}: ${String(result.signal)} ${result.stderr}`);
+    const section = result.json().lineage;
+    assert.ok(section, path);
+    return section;
+  };
+  for (const path of [fifo, join(cwd, "src")]) {
+    const section = lineage(path);
+    assert.equal(section.status, "unavailable", path);
+    assert.equal(section.reason, "state-db is not a regular file", path);
+    assert.match(section.action ?? "", pythonRegex(String.raw`--state-db`), path);
+  }
+  assert.equal(lineage(link).status, "inferred");
+  const missing = lineage(join(cwd, "missing.sqlite"));
+  assert.match(missing.reason ?? "", pythonRegex(String.raw`^state store unreadable`));
 });
