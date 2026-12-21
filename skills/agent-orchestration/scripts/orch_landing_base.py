@@ -553,12 +553,12 @@ def execute_queue_or_merge(
 
             try:
                 if a.adapter == "github":
-                    queue_receipt.queue_with_github(
+                    outcome = queue_receipt.queue_with_github(
                         core, a, live, live, decision, adapter_attestation, inputs["land"],
                         regime=regime, merged_result_check=merged_check, reviewed_base=a.base,
                         repo_dir=repo_dir, expected_policy_blob=policy_blob, before_mutate=before_mutate,
                     )
-                    return "queued; run the status command above" + suffix
+                    return f"{outcome or 'queued'}; run the status command above" + suffix
                 return queue_receipt.queue_with_executable(
                     core, a, current, live, raw_saved, decision, adapter_attestation,
                     regime=regime, merged_result_check=merged_check, reviewed_base=a.base,

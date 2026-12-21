@@ -37,6 +37,9 @@ class QueueOutcomeUnknown(ValueError):
 class _GraphQLRejection(ValueError):
     """A definite GraphQL error response with no partial mutation data."""
 
+    def __init__(self, message, *, single=True):
+        super().__init__(message); self.single = single
+
 
 class _DupKeyError(ValueError): pass
 
@@ -450,7 +453,7 @@ def _enqueue(host, slug, number, request, node_id, *, live_base=None, verify_bas
     except QueueOutcomeUnknown as exc:
         raise QueueOutcomeUnknown(f"GitHub enqueuePullRequest failed: {exc}") from None
     except _GraphQLRejection as exc:
-        if is_pending_checks_rejection(exc, known_pending=pending):
+        if exc.single and is_pending_checks_rejection(exc, known_pending=pending):
             raise PendingRequiredChecks(head, pending or ["required checks"]) from None
         raise LandingRetry(f"GitHub enqueuePullRequest failed: {_command_error(exc)}") from None
     except subprocess.CalledProcessError as exc:
@@ -482,7 +485,7 @@ def _graphql(host, query, *, expose_errors=False, timeout=None, deadline=None, *
     for key, value in variables.items():
         args.extend(("-F" if isinstance(value, int) else "-f", f"{key}={value}"))
     response = _gh(host, *args, timeout=timeout, deadline=deadline)
-    if response.get("errors"):
+    if "errors" in response:
         partial_data = _is_partial_data(response.get("data"))
         if expose_errors:
             errors = response["errors"]
@@ -491,7 +494,7 @@ def _graphql(host, query, *, expose_errors=False, timeout=None, deadline=None, *
             display = _forge_message("; ".join(m for m in raw_msgs if isinstance(m, str)))
             if partial_data or not raw_msgs or not display or any(not isinstance(m, str) or not _single_line(m) for m in raw_msgs):
                 raise QueueOutcomeUnknown(display or "GitHub returned GraphQL errors")
-            raise _GraphQLRejection(display)
+            raise _GraphQLRejection(raw_msgs[0] if len(raw_msgs) == 1 else display, single=len(raw_msgs) == 1)
         raise _GraphQLRejection("check GitHub GraphQL access and rerun land-check")
     return response["data"]
 
