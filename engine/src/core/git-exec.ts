@@ -2,7 +2,10 @@
 // non-interactive environment, a timeout, and captured exit status and output.
 // Result codes follow _run_git in skills/agent-orchestration/scripts/orch_core.py.
 
-/** Default per-command timeout; override with `GitOptions.timeoutMs`. */
+/**
+ * Default per-command timeout; override with `GitOptions.timeoutMs`. As in `_run_git`, a value
+ * <= 0 fails with 124 before spawning, and a non-finite value (Infinity, NaN) means no timeout.
+ */
 export const GIT_TIMEOUT_MS = 60_000;
 /**
  * Default `GIT_*` variables kept from the caller; every other `GIT_*` variable (such as a
@@ -20,9 +23,15 @@ export const GIT_KEEP_ENV: readonly string[] = [
   "GIT_SSH_VARIANT",
   "GIT_ALLOW_PROTOCOL",
 ];
-/** Always set, so git never prompts, opens an editor or starts a pager. */
+/**
+ * Always set, so git never prompts, runs an askpass helper (GIT_ASKPASS, core.askPass or
+ * SSH_ASKPASS), opens an editor or starts a pager. Callers cannot override these.
+ */
 export const GIT_NONINTERACTIVE_ENV: Readonly<Record<string, string>> = {
   GIT_TERMINAL_PROMPT: "0",
+  GIT_ASKPASS: "",
+  SSH_ASKPASS: "",
+  SSH_ASKPASS_REQUIRE: "never",
   GCM_INTERACTIVE: "never",
   GIT_EDITOR: ":",
   GIT_SEQUENCE_EDITOR: ":",
@@ -38,7 +47,8 @@ export interface ExecRequest {
   args: readonly string[];
   cwd: string;
   env: Readonly<Record<string, string>>;
-  timeoutMs: number;
+  /** Whole milliseconds; `undefined` means no timeout. */
+  timeoutMs: number | undefined;
   /** Written to stdin, which is then closed. */
   input: Uint8Array;
 }
@@ -66,10 +76,10 @@ export interface GitResult {
   text: string;
 }
 
-const textDecoder = new TextDecoder("utf-8");
+const textDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 const empty = new Uint8Array();
 
-/** UTF-8 with replacement and universal newlines, like Python text-mode pipes. */
+/** UTF-8 with replacement and universal newlines, keeping a BOM, like Python text-mode pipes. */
 export function decodeOutput(bytes: Uint8Array): string {
   return textDecoder.decode(bytes).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
@@ -99,14 +109,17 @@ const failure = (code: number, text: string): GitResult => ({
 
 export function runGit(exec: Exec, args: readonly string[], options: GitOptions): GitResult {
   const timeoutMs = options.timeoutMs ?? GIT_TIMEOUT_MS;
-  if (!(timeoutMs > 0)) return failure(GIT_TIMEOUT_CODE, "git timed out");
-  if (args.some((arg) => arg.includes("\0"))) return failure(GIT_SPAWN_CODE, "embedded null byte");
+  if (timeoutMs <= 0) return failure(GIT_TIMEOUT_CODE, "git timed out");
+  const env = gitEnv(options.env, options.keepEnv);
+  const texts = [...args, options.cwd, ...Object.keys(env), ...Object.values(env)];
+  if (texts.some((text) => text.includes("\0")))
+    return failure(GIT_SPAWN_CODE, "embedded null byte");
   const outcome = exec({
     file: "git",
     args,
     cwd: options.cwd,
-    env: gitEnv(options.env, options.keepEnv),
-    timeoutMs,
+    env,
+    timeoutMs: Number.isFinite(timeoutMs) ? Math.ceil(timeoutMs) : undefined,
     input: options.input ?? empty,
   });
   if (outcome.kind === "timeout") return failure(GIT_TIMEOUT_CODE, "git timed out");
