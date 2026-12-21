@@ -418,4 +418,85 @@ void test("extractPlanPauses uses fence-aware suffixed Current state bounds and 
     ["open-row"],
   );
   assert.deepEqual(dotDotReady.paused, ["paused-row"]);
+
+  const spacedRefState: PlanState = {
+    "local-row": item({ state: "pending", item: "Local", prIssue: "acme/alpha #42" }),
+  };
+  assert.deepEqual(
+    lookupByRef(spacedRefState, "other/beta#42", ["local-row"], "other/beta").matches,
+    [],
+  );
+  assert.deepEqual(
+    lookupByRef(spacedRefState, "acme/alpha#42", ["local-row"], "other/beta").matches.map(
+      (m) => m.id,
+    ),
+    ["local-row"],
+  );
+  const spacedRefPause = computeReadyPlan(
+    spacedRefState,
+    ["local-row"],
+    "off",
+    { planPaused: false, items: [], refs: ["acme/alpha#42"] },
+    "other/beta",
+    "other/beta",
+  );
+  assert.deepEqual(spacedRefPause.ready, []);
+  assert.deepEqual(spacedRefPause.paused, ["local-row"]);
+  const spacedRefBarePause = computeReadyPlan(
+    spacedRefState,
+    ["local-row"],
+    "off",
+    { planPaused: false, items: [], refs: ["#42"] },
+    "other/beta",
+    "other/beta",
+  );
+  assert.deepEqual(
+    spacedRefBarePause.ready.map((entry) => entry.id),
+    ["local-row"],
+  );
+  assert.deepEqual(spacedRefBarePause.paused, []);
+
+  const mdLabelText = [
+    "## Current state",
+    "| ID | Item | State | PR / issue | Needs owner |",
+    "| --- | --- | --- | --- | --- |",
+    "| paused-row | Paused | pending | #42 | no |",
+    "| open-row | Open | pending | [acme/alpha#43](https://github.com/other/beta/issues/43) | no |",
+    '<!-- orch:paused {"ref other/beta#42": "Owner pause"} -->',
+    "",
+  ].join("\n");
+  const mdLabelRepo = inferPauseRepo(mdLabelText, extractPlanRepo(mdLabelText));
+  assert.equal(mdLabelRepo, "other/beta");
+  const mdLabelReady = computeReadyPlan(
+    {
+      "paused-row": item({ state: "pending", item: "Paused", prIssue: "#42" }),
+      "open-row": item({
+        state: "pending",
+        item: "Open",
+        prIssue: "[acme/alpha#43](https://github.com/other/beta/issues/43)",
+      }),
+    },
+    ["paused-row", "open-row"],
+    "off",
+    extractPlanPauses(mdLabelText),
+    mdLabelRepo,
+  );
+  assert.deepEqual(
+    mdLabelReady.ready.map((entry) => entry.id),
+    ["open-row"],
+  );
+  assert.deepEqual(mdLabelReady.paused, ["paused-row"]);
+
+  assert.deepEqual(
+    findOverlaps(
+      {
+        "local-row": item({ state: "pending", item: "Local", prIssue: "#42" }),
+        "other-row": item({ state: "pending", item: "Other", prIssue: "other/beta#42" }),
+      },
+      ["local-row", "other-row"],
+      "hold",
+      "acme/alpha",
+    ),
+    [],
+  );
 });

@@ -5,6 +5,17 @@ from collections import deque
 
 _REF_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((https?://[^)\s]+)\)")
 _REF_FULL_MD_LINK_RE = re.compile(r"^\[[^\]]*\]\((https?://[^)\s]+)\)[.,;:]*$")
+_REF_URL_SPAN_RE = re.compile(
+    r"https?://[^/\s]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[0-9]+[^\s,;)>\]]*",
+    re.I,
+)
+_REF_GH_ADJ_SPAN_RE = re.compile(
+    r"(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)",
+    re.I,
+)
+_REF_REPO_SPACED_SPAN_RE = re.compile(
+    r"(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)",
+)
 _REF_URL_RE = re.compile(r"^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$", re.I)
 _REF_REPO_NUM_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")
 _REF_PR_NUM_RE = re.compile(r"^pr[-#\s]?([0-9]+)$", re.I)
@@ -76,7 +87,22 @@ def extract_plan_refs(ref_text):
             refs.append((normalized, url))
         return " "
 
+    def _collect_url(match):
+        raw = match.group(0)
+        normalized = normalize_plan_ref(raw)
+        if normalized is not None:
+            refs.append((normalized, raw))
+        return " "
+
+    def _collect_repo(match):
+        repo, num = match.group(1).lower(), match.group(2)
+        refs.append((("repo_number", repo, num, f"{repo}#{num}"), match.group(0)))
+        return " "
+
     remainder = _REF_MD_LINK_RE.sub(_collect_link, text)
+    remainder = _REF_URL_SPAN_RE.sub(_collect_url, remainder)
+    remainder = _REF_GH_ADJ_SPAN_RE.sub(_collect_repo, remainder)
+    remainder = _REF_REPO_SPACED_SPAN_RE.sub(_collect_repo, remainder)
     for part in _REF_SPLIT_RE.split(remainder):
         normalized = normalize_plan_ref(part)
         if normalized is not None:
@@ -164,10 +190,11 @@ def critical_path_order(rows, ready_rows, options, state_kind_fn):
     )
 
 
-def open_item_overlaps(rows, options, state_kind_fn):
+def open_item_overlaps(rows, options, state_kind_fn, default_repo=None):
     by_key = {}
     repo_keys_by_num = {}
     order = {}
+    repo = default_repo.lower() if default_repo else None
     for idx, row in enumerate(rows):
         item_id = row.get("id", "")
         if not item_id or state_kind_fn(row.get("state", ""), options) == "done":
@@ -175,6 +202,9 @@ def open_item_overlaps(rows, options, state_kind_fn):
         order.setdefault(item_id, idx)
         for normalized, _ in extract_plan_refs(row.get("ref", "")):
             kind, _, num, key = normalized
+            if kind == "number" and repo:
+                kind = "repo_number"
+                key = f"{repo}#{num}"
             by_key.setdefault(key, set()).add(item_id)
             if kind == "repo_number":
                 repo_keys_by_num.setdefault(num, set()).add(key)

@@ -161,7 +161,13 @@ def _run_ready_mode(core, a, plan, options, assets):
     rows = core._item_rows(plan)
     ready = queries.critical_path_order(rows, ready, options, core._state_kind)
     overlap_mode = queries.plans_overlap_mode(core, assets)
-    overlaps = () if overlap_mode == "off" else queries.open_item_overlaps(rows, options, core._state_kind)
+    overlaps = (
+        ()
+        if overlap_mode == "off"
+        else queries.open_item_overlaps(
+            rows, options, core._state_kind, default_repo=core._plan_repo(plan, {"default_repo": None}),
+        )
+    )
     lines = [f"reconcile: {core._shown(record['item'], 60)} --dispatch {core._shown(record['step'], 80)} request {key}"
              for key, record in pending]
     lines.extend(f"ready: {core._shown(row['id'], 60)} {core._handoff_text(row['title'])}" for row in ready)
@@ -250,7 +256,9 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
             and not core._pending_dispatch(receipts, plan, options, row["id"])
         )
         if overlap_mode != "off" and is_new_reservation:
-            for ref_key, item_ids in queries.open_item_overlaps(core._item_rows(plan), options, core._state_kind):
+            for ref_key, item_ids in queries.open_item_overlaps(
+                core._item_rows(plan), options, core._state_kind, default_repo=core._plan_repo(plan, {"default_repo": None}),
+            ):
                 if row["id"] in item_ids:
                     if overlap_mode == "hold":
                         raise ValueError(

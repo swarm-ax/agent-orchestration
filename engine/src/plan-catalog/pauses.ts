@@ -1,5 +1,4 @@
 import { pythonRegex } from "../parity/regex.ts";
-import { currentHeading, sectionHeading } from "./boundary.ts";
 import type { PlanItem } from "./crdt.ts";
 import type { NormalizedRef } from "./queries.ts";
 
@@ -10,6 +9,11 @@ export type PlanPauses = {
 };
 
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
+const currentHeading = pythonRegex(
+  String.raw`^##[ \t]+Current state(?:\s*\([^)]*\))?:?(?:[ \t]+#+)?[ \t]*$`,
+  "i",
+);
+const sectionHeading = pythonRegex(String.raw`^#{1,2}[ \t]`);
 const planHeading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`);
 const planField = pythonRegex(
   String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?([a-z][a-z /_-]*?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)$`,
@@ -29,6 +33,22 @@ const qualifiedNumberInText = pythonRegex(
   String.raw`(?<![\w./-])([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)\s*#[0-9]+`,
   "i",
 );
+const markdownForgeLink = pythonRegex(
+  String.raw`\[[^\]\n]*\]\((https://github\.com/[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+/(?:issues|pull)/[0-9]+[^\s()]*)\)`,
+  "i",
+);
+
+function replaceMarkdownLinks(text: string): string {
+  let out = text;
+  for (
+    let match = markdownForgeLink.exec(out);
+    match !== null && match[1] !== undefined;
+    match = markdownForgeLink.exec(out)
+  ) {
+    out = out.slice(0, match.index) + match[1] + out.slice(match.index + match[0].length);
+  }
+  return out;
+}
 
 function validForgeRepo(value: string): string | undefined {
   if (!forgeRepoPattern.test(value)) return undefined;
@@ -152,19 +172,28 @@ export function extractPlanRepo(text: string): string | undefined {
 
 export function inferPauseRepo(text: string, explicitRepo?: string): string | undefined {
   if (explicitRepo !== undefined) return explicitRepo;
-  const content = visibleLines(splitLines(text))
-    .filter((line) => !line.startsWith(pauseMarkerPrefix))
-    .join("\n");
+  const content = replaceMarkdownLinks(
+    visibleLines(splitLines(text))
+      .filter((line) => !line.startsWith(pauseMarkerPrefix))
+      .join("\n"),
+  );
   const repos = new Set<string>();
   collectMatches(content, githubUrlRepo, repos);
   collectMatches(stripGithubShorthand(content), qualifiedNumberInText, repos);
   return repos.size === 1 ? [...repos][0] : undefined;
 }
 
+const indentedHeadingLine = pythonRegex(String.raw`^ {1,3}(#{1,2}[ \t].*)$`);
+
+export function blankIndentedHeadings(text: string): string {
+  const lines = text.split("\n");
+  return lines.map((line) => (indentedHeadingLine.test(line) ? "" : line)).join("\n");
+}
+
 export function extractPlanPauses(text: string): PlanPauses {
   const visible = visibleLines(splitLines(text));
   const span = currentStateRange(visible);
-  if (!span) return { planPaused: false, items: [], refs: [] };
+  if (!span) throw new Error("Add a Current state heading at column 0");
   const markers = visible
     .slice(span[0] + 1, span[1])
     .map((line) => line.trimEnd())

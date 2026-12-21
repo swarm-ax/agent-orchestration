@@ -405,4 +405,53 @@ void test("plan lookup enforces Repo: scoping on cross-repo short refs and plan 
     ["open-row"],
   );
   assert.deepEqual(indentedSubReady.paused, ["paused-row"]);
+
+  assert.equal(run("plan", "capsule", indentedCurrentPath, "--json").status, 0);
+  assert.equal(run("plan", "compact", indentedCurrentPath, "--dry-run", "--json").status, 0);
+
+  const reservedPath = join(root, "reserved.md");
+  writeFileSync(
+    reservedPath,
+    [
+      "# Reserved plan",
+      "## Current state",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| reserved-row | Reserved | pending | #1 | no |",
+      "| open-row | Open | pending | #2 | no |",
+      "| retired-row | Retired | pending | #3 | no |",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    `${reservedPath}.dispatch.json`,
+    JSON.stringify({
+      "launch-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+      },
+      "launch-fedcba9876543210fedcba9876543210": {
+        item: "retired-row",
+        step: "old-step",
+        state: "pending",
+        retired: "no child found",
+      },
+    }),
+  );
+  const reservedReady = JSON.parse(output("plan", "ready", "--file", reservedPath, "--json")) as {
+    ready: Array<{ id: string }>;
+    reserved: Array<{ key: string; item: string; step: string }>;
+  };
+  assert.deepEqual(
+    reservedReady.ready.map((entry) => entry.id),
+    ["open-row", "retired-row"],
+  );
+  assert.deepEqual(reservedReady.reserved, [
+    {
+      key: "launch-0123456789abcdef0123456789abcdef",
+      item: "reserved-row",
+      step: "review-step",
+    },
+  ]);
 });

@@ -392,6 +392,63 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
             self.assertEqual(fb_receipts.read_text(encoding="utf-8"), fb_receipts_before)
             self.assertNotIn("retired", fb_receipts.read_text(encoding="utf-8"))
 
+    def test_spaced_qualified_ref_and_distinct_repo_overlap(self) -> None:
+        self.plan.write_text(
+            "\n".join([
+                "# Scoped spaced ref plan",
+                "",
+                "## Current state",
+                "Repo: other/beta",
+                "| ID | Item | State | PR / issue | Needs owner | After | Note | Updated |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| local-row | Local work | pending | acme/alpha #42 | no | | | |",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        dispatch = _run_orch(
+            self.assets, "item", str(self.plan), "local-row", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertEqual(dispatch.returncode, 0, dispatch.stdout + dispatch.stderr)
+        receipts_path = Path(str(self.plan) + ".dispatch.json")
+        receipts_before = receipts_path.read_text(encoding="utf-8")
+        plan_before = self.plan.read_text(encoding="utf-8")
+
+        wrong = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "other/beta#42", "--state", "done", "--json", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertEqual(self.plan.read_text(encoding="utf-8"), plan_before)
+        self.assertEqual(receipts_path.read_text(encoding="utf-8"), receipts_before)
+
+        right = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets),
+        )
+        self.assertEqual(right.returncode, 0, right.stdout + right.stderr)
+        self.assertEqual([m["id"] for m in json.loads(right.stdout)["data"]["matches"]], ["local-row"])
+
+        distinct = self.plans / "distinct_overlap.md"
+        distinct.write_text(
+            "\n".join([
+                "# Distinct overlap plan",
+                "",
+                "## Current state",
+                "Repo: acme/alpha",
+                "| ID | Item | State | PR / issue | Needs owner | After | Note | Updated |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| local-row | Local work | pending | #42 | no | | | |",
+                "| other-row | Other work | pending | other/beta#42 | no | | | |",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        _write_assets(self.assets, overlap="hold")
+        allowed = _run_orch(
+            self.assets, "item", str(distinct), "local-row", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+        self.assertNotIn("overlap (", allowed.stdout + allowed.stderr)
+
     def test_by_ref_relayed_from_matches_id_path_and_skips_noop_rewrite(self) -> None:
         plan_by_id = self.plans / "by_id.md"
         plan_by_ref = self.plans / "by_ref.md"

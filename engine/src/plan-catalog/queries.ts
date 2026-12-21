@@ -46,6 +46,17 @@ const hashNumberRef = pythonRegex(String.raw`^#([0-9]+)$`);
 const refSeparator = pythonRegex(String.raw`[,;\s]+`);
 const markdownLink = pythonRegex(String.raw`\[[^\]]*\]\((https?://[^)\s]+)\)`);
 const fullMarkdownLink = pythonRegex(String.raw`^\[[^\]]*\]\((https?://[^)\s]+)\)[.,;:]*$`);
+const urlSpanRef = pythonRegex(
+  String.raw`https?://[^/\s]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[0-9]+[^\s,;)>\]]*`,
+  "i",
+);
+const githubAdjSpanRef = pythonRegex(
+  String.raw`(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)`,
+  "i",
+);
+const repoSpacedSpanRef = pythonRegex(
+  String.raw`(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)`,
+);
 
 function stripTrailingPunctuation(raw: string): string {
   let end = raw.length;
@@ -84,19 +95,43 @@ export function normalizeRef(input: string): NormalizedRef | undefined {
   return { kind: "literal", value, key: value, raw };
 }
 
-function extractRefs(prIssue: string): NormalizedRef[] {
-  const result: NormalizedRef[] = [];
-  let remainder = prIssue;
-  for (
-    let match = markdownLink.exec(remainder);
-    match !== null && match[1] !== undefined;
-    match = markdownLink.exec(remainder)
-  ) {
-    const normalized = normalizeRef(match[1]);
+function consumeSpanMatches(
+  text: string,
+  pattern: RegExp,
+  toRef: (match: RegExpExecArray) => NormalizedRef | undefined,
+  result: NormalizedRef[],
+): string {
+  let remainder = text;
+  for (let match = pattern.exec(remainder); match !== null; match = pattern.exec(remainder)) {
+    const normalized = toRef(match);
     if (normalized !== undefined) result.push(normalized);
     remainder =
       remainder.slice(0, match.index) + " " + remainder.slice(match.index + match[0].length);
   }
+  return remainder;
+}
+
+function extractRefs(prIssue: string): NormalizedRef[] {
+  const result: NormalizedRef[] = [];
+  let remainder = consumeSpanMatches(
+    prIssue,
+    markdownLink,
+    (match) => (match[1] !== undefined ? normalizeRef(match[1]) : undefined),
+    result,
+  );
+  remainder = consumeSpanMatches(remainder, urlSpanRef, (match) => normalizeRef(match[0]), result);
+  const toRepoRef = (match: RegExpExecArray): NormalizedRef | undefined =>
+    match[1] !== undefined && match[2] !== undefined
+      ? {
+          kind: "repo_number",
+          repo: match[1].toLowerCase(),
+          number: match[2],
+          key: `${match[1].toLowerCase()}#${match[2]}`,
+          raw: match[0],
+        }
+      : undefined;
+  remainder = consumeSpanMatches(remainder, githubAdjSpanRef, toRepoRef, result);
+  remainder = consumeSpanMatches(remainder, repoSpacedSpanRef, toRepoRef, result);
   for (const part of remainder.split(refSeparator)) {
     const normalized = normalizeRef(part);
     if (normalized !== undefined) result.push(normalized);
@@ -206,15 +241,25 @@ function addToGroup(map: Map<string, Set<string>>, key: string, value: string): 
 function collectOpenRefs(
   state: PlanState,
   ids: readonly string[],
+  defaultRepo?: string,
 ): { byKey: Map<string, Set<string>>; repoKeysByNumber: Map<string, Set<string>> } {
+  const normalizedRepo = defaultRepo?.trim().toLowerCase();
+  const repo =
+    normalizedRepo !== undefined && normalizedRepo.length > 0 ? normalizedRepo : undefined;
   const byKey = new Map<string, Set<string>>();
   const repoKeysByNumber = new Map<string, Set<string>>();
   for (const id of ids) {
     const item = state[id];
     if (!item || isTerminal(item.fields.state?.value.trim() ?? "")) continue;
     for (const ref of extractRefs(item.fields.prIssue?.value ?? "")) {
-      addToGroup(byKey, ref.key, id);
-      if (ref.kind === "repo_number") addToGroup(repoKeysByNumber, ref.number, ref.key);
+      if (ref.kind === "number" && repo !== undefined) {
+        const key = `${repo}#${ref.number}`;
+        addToGroup(byKey, key, id);
+        addToGroup(repoKeysByNumber, ref.number, key);
+      } else {
+        addToGroup(byKey, ref.key, id);
+        if (ref.kind === "repo_number") addToGroup(repoKeysByNumber, ref.number, ref.key);
+      }
     }
   }
   return { byKey, repoKeysByNumber };
@@ -240,12 +285,13 @@ export function findOverlaps(
   state: PlanState,
   order: readonly string[] = Object.keys(state),
   mode: OverlapMode = "advisory",
+  defaultRepo?: string,
 ): OverlapGroup[] {
   if (mode === "off") return [];
   const ids = [...new Set([...order, ...Object.keys(state)])].filter((id) =>
     Object.hasOwn(state, id),
   );
-  const { byKey, repoKeysByNumber } = collectOpenRefs(state, ids);
+  const { byKey, repoKeysByNumber } = collectOpenRefs(state, ids, defaultRepo);
   const merged = mergeQualifiedRefs(byKey, repoKeysByNumber);
   const rank = new Map(ids.map((id, index) => [id, index]));
   return [...merged.entries()]
@@ -262,7 +308,8 @@ export function computeReadyPlan(
   order: readonly string[] = Object.keys(state),
   overlapMode: OverlapMode = "advisory",
   pauses?: PlanPauses,
-  defaultRepo?: string,
+  pauseRepo?: string,
+  overlapRepo?: string,
 ): {
   ready: ReadyItem[];
   paused: string[];
@@ -290,7 +337,7 @@ export function computeReadyPlan(
     .flatMap((id) => {
       const item = state[id];
       if (!item) return [];
-      if (isItemPaused(id, item, pauses, defaultRepo, extractRefs, normalizeRef, refsMatch)) {
+      if (isItemPaused(id, item, pauses, pauseRepo, extractRefs, normalizeRef, refsMatch)) {
         paused.push(id);
         return [];
       }
@@ -306,7 +353,7 @@ export function computeReadyPlan(
         },
       ];
     });
-  const overlaps = findOverlaps(state, ids, overlapMode);
+  const overlaps = findOverlaps(state, ids, overlapMode, overlapRepo);
   return {
     ready,
     paused,
