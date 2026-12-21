@@ -769,7 +769,7 @@ def evaluate_story(root, old, new, modules, advisory, path, *, base_stories):
         return [], [f"{path.name}: {exc}"], Counter()
 
 
-def run(root, base, out=print, *, full=False, advisory=False):
+def run(root, base, out=print, *, full=False, advisory=False, on_success=None):
     location = [] if Path(root).resolve() == Path.cwd() else ["--root", str(root)]
     retry = shlex.join(["python3", "tools/repo.py", "gate-diff", "--base", base, "--full", *location])
     action = f"correct the reported gate or expectation in {STORIES}, then run {retry}"
@@ -788,6 +788,8 @@ def run(root, base, out=print, *, full=False, advisory=False):
     if len(lines) > 10 and not full:
         out(f"… {len(lines) - 10} more (rerun with --full); action: {retry}")
     if advisory:
+        if on_success is not None and count and not errors:
+            on_success()
         return 0
     if errors:
         out(f"error: {len(errors)} problem(s); action: {action}")

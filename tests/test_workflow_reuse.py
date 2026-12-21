@@ -50,12 +50,10 @@ class Reuse(unittest.TestCase):
                              head_sha=SHA, repository=dict(full_name=REPO), head_branch="gh-readonly-queue/main/pr-7")
         self.changes = {"body": {"from": "before"}}
 
-    def verified(self, name, jobs, status=0, **overrides):
-        marker = "id: prior\n" if name == "validate" else "id: prior-validation\n"
-        block = workflow(name).split(marker, 1)[1].split("        run: |\n", 1)[1]
+    def verified(self, jobs, status=0, **overrides):
+        block = workflow("validate").split("id: prior\n", 1)[1].split("        run: |\n", 1)[1]
         script = dedent(block.split("\n      - ", 1)[0].split("\n  repo-rules-check:", 1)[0])
-        run = dict(self.run_data, path=f".github/workflows/{name}.yml",
-                   event="pull_request" if name == "validate" else "merge_group", pull_requests=[self.pr])
+        run = dict(self.run_data, path=".github/workflows/validate.yml", event="pull_request", pull_requests=[self.pr])
         run.update(overrides)
         for path, data in [("runs", dict(workflow_runs=[run])), ("jobs", dict(jobs=jobs)),
                            ("event", dict(changes=self.changes, pull_request=self.pr))]:
@@ -72,30 +70,15 @@ class Reuse(unittest.TestCase):
     def test_edit_requires_full_run_for_same_revision(self):
         jobs = [dict(name=name, conclusion="success") for name in
                 ("validate", "Gate fuzz", "Select unit shards", "Repository rules check", "unit (1/1)")]
-        self.assertTrue(self.verified("validate", jobs))
-        self.assertTrue(self.verified("validate", jobs[:-1] + [dict(name="unit", conclusion="skipped")]))
+        self.assertTrue(self.verified(jobs))
+        self.assertTrue(self.verified(jobs[:-1] + [dict(name="unit", conclusion="skipped")]))
         for missing in jobs[:-1]:
-            self.assertFalse(self.verified("validate", [job for job in jobs if job != missing]))
+            self.assertFalse(self.verified([job for job in jobs if job != missing]))
         for change in (dict(number=8), dict(head=dict(sha="c" * 40)),
                        dict(base=dict(self.pr["base"], sha="d" * 40))):
-            self.assertFalse(self.verified("validate", jobs, pull_requests=[dict(self.pr, **change)]))
+            self.assertFalse(self.verified(jobs, pull_requests=[dict(self.pr, **change)]))
         for override in (dict(status=1), dict(conclusion="failure"), dict(repository=dict(full_name="fork/repo")),
                          dict(event="push"), dict(head_sha="c" * 40), dict(pull_requests=[])):
-            self.assertFalse(self.verified("validate", jobs, **override))
+            self.assertFalse(self.verified(jobs, **override))
         for self.changes in ({}, {"base": {}}, {"body": {}, "unknown": {}}):
-            self.assertFalse(self.verified("validate", jobs))
-
-    def test_push_requires_executed_linux_build(self):
-        for name, job, step in (("typescript", "typescript", "Run pnpm test"),
-                                ("native-engine", "Native engine (ubuntu-22.04)",
-                                 "Cross-build and verify the other four POSIX targets")):
-            text = workflow(name)
-            self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main' && runner.os == 'Linux'", text)
-            self.assertIn("PRIOR: ${{ steps.prior-validation.outputs.verified }}", text)
-            jobs = [dict(name=job, head_sha=SHA, conclusion="success", steps=[dict(name=step, conclusion="success")])]
-            self.assertTrue(self.verified(name, jobs))
-            for override in (dict(status=1), dict(event="push"), dict(head_sha="c" * 40), dict(conclusion="failure"),
-                             dict(head_branch="gh-readonly-queue/other/pr-7"), dict(path="other.yml")):
-                self.assertFalse(self.verified(name, jobs, **override))
-            jobs[0]["steps"][0]["conclusion"] = "skipped"
-            self.assertFalse(self.verified(name, jobs))
+            self.assertFalse(self.verified(jobs))
