@@ -39,3 +39,36 @@ void test("lists every key under full output", () => {
     "ok: no policy found (defaults apply)",
   );
 });
+
+void test("adversarial whitespace runs parse in linear time", () => {
+  const run = " ".repeat(1_000_000);
+  const nbsp = "\u00a0".repeat(1_000_000);
+  assert.deepEqual(parsePolicyLines([`${run}X`]).errors, ["unexpected indented line in policy: X"]);
+  assert.deepEqual(parsePolicyLines([`${nbsp}X`, `${nbsp}\ufeff${nbsp}`]).errors, []);
+  assert.deepEqual(parsePolicyLines([`-${run}`]).errors, [
+    "malformed policy line (expected '- Key: value'): -",
+  ]);
+  const heading = files({ "AGENTS.md": `## Orchestration${run}X\n- PR: x\n` });
+  assert.equal(loadPolicy("/repo", heading).found, false);
+  const section = files({
+    ".agents/orchestration.md": "- PR: x\n",
+    "AGENTS.md": `## Orchestration${run}\n-${run}X\n`,
+  });
+  assert.deepEqual(loadPolicy("/repo", section).warnings, []);
+});
+
+void test("labels AGENTS.md read errors like os.path.join", () => {
+  const broken = () => {
+    throw new Error("boom");
+  };
+  for (const [dir, label] of [
+    ["/repo/", "/repo/AGENTS.md"],
+    ["/repo", "/repo/AGENTS.md"],
+    ["", "AGENTS.md"],
+  ]) {
+    assert.deepEqual(
+      loadPolicy(dir ?? "", (file) => (file === "AGENTS.md" ? broken() : undefined)).errors,
+      [`cannot read ${label ?? ""}: boom`],
+    );
+  }
+});
