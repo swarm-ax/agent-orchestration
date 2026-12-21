@@ -142,7 +142,8 @@ def _daemon_reconcile(core, wanted):
     if os.environ.get("AO_FLEET_OBSERVER") == "off" or not wanted:
         return {}
     raw = os.environ.get("AO_FLEET_RECONCILE_TIMEOUT_MS", "")
-    timeout_ms = int(raw) if raw.isascii() and raw.isdigit() and 100 <= int(raw) <= 60000 else 4000  # the daemon default
+    ok = raw.isascii() and raw.isdigit() and len(raw) <= 5 and 100 <= int(raw) <= 60000  # 5 digits: int() never raises
+    timeout_ms = int(raw) if ok else 4000  # the daemon default
     params = {"wanted": {repo: sorted(numbers) for repo, numbers in sorted(wanted.items())}, "timeoutMs": timeout_ms}
     deadline = time.monotonic() + timeout_ms / 1000 + 1
     reply = core._sibling_module("orch_projection")._daemon_call("daemon.fleet.reconcile", params, deadline)

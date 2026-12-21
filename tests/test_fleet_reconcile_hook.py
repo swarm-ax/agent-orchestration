@@ -243,6 +243,15 @@ class ReconcileHook(unittest.TestCase):
                 *_, calls = self.lookup(_answer({}), env={"AO_FLEET_RECONCILE_TIMEOUT_MS": raw})
                 self.assertEqual(calls[0][1]["timeoutMs"], expected)
 
+    def test_an_over_long_timeout_uses_the_default_and_keeps_the_board_running(self):
+        # F12: past Python's 4300-digit int limit, int() raised and aborted the lookup before gh.
+        for raw in ("9" * 4301, "1" + "0" * 5000):
+            with self.subTest(digits=len(raw)):
+                *_, calls = self.lookup(_answer({}), env={"AO_FLEET_RECONCILE_TIMEOUT_MS": raw})
+                self.assertEqual(calls[0][1]["timeoutMs"], 4000)
+                states, *_ = self.lookup(None, env={"AO_FLEET_RECONCILE_TIMEOUT_MS": raw})
+                self.assertEqual(states, self.gh_only()[0])
+
     def test_daemon_call_honors_ao_no_daemon_and_a_missing_socket(self):
         with mock.patch.dict(os.environ, {"AO_NO_DAEMON": "1"}, clear=False), \
                 mock.patch.object(orch_projection, "_daemon_socket_path", return_value="/x") as path:
