@@ -454,4 +454,111 @@ void test("plan lookup enforces Repo: scoping on cross-repo short refs and plan 
       step: "review-step",
     },
   ]);
+
+  const badReceipts: Array<Record<string, unknown>> = [
+    {
+      "launch-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+        thread: null,
+      },
+    },
+    {
+      "launch-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+        retired: false,
+      },
+    },
+    {
+      "launch-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+        repo: 123,
+      },
+    },
+    {
+      "launch-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+        applied: "yes",
+      },
+    },
+    {
+      "complete-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+        thread: "t1",
+      },
+    },
+    {
+      "milestone-0123456789abcdef0123456789abcdef": {
+        item: "reserved-row",
+        step: "review-step",
+        state: "pending",
+      },
+    },
+  ];
+  for (const payload of badReceipts) {
+    writeFileSync(`${reservedPath}.dispatch.json`, JSON.stringify(payload));
+    assert.equal(run("plan", "ready", "--file", reservedPath, "--json").status, 2);
+  }
+
+  const activeReservedPath = join(root, "active-reserved.md");
+  writeFileSync(
+    activeReservedPath,
+    [
+      "# Active reserved",
+      "## Current state",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| prog-row | In progress | in progress | #1 | no |",
+      "| block-row | Blocked | blocked | #2 | no |",
+      "| done-row | Done | done | #3 | no |",
+      "| paused-row | Paused | in progress | #4 | no |",
+      '<!-- orch:paused {"ref #4": "Owner pause"} -->',
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    `${activeReservedPath}.dispatch.json`,
+    JSON.stringify({
+      "launch-11111111111111111111111111111111": {
+        item: "prog-row",
+        step: "review-step",
+        state: "pending",
+      },
+      "launch-22222222222222222222222222222222": {
+        item: "block-row",
+        step: "retry-step",
+        state: "pending",
+      },
+      "launch-33333333333333333333333333333333": {
+        item: "done-row",
+        step: "done-step",
+        state: "pending",
+      },
+      "launch-44444444444444444444444444444444": {
+        item: "paused-row",
+        step: "paused-step",
+        state: "pending",
+      },
+    }),
+  );
+  const activeReady = JSON.parse(
+    output("plan", "ready", "--file", activeReservedPath, "--json"),
+  ) as {
+    ready: Array<{ id: string }>;
+    reserved: Array<{ item: string }>;
+  };
+  assert.deepEqual(activeReady.ready, []);
+  assert.deepEqual(
+    activeReady.reserved.map((entry) => entry.item),
+    ["prog-row", "block-row"],
+  );
 });

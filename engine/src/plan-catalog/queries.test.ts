@@ -499,4 +499,65 @@ void test("extractPlanPauses uses fence-aware suffixed Current state bounds and 
     ),
     [],
   );
+
+  assert.deepEqual(
+    lookupByRef(
+      { "prefix-row": item({ state: "pending", item: "Prefix", prIssue: "acme/alpha#42draft" }) },
+      "acme/alpha#42",
+      ["prefix-row"],
+      "acme/alpha",
+    ).matches,
+    [],
+  );
+  assert.deepEqual(
+    lookupByRef(
+      { "range-row": item({ state: "pending", item: "Range", prIssue: "acme/alpha#42-#45" }) },
+      "acme/alpha#42",
+      ["range-row"],
+      "acme/alpha",
+    ).matches,
+    [],
+  );
+  assert.deepEqual(
+    lookupByRef(
+      {
+        "list-row": item({
+          state: "pending",
+          item: "List",
+          prIssue: "acme/alpha#42, acme/alpha#43",
+        }),
+      },
+      "acme/alpha#42",
+      ["list-row"],
+      "acme/alpha",
+    ).matches.map((m) => m.id),
+    ["list-row"],
+  );
+
+  const urlLabelText = [
+    "## Current state",
+    "| ID | Item | State | PR / issue | Needs owner |",
+    "| --- | --- | --- | --- | --- |",
+    "| bare-row | Bare | pending | #42 | no |",
+    "| qualified-row | Qualified | pending | other/beta#42 | no |",
+    "| link-row | Link | pending | [https://github.com/acme/alpha/issues/43](https://github.com/other/beta/issues/43) | no |",
+    '<!-- orch:paused {"ref #42": "Owner pause"} -->',
+    "",
+  ].join("\n");
+  assert.equal(inferPauseRepo(urlLabelText, extractPlanRepo(urlLabelText)), undefined);
+  const urlLabelReady = computeReadyPlan(
+    {
+      "bare-row": item({ state: "pending", item: "Bare", prIssue: "#42" }),
+      "qualified-row": item({ state: "pending", item: "Qualified", prIssue: "other/beta#42" }),
+    },
+    ["bare-row", "qualified-row"],
+    "off",
+    extractPlanPauses(urlLabelText),
+    inferPauseRepo(urlLabelText, extractPlanRepo(urlLabelText)),
+  );
+  assert.deepEqual(
+    urlLabelReady.ready.map((entry) => entry.id),
+    ["qualified-row"],
+  );
+  assert.deepEqual(urlLabelReady.paused, ["bare-row"]);
 });

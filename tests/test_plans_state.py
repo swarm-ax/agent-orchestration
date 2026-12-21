@@ -449,6 +449,47 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
         self.assertNotIn("overlap (", allowed.stdout + allowed.stderr)
 
+    def test_partial_prefix_and_range_refs_do_not_match_short_number(self) -> None:
+        for literal in ("acme/alpha#42draft", "acme/alpha#42-#45"):
+            with self.subTest(literal=literal):
+                plan = self.plans / f"prefix_{'draft' if 'draft' in literal else 'range'}.md"
+                plan.write_text(
+                    "\n".join([
+                        "# Prefix plan",
+                        "",
+                        "## Current state",
+                        "Repo: acme/alpha",
+                        "| ID | Item | State | PR / issue | Needs owner | After | Note | Updated |",
+                        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                        f"| prefix-row | Prefix work | pending | {literal} | no | | | |",
+                        "",
+                    ]),
+                    encoding="utf-8",
+                )
+                dispatch = _run_orch(
+                    self.assets, "item", str(plan), "prefix-row", "--dispatch", "step-1", "--assets", str(self.assets),
+                )
+                self.assertEqual(dispatch.returncode, 0, dispatch.stdout + dispatch.stderr)
+                receipts_path = Path(str(plan) + ".dispatch.json")
+                receipts_before = receipts_path.read_text(encoding="utf-8")
+                plan_before = plan.read_text(encoding="utf-8")
+
+                wrong = _run_orch(
+                    self.assets,
+                    "item",
+                    str(plan),
+                    "--by-ref",
+                    "acme/alpha#42",
+                    "--state",
+                    "done",
+                    "--json",
+                    "--assets",
+                    str(self.assets),
+                )
+                self.assertNotEqual(wrong.returncode, 0)
+                self.assertEqual(plan.read_text(encoding="utf-8"), plan_before)
+                self.assertEqual(receipts_path.read_text(encoding="utf-8"), receipts_before)
+
     def test_by_ref_relayed_from_matches_id_path_and_skips_noop_rewrite(self) -> None:
         plan_by_id = self.plans / "by_id.md"
         plan_by_ref = self.plans / "by_ref.md"

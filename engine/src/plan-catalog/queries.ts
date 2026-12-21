@@ -50,12 +50,13 @@ const urlSpanRef = pythonRegex(
   String.raw`https?://[^/\s]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[0-9]+[^\s,;)>\]]*`,
   "i",
 );
+const trailingBoundary = String.raw`(?![A-Za-z0-9_-]|\s*[-–—]\s*#?[0-9])`;
 const githubAdjSpanRef = pythonRegex(
-  String.raw`(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)`,
+  String.raw`(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)${trailingBoundary}`,
   "i",
 );
 const repoSpacedSpanRef = pythonRegex(
-  String.raw`(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)`,
+  String.raw`(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)${trailingBoundary}`,
 );
 
 function stripTrailingPunctuation(raw: string): string {
@@ -301,6 +302,20 @@ export function findOverlaps(
       items: [...itemIds].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0)),
     }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+export function findPausedItemIds(
+  state: PlanState,
+  pauses: PlanPauses | undefined,
+  pauseRepo?: string,
+): Set<string> {
+  const paused = new Set<string>();
+  for (const [id, item] of Object.entries(state)) {
+    if (isItemPaused(id, item, pauses, pauseRepo, extractRefs, normalizeRef, refsMatch)) {
+      paused.add(id);
+    }
+  }
+  return paused;
 }
 
 export function computeReadyPlan(

@@ -9,12 +9,13 @@ _REF_URL_SPAN_RE = re.compile(
     r"https?://[^/\s]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[0-9]+[^\s,;)>\]]*",
     re.I,
 )
+_REF_TRAILING_BOUNDARY = r"(?![A-Za-z0-9_-]|\s*[-–—]\s*#?[0-9])"
 _REF_GH_ADJ_SPAN_RE = re.compile(
-    r"(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)",
+    rf"(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+){_REF_TRAILING_BOUNDARY}",
     re.I,
 )
 _REF_REPO_SPACED_SPAN_RE = re.compile(
-    r"(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)",
+    rf"(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+){_REF_TRAILING_BOUNDARY}",
 )
 _REF_URL_RE = re.compile(r"^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$", re.I)
 _REF_REPO_NUM_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")

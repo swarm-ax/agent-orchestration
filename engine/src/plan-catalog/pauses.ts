@@ -172,14 +172,16 @@ export function extractPlanRepo(text: string): string | undefined {
 
 export function inferPauseRepo(text: string, explicitRepo?: string): string | undefined {
   if (explicitRepo !== undefined) return explicitRepo;
-  const content = replaceMarkdownLinks(
-    visibleLines(splitLines(text))
-      .filter((line) => !line.startsWith(pauseMarkerPrefix))
-      .join("\n"),
-  );
+  const rawContent = visibleLines(splitLines(text))
+    .filter((line) => !line.startsWith(pauseMarkerPrefix))
+    .join("\n");
   const repos = new Set<string>();
-  collectMatches(content, githubUrlRepo, repos);
-  collectMatches(stripGithubShorthand(content), qualifiedNumberInText, repos);
+  collectMatches(rawContent, githubUrlRepo, repos);
+  collectMatches(
+    stripGithubShorthand(replaceMarkdownLinks(rawContent)),
+    qualifiedNumberInText,
+    repos,
+  );
   return repos.size === 1 ? [...repos][0] : undefined;
 }
 

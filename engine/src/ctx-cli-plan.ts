@@ -15,6 +15,44 @@ const dispatchReceiptKey = pythonRegex(String.raw`^(?:launch|complete|milestone)
 
 type PendingReservation = { key: string; item: string; step: string };
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function failReceipts(): never {
+  throw new SessionContextError("restore the plan's dispatch receipts before retrying");
+}
+
+function hasValidReceiptKindFields(key: string, value: Record<string, unknown>): boolean {
+  if (key.startsWith("milestone-")) {
+    return (
+      typeof value.report === "boolean" &&
+      isPlainObject(value.event) &&
+      isPlainObject(value.before) &&
+      isPlainObject(value.changes)
+    );
+  }
+  if (key.startsWith("complete-")) {
+    return typeof value.target === "string" && typeof value.thread === "string";
+  }
+  return true;
+}
+
+function isValidReceipt(key: string, value: unknown): value is Record<string, unknown> {
+  if (!dispatchReceiptKey.test(key) || !isPlainObject(value)) return false;
+  for (const field of ["item", "step", "state"]) {
+    if (typeof value[field] !== "string") return false;
+  }
+  for (const field of ["thread", "harness", "run", "repo"]) {
+    if (field in value && typeof value[field] !== "string") return false;
+  }
+  if ("applied" in value && typeof value.applied !== "boolean") return false;
+  if ("retired" in value && value.retired !== "item closed" && value.retired !== "no child found") {
+    return false;
+  }
+  return hasValidReceiptKindFields(key, value);
+}
+
 function readPendingReservations(planPath: string): PendingReservation[] {
   const receiptPath = `${planPath}.dispatch.json`;
   let raw: string;
@@ -22,37 +60,20 @@ function readPendingReservations(planPath: string): PendingReservation[] {
     raw = readFileSync(receiptPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw new SessionContextError("restore the plan's dispatch receipts before retrying");
+    failReceipts();
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
   } catch {
-    throw new SessionContextError("restore the plan's dispatch receipts before retrying");
+    failReceipts();
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new SessionContextError("restore the plan's dispatch receipts before retrying");
-  }
+  if (!isPlainObject(parsed)) failReceipts();
   const pending: PendingReservation[] = [];
-  for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-    if (
-      !dispatchReceiptKey.test(key) ||
-      typeof value !== "object" ||
-      value === null ||
-      Array.isArray(value)
-    ) {
-      throw new SessionContextError("restore the plan's dispatch receipts before retrying");
-    }
-    const record = value as Record<string, unknown>;
-    if (
-      typeof record.item !== "string" ||
-      typeof record.step !== "string" ||
-      typeof record.state !== "string"
-    ) {
-      throw new SessionContextError("restore the plan's dispatch receipts before retrying");
-    }
-    if (!("thread" in record) && !("retired" in record)) {
-      pending.push({ key, item: record.item, step: record.step });
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!isValidReceipt(key, value)) failReceipts();
+    if (!("thread" in value) && !("retired" in value)) {
+      pending.push({ key, item: value.item as string, step: value.step as string });
     }
   }
   return pending;
@@ -135,7 +156,7 @@ export async function planReadyCommand(
   const { readStable } = await import("./plan-catalog/files.ts");
   const { parseTable } = await import("./plan-catalog/boundary.ts");
   const { importTable } = await import("./plan-catalog/projection.ts");
-  const { nextClock } = await import("./plan-catalog/crdt.ts");
+  const { nextClock, isTerminal } = await import("./plan-catalog/crdt.ts");
   const { blankIndentedHeadings, extractPlanPauses, extractPlanRepo, inferPauseRepo } =
     await import("./plan-catalog/pauses.ts");
   const text = readStable(path, readFileSync).bytes.toString("utf8");
@@ -150,14 +171,18 @@ export async function planReadyCommand(
   const order = [...table.rows.keys()];
   const state = importTable(table, nextClock("markdown-import", 0));
   const repo = extractPlanRepo(text);
-  const { computeReadyPlan } = await import("./plan-catalog/queries.ts");
+  const { computeReadyPlan, findPausedItemIds } = await import("./plan-catalog/queries.ts");
   const pauseRepo = inferPauseRepo(text, repo);
   const baseResult = computeReadyPlan(state, order, rawMode, pauses, pauseRepo, repo);
   const allPending = readPendingReservations(path);
-  const readyIds = new Set(baseResult.ready.map((entry) => entry.id));
-  const pausedIds = new Set(baseResult.paused);
+  const closedIds = new Set(
+    Object.entries(state)
+      .filter(([, item]) => isTerminal(item.fields.state?.value.trim() ?? ""))
+      .map(([id]) => id),
+  );
+  const pausedIds = findPausedItemIds(state, pauses, pauseRepo);
   const reserved = allPending.filter(
-    (entry) => !pausedIds.has(entry.item) && readyIds.has(entry.item),
+    (entry) => !closedIds.has(entry.item) && !pausedIds.has(entry.item),
   );
   const reservedIds = new Set(reserved.map((entry) => entry.item));
   const result = {
