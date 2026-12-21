@@ -68,6 +68,21 @@ A `POST /mcp` with `Mcp-Method: subscriptions/listen` passes the same auth and h
 
 An invalid value fails only listen requests, answering `500` with code `-32603` and an `action:` line naming the variable. Listen streams take no `AO_EVENT_MAX_WAITERS` slot. `AO_MCP_TRANSPORT=stdio` refuses listen with the same `404` as every other MCP request.
 
+### Harness registration (`orch mcp --install`)
+
+`orch mcp --install --transport http --harness <claude|codex> [--dry-run] [--url <url>] [--name <id>]` registers the daemon's HTTP route in the harness's user-level config. It writes the loopback URL and a way to fetch the bearer, never the bearer itself:
+
+| Harness  | Config file                                              | Entry                                                                                                     |
+| -------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `claude` | `$CLAUDE_CONFIG_DIR/.claude.json`, else `~/.claude.json` | `mcpServers.<name>`: `type: "http"`, `url`, and `headersHelper` running `orch mcp --token-helper headers` |
+| `codex`  | `$CODEX_HOME/config.toml`, else `~/.codex/config.toml`   | `[mcp_servers.<name>]`: `url` and `bearer_token_env_var = "AO_MCP_BEARER"`                                |
+
+- URL: `--url` (only `http://127.0.0.1:<port>/mcp` or `http://localhost:<port>/mcp`), else the running daemon's `http_url`. Start the daemon with a fixed `--http-port`, because the registered URL must stay valid across restarts.
+- Token: `orch mcp --token-helper headers` prints `{"Authorization":"Bearer <token>"}` and `--token-helper token` prints the bearer, both read from the daemon's runtime file, which must be a regular file owned by the user with mode `0600`. The bearer rotates on every daemon start: Claude Code runs the helper on each connection, while for Codex the installer prints an `action:` line to export `AO_MCP_BEARER` from the helper in the shell that starts Codex, again after each daemon restart.
+- Repository guard: the target is refused when it, or the path its symlinks resolve to, has a `.git` entry in an ancestor directory, or when `git` from that directory reports it tracked or inside a work tree (this sees `GIT_DIR` and `GIT_WORK_TREE`). A repository git cannot find from there, such as a bare dotfiles repository used only through a shell alias, is not detected.
+- `--dry-run` prints the unified diff and `would change: <path>` and writes nothing. A write keeps the file's mode (a new file gets `0600`) and replaces it atomically; a re-run with the same URL reports `unchanged`. Other entries and tables are kept. An entry of the same name that is a stdio `command`, an inline `mcp_servers` table in TOML, or invalid JSON is refused with an `action:` line; pass `--name` (default `agent-orchestration`) to register beside it.
+- A refusal exits `1`, a usage error `2`. `AO_MCP_TRANSPORT=stdio` refuses the install. Stdio registration is unchanged: `--install` takes `--transport http` only, and `orch mcp` with no flags serves stdio as before.
+
 ## Adding an operation
 
 Add one row to `rows` in `ops.ts`: `tool command rpc positional flags required fixed`. A flag is `param` (sent as `--param=value`, underscores become hyphens) or `param:--flag`. Columns that do not apply are `-`. `query` rows must be on the dispatcher's read-only list; everything else uses `mutate`.
