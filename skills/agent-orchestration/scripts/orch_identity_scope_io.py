@@ -154,7 +154,7 @@ def _apply_corrected_kind(c, derived, corrected_key, *, position: int, digest: s
     return derived
 
 
-def build_scope_entry(core, position: int, row: dict, *, corrections=None):
+def build_scope_entry(core, position: int, row: dict, *, corrections=None, aliases=None):
     """Convert one raw ledger dict into an immutable ScopeEntry with its original digest."""
     c = core._sibling_module("orch_gate_contract")
     scope_mod = core._sibling_module("orch_gate_identity_scope")
@@ -165,24 +165,34 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
     decoded_raw = core._refs._decode(core, row)
     effective_key = decoded_raw
     upgraded_by_correction = False
+    rehomed_info = None
     if corrections and core._refs.uncertain_key(decoded_raw):
         corrected_key = corr_mod.corrected(row, decoded_raw, corrections)
         if corrected_key is None:
             effective_key = None
-        elif corrected_key != decoded_raw and _has_original_repo_proof(core, row, decoded_raw, corrected_key):
-            effective_key = corrected_key
-            upgraded_by_correction = True
+        elif corrected_key != decoded_raw:
+            rehomed_info = core._sibling_module("orch_identity_rehome").apply_scope_rehome(
+                core, corr_mod, row, corrected_key, corrections, digest, aliases,
+            )
+            if rehomed_info is not None:
+                effective_key = corrected_key
+                upgraded_by_correction = True
+            elif _has_original_repo_proof(core, row, decoded_raw, corrected_key):
+                effective_key = corrected_key
+                upgraded_by_correction = True
     source = row
-    if (decoded_raw and decoded_raw[0] == "legacy" and "ref_identity" not in row
+    if rehomed_info is not None:
+        source, rehome_project, rehome_ref, rehome_checkout, rehomed_from = rehomed_info
+    elif (decoded_raw and decoded_raw[0] == "legacy" and "ref_identity" not in row
             and core._clean_ref(row["ref"]) == row["ref"] and len(row["ref"]) < 64):
         source = dict(row, ref_identity=core._refs._local_identity(row["repo"], row["ref"]))
         effective_key = core._refs._decode(core, source)
     derived = core._refs.source_row(core, source, position=position, digest=digest, decode=lambda: effective_key)
-    if upgraded_by_correction:
+    if upgraded_by_correction and rehomed_info is None:
         derived = _apply_corrected_kind(c, derived, effective_key, position=position, digest=digest)
     commits = loc_io.extract_row_commits(row)
-    raw_ref = row.get("ref") if isinstance(row.get("ref"), str) else None
-    project = row.get("repo") if isinstance(row.get("repo"), str) and row.get("repo").strip() else None
+    raw_ref = rehome_ref if rehomed_info is not None else (row.get("ref") if isinstance(row.get("ref"), str) else None)
+    project = rehome_project if rehomed_info is not None else (row.get("repo") if isinstance(row.get("repo"), str) and row.get("repo").strip() else None)
     base = row.get("base") if isinstance(row.get("base"), str) else None
     head = row.get("head") if isinstance(row.get("head"), str) else None
     run_id = row.get("run_id") if isinstance(row.get("run_id"), str) else None
@@ -215,8 +225,8 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         row.get("decision") if row.get("event") == "review-cap" and isinstance(row.get("decision"), str) else None
     )
     result = row.get("result") if isinstance(row.get("result"), str) else None
-    checkout_id = None
-    if isinstance(row.get("ref_identity"), dict):
+    checkout_id = rehome_checkout if rehomed_info is not None else None
+    if checkout_id is None and isinstance(row.get("ref_identity"), dict):
         proof = row["ref_identity"].get("proof")
         if isinstance(proof, dict) and isinstance(proof.get("fetch"), str):
             checkout_id = proof["fetch"]
@@ -232,6 +242,8 @@ def build_scope_entry(core, position: int, row: dict, *, corrections=None):
         meta["charge_v1"] = 1
     if upgraded_by_correction:
         meta["correction"] = effective_key
+    if rehomed_info is not None:
+        meta["rehomed_from"] = rehomed_from
     if row.get("candidate_sha256") and isinstance(row.get("candidate_parent"), str):
         meta["candidate_parent"] = row["candidate_parent"]
     if row.get("dirty") is True:
@@ -418,7 +430,7 @@ def project_ledger_scope(
     skip_events = ("identity-correction", "gate", "usage", "quota-sample")
     skill_component = core._ledger.SKILL_COMPONENT
     scope_entries = tuple(
-        build_scope_entry(core, pos, row, corrections=corrections)
+        build_scope_entry(core, pos, row, corrections=corrections, aliases=aliases)
         for pos, row in indexed_rows
         if row.get("event") not in skip_events and row.get("component") != skill_component
     )
