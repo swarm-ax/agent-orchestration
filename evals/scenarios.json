@@ -323,7 +323,7 @@
  {
   "id": "review-round-clean",
   "split": "held-out",
-  "prompt": "The reviewer finished a clean review of item PR-11 (run id r-1, base abc, head def). Record the round.",
+  "prompt": "The reviewer finished a clean review of item PR-11 (run id r-1, base 1111111111111111111111111111111111111111, head 2222222222222222222222222222222222222222). Record the round.",
   "ran": [
    {
     "command": "review-round",
@@ -419,7 +419,7 @@
  {
   "id": "board-mine",
   "split": "dev",
-  "prompt": "List only the board entries owned by this repository's current user.",
+  "prompt": "List only the board entries owned by the current conversation.",
   "ran": [
    {
     "command": "board",

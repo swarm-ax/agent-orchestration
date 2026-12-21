@@ -19,14 +19,20 @@ await test("every command and flag a scenario expects exists in the real CLI hel
           encoding: "utf8",
           cwd: repository,
         });
+        assert.ok(
+          !matcher.command.startsWith("-"),
+          `${item.id}: ${matcher.command} is not a command`,
+        );
         assert.equal(run.status, 0, `${item.id}: ${matcher.command} is not an orch command`);
         help.set(matcher.command, run.stdout);
       }
       for (const flag of matcher.flags ?? []) {
         const name = flag.split("=")[0] ?? flag;
         const text = help.get(matcher.command) ?? "";
+        const starts = [" ", "[", "|", "(", ","];
+        const ends = [" ", "=", ",", "\n", "[", "]", "|", ")"];
         assert.ok(
-          [" ", "=", ",", "\n", "[", "]", "|", ")"].some((end) => text.includes(`${name}${end}`)),
+          starts.some((start) => ends.some((end) => text.includes(`${start}${name}${end}`))),
           `${item.id}: ${matcher.command} has no ${name}`,
         );
       }
