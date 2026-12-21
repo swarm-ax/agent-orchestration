@@ -79,19 +79,6 @@ void test("sieve strips multiline Python docstrings and SQL block comments (F2)"
   });
   assert.deepEqual(pyDocstring.warnings, []);
 
-  const pyContextDocstring = runReviewSieve({
-    ...scope,
-    files: [
-      changed(
-        "src/service.py",
-        { kind: "context", line: 1, text: '"""' },
-        added(2, "cache mutex AbortController"),
-        { kind: "context", line: 3, text: '"""' },
-      ),
-    ],
-  });
-  assert.deepEqual(pyContextDocstring.warnings, []);
-
   const sqlBlock = runReviewSieve({
     ...scope,
     files: [
@@ -199,4 +186,21 @@ void test("sieve treats an isolated closing docstring delimiter in context as cl
       opener,
     );
   }
+
+  const betweenTwoDocstrings = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/worker.py",
+        { kind: "context", line: 1, text: '"""' },
+        added(2, "with mutex:"),
+        added(3, "    cache.set(key, value)"),
+        { kind: "context", line: 4, text: '"""' },
+      ),
+    ],
+  });
+  assert.deepEqual(
+    betweenTwoDocstrings.warnings.map(({ rule }) => rule),
+    ["multi-layer-concurrency-smell"],
+  );
 });

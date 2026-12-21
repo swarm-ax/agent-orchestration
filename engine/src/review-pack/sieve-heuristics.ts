@@ -223,21 +223,16 @@ function scanProductionHunk(
 ): number {
   let prodLoc = 0;
   const delimiter: { active: string | undefined } = { active: undefined };
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (line === undefined) continue;
+  for (const line of lines) {
     if (line.kind === "delete") {
       prodLoc++;
       continue;
     }
-    const trimmed = line.text.trim();
+    // An isolated delimiter can close a string that began before the hunk.
     if (
       line.kind === "context" &&
       delimiter.active === undefined &&
-      contextDelimiter.test(trimmed) &&
-      !lines
-        .slice(index + 1)
-        .some((next) => next.kind === "context" && next.text.trim() === trimmed)
+      contextDelimiter.test(line.text.trim())
     ) {
       continue;
     }
