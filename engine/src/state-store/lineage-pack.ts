@@ -96,8 +96,8 @@ export function computeDepsFingerprint(
   siblingBlobs: Readonly<Record<string, string>>,
   baseTreeOid?: string,
 ): string {
-  const entries = Object.entries(siblingBlobs).sort(([a, shaA], [b, shaB]) =>
-    compareText(a, b) || compareText(shaA, shaB),
+  const entries = Object.entries(siblingBlobs).sort(
+    ([a, shaA], [b, shaB]) => compareText(a, b) || compareText(shaA, shaB),
   );
   const payload: unknown[] = [filePath, entries];
   if (baseTreeOid !== undefined) payload.push(baseTreeOid);
