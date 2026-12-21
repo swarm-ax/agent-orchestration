@@ -268,6 +268,29 @@ elif req["operation"] == "queue":
         self.assertIn("; action: ", last)
         self.assertEqual(self.operations().count("queue"), 0)
 
+    def test_b8_review_round_land_without_adapter_holds_nonzero(self):
+        before = self.ledger.read_bytes()
+        out = self.cli(
+            "review-round",
+            "--repo-dir", str(self.checkout),
+            "--ref", self.ref,
+            "--run-id", "rr-land-no-adapter",
+            "--result", "clean",
+            "--evidence", "unit:passed",
+            "--base", self.base,
+            "--head", self.head,
+            "--reviewer", "pool-b:engine-b@high",
+            "--implementer", "engine-a",
+            "--land",
+            "--risk", "high",
+            rc=3,
+        )
+        last = out.splitlines()[-1]
+        self.assertTrue(last.startswith("held:"), last)
+        self.assertIn("--adapter", last)
+        self.assertIn("; action: ", last)
+        self.assertEqual(self.ledger.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

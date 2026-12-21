@@ -13,6 +13,12 @@ def validate_land_args(core, a):
     if a.self_review or a.brief or a.text_only or a.cap or a.close_and_redesign:
         core._action("--land requires an independent review round; remove --land or record the review round first")
         return 1
+    if not core._opt_str(a, "adapter"):
+        cmd = ["orch.py", "review-round", "--ref", a.ref, "--land", "--adapter", "ADAPTER"]
+        if core._opt_str(a, "target"):
+            cmd.extend(["--target", a.target])
+        print(f"held:adapter-required: --land requires --adapter ADAPTER; action: {core.shlex.join(cmd)}")
+        return 3
     return None
 
 
@@ -135,11 +141,11 @@ def finish_and_land(
     with core._refs.change_input(core, land_args), redirect_stdout(land_buf):
         land_rc = core.land_check_cmd(land_args)
     land_lines = land_buf.getvalue().splitlines()
-    if land_rc == 0:
+    if land_rc == 0 and land_lines and land_lines[-1] in ("queued", "merged"):
         if land_buf.getvalue():
             print(land_buf.getvalue(), end="")
         return 0
-    reason = getattr(land_args, "_last_hold_reason", None) or "landing-hold"
+    reason = getattr(land_args, "_last_hold_reason", None) or ("not-landed" if land_rc == 0 else "landing-hold")
     fallback = core._land_check_command(land_args)
     detail, action = _extract_detail_and_action(land_lines, fallback)
     return _emit_hold(land_lines[:-1], reason, detail, action)

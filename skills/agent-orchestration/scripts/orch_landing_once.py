@@ -55,9 +55,10 @@ def _confirm_admission(core, a, status, head, branch, reviewed=None):
     raise ValueError(f"{status} head {head} on {branch} does not match the admitted reviewed range")
 
 
-def _github_landing_state(core, a, *, reviewed=None):
+def _github_landing_state(core, a, *, reviewed=None, timeout=None):
+    retry_removed = vars(a).get("retry_removed")
     head, branch, status, issues = core._sibling_module("orch_landing").github_landing_state(
-        a.target, retry_removed=vars(a).get("retry_removed"),
+        a.target, retry_removed=retry_removed, timeout=timeout,
     )
     if change := core._refs.current_change():
         change.github_pull(a.target)
@@ -93,9 +94,9 @@ def _removed_from_queue(core, a, reason, event_id):
     raise ValueError("removed from the merge queue: " + reason)
 
 
-def _adapter_admission(core, a, state, *, reviewed=None):
+def _adapter_admission(core, a, state, *, reviewed=None, timeout=None):
     try:
-        result = core._landing_preflight._landing_forge_call(core, a, "status", state)
+        result = core._landing_preflight._landing_forge_call(core, a, "status", state, timeout=timeout)
     except ValueError:
         a._landing_recovery = receipt_preflight(core, a)
         raise
@@ -114,6 +115,7 @@ def _adapter_admission(core, a, state, *, reviewed=None):
     if status == "removed" and isinstance(result.get("reason"), str) and result["reason"].strip():
         event_id = result.get("removal_id")
         if event_id and event_id == vars(a).get("retry_removed"):
+            a._confirmed_retry_removed = event_id
             return
         _removed_from_queue(core, a, result["reason"], event_id)
     if status != "not admitted":
@@ -149,78 +151,148 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate, inputs=Non
     expected_blob = landing_base.policy_blob_oid_local(core, repo_dir, current["base"])
     allow_base_advance = bool(use_queue and not merged_check)
     wait_checks = core._opt_bool(a, "wait_checks")
+    operation = "queue" if use_queue else "merge"
+    marker_path = landing_base.attempt_marker_path(
+        ledger_path, a.adapter, current["target"], current["base_ref"], current["head"], operation,
+    )
+    base_delay, max_delay, budget = landing_base.wait_checks_config()
+    deadline = time.monotonic() + budget
+    last_pending = []
+
+    def remaining_timeout():
+        if not wait_checks:
+            return None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise module.PendingRequiredChecks(current["head"], last_pending or ["required checks"])
+        return left
 
     def verify_github_base(live_base, live_blob):
         ok, reason = landing_base.is_base_invariant(
             core, repo_dir, old_tip=current["base"], new_tip=live_base, head=current["head"],
             reviewed_base=a.base, expected_policy_blob=expected_blob, live_policy_blob=live_blob,
-            item=item, adapter=a.adapter,
+            item=item, adapter=a.adapter, timeout=remaining_timeout(),
         )
         if not ok:
             raise module.LandingRetry(f"{reason} before execution")
-
-    def attempt_once(active_regime):
-        attempted = False
-        is_status = attestation and attestation.get("signal", "").startswith("status:review/cross-family/")
-        if a.adapter == "github":
-            head, branch, issues = _github_landing_state(core, a, reviewed=current)
-            if (head, branch, issues) != (current["head"], current["base_ref"], a._linked_issues):
-                raise module.LandingRetry("forge range or linked issues changed before execution")
-        live = core._landing_preflight._landing_forge_call(core, a, "read", attestation=None if is_status else attestation)
-        live = landing_base.verify_live_range(
-            core, repo_dir, current, live, reviewed_base=a.base, use_queue=use_queue,
-            merged_result_check=merged_check, adapter=a.adapter, item=item,
-            expected_policy_blob=expected_blob, retry_exc=module.LandingRetry,
-            drift_message="forge range or linked issues changed before execution",
-        )
-        if a.adapter != "github":
-            _adapter_admission(core, a, live, reviewed=current)
-        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
-            core, a, reader="landing_once", current=current, recheck_live=live, active_allow=True,
-        )
-        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
-        operation = "queue" if use_queue else "merge"
-        pending_names = module.check_adapter_pending(live, regime=active_regime) if use_queue else ()
-        attempted = True
-        try:
-            core._landing_preflight._landing_forge_call(
-                core, a, operation, live, attestation=attestation,
-                verify_base=verify_github_base if (use_queue and allow_base_advance and a.adapter == "github") else None,
-                merge_queue_checks=active_regime if use_queue else None,
-                pending_checks=pending_names,
-            )
-        except ValueError as exc:
-            raise _AttemptError(attempted) from exc
-        return live
 
     class _AttemptError(Exception):
         def __init__(self, attempted):
             self.attempted = attempted
 
+    def attempt_once(active_regime):
+        attempted = False
+        is_status = attestation and attestation.get("signal", "").startswith("status:review/cross-family/")
+        if a.adapter == "github":
+            head, branch, issues = _github_landing_state(core, a, reviewed=current, timeout=remaining_timeout())
+            if (head, branch, issues) != (current["head"], current["base_ref"], a._linked_issues):
+                raise module.LandingRetry("forge range or linked issues changed before execution")
+        live = core._landing_preflight._landing_forge_call(
+            core, a, "read", attestation=None if is_status else attestation, timeout=remaining_timeout(),
+        )
+        if a.adapter == "github":
+            live = dict(live, linked_issues=list(a._linked_issues))
+        live = landing_base.verify_live_range(
+            core, repo_dir, current, live, reviewed_base=a.base, use_queue=use_queue,
+            merged_result_check=merged_check, adapter=a.adapter, item=item,
+            expected_policy_blob=expected_blob, retry_exc=module.LandingRetry,
+            drift_message="forge range or linked issues changed before execution",
+            timeout=remaining_timeout(),
+        )
+        if a.adapter != "github":
+            try:
+                _adapter_admission(core, a, live, reviewed=current, timeout=remaining_timeout())
+            except _LandingSettled:
+                landing_base.write_attempt_marker(core, marker_path, {
+                    "state": "admitted", "target": current["target"], "base_ref": current["base_ref"],
+                    "head": current["head"], "operation": operation, "retry_removed": vars(a).get("retry_removed"),
+                })
+                raise
+        if hold_rc := landing_base.recheck_ledger_before_execution(
+            core, a, ledger_path, deadline=deadline if wait_checks else None,
+        ):
+            return ("recheck-hold", hold_rc)
+        core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
+            core, a, reader="landing_once", current=current, recheck_live=live, active_allow=True,
+        )
+        core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
+        retry_removed = vars(a).get("retry_removed")
+        marker = landing_base.read_attempt_marker(core, marker_path)
+        if marker is not None:
+            fresh_retry = bool(retry_removed and marker.get("retry_removed") != retry_removed)
+            if fresh_retry or marker.get("state") == "pending":
+                landing_base.clear_attempt_marker(marker_path)
+            elif marker.get("state") == "admitted":
+                _save_admission(core, a, current)
+                raise _LandingSettled("queued" if use_queue else "merged")
+        pending_names = module.check_adapter_pending(live, regime=active_regime) if use_queue else ()
+        if pending_names:
+            last_pending[:] = list(pending_names)
+        landing_base.write_attempt_marker(core, marker_path, {
+            "state": "pending", "target": current["target"], "base_ref": current["base_ref"],
+            "head": current["head"], "operation": operation, "retry_removed": retry_removed,
+        })
+        attempted = True
+        try:
+            core._landing_preflight._landing_forge_call(
+                core, a, operation, live, attestation=attestation, recover_queue=True,
+                verify_base=verify_github_base if (use_queue and allow_base_advance and a.adapter == "github") else None,
+                merge_queue_checks=active_regime if use_queue else None,
+                pending_checks=pending_names, timeout=remaining_timeout(),
+            )
+        except ValueError as exc:
+            if not isinstance(exc, module.QueueOutcomeUnknown):
+                landing_base.clear_attempt_marker(marker_path)
+            raise _AttemptError(attempted) from exc
+        landing_base.write_attempt_marker(core, marker_path, {
+            "state": "admitted", "target": current["target"], "base_ref": current["base_ref"],
+            "head": current["head"], "operation": operation, "retry_removed": retry_removed,
+        })
+        _save_admission(core, a, current)
+        return live
+
     attempted = False
     try:
-        base_delay, max_delay, budget = landing_base.wait_checks_config()
-        deadline = time.monotonic() + budget
         delay = base_delay
         active_regime = regime
         while True:
+            if wait_checks and time.monotonic() >= deadline:
+                raise module.PendingRequiredChecks(current["head"], last_pending or ["required checks"])
             try:
-                with core._file_lock(landing_base.target_lock_path(ledger_path, current["target"])):
-                    attempt_once(active_regime)
+                with landing_base.bounded_file_lock(
+                    core, landing_base.target_lock_path(ledger_path, current["target"]),
+                    deadline=deadline if wait_checks else None,
+                ):
+                    result = attempt_once(active_regime)
+                if isinstance(result, tuple) and result[0] == "recheck-hold":
+                    return result[1]
                 break
+            except TimeoutError:
+                raise module.PendingRequiredChecks(current["head"], last_pending or ["required checks"]) from None
             except _AttemptError as wrapped:
                 attempted = wrapped.attempted
                 exc = wrapped.__cause__ or wrapped.__context__
-                if isinstance(exc, module.PendingRequiredChecks) and wait_checks and time.monotonic() < deadline:
-                    active_regime = "before-enqueue"
-                    time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
-                    delay = min(max_delay, delay * 2)
-                    continue
+                if isinstance(exc, module.PendingRequiredChecks):
+                    last_pending[:] = list(exc.names)
+                    if wait_checks and time.monotonic() < deadline:
+                        active_regime = "before-enqueue"
+                        sleep_for = min(delay, max(0.0, deadline - time.monotonic()))
+                        if sleep_for > 0:
+                            time.sleep(sleep_for)
+                        if time.monotonic() >= deadline:
+                            raise exc from None
+                        delay = min(max_delay, delay * 2)
+                        continue
                 raise exc from None
-            except module.PendingRequiredChecks:
+            except module.PendingRequiredChecks as exc:
+                last_pending[:] = list(exc.names)
                 if wait_checks and time.monotonic() < deadline:
                     active_regime = "before-enqueue"
-                    time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+                    sleep_for = min(delay, max(0.0, deadline - time.monotonic()))
+                    if sleep_for > 0:
+                        time.sleep(sleep_for)
+                    if time.monotonic() >= deadline:
+                        raise
                     delay = min(max_delay, delay * 2)
                     continue
                 raise
@@ -230,19 +302,28 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate, inputs=Non
         if isinstance(exc, module.UnknownRequiredChecks):
             a._landing_recovery = exc.command
         if attempted and not pending:
-            try:
-                if a.adapter == "github":
-                    _github_landing_state(core, a, reviewed=current)
-                else:
-                    _adapter_admission(core, a, current, reviewed=current)
-            except ValueError as status_error:
-                if vars(a).get("_landing_recovery"):
-                    detail += f"; status check: {status_error}"
+            reconcile_timeout = max(0.05, deadline - time.monotonic()) if wait_checks else None
+            if not wait_checks or deadline > time.monotonic():
+                try:
+                    if a.adapter == "github":
+                        _github_landing_state(core, a, reviewed=current, timeout=reconcile_timeout)
+                    else:
+                        _adapter_admission(core, a, current, reviewed=current, timeout=reconcile_timeout)
+                except _LandingSettled:
+                    landing_base.write_attempt_marker(core, marker_path, {
+                        "state": "admitted", "target": current["target"], "base_ref": current["base_ref"],
+                        "head": current["head"], "operation": operation, "retry_removed": vars(a).get("retry_removed"),
+                    })
+                    raise
+                except ValueError as status_error:
+                    if isinstance(exc, module.QueueOutcomeUnknown) and "queue outcome unknown" not in detail:
+                        detail += "; queue outcome unknown"
+                    if vars(a).get("_landing_recovery"):
+                        detail += f"; status check: {status_error}"
         if not vars(a).get("_landing_recovery"):
             a._landing_recovery = core._landing_preflight._landing_retry(core, a, exc)
         gate.inputs = None
         return gate.hold("checks-pending" if pending else "receipt-or-forge", f"hold landing; {detail}")
-    _save_admission(core, a, current)
     gate.passed()
     if not use_queue:
         advice = core._sibling_module("orch_worktrees").landing_advice(core, a, current["head"])
@@ -271,6 +352,11 @@ def revalidate_settled(core, a, previous):
         a.target = target
         preflight._validate_adapter(a, core._default_repo_dir(a.repo or "."))
         live = preflight._landing_forge_call(core, a, "read")
+        if a.adapter == "github":
+            issues = core._sibling_module("orch_landing").github_closing_issues(
+                live["target"], expected_head=live["head"], expected_base_ref=live["base_ref"],
+            )
+            live = dict(live, linked_issues=list(issues))
         if preflight._effect_coordinates(live) == a._approved_range:
             return previous
         error = "forge range changed since the recorded operation"

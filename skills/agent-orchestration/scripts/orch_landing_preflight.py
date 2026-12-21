@@ -226,7 +226,7 @@ def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, dis
 
 
 def _landing_forge_call(core, a, operation, current=None, *, attestation=None, recover_queue=False,
-                        verify_base=None, merge_queue_checks=None, pending_checks=()):
+                        verify_base=None, merge_queue_checks=None, pending_checks=(), timeout=None):
     request = {"operation": operation, "target": a.target}
     if attestation is not None:
         request["attestation"] = attestation
@@ -244,17 +244,24 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
             request["one_call"] = True
             if operation == "read" and (vars(a).get("_observed_landing") or (None,))[0] == "merged":
                 request["merged"] = True
-        if operation == "queue" and merge_queue_checks:
-            request["merge_queue_checks"] = merge_queue_checks
+        if operation == "queue":
+            if merge_queue_checks:
+                request["merge_queue_checks"] = merge_queue_checks
+            if current is not None and "linked_issues" in current:
+                request["expected_linked_issues"] = list(
+                    core._sibling_module("orch_landing_base").canonical_linked_issues(current.get("linked_issues"))
+                )
         if operation == "status":
             request["admitted"] = current["decision"] == "queued"
             request["enqueued_at"] = current.get("enqueued_at")
-        current = module.github_landing(request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD, verify_base=verify_base)
+        current = module.github_landing(
+            request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD, verify_base=verify_base, timeout=timeout,
+        )
     else:
         try:
             result = subprocess.run(
                 [os.path.abspath(os.path.expanduser(a.adapter))], input=json.dumps(request),
-                capture_output=True, encoding="utf-8", check=True,
+                capture_output=True, encoding="utf-8", check=True, timeout=timeout,
             )
             current = json.loads(result.stdout) if operation in ("read", "status") else None
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -265,10 +272,12 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
                         current["head"], list(pending_checks) or ["required checks"],
                     ) from None
                 error = module.LandingRetry
-                if recover_queue and not module.adapter_queue_rejected(exc):
+                if (recover_queue or isinstance(exc, subprocess.TimeoutExpired)) and not module.adapter_queue_rejected(exc):
                     error = module.QueueOutcomeUnknown
                 detail = module._command_error(exc, "adapter", redact=core._ledger.redact_secret_values)
                 raise error(f"forge adapter {operation} failed: {detail}") from None
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise ValueError(f"forge adapter {operation} timed out") from None
             raise ValueError(f"check the forge adapter's {operation} operation before retrying") from None
     if operation != "read":
         return current
@@ -336,19 +345,25 @@ def _read_landing_range(core, a, repo_dir, one_call):
         if a.adapter == "github":
             if (live_head, live_branch) != (current["head"], current["base_ref"]):
                 raise ValueError("PR head or target changed while reading the live range")
+            current["linked_issues"] = list(a._linked_issues)
         else:
             once._adapter_admission(core, a, current)
             a._linked_issues = tuple(current.get("linked_issues", ()))
         key = core._sibling_module("orch_forge").landing_ref_key(core, item.ref, issues=a._linked_issues)
         if key(a.ref) != key(item.ref):
             raise ValueError("use the PR ref or a forge-confirmed linked issue with --ref")
-    elif a.ref != item.ref:
-        pf = core._sibling_module("orch_gate_identity_preflight")
-        target = pf.normalize_canonical_target(item.ref)
-        if not target or (not a.adapter and not pf.normalize_canonical_target(a.ref)) or not pf._check_ref_against_target(
-                core._sibling_module("orch_gate_contract"), authority=target[0], path=target[1],
-                item=target[2], ref_raw=a.ref, ref_row=None)[0]:
-            raise ValueError("use the same canonical forge item for --ref and --target")
+    else:
+        if a.adapter == "github" and not a.forge_state:
+            current["linked_issues"] = list(core._sibling_module("orch_landing").github_closing_issues(
+                item.ref, expected_head=current["head"], expected_base_ref=current["base_ref"],
+            ))
+        if a.ref != item.ref:
+            pf = core._sibling_module("orch_gate_identity_preflight")
+            target = pf.normalize_canonical_target(item.ref)
+            if not target or (not a.adapter and not pf.normalize_canonical_target(a.ref)) or not pf._check_ref_against_target(
+                    core._sibling_module("orch_gate_contract"), authority=target[0], path=target[1],
+                    item=target[2], ref_raw=a.ref, ref_row=None)[0]:
+                raise ValueError("use the same canonical forge item for --ref and --target")
     return item, current
 
 
@@ -426,7 +441,7 @@ def _landing_retry(core, a, exc):
     module = core._sibling_module("orch_landing")
     if "changed before" in str(exc):
         return _fresh_receipt(core, a) if a.receipt else core._land_check_command(a, omit=("head", "base"))
-    if isinstance(exc, module.LandingRetry):
+    if isinstance(exc, module.LandingRetry) or (_one_call(a) and isinstance(exc, module.QueueOutcomeUnknown)):
         return vars(a).get("_landing_retry_command") or core._land_check_command(a)
     return None
 
@@ -441,8 +456,11 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
     repo_dir = core._default_repo_dir(a.repo or ".")
     landing_base = core._sibling_module("orch_landing_base")
     policy_blob = landing_base.policy_blob_oid_local(core, repo_dir, current["base"])
-    decision: LandingDecision = dict(version=1, decision="land", **coordinates, base=a.base, ledger_repo=repo,
-                                     policy=core._landing_fingerprint(inputs), evidence=core._landing_fingerprint(evidence))
+    decision: LandingDecision = dict(
+        version=1, decision="land", **coordinates, base=a.base, ledger_repo=repo,
+        linked_issues=list(landing_base.canonical_linked_issues(current.get("linked_issues"))),
+        policy=core._landing_fingerprint(inputs), evidence=core._landing_fingerprint(evidence),
+    )
     if policy_blob:
         decision["policy_blob_oid"] = policy_blob
     if waived := evidence.get("waived_verification"):
@@ -486,6 +504,8 @@ def _finish_landing(core, a, prepared: LandingPreflight, repo, inputs, evidence,
                 use_queue=use_queue, policy_blob=policy_blob, status_command=_status_command(core, a),
                 fresh_receipt=_fresh_receipt(core, a), suffix=suffix,
             )
+            if isinstance(final_action, tuple) and final_action[0] == "recheck-hold":
+                return final_action[1]
             if final_action is None:
                 return 0
     except OSError:

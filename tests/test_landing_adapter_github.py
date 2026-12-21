@@ -13,7 +13,7 @@ from tests._landing_adapter_fixture import LandingAdapterFixture
 setUpModule = isolate_module
 
 
-class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
+class GitHubDoubleMixin:
     def github_gate(self, *options, rc=0):
         return self.gate("--adapter", "github", *options, rc=rc)
 
@@ -22,6 +22,7 @@ class LandingAdapter(LandingAdapterFixture, unittest.TestCase):
         gh.write_text(f"#!{sys.executable}\n" + """
 import json
 from pathlib import Path
+import subprocess
 import sys
 from urllib.parse import quote
 
@@ -80,7 +81,8 @@ elif args[0] == "graphql":
             print(state.get("checks_error", "gh: denied access to checks"), file=sys.stderr)
             sys.exit(1)
         status = dict(headRefOid=state["head"], baseRefName=state["base_ref"], merged=False,
-                      mergeQueueEntry=None, mergeStateStatus="BLOCKED", timelineItems={"nodes": []})
+                      mergeQueueEntry=None, mergeStateStatus="BLOCKED", timelineItems={"nodes": []},
+                      closingIssuesReferences={"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}})
         status.update(state.get("status", {}))
         if "statusCheckRollup" in args[2]:
             contexts = {"nodes": state.get("required_checks", [])}
@@ -102,7 +104,28 @@ elif args[0] == "graphql":
                 node for node in nodes
                 if node.get("__typename") not in kinds or kinds[node["__typename"]] in args[2]
             ][-1:]}
-        print(json.dumps(dict(data=dict(repository=dict(pullRequest=status)))))
+        repo_data = dict(pullRequest=status)
+        if "orchestrationBlob" in args[2]:
+            base_oid = state.get("graphql_base_override", state["base"])
+            if not state.get("omit_base_ref"):
+                repo_data["baseRef"] = {"target": {"oid": base_oid}}
+            if not state.get("omit_policy_blobs"):
+                if "policy_blobs_override" in state:
+                    repo_data.update(state["policy_blobs_override"])
+                else:
+                    def _blob(relpath):
+                        proc = subprocess.run(
+                            ["git", "-C", __CHECKOUT__, "ls-tree", base_oid, "--", relpath],
+                            capture_output=True, text=True, check=False,
+                        )
+                        line = proc.stdout.strip()
+                        if not line:
+                            return None
+                        parts = line.split()
+                        return {"__typename": "Blob", "oid": parts[2]} if len(parts) >= 3 else None
+                    repo_data["orchestrationBlob"] = _blob(".agents/orchestration.md")
+                    repo_data["agentsBlob"] = _blob("AGENTS.md")
+        print(json.dumps(dict(data=dict(repository=repo_data))))
     else:
         assert "branch=" + state["base_ref"] in args
         print(json.dumps(dict(data=dict(repository=dict(mergeQueue=state.get("queue"))))))
@@ -110,12 +133,14 @@ elif args[:4] == ["-X", "PUT", "repos/team/example/pulls/7/merge", "-f"]:
     print(json.dumps(dict(merged=True)))
 else:
     raise AssertionError(args)
-""".replace("forge.example", host))
+""".replace("forge.example", host).replace("__CHECKOUT__", repr(str(self.checkout))))
         gh.chmod(0o700)
         self.env["PATH"] = str(self.root) + os.pathsep + self.env["PATH"]
         self.set_forge(pr_base=self.base)
         self.github_calls = self.root / "github-calls.jsonl"
 
+
+class LandingAdapter(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase):
     def check_evidence(self, enabled):
         Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(
             "preferences: {landing: {github_check_evidence: " + json.dumps(enabled) + "}}\n")

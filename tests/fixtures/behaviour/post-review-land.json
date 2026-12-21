@@ -9,8 +9,8 @@
     "risk": "high"
   },
   "passages": [
-    ["references/review.md", "Add `--land` to an independent `review-round` call", "d29b99360fc80269392b511873d42a5ab8781ad87aec6a33d924bea2accd6c23"],
-    ["references/repo-policy.md", "committed policy blobs", "bcdcbcd57fba197fca3e4bc684e0ed73b193c41f0c9866487d1cb46f17d14138"]
+    ["references/review.md", "Add `--land --adapter ADAPTER` to an independent `review-round` call", "f88b7d3a79166a640600e02cdd4c548b7d9fc84a7f4eee2ab1e49d43f096b1d8"],
+    ["references/repo-policy.md", "committed regular-file policy", "d29d606dbb6d6daddda26fd0a5617cbdfb0da6266b7819f66dfeceff4fe530de"]
   ],
   "replay": [
     {"call": {"action": "scope", "ref": "EX-42"}, "response": "action: ok", "orch": ["scope", "--repo", "checkout", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--expect", "index.txt", "--max-files", "1", "--max-lines", "4"], "rc": 0},

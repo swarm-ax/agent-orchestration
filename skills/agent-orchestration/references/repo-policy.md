@@ -18,7 +18,7 @@ Unknown keys in JSON option objects warn and are ignored. Invalid values for kno
 |---|---|---|
 | `Skill-version` | `>=X.Y.Z`, optional | Set to the first release that enforces a stricter requirement. An older or unavailable installed version holds `land-check`, `review-round`, and `dispatch-check`. Read-only commands such as `policy` and `scope` warn. Follow the update instruction in the diagnostic. |
 | `Merge-queue` | `on` or `off` | Omit for [adapter detection](#landing-adapter). Set `on` for a queue that tests the merged result or `off` for direct landing. |
-| `Merge-queue-checks` | `auto`, `before-enqueue`, or `in-queue` | Default `auto` (holds on pending required checks before admission). Set `in-queue` to submit immediately while required checks are pending and degrade to `checks-pending` on a forge 4xx rejection; set `before-enqueue` to require green checks before calling `enqueue`. |
+| `Merge-queue-checks` | `auto`, `before-enqueue`, or `in-queue` | Default `auto` (holds on pending required checks before admission). Set `in-queue` to submit immediately while required checks are pending and degrade to `checks-pending` only on an unambiguous HTTP 422 or GraphQL pending-required-checks rejection (permissions, conflicts, failed checks, and ambiguous errors hold as forge failures); set `before-enqueue` to require green checks before calling `enqueue`. |
 | `Merged-result check` | JSON array of command arguments | Default unset. Run the command in a temporary directory containing the merged tree when the target has moved. |
 | `Merged-result env` | JSON array of environment variable names | Defaults to `[]`. Pass additional caller variables to the merged-result command; list only values safe to expose to candidate code. |
 | `Models` | `;`-separated `<task-type> → family:<catalog family>`, optional trailing `(<note>)` | Supply a rated catalog family or record the model for research. |
@@ -131,8 +131,9 @@ Supply current discovery with `--available`. Use the PR ref for attestation atte
 Fetch the live target tip and PR head; live adapters auto-fetch missing base or head SHAs
 read-only while keeping local refs intact. Preflight reads policy and ledger identity from the
 base tip's `.agents/orchestration.md` or `AGENTS.md` Orchestration section. Add `--wait-checks`
-with `--operation merge` for bounded polling while required checks finish. Follow the final
-`held: …; action: …` line for recovery. Reuse the one-call command to check a queued PR.
+to one-call `--operation merge` (without `--receipt`) for bounded polling while required checks
+finish. Follow the final `held: …; action: …` line for recovery. Reuse the one-call command to
+check a queued PR.
 *Done when*: the decision is `merged`, or a hold gives the next command.
 
 ### Receipt fallback
@@ -224,10 +225,12 @@ or times out. A process that detaches between snapshots can escape detection.
   lookup holds one-call landing. Use `required` to require confirmation or `off` to disable
   detection and explicit admission.
   With a queue and no `Merged-result check`, `--operation merge` submits the reviewed head
-  through `queue` and keeps receipts and in-flight admission valid across fast-forward target
-  advances (`M1 -> M2`) when `head`, `base_ref`, `linked_issues`, `merge-base(M2, head)`, and
-  the committed policy blobs (`.agents/orchestration.md` and `AGENTS.md`) stay unchanged. Policy
-  blob edits, force-pushes, merge-base shifts, or a configured `Merged-result check` fail closed.
+  through `queue` and keeps receipts (with valid `policy_blob_oid` and `linked_issues` anchors)
+  and in-flight admission valid across fast-forward target advances (`M1 -> M2`) when `head`,
+  `base_ref`, `linked_issues`, `merge-base(M2, head)`, and the committed regular-file policy
+  blobs (`.agents/orchestration.md` and `AGENTS.md`) stay unchanged. Missing or malformed
+  anchors, symlinked policy files, policy edits, linked-issue drift, force-pushes, merge-base
+  shifts, or a configured `Merged-result check` fail closed.
   Keep merge-time gates on the forge. Configure `Merge-queue-checks` ([typed fields](#typed-fields)) to
   control admission when required checks are pending. GitHub receipt status identifies pending
   required checks, the merge state, or a removal reason when available. Without a live adapter,

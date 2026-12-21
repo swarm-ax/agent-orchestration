@@ -2,16 +2,32 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from hashlib import sha256
+import json
 import os
 import re
 import subprocess
+import time
 
 
 POLICY_FILES = (".agents/orchestration.md", "AGENTS.md")
 AUTO_FETCH_TIMEOUT = 15
 AUTO_FETCH_MAX_SHAS = 4
 _HEX_OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def valid_policy_blob_oid(value) -> bool:
+    """Return True iff `value` is a canonical 64-hex-char SHA-256 policy blob digest."""
+    return isinstance(value, str) and bool(_SHA256_HEX.fullmatch(value))
+
+
+def canonical_linked_issues(raw) -> tuple[str, ...]:
+    """Return sorted deduplicated linked-issue refs."""
+    if not raw:
+        return ()
+    return tuple(sorted({ref for ref in raw if isinstance(ref, str) and ref}))
 
 
 def policy_blob_digest(orch_oid: str, agents_oid: str) -> str:
@@ -20,20 +36,20 @@ def policy_blob_digest(orch_oid: str, agents_oid: str) -> str:
 
 
 def policy_blob_oid_from_graphql(repo_data):
-    """Extract policy_blob_oid from GraphQL repository object fields.
+    """Extract policy_blob_oid from GraphQL repository object fields (fail-closed on omission).
 
-    Returns (present, digest):
-    - (False, None) when the response omitted both fields (e.g. legacy mock).
-    - (True, digest) when both fields were queried and resolved cleanly (absent -> '').
-    - (True, None) on malformed or non-Blob objects (fail-closed).
+    Returns (complete, digest):
+    - (False, None) when either orchestrationBlob or agentsBlob key was omitted.
+    - (True, digest) when both keys are present (JSON null -> absent sentinel '').
+    - (True, None) when either entry is malformed or not a Blob.
     """
     if not isinstance(repo_data, dict):
         return False, None
-    if "orchestrationBlob" not in repo_data and "agentsBlob" not in repo_data:
+    if "orchestrationBlob" not in repo_data or "agentsBlob" not in repo_data:
         return False, None
     oids = []
     for field in ("orchestrationBlob", "agentsBlob"):
-        entry = repo_data.get(field)
+        entry = repo_data[field]
         if entry is None:
             oids.append("")
             continue
@@ -47,6 +63,16 @@ def policy_blob_oid_from_graphql(repo_data):
             return True, None
         oids.append(oid.lower())
     return True, policy_blob_digest(oids[0], oids[1])
+
+
+def base_tip_oid_from_graphql(repo_data):
+    """Extract exact base branch commit OID from GraphQL `baseRef { target { oid } }`."""
+    if not isinstance(repo_data, dict) or "baseRef" not in repo_data:
+        return None
+    ref = repo_data["baseRef"]
+    target = ref.get("target") if isinstance(ref, dict) else None
+    oid = target.get("oid") if isinstance(target, dict) else None
+    return oid.lower() if isinstance(oid, str) and _HEX_OID.fullmatch(oid.lower()) else None
 
 
 def policy_blob_oid_local(core, repo_dir, commit):
@@ -114,11 +140,8 @@ def _clear_git_cache(core):
         cache.clear()
 
 
-def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=None):
-    """Fetch missing commit SHAs read-only without mutating any local ref.
-
-    Returns the set of SHAs fetched during this call.
-    """
+def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=None, timeout=None):
+    """Fetch missing commit SHAs read-only without mutating any local ref."""
     missing = []
     for raw in shas:
         if isinstance(raw, str):
@@ -130,6 +153,7 @@ def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=No
     remote = next(core._checkout_forge_remotes(repo_dir, item.repo), None) if item else None
     if not remote:
         return set()
+    per_fetch = AUTO_FETCH_TIMEOUT if timeout is None else max(0.05, min(float(AUTO_FETCH_TIMEOUT), float(timeout)))
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     base_cmd = [
         "git", "-C", repo_dir, "fetch",
@@ -142,7 +166,7 @@ def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=No
         try:
             subprocess.run(
                 [*base_cmd, sha], env=env, stdin=subprocess.DEVNULL,
-                capture_output=True, text=True, check=False, timeout=AUTO_FETCH_TIMEOUT,
+                capture_output=True, text=True, check=False, timeout=per_fetch,
             )
             _clear_git_cache(core)
         except (OSError, subprocess.SubprocessError):
@@ -155,7 +179,7 @@ def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=No
             try:
                 subprocess.run(
                     [*base_cmd, f"refs/pull/{item.item_id}/head"], env=env, stdin=subprocess.DEVNULL,
-                    capture_output=True, text=True, check=False, timeout=AUTO_FETCH_TIMEOUT,
+                    capture_output=True, text=True, check=False, timeout=per_fetch,
                 )
                 _clear_git_cache(core)
             except (OSError, subprocess.SubprocessError):
@@ -177,30 +201,37 @@ def is_base_invariant(
     live_policy_blob=None,
     item=None,
     adapter=None,
+    require_expected_policy_blob=False,
+    timeout=None,
 ):
-    """Verify M1 -> M2 base invariance under Merge Queue (fail-closed).
-
-    Returns (True, None) iff:
-    - M1 is an ancestor of M2 (no force-push),
-    - head is not already contained in M2,
-    - unique merge-base(M2, head) == reviewed_base,
-    - policy_blob_oid(M1) == policy_blob_oid(M2) (and matches GraphQL blob OID if present).
-    """
+    """Verify M1 -> M2 base invariance and committed policy file modes under Merge Queue."""
     if not (old_tip and new_tip and head and reviewed_base):
         return False, "forge range changed"
+    if require_expected_policy_blob and not valid_policy_blob_oid(expected_policy_blob):
+        return False, "receipt lacks a valid policy_blob_oid anchor"
+    if expected_policy_blob is not None and not valid_policy_blob_oid(expected_policy_blob):
+        return False, "invalid policy_blob_oid anchor"
     old_tip, new_tip, head, reviewed_base = (
         old_tip.lower(), new_tip.lower(), head.lower(), reviewed_base.lower(),
     )
-    if old_tip == new_tip:
-        if expected_policy_blob and live_policy_blob is not None and live_policy_blob != expected_policy_blob:
-            return False, "target policy changed on base branch"
-        return True, None
     if expected_policy_blob and live_policy_blob is not None and live_policy_blob != expected_policy_blob:
         return False, "target policy changed on base branch"
-    ensure_commits_local(core, repo_dir, item, (old_tip, new_tip, head), pr_head=head, adapter=adapter)
+    ensure_commits_local(
+        core, repo_dir, item, (old_tip, new_tip, head), pr_head=head, adapter=adapter, timeout=timeout,
+    )
     if not (core._review_commit(repo_dir, old_tip) and core._review_commit(repo_dir, new_tip)
             and core._review_commit(repo_dir, head)):
         return False, "moved target commit could not be fetched"
+    old_blob = policy_blob_oid_local(core, repo_dir, old_tip)
+    new_blob = policy_blob_oid_local(core, repo_dir, new_tip)
+    if not old_blob or not new_blob:
+        return False, "target policy blob could not be verified"
+    if expected_policy_blob and old_blob != expected_policy_blob:
+        return False, "receipt policy_blob_oid does not match original base tip"
+    if old_blob != new_blob or (live_policy_blob is not None and live_policy_blob != old_blob):
+        return False, "target policy changed on base branch"
+    if old_tip == new_tip:
+        return True, None
     if core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", old_tip, new_tip)[0] != 0:
         return False, "target branch was force-pushed"
     if core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", head, new_tip)[0] == 0:
@@ -208,18 +239,14 @@ def is_base_invariant(
     new_merge_base = core._landing_preflight.resolve_review_base(core, repo_dir, head, target_tip=new_tip).base
     if new_merge_base != reviewed_base:
         return False, "merge-base changed on target branch"
-    old_blob = expected_policy_blob or policy_blob_oid_local(core, repo_dir, old_tip)
-    new_blob = policy_blob_oid_local(core, repo_dir, new_tip)
-    if not old_blob or not new_blob:
-        return False, "target policy blob could not be verified"
-    if old_blob != new_blob or (live_policy_blob is not None and live_policy_blob != old_blob):
-        return False, "target policy changed on base branch"
     return True, None
 
 
 def _strict_non_base_equal(left, right):
-    keys = ("repo", "target", "base_ref", "head", "merge_queue", "linked_issues", "draft")
-    return all(left.get(k) == right.get(k) for k in keys)
+    keys = ("repo", "target", "base_ref", "head", "merge_queue", "draft")
+    if any(left.get(k) != right.get(k) for k in keys):
+        return False
+    return canonical_linked_issues(left.get("linked_issues")) == canonical_linked_issues(right.get("linked_issues"))
 
 
 def verify_live_range(
@@ -236,6 +263,7 @@ def verify_live_range(
     expected_policy_blob=None,
     retry_exc=ValueError,
     drift_message="forge range changed before execution",
+    timeout=None,
 ):
     """Validate `live` against `current`, allowing policy-blob-invariant M1 -> M2 only under Merge Queue."""
     if not _strict_non_base_equal(live, current):
@@ -258,6 +286,7 @@ def verify_live_range(
         live_policy_blob=live.get("policy_blob_oid"),
         item=item,
         adapter=adapter,
+        timeout=timeout,
     )
     if not ok:
         raise retry_exc(f"{reason} before execution")
@@ -270,6 +299,83 @@ def target_lock_path(ledger_path, target):
     os.makedirs(directory, exist_ok=True)
     digest = sha256(str(target).encode("utf-8")).hexdigest()
     return os.path.join(directory, f"land.{digest}.lock")
+
+
+@contextmanager
+def bounded_file_lock(core, path, deadline=None):
+    """Acquire an exclusive file lock without exceeding `deadline` when bounded."""
+    if deadline is None:
+        with core._file_lock(path):
+            yield
+        return
+    while True:
+        with core._file_lock(path, blocking=False) as acquired:
+            if acquired:
+                yield
+                return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("wait-checks budget expired while waiting for lock")
+        time.sleep(min(0.05, remaining))
+
+
+def attempt_marker_path(ledger_path, adapter, target, base_ref, head, operation):
+    """Per-(adapter, target, base_ref, head, operation) durable mutation marker path."""
+    directory = os.path.dirname(os.path.realpath(ledger_path))
+    os.makedirs(directory, exist_ok=True)
+    digest = sha256(json.dumps([adapter, target, base_ref, head, operation]).encode("utf-8")).hexdigest()
+    return os.path.join(directory, f"land-attempt.{digest}.json")
+
+
+def read_attempt_marker(core, path):
+    try:
+        data = core._read_json(path)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_attempt_marker(core, path, payload):
+    core._atomic_text(path, json.dumps(payload, sort_keys=True) + "\n", mode=0o600, transient=True)
+
+
+def clear_attempt_marker(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def ledger_revision(store):
+    paths = (store.path, store.usage) if store.ordered() else (store.path,)
+    return store.revision(paths)
+
+
+def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None):
+    """Verify under a brief .reviews.lock that ledger evidence has not changed; re-evaluate if it has."""
+    expected_rev = vars(a).get("_landing_evidence_revision")
+    revalidate = vars(a).get("_revalidate_ledger_decision")
+    if expected_rev is None or revalidate is None:
+        return None
+    store = core._ledger.backend(ledger_path)
+    lock_path = os.path.realpath(ledger_path) + ".reviews.lock"
+    with bounded_file_lock(core, lock_path, deadline=deadline):
+        current_rev = ledger_revision(store)
+        if current_rev == expected_rev:
+            return None
+        snap_mod = core._sibling_module("orch_ledger_snapshot")
+        snap_mod.invalidate_active(ledger_path)
+        core._sibling_module("orch_review_cap").refresh_locked_scope(core)
+        router = core._sibling_module("orch_identity_shadow_router")
+        if state := router._active_state(core):
+            state.context.pop("shadow_rows", None)
+            if change := core._refs.current_change():
+                change.source_requests.clear()
+            router.configure_context(core, force_refresh=True)
+        if snap := snap_mod.active_for(ledger_path):
+            snap.ensure_loaded(store)
+        a._landing_evidence_revision = current_rev
+    return revalidate()
 
 
 def merge_queue_checks_regime(policy):
@@ -289,7 +395,7 @@ def wait_checks_config():
 
     base = _float("AO_WAIT_CHECKS_BASE_SECONDS", 5.0, 0.005, 60.0)
     ceiling = _float("AO_WAIT_CHECKS_MAX_SECONDS", 30.0, base, 120.0)
-    budget = _float("AO_WAIT_CHECKS_BUDGET_SECONDS", 600.0, base, 3600.0)
+    budget = _float("AO_WAIT_CHECKS_BUDGET_SECONDS", 600.0, 0.01, 3600.0)
     return base, ceiling, budget
 
 
@@ -301,13 +407,17 @@ def align_saved_receipt(core, a, repo_dir, item, current, saved, *, use_queue, m
             aligned["policy_blob_oid"] = policy_blob
         return aligned
     if use_queue and not merged_check and saved["decision"] == "land" and saved.get("base_tip") != current["base"]:
+        saved_blob = saved.get("policy_blob_oid")
+        if not valid_policy_blob_oid(saved_blob):
+            raise ValueError(f"receipt lacks a valid policy_blob_oid anchor; rerun {fresh_receipt}")
         ok, reason = is_base_invariant(
             core, repo_dir, old_tip=saved.get("base_tip"), new_tip=current["base"], head=current["head"],
-            reviewed_base=a.base, expected_policy_blob=saved.get("policy_blob_oid"), item=item, adapter=a.adapter,
+            reviewed_base=a.base, expected_policy_blob=saved_blob, item=item, adapter=a.adapter,
+            require_expected_policy_blob=True,
         )
         if not ok:
             raise ValueError(f"{reason}; rerun {fresh_receipt}")
-        return dict(saved, base_tip=current["base"], **({"policy_blob_oid": policy_blob} if policy_blob else {}))
+        return dict(saved, base_tip=current["base"])
     return saved
 
 
@@ -324,6 +434,14 @@ def execute_queue_or_merge(
         live = core._landing_preflight._landing_forge_call(
             core, a, "read", attestation=None if status else adapter_attestation,
         )
+        if a.adapter == "github":
+            if use_queue:
+                live = dict(live, linked_issues=list(canonical_linked_issues(current.get("linked_issues"))))
+            else:
+                issues = core._sibling_module("orch_landing").github_closing_issues(
+                    current["target"], expected_head=live["head"], expected_base_ref=live["base_ref"],
+                )
+                live = dict(live, linked_issues=list(issues))
         try:
             live = verify_live_range(
                 core, repo_dir, current, live, reviewed_base=a.base, use_queue=use_queue,
@@ -331,6 +449,8 @@ def execute_queue_or_merge(
             )
         except ValueError as exc:
             raise ValueError(f"{exc}; rerun {fresh_receipt}") from None
+        if recheck_hold := recheck_ledger_before_execution(core, a, ledger_path):
+            return ("recheck-hold", recheck_hold)
         core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
         core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
             core, a, reader="landing_preflight", current=current, recheck_live=live, active_allow=True,
@@ -363,13 +483,20 @@ def execute_queue_or_merge(
 
 
 def check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved, fresh_receipt):
-    """Validate receipt coordinates during preflight, permitting policy-blob-invariant queue base advance."""
+    """Validate receipt coordinates during preflight, requiring valid policy_blob_oid for queue base advance."""
+    if saved.get("decision") == "land":
+        saved_issues = saved.get("linked_issues")
+        if not isinstance(saved_issues, list) or canonical_linked_issues(saved_issues) != canonical_linked_issues(current.get("linked_issues")):
+            raise ValueError(f"receipt linked_issues do not match live forge state; rerun {fresh_receipt}")
     base_ok = saved.get("decision") == "queued"
     if not base_ok and saved.get("decision") == "land" and saved.get("queue") is True and saved.get("base_tip") != current["base"]:
+        saved_blob = saved.get("policy_blob_oid")
+        if not valid_policy_blob_oid(saved_blob):
+            raise ValueError(f"receipt lacks a valid policy_blob_oid anchor; rerun {fresh_receipt}")
         ok, reason = is_base_invariant(
             core, repo_dir, old_tip=saved.get("base_tip"), new_tip=current["base"], head=current["head"],
-            reviewed_base=saved.get("base"), expected_policy_blob=saved.get("policy_blob_oid"),
-            item=item, adapter=a.adapter,
+            reviewed_base=saved.get("base"), expected_policy_blob=saved_blob,
+            item=item, adapter=a.adapter, require_expected_policy_blob=True,
         )
         if not ok:
             raise ValueError(f"{reason}; rerun {fresh_receipt}")
@@ -377,4 +504,3 @@ def check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved
         base_ok = True
     if any(saved.get(key) != value for key, value in coordinates.items() if key != "base_tip" or not base_ok):
         raise ValueError(f"receipt does not match the forge range or item; rerun {fresh_receipt}")
-
