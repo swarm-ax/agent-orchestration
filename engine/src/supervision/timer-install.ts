@@ -3,6 +3,7 @@
 // activate, idempotent re-install, and a conflict for any unit without MARKER. AO_SUPERVISION=0
 // makes `install --apply` report `disabled` and write nothing; uninstall still runs. The timer
 // only runs the advisory tick.
+import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -23,6 +24,17 @@ export type Runner = (
   argv: readonly string[],
   input?: string,
 ) => { status: number; stdout: string };
+
+/** Runs a scheduler command with a 10 s limit; stderr is dropped, a missing tool is status 1. */
+export const spawnRunner: Runner = (argv, input) => {
+  const result = spawnSync(argv[0] ?? "", argv.slice(1), {
+    encoding: "utf8",
+    input,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
+    timeout: 10_000,
+  });
+  return { status: result.status ?? 1, stdout: result.stdout };
+};
 
 export interface TimerOptions {
   action: "install" | "uninstall";

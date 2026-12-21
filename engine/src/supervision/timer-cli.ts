@@ -2,7 +2,6 @@
 // prints the exact diff and the activation commands and writes nothing. The unit runs this
 // engine's pinned node (else the current one) on entry.ts `tick`, with the assets file named by
 // AGENT_ORCHESTRATION_ASSETS at install time, and `preferences.tick.timer_minutes` as cadence.
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -10,24 +9,15 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { assetsPath, loadAssets, preference } from "../core/assets.ts";
+import { consultsLocal, tickSources } from "./sources.ts";
 import { readText } from "./state.ts";
-import { detectScheduler, planTimer, type Runner } from "./timer-install.ts";
+import { detectScheduler, planTimer, spawnRunner as run } from "./timer-install.ts";
 import { shellWord, timerMinutes, type Scheduler } from "./timer-units.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 const USAGE = "usage: timer install|uninstall [--scheduler systemd|launchd|cron] [--apply]\n";
 const SCHEDULERS = new Set(["systemd", "launchd", "cron"]);
-
-const run: Runner = (argv, input) => {
-  const result = spawnSync(argv[0] ?? "", argv.slice(1), {
-    encoding: "utf8",
-    input,
-    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "ignore"],
-    timeout: 10_000,
-  });
-  return { status: result.status ?? 1, stdout: result.stdout };
-};
 
 function under(env: Env, home: string, key: string, fallback: string): string {
   const value = env[key];
@@ -47,12 +37,19 @@ function tickArgv(env: Env): string[] {
   ];
 }
 
-function minutes(env: Env, home: string): { minutes: number; note?: string } {
+const LLM_ONLY =
+  "tick.sources is llm, so each tick only says so; set preferences.tick.sources to local or auto";
+
+function cadence(env: Env, home: string): { minutes: number; notes: string[] } {
   const loaded = loadAssets(assetsPath(env, home), (file) => {
     const text = readText(file);
     return text === undefined ? undefined : new TextEncoder().encode(text);
   });
-  return timerMinutes(loaded.ok ? preference(loaded.assets, "tick.timer_minutes") : undefined);
+  if (!loaded.ok) return { minutes: 5, notes: [] };
+  const timer = timerMinutes(preference(loaded.assets, "tick.timer_minutes"));
+  const notes = timer.note === undefined ? [] : [timer.note];
+  if (!consultsLocal(tickSources(loaded.assets))) notes.push(LLM_ONLY);
+  return { minutes: timer.minutes, notes };
 }
 
 export function runTimerCli(argv: readonly string[], env: Env): number {
@@ -72,8 +69,8 @@ export function runTimerCli(argv: readonly string[], env: Env): number {
   }
   const home = env.HOME ?? homedir();
   const mac = process.platform === "darwin";
-  const cadence = minutes(env, home);
-  if (cadence.note !== undefined) process.stderr.write(`note: ${cadence.note}\n`);
+  const every = cadence(env, home);
+  for (const note of every.notes) process.stderr.write(`note: ${note}\n`);
   const scheduler = (chosen as Scheduler | undefined) ?? detectScheduler(process.platform, run);
   const cache = under(env, home, "XDG_CACHE_HOME", mac ? "Library/Caches" : ".cache");
   const plan = planTimer({
@@ -84,7 +81,7 @@ export function runTimerCli(argv: readonly string[], env: Env): number {
     env,
     run,
     target: {
-      minutes: cadence.minutes,
+      minutes: every.minutes,
       argv: tickArgv(env),
       cacheDir: join(cache, "agent-orchestration", "node-compile-cache"),
       home,
