@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- The native `orch` executable now serves two harness hooks (`#611` slice 2b, `#616`). `orch hook lifecycle [--harness claude|codex|generic] [--events-path PATH] < event.json` runs the lifecycle receiver, prints its result and appends each emitted event as one NDJSON row to `--events-path`, else `AO_LIFECYCLE_EVENTS_PATH`, else `$XDG_STATE_HOME/agent-orchestration/lifecycle/events.ndjson` (default state root `~/.local/state`). It always exits 0; `AO_HOOKS=0` makes it a silent no-op before any work. The Node receiver the installer falls back to appends the same row. `orch hook pre-tool-use < event.json` applies the existing Bash/Monitor process and polling guard with the same decisions and messages as `engine/tooling/guard/run.sh`: exit 2 blocks, `AO_CMD_GUARD=0` disables it, `AO_GITHUB_POLL=user-requested` opts into polling, and malformed input or extra arguments fail open. Native hook CPU is about 0.9 ms (pre-tool-use) and 2.7 ms (lifecycle) at p50 against a 5.5 ms `python3 -S -c pass` floor; the project hook configs keep calling the Node shim until a release ships the native subcommand.

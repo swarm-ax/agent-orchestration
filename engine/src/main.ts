@@ -29,6 +29,34 @@ function probe(): number {
   }
 }
 
+// `hook lifecycle [--harness H] [--events-path P] < event.json`: AO_HOOKS=0 skips all work.
+async function lifecycleHook(): Promise<number> {
+  if (process.env.AO_HOOKS === "0") return 0;
+  try {
+    const { runHookMain } = await import("./lifecycle-hook-cli.ts");
+    runHookMain(process.argv.slice(4));
+  } catch {
+    // Fail open: a receiver failure never blocks the session.
+  }
+  return 0;
+}
+
+// `hook pre-tool-use < event.json`: AO_CMD_GUARD=0 skips all work. Exit 2 blocks the call, so
+// unexpected arguments print usage and exit 1, which harnesses treat as allow.
+async function preToolUseHook(): Promise<number> {
+  if (process.env.AO_CMD_GUARD === "0") return 0;
+  if (process.argv.length !== 4) {
+    console.error("usage: orch hook pre-tool-use < event.json");
+    return 1;
+  }
+  try {
+    const { runPreToolUse } = await import("../tooling/guard/hook.ts");
+    return runPreToolUse(process.env);
+  } catch {
+    return 0;
+  }
+}
+
 function useDaemonClient(): boolean {
   return (
     process.argv.length === 3 && process.argv[2] === "--rpc" && process.env.AO_NO_DAEMON !== "1"
@@ -78,8 +106,15 @@ export async function main(): Promise<number | undefined> {
   if (process.argv[2] !== "hook") {
     return dispatch(process.argv.slice(2));
   }
+  return hook();
+}
+
+function hook(): number | Promise<number> {
+  const subcommand = process.argv[3];
+  // Harness hooks: each loads its module lazily and always exits 0 unless the guard blocks (2).
+  if (subcommand === "lifecycle") return lifecycleHook();
+  if (subcommand === "pre-tool-use") return preToolUseHook();
   if (process.argv.length === 4) {
-    const subcommand = process.argv[3];
     if (subcommand === "probe") return probe();
     if (subcommand === "-h" || subcommand === "--help") {
       console.log(hookUsage);

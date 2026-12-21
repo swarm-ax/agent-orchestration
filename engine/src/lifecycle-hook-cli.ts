@@ -1,6 +1,7 @@
 import { readSync } from "node:fs";
 
 import { record } from "./contracts.ts";
+import { logLifecycleRow } from "./lifecycle-events-log.ts";
 import {
   fallbackResult,
   isHooksEnabled,
@@ -54,6 +55,7 @@ type ProjectInputMode = "raw" | "normalized";
 
 type CliOptions = ReceiveOptions & {
   project: boolean;
+  eventsPath?: string;
   inputMode?: ProjectInputMode | "invalid";
 };
 
@@ -183,6 +185,12 @@ function parseInputMode(value: string | undefined): ProjectInputMode | "invalid"
   return "invalid";
 }
 
+// An empty path operand is consumed but ignored, so the env var or the default applies.
+const pathFlags = new Map<string, "snapshotPath" | "eventsPath">([
+  ["--snapshot-path", "snapshotPath"],
+  ["--events-path", "eventsPath"],
+]);
+
 function parseArgs(argv: readonly string[]): CliOptions {
   const options: CliOptions = { project: false };
   for (let index = 0; index < argv.length; index += 1) {
@@ -208,12 +216,12 @@ function parseArgs(argv: readonly string[]): CliOptions {
         }
         index += 1;
       }
-    } else if (arg === "--snapshot-path") {
+    } else {
+      const key = pathFlags.get(arg);
       const next = argv[index + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        if (next !== "") {
-          options.snapshotPath = next;
-        }
+      if (key !== undefined && next !== undefined && !next.startsWith("--")) {
+        if (next !== "" && key === "eventsPath") options.eventsPath = next;
+        else if (next !== "") options.snapshotPath = next;
         index += 1;
       }
     }
@@ -313,7 +321,9 @@ async function runSubcommand(argv: readonly string[]): Promise<number | null> {
   return commands.runSupervisorCli(argv.slice(1));
 }
 
-function runHookMain(argv: readonly string[]): void {
+// Receives one hook event (or projects with --project) and prints the result. An emitted
+// single event is also appended as one row to the lifecycle events log; failures fail open.
+export function runHookMain(argv: readonly string[]): void {
   const options = parseArgs(argv);
   const snapshotPath = resolveSnapshotPath(process.env, options.snapshotPath);
   let output: LifecycleReceiveResult | LifecycleProjection;
@@ -335,6 +345,7 @@ function runHookMain(argv: readonly string[]): void {
         );
   }
   process.stdout.write(JSON.stringify(output) + "\n");
+  if (!options.project && "event" in output) logLifecycleRow(output.event, options.eventsPath);
 }
 
 if (import.meta.main) {
