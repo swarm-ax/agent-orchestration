@@ -1,5 +1,11 @@
-// review-pack CLI flags for the sieve and for the PR lineage request, plus the command flow.
+// review-pack CLI flags for the sieve and the read-only lineage section, plus the command flow.
 import { pythonRegex } from "../parity/regex.ts";
+import {
+  formatLineage,
+  readLineage,
+  type LineageRequest,
+  type LineageSection,
+} from "./lineage-section.ts";
 import { buildReviewPack, type PackInput, type ReviewPack } from "./pack.ts";
 import { runReviewSieve, type SieveInput, type SieveResult } from "./sieve.ts";
 
@@ -17,17 +23,13 @@ export const reviewPackFlags = {
 } as const;
 
 type FlagValues = { readonly [Flag in keyof typeof reviewPackFlags]?: string[] };
-type LineageRequest = {
-  readonly repo: string;
-  readonly prRef: string;
-  readonly linkedIssues: readonly string[];
-  readonly stateDb?: string;
-};
 type SieveFlags = Pick<SieveInput, "generatedGlobs" | "parityPairs" | "concurrencyLayers">;
 type ReviewPackFlags = { sieve: SieveFlags; lineage?: LineageRequest };
 type RunOptions = {
   readonly json: boolean;
   readonly sieveOnly: boolean;
+  /** True when base and head name a Git range rather than a --diff file. */
+  readonly gitRange: boolean;
   /** Read only when the pack is built, so --sieve-only never opens the range-diff file. */
   readonly rangeDiff?: () => readonly string[];
 };
@@ -143,7 +145,7 @@ export function parseReviewPackFlags(values: FlagValues): ReviewPackFlags {
   const generated = values["generated-globs"]?.map(generatedGlob);
   const pairs = values["parity-pairs"]?.map(parityPair);
   const layers = values["concurrency-layers"];
-  const flags = {
+  return {
     sieve: {
       ...(generated === undefined ? {} : { generatedGlobs: generated }),
       ...(pairs === undefined ? {} : { parityPairs: pairs }),
@@ -151,27 +153,31 @@ export function parseReviewPackFlags(values: FlagValues): ReviewPackFlags {
     },
     ...lineageRequest(values),
   };
-  // No lineage section in this build: refuse the request before any input is read.
-  if (flags.lineage !== undefined)
-    throw new Error(
-      "lineage flags need the review-pack lineage section (not available in this build)",
-    );
-  return flags;
 }
 
-function render(sieve: SieveResult, pack: ReviewPack | undefined, json: boolean): string {
-  if (json) return JSON.stringify(pack === undefined ? sieve : { sieve, pack });
+function render(
+  sieve: SieveResult,
+  pack: ReviewPack | undefined,
+  lineage: LineageSection | undefined,
+  json: boolean,
+): string {
+  const section = lineage === undefined ? {} : { lineage };
+  if (json)
+    return JSON.stringify(
+      pack === undefined ? { ...sieve, ...section } : { sieve, pack, ...section },
+    );
   return [
     sieve.pass ? "Review sieve passed." : "Review sieve found blockers.",
     ...[...sieve.blockers, ...sieve.warnings].map(
       (finding) =>
         `${finding.severity} ${finding.rule}${finding.file !== undefined ? ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})` : ""}: ${finding.message}`,
     ),
+    ...(lineage === undefined ? [] : [formatLineage(lineage)]),
     ...(pack === undefined ? [] : [pack.markdown.trimEnd()]),
   ].join("\n");
 }
 
-/** Runs the sieve and the optional pack; exits 1 only on sieve blockers. */
+/** Runs the sieve, the optional pack and the read-only lineage section; exits 1 only on blockers. */
 export function runReviewPack(
   input: Omit<PackInput, "rangeDiffLines">,
   flags: ReviewPackFlags,
@@ -183,5 +189,6 @@ export function runReviewPack(
   const pack = options.sieveOnly
     ? undefined
     : buildReviewPack({ ...input, ...(lines === undefined ? {} : { rangeDiffLines: lines }) });
-  return { output: render(sieve, pack, options.json), status: sieve.pass ? 0 : 1 };
+  const lineage = readLineage(flags.lineage, options.gitRange ? { base, head } : undefined);
+  return { output: render(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
 }
