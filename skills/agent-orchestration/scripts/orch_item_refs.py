@@ -7,6 +7,7 @@ import stat
 import subprocess
 import time
 from contextlib import suppress
+from datetime import timedelta
 from functools import partial
 
 
@@ -148,18 +149,24 @@ def _daemon_reconcile(core, wanted):
     return core._map(reply.get("states")) if isinstance(reply, dict) and reply.get("fallback") is False else {}
 
 
+_DAEMON_CLOCK_SKEW = timedelta(seconds=60)
+
+
 def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
     """Read optional daemon observer cache entries when enabled; return {} on miss or opt-out."""
     if os.environ.get("AO_NO_DAEMON") == "1":
         return {}
     path = os.environ.get("AO_FORGE_OBSERVER_CACHE")
     ttl = options["forge_cache_ttl_seconds"]
+    received = now
     if path:
         snapshot = _read_regular_json(core, path)
     elif daemon and ttl > 0:  # Ask only for refs the local cache cannot answer; answers are not persisted.
         stale = {repo: [n for n in numbers if not _fresh_forge_state(
             core, core._map(core._map(cache.get(repo)).get(str(n))), now, ttl)] for repo, numbers in wanted.items()}
+        started = time.monotonic()
         snapshot = _daemon_reconcile(core, {repo: numbers for repo, numbers in stale.items() if numbers})
+        received = now + timedelta(seconds=time.monotonic() - started)
     else:
         return {}
     if not snapshot:
@@ -171,7 +178,10 @@ def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
             entry = core._map(repo_entries.get(str(n)))
             if entry.get("stale") is True:
                 continue
-            if _fresh_forge_state(core, entry, now, ttl):
+            # The daemon dates live answers on receipt, after `now`; judge them then, within the skew.
+            when = None if path else core._ts(entry, require_offset=True)
+            at = max(received, when) if when and when <= received + _DAEMON_CLOCK_SKEW else now
+            if _fresh_forge_state(core, entry, at, ttl):
                 hits[(repo, n)] = {"state": entry["state"], "ts": entry["ts"], **({} if path else {"daemon": True})}
     return hits
 

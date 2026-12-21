@@ -75,6 +75,16 @@ class ReconcileHook(unittest.TestCase):
             with self.subTest(reply=reply):
                 self.assertEqual(self.lookup(reply)[:3], expected)
 
+    def test_answers_dated_after_the_board_clock_are_fresh_within_the_skew(self):
+        # The daemon dates a live answer on receipt, after the board read its clock.
+        late = (NOW + timedelta(seconds=2)).isoformat()
+        broken = (NOW + timedelta(seconds=61)).isoformat()
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": late, "stale": False},
+                                   "2": {"state": "open", "ts": broken, "stale": False}}})
+        states, _, gh_refs, _ = self.lookup(reply)
+        self.assertEqual(states[("org/a", 1)], "open")
+        self.assertEqual(gh_refs, [("org/a", 2), ("org/b", 7)])
+
     def test_missing_stale_and_expired_refs_go_to_gh(self):
         old = (NOW - timedelta(seconds=OPTIONS["forge_cache_ttl_seconds"] + 1)).isoformat()
         reply = _answer({"org/a": {"1": {"state": "open", "ts": FRESH, "stale": False},

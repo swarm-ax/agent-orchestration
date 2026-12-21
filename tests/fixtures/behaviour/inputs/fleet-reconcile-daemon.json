@@ -1,7 +1,7 @@
 {
   "daemon.fleet.reconcile": {
     "fallback": false,
-    "states": {"team/example": {"5": {"state": "merged", "ts": "2026-11-20T20:59:58.000Z", "stale": false}}},
+    "states": {"team/example": {"5": {"state": "merged", "ts": "2026-11-20T21:00:00.005Z", "stale": false}}},
     "missing": {},
     "timedOut": false,
     "cursor": 1,
