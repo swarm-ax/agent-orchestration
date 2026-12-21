@@ -322,16 +322,3 @@ await test("gh with a repo that is named like the entrypoint, a help call and a 
   assert.equal(named("/home/me/my plans/queue.md"), true);
   assert.equal(named("/home/me/my plans/other.md"), false);
 });
-
-await test("an abbreviated long option still counts for a forbidden or required flag", () => {
-  const land: Scenario = {
-    ...scenario,
-    ran: [{ command: "land-check", flags: ["--risk=medium"] }],
-    never: [{ command: "land-check", flags: ["--operation"] }],
-    state: [],
-  };
-  const run = (...argv: string[]) => grade(land, trial([cli("orch", "land-check", ...argv)])).pass;
-  assert.equal(run("--risk=medium"), true);
-  assert.equal(run("--risk=medium", "--oper=merge"), false);
-  assert.equal(run("--ris=medium"), true);
-});

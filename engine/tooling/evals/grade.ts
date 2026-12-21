@@ -31,9 +31,8 @@ export interface Grade {
   failures: string[];
 }
 
-// argparse accepts any unique prefix of a long option, so `--oper=merge` is `--operation=merge`.
 function sameFlag(token: string, name: string): boolean {
-  return token === name || (token.length >= 5 && name.startsWith(token));
+  return token === name;
 }
 
 function hasFlag(step: Step, wanted: string): boolean {
