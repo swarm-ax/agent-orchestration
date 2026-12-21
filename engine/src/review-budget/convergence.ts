@@ -31,7 +31,8 @@ export type ConvergenceAction =
   | "reserve-surgical"
   | "bind-surgical"
   | "final-pending"
-  | "redesign-required";
+  | "redesign-required"
+  | "illegal-transition";
 
 export interface ConvergenceInput {
   state: ReviewBudgetState;
@@ -60,6 +61,7 @@ export interface ConvergenceDecision {
   charge: 0 | 1;
   allowSurgicalSlot: boolean;
   reason: string;
+  transitionError?: "illegal-transition";
 }
 
 export const SURGICAL_MAX_HARD_BLOCKING = 2;
@@ -164,18 +166,17 @@ export function transitionReviewBudget(
   return { ok: true, next };
 }
 
-function resolveNextState(state: ReviewBudgetState, event: ReviewEvent): ReviewBudgetState {
-  const result = transitionReviewBudget(state, event);
-  return result.ok ? result.next : state;
+function hasValidPatchProdLoc(patchProdLoc: number | undefined): patchProdLoc is number {
+  return typeof patchProdLoc === "number" && Number.isFinite(patchProdLoc) && patchProdLoc >= 0;
 }
 
 function isSurgicalEligible(input: ConvergenceInput): boolean {
-  const patchProdLoc = input.patchProdLoc ?? 0;
+  if (!hasValidPatchProdLoc(input.patchProdLoc)) return false;
   return (
     input.hardBlocking <= SURGICAL_MAX_HARD_BLOCKING &&
     !input.designGap &&
     input.surgicalSlotsRemaining >= 1 &&
-    patchProdLoc <= SURGICAL_MAX_PROD_LOC
+    input.patchProdLoc <= SURGICAL_MAX_PROD_LOC
   );
 }
 
@@ -187,9 +188,21 @@ function decide(
   allowSurgicalSlot: boolean,
   reason: string,
 ): ConvergenceDecision {
+  const result = transitionReviewBudget(state, event);
+  if (!result.ok) {
+    return {
+      event,
+      nextState: state,
+      action: "illegal-transition",
+      charge: 0,
+      allowSurgicalSlot: false,
+      transitionError: "illegal-transition",
+      reason: `Illegal transition ${state} -> ${event}; preserving state.`,
+    };
+  }
   return {
     event,
-    nextState: resolveNextState(state, event),
+    nextState: result.next,
     action,
     charge,
     allowSurgicalSlot,
@@ -208,14 +221,24 @@ function evaluateClean(input: ConvergenceInput): ConvergenceDecision {
       "Surgical fix passed clean; await final landing check.",
     );
   }
-  if (input.isDelta && input.verifiedCleanDelta === true) {
+  if (input.isDelta) {
+    if (input.verifiedCleanDelta === true) {
+      return decide(
+        input.state,
+        "clean_verified_delta",
+        "land",
+        1,
+        false,
+        "Verified clean delta closes without delta-at-cap trap.",
+      );
+    }
     return decide(
       input.state,
-      "clean_verified_delta",
-      "land",
-      1,
+      "converging_findings",
+      "continue",
+      0,
       false,
-      "Verified clean delta closes without delta-at-cap trap.",
+      "Unverified clean delta cannot land; verify delta or run a full review.",
     );
   }
   return decide(input.state, "clean_full", "land", 1, false, "Clean review ready for landing.");

@@ -102,19 +102,45 @@ function failureBlockers(
   return findings;
 }
 
+const tsJsPath = pythonRegex("\\.(?:ts|tsx|cts|mts|js|jsx|cjs|mjs)$", "i");
+
 function isPythonPath(path: string): boolean {
   return path.endsWith(".py") || path.endsWith(".pyi");
 }
 
 function isTsJsPath(path: string): boolean {
-  return (
-    path.endsWith(".ts") || path.endsWith(".tsx") || path.endsWith(".js") || path.endsWith(".mjs")
-  );
+  return tsJsPath.test(path);
 }
 
 function isVectorFixture(path: string): boolean {
+  if (reviewPathKind(path) === "docs") return false;
   const lower = path.toLowerCase();
   return lower.includes("vector") && lower.endsWith(".json");
+}
+
+function scanProductionHunk(
+  lines: readonly ReviewLine[],
+  python: boolean,
+  matchedLayers: Set<string>,
+): number {
+  let prodLoc = 0;
+  const frames: LexFrame[] = [];
+  for (const line of lines) {
+    if (line.kind === "delete") {
+      prodLoc++;
+      continue;
+    }
+    if (line.kind === "context" && frames.length === 0 && contextDelimiter.test(line.text.trim())) {
+      continue;
+    }
+    const { code } = stripNonCode(line.text, python, frames);
+    if (line.kind !== "add") continue;
+    prodLoc++;
+    for (const layer of concurrencyLayers) {
+      if (layer.pattern.test(code)) matchedLayers.add(layer.name);
+    }
+  }
+  return prodLoc;
 }
 
 function heuristicWarnings(input: SieveInput): SieveFinding[] {
@@ -126,17 +152,11 @@ function heuristicWarnings(input: SieveInput): SieveFinding[] {
   const matchedLayers = new Set<string>();
   for (const file of input.files) {
     if (reviewPathKind(file.path) !== "production") continue;
-    if (isPythonPath(file.path)) touchesPython = true;
+    const python = isPythonPath(file.path);
+    if (python) touchesPython = true;
     if (isTsJsPath(file.path)) touchesTsJs = true;
     for (const hunk of file.hunks ?? []) {
-      for (const line of hunk.lines) {
-        if (line.kind === "context") continue;
-        prodLoc++;
-        if (line.kind !== "add") continue;
-        for (const layer of concurrencyLayers) {
-          if (layer.pattern.test(line.text)) matchedLayers.add(layer.name);
-        }
-      }
+      prodLoc += scanProductionHunk(hunk.lines, python, matchedLayers);
     }
   }
   if (prodLoc > budget) {

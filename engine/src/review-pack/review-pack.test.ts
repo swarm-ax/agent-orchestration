@@ -466,12 +466,42 @@ void test("sieve warns on dual-engine smell unless a shared vector fixture is in
   assert.deepEqual(withFixture.warnings, []);
 });
 
+void test("sieve warns on dual-engine smell for JS/TS variants and ignores doc vector JSON (F4)", () => {
+  for (const ext of [".jsx", ".cjs", ".cts", ".mts"]) {
+    const smelled = runReviewSieve({
+      ...scope,
+      files: [
+        changed("src/engine.py", added(1, "def run(): return 1")),
+        changed(`src/ui${ext}`, added(1, "export const run = () => 1;")),
+        { path: "docs/vector-diagram.json" },
+      ],
+    });
+    assert.equal(smelled.pass, true);
+    assert.deepEqual(
+      smelled.warnings.map(({ rule }) => rule),
+      ["dual-engine-smell"],
+    );
+  }
+});
+
 void test("sieve warns when added production lines combine multiple concurrency layers", () => {
   const singleLayer = runReviewSieve({
     ...scope,
     files: [changed("src/cache.ts", added(1, "const entry = cache.get(key);"))],
   });
   assert.deepEqual(singleLayer.warnings, []);
+
+  const stringsAndComments = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/labels.ts",
+        added(1, 'export const labels = { left: "Cancel", right: "Clear cache" };'),
+        added(2, "// singleflight cache AbortController"),
+      ),
+    ],
+  });
+  assert.deepEqual(stringsAndComments.warnings, []);
 
   const multiLayer = runReviewSieve({
     ...scope,

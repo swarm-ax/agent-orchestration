@@ -327,3 +327,77 @@ void test("bounded surgical fix slot reserves, binds, tolerates follow-ups, and 
   assert.equal(noSlotsLeft.allowSurgicalSlot, false);
   assert.equal(noSlotsLeft.nextState, "redesign_required");
 });
+
+void test("evaluateConvergence fails closed on illegal transitions (F1)", () => {
+  const finalPendingCap = evaluateConvergence(
+    baseInput({
+      state: "final_pending",
+      round: 3,
+      maxRounds: 3,
+      hardBlocking: 1,
+      patchProdLoc: 20,
+      surgicalSlotsRemaining: 1,
+    }),
+  );
+  assert.equal(finalPendingCap.action, "illegal-transition");
+  assert.equal(finalPendingCap.transitionError, "illegal-transition");
+  assert.equal(finalPendingCap.allowSurgicalSlot, false);
+  assert.equal(finalPendingCap.charge, 0);
+  assert.equal(finalPendingCap.nextState, "final_pending");
+
+  const redesignClean = evaluateConvergence(
+    baseInput({
+      state: "redesign_required",
+      round: 1,
+      verdict: "clean",
+      hardBlocking: 0,
+    }),
+  );
+  assert.equal(redesignClean.action, "illegal-transition");
+  assert.equal(redesignClean.transitionError, "illegal-transition");
+  assert.equal(redesignClean.allowSurgicalSlot, false);
+  assert.equal(redesignClean.charge, 0);
+  assert.equal(redesignClean.nextState, "redesign_required");
+});
+
+void test("unverified clean delta does not land or emit clean_full (F2)", () => {
+  const unverified = evaluateConvergence(
+    baseInput({
+      state: "ordinary",
+      round: 3,
+      maxRounds: 3,
+      verdict: "clean",
+      isDelta: true,
+      verifiedCleanDelta: false,
+      hardBlocking: 0,
+    }),
+  );
+  assert.notEqual(unverified.event, "clean_full");
+  assert.notEqual(unverified.nextState, "landed_review");
+  assert.equal(unverified.action, "continue");
+  assert.equal(unverified.charge, 0);
+  assert.equal(unverified.nextState, "ordinary");
+});
+
+void test("missing or invalid patchProdLoc fails closed and does not bind surgical slot (F3)", () => {
+  const { patchProdLoc: _omitted, ...withoutLoc } = baseInput({
+    state: "surgical_reserved",
+    round: 3,
+    maxRounds: 3,
+    hardBlocking: 1,
+    surgicalSlotsRemaining: 1,
+  });
+  const cases: ConvergenceInput[] = [
+    withoutLoc,
+    { ...withoutLoc, patchProdLoc: Number.NaN },
+    { ...withoutLoc, patchProdLoc: Number.POSITIVE_INFINITY },
+    { ...withoutLoc, patchProdLoc: -1 },
+  ];
+  for (const input of cases) {
+    const decision = evaluateConvergence(input);
+    assert.notEqual(decision.action, "bind-surgical");
+    assert.notEqual(decision.nextState, "surgical_bound");
+    assert.equal(decision.allowSurgicalSlot, false);
+    assert.equal(decision.nextState, "redesign_required");
+  }
+});
