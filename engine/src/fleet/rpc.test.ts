@@ -198,3 +198,32 @@ void test("a client-supplied nowMs is rejected and cannot expire another agent's
     reason: "repo-full",
   });
 });
+
+// A2 r2 F2 (cases.md L8): identifiers are bounded, so retained state and replies stay small.
+void test("over-long agent, repo and claim ids are rejected before they are kept", async (t) => {
+  const { instance } = services(t);
+  const big = "x".repeat(64 * 1024);
+  for (const params of [
+    { agent: big, repo: "o/r" },
+    { agent: "a", repo: `o/${big}` },
+    { agent: "a".repeat(201), repo: "o/r" },
+  ])
+    assert.partialDeepStrictEqual(
+      (await call(instance, "daemon.fleet.capacity.claim", params))?.error,
+      { code: -32602 },
+    );
+  for (const [method, params] of [
+    ["daemon.fleet.capacity.release", { claimId: big }],
+    ["daemon.fleet.reconcile", { wanted: { [`o/${big}`]: [1] } }],
+  ] as const)
+    assert.partialDeepStrictEqual((await call(instance, method, params))?.error, { code: -32602 });
+  const edge = (
+    await call(instance, "daemon.fleet.capacity.claim", {
+      agent: "a".repeat(200),
+      repo: `o/${"r".repeat(198)}`,
+    })
+  )?.result;
+  assert.partialDeepStrictEqual(edge, { granted: true });
+  const status = await call(instance, "daemon.fleet.capacity.status");
+  assert.ok(JSON.stringify(status).length < 1_000, "nothing over-long was kept");
+});

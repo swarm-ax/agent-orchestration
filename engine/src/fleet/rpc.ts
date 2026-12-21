@@ -4,6 +4,9 @@ import { optional, positiveInt, route, text, type Validator } from "../rpc-shape
 import { isRepoIdentifier } from "../singleflight/forge-graphql.ts";
 import { reconcileFleet, type ReconcileWanted } from "./reconcile.ts";
 
+// GitHub's owner/name is at most ~140 characters: a bounded identifier bounds the retained state
+// (4096 claims, waiters and limits) and every reply (A2 r2 F2).
+const ident: Validator<string> = (value): value is string => text(value) && value.length <= 200;
 const refNumber: Validator<number> = (value): value is number =>
   positiveInt(value) && value < 2 ** 31;
 // {owner/name: [numbers]}: at most 256 repos and 4096 refs, so one call stays bounded.
@@ -35,12 +38,12 @@ export const fleetRoutes = {
   ),
   // Claims expire on the daemon's clock only: no RPC takes a client time (R6 F2).
   "daemon.fleet.capacity.claim": route(
-    { agent: text, repo: text },
+    { agent: ident, repo: ident },
     (services: DaemonRuntimeServices, { agent, repo }) =>
       services.fleet.capacity.claim(agent, repo, Date.now()),
   ),
   "daemon.fleet.capacity.release": route(
-    { claimId: text },
+    { claimId: ident },
     (services: DaemonRuntimeServices, { claimId }) => ({
       released: services.fleet.capacity.release(claimId),
     }),

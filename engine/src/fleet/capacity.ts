@@ -29,6 +29,9 @@ export class CapacityLedger {
   readonly #config: FleetConfig["capacity"];
   readonly #claims = new Map<string, Claim>();
   readonly #limits = new Map<string, number>();
+  // Repos past a full table share one limit (fail safe): a 429 is never dropped, and no reduction
+  // is evicted, so only a repo's own answers restore its slots (A2 r2 F1).
+  #overflow: number | undefined;
   // repo -> agent -> last retry; insertion order is the queue order.
   readonly #waiters = new Map<string, Map<string, number>>();
   readonly #instance = randomUUID(); // ids from before a daemon restart never match (R6 F1)
@@ -39,7 +42,7 @@ export class CapacityLedger {
   }
 
   limit(repo: string): number {
-    return this.#limits.get(repo) ?? this.#config.perRepo;
+    return this.#limits.get(repo) ?? this.#overflow ?? this.#config.perRepo;
   }
 
   /** One forge answer for `repo`: a 429 halves its slots, any other answer adds one back. */
@@ -48,11 +51,12 @@ export class CapacityLedger {
     const next = contended
       ? Math.max(1, Math.floor(current / 2))
       : Math.min(this.#config.perRepo, current + 1);
-    this.#limits.delete(repo); // re-inserted last: a full table drops its oldest reduction
-    if (next === this.#config.perRepo) return next;
-    const [oldest] = this.#limits.keys();
-    if (oldest !== undefined && this.#limits.size >= maxEntries) this.#limits.delete(oldest);
-    this.#limits.set(repo, next);
+    const reduced = next < this.#config.perRepo;
+    if (this.#limits.has(repo) || (contended && this.#limits.size < maxEntries)) {
+      if (reduced) this.#limits.set(repo, next);
+      else this.#limits.delete(repo);
+    } else if (contended || this.#overflow !== undefined)
+      this.#overflow = reduced ? next : undefined;
     return next;
   }
 

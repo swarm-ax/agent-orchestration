@@ -199,7 +199,7 @@ void test("claim ids are unique across daemon instances, so a stale release free
   assert.equal(after.release(held), true);
 });
 
-// R6 F3 (cases.md L3): a full limits table still records a new 429 (the oldest entry goes).
+// R6 F3 (cases.md L3): a full limits table still records a new 429, and no reduction is dropped.
 void test("a 429 for a new repo is kept when the limits table is full", () => {
   const capacity = ledger();
   for (let i = 0; i < 4096; i++) capacity.observe(`org/r${i}`, true);
@@ -207,5 +207,46 @@ void test("a 429 for a new repo is kept when the limits table is full", () => {
   assert.equal(capacity.limit("org/new"), 2, "the reduction is not dropped");
   for (const agent of ["a", "b"]) assert.equal(capacity.claim(agent, "org/new", 0).granted, true);
   assert.equal(capacity.claim("c", "org/new", 0).reason, "repo-full");
-  assert.equal(capacity.limit("org/r4095"), 2, "newer reductions stay");
+  for (const old of ["org/r0", "org/r4095"]) assert.equal(capacity.limit(old), 2, old);
+});
+
+const flood = (capacity: CapacityLedger, count: number, from = 0) => {
+  for (let i = from; i < from + count; i++) capacity.observe(`org/f${i}`, true);
+};
+
+// A2 r2 F1 (cases.md L4): table pressure never gives a still-limited repo its slots back.
+void test("a flood of 429s from other repos never restores a limited repo", () => {
+  const capacity = ledger();
+  capacity.observe(repo, true);
+  assert.equal(capacity.observe(repo, true), 1);
+  grant(capacity, "a");
+  assert.equal(capacity.claim("b", repo, 0).reason, "repo-full");
+  flood(capacity, 4096 + 10);
+  assert.equal(capacity.limit(repo), 1, "no success came for this repo");
+  assert.equal(capacity.claim("b", repo, 0).reason, "repo-full");
+  // Cases.md L5: it recovers only through its own answers.
+  assert.equal(capacity.observe(repo, false), 2);
+  assert.equal(capacity.claim("b", repo, 0).granted, true);
+});
+
+// Cases.md L6: repos that recover leave the table, so a new 429 gets its own entry again.
+void test("recovered repos free their entries before any overflow", () => {
+  const capacity = ledger();
+  flood(capacity, 4096);
+  for (const step of [3, 4]) assert.equal(capacity.observe("org/f0", false), step);
+  assert.equal(capacity.observe("org/next", true), 2);
+  assert.equal(capacity.limit("org/healthy"), 4, "no overflow: untracked repos keep the default");
+});
+
+// Cases.md L7: repos past the table share one limit, which recovers through their own answers.
+void test("overflowed repos share the lowest limit until their answers restore it", () => {
+  const capacity = ledger();
+  flood(capacity, 4096);
+  assert.equal(capacity.observe("org/x", true), 2);
+  assert.equal(capacity.observe("org/y", true), 1, "the shared overflow limit halves again");
+  assert.equal(capacity.limit("org/x"), 1);
+  assert.equal(capacity.limit("org/untracked"), 1, "unknown repos are held to it (fail safe)");
+  for (const step of [2, 3, 4]) assert.equal(capacity.observe("org/x", false), step);
+  assert.equal(capacity.limit("org/untracked"), 4, "back to the default");
+  assert.equal(capacity.limit("org/f0"), 2, "table entries keep their own limit");
 });
