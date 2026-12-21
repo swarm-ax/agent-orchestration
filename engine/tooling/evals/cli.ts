@@ -34,8 +34,13 @@ function summarize(report: Report, baseline: Report | undefined): string[] {
   for (const [mode, entry] of Object.entries(report.modes)) {
     const before = baseline?.modes[mode as Mode];
     if (before === undefined) continue;
-    const moved = flips(before.outcomes, entry.outcomes);
-    const result = compare(before.outcomes, entry.outcomes, report.k);
+    const ids = new Set(entry.outcomes.map((outcome) => outcome.scenario));
+    const common = before.outcomes.filter((outcome) => ids.has(outcome.scenario));
+    const current = entry.outcomes.filter((outcome) =>
+      common.some((old) => old.scenario === outcome.scenario),
+    );
+    const moved = flips(common, current);
+    const result = compare(common, current, report.k);
     lines.push(
       `advisory: ${mode} vs baseline: flips=${moved.length === 0 ? "none" : moved.join(",")} difference=${result.difference.toFixed(3)} within-one-se=${result.within}`,
     );
@@ -62,7 +67,7 @@ function wellFormed(report: unknown): report is Report {
   );
 }
 
-function loadBaseline(path: string, k: number, modes: Mode[]): Report {
+function loadBaseline(path: string, k: number, modes: Mode[], split: string): Report {
   let report: unknown;
   try {
     report = JSON.parse(readFileSync(path, "utf8"));
@@ -78,7 +83,30 @@ function loadBaseline(path: string, k: number, modes: Mode[]): Report {
     throw new Error(
       `action: ${path} ran fewer than ${k} trials per scenario; rerun it with --k ${k}`,
     );
+  requireOverlap(path, report, split, modes);
   return report;
+}
+
+function requireOverlap(path: string, baseline: Report, split: string, modes: Mode[]): void {
+  const wanted = new Set(
+    loadScenarios()
+      .filter((item) => split === "all" || item.split === split)
+      .map((item) => item.id),
+  );
+  const held = modes.flatMap((mode) => baseline.modes[mode]?.outcomes ?? []);
+  if (held.length > 0 && !held.some((outcome) => wanted.has(outcome.scenario)))
+    throw new Error(
+      `action: ${path} holds none of the ${split} scenarios; rerun it with the same --split`,
+    );
+}
+
+function saved(report: Report, out: string): boolean {
+  try {
+    writeFileSync(out, JSON.stringify(report, null, 1), { flag: "wx" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function options(argv: string[]) {
@@ -151,7 +179,10 @@ export async function main(argv: string[], io: Io): Promise<number> {
   const { k, modes, timeout } = limits;
   let baseline: Report | undefined;
   try {
-    baseline = values.baseline === undefined ? undefined : loadBaseline(values.baseline, k, modes);
+    baseline =
+      values.baseline === undefined
+        ? undefined
+        : loadBaseline(values.baseline, k, modes, values.split);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
@@ -178,17 +209,19 @@ export async function main(argv: string[], io: Io): Promise<number> {
     console.error(error instanceof Error ? error.message : String(error));
     return 1;
   }
-  const report = await runEvals({ scenarios, agent, modes, k, model: values.model });
-  if (values.out !== undefined) {
-    try {
-      writeFileSync(values.out, JSON.stringify(report, null, 1), { flag: "wx" });
-    } catch {
-      io.write(summarize(report, baseline).join("\n") + "\n");
-      console.error(
-        `action: the report could not be created at ${values.out}; the trials ran and are summarized above`,
-      );
-      return 1;
-    }
+  let report: Report;
+  try {
+    report = await runEvals({ scenarios, agent, modes, k, model: values.model });
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
+  }
+  if (values.out !== undefined && !saved(report, values.out)) {
+    io.write(summarize(report, baseline).join("\n") + "\n");
+    console.error(
+      `action: the report could not be created at ${values.out}; the trials ran and are summarized above`,
+    );
+    return 1;
   }
   io.write(summarize(report, baseline).join("\n") + "\n");
   return 0;
