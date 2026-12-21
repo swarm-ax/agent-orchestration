@@ -386,16 +386,16 @@ def _daemon_socket_path():
     runtime = os.environ.get("XDG_RUNTIME_DIR", "")
     base = os.path.join(runtime, "ao") if runtime else f"/tmp/ao-{uid}"
     path = os.path.join(base, "d.sock")
-    if len(path.encode("utf-8")) > 96:
-        return None
-    try:
+    try:  # an undecodable XDG_RUNTIME_DIR raises UnicodeEncodeError (a ValueError): no daemon
+        if len(path.encode("utf-8")) > 96:
+            return None
         dstat = os.lstat(base)
         if not stat.S_ISDIR(dstat.st_mode) or dstat.st_uid != uid or (dstat.st_mode & 0o777) != 0o700:
             return None
         sstat = os.lstat(path)
         if not stat.S_ISSOCK(sstat.st_mode) or sstat.st_uid != uid:
             return None
-    except OSError:
+    except (OSError, ValueError):
         return None
     return path
 
@@ -461,15 +461,16 @@ def _daemon_call(method, params, deadline):
             if not isinstance(greet, dict):
                 return None
             res = greet.get("result")
-            if (greet.get("jsonrpc") != "2.0" or greet.get("id") != 0 or not isinstance(res, dict)
-                    or any(res.get(k) != identity[k] for k in identity)):
+            # ids must be exact ints: True == 1 and False == 0 in Python (F14)
+            if (greet.get("jsonrpc") != "2.0" or type(greet.get("id")) is not int or greet["id"] != 0
+                    or not isinstance(res, dict) or any(res.get(k) != identity[k] for k in identity)):
                 return None
             reply_line, _ = _recv_line(sock, pending, 12000000, deadline)
         envelope = json.loads(reply_line)
     except ERRORS:
         return None
     if (not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0"
-            or envelope.get("id") != 1 or "error" in envelope):
+            or type(envelope.get("id")) is not int or envelope["id"] != 1 or "error" in envelope):
         return None
     return envelope.get("result")
 

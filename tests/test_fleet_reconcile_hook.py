@@ -4,8 +4,12 @@ import copy
 import os
 import pickle
 import re
+import shutil
+import socket
 import sys
+import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -251,6 +255,51 @@ class ReconcileHook(unittest.TestCase):
                 self.assertEqual(calls[0][1]["timeoutMs"], 4000)
                 states, *_ = self.lookup(None, env={"AO_FLEET_RECONCILE_TIMEOUT_MS": raw})
                 self.assertEqual(states, self.gh_only()[0])
+
+    def test_an_undecodable_runtime_dir_reads_from_gh(self):
+        # F13: XDG_RUNTIME_DIR=$'/tmp/\xff' made the socket lookup raise before the board asked gh.
+        env = {"XDG_RUNTIME_DIR": os.fsdecode(b"/tmp/\xff"), "AO_NO_DAEMON": "0", "AO_FLEET_OBSERVER": ""}
+        with mock.patch.dict(os.environ, env, clear=False):
+            self.assertIsNone(orch_projection._daemon_socket_path())
+            self.assertIsNone(orch_projection._daemon_call("daemon.fleet.reconcile", {}, time.monotonic() + 1))
+            with mock.patch.object(orch_item_refs, "_github_graphql", return_value={"r1": {"pullState": "MERGED"}}):
+                states, _ = orch_item_refs._forge_lookup(orch, {"org/a": {1}}, OPTIONS, {}, orch.get_now(), daemon=True)
+        self.assertEqual(states, {("org/a", 1): "merged"})
+
+    def test_a_reply_id_must_be_the_exact_integer_it_answers(self):
+        # F14: True == 1 and False == 0, so boolean ids passed the equality checks on a real socket.
+        identity = {"engine_root": "/e", "engine_id": "1:2", "scripts_id": "3:4", "engine_version": "1"}
+        result = {"fallback": False, "states": {}, "missing": {}, "timedOut": False}
+        for greet_id, reply_id, accepted in ((0, 1, True), (0, True, False), (False, 1, False)):
+            with self.subTest(greet=greet_id, reply=reply_id):
+                runtime = tempfile.mkdtemp(dir="/tmp", prefix="ao-f14-")
+                self.addCleanup(shutil.rmtree, runtime, True)
+                os.mkdir(os.path.join(runtime, "ao"), 0o700)
+                path = os.path.join(runtime, "ao", "d.sock")
+                lines = [{"jsonrpc": "2.0", "id": greet_id, "result": identity},
+                         {"jsonrpc": "2.0", "id": reply_id, "result": result}]
+                server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.addCleanup(server.close)
+                server.bind(path)
+                server.listen(1)
+
+                def serve(server=server, lines=lines):
+                    conn, _ = server.accept()
+                    with conn:
+                        got = b""
+                        while got.count(b"\n") < 2:
+                            got += conn.recv(65536)
+                        conn.sendall(b"".join(orch_projection.packet_bytes(line) + b"\n" for line in lines))
+
+                thread = threading.Thread(target=serve, daemon=True)
+                thread.start()
+                env = {"XDG_RUNTIME_DIR": runtime, "AO_NO_DAEMON": "0"}
+                with (mock.patch.dict(os.environ, env, clear=False),
+                      mock.patch.object(orch_projection, "_checkout_identity", return_value=identity)):
+                    self.assertEqual(orch_projection._daemon_socket_path(), path)
+                    reply = orch_projection._daemon_call("daemon.fleet.reconcile", {}, time.monotonic() + 2)
+                thread.join(timeout=5)
+                self.assertEqual(reply, result if accepted else None)
 
     def test_daemon_call_honors_ao_no_daemon_and_a_missing_socket(self):
         with mock.patch.dict(os.environ, {"AO_NO_DAEMON": "1"}, clear=False), \
