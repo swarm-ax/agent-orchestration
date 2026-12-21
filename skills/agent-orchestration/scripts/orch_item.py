@@ -94,7 +94,29 @@ def _print_by_ref_lookup(core, a, path, ref, options):
     return 0
 
 
-def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now):
+def _write_item_update(core, a, path, plan, row, changes, options, assets, policy, now, report):
+    if a.relayed_from is not None:
+        mode = core._progress_mode(assets, policy)
+        state_changed = "state" in changes and (
+            _relay_state(changes["state"], core._state_kind(changes["state"], options) == "blocked") !=
+            _relay_state(row["state"], core._state_kind(row["state"], options) == "blocked") or
+            core._state_kind(changes["state"], options) != core._state_kind(row["state"], options))
+        changed = row["line"] is None or state_changed or any(
+            key in changes and changes[key] != row.get(key, "") for key in ("owner", "failure_class"))
+        report = mode == "always" or changed
+    rows = core._item_rows(plan)
+    if not rows:
+        rows = [row]
+    if a.relayed_from is None or row["line"] is None or any(
+            value != row.get(key, "") for key, value in row["changes"].items()):
+        core._write_items(plan, rows, now, options=options)
+    retired = (core._retire_item_dispatches(path, {row["id"]})
+               if "state" in changes and core._state_kind(changes["state"], options) == "done"
+               else 0)
+    return report, retired
+
+
+def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now, report=None):
     queries = core._sibling_module("orch_plan_queries")
     os.stat(path)
     with core._file_lock(path + ".items.lock"):
@@ -120,13 +142,12 @@ def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy
         advisory = _blocked_item_advisory(core, a, plan, row, options, assets, ap, now)
         decisions = core._item_decisions(row) if a.json else []
         _record_question_revision(core, a, row, changes, options, now)
-        core._write_items(plan, rows, now, options=options)
-        retired = (core._retire_item_dispatches(path, {row["id"]})
-                   if "state" in changes and core._state_kind(changes["state"], options) == "done"
-                   else 0)
+        report, retired = _write_item_update(
+            core, a, path, plan, row, changes, options, assets, policy, now, report,
+        )
     advisory = _item_retro_advisory(core, a, changes, options, row, assets, plan, policy, ap, now, advisory)
     return _print_item_update(core, a, path, row=row, changes=changes, options=options, plan=plan, ap=ap,
-                              report=None, decisions=decisions, retired=retired, advisory=advisory)
+                              report=report, decisions=decisions, retired=retired, advisory=advisory)
 
 
 def _run_ready_mode(core, a, plan, options, assets):
@@ -390,7 +411,7 @@ def item_cmd(core, a):
                     or a.multi_item or a.check_plan or a.skip or a.abandon_dispatch):
                 raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID or mode flags")
             if changes:
-                return _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now)
+                return _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now, report)
             return _print_by_ref_lookup(core, a, path, by_ref, options)
         if mode:
             return _run_item_mode(core, a, mode, path=path, options=options, assets=assets, policy=policy,
@@ -441,23 +462,9 @@ def item_cmd(core, a):
                 advisory = _blocked_item_advisory(core, a, plan, row, options, assets, ap, now)
                 decisions = core._item_decisions(row) if not changes or a.json else []
                 _record_question_revision(core, a, row, changes, options, now)
-                if a.relayed_from is not None:
-                    mode = core._progress_mode(assets, policy)
-                    state_changed = "state" in changes and (
-                        _relay_state(changes["state"], core._state_kind(changes["state"], options) == "blocked") !=
-                        _relay_state(row["state"], core._state_kind(row["state"], options) == "blocked") or
-                        core._state_kind(changes["state"], options) != core._state_kind(row["state"], options))
-                    changed = row["line"] is None or state_changed or any(
-                        key in changes and changes[key] != row.get(key, "") for key in ("owner", "failure_class"))
-                    report = mode == "always" or changed
-                rows = core._item_rows(plan)
-                if not rows:
-                    rows = [row]
-                if a.relayed_from is None or row["line"] is None or any(
-                        value != row.get(key, "") for key, value in row["changes"].items()):
-                    core._write_items(plan, rows, now, options=options)
-                if "state" in changes and core._state_kind(changes["state"], options) == "done":
-                    retired = core._retire_item_dispatches(path, {row["id"]})
+                report, retired = _write_item_update(
+                    core, a, path, plan, row, changes, options, assets, policy, now, report,
+                )
     except (OSError, UnicodeError):
         core._action("use a readable plan file and grant write access for item updates")
         return 1

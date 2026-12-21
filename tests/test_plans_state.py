@@ -267,6 +267,65 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         self.assertEqual(single.returncode, 0, single.stdout + single.stderr)
         self.assertIn("| a | First | done |", self.plan.read_text(encoding="utf-8"))
 
+    def test_by_ref_relayed_from_matches_id_path_and_skips_noop_rewrite(self) -> None:
+        plan_by_id = self.plans / "by_id.md"
+        plan_by_ref = self.plans / "by_ref.md"
+        rows = [
+            "| a | First | pending | #42 | no | | | |",
+        ]
+        _write_plan(plan_by_id, rows)
+        _write_plan(plan_by_ref, rows)
+
+        res_id = _run_orch(
+            self.assets,
+            "item",
+            str(plan_by_id),
+            "a",
+            "--from",
+            "child-thread-123",
+            "--state",
+            "in progress",
+            "--assets",
+            str(self.assets),
+        )
+        res_ref = _run_orch(
+            self.assets,
+            "item",
+            str(plan_by_ref),
+            "--by-ref",
+            "#42",
+            "--from",
+            "child-thread-123",
+            "--state",
+            "in progress",
+            "--assets",
+            str(self.assets),
+        )
+        self.assertEqual(res_id.returncode, 0, res_id.stdout + res_id.stderr)
+        self.assertEqual(res_ref.returncode, 0, res_ref.stdout + res_ref.stderr)
+        action_id = [line.replace("by_id.md", "PLAN.md") for line in res_id.stdout.splitlines() if line.startswith("action:")]
+        action_ref = [line.replace("by_ref.md", "PLAN.md") for line in res_ref.stdout.splitlines() if line.startswith("action:")]
+        self.assertEqual(action_ref, action_id)
+        self.assertTrue(action_ref and action_ref[-1].endswith("then report"), action_ref)
+
+        before_bytes = plan_by_ref.read_bytes()
+        noop_ref = _run_orch(
+            self.assets,
+            "item",
+            str(plan_by_ref),
+            "--by-ref",
+            "#42",
+            "--from",
+            "child-thread-123",
+            "--state",
+            "in progress",
+            "--assets",
+            str(self.assets),
+        )
+        self.assertEqual(noop_ref.returncode, 0, noop_ref.stdout + noop_ref.stderr)
+        self.assertEqual(plan_by_ref.read_bytes(), before_bytes)
+        self.assertNotIn("then report", noop_ref.stdout)
+
     def test_markdown_links_extract_url_for_lookup_and_overlap(self) -> None:
         _write_plan(self.plan, [
             "| linked | Linked PR | pending | [#42](https://github.com/org/repo/pull/42) | no | | | |",
