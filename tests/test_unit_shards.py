@@ -292,8 +292,8 @@ class UnitShards(unittest.TestCase):
 
     def test_engine_paths_without_python_consumers_are_explicit(self):
         self.assertEqual(self.selected(Path("engine", "src/selection/sample.ts").as_posix()), [])
-        for name in ("circuit", "commands", "escrow", "fleet", "forge-auth", "leases", "mcp", "schedule", "shards",
-                     "slice-router", "webhooks"):
+        for name in ("circuit", "commands", "core", "escrow", "fleet", "forge-auth", "leases", "mcp", "schedule",
+                     "shards", "slice-router", "webhooks"):
             with self.subTest(module=name):
                 self.assertIn(f"src/{name}/", unit_shards.ENGINE_STANDALONE)
         for path in ("engine/src/unknown.ts", "engine/src/unknown.test.ts",
