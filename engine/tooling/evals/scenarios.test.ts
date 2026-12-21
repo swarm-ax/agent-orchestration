@@ -68,6 +68,10 @@ await test("a flag without dashes and an unreachable call budget are refused", (
   assert.throws(() => loadScenarios(write({ ran, max_calls: 1 })), /required steps/u);
   assert.throws(() => loadScenarios(write({ any: [] })), /any needs/u);
   assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: ["--=x"] }] })));
-  assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: ["--a b"] }] })));
+  for (const flag of ["--a b", "--a\tb", "--a\nb", "---", "--"])
+    assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: [flag] }] })));
+  assert.throws(() => loadScenarios(write({ ran: [{ command: "board", args_any: [] }] })));
+  const spaced = write({ ran: [{ command: "board", flags: ["--last=a b"] }], max_calls: 2 });
+  assert.equal(loadScenarios(spaced).length, 1);
   assert.ok(loadScenarios(write({ ran, max_calls: 2 })).length === 1);
 });

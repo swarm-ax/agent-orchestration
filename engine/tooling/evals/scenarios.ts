@@ -27,9 +27,15 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+const flagChars = "abcdefghijklmnopqrstuvwxyz0123456789-_";
 const isFlag = (flag: string): boolean => {
-  const name = flag.split("=")[0] ?? "";
-  return name.startsWith("--") && name.length > 2 && !name.includes(" ");
+  const body = (flag.split("=")[0] ?? "").slice(2);
+  return (
+    flag.startsWith("--") &&
+    body !== "" &&
+    !body.startsWith("-") &&
+    body.split("").every((char) => flagChars.includes(char))
+  );
 };
 
 function matcher(value: unknown, where: string): Matcher {
@@ -41,8 +47,8 @@ function matcher(value: unknown, where: string): Matcher {
     throw new Error(`${where}: args must be strings`);
   if (value.min_args !== undefined && !Number.isSafeInteger(value.min_args))
     throw new Error(`${where}: min_args must be an integer`);
-  if (value.args_any !== undefined && !strings(value.args_any))
-    throw new Error(`${where}: args_any must be strings`);
+  if (value.args_any !== undefined && !(strings(value.args_any) && value.args_any.length > 0))
+    throw new Error(`${where}: args_any must be a non-empty list of strings`);
   return value as unknown as Matcher;
 }
 

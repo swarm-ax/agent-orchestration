@@ -1,6 +1,6 @@
 # Scenario evals
 
-`scenarios.json` holds scenarios that measure whether an agent follows the skill's action lines through the CLI and through `orch mcp`. The grader in `engine/tooling/evals/` is deterministic and never calls a model.
+`scenarios.json` holds scenarios that measure whether an agent follows the skill's action lines through the CLI and through `orch mcp`. The loader in `engine/tooling/evals/scenarios.ts` validates the file; the deterministic grader (never a model call) follows in the next PR.
 
 ## Scenario fields
 
