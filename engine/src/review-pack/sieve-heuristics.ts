@@ -10,6 +10,7 @@ const standardGenerated = pythonRegex(
 const hashCommentPath = pythonRegex("\\.(?:pyi?|sh|bash|zsh|rb|ya?ml|toml|r|pl)$", "i");
 const dashCommentPath = pythonRegex("\\.(?:sql|lua|l?hs|ada|vhdl?)$", "i");
 const rustLifetime = pythonRegex("^'[A-Za-z_][A-Za-z0-9_]*");
+const pythonStringPrefix = pythonRegex("[rbuRfBU]{1,2}$");
 const contextDelimiter = pythonRegex("^(`|\x22{3}|''')\\s*[;,)]*$");
 const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
 const regexPrefix = pythonRegex(
@@ -218,7 +219,7 @@ function stripHeuristicComments(
 function closesDelimiter(text: string, delimiter: string): boolean {
   const trimmed = text.trimEnd();
   if (!trimmed.endsWith(delimiter)) return false;
-  const before = trimmed.slice(0, -delimiter.length).trimEnd();
+  const before = trimmed.slice(0, -delimiter.length).replace(pythonStringPrefix, "").trimEnd();
   return before === "" || !"=([{:,".includes(before.at(-1) ?? "");
 }
 
