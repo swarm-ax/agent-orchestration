@@ -147,6 +147,15 @@ class EngineSettings(TestCase):
             repair = "set preferences.tick.sources to llm, local, auto, or a list of llm and local"
             self.assertEqual((status, repair in output), (0, False) if ok else (1, True), f"{value}: {output}")
 
+    def test_timer_minutes_match_the_engine_bounds(self):
+        assets = Path.home() / "timer.yaml"
+        for value, ok in (("2", True), ("60", True), ("null", True), ("1", False), ("61", False), ("2.5", False),
+                          ('"5"', False), ("true", False)):
+            assets.write_text(f"preferences:\n  tick:\n    timer_minutes: {value}\n", encoding="utf-8")
+            status, output = self.run_check(["check", "--assets", str(assets)], {})
+            repair = "set preferences.tick.timer_minutes to an integer from 2 to 60"
+            self.assertEqual((status, repair in output), (0, False) if ok else (1, True), f"{value}: {output}")
+
     def test_missing_runtime_warns_once_and_keeps_python(self):
         for settings, env in (("engine: hybrid", {}), ("", {"AO_ENGINE": "ts"})):
             with patch.object(orch._check_module, "source_available", return_value=False):

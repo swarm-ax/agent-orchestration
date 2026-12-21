@@ -1,7 +1,7 @@
-// `node src/supervision/entry.ts tick`: the command a per-user timer runs.
+// `node src/supervision/entry.ts tick|timer`: the command a per-user timer runs, and its installer.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -64,6 +64,27 @@ void test("tick prints one informational envelope per crossing, then stays silen
     const usage = run(root, ["tick", "--bogus"]);
     assert.equal(usage.status, 2);
     assert.ok(usage.stderr.startsWith("usage: tick "), usage.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("timer install is a dry run without --apply and rejects unknown flags", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-supervision-timer-cli-"));
+  try {
+    const config = join(root, "config");
+    const env = { XDG_CONFIG_HOME: config, XDG_CACHE_HOME: join(root, "cache") };
+    const dry = run(root, ["timer", "install", "--scheduler", "systemd"], env);
+    assert.equal(dry.status, 0, dry.stderr);
+    assert.ok(dry.stdout.includes("+OnUnitInactiveSec=5min"), dry.stdout);
+    assert.ok(dry.stdout.includes(`${entry}" "tick"`), dry.stdout);
+    const tail = dry.stderr.trimEnd().split("\n");
+    assert.equal(tail[0], "changed: systemd timer");
+    assert.equal(tail.at(-1), "action: rerun timer install with --apply to write and activate");
+    assert.equal(existsSync(join(config, "systemd")), false);
+    const usage = run(root, ["timer", "install", "--scheduler", "upstart"]);
+    assert.equal(usage.status, 2);
+    assert.ok(usage.stderr.startsWith("usage: timer install|uninstall"), usage.stderr);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
