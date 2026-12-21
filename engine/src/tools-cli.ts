@@ -15,7 +15,7 @@ import {
   validatePipe,
   type DagObject,
 } from "./pipe/executor.ts";
-import { buildReviewPack, runReviewSieve } from "./review-pack/entry.ts";
+import { parseReviewPackFlags, reviewPackFlags, runReviewPack } from "./review-pack/cli.ts";
 import {
   compareSemver,
   compileRuleCards,
@@ -44,7 +44,10 @@ const usage = {
   "review-pack": [
     "Usage: review-pack (--diff FILE | --base SHA --head SHA) [--range-diff FILE]",
     "                   [--high-risk GLOB]... [--max-bytes N] [--sieve-only] [--json]",
-    "Exits 1 on sieve blockers and 2 on invalid input.",
+    "                   [--generated-globs GLOB]... [--parity-pairs .py:.ts]...",
+    "                   [--concurrency-layers NAME=KW[,KW]]... (custom layers replace the defaults)",
+    "                   [--repo R --pr REF [--linked-issue ID]... [--state-db PATH]]",
+    "Exits 1 on sieve blockers and 2 on invalid input. Lineage is read-only and never sets the exit.",
   ].join("\n"),
   pipe: [
     "Usage: pipe <@post-impl|@batch-dispatch|@post-review|spec.json> [--dry-run]",
@@ -193,6 +196,7 @@ function reviewPack(args: string[]): number {
       "high-risk": { ...string, multiple: true },
       "max-bytes": string,
       "sieve-only": boolean,
+      ...reviewPackFlags,
     },
   });
   if (values.help === true) {
@@ -200,36 +204,31 @@ function reviewPack(args: string[]): number {
     return 0;
   }
   const budget = integer("maxBytes", values["max-bytes"]);
+  const flags = parseReviewPackFlags(values);
   const { patch, base, head } = readDiff(values.diff, values.base, values.head);
-  const input = { base, head, files: parseUnifiedDiff(patch) };
-  const sieve = runReviewSieve(input);
   const range = values["range-diff"];
-  const pack =
-    values["sieve-only"] === true
-      ? undefined
-      : buildReviewPack({
-          ...input,
-          ...budget,
-          highRiskGlobs: values["high-risk"] ?? [],
-          ...(range === undefined
-            ? {}
-            : {
-                rangeDiffLines: readFile(range, "--range-diff").split(
-                  pythonRegex(String.raw`\r?\n`),
-                ),
-              }),
-        });
-  if (values.json === true)
-    console.log(JSON.stringify(pack === undefined ? sieve : { sieve, pack }));
-  else {
-    console.log(sieve.pass ? "Review sieve passed." : "Review sieve found blockers.");
-    for (const finding of [...sieve.blockers, ...sieve.warnings])
-      console.log(
-        `${finding.severity} ${finding.rule}${finding.file !== undefined ? ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})` : ""}: ${finding.message}`,
-      );
-    if (pack) console.log(pack.markdown.trimEnd());
-  }
-  return sieve.pass ? 0 : 1;
+  const { output, status } = runReviewPack(
+    {
+      base,
+      head,
+      files: parseUnifiedDiff(patch),
+      ...budget,
+      highRiskGlobs: values["high-risk"] ?? [],
+    },
+    flags,
+    {
+      json: values.json === true,
+      sieveOnly: values["sieve-only"] === true,
+      gitRange: values.diff === undefined,
+      ...(range === undefined
+        ? {}
+        : {
+            rangeDiff: () => readFile(range, "--range-diff").split(pythonRegex(String.raw`\r?\n`)),
+          }),
+    },
+  );
+  console.log(output);
+  return status;
 }
 
 function pipeBatch(args: string[]): number {

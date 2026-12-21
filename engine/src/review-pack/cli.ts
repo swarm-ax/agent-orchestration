@@ -1,0 +1,182 @@
+// review-pack CLI flags for the sieve and the read-only lineage section, plus the command flow.
+import { pythonRegex } from "../parity/regex.ts";
+import {
+  formatLineage,
+  readLineage,
+  type LineageRequest,
+  type LineageSection,
+} from "./lineage-section.ts";
+import { buildReviewPack, type PackInput, type ReviewPack } from "./pack.ts";
+import { runReviewSieve, type SieveInput, type SieveResult } from "./sieve.ts";
+
+const many = { type: "string", multiple: true } as const;
+const one = { type: "string" } as const;
+
+/** `parseArgs` options that review-pack adds to its base flags. */
+export const reviewPackFlags = {
+  "generated-globs": many,
+  "parity-pairs": many,
+  "concurrency-layers": many,
+  "state-db": one,
+  repo: one,
+  pr: one,
+  "linked-issue": many,
+} as const;
+
+type FlagValues = {
+  readonly [
+    Flag in keyof typeof reviewPackFlags
+  ]?: (typeof reviewPackFlags)[Flag] extends typeof many ? string[] : string;
+};
+type SieveFlags = Pick<SieveInput, "generatedGlobs" | "parityPairs" | "concurrencyLayers">;
+type ReviewPackFlags = { sieve: SieveFlags; lineage?: LineageRequest };
+type RunOptions = {
+  readonly json: boolean;
+  readonly sieveOnly: boolean;
+  /** True when base and head name a Git range rather than a --diff file. */
+  readonly gitRange: boolean;
+  /** Read only when the pack is built, so --sieve-only never opens the range-diff file. */
+  readonly rangeDiff?: () => readonly string[];
+};
+
+const control = pythonRegex("[\\x00-\\x1f\\x7f]");
+const spaceOrControl = pythonRegex("[\\s\\x00-\\x1f\\x7f]");
+const suffixSeparator = pythonRegex("[,|]");
+const layerName = pythonRegex("^[A-Za-z][A-Za-z0-9_-]*$");
+const shown = (value: string) => ` (got ${JSON.stringify(value)})`;
+
+function generatedGlob(value: string): string {
+  if (
+    value.trim() !== value ||
+    value.includes("\\") ||
+    control.test(value) ||
+    value.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
+  )
+    throw new Error(
+      `--generated-globs expects a repository-relative glob without empty, "." or ".." segments, backslashes, surrounding spaces, or control characters${shown(value)}`,
+    );
+  return value;
+}
+
+function suffixes(side: string): string[] | undefined {
+  const tokens = side.split(suffixSeparator).map((token) => token.trim());
+  return tokens.every(
+    (token) => token !== "" && !token.includes("/") && !spaceOrControl.test(token),
+  )
+    ? tokens
+    : undefined;
+}
+
+function parityPair(value: string): readonly [string, string] {
+  const sides = value.split(":").map(suffixes);
+  const [left, right] = sides;
+  const lower = (tokens: readonly string[]) => tokens.map((token) => token.toLowerCase());
+  if (sides.length !== 2 || !left || !right || lower(left).some((t) => lower(right).includes(t)))
+    throw new Error(
+      `--parity-pairs expects LEFT:RIGHT suffix lists such as .py:.ts or .py:.mts,.ts, with distinct non-empty suffixes and no "/", spaces, or control characters${shown(value)}`,
+    );
+  return [left.join(","), right.join(",")];
+}
+
+function concurrencyLayers(values: readonly string[]): Record<string, string[]> {
+  const layers = new Map<string, string[]>();
+  for (const value of values) {
+    const equals = value.indexOf("=");
+    const name = value.slice(0, Math.max(equals, 0));
+    const keywords = value
+      .slice(equals + 1)
+      .split(",")
+      .map((keyword) => keyword.trim());
+    if (
+      !layerName.test(name) ||
+      keywords.some((keyword) => keyword === "" || control.test(keyword))
+    )
+      throw new Error(
+        `--concurrency-layers expects NAME=KEYWORD[,KEYWORD...] with a letter-first name of letters, digits, "_" or "-" and non-empty keywords without control characters${shown(value)}`,
+      );
+    if (layers.has(name))
+      throw new Error(
+        `--concurrency-layers names each layer once (repeated ${JSON.stringify(name)})`,
+      );
+    layers.set(name, keywords);
+  }
+  return Object.fromEntries(layers);
+}
+
+function lineageRequest(values: FlagValues): { lineage?: LineageRequest } {
+  const { repo, pr, "state-db": stateDb, "linked-issue": issues } = values;
+  if ([repo, pr, stateDb, issues].every((value) => value === undefined)) return {};
+  if (repo === undefined || pr === undefined)
+    throw new Error("Pass --repo and --pr together to read PR lineage");
+  const texts: [string, string][] = [
+    ["--repo", repo],
+    ["--pr", pr],
+    ...(issues ?? []).map((issue): [string, string] => ["--linked-issue", issue]),
+  ];
+  for (const [flag, value] of texts)
+    if (value === "" || spaceOrControl.test(value))
+      throw new Error(`${flag} expects non-empty text without spaces or control characters`);
+  if (stateDb !== undefined && (stateDb === "" || control.test(stateDb)))
+    throw new Error("--state-db expects a file path without control characters");
+  return {
+    lineage: {
+      repo,
+      prRef: pr,
+      linkedIssues: issues ?? [],
+      ...(stateDb === undefined ? {} : { stateDb }),
+    },
+  };
+}
+
+/** Validates every added flag before review-pack reads a diff; throws on invalid input (exit 2). */
+export function parseReviewPackFlags(values: FlagValues): ReviewPackFlags {
+  const generated = values["generated-globs"]?.map(generatedGlob);
+  const pairs = values["parity-pairs"]?.map(parityPair);
+  const layers = values["concurrency-layers"];
+  return {
+    sieve: {
+      ...(generated === undefined ? {} : { generatedGlobs: generated }),
+      ...(pairs === undefined ? {} : { parityPairs: pairs }),
+      ...(layers === undefined ? {} : { concurrencyLayers: concurrencyLayers(layers) }),
+    },
+    ...lineageRequest(values),
+  };
+}
+
+function render(
+  sieve: SieveResult,
+  pack: ReviewPack | undefined,
+  lineage: LineageSection | undefined,
+  json: boolean,
+): string {
+  const section = lineage === undefined ? {} : { lineage };
+  if (json)
+    return JSON.stringify(
+      pack === undefined ? { ...sieve, ...section } : { sieve, pack, ...section },
+    );
+  return [
+    sieve.pass ? "Review sieve passed." : "Review sieve found blockers.",
+    ...[...sieve.blockers, ...sieve.warnings].map(
+      (finding) =>
+        `${finding.severity} ${finding.rule}${finding.file !== undefined ? ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})` : ""}: ${finding.message}`,
+    ),
+    ...(lineage === undefined ? [] : [formatLineage(lineage)]),
+    ...(pack === undefined ? [] : [pack.markdown.trimEnd()]),
+  ].join("\n");
+}
+
+/** Runs the sieve, the optional pack and the read-only lineage section; exits 1 only on blockers. */
+export function runReviewPack(
+  input: Omit<PackInput, "rangeDiffLines">,
+  flags: ReviewPackFlags,
+  options: RunOptions,
+): { output: string; status: 0 | 1 } {
+  const { base, head, files } = input;
+  const sieve = runReviewSieve({ base, head, files, ...flags.sieve });
+  const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
+  const pack = options.sieveOnly
+    ? undefined
+    : buildReviewPack({ ...input, ...(lines === undefined ? {} : { rangeDiffLines: lines }) });
+  const lineage = readLineage(flags.lineage, options.gitRange ? { base, head } : undefined);
+  return { output: render(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
+}

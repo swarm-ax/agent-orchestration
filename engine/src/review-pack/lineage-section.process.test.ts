@@ -7,6 +7,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
 
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
@@ -62,8 +63,10 @@ type Python = {
 };
 
 function repository(t: TestContext) {
-  const cwd = mkdtempSync(join(tmpdir(), "orch-review-pack-lineage-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const root = mkdtempSync(join(tmpdir(), "orch-review-pack-lineage-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = join(root, "repo");
+  mkdirSync(cwd);
   const git = (...args: string[]) => {
     const result = spawnSync(
       "git",
@@ -93,7 +96,7 @@ function repository(t: TestContext) {
     return git("rev-parse", "HEAD");
   };
   git("init", "-q");
-  return { cwd, git, write, commit };
+  return { cwd, git, write, commit, stateDb: join(root, "state.sqlite") };
 }
 
 const env = (extra: Record<string, string> = {}) => {
@@ -144,7 +147,7 @@ const lines = (count: number, prefix: string) =>
   Array.from({ length: count }, (_, index) => `${prefix}_${index} = ${index}\n`).join("");
 
 void test("review-pack infers read-only lineage and matches the Python lineage and CARB oracles", (t) => {
-  const { cwd, write, commit, git } = repository(t);
+  const { cwd, write, commit, git, stateDb } = repository(t);
   write("src/old.py", lines(5, "old"));
   write("src/a.py", lines(3, "keep"));
   write("docs/guide.md", "# Guide\n");
@@ -160,7 +163,6 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
   git("rm", "-q", "src/old.py");
   git("mv", "src/a.py", "src/b.py");
   const head = commit("head");
-  const stateDb = join(cwd, ".state.sqlite");
   const store = openStateStore(stateDb, { nowMs: 10 });
   const prodFiles = [
     "assets/logo.bin",
@@ -215,45 +217,105 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
     parentProdLoc: expected.guard.parent_loc,
   });
   assert.deepEqual(section.convergence, expected.convergence);
-  assert.equal(section.convergence?.action, "redesign-required");
+  assert.equal(section.convergence.action, "redesign-required");
 
   const text = pack(cwd, {}, ...args, "--state-db", stateDb, "--sieve-only");
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /^Lineage owner\/repo#1: depth 2, epoch 0, 662 production LOC \(parent 2, 900\)\./mu);
-  assert.match(text.stdout, /^Lineage split required: redesign-required \(Lineage v3 monolith/mu);
+  assert.match(
+    text.stdout,
+    pythonRegex(
+      String.raw`^Lineage owner\/repo#1: depth 2, epoch 0, 662 production LOC \(parent 2, 900\)\.`,
+      "m",
+    ),
+  );
+  assert.match(
+    text.stdout,
+    pythonRegex(String.raw`^Lineage split required: redesign-required \(Lineage v3 monolith`, "m"),
+  );
 
   write("docs/guide.md", "# Guide\n\nMore.\n\nEven more.\n");
   write("tests/test_engine.py", lines(22, "check"));
   const docsOnly = commit("docs only");
-  const fresh = pack(cwd, {}, "--base", head, "--head", docsOnly, "--repo", "owner/repo", "--pr", "9", "--state-db", stateDb, "--sieve-only", "--json");
+  const fresh = pack(
+    cwd,
+    {},
+    "--base",
+    head,
+    "--head",
+    docsOnly,
+    "--repo",
+    "owner/repo",
+    "--pr",
+    "9",
+    "--state-db",
+    stateDb,
+    "--sieve-only",
+    "--json",
+  );
   assert.equal(fresh.status, 0, fresh.stderr);
   const unmatched = fresh.json().lineage;
-  assert.equal(unmatched?.status, "inferred");
-  assert.equal(unmatched?.lineageId, "owner/repo#9");
-  assert.equal(unmatched?.depth, 0);
-  assert.equal(unmatched?.parentPrRef, null);
-  assert.deepEqual(unmatched?.guard, { allow: true });
-  assert.equal(unmatched?.convergence, null);
+  assert.ok(unmatched);
+  assert.equal(unmatched.status, "inferred");
+  assert.equal(unmatched.lineageId, "owner/repo#9");
+  assert.equal(unmatched.depth, 0);
+  assert.equal(unmatched.parentPrRef, null);
+  assert.deepEqual(unmatched.guard, { allow: true });
+  assert.equal(unmatched.convergence, null);
   const docsExpected = python(cwd, head, docsOnly, 0);
-  assertMetricsParity(unmatched ?? { status: "missing" }, docsExpected);
-  assert.deepEqual(docsExpected.guard, unmatched?.guard);
-  assert.deepEqual(unmatched?.metrics?.prodFiles, []);
+  assertMetricsParity(unmatched, docsExpected);
+  assert.deepEqual(docsExpected.guard, unmatched.guard);
+  assert.deepEqual(unmatched.metrics?.prodFiles, []);
 });
 
 void test("review-pack lineage fails open with a visible reason and an unchanged exit code", (t) => {
-  const { cwd, write, commit } = repository(t);
+  const { cwd, write, commit, stateDb } = repository(t);
   const base = commit("base");
   write("src/example.ts", "debugger;\n");
   const head = commit("head");
-  const stateDb = join(cwd, ".state.sqlite");
   openStateStore(stateDb, { nowMs: 1 }).close();
-  const args = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "4", "--sieve-only", "--json"];
+  const args = [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--repo",
+    "owner/repo",
+    "--pr",
+    "4",
+    "--sieve-only",
+    "--json",
+  ];
   const cases: [Record<string, string>, string[], RegExp, RegExp][] = [
-    [{ AO_NO_DAEMON: "1" }, ["--state-db", stateDb], /AO_NO_DAEMON=1/u, /unset AO_NO_DAEMON/u],
-    [{ AO_ENGINE: "python" }, ["--state-db", stateDb], /AO_ENGINE=python/u, /unset AO_ENGINE/u],
-    [{}, [], /no state store/u, /pass --state-db PATH/u],
-    [{}, ["--state-db", join(cwd, "missing.sqlite")], /state store unreadable/u, /--state-db PATH/u],
-    [{}, ["--state-db", join(cwd, "src")], /state store unreadable/u, /--state-db PATH/u],
+    [
+      { AO_NO_DAEMON: "1" },
+      ["--state-db", stateDb],
+      pythonRegex(String.raw`AO_NO_DAEMON=1`),
+      pythonRegex(String.raw`unset AO_NO_DAEMON`),
+    ],
+    [
+      { AO_ENGINE: "python" },
+      ["--state-db", stateDb],
+      pythonRegex(String.raw`AO_ENGINE=python`),
+      pythonRegex(String.raw`unset AO_ENGINE`),
+    ],
+    [
+      {},
+      [],
+      pythonRegex(String.raw`no state store`),
+      pythonRegex(String.raw`pass --state-db PATH`),
+    ],
+    [
+      {},
+      ["--state-db", join(cwd, "missing.sqlite")],
+      pythonRegex(String.raw`state store unreadable`),
+      pythonRegex(String.raw`--state-db PATH`),
+    ],
+    [
+      {},
+      ["--state-db", join(cwd, "src")],
+      pythonRegex(String.raw`state store unreadable`),
+      pythonRegex(String.raw`--state-db PATH`),
+    ],
   ];
   for (const [extra, flags, reason, action] of cases) {
     const result = pack(cwd, extra, ...args, ...flags);
@@ -262,8 +324,8 @@ void test("review-pack lineage fails open with a visible reason and an unchanged
     const json = result.json() as { pass: boolean; lineage?: Section };
     assert.equal(json.pass, false, label);
     assert.equal(json.lineage?.status, "unavailable", label);
-    assert.match(json.lineage?.reason ?? "", reason, label);
-    assert.match(json.lineage?.action ?? "", action, label);
+    assert.match(json.lineage.reason ?? "", reason, label);
+    assert.match(json.lineage.action ?? "", action, label);
   }
   const ok = pack(cwd, {}, ...args, "--state-db", stateDb);
   assert.equal(ok.status, 1, ok.stderr);

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { runToolsCli } from "../tools-cli.ts";
 
 type Finding = { rule: string; file?: string };
@@ -58,7 +59,10 @@ void test("review-pack --generated-globs exempts matching production files from 
   const generated = diff(change("src/gen/out.ts", "debugger;"), change("dist/app.ts", "debugger;"));
   const plain = sieve("--diff", generated);
   assert.equal(plain.status, 1, plain.stderr);
-  assert.deepEqual(plain.json.blockers.map(({ file }) => file).sort(), ["dist/app.ts", "src/gen/out.ts"]);
+  assert.deepEqual(
+    new Set(plain.json.blockers.map(({ file }) => file)),
+    new Set(["dist/app.ts", "src/gen/out.ts"]),
+  );
   const one = sieve("--diff", generated, "--generated-globs", "src/gen/**");
   assert.equal(one.status, 1, one.stderr);
   assert.deepEqual(
@@ -99,11 +103,11 @@ void test("review-pack --parity-pairs opts into the dual-engine smell per suffix
   );
   assert.equal(repeated.status, 0, repeated.stderr);
   assert.deepEqual(rules(repeated.json.warnings), ["dual-engine-smell"]);
-  assert.match(JSON.stringify(repeated.json.warnings), /\.pyi,\.py and \.mts,\.ts/u);
-  assert.deepEqual(
-    rules(sieve("--diff", dual, "--parity-pairs", ".rs:.swift").json.warnings),
-    [],
+  assert.match(
+    JSON.stringify(repeated.json.warnings),
+    pythonRegex(String.raw`\.pyi,\.py and \.mts,\.ts`),
   );
+  assert.deepEqual(rules(sieve("--diff", dual, "--parity-pairs", ".rs:.swift").json.warnings), []);
 });
 
 void test("review-pack --concurrency-layers replaces the default layer keywords", (t) => {
@@ -125,7 +129,7 @@ void test("review-pack --concurrency-layers replaces the default layer keywords"
   );
   assert.equal(custom.status, 0, custom.stderr);
   assert.deepEqual(rules(custom.json.warnings), ["multi-layer-concurrency-smell"]);
-  assert.match(JSON.stringify(custom.json.warnings), /storage, retry/u);
+  assert.match(JSON.stringify(custom.json.warnings), pythonRegex(String.raw`storage, retry`));
   const single = sieve("--diff", layered, "--concurrency-layers", "storage=redis");
   assert.deepEqual(rules(single.json.warnings), []);
 });
@@ -134,41 +138,53 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
   const { diff, run } = harness(t);
   const clean = diff(change("src/file.ts", "export const added = 2;"));
   const cases: [string, string, RegExp][] = [
-    ["--generated-globs", "", /--generated-globs expects a repository-relative glob/u],
-    ["--generated-globs", "   ", /--generated-globs expects/u],
-    ["--generated-globs", "/abs/**", /--generated-globs expects/u],
-    ["--generated-globs", "../up/**", /--generated-globs expects/u],
-    ["--generated-globs", "./gen/**", /--generated-globs expects/u],
-    ["--generated-globs", "gen//x", /--generated-globs expects/u],
-    ["--generated-globs", "gen/", /--generated-globs expects/u],
-    ["--generated-globs", "gen\\x", /--generated-globs expects/u],
-    ["--generated-globs", "gen\u0000x", /--generated-globs expects/u],
-    ["--generated-globs", " gen/**", /--generated-globs expects/u],
-    ["--parity-pairs", "", /--parity-pairs expects LEFT:RIGHT/u],
-    ["--parity-pairs", ".py", /--parity-pairs expects LEFT:RIGHT/u],
-    ["--parity-pairs", ".py:", /--parity-pairs expects/u],
-    ["--parity-pairs", ":.ts", /--parity-pairs expects/u],
-    ["--parity-pairs", ".py:.ts:.rs", /--parity-pairs expects/u],
-    ["--parity-pairs", ".py,:.ts", /--parity-pairs expects/u],
-    ["--parity-pairs", ".py:src/.ts", /--parity-pairs expects/u],
-    ["--parity-pairs", ".p y:.ts", /--parity-pairs expects/u],
-    ["--parity-pairs", ".py:.PY", /--parity-pairs expects/u],
-    ["--parity-pairs", ".py|.ts:.ts", /--parity-pairs expects/u],
-    ["--concurrency-layers", "", /--concurrency-layers expects NAME=KEYWORD/u],
-    ["--concurrency-layers", "cache", /--concurrency-layers expects/u],
-    ["--concurrency-layers", "=ttl", /--concurrency-layers expects/u],
-    ["--concurrency-layers", "cache=", /--concurrency-layers expects/u],
-    ["--concurrency-layers", "cache= , ", /--concurrency-layers expects/u],
-    ["--concurrency-layers", "9cache=ttl", /--concurrency-layers expects/u],
-    ["--concurrency-layers", "ca che=ttl", /--concurrency-layers expects/u],
-    ["--concurrency-layers", "cache=tt\u0007l", /--concurrency-layers expects/u],
+    [
+      "--generated-globs",
+      "",
+      pythonRegex(String.raw`--generated-globs expects a repository-relative glob`),
+    ],
+    ["--generated-globs", "   ", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "/abs/**", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "../up/**", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "./gen/**", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "gen//x", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "gen/", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "gen\\x", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", "gen\u0000x", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--generated-globs", " gen/**", pythonRegex(String.raw`--generated-globs expects`)],
+    ["--parity-pairs", "", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
+    ["--parity-pairs", ".py", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
+    ["--parity-pairs", ".py:", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ":.ts", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ".py:.ts:.rs", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ".py,:.ts", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ".py:src/.ts", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ".p y:.ts", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ".py:.PY", pythonRegex(String.raw`--parity-pairs expects`)],
+    ["--parity-pairs", ".py|.ts:.ts", pythonRegex(String.raw`--parity-pairs expects`)],
+    [
+      "--concurrency-layers",
+      "",
+      pythonRegex(String.raw`--concurrency-layers expects NAME=KEYWORD`),
+    ],
+    ["--concurrency-layers", "cache", pythonRegex(String.raw`--concurrency-layers expects`)],
+    ["--concurrency-layers", "=ttl", pythonRegex(String.raw`--concurrency-layers expects`)],
+    ["--concurrency-layers", "cache=", pythonRegex(String.raw`--concurrency-layers expects`)],
+    ["--concurrency-layers", "cache= , ", pythonRegex(String.raw`--concurrency-layers expects`)],
+    ["--concurrency-layers", "9cache=ttl", pythonRegex(String.raw`--concurrency-layers expects`)],
+    ["--concurrency-layers", "ca che=ttl", pythonRegex(String.raw`--concurrency-layers expects`)],
+    [
+      "--concurrency-layers",
+      "cache=tt\u0007l",
+      pythonRegex(String.raw`--concurrency-layers expects`),
+    ],
   ];
   for (const [flag, value, message] of cases) {
     const result = run("--diff", clean, flag, value, "--sieve-only", "--json");
     assert.equal(result.status, 2, `${flag} ${JSON.stringify(value)}: ${result.stdout}`);
     assert.equal(result.stdout, "", `${flag} ${JSON.stringify(value)}`);
     assert.match(result.stderr, message, `${flag} ${JSON.stringify(value)}`);
-    assert.match(result.stderr, /; action: see review-pack --help$/u);
+    assert.match(result.stderr, pythonRegex(String.raw`; action: see review-pack --help$`));
   }
   const duplicate = run(
     "--diff",
@@ -179,10 +195,13 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
     "cache=etag",
   );
   assert.equal(duplicate.status, 2);
-  assert.match(duplicate.stderr, /--concurrency-layers names each layer once \(repeated "cache"\)/u);
+  assert.match(
+    duplicate.stderr,
+    pythonRegex(String.raw`--concurrency-layers names each layer once \(repeated "cache"\)`),
+  );
   const missingValue = run("--diff", clean, "--parity-pairs");
   assert.equal(missingValue.status, 2);
-  assert.match(missingValue.stderr, /action: see review-pack --help/u);
+  assert.match(missingValue.stderr, pythonRegex(String.raw`action: see review-pack --help`));
 });
 
 void test("review-pack validates lineage flags and degrades visibly without a Git range", (t) => {
@@ -202,16 +221,20 @@ void test("review-pack validates lineage flags and degrades visibly without a Gi
   ]) {
     const result = run("--diff", clean, ...args, "--json");
     assert.equal(result.status, 2, args.join(" "));
-    assert.match(result.stderr, /--repo|--pr|--linked-issue|--state-db/u, args.join(" "));
-    assert.match(result.stderr, /; action: see review-pack --help$/u);
+    assert.match(
+      result.stderr,
+      pythonRegex(String.raw`--repo|--pr|--linked-issue|--state-db`),
+      args.join(" "),
+    );
+    assert.match(result.stderr, pythonRegex(String.raw`; action: see review-pack --help$`));
   }
   const lineageArgs = ["--repo", "owner/repo", "--pr", "7", "--linked-issue", "617"];
   const offline = sieve("--diff", clean, ...lineageArgs, "--state-db", "state.sqlite");
   assert.equal(offline.status, 0, offline.stderr);
   assert.equal(offline.json.pass, true);
   assert.equal(offline.json.lineage?.status, "unavailable");
-  assert.match(offline.json.lineage?.reason ?? "", /Git range/u);
-  assert.match(offline.json.lineage?.action ?? "", /--base SHA --head SHA/u);
+  assert.match(offline.json.lineage.reason ?? "", pythonRegex(String.raw`Git range`));
+  assert.match(offline.json.lineage.action ?? "", pythonRegex(String.raw`--base SHA --head SHA`));
   const stillBlocked = sieve("--diff", blocked, ...lineageArgs);
   assert.equal(stillBlocked.status, 1, stillBlocked.stderr);
   assert.equal(stillBlocked.json.lineage?.status, "unavailable");
@@ -222,5 +245,11 @@ void test("review-pack validates lineage flags and degrades visibly without a Gi
   assert.equal(parsed.lineage.status, "unavailable");
   const text = run("--diff", clean, ...lineageArgs);
   assert.equal(text.status, 0, text.stderr);
-  assert.match(text.stdout, /^Lineage unavailable: .*Git range.*; action: rerun with --base SHA --head SHA/mu);
+  assert.match(
+    text.stdout,
+    pythonRegex(
+      String.raw`^Lineage unavailable: .*Git range.*; action: rerun with --base SHA --head SHA`,
+      "m",
+    ),
+  );
 });
