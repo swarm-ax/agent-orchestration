@@ -162,3 +162,28 @@ await test("any-of expectations pass on one alternative and name all when none r
   const result = grade(without, { scenario: "q", mode: "cli", calls: [cli("orch", "check")] });
   assert.deepEqual(result.failures, ["none of: history | board"]);
 });
+
+await test("a batch is charged per operation, stops at a rejected operation, and a mutation needs its key", () => {
+  const select = { tool: "orch_step", op: "select", extra: ["--risk=medium", "--available=a:b"] };
+  const exhaust = { tool: "orch_mutate", op: "exhaust", idempotency_key: "k", extra: ["codex"] };
+  const wide = grade(
+    { ...scenario, max_calls: 3 },
+    trial([
+      { kind: "mcp", tool: "orch_batch", arguments: { ops: [exhaust, select, select, select] } },
+    ]),
+  );
+  assert.equal(wide.calls, 4);
+  assert.ok(wide.failures.some((failure) => failure.includes("exceed the budget of 3")));
+  const bad = { tool: "orch_query", op: "no-such-op" };
+  const stopped = grade(
+    scenario,
+    trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops: [exhaust, bad, select] } }]),
+  );
+  assert.equal(stopped.pass, false);
+  const keyless = { tool: "orch_mutate", op: "exhaust", extra: ["codex"] };
+  const unkeyed = grade(
+    scenario,
+    trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops: [keyless, select] } }]),
+  );
+  assert.equal(unkeyed.pass, false);
+});

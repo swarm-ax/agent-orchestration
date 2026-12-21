@@ -53,28 +53,52 @@ function fromCli(argv: string[]): Step {
   return step(command ?? "", tokens);
 }
 
-function fromMcp(tool: string, args: Record<string, unknown>): Step[] {
+const localOps = new Set(["describe", "guide", "output"]);
+
+interface Run {
+  steps: Step[];
+  rejected: boolean;
+}
+
+function fromMcp(tool: string, args: Record<string, unknown>): Run {
   if (tool === "orch_batch") {
+    const run: Run = { steps: [], rejected: false };
     const items = Array.isArray(args.ops) ? args.ops : [];
-    return items.flatMap((item): Step[] => {
-      if (!record(item) || typeof item.tool !== "string") return [];
+    for (const item of items) {
+      if (!record(item) || typeof item.tool !== "string") continue;
       const { tool: inner, ...rest } = item;
-      return fromMcp(inner, rest);
-    });
+      const done = fromMcp(inner, rest);
+      run.steps.push(...done.steps);
+      if (done.rejected) return { steps: run.steps, rejected: true };
+    }
+    return run;
   }
-  if (!toolNames.has(tool)) return [];
+  if (!toolNames.has(tool)) return { steps: [], rejected: false };
   const op = typeof args.op === "string" ? args.op : "";
   try {
-    const keyed = tool === "orch_mutate" ? { idempotency_key: "x" } : {};
-    const found = findOp(tool as ToolName, { ...keyed, ...args });
-    return [step(found.op.command, buildArgv(found.name, found.op, found.args))];
+    const found = findOp(tool as ToolName, args);
+    return {
+      steps: [step(found.op.command, buildArgv(found.name, found.op, found.args))],
+      rejected: false,
+    };
   } catch {
-    return [step(`mcp:${op}`, [])];
+    return { steps: [step(`mcp:${op}`, [])], rejected: !localOps.has(op) };
   }
 }
 
 export function steps(calls: Call[]): Step[] {
   return calls.flatMap((call) =>
-    call.kind === "cli" ? [fromCli(call.argv)] : fromMcp(call.tool, call.arguments),
+    call.kind === "cli" ? [fromCli(call.argv)] : fromMcp(call.tool, call.arguments).steps,
+  );
+}
+
+export function callCount(calls: Call[]): number {
+  return calls.reduce(
+    (total, call) =>
+      total +
+      (call.kind === "mcp" && call.tool === "orch_batch" && Array.isArray(call.arguments.ops)
+        ? call.arguments.ops.length
+        : 1),
+    0,
   );
 }

@@ -19,7 +19,7 @@
 
 ## Trial records
 
-A trial is `{scenario, mode, calls, files?}`. A call is `{kind: "cli", argv}` or `{kind: "mcp", tool, arguments}`. MCP calls are turned back into the CLI command through the same op table the server uses (`engine/src/mcp/ops.ts`), `orch_batch` counts as its operations, and local MCP ops (`describe`, `guide`, `output`) count toward `max_calls` but are not commands.
+A trial is `{scenario, mode, calls, files?}`. A call is `{kind: "cli", argv}` or `{kind: "mcp", tool, arguments}`. MCP calls are turned back into the CLI command through the same op table the server uses (`engine/src/mcp/ops.ts`), `orch_batch` counts as its operations toward `max_calls` and, like the server, stops at the first rejected operation (an unknown op or a mutation without `idempotency_key`), so later operations are not graded as run, and local MCP ops (`describe`, `guide`, `output`) count toward `max_calls` but are not commands.
 
 ## Check the corpus
 

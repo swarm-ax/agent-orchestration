@@ -1,4 +1,4 @@
-import { steps, type Call, type Step } from "./normalize.ts";
+import { callCount, steps, type Call, type Step } from "./normalize.ts";
 
 export interface Matcher {
   command: string;
@@ -74,7 +74,7 @@ export function grade(scenario: Scenario, trial: Trial): Grade {
     if (check.absent !== undefined && text?.includes(check.absent) === true)
       failures.push(`${check.file} still has ${check.absent}`);
   }
-  if (trial.calls.length > scenario.max_calls)
-    failures.push(`${trial.calls.length} calls exceed the budget of ${scenario.max_calls}`);
-  return { pass: failures.length === 0, calls: trial.calls.length, failures };
+  if (callCount(trial.calls) > scenario.max_calls)
+    failures.push(`${callCount(trial.calls)} calls exceed the budget of ${scenario.max_calls}`);
+  return { pass: failures.length === 0, calls: callCount(trial.calls), failures };
 }
