@@ -101,21 +101,128 @@ def _merge_source_reviews(core, repo_dir, old, earlier, old_reviews, prefix_head
     source = old_reviews[0][1]
     record_delta = functools.partial(_delta_review_action, core, command_args, repo_dir, source["repo"],
                                      source["ref"], earlier, options, verified=earlier)
-    evidence = core._review_deltas._DeltaEvidence(core, repo_dir, earlier, options, {}, qualify_fix)
+    qualified_links, _ = _merge_fix_coverage(core, repo_dir, old_reviews, earlier, qualify_fix, options)
+    evidence = core._review_deltas._DeltaEvidence(core, repo_dir, earlier, options, {}, qualify_fix,
+                                                  verified_fixes=qualified_links)
     return core._review_deltas._landing_delta_reviews(core, earlier, old_reviews, options, {},
                                                       record_delta=record_delta, evidence=evidence)
 
 
-def _verified_merge_fixes(core, qualifying, earlier, qualify_fix, options):
-    """Check full coverage against the original author when a different author fixed the findings."""
-    full = {row["run_id"]: row for _, row in earlier
-            if isinstance(row.get("run_id"), str) and row.get("result") == "findings" and not row.get("_implementer_run")
-            and not row.get("delta_from") and not core._has_range_diff(row)}
-    return {id(fix) for n, fix in qualifying if fix.get("delta_from")
-            and core._review_rounds._resolution_source_ready(core, fix, n, options)
-            for run in fix.get("resolves", ()) if (prior := full.get(run))
-            and (prior.get("base"), prior.get("head")) == (fix["base"], fix["delta_from"])
-            and qualify_fix(prior, [prior])}
+def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, options):
+    """Return qualified delta links and resolved-chain fixes for target ranges."""
+    if not qualifying or not any(row.get("delta_from") for _, row in earlier if row.get("dirty") is False):
+        return set(), set()
+    qualified_cache = {}
+
+    def is_qualified(row):
+        key = id(row)
+        if key not in qualified_cache:
+            qualified_cache[key] = bool(qualify_fix(row, [row], verified_fixes={key}))
+        return qualified_cache[key]
+
+    relevant = {}
+    for n, fix in qualifying:
+        if fix.get("dirty") is not False:
+            continue
+        examined = fix.get("base"), fix.get("head")
+        if not all(isinstance(sha, str) and sha for sha in examined):
+            continue
+        delta = fix.get("delta_from")
+        if delta and (fix.get("_implementer_run") or "unexecuted" in fix or not is_qualified(fix)):
+            continue
+        if delta:
+            relevant[examined] = max(relevant.get(examined, -1), n + 1)
+        if fix.get("scope") in ("merge-resolution", "range-diff"):
+            old = fix.get("old_base"), fix.get("old_head")
+            if all(isinstance(sha, str) and sha for sha in old):
+                relevant[old] = max(relevant.get(old, -1), n)
+    if not relevant:
+        return set(), set()
+    ref = next((fix["ref"] for _, fix in qualifying if isinstance(fix.get("ref"), str)), "")
+    observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, ref)
+    for n, row in reversed(earlier):
+        examined = row.get("base"), row.get("head")
+        if (row.get("dirty") is not False or row.get("_implementer_run") or "unexecuted" in row
+                or not all(isinstance(sha, str) and sha for sha in examined)):
+            continue
+        delta = row.get("delta_from")
+        is_range_diff = row.get("scope") in ("merge-resolution", "range-diff")
+        if not delta and not is_range_diff:
+            continue
+        cutoff = relevant.get(examined)
+        if not ((cutoff is not None and n < cutoff)
+                or any(n < target_cutoff and observation.preserves(examined, target)
+                       for target, target_cutoff in relevant.items() if target != examined)):
+            continue
+        if delta and not is_qualified(row):
+            continue
+        if is_range_diff:
+            old = row.get("old_base"), row.get("old_head")
+            if all(isinstance(sha, str) and sha for sha in old):
+                relevant[old] = max(relevant.get(old, -1), n)
+        if delta:
+            pred = examined[0], delta
+            relevant[pred] = max(relevant.get(pred, -1), n)
+    deltas = core._review_deltas
+    rounds = core._review_rounds
+    relevant_cache = {}
+
+    def contributes(examined, n):
+        cutoff = relevant.get(examined)
+        if cutoff is not None and n < cutoff:
+            return True
+        if examined not in relevant_cache:
+            relevant_cache[examined] = tuple(
+                target for target in relevant if target != examined and observation.preserves(examined, target)
+            )
+        return any(n < relevant[target] for target in relevant_cache[examined])
+
+    covered_ranges, resolved_ranges, targets = set(), set(), {}
+    qualified_links, verified_fixes = set(), set()
+    for n, row in earlier:
+        examined = row.get("base"), row.get("head")
+        if (row.get("dirty") is not False or row.get("_implementer_run") or "unexecuted" in row
+                or core._has_range_diff(row) or not all(isinstance(sha, str) and sha for sha in examined)):
+            continue
+        delta = row.get("delta_from")
+        if delta:
+            if contributes(examined, n):
+                predecessor = row["base"], delta
+                if (predecessor not in covered_ranges
+                        and not any(observation.preserves(seen, predecessor) for seen in covered_ranges)):
+                    continue
+                if not is_qualified(row):
+                    continue
+                qualified_links.add(id(row))
+                if n < relevant.get(examined, -1) and rounds._resolution_source_ready(core, row, n, options):
+                    inherited = (predecessor in resolved_ranges
+                                 or any(observation.preserves(seen, predecessor) for seen in resolved_ranges))
+                    resolved = inherited
+                    if not resolved and row.get("resolves"):
+                        history = [prior for m, prior in earlier if m < n]
+                        covered, _ = deltas._delta_coverage(core, repo_dir, history, history, row["base"], delta, row["head"])
+                        resolved = any(
+                            (target := targets.get(run))
+                            and not rounds._resolution_issue(core, row, target[1], target[0], options)
+                            and ((source := (target[1]["base"], target[1]["head"])) == examined
+                                 or source in covered or observation.preserves(source, examined))
+                            for run in row.get("resolves", ())
+                        )
+                    if resolved:
+                        resolved_ranges.add(examined)
+                        verified_fixes.add(id(row))
+                covered_ranges.add(examined)
+        elif contributes(examined, n) and qualify_fix(row, [row]):
+            covered_ranges.add(examined)
+        if rounds._resolution_target(core, row):
+            targets[row["run_id"]] = (n, row)
+    return qualified_links, verified_fixes
+
+
+def _verified_merge_fixes(core, repo_dir, qualifying, earlier, qualify_fix, options):
+    """Check full coverage through delta chains and equivalent patches when authors differ."""
+    _, verified_fixes = _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, options)
+    return verified_fixes
 
 
 def _missing_source_review(core, command_args, repo_dir, old, options, *, merge=False):
@@ -174,7 +281,7 @@ def _range_diff_prerequisites(core, old, current, earlier, repo_dir, catalog, au
         ready = [(n, row) for n, row in unresolved if (row["base"], row["head"]) == old]
     qualifying = [(n, prior) for n, prior in ready if core._runs.key(prior.get("run_id")) not in implementer_runs]
     same_family = allow_same_family is None or allow_same_family(old_family)
-    fixes = _verified_merge_fixes(core, qualifying, earlier, qualify_fix, options) if merge else ()
+    fixes = _verified_merge_fixes(core, repo_dir, qualifying, earlier, qualify_fix, options) if merge else ()
     if not core._qualifying_review([prior for _, prior in earlier], [row for _, row in qualifying], catalog, old_author, old_family,
                                    verified_fixes=fixes,
                                    same_family_range=reviewed if same_family else None, verified_transitions=True):
@@ -537,7 +644,11 @@ def _landing_matched_review(
         for line in core._capped([f"review evidence: {'automatic merge' if merge_review._automatic_merge(core, repo_dir, (old_base, old_head), (base, head)) else 'equivalent patch'} {old_base}..{old_head}"
                              for old_base, old_head in sorted(equivalent_ranges)]):
             print(line)
-        evidence = core._review_deltas._DeltaEvidence(core, repo_dir, bound, options, rebase_errors, qualify_fix)
+        verified_rows = [(n, row) for n, row in bound if n not in rebase_errors]
+        qualified_links, _ = (_merge_fix_coverage(core, repo_dir, matching, verified_rows, qualify_fix, options)
+                              if qualify_fix is not None else (set(), set()))
+        evidence = core._review_deltas._DeltaEvidence(core, repo_dir, bound, options, rebase_errors, qualify_fix,
+                                                      verified_fixes=qualified_links)
         record_delta = functools.partial(_delta_review_action, core, a, repo_dir, repo, ref, bound, options,
                                          verified=evidence.verified)
         inherited = _inherited_review_findings(core, bound, matching, rebase_errors, matches_range, options,
