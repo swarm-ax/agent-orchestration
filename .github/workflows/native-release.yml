@@ -159,7 +159,9 @@ jobs:
     if: github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Serialize uploads per tag only, so a queued macOS smoke never delays a rerun.
+    # Serializes uploads per tag across separate runs, so a queued macOS smoke never
+    # delays another run. To retry a failed upload in the same run, first
+    # gh run cancel <run-id>, then gh run rerun <run-id> --failed.
     concurrency:
       group: native-release-upload-${{ github.ref }}
       cancel-in-progress: false

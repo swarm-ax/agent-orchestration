@@ -507,6 +507,11 @@ class PublishTests(PackCases, unittest.TestCase):
         (_, assets), (_, final) = steps[4:]
         self.assertLess(assets.index("sha256sum --strict -c SHA256SUMS"), assets.index("python3 -m tools.npm_stage"))
         self.assertIn("jq -r '.platforms[].name | split(\"/\")[1]' engine/npm/packages.json", assets)
+        self.assertEqual(job["timeout-minutes"], 60)
+        calls = [line.strip() for line in assets.splitlines() if re.search(r"\bgh release (view|download)\b", line)]
+        self.assertEqual(len(calls), 2)
+        for call in calls:
+            self.assertRegex(call, r"^(uploaded=\$\()?timeout 120 gh release ")
         loop = assets.split("until fetch_verified; do", 1)
         self.assertEqual(len(loop), 2)
         self.assertIn("sha256sum --strict -c SHA256SUMS", loop[0].split("fetch_verified() {", 1)[1])
