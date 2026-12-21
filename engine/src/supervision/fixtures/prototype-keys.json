@@ -1,0 +1,152 @@
+{
+  "description": "Thread IDs and work types that name Object.prototype members.",
+  "stall": {
+    "minutes": 60,
+    "byWorkType": {}
+  },
+  "plans": [
+    {
+      "slug": "epsilon",
+      "owner": "owner-e",
+      "items": [
+        {
+          "id": "e-1",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["constructor"],
+          "thread_harnesses": {}
+        },
+        {
+          "id": "e-2",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["toString"],
+          "thread_harnesses": {}
+        },
+        {
+          "id": "e-3",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["proto-worker"],
+          "thread_harnesses": {}
+        },
+        {
+          "id": "e-4",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["hasOwnProperty"]
+        }
+      ]
+    }
+  ],
+  "ticks": [
+    {
+      "now": "2026-11-20T21:00:00Z",
+      "threads": [
+        {
+          "id": "constructor",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:00:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "toString",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "completed"
+        },
+        {
+          "id": "proto-worker",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:00:00Z",
+          "last_run_outcome": "unknown",
+          "work_type": "constructor"
+        },
+        {
+          "id": "hasOwnProperty",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T20:50:00Z",
+          "last_run_outcome": "unknown",
+          "work_type": "tostring"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 1 failed, 1 finished-unreported, 1 healthy, 1 stalled",
+        "blocks": ["failed epsilon/e-1", "finished-unreported epsilon/e-2", "stalled epsilon/e-3"],
+        "action": "route the listed blocks",
+        "days": {
+          "[\"owner-e\", \"constructor\"]": "2026-11-20",
+          "[\"owner-e\", \"toString\"]": "2026-11-20",
+          "[\"owner-e\", \"proto-worker\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "epsilon",
+            "item": "e-1",
+            "thread": "constructor",
+            "owning_thread": "owner-e",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:00:00Z"
+          },
+          {
+            "plan": "epsilon",
+            "item": "e-2",
+            "thread": "toString",
+            "owning_thread": "owner-e",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "epsilon",
+            "item": "e-3",
+            "thread": "proto-worker",
+            "owning_thread": "owner-e",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:00:00Z",
+            "stall_minutes": 60
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T21:05:00Z",
+      "python": {
+        "summary": "conversations: 1 failed, 1 finished-unreported, 1 healthy, 1 stalled",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-e\", \"constructor\"]": "2026-11-20",
+          "[\"owner-e\", \"toString\"]": "2026-11-20",
+          "[\"owner-e\", \"proto-worker\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "epsilon",
+            "item": "e-1",
+            "thread": "constructor",
+            "owning_thread": "owner-e",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:00:00Z"
+          },
+          {
+            "plan": "epsilon",
+            "item": "e-2",
+            "thread": "toString",
+            "owning_thread": "owner-e",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "epsilon",
+            "item": "e-3",
+            "thread": "proto-worker",
+            "owning_thread": "owner-e",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:00:00Z",
+            "stall_minutes": 60
+          }
+        ]
+      }
+    }
+  ]
+}
