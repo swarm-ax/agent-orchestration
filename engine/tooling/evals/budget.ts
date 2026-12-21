@@ -1,0 +1,47 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { record } from "../../src/contracts.ts";
+
+const defaultMonthlyTrials = 600;
+
+export function monthlyTrials(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.AO_EVALS_MONTHLY_TRIALS ?? "";
+  const value = raw === "" ? defaultMonthlyTrials : Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0 || value > 1_000_000)
+    throw new Error(
+      "action: set AO_EVALS_MONTHLY_TRIALS to an integer from 0 to 1000000, or unset it",
+    );
+  return value;
+}
+
+export function budgetFile(env: NodeJS.ProcessEnv = process.env): string {
+  const state = env.XDG_STATE_HOME ?? join(homedir(), ".local/state");
+  return join(state, "agent-orchestration/evals/budget.json");
+}
+
+function used(path: string, month: string): number {
+  try {
+    const stored: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return record(stored) && stored.month === month && Number.isSafeInteger(stored.used)
+      ? (stored.used as number)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function reserve(path: string, trials: number, cap: number, now = new Date()): number {
+  const month = now.toISOString().slice(0, 7);
+  const before = used(path, month);
+  if (cap === 0 || before + trials > cap)
+    throw new Error(
+      `action: ${before} of ${cap} trials are used for ${month}; lower --k or the scenario set, or raise AO_EVALS_MONTHLY_TRIALS`,
+    );
+  mkdirSync(dirname(path), { recursive: true });
+  const staged = `${path}.${process.pid}`;
+  writeFileSync(staged, JSON.stringify({ month, used: before + trials }));
+  renameSync(staged, path);
+  return before + trials;
+}

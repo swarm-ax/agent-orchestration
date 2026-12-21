@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { record } from "../../src/contracts.ts";
+import { main, type Io } from "./cli.ts";
+import type { Agent } from "./run.ts";
+import { loadScenarios } from "./scenarios.ts";
+
+const scenarios = loadScenarios();
+
+function solving(broken: string[] = []): Agent {
+  return (request) => {
+    const scenario = scenarios.find((item) => item.id === request.scenario);
+    const steps = broken.includes(request.scenario)
+      ? []
+      : [...(scenario?.ran ?? []), ...(scenario?.any?.slice(0, 1) ?? [])];
+    return Promise.resolve({
+      scenario: request.scenario,
+      mode: request.mode,
+      tokens: 5,
+      calls: steps.map((step) => ({
+        kind: "cli" as const,
+        argv: [
+          "orch",
+          step.command,
+          ...(step.args ?? []),
+          ...(step.flags ?? []).map((flag) => (flag.includes("=") ? flag : `${flag}=1`)),
+        ],
+      })),
+    });
+  };
+}
+
+function rig(agent?: Agent, env: NodeJS.ProcessEnv = {}) {
+  const out: string[] = [];
+  const dir = mkdtempSync(join(tmpdir(), "evals-cli-"));
+  const io: Io = {
+    ...(agent === undefined ? {} : { agent }),
+    env: { XDG_STATE_HOME: dir, ...env },
+    write: (text) => out.push(text),
+  };
+  return { io, out, dir };
+}
+
+await test("a run reports pass^k per mode, the CLI-vs-MCP comparison and writes the report", async () => {
+  const { io, out, dir } = rig(solving());
+  const file = join(dir, "report.json");
+  assert.equal(await main(["--out", file], io), 0);
+  const text = out.join("");
+  assert.ok(text.includes("cli: pass^3=1.000 calls="));
+  assert.ok(text.includes("mcp: pass^3=1.000"));
+  assert.ok(text.includes("cli-vs-mcp: difference=0.000"));
+  const report: unknown = JSON.parse(readFileSync(file, "utf8"));
+  assert.ok(record(report));
+  assert.equal(report.trials, 120);
+});
+
+await test("a baseline run names flips and whether the difference is within one standard error", async () => {
+  const first = rig(solving());
+  const baseline = join(first.dir, "base.json");
+  await main(["--out", baseline], first.io);
+  const second = rig(solving(["select-standard"]));
+  await main(["--baseline", baseline], second.io);
+  const text = second.out.join("");
+  assert.ok(text.includes("advisory: cli vs baseline: flips=select-standard"));
+  assert.ok(text.includes("within-one-se="));
+});
+
+await test("the monthly cap stops a run before any trial starts", async () => {
+  const { io } = rig(solving(), { AO_EVALS_MONTHLY_TRIALS: "10" });
+  assert.equal(await main([], io), 1);
+});
+
+await test("a missing agent command or a bad option exits 2 with the next action", async () => {
+  assert.equal(await main([], rig().io), 2);
+  assert.equal(await main(["--k", "0"], rig(solving()).io), 2);
+  assert.equal(await main(["--mode", "web"], rig(solving()).io), 2);
+});
