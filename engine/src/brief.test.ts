@@ -429,7 +429,7 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
   assert.deepEqual(checkBrief(rerun, "reviewer"), []);
 
   assert.ok(verified.includes("ITEMS: <id>:<class>:<real|ci|contrived>"));
-  assert.ok(verified.includes("ITEMS: F1:security:real F2:other:contrived"));
+  assert.ok(verified.includes("ITEMS: F1:security:real F2:accepted-risk:contrived"));
   assert.ok(verified.includes("When VERDICT is not clean"));
   assert.ok(
     verified.includes("VERDICT: Include one value from clean|findings|regression|design-gap."),
@@ -438,7 +438,7 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
 
   assert.ok(
     verified.includes(
-      "When passed CI checks are verified at this exact head and reruns are false, trust green CI: do NOT rerun full CI-covered suites; run only focused tests and finding reproductions.",
+      "When reruns are false, do NOT rerun full suites covered by the verified passed checks above at this exact head; run focused tests, finding reproductions, and any suite in VERIFICATION not listed as passed.",
     ),
   );
   assert.ok(verified.includes("Passed CI checks at this head: lint. Rerun CI suites: false."));
@@ -446,5 +446,5 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
 
   assert.equal(zoneA(verified), zoneA(rerun));
   assert.ok(!zoneA(verified).includes("ITEMS:"));
-  assert.ok(!zoneA(verified).includes("do NOT rerun full CI-covered suites"));
+  assert.ok(!zoneA(verified).includes("do NOT rerun full suites covered by"));
 });
