@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -224,7 +225,7 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
   assert.match(
     text.stdout,
     pythonRegex(
-      String.raw`^Lineage owner\/repo#1: depth 2, epoch 0, 662 production LOC \(parent 2, 900\)\.`,
+      String.raw`^Lineage owner\/repo#1: depth 2, epoch 0, 662 production LOC, 662 effective LOC \(parent 2, 900 LOC\)\.$`,
       "m",
     ),
   );
@@ -265,6 +266,100 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
   assertMetricsParity(unmatched, docsExpected);
   assert.deepEqual(docsExpected.guard, unmatched.guard);
   assert.deepEqual(unmatched.metrics?.prodFiles, []);
+  const docsText = pack(
+    cwd,
+    {},
+    "--base",
+    head,
+    "--head",
+    docsOnly,
+    "--repo",
+    "owner/repo",
+    "--pr",
+    "9",
+    "--state-db",
+    stateDb,
+    "--sieve-only",
+  );
+  assert.equal(docsText.status, 0, docsText.stderr);
+  assert.match(
+    docsText.stdout,
+    pythonRegex(
+      String.raw`^Lineage owner\/repo#9: depth 0, epoch 0, 0 production LOC, 4 effective LOC\.$`,
+      "m",
+    ),
+  );
+});
+
+void test("review-pack lineage ignores diff.relative and measures base...head from the merge base", (t) => {
+  const { cwd, git, write, commit, stateDb } = repository(t);
+  write("src/engine.py", lines(3, "engine"));
+  write("docs/guide.md", "# Guide\n");
+  const fork = commit("fork");
+  write("src/engine.py", lines(5, "engine"));
+  write("docs/guide.md", "# Guide\n\nMore.\n");
+  const head = commit("pull request");
+  git("checkout", "-q", "-b", "moved", fork);
+  write("src/other.ts", lines(7, "other"));
+  const moved = commit("base moved");
+  git("config", "diff.relative", "true");
+  openStateStore(stateDb, { nowMs: 1 }).close();
+  const flags = [
+    "--repo",
+    "owner/repo",
+    "--pr",
+    "5",
+    "--state-db",
+    stateDb,
+    "--sieve-only",
+    "--json",
+  ];
+  const nested = pack(join(cwd, "docs"), {}, "--base", moved, "--head", head, ...flags);
+  assert.equal(nested.status, 0, nested.stderr);
+  const section = nested.json().lineage;
+  assert.ok(section);
+  assert.equal(section.status, "inferred", JSON.stringify(section));
+  assert.deepEqual(section.metrics?.prodFiles, ["src/engine.py"]);
+  assert.deepEqual(section.metrics?.allFiles, ["docs/guide.md", "src/engine.py"]);
+  const mergeBase = git("merge-base", moved, head);
+  assert.equal(mergeBase, fork);
+  assertMetricsParity(section, python(cwd, mergeBase, head, 0));
+  assert.notDeepEqual(python(cwd, moved, head, 0).metrics.prod_files, section.metrics?.prodFiles);
+});
+
+void test("review-pack lineage refuses non-UTF-8 paths instead of merging their identities", (t) => {
+  const { cwd, write, commit, stateDb } = repository(t);
+  const base = commit("base");
+  write("src/keep.ts", "export const keep = 1;\n");
+  for (const byte of [0xff, 0xfe])
+    writeFileSync(
+      Buffer.concat([Buffer.from(join(cwd, "src", "a")), Buffer.from([byte]), Buffer.from(".ts")]),
+      "export const value = 1;\n",
+    );
+  const head = commit("non-UTF-8 names");
+  openStateStore(stateDb, { nowMs: 1 }).close();
+  const result = pack(
+    cwd,
+    {},
+    "--base",
+    base,
+    "--head",
+    head,
+    "--repo",
+    "owner/repo",
+    "--pr",
+    "6",
+    "--state-db",
+    stateDb,
+    "--sieve-only",
+    "--json",
+  );
+  assert.equal(result.status, 0, result.stderr);
+  const section = result.json().lineage;
+  assert.ok(section);
+  assert.equal(section.status, "unavailable", JSON.stringify(section));
+  assert.match(section.reason ?? "", pythonRegex(String.raw`non-utf8 path`));
+  assert.match(section.action ?? "", pythonRegex(String.raw`UTF-8`));
 });
 
 void test("review-pack lineage fails open with a visible reason and an unchanged exit code", (t) => {
