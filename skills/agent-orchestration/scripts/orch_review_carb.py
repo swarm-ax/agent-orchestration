@@ -292,7 +292,7 @@ def evaluate_carb_decision(convergence_input):
         return None
     decision = _evaluate_step(convergence_input)
     if (convergence_input.get("state") == "surgical_bound"
-            and decision.get("event") == "surgical_clean"
+            and not decision.get("transitionError")
             and decision.get("nextState") == "final_pending"):
         resolved = _evaluate_step(dict(
             convergence_input, state="final_pending", verdict="clean", isDelta=False,
