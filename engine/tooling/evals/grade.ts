@@ -1,0 +1,75 @@
+import { steps, type Call, type Step } from "./normalize.ts";
+
+export interface Matcher {
+  command: string;
+  flags?: string[];
+  args?: string[];
+}
+
+export interface Scenario {
+  id: string;
+  split: "dev" | "held-out";
+  prompt: string;
+  ran: Matcher[];
+  never?: Matcher[];
+  state?: { file: string; contains?: string; absent?: string }[];
+  max_calls: number;
+  seed?: Record<string, string>;
+}
+
+export interface Trial {
+  scenario: string;
+  mode: "cli" | "mcp";
+  calls: Call[];
+  files?: Record<string, string>;
+}
+
+export interface Grade {
+  pass: boolean;
+  calls: number;
+  failures: string[];
+}
+
+function hasFlag(step: Step, wanted: string): boolean {
+  const [name = "", value] = wanted.split("=");
+  if (value === undefined)
+    return step.flags.some((flag) => flag === name || flag.startsWith(`${name}=`));
+  return step.tokens.some(
+    (token, index) => token === wanted || (token === name && step.tokens[index + 1] === value),
+  );
+}
+
+function matches(step: Step, matcher: Matcher): boolean {
+  return (
+    step.command === matcher.command &&
+    (matcher.flags ?? []).every((flag) => hasFlag(step, flag)) &&
+    (matcher.args ?? []).every((arg) => step.args.includes(arg))
+  );
+}
+
+const label = (matcher: Matcher): string =>
+  [matcher.command, ...(matcher.args ?? []), ...(matcher.flags ?? [])].join(" ");
+
+export function grade(scenario: Scenario, trial: Trial): Grade {
+  const done = steps(trial.calls);
+  const failures: string[] = [];
+  let at = 0;
+  for (const matcher of scenario.ran) {
+    const found = done.findIndex((candidate, index) => index >= at && matches(candidate, matcher));
+    if (found < 0) failures.push(`missing or out of order: ${label(matcher)}`);
+    else at = found + 1;
+  }
+  for (const matcher of scenario.never ?? [])
+    if (done.some((candidate) => matches(candidate, matcher)))
+      failures.push(`forbidden: ${label(matcher)}`);
+  for (const check of scenario.state ?? []) {
+    const text = trial.files?.[check.file];
+    if (check.contains !== undefined && text?.includes(check.contains) !== true)
+      failures.push(`${check.file} lacks ${check.contains}`);
+    if (check.absent !== undefined && text?.includes(check.absent) === true)
+      failures.push(`${check.file} still has ${check.absent}`);
+  }
+  if (trial.calls.length > scenario.max_calls)
+    failures.push(`${trial.calls.length} calls exceed the budget of ${scenario.max_calls}`);
+  return { pass: failures.length === 0, calls: trial.calls.length, failures };
+}

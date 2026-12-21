@@ -1,0 +1,34 @@
+# Scenario evals
+
+`scenarios.json` holds scenarios that measure whether an agent follows the skill's action lines through the CLI and through `orch mcp`. The grader in `engine/tooling/evals/` is deterministic and never calls a model.
+
+## Scenario fields
+
+| Field       | Meaning                                                                                                                                                  |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `id`        | Unique slug.                                                                                                                                             |
+| `split`     | `held-out` scenarios gate changes; `dev` scenarios are for iterating on text and are never used to hold a PR.                                            |
+| `prompt`    | What the agent is asked, in the owner's words, with the discovered models inline.                                                                        |
+| `ran`       | Ordered commands the agent must have run (a subsequence of its calls). Each entry has `command`, optional `args` (positionals) and optional `flags`.    |
+| `never`     | Commands that fail the trial when run, for example a hand-picked `select --override` or a direct merge.                                                  |
+| `state`     | Optional final-file checks (`file` with `contains` or `absent`) over the sandbox files the runner records.                                              |
+| `max_calls` | Call budget. A trial over budget fails, which keeps the CLI and MCP comparison about the same work.                                                     |
+
+A flag entry is `--name` (present with any value) or `--name=value` (that value, attached or as the next token). The `--idempotency-key`, `--assets` and `--now` flags are ignored so CLI and MCP trials compare equal.
+
+## Trial records
+
+A trial is `{scenario, mode, calls, files?}`. A call is `{kind: "cli", argv}` or `{kind: "mcp", tool, arguments}`. MCP calls are turned back into the CLI command through the same op table the server uses (`engine/src/mcp/ops.ts`), `orch_batch` counts as its operations, and local MCP ops (`describe`, `guide`, `output`) count toward `max_calls` but are not commands.
+
+## Check the corpus
+
+```sh
+cd engine
+node --test tooling/evals/*.test.ts
+```
+
+The process test fails when a scenario names a command or flag that the real CLI help does not list, so a renamed flag cannot leave a scenario that no agent can pass.
+
+## Monthly cap
+
+`AO_EVALS_MONTHLY_TRIALS` (default `600`, `0` disables) caps the agent trials the scenario evals may start per UTC month. Each trial also counts under normal quota rules. It is an environment setting, like the fleet observer's, because `assets.yaml` preference keys are registered and read by the Python scripts and this tooling does not touch them.

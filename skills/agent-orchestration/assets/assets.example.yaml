@@ -23,6 +23,8 @@ preferences:
   # reuses are always listed), AO_FLEET_OBSERVER_CAPACITY=136 (1-4096) and AO_FLEET_OBSERVER_MAX_RATE=16
   # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER=on|off and AO_FLEET_DIGEST=on|off
   # are independent kill switches. AO_NO_DAEMON=1 disables the daemon and so both.
+  # The scenario evals (evals/README.md) read the environment only: AO_EVALS_MONTHLY_TRIALS=600 caps the agent
+  # trials they may start per UTC month (0 disables; each trial also counts under normal quota rules).
   severity_scale: null  # null uses the default; override with all P0–P4 definitions
   models:
     avoid: []  # Catalog IDs or aliases to exclude across all providers and harnesses

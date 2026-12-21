@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { loadScenarios } from "./scenarios.ts";
+
+await test("the corpus holds 20 held-out and some development scenarios with unique ids", () => {
+  const all = loadScenarios();
+  assert.equal(all.filter((item) => item.split === "held-out").length, 20);
+  assert.ok(all.some((item) => item.split === "dev"));
+  assert.equal(new Set(all.map((item) => item.id)).size, all.length);
+});
+
+const mentions = (text: string) => (error: unknown) =>
+  error instanceof Error && error.message.includes(text);
+
+await test("a malformed or duplicated corpus is refused with the offending scenario", () => {
+  const write = (value: unknown): string => {
+    const path = join(mkdtempSync(join(tmpdir(), "evals-")), "scenarios.json");
+    writeFileSync(path, JSON.stringify(value));
+    return path;
+  };
+  const good = {
+    id: "a",
+    split: "dev",
+    prompt: "p",
+    ran: [{ command: "select" }],
+    max_calls: 3,
+  };
+  assert.throws(() => loadScenarios(write({})), mentions("must hold an array"));
+  assert.throws(
+    () => loadScenarios(write([{ ...good, split: "other" }])),
+    mentions("scenario a: split"),
+  );
+  assert.throws(() => loadScenarios(write([{ ...good, ran: [] }])), mentions("scenario a: ran"));
+  assert.throws(
+    () => loadScenarios(write([{ ...good, max_calls: 0 }])),
+    mentions("scenario a: max_calls"),
+  );
+  assert.throws(() => loadScenarios(write([good, good])), mentions("unique"));
+  assert.equal(loadScenarios(write([good])).length, 1);
+});
