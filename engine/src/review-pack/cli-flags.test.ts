@@ -282,3 +282,40 @@ void test("review-pack validates lineage flags and degrades visibly without a Gi
     ),
   );
 });
+
+void test("review-pack checks every occurrence of the lineage flags", (t) => {
+  const { diff, run } = harness(t);
+  const clean = diff(change("src/file.ts", "export const added = 2;"));
+  const pack = (...args: string[]) => run("--diff", clean, "--sieve-only", "--json", ...args);
+  const rejected = (result: ReturnType<typeof run>, label: string) => {
+    assert.equal(result.status, 2, `${label}: ${result.stdout}`);
+    assert.equal(result.stdout, "", label);
+    assert.match(result.stderr, pythonRegex(String.raw`; action: see review-pack --help$`), label);
+  };
+  rejected(pack("--pr", "42", "--repo=\u2028", "--repo=org/repo"), "reported repro");
+  const valid = {
+    "--repo": "org/repo",
+    "--pr": "42",
+    "--state-db": "state.db",
+    "--linked-issue": "617",
+  };
+  for (const [flag, good] of Object.entries(valid)) {
+    const others = [
+      ["--repo", "org/repo"],
+      ["--pr", "42"],
+    ].flatMap((pair) => (pair[0] === flag ? [] : pair));
+    for (const bad of ["\u2028", ""]) {
+      for (const args of [
+        [`${flag}=${bad}`, `${flag}=${good}`],
+        [flag, bad, flag, good],
+      ])
+        rejected(pack(...others, ...args), JSON.stringify(args));
+    }
+    const repeated = pack(...others, flag, good, flag, good);
+    if (flag === "--linked-issue") assert.equal(repeated.status, 0, repeated.stderr);
+    else {
+      rejected(repeated, `${flag} twice`);
+      assert.match(repeated.stderr, pythonRegex(`${flag} takes one value`));
+    }
+  }
+});
