@@ -21,15 +21,16 @@ bridge_mod = orch._sibling_module("orch_brief_bridge")
 class ItemsContractMirrorTests(unittest.TestCase):
     def test_review_report_contract_emits_items_line(self):
         lines = report_mod.review_report_contract(orch)
-        expected_items = (
-            "ITEMS: <id>:<class>:<real|ci|contrived> ... "
-            "(when VERDICT is not clean, e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)"
+        expected_findings = (
+            "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for "
+            "follow-up or accepted-risk); when VERDICT is not clean, also include "
+            "ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)"
         )
-        self.assertIn(expected_items, lines)
+        self.assertEqual(len(lines), 4)
         self.assertTrue(any(line.startswith("VERDICT: ") for line in lines))
-        self.assertTrue(any(line.startswith("FINDINGS: ") for line in lines))
+        self.assertIn(expected_findings, lines)
         self.assertTrue(any(line.startswith("Finding classes: ") for line in lines))
-        self.assertEqual(lines.index(expected_items), 3)
+        self.assertEqual(lines.index(expected_findings), 2)
 
 
 class RecentPathAntibodiesTests(unittest.TestCase):
