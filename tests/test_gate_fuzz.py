@@ -1,14 +1,19 @@
 """Contracts for pairwise gate generation, reduction and replayable assertions."""
 
+from functools import lru_cache
+from importlib.util import module_from_spec, spec_from_file_location
+from io import BytesIO
 from itertools import combinations, product
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
-from tests._isolation import isolate_module, run_cli
+from tests._isolation import isolate_module, run_cli, run_in_process
 from tools import gate_diff, gate_fuzz
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -264,16 +269,51 @@ class GateFuzzTests(unittest.TestCase):
                          [("rc", gate_diff.MISSING, 0)])
 
 
+@lru_cache(maxsize=1)
+def gate_fuzz_template(path_env):
+    with tempfile.TemporaryDirectory(prefix="gate-fuzz-template-") as folder:
+        root = Path(folder) / "checkout"
+        root.mkdir()
+        env = {**gate_diff.behaviour.fixture_env(Path(folder)), "PATH": path_env}
+        git = gate_diff.behaviour.fixture_git
+        shutil.copytree(ROOT / gate_diff.SKILL, root / gate_diff.SKILL, ignore=shutil.ignore_patterns("__pycache__"))
+        inputs = Path(gate_diff.behaviour.FIXTURES) / "inputs"
+        shutil.copytree(ROOT / inputs, root / inputs)
+        git(root, env, "init", "-q", "--template=")
+        git(root, env, "add", str(gate_diff.SKILL))
+        git(root, env, "commit", "-qm", "baseline")
+        revision = git(root, env, "rev-parse", "HEAD")
+        archive = BytesIO()
+        with ZipFile(archive, "w") as template:
+            for path in sorted(root.rglob("*")):
+                if path.suffix != ".lock":
+                    template.write(path, path.relative_to(root))
+        committed = gate_diff.git(root, "archive", "--format=zip", revision, "--", str(gate_diff.SKILL))
+        return archive.getvalue(), committed, revision
+
+
+def extract_template(archive, root):
+    with ZipFile(BytesIO(archive)) as template:
+        template.extractall(root)
+        for member in template.infolist():
+            executable = (member.external_attr >> 16) & 0o111
+            if executable and not member.is_dir():
+                path = root / member.filename
+                path.chmod(path.stat().st_mode | executable)
+
+
 class GateFuzzIntegration(unittest.TestCase):
+    @classmethod
+    def tearDownClass(cls):
+        gate_fuzz_template.cache_clear()
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.env = gate_diff.behaviour.fixture_env(self.root)
-        shutil.copytree(ROOT / gate_diff.SKILL, self.root / gate_diff.SKILL, ignore=shutil.ignore_patterns("__pycache__"))
-        inputs = Path(gate_diff.behaviour.FIXTURES) / "inputs"
-        shutil.copytree(ROOT / inputs, self.root / inputs)
+        archive, self.committed, self.revision = gate_fuzz_template(self.env["PATH"])
+        extract_template(archive, self.root)
         (self.root / gate_diff.STORIES).mkdir(parents=True)
         self.seed = gate_fuzz.read_seed(ROOT, gate_fuzz.REVIEW)
-        self.git("init", "-q", "--template=")
         self.rule = self.root / gate_diff.SKILL / "scripts/orch_review_cap.py"
         self.original = self.rule.read_text()
 
@@ -282,22 +322,52 @@ class GateFuzzIntegration(unittest.TestCase):
 
     def commit_baseline(self):
         self.git("add", str(gate_diff.SKILL))
-        self.git("commit", "-qm", "baseline")
+        self.git("commit", "--amend", "-qm", "baseline")
+        self.committed = None
 
-    def fuzz(self, events, *, ref=None):
+    def fuzz(self, events, *, ref=None, smoke=False):
         """Replay a single real candidate, including its seed profile and reduction."""
         story = dict(self.seed, events=events, ref=ref or self.seed["ref"])
         path = self.root / gate_diff.STORIES / f"{gate_fuzz.REVIEW}.json"
         path.write_text(json.dumps(story))
         cases = [(gate_fuzz.REVIEW, {}, story)]
         lines, diagnostics = [], []
-        with (patch.object(gate_diff.behaviour, "call_orch", run_cli),
+
+        @lru_cache(maxsize=2)
+        def load_core(script):
+            source = Path(script).with_name("orch_core.py")
+            spec = spec_from_file_location("orch_core", source)
+            module = module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module
+
+        def invoke(script, *args, cwd, env, **kwargs):
+            # Keep the profiler and the archived CLI smoke on their real entry points.
+            # The patched variants supply one story, so unprofiled calls run serially.
+            if smoke or script == gate_fuzz.PROFILE:
+                return run_cli(script, *args, cwd=cwd, env=env, **kwargs)
+            return run_in_process(load_core(script), script, *args, cwd=cwd, env=env)
+
+        archive = gate_diff.archive
+
+        def archive_seed(root, ref, destination, *, paths=(gate_diff.SKILL,)):
+            if (self.committed is not None and not smoke and root == self.root
+                    and ref == "HEAD" and paths == (gate_diff.SKILL,)):
+                extract_template(self.committed, destination)
+                return self.revision
+            return archive(root, ref, destination, paths=paths)
+
+        with (patch.dict(os.environ),
+              patch.object(gate_diff.behaviour, "call_orch", invoke),
+              patch.object(gate_diff, "archive", archive_seed),
               patch.object(gate_fuzz, "variants", return_value=cases)):
+            # Replays must execute the Python rules from each archived tree.
+            os.environ.pop("ORCH_BIN", None)
             code = gate_fuzz.run(self.root, "HEAD", out=lines.append, diagnostics=diagnostics.append)
         return code, lines, diagnostics
 
-    def run_counterexample(self, events, *, ref=None):
-        code, lines, diagnostics = self.fuzz(events, ref=ref)
+    def run_counterexample(self, events, **kwargs):
+        code, lines, diagnostics = self.fuzz(events, **kwargs)
         self.assertEqual(code, 1, diagnostics)
         return json.loads(lines[0]), diagnostics
 
@@ -312,14 +382,13 @@ class GateFuzzIntegration(unittest.TestCase):
             mutation="base alias crash"))
         self.commit_baseline()
         self.rule.write_text(self.original)
-        story, diagnostics = self.run_counterexample(self.seed["events"][1:2], ref=gate_fuzz.REFS[1])
+        story, diagnostics = self.run_counterexample(self.seed["events"][1:2], ref=gate_fuzz.REFS[1], smoke=True)
         self.assertIn("changed replay_error", diagnostics[-1])
         self.assertIn("alias ref crash", diagnostics[-1])
         self.assertEqual(story["events"][-1]["expect"]["replay_error"], gate_diff.MISSING)
         self.assertIn("action", story["events"][-1]["expect"])
 
     def test_missing_bound_run_check_is_found_and_shrunk(self):
-        self.commit_baseline()
         self.rule.write_text(drop_report_binding(self.original))
         story, diagnostics = self.run_counterexample(self.interposed_report_events())
         self.assertIn("4 -> 3 events", diagnostics[-1])
@@ -328,7 +397,6 @@ class GateFuzzIntegration(unittest.TestCase):
         self.assertEqual(story, json.loads(committed.read_text()))
 
     def test_replacement_dispatch_uses_the_bound_run(self):
-        self.commit_baseline()
         self.rule.write_text(drop_dispatch_binding(self.original))
         story, diagnostics = self.run_counterexample(self.seed["events"][1:5])
         self.assertIn("changed rc: 3 -> 0", diagnostics[-1])
@@ -347,7 +415,6 @@ class GateFuzzIntegration(unittest.TestCase):
         self.assertIn("shared history crash", diagnostics[0])
 
     def test_seed_profiles_map_pause_module_before_holding_every_ref(self):
-        self.commit_baseline()
         rule = self.rule.with_name("orch_pause.py")
         source = rule.read_text()
         signature = "def work_hold(core, a, ap, *, ref=None, thread=None, path=None):\n"

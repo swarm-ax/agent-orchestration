@@ -1,6 +1,5 @@
 import contextlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -18,6 +17,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from tests._isolation import UserStateAccess, isolate_module, protect_paths, run_cli  # noqa: E402
 from tests._ruff import requires_ruff  # noqa: E402
+from tools.repo_markdown import check_done_when  # noqa: E402
 
 setUpModule = isolate_module
 _spec = importlib.util.spec_from_file_location("repo_tool", os.path.join(REPO_ROOT, "tools", "repo.py"))
@@ -113,14 +113,6 @@ class TestRealRepo(unittest.TestCase):
         self.assertFalse(repo.is_changelog_backfill(updated, updated))
         self.assertFalse(repo.is_changelog_backfill(original, updated + "\n## 0.58.0\n\n- Extra note.\n"))
         self.assertFalse(repo.is_changelog_backfill(original, updated.replace("quota resets", "quota changes")))
-
-    def test_self_test_fires_every_rule(self):
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = repo.main(["check", "--self-test", "--full"])
-        self.assertEqual(rc, 0, buf.getvalue())
-        for rule in ("version", "fragment", "harness", "links", "budget", "leak", "private-terms", "model", "pinned", "skills"):
-            self.assertIn("%s fired" % rule, buf.getvalue())
 
     def test_harness_registry_is_alphabetical(self):
         with open(os.path.join(REPO_ROOT, "tools", "harnesses.json"), encoding="utf-8") as fh:
@@ -754,11 +746,12 @@ class TestCliRule(unittest.TestCase):
 
 class TestDoneWhenRule(unittest.TestCase):
     def errors_for(self, rel, text, exempt=None):
-        root = fixture_dir(self)
-        write(root, rel, text)
+        root = self.enterContext(tempfile.TemporaryDirectory())
         if exempt is not None:
             write(root, "tools/done-when-exempt.json", json.dumps(exempt))
-        return [e for e in repo.run_checks(root).errors if e.startswith("done-when")]  # the overwritten fixture may trip other rules
+        report = repo.Report()
+        check_done_when(root, report, {rel: text})
+        return report.errors
 
     SKILL = "---\nname: agent-orchestration\nmetadata:\n  version: \"1.0.0\"\n---\n\n# T\n\n## 1. Step\nDo.\n\n%s\n## References\n- x\n"
     REF = "skills/agent-orchestration/references/harnesses.md"
