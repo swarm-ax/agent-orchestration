@@ -16,6 +16,10 @@ async function nodeMain(): Promise<number | undefined> {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
+  if (command === "doctor") {
+    const { runDoctor } = await import("./doctor-cli.ts");
+    return runDoctor(args);
+  }
   if (command === "mcp") {
     const { runMcp } = await import("./mcp/entry.ts");
     return runMcp();
