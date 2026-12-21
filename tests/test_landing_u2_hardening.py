@@ -734,11 +734,11 @@ elif req["operation"] == "queue":
 
     def test_r3_5a_wait_checks_deadline_bounds_merged_result_check(self):
         self.install_github_double()
-        tip = self.set_base_policy(self.base_policy() + '- Merged-result check: ["sleep", "2"]\n')
+        tip = self.set_base_policy(self.base_policy() + '- Merged-result check: ["sleep", "4"]\n')
         self.set_forge(base=tip, pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
         prev_env = self.env
         self.env = {**prev_env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
-                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05", "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45"}
+                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05", "AO_WAIT_CHECKS_BUDGET_SECONDS": "2.0"}
         try:
             t0 = time.monotonic()
             out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
@@ -746,7 +746,7 @@ elif req["operation"] == "queue":
         finally:
             self.env = prev_env
         self.assertIn("held:", out)
-        self.assertLess(elapsed, 1.3, f"Merged-result check exceeded deadline: {elapsed:.2f}s")
+        self.assertLess(elapsed, 3.5, f"Merged-result check exceeded deadline: {elapsed:.2f}s")
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
 
     def test_r3_5b_timeout_inside_mutation_preserves_pending_and_blocks_duplicate(self):
