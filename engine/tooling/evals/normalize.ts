@@ -14,7 +14,9 @@ export interface Step {
 
 const toolNames = new Set<string>(["orch_query", "orch_step", "orch_mutate"]);
 const entrypoints = new Set(["orch", "orch.py"]);
-const launchers = new Set(["python", "python3", "node", "bun", "uv"]);
+const launchers = new Set(["node", "bun", "uv"]);
+// `python`, `python3`, `python3.14`: any interpreter named python*.
+const isLauncher = (name: string): boolean => name.startsWith("python") || launchers.has(name);
 const wrappers = new Set(["env", "command", "nice", "nohup", "time"]);
 const maxBatchOps = 16;
 const ignored = new Set(["--idempotency-key", "--assets", "--now"]);
@@ -99,8 +101,7 @@ function fromCli(call: string[]): Step {
   const argv = unwrapped(call);
   const direct = (argv[0] ?? "").split("/").pop() === "gh";
   const first = (argv[0] ?? "").split("/").pop() ?? "";
-  const index =
-    direct || (!entrypoints.has(first) && !launchers.has(first)) ? -1 : entrypointAt(argv);
+  const index = direct || (!entrypoints.has(first) && !isLauncher(first)) ? -1 : entrypointAt(argv);
   const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
   // Only gh and the orch entrypoint name a step; any other executable (a shell builtin such as
   // `history`) cannot satisfy an orch command.
