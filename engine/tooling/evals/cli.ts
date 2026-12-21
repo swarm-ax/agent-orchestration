@@ -70,10 +70,8 @@ function loadBaseline(path: string, k: number, modes: Mode[]): Report {
   }
   if (!wellFormed(report))
     throw new Error(`action: ${path} is not a readable eval report; pass a file written by --out`);
-  if (modes.every((mode) => report.modes[mode] === undefined))
-    throw new Error(
-      `action: ${path} holds none of the modes ${modes.join(", ")}; pass a report from --out`,
-    );
+  if (Object.keys(report.modes).length === 0)
+    throw new Error(`action: ${path} holds no results; pass a report written by --out`);
   const outcomes = modes.flatMap((mode) => report.modes[mode]?.outcomes ?? []);
   if (outcomes.some((outcome) => outcome.trials < k))
     throw new Error(
