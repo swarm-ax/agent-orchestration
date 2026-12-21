@@ -1,0 +1,852 @@
+{
+  "description": "Every conversation class, shared blocks, an ownerless plan, day rollover and --mine.",
+  "stall": {
+    "minutes": 60,
+    "byWorkType": {
+      "docs": 10
+    }
+  },
+  "plans": [
+    {
+      "slug": "alpha",
+      "owner": "owner-a",
+      "items": [
+        {
+          "id": "w-healthy",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["healthy"]
+        },
+        {
+          "id": "w-slow",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["slow"]
+        },
+        {
+          "id": "w-stalled",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["stalled"]
+        },
+        {
+          "id": "w-failed",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["failed"]
+        },
+        {
+          "id": "w-interrupted",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["interrupted"]
+        },
+        {
+          "id": "w-cancelled",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["cancelled"]
+        },
+        {
+          "id": "w-quota",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["quota"]
+        },
+        {
+          "id": "w-finished",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["finished"]
+        },
+        {
+          "id": "w-waiting",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["waiting"]
+        },
+        {
+          "id": "w-building",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["building"]
+        },
+        {
+          "id": "w-unknown",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unknown-status"]
+        },
+        {
+          "id": "w-missing",
+          "state": "in progress",
+          "needs": false,
+          "threads": []
+        },
+        {
+          "id": "w-unlisted",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted"]
+        },
+        {
+          "id": "w-pair",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["failed", "finished", "failed"]
+        },
+        {
+          "id": "w-done",
+          "state": "done",
+          "needs": false,
+          "threads": ["finished"]
+        },
+        {
+          "id": "w-needs",
+          "state": "in progress",
+          "needs": true,
+          "threads": ["failed"]
+        },
+        {
+          "id": "w-review",
+          "state": "review",
+          "needs": false,
+          "threads": ["docs-worker"]
+        },
+        {
+          "id": "w-dup",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["failed"]
+        },
+        {
+          "id": "w-dup",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["failed"]
+        },
+        {
+          "id": "-bad",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["failed"]
+        }
+      ]
+    },
+    {
+      "slug": "beta",
+      "owner": null,
+      "items": [
+        {
+          "id": "b-1",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["failed"]
+        },
+        {
+          "id": "b-2",
+          "state": "in progress",
+          "needs": false,
+          "threads": []
+        }
+      ]
+    }
+  ],
+  "ticks": [
+    {
+      "now": "2026-11-20T21:00:00Z",
+      "threads": [
+        {
+          "id": "healthy",
+          "status": "running",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "unknown"
+        },
+        {
+          "id": "slow",
+          "status": "running",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "stalled",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "completed",
+          "pending_background_work": true
+        },
+        {
+          "id": "failed",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "interrupted",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "cancelled",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "cancelled"
+        },
+        {
+          "id": "quota",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "quota",
+          "reset_at": "2026-11-21T08:30:00Z"
+        },
+        {
+          "id": "finished",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "completed"
+        },
+        {
+          "id": "waiting",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "quota",
+          "wait_kind": "provider-reset"
+        },
+        {
+          "id": "building",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "unknown",
+          "wait_kind": "command",
+          "pending_background_work": true
+        },
+        {
+          "id": "unknown-status",
+          "status": "unknown",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "unknown"
+        },
+        {
+          "id": "docs-worker",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T20:45:00+00:00",
+          "last_run_outcome": "unknown",
+          "pending_background_work": true,
+          "work_type": "docs"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 1 cancelled, 3 failed, 2 finished-unreported, 3 healthy, 1 interrupted, 2 no-thread, 1 quota, 1 slow, 2 stalled, 2 unobserved",
+        "blocks": [
+          "stalled alpha/w-stalled",
+          "failed alpha/w-failed",
+          "interrupted alpha/w-interrupted",
+          "cancelled alpha/w-cancelled",
+          "quota alpha/w-quota",
+          "finished-unreported alpha/w-finished",
+          "no-thread alpha/w-missing",
+          "stalled alpha/w-review",
+          "failed beta/b-1",
+          "no-thread beta/b-2"
+        ],
+        "action": "route the listed blocks; provide verified observations for unknown-status, unlisted and rerun tick",
+        "days": {
+          "[\"owner-a\", \"stalled\"]": "2026-11-20",
+          "[\"owner-a\", \"failed\"]": "2026-11-20",
+          "[\"owner-a\", \"interrupted\"]": "2026-11-20",
+          "[\"owner-a\", \"cancelled\"]": "2026-11-20",
+          "[\"owner-a\", \"quota\"]": "2026-11-20",
+          "[\"owner-a\", \"finished\"]": "2026-11-20",
+          "[\"owner-a\", \"alpha\", \"w-missing\"]": "2026-11-20",
+          "[\"owner-a\", \"docs-worker\"]": "2026-11-20",
+          "[[\"beta\"], \"failed\"]": "2026-11-20",
+          "[[\"beta\"], \"beta\", \"b-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "alpha",
+            "item": "w-stalled",
+            "thread": "stalled",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "stall_minutes": 60
+          },
+          {
+            "plan": "alpha",
+            "item": "w-failed",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-interrupted",
+            "thread": "interrupted",
+            "owning_thread": "owner-a",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-cancelled",
+            "thread": "cancelled",
+            "owning_thread": "owner-a",
+            "classification": "cancelled",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-quota",
+            "thread": "quota",
+            "owning_thread": "owner-a",
+            "classification": "quota",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "reset_at": "2026-11-21T08:30:00+00:00"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-finished",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-missing",
+            "thread": null,
+            "owning_thread": "owner-a",
+            "classification": "no-thread"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-review",
+            "thread": "docs-worker",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T20:45:00+00:00",
+            "stall_minutes": 10
+          },
+          {
+            "plan": "beta",
+            "item": "b-1",
+            "thread": "failed",
+            "owning_thread": null,
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "beta",
+            "item": "b-2",
+            "thread": null,
+            "owning_thread": null,
+            "classification": "no-thread"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T21:05:00Z",
+      "python": {
+        "summary": "conversations: 1 cancelled, 3 failed, 2 finished-unreported, 3 healthy, 1 interrupted, 2 no-thread, 1 quota, 1 slow, 2 stalled, 2 unobserved",
+        "blocks": [],
+        "action": "provide verified observations for unknown-status, unlisted and rerun tick",
+        "days": {
+          "[\"owner-a\", \"stalled\"]": "2026-11-20",
+          "[\"owner-a\", \"failed\"]": "2026-11-20",
+          "[\"owner-a\", \"interrupted\"]": "2026-11-20",
+          "[\"owner-a\", \"cancelled\"]": "2026-11-20",
+          "[\"owner-a\", \"quota\"]": "2026-11-20",
+          "[\"owner-a\", \"finished\"]": "2026-11-20",
+          "[\"owner-a\", \"alpha\", \"w-missing\"]": "2026-11-20",
+          "[\"owner-a\", \"docs-worker\"]": "2026-11-20",
+          "[[\"beta\"], \"failed\"]": "2026-11-20",
+          "[[\"beta\"], \"beta\", \"b-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "alpha",
+            "item": "w-stalled",
+            "thread": "stalled",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "stall_minutes": 60
+          },
+          {
+            "plan": "alpha",
+            "item": "w-failed",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-interrupted",
+            "thread": "interrupted",
+            "owning_thread": "owner-a",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-cancelled",
+            "thread": "cancelled",
+            "owning_thread": "owner-a",
+            "classification": "cancelled",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-quota",
+            "thread": "quota",
+            "owning_thread": "owner-a",
+            "classification": "quota",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "reset_at": "2026-11-21T08:30:00+00:00"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-finished",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-missing",
+            "thread": null,
+            "owning_thread": "owner-a",
+            "classification": "no-thread"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-review",
+            "thread": "docs-worker",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T20:45:00+00:00",
+            "stall_minutes": 10
+          },
+          {
+            "plan": "beta",
+            "item": "b-1",
+            "thread": "failed",
+            "owning_thread": null,
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "beta",
+            "item": "b-2",
+            "thread": null,
+            "owning_thread": null,
+            "classification": "no-thread"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-21T00:05:00Z",
+      "mine": "owner-a",
+      "python": {
+        "summary": "conversations: 1 cancelled, 2 failed, 2 finished-unreported, 2 healthy, 1 interrupted, 1 no-thread, 1 quota, 2 slow, 2 stalled, 2 unobserved",
+        "blocks": [
+          "stalled alpha/w-stalled",
+          "failed alpha/w-failed",
+          "interrupted alpha/w-interrupted",
+          "cancelled alpha/w-cancelled",
+          "quota alpha/w-quota",
+          "finished-unreported alpha/w-finished",
+          "no-thread alpha/w-missing",
+          "stalled alpha/w-review"
+        ],
+        "action": "follow the listed recovery steps; provide verified observations for unknown-status, unlisted and rerun tick",
+        "days": {
+          "[\"owner-a\", \"stalled\"]": "2026-11-21",
+          "[\"owner-a\", \"failed\"]": "2026-11-21",
+          "[\"owner-a\", \"interrupted\"]": "2026-11-21",
+          "[\"owner-a\", \"cancelled\"]": "2026-11-21",
+          "[\"owner-a\", \"quota\"]": "2026-11-21",
+          "[\"owner-a\", \"finished\"]": "2026-11-21",
+          "[\"owner-a\", \"alpha\", \"w-missing\"]": "2026-11-21",
+          "[\"owner-a\", \"docs-worker\"]": "2026-11-21"
+        },
+        "alerts": [
+          {
+            "plan": "alpha",
+            "item": "w-stalled",
+            "thread": "stalled",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "stall_minutes": 60
+          },
+          {
+            "plan": "alpha",
+            "item": "w-failed",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-interrupted",
+            "thread": "interrupted",
+            "owning_thread": "owner-a",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-cancelled",
+            "thread": "cancelled",
+            "owning_thread": "owner-a",
+            "classification": "cancelled",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-quota",
+            "thread": "quota",
+            "owning_thread": "owner-a",
+            "classification": "quota",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "reset_at": "2026-11-21T08:30:00+00:00"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-finished",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-missing",
+            "thread": null,
+            "owning_thread": "owner-a",
+            "classification": "no-thread"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-review",
+            "thread": "docs-worker",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T20:45:00+00:00",
+            "stall_minutes": 10
+          },
+          {
+            "plan": "beta",
+            "item": "b-1",
+            "thread": "failed",
+            "owning_thread": null,
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "beta",
+            "item": "b-2",
+            "thread": null,
+            "owning_thread": null,
+            "classification": "no-thread"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-21T00:10:00Z",
+      "python": {
+        "summary": "conversations: 1 cancelled, 3 failed, 2 finished-unreported, 2 healthy, 1 interrupted, 2 no-thread, 1 quota, 2 slow, 2 stalled, 2 unobserved",
+        "blocks": ["failed beta/b-1", "no-thread beta/b-2"],
+        "action": "route the listed blocks; provide verified observations for unknown-status, unlisted and rerun tick",
+        "days": {
+          "[\"owner-a\", \"stalled\"]": "2026-11-21",
+          "[\"owner-a\", \"failed\"]": "2026-11-21",
+          "[\"owner-a\", \"interrupted\"]": "2026-11-21",
+          "[\"owner-a\", \"cancelled\"]": "2026-11-21",
+          "[\"owner-a\", \"quota\"]": "2026-11-21",
+          "[\"owner-a\", \"finished\"]": "2026-11-21",
+          "[\"owner-a\", \"alpha\", \"w-missing\"]": "2026-11-21",
+          "[\"owner-a\", \"docs-worker\"]": "2026-11-21",
+          "[[\"beta\"], \"failed\"]": "2026-11-21",
+          "[[\"beta\"], \"beta\", \"b-2\"]": "2026-11-21"
+        },
+        "alerts": [
+          {
+            "plan": "alpha",
+            "item": "w-stalled",
+            "thread": "stalled",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "stall_minutes": 60
+          },
+          {
+            "plan": "alpha",
+            "item": "w-failed",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-interrupted",
+            "thread": "interrupted",
+            "owning_thread": "owner-a",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-cancelled",
+            "thread": "cancelled",
+            "owning_thread": "owner-a",
+            "classification": "cancelled",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-quota",
+            "thread": "quota",
+            "owning_thread": "owner-a",
+            "classification": "quota",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "reset_at": "2026-11-21T08:30:00+00:00"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-finished",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-missing",
+            "thread": null,
+            "owning_thread": "owner-a",
+            "classification": "no-thread"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-review",
+            "thread": "docs-worker",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T20:45:00+00:00",
+            "stall_minutes": 10
+          },
+          {
+            "plan": "beta",
+            "item": "b-1",
+            "thread": "failed",
+            "owning_thread": null,
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "beta",
+            "item": "b-2",
+            "thread": null,
+            "owning_thread": null,
+            "classification": "no-thread"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-21T00:15:00Z",
+      "python": {
+        "summary": "conversations: 1 cancelled, 3 failed, 2 finished-unreported, 2 healthy, 1 interrupted, 2 no-thread, 1 quota, 2 slow, 2 stalled, 2 unobserved",
+        "blocks": [],
+        "action": "provide verified observations for unknown-status, unlisted and rerun tick",
+        "days": {
+          "[\"owner-a\", \"stalled\"]": "2026-11-21",
+          "[\"owner-a\", \"failed\"]": "2026-11-21",
+          "[\"owner-a\", \"interrupted\"]": "2026-11-21",
+          "[\"owner-a\", \"cancelled\"]": "2026-11-21",
+          "[\"owner-a\", \"quota\"]": "2026-11-21",
+          "[\"owner-a\", \"finished\"]": "2026-11-21",
+          "[\"owner-a\", \"alpha\", \"w-missing\"]": "2026-11-21",
+          "[\"owner-a\", \"docs-worker\"]": "2026-11-21",
+          "[[\"beta\"], \"failed\"]": "2026-11-21",
+          "[[\"beta\"], \"beta\", \"b-2\"]": "2026-11-21"
+        },
+        "alerts": [
+          {
+            "plan": "alpha",
+            "item": "w-stalled",
+            "thread": "stalled",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "stall_minutes": 60
+          },
+          {
+            "plan": "alpha",
+            "item": "w-failed",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-interrupted",
+            "thread": "interrupted",
+            "owning_thread": "owner-a",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-cancelled",
+            "thread": "cancelled",
+            "owning_thread": "owner-a",
+            "classification": "cancelled",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-quota",
+            "thread": "quota",
+            "owning_thread": "owner-a",
+            "classification": "quota",
+            "last_activity_at": "2026-11-20T19:59:00Z",
+            "reset_at": "2026-11-21T08:30:00+00:00"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-finished",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-missing",
+            "thread": null,
+            "owning_thread": "owner-a",
+            "classification": "no-thread"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "failed",
+            "owning_thread": "owner-a",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-pair",
+            "thread": "finished",
+            "owning_thread": "owner-a",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T20:55:00Z"
+          },
+          {
+            "plan": "alpha",
+            "item": "w-review",
+            "thread": "docs-worker",
+            "owning_thread": "owner-a",
+            "classification": "stalled",
+            "last_activity_at": "2026-11-20T20:45:00+00:00",
+            "stall_minutes": 10
+          },
+          {
+            "plan": "beta",
+            "item": "b-1",
+            "thread": "failed",
+            "owning_thread": null,
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "beta",
+            "item": "b-2",
+            "thread": null,
+            "owning_thread": null,
+            "classification": "no-thread"
+          }
+        ]
+      }
+    }
+  ]
+}

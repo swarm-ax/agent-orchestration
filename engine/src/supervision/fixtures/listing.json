@@ -1,0 +1,196 @@
+{
+  "description": "Open and partial listings, harness mismatch and listing harness fallback.",
+  "stall": {
+    "minutes": 60
+  },
+  "plans": [
+    {
+      "slug": "delta",
+      "owner": "owner-d",
+      "items": [
+        {
+          "id": "d-1",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["t3-gone"],
+          "thread_harnesses": {
+            "t3-gone": "t3"
+          }
+        },
+        {
+          "id": "d-2",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["t3-mismatch"],
+          "thread_harnesses": {
+            "t3-mismatch": "t3"
+          }
+        },
+        {
+          "id": "d-3",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["plain-gone"]
+        },
+        {
+          "id": "d-4",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["listed"],
+          "thread_harnesses": {
+            "listed": "t3"
+          }
+        }
+      ]
+    }
+  ],
+  "ticks": [
+    {
+      "now": "2026-11-20T21:00:00Z",
+      "listing": {
+        "coverage": "open",
+        "harness": "t3"
+      },
+      "threads": [
+        {
+          "id": "t3-mismatch",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed",
+          "harness": "claude"
+        },
+        {
+          "id": "listed",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 1 failed, 2 not open, 1 unobserved",
+        "blocks": ["not open delta/d-1", "not open delta/d-2", "failed delta/d-4"],
+        "action": "route the listed blocks; provide verified observations for plain-gone and rerun tick",
+        "days": {
+          "[\"not open\", \"delta\", \"d-1\"]": "2026-11-20",
+          "[\"not open\", \"delta\", \"d-2\"]": "2026-11-20",
+          "[\"owner-d\", \"listed\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "delta",
+            "item": "d-1",
+            "thread": "t3-gone",
+            "owning_thread": "owner-d",
+            "classification": "not open",
+            "harness": "t3"
+          },
+          {
+            "plan": "delta",
+            "item": "d-2",
+            "thread": "t3-mismatch",
+            "owning_thread": "owner-d",
+            "classification": "not open",
+            "harness": "t3"
+          },
+          {
+            "plan": "delta",
+            "item": "d-4",
+            "thread": "listed",
+            "owning_thread": "owner-d",
+            "classification": "failed",
+            "harness": "t3",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T21:05:00Z",
+      "listing": {
+        "coverage": "partial",
+        "harness": "t3"
+      },
+      "python": {
+        "summary": "conversations: 1 failed, 3 unobserved",
+        "blocks": [],
+        "action": "refresh the snapshot to include t3-gone, t3-mismatch, plain-gone and rerun tick",
+        "days": {
+          "[\"not open\", \"delta\", \"d-1\"]": "2026-11-20",
+          "[\"not open\", \"delta\", \"d-2\"]": "2026-11-20",
+          "[\"owner-d\", \"listed\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "delta",
+            "item": "d-4",
+            "thread": "listed",
+            "owning_thread": "owner-d",
+            "classification": "failed",
+            "harness": "t3",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T21:10:00Z",
+      "listing": {
+        "coverage": "partial",
+        "harness": "t3"
+      },
+      "threads": [
+        {
+          "id": "t3-gone",
+          "status": "running",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "unknown"
+        },
+        {
+          "id": "t3-mismatch",
+          "status": "running",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "unknown",
+          "harness": "t3"
+        },
+        {
+          "id": "plain-gone",
+          "status": "running",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "unknown"
+        },
+        {
+          "id": "listed",
+          "status": "running",
+          "last_activity_at": "2026-11-20T20:55:00Z",
+          "last_run_outcome": "unknown"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 4 healthy",
+        "blocks": [],
+        "action": "refresh the snapshot with the remaining open listing pages and rerun tick",
+        "days": {
+          "[\"not open\", \"delta\", \"d-1\"]": "2026-11-20",
+          "[\"not open\", \"delta\", \"d-2\"]": "2026-11-20",
+          "[\"owner-d\", \"listed\"]": "2026-11-20"
+        },
+        "alerts": []
+      }
+    },
+    {
+      "now": "2026-11-20T21:15:00Z",
+      "listing": {},
+      "python": {
+        "summary": "conversations: 4 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"not open\", \"delta\", \"d-1\"]": "2026-11-20",
+          "[\"not open\", \"delta\", \"d-2\"]": "2026-11-20",
+          "[\"owner-d\", \"listed\"]": "2026-11-20"
+        },
+        "alerts": []
+      }
+    }
+  ]
+}
