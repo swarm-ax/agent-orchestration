@@ -79,7 +79,11 @@ void test("timer install is a dry run without --apply and rejects unknown flags"
     assert.ok(dry.stdout.includes("+OnUnitInactiveSec=5min"), dry.stdout);
     assert.ok(dry.stdout.includes(`${entry}" "tick"`), dry.stdout);
     const tail = dry.stderr.trimEnd().split("\n");
-    assert.equal(tail[0], "changed: systemd timer");
+    assert.equal(
+      tail[0]?.startsWith("note: tick.sources is llm, so each tick only says so;"),
+      true,
+    );
+    assert.equal(tail[1], "changed: systemd timer");
     assert.equal(tail.at(-1), "action: rerun timer install with --apply to write and activate");
     assert.equal(existsSync(join(config, "systemd")), false);
     const usage = run(root, ["timer", "install", "--scheduler", "upstart"]);

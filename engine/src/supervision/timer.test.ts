@@ -136,6 +136,9 @@ void test("launchd writes one plist with the interval and bootstraps it", () => 
     const runner = fake(1);
     const plan = planTimer(options(home, "launchd", runner, { apply: true }));
     const plist = join(home, "Library", "LaunchAgents", "io.github.swarm-ax.ao-supervision.plist");
+    const text = readFileSync(plist, "utf8");
+    const comment = text.slice(text.indexOf("<!--") + 4, text.indexOf("-->"));
+    assert.equal(comment.includes("--"), false, "XML comments cannot hold a double hyphen");
     assert.equal(plan.status, "conflict", "bootstrap failing is reported");
     assert.ok(
       readFileSync(plist, "utf8").includes("<key>StartInterval</key><integer>300</integer>"),
