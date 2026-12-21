@@ -320,11 +320,11 @@ void test("review-pack lineage ignores diff.relative and measures base...head fr
   assert.ok(section);
   assert.equal(section.status, "inferred", JSON.stringify(section));
   assert.deepEqual(section.metrics?.prodFiles, ["src/engine.py"]);
-  assert.deepEqual(section.metrics?.allFiles, ["docs/guide.md", "src/engine.py"]);
+  assert.deepEqual(section.metrics.allFiles, ["docs/guide.md", "src/engine.py"]);
   const mergeBase = git("merge-base", moved, head);
   assert.equal(mergeBase, fork);
   assertMetricsParity(section, python(cwd, mergeBase, head, 0));
-  assert.notDeepEqual(python(cwd, moved, head, 0).metrics.prod_files, section.metrics?.prodFiles);
+  assert.notDeepEqual(python(cwd, moved, head, 0).metrics.prod_files, section.metrics.prodFiles);
 });
 
 void test("review-pack lineage refuses non-UTF-8 paths instead of merging their identities", (t) => {

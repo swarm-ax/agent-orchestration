@@ -72,7 +72,14 @@ function parityPair(value: string): readonly [string, string] {
   const sides = value.split(":").map(suffixes);
   const [left, right] = sides;
   const lower = (tokens: readonly string[]) => tokens.map((token) => token.toLowerCase());
-  if (sides.length !== 2 || !left || !right || lower(left).some((t) => lower(right).includes(t)))
+  // Check the raw value: trim() would drop a trailing newline or tab before validation.
+  if (
+    control.test(value) ||
+    sides.length !== 2 ||
+    !left ||
+    !right ||
+    lower(left).some((t) => lower(right).includes(t))
+  )
     throw new Error(
       `--parity-pairs expects LEFT:RIGHT suffix lists such as .py:.ts or .py:.mts,.ts, with distinct non-empty suffixes and no "/", spaces, or control characters${shown(value)}`,
     );
@@ -88,10 +95,7 @@ function concurrencyLayers(values: readonly string[]): Record<string, string[]> 
       .slice(equals + 1)
       .split(",")
       .map((keyword) => keyword.trim());
-    if (
-      !layerName.test(name) ||
-      keywords.some((keyword) => keyword === "" || control.test(keyword))
-    )
+    if (control.test(value) || !layerName.test(name) || keywords.some((keyword) => keyword === ""))
       throw new Error(
         `--concurrency-layers expects NAME=KEYWORD[,KEYWORD...] with a letter-first name of letters, digits, "_" or "-" and non-empty keywords without control characters${shown(value)}`,
       );

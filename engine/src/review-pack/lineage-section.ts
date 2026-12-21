@@ -93,16 +93,28 @@ function count(field: string): number {
 }
 
 /** Port of `collect_lineage_metrics` over the pack's own `base...head` range. */
-function collectMetrics(base: string, head: string): LineageMetrics {
+function collectMetrics(base: string, head: string): LineageMetrics | undefined {
   const range = `${base}...${head}`;
   const result = runGit(
     spawnExec,
-    ["--no-replace-objects", "diff", "--numstat", "-z", "--no-renames", range, "--"],
+    [
+      "--no-replace-objects",
+      "diff",
+      "--no-relative",
+      "--numstat",
+      "-z",
+      "--no-renames",
+      range,
+      "--",
+    ],
     { cwd: process.cwd(), env: process.env, timeoutMs: gitTimeoutMs },
   );
   if (result.code !== 0) throw new Error(`cannot compute lineage diff for ${range}`);
   const loc = new Map<string, number>();
-  for (const record of new TextDecoder().decode(result.stdoutBytes).split("\0")) {
+  const output = Buffer.from(result.stdoutBytes).toString("utf8");
+  // A non-UTF-8 path would decode to U+FFFD and merge distinct identities.
+  if (Buffer.compare(Buffer.from(output), result.stdoutBytes) !== 0) return undefined;
+  for (const record of output.split("\0")) {
     if (record === "") continue;
     const first = record.indexOf("\t");
     const second = first < 0 ? -1 : record.indexOf("\t", first + 1);
@@ -179,7 +191,7 @@ export function readLineage(
       `unset ${degraded[0]} to read the state store`,
     );
   if (request.stateDb === undefined) return unavailable("no state store", "pass --state-db PATH");
-  let metrics: LineageMetrics;
+  let metrics: LineageMetrics | undefined;
   try {
     metrics = collectMetrics(range.base, range.head);
   } catch (error) {
@@ -188,6 +200,11 @@ export function readLineage(
       "check that --base and --head exist in this repository",
     );
   }
+  if (metrics === undefined)
+    return unavailable(
+      `non-utf8 path in ${range.base}...${range.head}`,
+      "rename the path to valid UTF-8 or review without lineage",
+    );
   try {
     return infer(request, request.stateDb, metrics);
   } catch (error) {
@@ -204,8 +221,9 @@ export function formatLineage(section: LineageSection): string {
   const parent =
     section.parentPrRef === null
       ? ""
-      : ` (parent ${section.parentPrRef}, ${section.parentProdLoc})`;
-  const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${section.metrics.effectiveLoc} production LOC${parent}.`;
+      : ` (parent ${section.parentPrRef}, ${section.parentProdLoc} LOC)`;
+  const { prodLoc, effectiveLoc } = section.metrics;
+  const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${prodLoc} production LOC, ${effectiveLoc} effective LOC${parent}.`;
   if (section.convergence === null) return summary;
   const { action, reason } = section.convergence;
   return `${summary}\nLineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;
