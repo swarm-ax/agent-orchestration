@@ -27,14 +27,14 @@
   },
   "devDependencies": {
     "@oxlint/plugins": "1.97.0",
-    "@swarm-ax/swarmready": "0.7.1",
+    "@swarm-ax/swarmready": "0.8.0",
     "@types/node": "^26.6.12",
     "fast-check": "4.11.0",
     "knip": "6.56.0",
     "oxfmt": "0.82.0",
     "oxlint": "1.97.0",
     "scriptc": "0.5.2",
-    "tsrs": "7.1.0-rc.3"
+    "tsrs": "7.1.0-rc.4"
   },
   "devEngines": {
     "packageManager": {
