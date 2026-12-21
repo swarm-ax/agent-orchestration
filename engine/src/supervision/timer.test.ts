@@ -28,12 +28,18 @@ function fake(status = 0): Fake {
     run: (argv, input) => {
       state.calls.push(input === undefined ? { argv: [...argv] } : { argv: [...argv], input });
       if (argv[0] === "crontab" && argv[1] === "-l")
-        return state.crontab === null ? { status: 1, stdout: "" } : { status: 0, stdout: state.crontab };
+        return state.crontab === null
+          ? { status: 1, stdout: "" }
+          : { status: 0, stdout: state.crontab };
       if (argv[0] === "crontab" && argv[1] === "-") state.crontab = input ?? "";
       return { status, stdout: "" };
     },
   };
   return state;
+}
+
+function argvs(runner: Fake): string[][] {
+  return runner.calls.map((call) => call.argv);
 }
 
 function withHome(run: (home: string) => void): void {
@@ -69,7 +75,8 @@ function options(
   };
 }
 
-const SERVICE = (home: string) => join(home, ".config", "systemd", "user", "ao-supervision.service");
+const SERVICE = (home: string) =>
+  join(home, ".config", "systemd", "user", "ao-supervision.service");
 const TIMER = (home: string) => join(home, ".config", "systemd", "user", "ao-supervision.timer");
 
 void test("systemd: dry run prints the diff and commands, apply writes and enables, re-install is unchanged", () => {
@@ -77,18 +84,18 @@ void test("systemd: dry run prints the diff and commands, apply writes and enabl
     const runner = fake();
     const dry = planTimer(options(home, "systemd", runner));
     assert.equal(dry.status, "changed");
-    assert.ok(dry.diff.includes("+ExecStart=\"/opt/node\" \"/eng/src/supervision/entry.ts\" \"tick\""));
+    assert.ok(dry.diff.includes('+ExecStart="/opt/node" "/eng/src/supervision/entry.ts" "tick"'));
     assert.ok(dry.diff.includes("+OnUnitInactiveSec=5min"));
     assert.deepEqual(dry.commands, [
       ["systemctl", "--user", "daemon-reload"],
       ["systemctl", "--user", "enable", "--now", "ao-supervision.timer"],
     ]);
     assert.equal(existsSync(SERVICE(home)), false);
-    assert.deepEqual(runner.calls, []);
+    assert.equal(runner.calls.length, 0);
     const applied = planTimer(options(home, "systemd", runner, { apply: true }));
     assert.equal(applied.status, "changed");
     assert.ok(readFileSync(TIMER(home), "utf8").startsWith("# ao-supervision-timer: "));
-    assert.deepEqual(runner.calls.map((call) => call.argv), dry.commands);
+    assert.deepEqual(argvs(runner), dry.commands);
     const again = planTimer(options(home, "systemd", runner, { apply: true }));
     assert.deepEqual([again.status, again.diff, runner.calls.length], ["unchanged", "", 2]);
   });
@@ -101,9 +108,9 @@ void test("a unit without the marker is a conflict and is never overwritten", ()
     const runner = fake();
     const plan = planTimer(options(home, "systemd", runner, { apply: true }));
     assert.equal(plan.status, "conflict");
-    assert.ok(plan.reason?.includes("without the ao-supervision-timer marker"));
+    assert.equal(plan.reason?.includes("without the ao-supervision-timer marker"), true);
     assert.equal(readFileSync(SERVICE(home), "utf8"), "[Service]\nExecStart=/bin/true\n");
-    assert.deepEqual(runner.calls, []);
+    assert.equal(runner.calls.length, 0);
   });
 });
 
@@ -114,13 +121,10 @@ void test("systemd uninstall stops the timer, removes only marked files and relo
     runner.calls.length = 0;
     const plan = planTimer(options(home, "systemd", runner, { apply: true, action: "uninstall" }));
     assert.equal(plan.status, "changed");
-    assert.deepEqual(
-      runner.calls.map((call) => call.argv),
-      [
-        ["systemctl", "--user", "disable", "--now", "ao-supervision.timer"],
-        ["systemctl", "--user", "daemon-reload"],
-      ],
-    );
+    assert.deepEqual(argvs(runner), [
+      ["systemctl", "--user", "disable", "--now", "ao-supervision.timer"],
+      ["systemctl", "--user", "daemon-reload"],
+    ]);
     assert.deepEqual([existsSync(SERVICE(home)), existsSync(TIMER(home))], [false, false]);
     const none = planTimer(options(home, "systemd", runner, { action: "uninstall" }));
     assert.equal(none.status, "unchanged");
@@ -133,14 +137,13 @@ void test("launchd writes one plist with the interval and bootstraps it", () => 
     const plan = planTimer(options(home, "launchd", runner, { apply: true }));
     const plist = join(home, "Library", "LaunchAgents", "io.github.swarm-ax.ao-supervision.plist");
     assert.equal(plan.status, "conflict", "bootstrap failing is reported");
-    assert.ok(readFileSync(plist, "utf8").includes("<key>StartInterval</key><integer>300</integer>"));
-    assert.deepEqual(
-      runner.calls.map((call) => call.argv),
-      [
-        ["launchctl", "bootout", "gui/501/io.github.swarm-ax.ao-supervision"],
-        ["launchctl", "bootstrap", "gui/501", plist],
-      ],
+    assert.ok(
+      readFileSync(plist, "utf8").includes("<key>StartInterval</key><integer>300</integer>"),
     );
+    assert.deepEqual(argvs(runner), [
+      ["launchctl", "bootout", "gui/501/io.github.swarm-ax.ao-supervision"],
+      ["launchctl", "bootstrap", "gui/501", plist],
+    ]);
     const ok = fake();
     const again = planTimer(options(home, "launchd", ok, { apply: true, action: "uninstall" }));
     assert.equal(again.status, "changed");
@@ -154,10 +157,10 @@ void test("cron keeps other lines and replaces only the marked one", () => {
     runner.crontab = "0 3 * * * backup\n";
     const target = options(home, "cron", runner, { apply: true });
     assert.equal(planTimer(target).status, "changed");
-    const lines = (runner.crontab ?? "").trimEnd().split("\n");
+    const lines = String(runner.crontab).trimEnd().split("\n");
     assert.equal(lines[0], "0 3 * * * backup");
-    assert.ok(lines[1]?.startsWith("*/5 * * * * NODE_COMPILE_CACHE="));
-    assert.ok(lines[1]?.endsWith(" >/dev/null # ao-supervision-timer"));
+    assert.ok((lines[1] ?? "").startsWith("*/5 * * * * NODE_COMPILE_CACHE="));
+    assert.ok((lines[1] ?? "").endsWith(" >/dev/null # ao-supervision-timer"));
     assert.equal(planTimer(target).status, "unchanged");
     planTimer({ ...target, action: "uninstall" });
     assert.equal(runner.crontab, "0 3 * * * backup\n");
@@ -175,8 +178,10 @@ void test("AO_SUPERVISION=0 blocks install, writes nothing, and still lets unins
     assert.equal(plan.status, "disabled");
     assert.equal(plan.reason, "supervision disabled via AO_SUPERVISION=0");
     assert.equal(existsSync(TIMER(home)), false);
-    assert.deepEqual(runner.calls, []);
-    const removed = planTimer(options(home, "systemd", runner, { apply: true, env: off, action: "uninstall" }));
+    assert.equal(runner.calls.length, 0);
+    const removed = planTimer(
+      options(home, "systemd", runner, { apply: true, env: off, action: "uninstall" }),
+    );
     assert.equal(removed.status, "changed");
     assert.equal(existsSync(SERVICE(home)), false);
   });

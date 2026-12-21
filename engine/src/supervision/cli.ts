@@ -1,9 +1,11 @@
 // `node engine/src/supervision/entry.ts tick [--plans-dir DIR] [--snapshot FILE] [--assets FILE]
 // [--now ISO]`: one local tick. stdout carries one JSON envelope per line and stays empty on a
 // quiet tick; notes go to stderr. Exit 0 unless the inputs are unreadable (1) or misused (2).
+// `entry.ts timer ...` installs the per-user timer that runs it (see timer-cli.ts).
 import { homedir } from "node:os";
 
 import { runLocalTick, type TickOptions } from "./run.ts";
+import { runTimerCli } from "./timer-cli.ts";
 
 const USAGE = "usage: tick [--plans-dir DIR] [--snapshot FILE] [--assets FILE] [--now ISO]\n";
 const FLAGS = {
@@ -28,6 +30,7 @@ function parse(argv: readonly string[], env: Env): TickOptions | undefined {
 }
 
 export function runSupervisionCli(argv: readonly string[], env: Env): number {
+  if (argv[0] === "timer") return runTimerCli(argv.slice(1), env);
   const options = parse(argv, env);
   if (options === undefined) {
     process.stderr.write(USAGE);

@@ -152,6 +152,9 @@ def _check_runtime(core, assets):
     sources = core._preference(assets, "tick.sources", "llm")
     if sources not in (None, "llm", "local", "auto") and not (type(sources) is list and sources and all(s in ("llm", "local") for s in sources)):
         errors.append("set preferences.tick.sources to llm, local, auto, or a list of llm and local")
+    timer = core._preference(assets, "tick.timer_minutes")
+    if timer is not None and (type(timer) is not int or not 2 <= timer <= 60):
+        errors.append("set preferences.tick.timer_minutes to an integer from 2 to 60")
     capacity = core._preference(assets, "daemon.event_capacity", 4096)
     if type(capacity) is not int or not 1 <= capacity <= 65536:
         errors.append("set preferences.daemon.event_capacity to an integer from 1 to 65536")
