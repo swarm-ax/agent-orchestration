@@ -7,6 +7,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -70,14 +71,51 @@ function used(path: string, month: string): number {
   }
 }
 
-export function reserve(path: string, trials: number, cap: number, now = new Date()): number {
+const staleLockMs = 30_000;
+
+function locked<T>(path: string, patienceMs: number, work: () => T): T {
+  mkdirSync(dirname(path), { recursive: true });
+  const lock = `${path}.lock`;
+  const deadline = Date.now() + patienceMs;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
+      if (age > staleLockMs) rmSync(lock, { recursive: true, force: true });
+      else if (Date.now() >= deadline)
+        throw new Error(
+          `action: another eval run holds ${lock}; wait for it, or delete that directory if no run is active`,
+        );
+      else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { recursive: true, force: true });
+  }
+}
+
+export function reserve(
+  path: string,
+  trials: number,
+  cap: number,
+  now = new Date(),
+  patienceMs = 5000,
+): number {
+  return locked(path, patienceMs, () => commit(path, trials, cap, now));
+}
+
+function commit(path: string, trials: number, cap: number, now: Date): number {
   const month = now.toISOString().slice(0, 7);
   const before = used(path, month);
   if (cap === 0 || before + trials > cap)
     throw new Error(
       `action: ${before} of ${cap} trials are used for ${month}; lower --k or the scenario set, or raise AO_EVALS_MONTHLY_TRIALS`,
     );
-  mkdirSync(dirname(path), { recursive: true });
   const staged = `${path}.${randomUUID()}.tmp`;
   const handle = openSync(staged, "wx");
   try {

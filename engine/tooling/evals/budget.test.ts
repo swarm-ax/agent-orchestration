@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -75,4 +82,15 @@ await test("a stored month that is not YYYY-MM is a corrupt file, not a new mont
     writeFileSync(path, JSON.stringify({ month, used: 10 }));
     assert.throws(() => reserve(path, 1, 10, new Date("2026-12-05T00:00:00Z")), action);
   }
+});
+
+await test("a held lock makes a reservation wait and then fail with the next action, and a stale lock is cleared", () => {
+  const dir = mkdtempSync(join(tmpdir(), "evals-lock-"));
+  const path = join(dir, "budget.json");
+  mkdirSync(`${path}.lock`);
+  assert.throws(() => reserve(path, 1, 10, new Date("2026-06-15T00:00:00Z"), 100), action);
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(`${path}.lock`, old, old);
+  assert.equal(reserve(path, 1, 10, new Date("2026-06-15T00:00:00Z"), 100), 1);
+  assert.equal(existsSync(`${path}.lock`), false);
 });

@@ -83,14 +83,25 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         output += chunk;
       });
       const drained = child.stdout === null ? Promise.resolve() : once(child.stdout, "close");
-      const state = { timedOut: false };
+      const state = { timedOut: false, interrupted: false };
       const timer = setTimeout(() => {
         state.timedOut = true;
         child.cancel("SIGKILL");
       }, timeoutMs);
-      const exit = await child.done;
+      const interrupt = () => {
+        state.interrupted = true;
+        child.cancel("SIGKILL");
+      };
+      process.once("SIGINT", interrupt);
+      process.once("SIGTERM", interrupt);
+      const exit = await child.done.finally(() => {
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", interrupt);
+      });
       await drained;
       clearTimeout(timer);
+      if (state.interrupted)
+        throw new Error("action: the run was interrupted and its agent command stopped; rerun it");
       if (state.timedOut)
         throw new Error(
           "action: the agent command timed out; raise --timeout-ms or check the adapter",
