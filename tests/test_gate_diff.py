@@ -308,7 +308,7 @@ class GateDiff(unittest.TestCase):
             rule = root / gates.SKILL / "scripts/orch_review_receipts.py"
             original = rule.read_text()
             self.assertEqual(original.count("if status == 1:"), 1)
-            rule.write_text(original.replace("if status == 1:", "if status in (0, 1):"))
+            rule.write_text(original.replace("if status == 1:", "if status == 0:\n        return None\n    if status == 1:"))
             git(root, env, "commit", "-qam", "accept empty delta")
             lines = []
             with patch.object(gates.behaviour, "call_orch", run_cli):

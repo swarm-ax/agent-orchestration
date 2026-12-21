@@ -312,6 +312,196 @@ def _delta_diff_status(core, repo_dir, start, end):
                      "--ignore-submodules=none", start, end, "--")[0]
 
 
+def _blob_bytes(repo_dir, oid):
+    if set(oid) == {ord("0")}:
+        return b""
+    try:
+        res = subprocess.run(
+            ["git", "--no-replace-objects", "cat-file", "blob", oid.decode("ascii")],
+            cwd=repo_dir, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        return None
+    return res.stdout if res.returncode == 0 else None
+
+
+def _decoded_norm(data, encoding="utf-8"):
+    try:
+        return "".join(data.decode(encoding).split())
+    except UnicodeDecodeError:
+        return None
+
+
+def _blobs_match_non_substantive(old_data, new_data):
+    if b"\x00" in old_data or b"\x00" in new_data:
+        return False
+    old_u, new_u = _decoded_norm(old_data), _decoded_norm(new_data)
+    if old_u is not None and new_u is not None:
+        return old_u == new_u
+    old_l, new_l = _decoded_norm(old_data, "latin-1"), _decoded_norm(new_data, "latin-1")
+    return old_l == new_l or (old_l if old_u is None else old_u) == (new_l if new_u is None else new_u)
+
+
+def _substantive_changed_paths(core, repo_dir, start, end, *, candidates=None):
+    if candidates is not None and not candidates:
+        return frozenset()
+    if not repo_dir or not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (start, end)):
+        return None
+    if start == end:
+        return frozenset()
+    try:
+        res = subprocess.run(
+            ["git", "--no-replace-objects", "diff", "--raw", "-z", "--no-renames", "--no-abbrev",
+             "--no-ext-diff", "--ignore-submodules=none", start, end, "--"],
+            cwd=repo_dir, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    if not res.stdout:
+        return frozenset()
+    tokens = iter(res.stdout.rstrip(b"\x00").split(b"\x00"))
+    substantive = set()
+    for header, path in zip(tokens, tokens):
+        if candidates is not None and path not in candidates:
+            continue
+        parts = header[1:].split()
+        if len(parts) < 5:
+            return None
+        old_mode, new_mode, old_oid, new_oid = parts[:4]
+        if old_oid == new_oid:
+            continue
+        if old_mode in (b"160000", b"120000") or new_mode in (b"160000", b"120000"):
+            substantive.add(path)
+            continue
+        old_data = _blob_bytes(repo_dir, old_oid)
+        new_data = _blob_bytes(repo_dir, new_oid)
+        if old_data is None or new_data is None:
+            return None
+        if not _blobs_match_non_substantive(old_data, new_data):
+            substantive.add(path)
+    return frozenset(substantive)
+
+
+def _ancestry_merges(core, repo_dir, start, end):
+    if not repo_dir or not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (start, end)):
+        return None
+    if start == end:
+        return ()
+    rc, output = core._git(
+        repo_dir, "--no-replace-objects", "rev-list", "--ancestry-path", "--parents", "--topo-order", "--reverse",
+        f"{start}..{end}",
+    )
+    if rc:
+        return None
+    if not output:
+        return ()
+    entries = [line.split() for line in output.splitlines()]
+    lineage = {start, *(entry[0] for entry in entries)}
+    return tuple(
+        (sha, tuple(parents), any(parent not in lineage for parent in parents))
+        for sha, *parents in entries
+        if len(parents) > 1
+    )
+
+
+def _merge_is_reviewed(core, merge_sha, parents, verified, options, *, external=True, base=None, head=None):
+    if external:
+        if len(parents) != 2:
+            return False
+        merge_review = core._sibling_module("orch_merge_review")
+        return any(
+            prior.get("head") == merge_sha and prior.get("base") == parents[1]
+            and merge_review._merge_evidence_ok(core, prior, options, prior.get("_cap_round", 1))
+            for prior in verified
+        )
+    if merge_sha != head or not base:
+        return False
+    return any(
+        prior.get("base") == base and prior.get("head") == merge_sha
+        and not prior.get("delta_from") and not core._has_range_diff(prior)
+        and prior.get("dirty") is False and not prior.get("_implementer_run")
+        and "unexecuted" not in prior and core._review_row_shape(prior)
+        and prior.get("result") == "clean"
+        for prior in verified
+    )
+
+
+def _delta_resolution_issue(core, repo_dir, row, target, verified, options, *, delta_commits=None):
+    base, head, delta = row.get("base"), row.get("head"), row.get("delta_from")
+    t_base, t_head = target.get("base"), target.get("head")
+    if not repo_dir or not all(
+        isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (base, head, delta, t_base, t_head)
+    ):
+        return None
+    merges = _ancestry_merges(core, repo_dir, t_head, head)
+    if merges is None:
+        return f"cannot verify merge history for {t_head}..{head}"
+    if not merges:
+        return None
+    if delta_commits is None:
+        try:
+            delta_commits = _delta_commits(core, repo_dir, delta, head)
+        except ValueError:
+            return f"cannot read delta {delta}..{head}"
+    encloses_target = t_head in delta_commits
+    unreviewed = [
+        sha for sha, parents, external in merges
+        if sha in delta_commits and (external or not encloses_target)
+        and not _merge_is_reviewed(
+            core, sha, parents, verified, options, external=external, base=base, head=head,
+        )
+    ]
+    if unreviewed:
+        return f"delta {delta}..{head} spans unreviewed merge {unreviewed[-1]}"
+    pre_delta_merges = [sha for sha, _, _ in merges if sha not in delta_commits]
+    if not pre_delta_merges:
+        return None
+    target_paths = _changed_paths(core, repo_dir, t_base, t_head)
+    if target_paths is None:
+        return f"cannot read changed paths for {t_base}..{t_head}"
+    if not target_paths:
+        return f"delta {delta}..{head} lacks substantive evidence for pre-merge finding"
+    remaining = target_paths
+    for start in dict.fromkeys((delta, *pre_delta_merges, t_head)):
+        substantive = _substantive_changed_paths(core, repo_dir, start, head, candidates=remaining)
+        if substantive is None:
+            return f"cannot read substantive changes for {start}..{head}"
+        remaining = remaining & substantive
+        if not remaining:
+            return f"delta {delta}..{head} does not substantively cover pre-merge finding"
+    return None
+
+
+def _delta_resolution_issues(core, repo_dir, row, blocking, verified, options):
+    try:
+        delta_commits = _delta_commits(core, repo_dir, row["delta_from"], row["head"])
+    except ValueError:
+        delta_commits = None
+    return [
+        (target, issue) for target in blocking
+        if (issue := _delta_resolution_issue(
+            core, repo_dir, row, target, verified, options, delta_commits=delta_commits,
+        ))
+    ]
+
+
+def _filter_delta_resolutions(core, repo_dir, row, earlier, checked, options):
+    resolves = row["resolves"]
+    if not resolves:
+        return resolves
+    blocks_landing = core._sibling_module("orch_review_policy").blocks_landing
+    blocking = {target_run for target_run in resolves if blocks_landing(core, *earlier[target_run], options)}
+    if not blocking:
+        return resolves
+    if _delta_diff_status(core, repo_dir, row["delta_from"], row["head"]) != 1:
+        return [target_run for target_run in resolves if target_run not in blocking]
+    issues = _delta_resolution_issues(core, repo_dir, row, [earlier[run][0] for run in blocking], checked, options)
+    rejected = {core._runs.key(target["run_id"]) for target, _ in issues}
+    return [run for run in resolves if core._runs.key(run) not in rejected] if rejected else resolves
+
+
 def _same_tree_successor(core, repo_dir, start, end):
     return start == end or (
         core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", start, end)[0] == 0
@@ -594,7 +784,13 @@ def _needs_pending_delta(evidence, eligible, pending):
         return True
     n, row, runs = pending
     if runs and all(evidence.core._runs.key(prior.get("run_id")) in runs for _, prior in eligible):
-        return _delta_diff_status(evidence.core, evidence.repo_dir, row["delta_from"], row["head"]) == 0
+        if _delta_diff_status(evidence.core, evidence.repo_dir, row["delta_from"], row["head"]) == 0:
+            return True
+        verified = [prior for _, prior in evidence.verified]
+        return any(
+            _delta_resolution_issue(evidence.core, evidence.repo_dir, row, prior, verified, evidence.options)
+            for _, prior in eligible
+        )
     # Keep the fix command for a qualifying wider review when a same-head fix cannot qualify.
     return (evidence.qualifies_fix is not None
             and all(prior.get("delta_from") and prior.get("resolves") and not evidence.qualifies(m, prior)
