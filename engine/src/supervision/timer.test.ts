@@ -2,7 +2,15 @@
 // units, uninstall, the kill switch, value quoting and refusals, for systemd, launchd and cron.
 // Scheduler commands are recorded, never run.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -297,7 +305,7 @@ void test("a control character in any interpolated value is refused before anyth
       const base = options(home, scheduler, runner, { apply: true });
       const plan = planTimer({ ...base, target: { ...base.target, ...value } });
       assert.equal(plan.status, "conflict", name);
-      assert.ok(plan.reason?.startsWith(`${name} holds `), plan.reason ?? "");
+      assert.equal(plan.reason?.startsWith(`${name} holds `), true, plan.reason ?? "");
       assert.equal(runner.calls.length, 0, name);
       assert.equal(runner.crontab, "0 3 * * * backup\n");
       assert.equal(existsSync(join(home, ".config")) || existsSync(join(home, "Library")), false);
@@ -336,7 +344,8 @@ void test("% and $ reach systemd, launchd and cron as literal path characters", 
 });
 
 void test("install refuses a transient checkout or root unless the override flag is passed", () => {
-  withHome((root) => {
+  withHome((home) => {
+    const root = realpathSync(home);
     const tmp = join(root, "tmp");
     const worktree = join(root, "wt");
     const clone = join(root, "clone");
