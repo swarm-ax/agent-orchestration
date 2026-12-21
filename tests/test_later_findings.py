@@ -14,8 +14,8 @@ class LaterFindings(ReceiptFixture, unittest.TestCase):
         self.parent = self.head
         self.advance("Follow-up")
 
-    def finding(self, kind="security", run="late", **kwargs):
-        flags = ("--finding-class", kind) if kind else ()
+    def finding(self, kind="security", run="late", dirty=False, **kwargs):
+        flags = (*(( "--finding-class", kind) if kind else ()), *(("--dirty",) if dirty else ()))
         self.record(run, self.parent, *flags, result="findings", **kwargs)
 
     def test_later_finding_requires_resolution(self):
@@ -83,6 +83,78 @@ class LaterFindings(ReceiptFixture, unittest.TestCase):
         other = self.git("rev-parse", "HEAD")
         self.record("other", other, "--finding-class", "security", result="findings")
         self.git("checkout", "-q", "--detach", self.head)
+        self.assertIn("action: land now", self.land(risk="low"))
+
+    def test_later_dirty_finding_holds_and_converges(self):
+        self.record("first", self.head)
+        self.finding(dirty=True)
+        held = self.land(risk="low", rc=3)
+        self.assertIn(f"review findings: late on {self.base}..{self.parent}", held)
+        self.assertIn("review the committed range", held)
+        self.assertIn(f"--base {self.base} --head {self.head}", held)
+        self.assertNotIn("--resolves late", held)
+        self.assertNotIn("action: land now", held)
+        planned = self.land("--plan", risk="low", rc=0)
+        self.assertIn(f"1. orch.py review-round --repo-dir {self.checkout}", planned)
+        self.assertIn(f"--base {self.base} --head {self.head}", planned)
+        self.record("second", self.head)
+        self.assertIn("action: land now", self.land(risk="low"))
+
+    def test_later_dirty_nonblocking_finding_does_not_hold(self):
+        for kind in ("follow-up", "accepted-risk"):
+            with self.subTest(kind=kind):
+                self.ref = f"EX-dirty-{kind}"
+                self.scope()
+                self.record(f"first-{kind}", self.head)
+                self.finding(kind, run=f"late-{kind}", dirty=True)
+                self.assertIn("action: land now", self.land(risk="low"))
+
+    def _review_row(self, run_id):
+        import json
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        return [r for r in rows if r.get("event") == "review-round" and r.get("run_id") == run_id][-1]
+
+    def test_later_dirty_finding_with_manifest_holds_and_converges(self):
+        self.record("first", self.head)
+        self.git("checkout", "-q", "--detach", self.parent)
+        (self.checkout / "index.txt").write_text("uncommitted finding\n", encoding="utf-8")
+        self.finding()
+        row = self._review_row("late")
+        self.assertTrue(row["dirty"])
+        self.assertIn("candidate_manifest_sha256", row)
+        self.git("restore", "index.txt")
+        self.git("checkout", "-q", "--detach", self.head)
+        held = self.land(risk="low", rc=3)
+        self.assertIn(f"review findings: late on {self.base}..{self.parent}", held)
+        self.assertIn(f"--base {self.base} --head {self.head}", held)
+        self.assertNotIn("--resolves late", held)
+        self.record("second", self.head)
+        self.assertIn("action: land now", self.land(risk="low"))
+
+    def test_later_dirty_nonblocking_finding_with_manifest_does_not_hold(self):
+        self.record("first", self.head)
+        self.git("checkout", "-q", "--detach", self.parent)
+        (self.checkout / "index.txt").write_text("uncommitted followup\n", encoding="utf-8")
+        self.finding("follow-up")
+        row = self._review_row("late")
+        self.assertTrue(row["dirty"])
+        self.assertIn("candidate_manifest_sha256", row)
+        self.git("restore", "index.txt")
+        self.git("checkout", "-q", "--detach", self.head)
+        self.assertIn("action: land now", self.land(risk="low"))
+
+    def test_dirty_clean_review_cannot_clear_later_dirty_finding(self):
+        self.review_limit(6)
+        self.record("first", self.head)
+        self.finding(dirty=True)
+        self.record("dirty-clean-parent", self.parent, "--dirty")
+        held = self.land(risk="low", rc=3)
+        self.assertIn(f"review findings: late on {self.base}..{self.parent}", held)
+        self.assertIn("dirty tree", held)
+        self.record("dirty-clean", self.head, "--dirty")
+        held = self.land(risk="low", rc=3)
+        self.assertIn("dirty tree", held)
+        self.record("committed-clean", self.head)
         self.assertIn("action: land now", self.land(risk="low"))
 
 

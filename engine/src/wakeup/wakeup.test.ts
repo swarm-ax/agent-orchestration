@@ -233,6 +233,7 @@ const cleanInput = {
   blockingFindings: 0,
   followUpFindings: 0,
   ciGreen: true,
+  crossFamilyVerified: true,
   policyAuthorized: true,
   hasHold: false,
   hasPause: false,
@@ -253,12 +254,168 @@ void test("clean landing is off by default and executes the specified steps when
   });
 });
 
+void test("clean landing allows non-negative integer follow-up findings", () => {
+  const { summary: _summary, ...input } = cleanInput;
+  const decision = evaluateCleanLand({ ...input, followUpFindings: 2 });
+  assert.deepEqual(decision, {
+    action: "execute",
+    steps: ["review-round", "land-check", "complete", "item-update", "retire"],
+    digest: "clean-land #123 — Clean review (2 follow-ups) and CI eligible",
+  });
+  for (const bad of [-1, Number.NaN, 1.5, "1" as never, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.deepEqual(evaluateCleanLand({ ...cleanInput, followUpFindings: bad }), {
+      action: "wake",
+      reasons: ["followUpFindings must be a non-negative integer"],
+    });
+  }
+  const { followUpFindings: _missing, ...withoutFollowUps } = cleanInput;
+  assert.deepEqual(evaluateCleanLand(withoutFollowUps), {
+    action: "wake",
+    reasons: ["followUpFindings must be a non-negative integer"],
+  });
+});
+
+void test("clean landing allows pending CI only in in-queue mode without failures", () => {
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: false,
+      ciState: "pending",
+    }),
+    {
+      action: "execute",
+      steps: ["review-round", "land-check", "complete", "item-update", "retire"],
+      digest: "clean-land #123 — Ready to land",
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: false,
+    }),
+    {
+      action: "wake",
+      reasons: ["ci must be green or pending in merge queue"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: true,
+    }),
+    {
+      action: "wake",
+      reasons: ["ci must be green or pending in merge queue"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: true,
+      ciState: "pending",
+    }),
+    {
+      action: "execute",
+      steps: ["review-round", "land-check", "complete", "item-update", "retire"],
+      digest: "clean-land #123 — Ready to land",
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      ciGreen: false,
+      ciState: "green",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState contradicts ciGreen"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciState: "failing",
+    }),
+    {
+      action: "wake",
+      reasons: ["ci must not be failing"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "before-enqueue",
+      ciGreen: false,
+      ciState: "pending",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciGreen must be true"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      ciGreen: false,
+      ciState: "pending",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciGreen must be true"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "in-queue",
+      ciGreen: false,
+      ciState: "green",
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState contradicts ciGreen"],
+    },
+  );
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      ciState: "unknown" as never,
+    }),
+    {
+      action: "wake",
+      reasons: ["ciState must be green, pending, or failing"],
+    },
+  );
+  const { summary: _summary, ciGreen: _ciGreen, ...greenByCiState } = cleanInput;
+  assert.deepEqual(evaluateCleanLand({ ...greenByCiState, ciState: "green" }), {
+    action: "execute",
+    steps: ["review-round", "land-check", "complete", "item-update", "retire"],
+    digest: "clean-land #123 — Clean review and green CI",
+  });
+  assert.deepEqual(
+    evaluateCleanLand({
+      ...cleanInput,
+      mergeQueueMode: "unknown" as "before-enqueue",
+    }),
+    {
+      action: "wake",
+      reasons: ["mergeQueueMode must be before-enqueue or in-queue"],
+    },
+  );
+});
+
 const failingConditions = [
   ["mode", "off", "mode must be on"],
   ["verdict", "changes requested", "verdict must be clean"],
   ["blockingFindings", 1, "blockingFindings must be zero"],
-  ["followUpFindings", 1, "followUpFindings must be zero"],
+  ["followUpFindings", -1, "followUpFindings must be a non-negative integer"],
   ["ciGreen", false, "ciGreen must be true"],
+  ["crossFamilyVerified", false, "crossFamilyVerified must be true"],
   ["policyAuthorized", false, "policyAuthorized must be true"],
   ["hasHold", true, "hasHold must be false"],
   ["hasPause", true, "hasPause must be false"],

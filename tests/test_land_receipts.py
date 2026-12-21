@@ -26,18 +26,13 @@ class ForgePolicyScope(unittest.TestCase):
         self.assertEqual(ref_key.call_args_list, [mock.call(legacy_ref), mock.call(item.ref)])
 
 
-class ReceiptFixture(TargetFixture):
+class ReceiptFixture(TargetFixture, unittest.TestCase):
     cli_runner = run_module_smoke
+    ref = "EX-7"
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
-        self.env = behaviour.fixture_env(self.root)
-        (self.root / "checkout").mkdir()
-        self.checkout = self.root / "checkout"
-        self.policy = self.checkout / ".agents/orchestration.md"
-        self.policy.parent.mkdir()
+        self._init_workspace(Path(self.enterContext(tempfile.TemporaryDirectory())))
+        self.policy.parent.mkdir(parents=True)
         self.policy.write_text(
             '- Repo-name: example\n- High risk: index.txt\n'
             '- Review-options: {"cross_family_high_risk": true}\n'
@@ -45,10 +40,15 @@ class ReceiptFixture(TargetFixture):
         )
         self.base, self.head = behaviour.fixture_checkout(self.checkout, self.env)
         behaviour.fixture_target(self.checkout, self.env, self.base)
-        self.ledger = self.root / "ledger.jsonl"
-        self.catalog = INPUTS / "catalog.yaml"
         self.range = ["--base", self.base, "--head", self.head]
-        self.ref = "EX-7"
+
+    def _init_workspace(self, root):
+        self.root = root
+        self.env = behaviour.fixture_env(root)
+        self.checkout = root / "checkout"
+        self.policy = self.checkout / ".agents/orchestration.md"
+        self.ledger = root / "ledger.jsonl"
+        self.catalog = INPUTS / "catalog.yaml"
 
     def review_limit(self, maximum):
         Path(self.env["AGENT_ORCHESTRATION_ASSETS"]).write_text(

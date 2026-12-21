@@ -47,6 +47,9 @@ Use the child's [Wait entry](harnesses.md#harness-matrix) or one blocking comman
 
 ## Milestones and handback
 
+**PR-Owner**: An implementation worker owns its PR ephemerally until the PR lands under the brief's LANDING policy or the coordinator verifies the [handback](escalation.md#receipt-format), resolving actionable blockers and reporting only milestone transitions.
+Follow [Waiting](#waiting) instead of polling CI in model turns, and end with a concrete next command or decision instead of open-ended menus for the coordinator or owner.
+
 For a worker on a non-notifying surface, use `--parent THREAD` to override the conversation ID inferred from the caller's harness. If the harness exposes no ID, supply it explicitly. For a hand-written brief, put the ID in `COORDINATOR:`. Have the child use the harness continuation tool at PR opening, landing or ejection, blockage, and completion. Peer handoffs ping only the next actor; keep coordinator pings for PR opening/readiness, landings, blockers, escalations, and owner decisions.
 
 Start the report with `STATUS: DONE|BLOCKED|INCOMPLETE|ESCALATE`. Include changes, verification evidence, PR or commit, and `## Obstacles / not verified`. End with the fenced [handback receipt](escalation.md#receipt-format). On `ESCALATE`, stop and report ASSESSMENT (rubric rescore), Goal, Findings, and Attempts. Follow [escalation](escalation.md) for the coordinator's response. File out-of-scope findings separately and link them from the PR.
