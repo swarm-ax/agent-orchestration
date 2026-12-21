@@ -52,6 +52,9 @@ export interface ConvergenceInput {
   lineageV3Monolith?: boolean;
   surgicalSlotsRemaining: number;
   patchProdLoc?: number;
+  surgicalMaxProdLoc?: number;
+  surgicalMaxHardBlocking?: number;
+  divergenceRoundLimit?: number;
 }
 
 export interface ConvergenceDecision {
@@ -166,17 +169,34 @@ export function transitionReviewBudget(
   return { ok: true, next };
 }
 
+function assertIntMin(
+  value: number | undefined,
+  fallback: number,
+  min: number,
+  name: string,
+): number {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < min) {
+    throw new RangeError(`${name} must be an integer >= ${min}`);
+  }
+  return value;
+}
+
 function hasValidPatchProdLoc(patchProdLoc: number | undefined): patchProdLoc is number {
   return typeof patchProdLoc === "number" && Number.isFinite(patchProdLoc) && patchProdLoc >= 0;
 }
 
-function isSurgicalEligible(input: ConvergenceInput): boolean {
+function isSurgicalEligible(
+  input: ConvergenceInput,
+  maxHardBlocking: number,
+  maxProdLoc: number,
+): boolean {
   if (!hasValidPatchProdLoc(input.patchProdLoc)) return false;
   return (
-    input.hardBlocking <= SURGICAL_MAX_HARD_BLOCKING &&
+    input.hardBlocking <= maxHardBlocking &&
     !input.designGap &&
     input.surgicalSlotsRemaining >= 1 &&
-    input.patchProdLoc <= SURGICAL_MAX_PROD_LOC
+    input.patchProdLoc <= maxProdLoc
   );
 }
 
@@ -266,6 +286,34 @@ function evaluateSurgicalBoundFindings(input: ConvergenceInput): ConvergenceDeci
 }
 
 export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecision {
+  const maxHardBlocking = assertIntMin(
+    input.surgicalMaxHardBlocking,
+    SURGICAL_MAX_HARD_BLOCKING,
+    0,
+    "surgicalMaxHardBlocking",
+  );
+  const maxProdLoc = assertIntMin(
+    input.surgicalMaxProdLoc,
+    SURGICAL_MAX_PROD_LOC,
+    0,
+    "surgicalMaxProdLoc",
+  );
+  const divergenceLimit = assertIntMin(
+    input.divergenceRoundLimit,
+    DIVERGENCE_ROUND_LIMIT,
+    1,
+    "divergenceRoundLimit",
+  );
+  if (input.state === "landed_review" && input.ciHygieneOnly === true) {
+    return decide(
+      input.state,
+      "post_land_ci_delta",
+      "final-pending",
+      0,
+      false,
+      "Post-land CI hygiene delta requires focused delta verification.",
+    );
+  }
   if (input.ciHygieneOnly === true) {
     return decide(
       input.state,
@@ -287,14 +335,18 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
     );
   }
   if (input.verdict === "clean") return evaluateClean(input);
-  if (input.state === "surgical_bound") return evaluateSurgicalBoundFindings(input);
+  if (
+    input.state === "surgical_bound" ||
+    (input.state === "final_pending" &&
+      (input.hardBlocking > 0 || input.designGap || input.structuralRegression === true))
+  ) {
+    return evaluateSurgicalBoundFindings(input);
+  }
 
   const divergingStreak =
     input.newBlocking >= input.resolvedBlocking ? input.consecutiveDivergingRounds + 1 : 0;
   const isDiverging =
-    input.designGap ||
-    input.structuralRegression === true ||
-    divergingStreak >= DIVERGENCE_ROUND_LIMIT;
+    input.designGap || input.structuralRegression === true || divergingStreak >= divergenceLimit;
   const atCap = input.round >= input.maxRounds;
 
   if (isDiverging) {
@@ -308,7 +360,7 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
     );
   }
   if (atCap) {
-    if (isSurgicalEligible(input)) {
+    if (isSurgicalEligible(input, maxHardBlocking, maxProdLoc)) {
       return input.state === "surgical_reserved"
         ? decide(
             input.state,

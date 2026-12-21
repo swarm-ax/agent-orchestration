@@ -161,7 +161,6 @@ void test("hygiene delta carries zero review-budget charge and preserves state",
     "surgical_reserved",
     "surgical_bound",
     "final_pending",
-    "landed_review",
   ] as const) {
     const decision = evaluateConvergence(baseInput({ state, ciHygieneOnly: true }));
     assert.equal(decision.event, "ci_hygiene_delta");
@@ -170,6 +169,57 @@ void test("hygiene delta carries zero review-budget charge and preserves state",
     assert.equal(decision.nextState, state);
     assert.equal(decision.allowSurgicalSlot, false);
   }
+});
+
+void test("post-land CI hygiene delta emits post_land_ci_delta and moves to final_pending", () => {
+  const decision = evaluateConvergence(baseInput({ state: "landed_review", ciHygieneOnly: true }));
+  assert.equal(decision.event, "post_land_ci_delta");
+  assert.equal(decision.action, "final-pending");
+  assert.equal(decision.charge, 0);
+  assert.equal(decision.nextState, "final_pending");
+  assert.equal(decision.allowSurgicalSlot, false);
+});
+
+void test("convergence input overrides surgical and divergence thresholds", () => {
+  const surgicalWithOverride = evaluateConvergence(
+    baseInput({
+      round: 3,
+      maxRounds: 3,
+      hardBlocking: 3,
+      patchProdLoc: 250,
+      surgicalMaxHardBlocking: 3,
+      surgicalMaxProdLoc: 250,
+      surgicalSlotsRemaining: 1,
+    }),
+  );
+  assert.equal(surgicalWithOverride.event, "cap_convergent");
+  assert.equal(surgicalWithOverride.action, "reserve-surgical");
+  assert.equal(surgicalWithOverride.allowSurgicalSlot, true);
+
+  const divergeWithOverride = evaluateConvergence(
+    baseInput({
+      round: 2,
+      maxRounds: 5,
+      resolvedBlocking: 1,
+      newBlocking: 2,
+      consecutiveDivergingRounds: 1,
+      divergenceRoundLimit: 3,
+    }),
+  );
+  assert.equal(divergeWithOverride.event, "converging_findings");
+  assert.equal(divergeWithOverride.action, "continue");
+});
+
+void test("convergence rejects invalid explicit numeric threshold overrides (F1)", () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+    assert.throws(() => evaluateConvergence(baseInput({ surgicalMaxProdLoc: bad })), RangeError);
+    assert.throws(
+      () => evaluateConvergence(baseInput({ surgicalMaxHardBlocking: bad })),
+      RangeError,
+    );
+    assert.throws(() => evaluateConvergence(baseInput({ divergenceRoundLimit: bad })), RangeError);
+  }
+  assert.throws(() => evaluateConvergence(baseInput({ divergenceRoundLimit: 0 })), RangeError);
 });
 
 void test("verified clean r3 delta avoids delta-at-cap trap and lands", () => {
@@ -329,9 +379,9 @@ void test("bounded surgical fix slot reserves, binds, tolerates follow-ups, and 
 });
 
 void test("evaluateConvergence fails closed on illegal transitions (F1)", () => {
-  const finalPendingCap = evaluateConvergence(
+  const landedFindings = evaluateConvergence(
     baseInput({
-      state: "final_pending",
+      state: "landed_review",
       round: 3,
       maxRounds: 3,
       hardBlocking: 1,
@@ -339,11 +389,11 @@ void test("evaluateConvergence fails closed on illegal transitions (F1)", () => 
       surgicalSlotsRemaining: 1,
     }),
   );
-  assert.equal(finalPendingCap.action, "illegal-transition");
-  assert.equal(finalPendingCap.transitionError, "illegal-transition");
-  assert.equal(finalPendingCap.allowSurgicalSlot, false);
-  assert.equal(finalPendingCap.charge, 0);
-  assert.equal(finalPendingCap.nextState, "final_pending");
+  assert.equal(landedFindings.action, "illegal-transition");
+  assert.equal(landedFindings.transitionError, "illegal-transition");
+  assert.equal(landedFindings.allowSurgicalSlot, false);
+  assert.equal(landedFindings.charge, 0);
+  assert.equal(landedFindings.nextState, "landed_review");
 
   const redesignClean = evaluateConvergence(
     baseInput({
@@ -399,5 +449,23 @@ void test("missing or invalid patchProdLoc fails closed and does not bind surgic
     assert.notEqual(decision.nextState, "surgical_bound");
     assert.equal(decision.allowSurgicalSlot, false);
     assert.equal(decision.nextState, "redesign_required");
+  }
+});
+
+void test("final_pending with blocking findings emits surgical_hard_fail (P2-1)", () => {
+  for (const round of [2, 3]) {
+    const decision = evaluateConvergence(
+      baseInput({
+        state: "final_pending",
+        round,
+        maxRounds: 3,
+        verdict: "findings",
+        hardBlocking: 1,
+      }),
+    );
+    assert.equal(decision.event, "surgical_hard_fail");
+    assert.equal(decision.action, "redesign-required");
+    assert.equal(decision.nextState, "redesign_required");
+    assert.equal(decision.transitionError, undefined);
   }
 });
