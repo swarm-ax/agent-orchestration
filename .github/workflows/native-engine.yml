@@ -165,6 +165,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_identity_corrections.py' \
             'skills/agent-orchestration/scripts/orch_identity_corrections_bulk.py' \
             'skills/agent-orchestration/scripts/orch_identity_locality_io.py' \
+            'skills/agent-orchestration/scripts/orch_identity_rehome.py' \
             'skills/agent-orchestration/scripts/orch_identity_scope_io.py' \
             'skills/agent-orchestration/scripts/orch_identity_shadow_router.py' \
             'skills/agent-orchestration/scripts/orch_instance_limits.py' \
