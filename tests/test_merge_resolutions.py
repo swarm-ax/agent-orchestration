@@ -284,3 +284,123 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
             next(row for row in rows if row.get("run_id") == "r3")["resolves"] = ["unrelated"]
             self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
             self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base, rc=1)
+
+    def test_merge_rejects_unqualified_inherited_resolution_under_strict_policy(self):
+        self.scope()
+        h1 = self.head
+        (self.checkout / "index.txt").write_text("step two\n")
+        self.git("commit", "-qam", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        (self.checkout / "index.txt").write_text("step three\n")
+        self.git("commit", "-qam", "step three")
+        h3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=h3)
+        options = json.dumps({"cross_family_high_risk": "strict", "block_followups_before_cap": False})
+        self.advance_policy(f"- Repo-name: example\n- Review-options: {options}\n", base=base)
+        available = ("--available", "pool-a:engine-a@high,pool-a:engine-z@high,pool-b:engine-b@high")
+        self.record("r1", h1, "--finding-class", "security", result="findings")
+        self.record("r2", h1, "--finding-class", "security", result="findings")
+        self.record("r-same", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", h1, "--resolves", "r1", result="clean", reviewer=None)
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines()]
+        same_row = next(row for row in rows if row.get("run_id") == "r-same")
+        same_row["implementer"] = "engine-a"
+        same_row["author_family"] = "family-a"
+        same_row["model"] = "engine-z"
+        same_row["reviewer_family"] = "family-a"
+        same_row["relation"] = "same-family"
+        self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.record("r-inter", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", h1, "--finding-class", "follow-up", result="findings", reviewer=None)
+        self.record("r-final", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", h2, "--resolves", "r2", result="clean", reviewer=None)
+        self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", *available, base=base, rc=1)
+
+    def test_merge_skips_historical_rangeless_receipt(self):
+        self.scope()
+        old = self.head
+        (self.checkout / "index.txt").write_text("fix\n")
+        self.git("commit", "-qam", "fix")
+        fixed = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=fixed)
+        legacy_row = {
+            "event": "review-round", "repo": "example", "ref": self.ref, "run_id": "legacy",
+            "role": "reviewer", "result": "findings", "evidence": ["checks:green"],
+            "implementer": "engine-a", "author_family": "family-a",
+            "model": "engine-b", "reviewer_family": "family-b", "relation": "cross-family",
+        }
+        with self.ledger.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(legacy_row) + "\n")
+        self.record("finding", old, result="regression")
+        self.record("fix", fixed, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", old, "--resolves", "finding", result="clean", reviewer=None)
+        self.record("resolution", merge, "--merge-from", f"{self.base}..{fixed}", base=base)
+
+    def test_merge_ignores_unrelated_delta_on_discarded_branch(self):
+        self.scope()
+        old = self.head
+        (self.checkout / "index.txt").write_text("fix\n")
+        self.git("commit", "-qam", "fix")
+        fixed = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        self.git("checkout", "-q", "--detach", self.base)
+        (self.checkout / "discarded.txt").write_text("discarded one\n")
+        self.git("add", "discarded.txt")
+        self.git("commit", "-qm", "discarded one")
+        d1 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        (self.checkout / "discarded.txt").write_text("discarded two\n")
+        self.git("commit", "-qam", "discarded two")
+        d2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        self.git("checkout", "-q", "--detach", fixed)
+        self.record("finding", old, result="regression")
+        self.record("d1-review", d1, "--finding-class", "follow-up", result="findings")
+        self.record("d2-review", d2, "--delta-from", d1, result="clean")
+        self.record("fix", fixed, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", old, "--resolves", "finding", result="clean", reviewer=None)
+        _, base, merge = self.merge_update(True, old_head=fixed)
+        clone = self.root / "shallow-copy"
+        self.git("branch", "-f", "keep-merge", merge)
+        self.git("clone", "--quiet", "--no-local", "--branch", "keep-merge", "--single-branch",
+                 str(self.checkout), str(clone))
+        import subprocess
+        for missing in (d1, d2):
+            probe = subprocess.run(["git", "-C", str(clone), "cat-file", "-e", missing], capture_output=True)
+            self.assertNotEqual(probe.returncode, 0)
+        result = self.cli(
+            "review-round", "--repo-dir", str(clone), "--ref", self.ref,
+            "--run-id", "resolution", "--result", "clean", "--evidence", "checks:green",
+            "--base", base, "--head", merge, "--merge-from", f"{self.base}..{fixed}",
+            "--implementer", "engine-a", "--reviewer", "pool-b:engine-b@high",
+        )
+        self.assertIn("action: review complete", result)
+
+    def test_merge_propagates_verified_resolution_across_final_author_change(self):
+        self.scope()
+        h1 = self.head
+        (self.checkout / "index.txt").write_text("step two\n")
+        self.git("commit", "-qam", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+        (self.checkout / "index.txt").write_text("step three\n")
+        self.git("commit", "-qam", "step three")
+        h3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        _, base, merge = self.merge_update(True, old_head=h3)
+        self.record("r1", h1, result="regression")
+        self.record("r2", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                    "--delta-from", h1, "--resolves", "r1", result="clean", reviewer=None)
+        self.record("r3", h3, "--delta-from", h2, result="clean")
+        self.record("resolution", merge, "--merge-from", f"{self.base}..{h3}", base=base)

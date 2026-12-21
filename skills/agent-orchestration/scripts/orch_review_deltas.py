@@ -108,7 +108,7 @@ def _intermediate_delta_ranges(core, repo_dir, rows, base, start, end):
 class _DeltaEvidence:
     """Index review rows and cache each Git span for one evidence walk."""
 
-    def __init__(self, core, repo_dir, rows, options, errors, qualifies_fix=None):
+    def __init__(self, core, repo_dir, rows, options, errors, qualifies_fix=None, *, verified_fixes=()):
         self.core = core
         self.repo_dir = repo_dir
         self.options = options
@@ -122,6 +122,7 @@ class _DeltaEvidence:
         self.intermediate = {}
         self.qualification = {}
         self.qualifies_fix = qualifies_fix
+        self.verified_fixes = frozenset(verified_fixes)
         for n, row in rows:
             self._index(n, row, n not in errors)
 
@@ -203,7 +204,9 @@ def _contained_fix_qualifier(core, catalog, author_for, allow_same_family, autho
     def qualifies(row, reviewed, *, enclosing=None, verified_fixes=()):
         if core._runs.key(row.get("run_id")) in author_runs:
             return False
-        examined = row["base"], row["head"]
+        examined = row.get("base"), row.get("head")
+        if not all(isinstance(sha, str) and sha for sha in examined):
+            return False
         author = author_for(*examined)
         # A contained review may have no scope of its own. Use the enclosing
         # implementation receipt only for findings in that verified range.
@@ -249,6 +252,10 @@ def _delta_review_requirements(core, rows, n, row, options, rebase_errors, *, re
                  for prior in history if prior.get("delta_from"))
     resolved = {run for prior in history if prior.get("resolves")
                 and core._review_outcome(prior, earlier[id(prior)], options) in ("clean", "nonblocking")
+                and (evidence.qualifies_fix is None
+                     or (not prior.get("_implementer_run")
+                         and (evidence.qualifies(earlier[id(prior)], prior)
+                              or id(prior) in evidence.verified_fixes)))
                 for run in prior["resolves"]}
     nested = set()
     for before, span_base, start, end in spans:
