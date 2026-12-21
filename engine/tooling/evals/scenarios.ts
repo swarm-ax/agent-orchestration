@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { record } from "../../src/contracts.ts";
 
-interface Matcher {
+export interface Matcher {
   command: string;
   flags?: string[];
   args?: string[];
