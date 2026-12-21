@@ -245,8 +245,9 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
         module = core._sibling_module("orch_landing")
         if _one_call(a):
             request["one_call"] = True
-            if operation == "read" and (vars(a).get("_observed_landing") or (None,))[0] == "merged":
-                request["merged"] = True
+        if operation == "read" and (vars(a).get("_reconcile_merged_receipt") or (
+                _one_call(a) and (vars(a).get("_observed_landing") or (None,))[0] == "merged")):
+            request["merged"] = True
         if operation == "queue":
             if merge_queue_checks:
                 request["merge_queue_checks"] = merge_queue_checks
@@ -305,7 +306,7 @@ def _one_call(a):
     return options.get("operation") == "merge" and not (options.get("receipt") or options.get("write_receipt"))
 
 
-def _read_landing_range(core, a, repo_dir, one_call):
+def _read_landing_range(core, a, repo_dir, one_call, saved=None):
     deadline = vars(a).get("_wait_checks_deadline")
     if one_call:
         once = core._sibling_module("orch_landing_once")
@@ -318,13 +319,18 @@ def _read_landing_range(core, a, repo_dir, one_call):
     try:
         current: ForgeRange = _landing_forge_call(core, a, "read", deadline=deadline)
     except ValueError as exc:
-        retry = _landing_retry(core, a, exc)
-        if one_call and a.adapter == "github":
-            a._landing_recovery = retry
-            once._github_landing_state(core, a, deadline=deadline)
-        elif retry:
-            raise ValueError(f"{exc}; retry with {retry}") from None
-        raise
+        if (not one_call and "PR is closed" in str(exc)
+                and core._sibling_module("orch_landing_queue_receipt").can_reconcile_merged_github_receipt(core, a, saved)):
+            a._reconcile_merged_receipt = True
+            current = _landing_forge_call(core, a, "read", deadline=deadline)
+        else:
+            retry = _landing_retry(core, a, exc)
+            if one_call and a.adapter == "github":
+                a._landing_recovery = retry
+                once._github_landing_state(core, a, deadline=deadline)
+            elif retry:
+                raise ValueError(f"{exc}; retry with {retry}") from None
+            raise
     item = core.ForgeItem.parse(current["target"])
     if not item or item.repo != current["repo"]:
         raise ValueError("use a canonical target HOST/REPO-PATH#ITEM in the forge repository")
@@ -393,7 +399,7 @@ def _prepare_landing(core, a, repo_dir):
         if (not isinstance(saved, dict) or type(saved.get("version")) is not int
                 or saved["version"] != 1 or saved.get("decision") not in ("land", "queued")):
             raise ValueError("supply an approved receipt from land-check --write-receipt")
-    item, current = _read_landing_range(core, a, repo_dir, one_call)
+    item, current = _read_landing_range(core, a, repo_dir, one_call, saved=saved)
     a._observed_range = _effect_coordinates(current)
     if vars(a).get("_approved_range", a._observed_range) != a._observed_range:
         retry = core._land_check_command(a, omit=("head", "base"))

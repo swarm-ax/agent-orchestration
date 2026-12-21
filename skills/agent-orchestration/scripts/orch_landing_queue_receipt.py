@@ -10,6 +10,8 @@ def _forge_queue_check(a, current):
 
 
 def _manual_queue_check(core, a, current):
+    if a.adapter == "github":
+        return f"{_forge_queue_check(a, current)} and verify the PR's merge queue or merge state on GitHub"
     head = current["head"]
     pending, retry = (
         core._land_check_command(a, "--queue-confirmation", outcome, "--head", head, "--operation", "merge",
@@ -18,6 +20,34 @@ def _manual_queue_check(core, a, current):
     )
     return (f"{_forge_queue_check(a, current)}; "
             f"if pending, run {pending}; if absent after resolving any removal reason, run {retry}")
+
+
+def _github_marker_path(core, a, current):
+    landing_base = core._sibling_module("orch_landing_base")
+    ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
+    return landing_base.attempt_marker_path(
+        ledger_path, a.adapter, current["target"], current["base_ref"], current["head"], "queue",
+    )
+
+
+def can_reconcile_merged_github_receipt(core, a, saved):
+    if (a.adapter != "github" or a.operation != "merge" or not isinstance(saved, dict)
+            or saved.get("decision") != "land" or saved.get("queue") is not True
+            or saved.get("target") != a.target or not isinstance(saved.get("repo"), str)
+            or not isinstance(saved.get("base_ref"), str)
+            or not all(isinstance(saved.get(k), str) and core.COMMIT_SHA.fullmatch(saved[k])
+                       for k in ("head", "base_tip"))):
+        return False
+    landing_base = core._sibling_module("orch_landing_base")
+    marker = landing_base.read_attempt_marker(core, _github_marker_path(core, a, saved))
+    if marker is None or marker.get("state") not in ("pending", "admitted"):
+        return False
+    try:
+        result = core._landing_forge_call(a, "status", dict(saved, base=saved["base_tip"]))
+    except ValueError:
+        return False
+    return (isinstance(result, dict) and result.get("status") == "merged"
+            and isinstance(result.get("sha"), str) and core.COMMIT_SHA.fullmatch(result["sha"]))
 
 
 def save_queued_receipt(core, a, decision, enqueued_at=None):
@@ -41,28 +71,28 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
     )
     module = core._sibling_module("orch_landing")
     landing_base = core._sibling_module("orch_landing_base")
-    ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
-    marker_path = landing_base.attempt_marker_path(
-        ledger_path, a.adapter, current["target"], current["base_ref"], current["head"], "queue",
-    )
+    marker_path = _github_marker_path(core, a, current)
     marker = landing_base.read_attempt_marker(core, marker_path)
-    if marker is not None and marker.get("state") == "pending":
+    marker_state = marker.get("state") if marker is not None else None
+    if marker_state in ("pending", "admitted"):
         try:
             result = core._landing_forge_call(a, "status", dict(current, decision="land"))
         except ValueError:
             result = None
         if isinstance(result, dict) and result.get("status") == "pending" and result.get("range_changed") is not True:
-            if save_queued_receipt(core, a, decision, result.get("enqueued_at")):
+            if save_queued_receipt(core, a, decision, result.get("enqueued_at")) and marker_state == "pending":
                 landing_base.clear_attempt_marker(marker_path)
             return "queued"
         if (isinstance(result, dict) and result.get("status") == "merged"
                 and isinstance(result.get("sha"), str) and core.COMMIT_SHA.fullmatch(result["sha"])):
-            if save_queued_receipt(core, a, decision):
+            if save_queued_receipt(core, a, decision) and marker_state == "pending":
                 landing_base.clear_attempt_marker(marker_path)
             return "merged"
         status_command = core._landing_preflight._status_command(core, a)
+        detail = ("previous attempt already admitted this head"
+                  if marker_state == "admitted" else "a previous attempt for this head did not finish")
         raise ValueError(
-            f"queue outcome unknown: a previous attempt for this head did not finish; "
+            f"queue outcome unknown: {detail}; "
             f"run {status_command}; if unavailable, {_manual_queue_check(core, a, current)}"
         )
     pending = module.check_adapter_pending(live, regime=regime)
@@ -79,13 +109,17 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
             if not ok:
                 raise module.LandingRetry(f"{reason} before execution")
 
+    wrote_pending = False
+
     def mark_pending():
+        nonlocal wrote_pending
         if before_mutate is not None:
             before_mutate()
         landing_base.write_attempt_marker(core, marker_path, {
             "state": "pending", "target": current["target"], "base_ref": current["base_ref"],
             "head": current["head"], "operation": "queue",
         })
+        wrote_pending = True
 
     try:
         enqueued_at = core._landing_forge_call(
@@ -103,7 +137,8 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
             f"if unavailable, {_manual_queue_check(core, a, current)}"
         ) from None
     except ValueError:
-        landing_base.clear_attempt_marker(marker_path)
+        if wrote_pending:
+            landing_base.clear_attempt_marker(marker_path)
         raise
     if save_queued_receipt(core, a, decision, enqueued_at):
         landing_base.clear_attempt_marker(marker_path)
@@ -205,6 +240,7 @@ def queue_status(core, a):
     core._begin(a)
     state = None
     outstanding = False
+    github_marker_state = None
     try:
         item = core.ForgeItem.parse(a.ref)
         if (not a.adapter or not item or a.target != item.ref or not a.receipt or a.operation
@@ -223,6 +259,9 @@ def queue_status(core, a):
             raise ValueError("pass the queue receipt for this item with --receipt FILE")
         state = dict(saved, base=saved["base_tip"])
         outstanding = a.adapter != "github" and os.path.exists(_attempt_path(a, state))
+        if a.adapter == "github":
+            marker = core._sibling_module("orch_landing_base").read_attempt_marker(core, _github_marker_path(core, a, state))
+            github_marker_state = marker.get("state") if marker is not None else None
         result = core._landing_forge_call(a, "status", state)
         status = result.get("status") if isinstance(result, dict) else None
         observed_state = dict(state, status=status) if isinstance(status, str) else dict(state)
@@ -251,11 +290,13 @@ def queue_status(core, a):
                     "grant the token read access to check runs and commit statuses, then recheck with " + core._landing_preflight._status_command(core, a))
             elif saved["decision"] == "queued" or (a.adapter == "github" and result.get("range_changed") is True):
                 recovery = "run " + core._land_check_command(a, "--write-receipt", a.receipt, omit=("receipt", "head", "base"))
+            elif github_marker_state in ("pending", "admitted"):
+                recovery = f"{_manual_queue_check(core, a, state)}; recheck with {core._landing_preflight._status_command(core, a)}"
             else:
                 recovery = "run " + core._land_check_command(a, "--operation", "merge", omit=("head", "base"))
             core._action(f"not admitted; {reason or 'the adapter reports no queue entry'}; {recovery}")
         elif status == "pending":
-            if outstanding and saved["decision"] == "land":
+            if (outstanding or github_marker_state in ("pending", "admitted")) and saved["decision"] == "land":
                 record = core._land_check_command(a, "--operation", "merge", omit=("head", "base"))
                 core._action("pending; record confirmed admission with " + record)
             else:
@@ -269,6 +310,8 @@ def queue_status(core, a):
     except (ValueError, OSError, KeyError) as exc:
         if outstanding:
             recovery = _manual_queue_check(core, a, state)
+        elif github_marker_state in ("pending", "admitted") and state is not None:
+            recovery = f"{_manual_queue_check(core, a, state)}; retry with {core._landing_preflight._status_command(core, a)}"
         elif a.adapter != "github" and state is not None:
             recovery = _forge_queue_check(a, state)
         else:

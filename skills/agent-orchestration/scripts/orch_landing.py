@@ -474,9 +474,7 @@ def _enqueue(host, slug, number, request, node_id, *, live_base=None, verify_bas
         raise LandingRetry(f"GitHub enqueuePullRequest failed: {_command_error(exc)}") from None
     entry_id = entry.get("id") if isinstance(entry, dict) else None
     if not isinstance(entry_id, str) or not entry_id.strip():
-        if request.get("one_call"):
-            raise QueueOutcomeUnknown("GitHub enqueuePullRequest returned no queue entry")
-        raise LandingRetry("GitHub enqueuePullRequest returned no queue entry")
+        raise QueueOutcomeUnknown("GitHub enqueuePullRequest returned no queue entry")
     return entry.get("enqueuedAt")
 
 

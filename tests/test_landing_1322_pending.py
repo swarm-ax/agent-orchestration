@@ -244,6 +244,171 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
         self.assertNotIn("queued", out_long)
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
 
+    def _enable_status_unavailable_in_double(self):
+        gh = self.root / "gh"
+        text = gh.read_text()
+        needle = 'if state.get("checks_unavailable") and "statusCheckRollup" in args[2]:'
+        patch = (
+            'if state.get("status_unavailable") and "REMOVED_FROM_MERGE_QUEUE_EVENT" in args[2]:\n'
+            '            print("gh: status GraphQL unavailable", file=sys.stderr)\n'
+            '            sys.exit(1)\n'
+            '        ' + needle
+        )
+        self.assertIn(needle, text)
+        gh.write_text(text.replace(needle, patch, 1))
+
+    def test_r2_f1_receipt_preserves_admitted_marker_from_single_call(self):
+        self.install_github_double()
+        self._clear_attempt_markers()
+        self.receipt.unlink(missing_ok=True)
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
+        self.github_gate("--write-receipt", str(self.receipt))
+
+        # 1. Single-call succeeds and persists an "admitted" marker (mutation #1).
+        out1 = self.github_gate("--operation", "merge", rc=0)
+        self.assertIn("queued", out1)
+        self.assertEqual(self._marker_states(), ["admitted"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        # 2. Status reads "not admitted"; --receipt must preserve "admitted" without mutating or deleting it.
+        self.set_forge(
+            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            enqueue_stderr="gh: forbidden (HTTP 403)\n", enqueue_rc=1,
+        )
+        out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertNotIn("--queue-confirmation", out2)
+        self.assertEqual(self._marker_states(), ["admitted"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        # 3. Single-call retries while status still reads "not admitted" -> settles from preserved "admitted" marker.
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
+        out3 = self.github_gate("--operation", "merge", rc=0)
+        self.assertIn("queued", out3)
+        self.assertEqual(self._marker_states(), ["admitted"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r2_f2_incomplete_queue_ack_raises_unknown_on_receipt(self):
+        bodies = (
+            ("entry_null", '{"data":{"enqueuePullRequest":{"mergeQueueEntry":null}}}'),
+            ("entry_empty", '{"data":{"enqueuePullRequest":{"mergeQueueEntry":{}}}}'),
+            ("entry_empty_id", '{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":""}}}}'),
+        )
+        self.install_github_double()
+        for label, body in bodies:
+            for extra in ((), ("--wait-checks",)):
+                with self.subTest(label=label, extra=extra):
+                    self._clear_attempt_markers()
+                    self.receipt.unlink(missing_ok=True)
+                    self.set_forge(
+                        pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+                        enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0,
+                    )
+                    self.github_gate("--write-receipt", str(self.receipt))
+                    out1 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", *extra, rc=3)
+                    self.assertIn("queue outcome unknown", out1)
+                    self.assertNotIn("queued", out1)
+                    self.assertEqual(json.loads(self.receipt.read_text())["decision"], "land")
+                    self.assertEqual(self._marker_states(), ["pending"])
+                    self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+                    out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", *extra, rc=3)
+                    self.assertIn("queue outcome unknown", out2)
+                    self.assertNotIn("queued", out2)
+                    self.assertEqual(self._marker_states(), ["pending"])
+                    self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r2_f3_pending_receipt_reconciles_already_merged_pr(self):
+        dup_body = '{"data":null,"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}}}'
+        self.install_github_double()
+        self._clear_attempt_markers()
+        self.receipt.unlink(missing_ok=True)
+        self.set_forge(
+            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            enqueue_stdout=dup_body, enqueue_stderr="", enqueue_rc=0,
+        )
+        self.github_gate("--write-receipt", str(self.receipt))
+        out1 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out1)
+        self.assertEqual(self._marker_states(), ["pending"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        merged_status = {
+            **_status_payload(self.head),
+            "merged": True,
+            "closed": True,
+            "mergeCommit": {"oid": self.base},
+        }
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=merged_status)
+        out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=0)
+        self.assertIn("action: merged;", out2)
+        self.assertNotIn("PR is closed", out2)
+        self.assertEqual(self._marker_states(), [])
+        self.assertEqual(json.loads(self.receipt.read_text())["decision"], "queued")
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        out_status = self.github_gate("--receipt", str(self.receipt), "--status", rc=0)
+        self.assertIn(f"merged at {self.base}", out_status)
+
+        # Negative control: closed + merged for a different head must NOT reconcile or clear pending marker.
+        self._clear_attempt_markers()
+        self.receipt.unlink(missing_ok=True)
+        self.set_forge(
+            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            enqueue_stdout=dup_body, enqueue_stderr="", enqueue_rc=0,
+        )
+        self.github_gate("--write-receipt", str(self.receipt))
+        self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertEqual(self._marker_states(), ["pending"])
+        other_head_merged = {
+            **_status_payload(self.base),
+            "merged": True,
+            "closed": True,
+            "mergeCommit": {"oid": self.base},
+        }
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=other_head_merged)
+        out_diff = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertIn("PR is closed", out_diff)
+        self.assertEqual(self._marker_states(), ["pending"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r2_f4_github_recovery_omits_queue_confirmation(self):
+        dup_body = '{"data":null,"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}}}'
+        self.install_github_double()
+        self._enable_status_unavailable_in_double()
+        self._clear_attempt_markers()
+        self.receipt.unlink(missing_ok=True)
+        self.set_forge(
+            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            enqueue_stdout=dup_body, enqueue_stderr="", enqueue_rc=0,
+        )
+        self.github_gate("--write-receipt", str(self.receipt))
+        out1 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out1)
+        self.assertIn("--status", out1)
+        self.assertNotIn("--queue-confirmation", out1)
+        self.assertEqual(self._marker_states(), ["pending"])
+
+        self.set_forge(
+            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            status_unavailable=True,
+        )
+        out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out2)
+        self.assertIn("--status", out2)
+        self.assertNotIn("--queue-confirmation", out2)
+        self.assertEqual(self._marker_states(), ["pending"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        out_status_fail = self.github_gate("--receipt", str(self.receipt), "--status", rc=3)
+        self.assertNotIn("--queue-confirmation", out_status_fail)
+        self.assertIn("--status", out_status_fail)
+
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
+        out_status_ok = self.github_gate("--receipt", str(self.receipt), "--status", rc=0)
+        self.assertIn("not admitted", out_status_ok)
+        self.assertNotIn("--queue-confirmation", out_status_ok)
+        self.assertNotIn("--operation merge", out_status_ok)
+
 
 if __name__ == "__main__":
     unittest.main()
