@@ -1,9 +1,12 @@
 """Cross-project re-homing for misattributed external='unverified' bare PR-N rows."""
 
+import re
 import shlex
+from urllib.parse import urlsplit
 
 
 _LOCAL_KEYS = frozenset(("version", "kind", "namespace", "local_id", "external"))
+_BARE_PR = re.compile(r"PR-[1-9][0-9]*", re.I)
 
 
 def is_external_unverified(core, row):
@@ -16,7 +19,10 @@ def is_external_unverified(core, row):
     if set(fact) - _LOCAL_KEYS:
         return False
     namespace, local_id = fact.get("namespace"), fact.get("local_id")
-    if not (isinstance(namespace, str) and namespace and isinstance(local_id, str) and local_id):
+    if not (isinstance(namespace, str) and namespace and isinstance(local_id, str) and _BARE_PR.fullmatch(local_id)):
+        return False
+    raw_ref = row.get("ref")
+    if not (isinstance(raw_ref, str) and _BARE_PR.fullmatch(raw_ref.strip()) and raw_ref.strip().lower() == local_id.lower()):
         return False
     decoded = core._refs._decode(core, row)
     return bool(decoded and decoded[0] == "claim" and decoded[1] == namespace and decoded[2] == local_id)
@@ -33,11 +39,26 @@ def _fact_route(fact):
     return route if isinstance(route, str) and route else None
 
 
+def _rehome_label(corr_mod, key, route, raw=""):
+    kind, repo, item = key
+    if not route or (repo.startswith("github.com/") and kind == "pr"):
+        return corr_mod.label(repo, item, kind)
+    scheme = "http" if repo.partition("/")[0].endswith(":443") else "https"
+    parsed_path = ""
+    if isinstance(raw, str) and "://" in raw:
+        try:
+            parsed_path = urlsplit(raw.strip()).path
+        except ValueError:
+            parsed_path = ""
+    sep = "/-/" if route == "merge_requests" or f"/-/{route}/" in parsed_path.lower() else "/"
+    return f"{scheme}://{repo}{sep}{route}/{item}"
+
+
 def can_rehome(core, corr, row, key, event_repo, rehome_from, aliases, *, fact=None):
     """Fail closed unless row is unattributed external='unverified' and target is fetch-proven in another project."""
     if not (isinstance(event_repo, str) and event_repo and isinstance(rehome_from, str) and rehome_from):
         return False
-    if not key or not isinstance(key, tuple) or len(key) != 3:
+    if not key or not isinstance(key, tuple) or len(key) != 3 or key[0] != "pr":
         return False
     if fact is not None and not _has_fetch_proof(fact, key[1]):
         return False
@@ -78,7 +99,7 @@ def resolve_bindings(core, corr, corrections, matches, aliases=None):
     """Resolve corrections stream, enforcing strict fail-closed rules for cross-project re-homes."""
     alias_map = aliases or {}
     requested, routes, scopes, froms, first = {}, {}, {}, {}, {}
-    has_rehome, mixed, fetch_ok, bad_from = set(), set(), {}, set()
+    has_rehome, mixed, fetch_ok, bad_from, bad_to = set(), set(), {}, set(), set()
     for item in corrections:
         pos, key, fact, event_repo = item[:4]
         rehome_from = item[4] if len(item) > 4 else None
@@ -91,6 +112,8 @@ def resolve_bindings(core, corr, corrections, matches, aliases=None):
             scopes.setdefault(key, set()).add(event_repo)
         if rehome_from is not None:
             has_rehome.add(key)
+            if not event_repo:
+                bad_to.add(key)
             if not rehome_from:
                 bad_from.add(key)
             else:
@@ -114,7 +137,8 @@ def resolve_bindings(core, corr, corrections, matches, aliases=None):
             row_froms = froms.get(key)
             row_routes = routes.get(key, set())
             if (len(rows) == 1 and pos < first[key] and corr.uncertain(core, row)
-                    and answer is not None and key not in mixed and fetch_ok.get(key) and key not in bad_from
+                    and answer is not None and key not in mixed and fetch_ok.get(key)
+                    and key not in bad_from and key not in bad_to
                     and len(row_routes) <= 1 and row_scopes and row_froms):
                 to_aliases = {core._alias_repo(s, alias_map) for s in row_scopes if s}
                 from_aliases = {core._alias_repo(f, alias_map) for f in row_froms if f}
@@ -167,11 +191,12 @@ def maybe_correct(core, corr, path, a, change, entries, key, verified, scope, co
     if core._alias_repo(row.get("repo"), scope[1]) == scope[0]:
         return None
     state, row = _validate_rehome(core, corr, entries, a.digest, key, scope, command, change)
-    proposal = f"{command} --digest {a.digest} --ref {shlex.quote(verified)}"
+    target_label = _rehome_label(corr, key, _fact_route(change.fact), change.raw)
+    proposal = f"{command} --digest {a.digest} --ref {shlex.quote(target_label)}"
     if not core._ledger_writes().may_write(a):
         print(f"rehome: {a.digest} repo={corr._printable(row.get('repo'))} "
               f"ref={corr._printable(corr.shown_ref(core, row))} -> "
-              f"repo={corr._printable(scope[0])} ref={corr._printable(verified)}")
+              f"repo={corr._printable(scope[0])} ref={corr._printable(target_label)}")
         core._action(f"rehome {state}; {proposal}")
         return 0
     store = core._ledger.backend(path)
@@ -209,6 +234,6 @@ def apply_scope_rehome(core, corr_mod, row, corrected_key, corrections, digest, 
     if route:
         proof["route"] = route
     rehome_fact = dict(version=1, authority=host, repo_path=repo_path, kind=domain, item_id=item_id, proof=proof)
-    rehome_ref = corr_mod.label(location, item_id, domain)
+    rehome_ref = _rehome_label(corr_mod, corrected_key, route)
     source = dict(row, repo=to_repo, ref=rehome_ref, ref_identity=rehome_fact)
     return source, to_repo, rehome_ref, location, from_repo

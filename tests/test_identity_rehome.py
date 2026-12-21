@@ -413,3 +413,122 @@ class CrossProjectRehome(unittest.TestCase):
             out = self._correct(self.repo_b, "--digest", d, "--ref", REPO_B_REF, rc=1)
         self.assertIn("select one uncertain row", out)
         self.assertEqual(len(self._decision_rows()), 2)
+
+    def test_rehome_preserves_pull_requests_and_pull_routes_and_cap(self):
+        cases = (
+            ("bitbucket", "bitbucket.org/owner/repo-b", "https://bitbucket.org/owner/repo-b/pull-requests/1297"),
+            ("ghe", "github.example/owner/repo-b", "https://github.example/owner/repo-b/pull/1297"),
+        )
+        for name, remote, url in cases:
+            with self.subTest(forge=name):
+                checkout = self.root / f"{name}-b"
+                _init_repo(checkout, "repo-b", f"https://{remote}.git", self.env)
+                row = self._misattributed_row()
+                cap_row = {
+                    "event": "review-cap",
+                    "repo": "repo-a",
+                    "ref": "PR-1297",
+                    "decision": "redesign",
+                    "reason": f"{name} cap",
+                    "base": self.base_b,
+                    "head": self.head_b,
+                    "ref_identity": dict(row["ref_identity"]),
+                }
+                d, d_cap = correction.digest(row), correction.digest(cap_row)
+                self._write_rows([row, cap_row])
+
+                preview = self._correct(checkout, "--digest", d, "--ref", url, "--dry-run", rc=0)
+                self.assertIn("rehome valid", preview)
+                self.assertIn(url, preview)
+                self.assertNotIn("/-/merge_requests/", preview)
+
+                self._correct(checkout, "--digest", d, "--ref", url, rc=0)
+                self._correct(checkout, "--digest", d_cap, "--ref", url, rc=0)
+
+                bundle = scope_io.project_ledger_scope(
+                    orch, raw_ref=url, repo_name="repo-b", repo_dir=str(checkout),
+                    ledger_path=str(self.ledger), fetch_remotes=(remote,), load_corrections=True,
+                )
+                self.assertEqual(bundle.snapshot.unresolved_items, ())
+                self.assertEqual(len(bundle.snapshot.same_items), 2)
+                self.assertEqual({it.entry.raw_ref for it in bundle.snapshot.same_items}, {url})
+
+                cap_out = self._orch(
+                    "review-round", "--cap", "--repo-dir", str(checkout),
+                    "--ledger", str(self.ledger), "--assets", str(self.assets), "--ref", url,
+                    rc=0,
+                )
+                self.assertNotIn("correct-identity", cap_out)
+                self.assertNotIn("has not been reached", cap_out)
+
+    def test_rehome_incomplete_event_missing_repo_cannot_be_masked(self):
+        row = self._misattributed_row()
+        d = correction.digest(row)
+        repo_b_fact = refs.resolve_ref(orch, REPO_B_REF, "repo-b", [REPO_B_REMOTE])
+        incomplete = {
+            "event": correction.EVENT,
+            "rehome_from": "repo-a",
+            "row_digest": d,
+            "identity": repo_b_fact,
+            "ts": "2026-12-20T00:00:00+00:00",
+        }
+        complete = dict(incomplete, repo="repo-b", ts="2026-12-20T00:01:00+00:00")
+        for order, corr_rows in (
+            ("incomplete_before_complete", [incomplete, complete]),
+            ("complete_before_incomplete", [complete, incomplete]),
+        ):
+            with self.subTest(order=order):
+                stream = [row, *corr_rows]
+                self._write_rows(stream)
+                direct = correction.bindings(orch, list(enumerate(stream)))
+                self.assertIsNone(direct.get(d))
+                self.assertNotIn(d, direct.rehomes)
+                loaded = correction.load_bindings(orch, str(self.ledger))
+                self.assertIsNone(loaded.get(d))
+                self.assertNotIn(d, loaded.rehomes)
+                bundle_b = scope_io.project_ledger_scope(
+                    orch, raw_ref=REPO_B_REF, repo_name="repo-b", repo_dir=str(self.repo_b),
+                    ledger_path=str(self.ledger), fetch_remotes=(REPO_B_REMOTE,), load_corrections=True,
+                )
+                self.assertEqual(bundle_b.snapshot.same_items, ())
+                err = self._correct(self.repo_b, "--digest", d, "--ref", REPO_B_REF, rc=1)
+                self.assertIn("conflicting correction", err)
+
+    def test_rehome_rejects_non_pr_n_external_unverified_and_issue_destinations(self):
+        repo_b_issue = f"https://{REPO_B_REMOTE}/issues/1297"
+        cases = (
+            ("hash_to_issue", "#1297", repo_b_issue),
+            ("bare_num_to_issue", "1297", repo_b_issue),
+            ("pr_space_to_pr", "PR 1297", REPO_B_REF),
+            ("pr_dash_to_issue", "PR-1297", repo_b_issue),
+        )
+        for name, ref_label, target_ref in cases:
+            with self.subTest(case=name):
+                row = self._misattributed_row(ref=ref_label, run_id=f"bad-{name}")
+                d = correction.digest(row)
+                self._write_rows([row])
+                before = self.ledger.read_bytes()
+                self._correct(self.repo_b, "--digest", d, "--ref", target_ref, "--dry-run", rc=1)
+                self._correct(self.repo_b, "--digest", d, "--ref", target_ref, rc=1)
+                self.assertEqual(self.ledger.read_bytes(), before)
+
+                forged = {
+                    "event": correction.EVENT,
+                    "repo": "repo-b",
+                    "rehome_from": "repo-a",
+                    "row_digest": d,
+                    "identity": refs.resolve_ref(orch, target_ref, "repo-b", [REPO_B_REMOTE]),
+                    "ts": "2026-12-20T00:00:00+00:00",
+                }
+                self._write_rows([row, forged])
+                bound = correction.bindings(orch, list(enumerate([row, forged])))
+                self.assertIsNone(bound.get(d))
+                self.assertNotIn(d, bound.rehomes)
+                loaded = correction.load_bindings(orch, str(self.ledger))
+                self.assertIsNone(loaded.get(d))
+                self.assertNotIn(d, loaded.rehomes)
+                bundle_b = scope_io.project_ledger_scope(
+                    orch, raw_ref=target_ref, repo_name="repo-b", repo_dir=str(self.repo_b),
+                    ledger_path=str(self.ledger), fetch_remotes=(REPO_B_REMOTE,), load_corrections=True,
+                )
+                self.assertEqual(bundle_b.snapshot.same_items, ())
