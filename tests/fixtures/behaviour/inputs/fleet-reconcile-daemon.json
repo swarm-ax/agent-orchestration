@@ -1,0 +1,11 @@
+{
+  "daemon.fleet.reconcile": {
+    "fallback": false,
+    "states": {"team/example": {"5": {"state": "merged", "ts": "2026-11-20T20:59:58.000Z", "stale": false}}},
+    "missing": [],
+    "timedOut": false,
+    "cursor": "c1",
+    "elapsedMs": 12,
+    "telemetry": {}
+  }
+}

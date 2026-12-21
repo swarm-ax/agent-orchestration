@@ -142,7 +142,7 @@ class TestBridge2ForgeStatesLockRelease(unittest.TestCase):
 
             lock_acquired_during_lookup = []
 
-            def fake_lookup(core, wanted, opts, cache, ts):
+            def fake_lookup(core, wanted, opts, cache, ts, daemon=False):
                 with core._file_lock(lock_path, blocking=False) as acquired:
                     lock_acquired_during_lookup.append(acquired)
                     # Simulate another process writing org/repo-b while we fetch org/repo-a.
@@ -175,7 +175,7 @@ class TestBridge2ForgeStatesLockRelease(unittest.TestCase):
             cache_path = os.path.join(tmp, ".forge-states.json")
             _write(cache_path, "{}\n")
 
-            def fake_lookup(core, wanted, opts, cache, ts):
+            def fake_lookup(core, wanted, opts, cache, ts, daemon=False):
                 concurrent = {"org/repo-a": {"1": {"state": "merged", "ts": fresher.isoformat()}}}
                 core._atomic_text(cache_path, json.dumps(concurrent) + "\n")
                 updated = {"org/repo-a": {"1": {"state": "open", "ts": ts.isoformat()}}}

@@ -1,5 +1,6 @@
 """Action-trace evaluation for the agent-orchestration skill."""
 
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache
 import hashlib
 from io import BytesIO
@@ -10,9 +11,11 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 from zipfile import ZipFile
 
 
@@ -130,6 +133,47 @@ def fixture_env(cwd):
         "GIT_AUTHOR_NAME": "Example", "GIT_AUTHOR_EMAIL": "test@example.invalid", "GIT_AUTHOR_DATE": CLOCK,
         "GIT_COMMITTER_NAME": "Example", "GIT_COMMITTER_EMAIL": "test@example.invalid", "GIT_COMMITTER_DATE": CLOCK,
     }
+
+
+@contextmanager
+def fixture_daemon(replies, cwd):
+    """Serve recorded daemon results where orch.py finds the daemon, echoing its hello identity; log each method."""
+    runtime = Path(tempfile.mkdtemp(prefix="aod-", dir="/tmp" if os.path.isdir("/tmp") else None))
+    (runtime / "ao").mkdir(mode=0o700)
+    stop = threading.Event()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(runtime / "ao/d.sock"))
+        server.listen()
+        server.settimeout(0.1)
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    continue
+                with conn, conn.makefile("rwb") as stream:
+                    for line in stream:
+                        msg = json.loads(line)
+                        method = msg.get("method")
+                        if method == "daemon.hello":
+                            body = {"result": {k: v for k, v in msg.items() if k not in ("jsonrpc", "id", "method")}}
+                        else:
+                            with (cwd / "daemon-calls.log").open("a", encoding="utf-8") as log:
+                                log.write(f"{method}\n")
+                            body = ({"result": replies[method]} if method in replies
+                                    else {"error": {"code": -32601, "message": "unrecorded method"}})
+                        stream.write(json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), **body}).encode() + b"\n")
+                        stream.flush()
+
+        worker = threading.Thread(target=serve, daemon=True)
+        worker.start()
+        try:
+            yield str(runtime)
+        finally:
+            stop.set()
+            worker.join(timeout=5)
+            shutil.rmtree(runtime, ignore_errors=True)
 
 
 def fixture_git(cwd, env, *argv):
@@ -415,7 +459,7 @@ def fixture_linked_worktree(case, checkout, env, base, head):
 def replay_rows(case, skill, inputs, cli=call_orch, *, extra_inputs=None):
     """Run a scenario in order, sharing its disposable assets, plan and ledger."""
     # A random eight-hex suffix looks like a generated worktree to repository discovery.
-    with tempfile.TemporaryDirectory(prefix="ao-replay-", suffix="-fixture") as folder:
+    with tempfile.TemporaryDirectory(prefix="ao-replay-", suffix="-fixture") as folder, ExitStack() as stack:
         cwd = Path(folder)
         shutil.copytree(inputs, cwd, dirs_exist_ok=True)
         if extra_inputs is not None and extra_inputs.is_dir():
@@ -425,6 +469,9 @@ def replay_rows(case, skill, inputs, cli=call_orch, *, extra_inputs=None):
             env["T3CODE_THREAD_ID"] = thread
         if case.get("fixture_bin"):
             env["PATH"] = str(cwd / case["fixture_bin"]) + os.pathsep + env["PATH"]
+        if replies := case.get("daemon"):
+            env["XDG_RUNTIME_DIR"] = stack.enter_context(
+                fixture_daemon(decode_json((cwd / replies).read_text(encoding="utf-8"), replies), cwd))
         if case.get("git"):
             checkout_dir = cwd / case.get("checkout_dir", "checkout")
             base, head = fixture_checkout(checkout_dir, env, hook_change=case.get("hook_change", False))
@@ -465,7 +512,7 @@ def replay_rows(case, skill, inputs, cli=call_orch, *, extra_inputs=None):
                 continue
             if tip := row.get("fetched_tip"):
                 fixture_target(checkout_dir, env, tip)
-            result = cli(skill / "scripts/orch.py", *row["orch"], cwd=cwd, env=env,
+            result = cli(skill / "scripts/orch.py", *row["orch"], cwd=cwd, env={**env, **row.get("env", {})},
                          capture_output=True, text=True, encoding="utf-8", timeout=ORCH_COMMAND_TIMEOUT)
             response = normalize_skill_update(result.stdout.rstrip().replace(str(cwd), "<cwd>"))
             observed_counts = {}
@@ -500,6 +547,8 @@ def replay_case(case, skill, inputs, cli=call_orch):
         if "orch" in recorded and (recorded["rc"] != actual["rc"]
                                    or decision(recorded["response"]) != decision(actual["response"])):
             return "orch.py decision changed for " + recorded["call"]["action"]
+        if "orch" in recorded and recorded.get("line_counts", {}) != actual["line_counts"]:
+            return "orch.py side effects changed for " + recorded["call"]["action"]
         events.append(observed(actual))
     if failure := score(case, events):
         return failure

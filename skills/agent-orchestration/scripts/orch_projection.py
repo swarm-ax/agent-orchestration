@@ -430,33 +430,13 @@ def _recv_line(sock, buf, limit, deadline):
     return line, rest
 
 
-def _daemon_query(projection, store, query):
-    if os.environ.get("AO_NO_DAEMON") == "1" or os.environ.get("AO_LEDGER_INDEX") == "0":
-        return None
-    kind = query.get("kind")
-    if kind not in ("ref", "usage"):
-        return None
-    sock_path = _daemon_socket_path()
+def _daemon_call(method, params, deadline):
+    """One JSON-RPC call over the verified daemon socket; None on AO_NO_DAEMON=1 or any failure."""
+    sock_path = _daemon_socket_path() if os.environ.get("AO_NO_DAEMON") != "1" else None
     identity = _checkout_identity() if sock_path else None
     if not sock_path or not identity:
         return None
-    end = time.monotonic() + projection.options["index_timeout_ms"] / 1000
-    deadline = min(end, time.monotonic() + 1.0)
     try:
-        cache = directory(store, end)
-        current = pointer(cache)
-        if not current:
-            return None
-        files = manifest(store)
-        if kind == "ref":
-            method = "daemon.ledger.ref"
-            params = dict(ledger=store.path, key=query["key"], cache_dir=str(cache),
-                          files=files, boot=current["boot"])
-        else:
-            method = "daemon.ledger.usage"
-            params = dict(ledger=store.path, keys=query["keys"],
-                          identities=query.get("identities", []),
-                          cache_dir=str(cache), files=files, boot=current["boot"])
         hello = packet_bytes(dict(jsonrpc="2.0", id=0, method="daemon.hello", **identity)) + b"\n"
         req = packet_bytes(dict(jsonrpc="2.0", id=1, method=method, params=params)) + b"\n"
         if len(req) > 1024 * 1024:
@@ -486,10 +466,38 @@ def _daemon_query(projection, store, query):
                 return None
             reply_line, _ = _recv_line(sock, pending, 12000000, deadline)
         envelope = json.loads(reply_line)
-        if (not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0"
-                or envelope.get("id") != 1 or "error" in envelope):
+    except ERRORS:
+        return None
+    if (not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0"
+            or envelope.get("id") != 1 or "error" in envelope):
+        return None
+    return envelope.get("result")
+
+
+def _daemon_query(projection, store, query):
+    if os.environ.get("AO_NO_DAEMON") == "1" or os.environ.get("AO_LEDGER_INDEX") == "0":
+        return None
+    kind = query.get("kind")
+    if kind not in ("ref", "usage") or not _daemon_socket_path():
+        return None
+    end = time.monotonic() + projection.options["index_timeout_ms"] / 1000
+    deadline = min(end, time.monotonic() + 1.0)
+    try:
+        cache = directory(store, end)
+        current = pointer(cache)
+        if not current:
             return None
-        reply = envelope.get("result")
+        files = manifest(store)
+        if kind == "ref":
+            method = "daemon.ledger.ref"
+            params = dict(ledger=store.path, key=query["key"], cache_dir=str(cache),
+                          files=files, boot=current["boot"])
+        else:
+            method = "daemon.ledger.usage"
+            params = dict(ledger=store.path, keys=query["keys"],
+                          identities=query.get("identities", []),
+                          cache_dir=str(cache), files=files, boot=current["boot"])
+        reply = _daemon_call(method, params, deadline)
         if not isinstance(reply, dict) or reply.get("status") != "ok":
             return None
         reply = {k: v for k, v in reply.items() if k != "status"}

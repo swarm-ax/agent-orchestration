@@ -1,0 +1,123 @@
+"""The board's daemon.fleet.reconcile hook falls back to the gh path on every failure (#607)."""
+
+import os
+import re
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from tests._isolation import isolate_module
+from tests._orch_test_support import orch
+
+import orch_item_refs
+import orch_projection
+
+setUpModule = isolate_module
+SIBLING = orch._sibling_module
+
+NOW = datetime(2026, 12, 21, 12, 0, tzinfo=timezone.utc)
+OPTIONS = {"forge_cache_ttl_seconds": 1800, "forge_batch_size": 25, "forge_timeout_seconds": 10}
+WANTED = {"org/a": {1, 2}, "org/b": {7}}
+FRESH = (NOW - timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+
+
+def _answer(states):
+    return {"fallback": False, "states": states, "missing": {}, "timedOut": False}
+
+
+class ReconcileHook(unittest.TestCase):
+    def lookup(self, reply, *, cache=None, daemon=True, env=None):
+        """Run the real lookup with the daemon reply and a fake gh; return states, cache, gh refs, calls."""
+        gh_refs, calls = [], []
+
+        def graphql(core, repo, query, timeout, *variables, strict=False):
+            numbers = [int(n) for n in re.findall(r"\br(\d+): issueOrPullRequest", query)]
+            gh_refs.extend((repo, n) for n in numbers)
+            return {f"r{n}": {"pullState": "MERGED"} for n in numbers}
+
+        def call(method, params, deadline):
+            calls.append((method, params))
+            return reply
+
+        environ = {"AO_FLEET_OBSERVER": "", "AO_FORGE_OBSERVER_CACHE": "", "AO_NO_DAEMON": "0", **(env or {})}
+        with (mock.patch.dict(os.environ, environ, clear=False),
+              mock.patch.object(orch_item_refs, "_github_graphql", side_effect=graphql),
+              mock.patch.object(orch, "_sibling_module", side_effect=lambda name: (
+                  mock.Mock(_daemon_call=call) if name == "orch_projection" else SIBLING(name)))):
+            states, updated = orch_item_refs._forge_lookup(orch, WANTED, OPTIONS, cache or {}, NOW, daemon=daemon)
+        return states, updated, sorted(gh_refs), calls
+
+    def gh_only(self):
+        return self.lookup(None, daemon=False)
+
+    def test_daemon_answers_skip_gh_and_are_not_persisted(self):
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": FRESH, "stale": False},
+                                   "2": {"state": "closed", "ts": FRESH, "stale": False}},
+                         "org/b": {"7": {"state": "merged", "ts": FRESH, "stale": False}}})
+        states, updated, gh_refs, calls = self.lookup(reply)
+        self.assertEqual(states, {("org/a", 1): "open", ("org/a", 2): "closed", ("org/b", 7): "merged"})
+        self.assertEqual(gh_refs, [])
+        # The local cache keeps only gh answers, so backlog issue fields stay as before.
+        self.assertEqual(updated, {})
+        self.assertEqual(calls, [("daemon.fleet.reconcile",
+                                  {"wanted": {"org/a": [1, 2], "org/b": [7]}, "timeoutMs": 4000})])
+
+    def test_every_failure_shape_gives_the_gh_output(self):
+        expected = self.gh_only()[:3]
+        self.assertEqual(expected[2], [("org/a", 1), ("org/a", 2), ("org/b", 7)])
+        for reply in (None, "oops", {}, {"fallback": True, "reason": "no-forge-token"},
+                      {"fallback": True, "reason": "observer-off"}, {"fallback": False, "states": []}):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.lookup(reply)[:3], expected)
+
+    def test_missing_stale_and_expired_refs_go_to_gh(self):
+        old = (NOW - timedelta(seconds=OPTIONS["forge_cache_ttl_seconds"] + 1)).isoformat()
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": FRESH, "stale": False},
+                                   "2": {"state": "open", "ts": FRESH, "stale": True}},
+                         "org/b": {"7": {"state": "open", "ts": old, "stale": False}}})
+        states, updated, gh_refs, _ = self.lookup({**reply, "missing": {"org/b": [7]}})
+        self.assertEqual(gh_refs, [("org/a", 2), ("org/b", 7)])
+        self.assertEqual(states, {("org/a", 1): "open", ("org/a", 2): "merged", ("org/b", 7): "merged"})
+        self.assertEqual(sorted(updated), ["org/a", "org/b"])
+        self.assertNotIn("1", updated["org/a"])
+
+    def test_kill_switches_and_callers_without_opt_in_never_ask_the_daemon(self):
+        expected = self.gh_only()[:3]
+        for env, daemon in (({"AO_NO_DAEMON": "1"}, True), ({"AO_FLEET_OBSERVER": "off"}, True), ({}, False)):
+            with self.subTest(env=env, daemon=daemon):
+                *result, calls = self.lookup(_answer({}), env=env, daemon=daemon)
+                self.assertEqual(tuple(result), expected)
+                self.assertEqual(calls, [])
+
+    def test_only_refs_the_local_cache_cannot_answer_are_requested(self):
+        cache = {"org/a": {"1": {"state": "open", "ts": NOW.isoformat()}}}
+        *_, calls = self.lookup(_answer({}), cache=cache)
+        self.assertEqual(calls[0][1]["wanted"], {"org/a": [2], "org/b": [7]})
+        everything_cached = {"org/a": {"1": {"state": "open", "ts": NOW.isoformat()},
+                                       "2": {"state": "open", "ts": NOW.isoformat()}},
+                             "org/b": {"7": {"state": "open", "ts": NOW.isoformat()}}}
+        self.assertEqual(self.lookup(_answer({}), cache=everything_cached)[3], [])
+
+    def test_timeout_follows_the_daemon_setting(self):
+        for raw, expected in (("2500", 2500), ("60000", 60000), ("99", 4000), ("x", 4000), ("", 4000)):
+            with self.subTest(raw=raw):
+                *_, calls = self.lookup(_answer({}), env={"AO_FLEET_RECONCILE_TIMEOUT_MS": raw})
+                self.assertEqual(calls[0][1]["timeoutMs"], expected)
+
+    def test_daemon_call_honors_ao_no_daemon_and_a_missing_socket(self):
+        with mock.patch.dict(os.environ, {"AO_NO_DAEMON": "1"}, clear=False), \
+                mock.patch.object(orch_projection, "_daemon_socket_path", return_value="/x") as path:
+            self.assertIsNone(orch_projection._daemon_call("daemon.fleet.reconcile", {}, 0))
+            path.assert_not_called()
+        with mock.patch.dict(os.environ, {"AO_NO_DAEMON": "0"}, clear=False), \
+                mock.patch.object(orch_projection, "_daemon_socket_path", return_value=None):
+            self.assertIsNone(orch_projection._daemon_call("daemon.fleet.reconcile", {}, 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+import json
+import os
+import sys
+
+# Only the item-state lookup counts; the board's issue-flow query stays unavailable.
+if "r5: issueOrPullRequest(number:5)" not in " ".join(sys.argv):
+    sys.exit(1)
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gh-state-calls.log"), "a", encoding="utf-8") as log:
+    log.write("api graphql\n")
+print(json.dumps({"data": {"repository": {"r5": {"pullState": "MERGED"}}}}))

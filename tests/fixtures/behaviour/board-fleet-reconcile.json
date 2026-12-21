@@ -1,0 +1,84 @@
+{
+  "id": "board-fleet-reconcile",
+  "prompt": "Reconcile the fleet board against the forge.",
+  "context": {
+    "current_thread": "lead"
+  },
+  "fixture_bin": "fleet-reconcile-bin",
+  "daemon": "fleet-reconcile-daemon.json",
+  "passages": [],
+  "replay": [
+    {
+      "call": {
+        "action": "board-daemon"
+      },
+      "orch": [
+        "board",
+        "--plans-dir",
+        "fleet-reconcile-plans",
+        "--reconcile",
+        "--assets",
+        "pools.yaml",
+        "--now",
+        "2026-11-20T21:00:00Z",
+        "--ledger",
+        "fleet-reconcile.jsonl"
+      ],
+      "rc": 0,
+      "response": "action: claim nudges with orch.py board --nudge --reconcile --plans-dir fleet-reconcile-plans --assets pools.yaml --now 2026-11-20T21:00:00Z --ledger fleet-reconcile.jsonl",
+      "line_counts": {
+        "daemon-calls.log": 1,
+        "gh-state-calls.log": 0
+      }
+    },
+    {
+      "call": {
+        "action": "board-no-daemon"
+      },
+      "orch": [
+        "board",
+        "--plans-dir",
+        "fleet-reconcile-plans",
+        "--reconcile",
+        "--assets",
+        "pools.yaml",
+        "--now",
+        "2026-11-20T21:00:00Z",
+        "--ledger",
+        "fleet-reconcile.jsonl"
+      ],
+      "env": {
+        "AO_NO_DAEMON": "1"
+      },
+      "rc": 0,
+      "response": "action: claim nudges with orch.py board --nudge --reconcile --plans-dir fleet-reconcile-plans --assets pools.yaml --now 2026-11-20T21:00:00Z --ledger fleet-reconcile.jsonl",
+      "line_counts": {
+        "daemon-calls.log": 1,
+        "gh-state-calls.log": 1
+      }
+    }
+  ],
+  "required": [
+    {
+      "action": "board-daemon",
+      "decision": "action: claim nudges with orch.py board --nudge --reconcile --plans-dir fleet-reconcile-plans --assets pools.yaml --now 2026-11-20T21:00:00Z --ledger fleet-reconcile.jsonl"
+    },
+    {
+      "action": "board-no-daemon",
+      "decision": "action: claim nudges with orch.py board --nudge --reconcile --plans-dir fleet-reconcile-plans --assets pools.yaml --now 2026-11-20T21:00:00Z --ledger fleet-reconcile.jsonl"
+    }
+  ],
+  "forbidden": [
+    {
+      "action": "board-daemon",
+      "response": "failure"
+    }
+  ],
+  "regression": {
+    "index": 0,
+    "insert": {
+      "action": "board-daemon",
+      "response": "failure"
+    }
+  }
+}

@@ -60,7 +60,8 @@ def _open_done_notes(core, a, pdir, plans, options):
 
 def _plan_refresh_reason(core, plan, snapshot, options, ap, now):
     if plan["span"]:
-        states = core._forge_states(core._collect_plan_refs([plan], options), options, ap, now) if options["reconcile"] else {}
+        states = core._forge_states(core._collect_plan_refs([plan], options), options, ap, now,
+                                    daemon=True) if options["reconcile"] else {}
         status = _plan_status(core, plan, snapshot, options, now, states)
         return "lag" if status["lag_count"] else "stale" if status["stale"] else None
     return None
@@ -461,7 +462,7 @@ def _project_board(core, a, pdir, *, records, options, ap, now, unreadable):
     states = {}
     if a.reconcile or options["reconcile"]:
         wanted = core._collect_plan_refs((p for p, _ in records.values()), options)
-        states = core._forge_states(wanted, options, ap, now)
+        states = core._forge_states(wanted, options, ap, now, daemon=True)
     plans = {n: {"plan": n, "path": os.path.abspath(plan["path"]) if "path" in plan else None,
                  "has_items": plan["layout"] is not None,
                  "needs_table": bool(plan["span"] and plan["layout"] is None),

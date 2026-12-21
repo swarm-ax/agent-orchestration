@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from contextlib import suppress
 from functools import partial
 
@@ -135,15 +136,32 @@ def _read_regular_json(core, path):
             os.close(fd)
 
 
-def _observer_cache_states(core, wanted, cache, options, now):
+def _daemon_reconcile(core, wanted):
+    """daemon.fleet.reconcile (#607) as an observer snapshot; {} on opt-out, fallback or any failure."""
+    if os.environ.get("AO_FLEET_OBSERVER") == "off" or not wanted:
+        return {}
+    raw = os.environ.get("AO_FLEET_RECONCILE_TIMEOUT_MS", "")
+    timeout_ms = int(raw) if raw.isdigit() and 100 <= int(raw) <= 60000 else 4000  # the daemon default
+    params = {"wanted": {repo: sorted(numbers) for repo, numbers in sorted(wanted.items())}, "timeoutMs": timeout_ms}
+    deadline = time.monotonic() + timeout_ms / 1000 + 1
+    reply = core._sibling_module("orch_projection")._daemon_call("daemon.fleet.reconcile", params, deadline)
+    return core._map(reply.get("states")) if isinstance(reply, dict) and reply.get("fallback") is False else {}
+
+
+def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
     """Read optional daemon observer cache entries when enabled; return {} on miss or opt-out."""
     if os.environ.get("AO_NO_DAEMON") == "1":
         return {}
     path = os.environ.get("AO_FORGE_OBSERVER_CACHE")
-    if not path:
-        return {}
     ttl = options["forge_cache_ttl_seconds"]
-    snapshot = _read_regular_json(core, path)
+    if path:
+        snapshot = _read_regular_json(core, path)
+    elif daemon:  # Ask only for refs the local cache cannot answer; daemon answers are not persisted.
+        stale = {repo: [n for n in numbers if not _fresh_forge_state(
+            core, core._map(core._map(cache.get(repo)).get(str(n))), now, ttl)] for repo, numbers in wanted.items()}
+        snapshot = _daemon_reconcile(core, {repo: numbers for repo, numbers in stale.items() if numbers})
+    else:
+        return {}
     if not snapshot:
         return {}
     hits = {}
@@ -154,13 +172,13 @@ def _observer_cache_states(core, wanted, cache, options, now):
             if entry.get("stale") is True:
                 continue
             if _fresh_forge_state(core, entry, now, ttl):
-                hits[(repo, n)] = {"state": entry["state"], "ts": entry["ts"]}
+                hits[(repo, n)] = {"state": entry["state"], "ts": entry["ts"], **({} if path else {"daemon": True})}
     return hits
 
 
-def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states):
+def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states, daemon=False):
     """Batch refs by repository. Fetch accepts (repo, numbers, timeout) and returns {number: state}."""
-    observer_hits = _observer_cache_states(core, wanted, cache, options, now) if fetch is _github_states else {}
+    observer_hits = _observer_cache_states(core, wanted, cache, options, now, daemon) if fetch is _github_states else {}
     if fetch is _github_states:
         fetch = partial(fetch, core)
     ttl = options["forge_cache_ttl_seconds"]
@@ -172,8 +190,9 @@ def _forge_lookup(core, wanted, options, cache, now, fetch=_github_states):
             entry = core._map(stored.get(str(n)))
             if _fresh_forge_state(core, entry, now, ttl):
                 next_repo[str(n)] = entry
-            elif (repo, n) in observer_hits:
-                hit = observer_hits[(repo, n)]
+            elif (hit := observer_hits.get((repo, n))) and hit.get("daemon"):
+                states[(repo, n)] = hit["state"]  # Board-only: the cache keeps gh's issue fields.
+            elif hit:
                 next_repo[str(n)] = {**entry, "state": hit["state"], "ts": hit["ts"]}
             else:
                 missing.append(n)
@@ -233,7 +252,7 @@ def _merge_forge_cache(core, latest, before, updated, wanted):
     return merged
 
 
-def _forge_states(core, wanted, options, ap, now):
+def _forge_states(core, wanted, options, ap, now, daemon=False):
     if not wanted:
         return {}
     if options["forge_cache_ttl_seconds"]:
@@ -243,8 +262,8 @@ def _forge_states(core, wanted, options, ap, now):
             with core._file_lock(path + ".lock"):
                 cache = _read_forge_cache(core, path)
         except OSError:  # Use the forge without a cache when the local cache is unwritable.
-            return _forge_lookup(core, wanted, options, {}, now)[0]
-        states, updated = _forge_lookup(core, wanted, options, cache, now)
+            return _forge_lookup(core, wanted, options, {}, now, daemon=daemon)[0]
+        states, updated = _forge_lookup(core, wanted, options, cache, now, daemon=daemon)
         if updated != cache:
             with suppress(OSError):
                 with core._file_lock(path + ".lock"):
@@ -253,7 +272,7 @@ def _forge_states(core, wanted, options, ap, now):
                     if merged != latest:
                         core._atomic_text(path, json.dumps(merged) + "\n")
         return states
-    return _forge_lookup(core, wanted, options, {}, now)[0]
+    return _forge_lookup(core, wanted, options, {}, now, daemon=daemon)[0]
 
 
 _SIGNATURE_MARKER = re.compile(r"<!--\s*orch:friction-signature\s+([^\s]+)\s*-->")
