@@ -215,6 +215,13 @@ function stripHeuristicComments(
   return code;
 }
 
+function closesDelimiter(text: string, delimiter: string): boolean {
+  const trimmed = text.trimEnd();
+  if (!trimmed.endsWith(delimiter)) return false;
+  const before = trimmed.slice(0, -delimiter.length).trimEnd();
+  return before === "" || !"=([{:,".includes(before.at(-1) ?? "");
+}
+
 function scanProductionHunk(
   lines: readonly ReviewLine[],
   filePath: string,
@@ -235,7 +242,9 @@ function scanProductionHunk(
       line.kind === "context" &&
       delimiter.active === undefined &&
       contextDelimiter.test(trimmed) &&
-      !lines.slice(index + 1).some((next) => next.kind !== "delete" && next.text.trim() === trimmed)
+      !lines
+        .slice(index + 1)
+        .some((next) => next.kind !== "delete" && closesDelimiter(next.text, trimmed))
     ) {
       continue;
     }
