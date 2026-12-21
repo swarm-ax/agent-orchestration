@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { runLocal } from "./local.ts";
 import { ToolInputError } from "./ops.ts";
 import { bounded, readOutput } from "./output.ts";
 
@@ -71,11 +72,29 @@ await test("tampering, bad pointers, bad views and offsets are refused", () => {
   assert.throws(() => readOutput(directory, "0".repeat(64), "text", 0, 64), action);
   assert.throws(() => readOutput(directory, "../etc/passwd", "text", 0, 64), action);
   assert.throws(() => readOutput(directory, sha256, "html", 0, 64), action);
-  assert.throws(() => readOutput(directory, sha256, "text", 501, 64), action);
+  for (const offset of [501, -100, 1.5, Number.NaN])
+    assert.throws(() => readOutput(directory, sha256, "text", offset, 64), action);
   const stored = join(directory, sha256);
   chmodSync(stored, 0o600);
   writeFileSync(stored, "y".repeat(500));
   assert.throws(() => readOutput(directory, sha256, "text", 0, 64), action);
   chmodSync(directory, 0o755);
   assert.throws(() => readOutput(directory, sha256, "text", 0, 64), action);
+});
+
+await test("wrong-typed optional arguments are refused, not defaulted", async () => {
+  const directory = scratch();
+  const { sha256 } = bounded(directory, "x".repeat(500), 10);
+  assert.ok(sha256 !== undefined);
+  const deps = {
+    send: () => Promise.reject(new Error("unused")),
+    byteBudget: 64,
+    outputDir: directory,
+  };
+  for (const args of [
+    { sha256, offset: "10" },
+    { sha256, view: 123 },
+  ])
+    await assert.rejects(runLocal("output", args, deps), ToolInputError);
+  await assert.rejects(runLocal("guide", { topic: "review", name: 123 }, deps), ToolInputError);
 });

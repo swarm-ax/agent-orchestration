@@ -53,7 +53,8 @@ export function readOutput(
     return { stdout, total_bytes: digest.rawBytes, sha256, truncated: digest.truncated };
   }
   if (view !== "text") throw new ToolInputError("action: pass view as text, errors or summary");
-  if (offset > bytes.length) throw new ToolInputError("action: pass offset within total_bytes");
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > bytes.length)
+    throw new ToolInputError("action: pass offset within total_bytes");
   let end = Math.min(offset + budget, bytes.length);
   while (end > offset && end < bytes.length && ((bytes[end] ?? 0) & 0xc0) === 0x80) end -= 1;
   return {

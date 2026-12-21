@@ -26,6 +26,13 @@ function need(args: Record<string, unknown>, key: string): string {
   return value;
 }
 
+function optional<T>(args: Record<string, unknown>, key: string, type: string, fallback: T): T {
+  const value = args[key];
+  if (value === undefined) return fallback;
+  if (typeof value !== type) throw new ToolInputError(`action: pass ${key} as a ${type}`);
+  return value as T;
+}
+
 export async function runLocal(
   name: LocalName,
   args: Record<string, unknown>,
@@ -46,11 +53,11 @@ export async function runLocal(
       output: await describe(need(args, "name"), deps.send),
     };
   if (name === "guide") {
-    const card = typeof args.name === "string" ? args.name : undefined;
+    const card = optional<string | undefined>(args, "name", "string", undefined);
     return { op: name, status: 0, stdout: readGuide(need(args, "topic"), card) };
   }
-  const offset = typeof args.offset === "number" ? args.offset : 0;
-  const view = typeof args.view === "string" ? args.view : "text";
+  const offset = optional(args, "offset", "number", 0);
+  const view = optional(args, "view", "string", "text");
   return {
     op: name,
     status: 0,
