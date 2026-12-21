@@ -1,12 +1,97 @@
 """Adapt launch inputs for the TypeScript brief compiler."""
 
 import argparse
+from collections import deque
+from datetime import datetime, timezone
 import hashlib
 import json
+import math
+import os
 from pathlib import Path
 import shlex
 import subprocess
 import sys
+
+_ANTIBODY_BLOCKING_CLASSES = ("regression-vs-base", "security", "data-loss", "false-pass", "hang")
+
+
+def _normalized_antibody_path(raw):
+    if not isinstance(raw, str) or not raw or not raw.isprintable():
+        return ""
+    if "\0" in raw or "\\" in raw or raw.startswith(("/", "~")) or ":" in raw:
+        return ""
+    parts = raw.split("/")
+    if ".." in parts:
+        return ""
+    return "/".join(part for part in parts if part and part != ".")
+
+
+def _parse_iso_ms(ts):
+    if not isinstance(ts, str) or not ts.strip():
+        return None
+    text = ts.strip()
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return int(dt.timestamp() * 1000)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def recent_path_antibodies(core, ledger_path, repo, *, aliases=None, now_ms=None, limit=200):
+    """Read-only projection of recent hard blocking review findings into PathAntibody dicts."""
+    if os.environ.get("AO_NO_DAEMON") == "1" or os.environ.get("AO_ENGINE") == "python":
+        return []
+    if not ledger_path or not repo or not isinstance(limit, int) or limit <= 0:
+        return []
+    try:
+        alias_map = aliases or {}
+        names = {core._alias_repo(repo, alias_map)}
+        stream = open(os.path.expanduser(str(ledger_path)), encoding="utf-8")
+    except (OSError, UnicodeError, TypeError):
+        return []
+    items = deque(maxlen=limit)
+    with stream:
+        for line in stream:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict) or row.get("event") != "review-round":
+                continue
+            if not core._repo_identity.matches_row(core, row, names, alias_map):
+                continue
+            classes = row.get("finding_classes")
+            raw_paths = row.get("paths")
+            if not isinstance(classes, dict) or not isinstance(raw_paths, list) or not raw_paths:
+                continue
+            recorded_at_ms = _parse_iso_ms(row.get("ts"))
+            if recorded_at_ms is None:
+                continue
+            paths = [norm for raw in raw_paths if (norm := _normalized_antibody_path(raw))]
+            if not paths:
+                continue
+            ref = row.get("ref") if isinstance(row.get("ref"), str) and row.get("ref").strip() else "review"
+            for cls in _ANTIBODY_BLOCKING_CLASSES:
+                count = classes.get(cls)
+                if isinstance(count, bool) or not isinstance(count, (int, float)) or not math.isfinite(count) or count <= 0:
+                    continue
+                invariant = f"Avoid {cls} regression (from {ref})"
+                weight = float(count)
+                for path in paths:
+                    items.append({
+                        "path": path,
+                        "invariant": invariant,
+                        "weight": weight,
+                        "recordedAtMs": recorded_at_ms,
+                    })
+    return list(items)
 
 
 def brief_engine(core):
@@ -119,16 +204,24 @@ def compile_payload(core, a, gate, policy, parsed, root, ref, selection, header)
     skill = Path(__file__).resolve().parents[1]
     wait_table = skill / "references/harnesses.md"
     review = _review(core, a, gate, root, repo, ref, policy) if role == "reviewer" else None
-    data = _engine(a.brief_engine, {
+    paths = core._opt_list(a, "paths")
+    payload = {
         "mode": "compile", "text": parsed["brief_text"], "role": role, "header": header,
         "harness": a.harness, "textPayload": a.harness not in ("t3", "codex"), "parent": a.parent,
         "waitTable": wait_table.read_text(encoding="utf-8"), "selection": selection,
-        "acks": policy.get("Report-acks", acks is True), "ref": shlex.quote(ref), "paths": core._opt_list(a, "paths"),
+        "acks": policy.get("Report-acks", acks is True), "ref": shlex.quote(ref), "paths": paths,
         "docs": a.doc_review, "phase": a.phase, "reviewRequired": a.review_required != "no",
         "selfReview": core._worker_self_review(core._map(gate.assets), policy),
         "policy": {key: policy[key] for key in ("Implement", "Review", "PR", "Land", "Evidence", "Checkpoints", "Verification") if key in policy},
         "publishMode": policy.get("Publish-mode"), "review": review,
-    })
+    }
+    if paths and gate.path and Path(os.path.expanduser(str(gate.path))).is_file():
+        now_ms = int(gate.now.timestamp() * 1000)
+        antibodies = recent_path_antibodies(core, gate.path, repo, aliases=aliases, now_ms=now_ms)
+        if antibodies:
+            payload["antibodies"] = antibodies
+            payload["nowMs"] = now_ms
+    data = _engine(a.brief_engine, payload)
     return data, repo
 
 
