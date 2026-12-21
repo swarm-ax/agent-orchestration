@@ -53,7 +53,7 @@ function readResource(uri: unknown): object {
   }
 }
 
-function envelopeVersion(params: unknown): string | undefined {
+export function envelopeVersion(params: unknown): string | undefined {
   const meta = record(params) ? params._meta : undefined;
   const version = record(meta) ? meta[versionKey] : undefined;
   return typeof version === "string" ? version : undefined;

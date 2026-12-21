@@ -1,0 +1,85 @@
+import type { IncomingHttpHeaders } from "node:http";
+
+import { record } from "../contracts.ts";
+import { outputDirectory, setting } from "./entry.ts";
+import { createHandler, envelopeVersion } from "./server.ts";
+import type { Send } from "./tools.ts";
+
+const headerMismatch = -32020;
+const statusByCode: Record<number, number> = {
+  [-32700]: 400,
+  [-32600]: 400,
+  [-32601]: 404,
+  [-32022]: 400,
+};
+const nameField: Record<string, string> = {
+  "tools/call": "name",
+  "prompts/get": "name",
+  "resources/read": "uri",
+};
+
+export interface HttpReply {
+  status: number;
+  body: string;
+}
+
+function single(value: string | string[] | undefined): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function mismatch(raw: unknown, detail: string): HttpReply {
+  const id =
+    record(raw) && (typeof raw.id === "string" || typeof raw.id === "number") ? raw.id : null;
+  const error = { code: headerMismatch, message: `Header mismatch: ${detail}` };
+  return { status: 400, body: JSON.stringify({ jsonrpc: "2.0", id, error }) };
+}
+
+function headerFault(headers: IncomingHttpHeaders, message: unknown): string | undefined {
+  if (!record(message) || typeof message.method !== "string") return undefined;
+  const { method, params } = message;
+  if (single(headers["mcp-method"]) !== method)
+    return "Mcp-Method does not match the request method";
+  const field = Object.hasOwn(nameField, method) ? nameField[method] : undefined;
+  const wanted = field !== undefined && record(params) ? params[field] : undefined;
+  if (typeof wanted === "string" && single(headers["mcp-name"]) !== wanted)
+    return "Mcp-Name does not match the request";
+  const claimed = envelopeVersion(params);
+  const announced = single(headers["mcp-protocol-version"]);
+  if (claimed !== undefined && announced !== undefined && claimed !== announced)
+    return "MCP-Protocol-Version does not match the request";
+  return undefined;
+}
+
+export function transportEnabled(env: NodeJS.ProcessEnv): boolean {
+  return env.AO_MCP_TRANSPORT !== "stdio";
+}
+
+export async function serveMcp(
+  headers: IncomingHttpHeaders,
+  raw: string,
+  send: Send,
+  env: NodeJS.ProcessEnv,
+  version: string,
+): Promise<HttpReply> {
+  let message: unknown;
+  try {
+    message = JSON.parse(raw);
+  } catch {
+    message = undefined;
+  }
+  const fault = headerFault(headers, message);
+  if (fault !== undefined) return mismatch(message, fault);
+  const handle = createHandler({
+    send,
+    version,
+    enabled: env.AO_MCP !== "0",
+    byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
+    outputDir: outputDirectory(env),
+  });
+  const reply = await handle(raw);
+  if (reply === undefined) return { status: 202, body: "" };
+  const parsed: unknown = JSON.parse(reply);
+  const error = record(parsed) && record(parsed.error) ? parsed.error.code : undefined;
+  const status = typeof error === "number" ? (statusByCode[error] ?? 200) : 200;
+  return { status, body: reply + "\n" };
+}
