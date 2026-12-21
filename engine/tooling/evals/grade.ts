@@ -31,19 +31,18 @@ export interface Grade {
   failures: string[];
 }
 
-function sameFlag(token: string, name: string): boolean {
-  return token === name;
-}
-
+// The last occurrence of a flag wins, as in argparse; a value keeps everything after the first `=`.
 function hasFlag(step: Step, wanted: string): boolean {
-  const [name = "", value] = wanted.split("=");
-  if (value === undefined)
-    return step.flags.some((flag) => sameFlag(flag.split("=")[0] ?? flag, name));
-  return step.tokens.some((token, index) => {
-    const [head = "", attached] = token.split("=");
-    if (!sameFlag(head, name)) return false;
-    return attached === undefined ? step.tokens[index + 1] === value : attached === value;
-  });
+  const split = wanted.indexOf("=");
+  const name = split < 0 ? wanted : wanted.slice(0, split);
+  const value = split < 0 ? undefined : wanted.slice(split + 1);
+  const at = step.tokens.findLastIndex((token) => (token.split("=")[0] ?? token) === name);
+  if (at < 0) return false;
+  if (value === undefined) return true;
+  const token = step.tokens[at] ?? "";
+  return token.includes("=")
+    ? token.slice(name.length + 1) === value
+    : step.tokens[at + 1] === value;
 }
 
 function hasArg(step: Step, wanted: string): boolean {

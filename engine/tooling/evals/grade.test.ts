@@ -322,3 +322,19 @@ await test("gh with a repo that is named like the entrypoint, a help call and a 
   assert.equal(named("/home/me/my plans/queue.md"), true);
   assert.equal(named("/home/me/my plans/other.md"), false);
 });
+
+await test("the entrypoint must start the command, and a repeated or malformed flag value is read as the CLI reads it", () => {
+  const history: Scenario = {
+    ...scenario,
+    ran: [{ command: "history", flags: ["--last=5"] }],
+    never: [],
+    state: [],
+  };
+  const run = (...argv: string[]) => grade(history, trial([cli(...argv)])).pass;
+  assert.equal(run("orch", "history", "--last=5"), true);
+  assert.equal(run("python3", "scripts/orch.py", "history", "--last", "5"), true);
+  assert.equal(run("echo", "orch.py", "history", "--last=5"), false);
+  assert.equal(run("orch", "history", "--last=5=0"), false);
+  assert.equal(run("orch", "history", "--last=5", "--last=10"), false);
+  assert.equal(run("orch", "history", "--last=10", "--last=5"), true);
+});

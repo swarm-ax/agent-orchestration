@@ -14,6 +14,7 @@ export interface Step {
 
 const toolNames = new Set<string>(["orch_query", "orch_step", "orch_mutate"]);
 const entrypoints = new Set(["orch", "orch.py"]);
+const launchers = new Set(["python", "python3", "node", "bun", "uv"]);
 const ignored = new Set(["--idempotency-key", "--assets", "--now"]);
 
 function relevant(tokens: string[]): string[] {
@@ -61,9 +62,11 @@ function withoutRepo(tokens: string[]): string[] {
 
 function fromCli(argv: string[]): Step {
   const direct = (argv[0] ?? "").split("/").pop() === "gh";
-  const index = direct
-    ? -1
-    : argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
+  const first = (argv[0] ?? "").split("/").pop() ?? "";
+  const index =
+    direct || (!entrypoints.has(first) && !launchers.has(first))
+      ? -1
+      : argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
   const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
   const command = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
   return step(command ?? "", command === "gh" ? withoutRepo(tokens) : tokens);
