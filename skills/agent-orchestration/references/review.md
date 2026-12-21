@@ -80,6 +80,14 @@ Pass live signal evidence as `--attestation FILE` through the [landing process](
 
 *Done when*: `land-check` accepts both effective attempts and the current review with a clean or non-blocking decision, or landing is held.
 
+## Record and land
+
+Add `--land --adapter ADAPTER` to an independent `review-round` call (with `--target`, `--risk`, and optional `--wait-checks`) to record the round, validate the landing gate, and enqueue or land in one command. Omitting `--adapter` holds before recording (`held:adapter-required: …; action: …`).
+
+Exit `0` is reserved strictly for confirmed `queued` or `merged`. Otherwise the terminal line reports `waiting_checks: …; action: …` when required checks are pending (exit `3`) or `held:<reason>: …; action: …` for findings or gate holds (exit `3`). Non-blocking clean follow-ups print as an advisory line while the full landing gate runs.
+
+*Done when*: missing `--adapter` holds before recording (`held:adapter-required`), or the round is recorded and confirmed `queued`/`merged` (exit `0`), parked in `waiting_checks`, or held with its exact next `action:` command.
+
 ## Review-chain planner
 
 After a rebase or target merge, run `land-check --plan` with the landing arguments to get the next review commands. Use the same ref for `review-round` and `land-check`. Review each printed range before recording its result.

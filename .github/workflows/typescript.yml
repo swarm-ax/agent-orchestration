@@ -168,6 +168,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_item_refs.py' \
             'skills/agent-orchestration/scripts/orch_json.py' \
             'skills/agent-orchestration/scripts/orch_landing.py' \
+            'skills/agent-orchestration/scripts/orch_landing_base.py' \
             'skills/agent-orchestration/scripts/orch_landing_check.py' \
             'skills/agent-orchestration/scripts/orch_landing_followups.py' \
             'skills/agent-orchestration/scripts/orch_landing_once.py' \
@@ -182,6 +183,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_ledger_log.py' \
             'skills/agent-orchestration/scripts/orch_ledger_repair.py' \
             'skills/agent-orchestration/scripts/orch_ledger_reports.py' \
+            'skills/agent-orchestration/scripts/orch_ledger_snapshot.py' \
             'skills/agent-orchestration/scripts/orch_ledger_writes.py' \
             'skills/agent-orchestration/scripts/orch_merge_review.py' \
             'skills/agent-orchestration/scripts/orch_model_views.py' \
@@ -218,6 +220,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_review_deltas.py' \
             'skills/agent-orchestration/scripts/orch_review_identity_reporting.py' \
             'skills/agent-orchestration/scripts/orch_review_inputs.py' \
+            'skills/agent-orchestration/scripts/orch_review_land.py' \
             'skills/agent-orchestration/scripts/orch_review_manifest.py' \
             'skills/agent-orchestration/scripts/orch_review_plan.py' \
             'skills/agent-orchestration/scripts/orch_review_policy.py' \

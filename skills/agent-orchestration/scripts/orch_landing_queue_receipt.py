@@ -33,14 +33,34 @@ def save_queued_receipt(core, a, decision, enqueued_at=None):
     return True
 
 
-def queue_with_github(core, a, current, live, decision, attestation, land):
+def queue_with_github(core, a, current, live, decision, attestation, land, *,
+                      regime="auto", merged_result_check=None, reviewed_base=None,
+                      repo_dir=None, expected_policy_blob=None, before_mutate=None):
     core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
         core, a, reader="queue_receipt", current=current, recheck_live=live, active_allow=True,
     )
     module = core._sibling_module("orch_landing")
-    module.check_adapter_pending(live)
+    pending = module.check_adapter_pending(live, regime=regime)
+    verify_base = None
+    if not merged_result_check and reviewed_base and repo_dir:
+        landing_base = core._sibling_module("orch_landing_base")
+        item = core.ForgeItem.parse(current["target"])
+
+        def verify_base(live_base, live_blob):
+            ok, reason = landing_base.is_base_invariant(
+                core, repo_dir, old_tip=current["base"], new_tip=live_base, head=current["head"],
+                reviewed_base=reviewed_base, expected_policy_blob=expected_policy_blob,
+                live_policy_blob=live_blob, item=item, adapter=a.adapter,
+            )
+            if not ok:
+                raise module.LandingRetry(f"{reason} before execution")
+
     try:
-        enqueued_at = core._landing_forge_call(a, "queue", current, attestation=attestation)
+        enqueued_at = core._landing_forge_call(
+            a, "queue", live, attestation=attestation,
+            verify_base=verify_base, merge_queue_checks=regime, pending_checks=pending,
+            before_mutate=before_mutate,
+        )
     except module.UnknownRequiredChecks:
         core._landing_preflight.manual_queue(core, a.ref, current["head"], {"Land": land})
         raise
@@ -78,13 +98,17 @@ def _recover_queue_status(core, a, current, confirmation):
     raise ValueError(f"queue outcome unknown for the reviewed range; {_manual_queue_check(core, a, current)}")
 
 
-def queue_with_executable(core, a, current, live, saved, decision, attestation):
+def queue_with_executable(core, a, current, live, saved, decision, attestation, *,
+                          regime="auto", merged_result_check=None, reviewed_base=None,
+                          repo_dir=None, expected_policy_blob=None, before_mutate=None):
     module = core._sibling_module("orch_landing")
+    landing_base = core._sibling_module("orch_landing_base")
     receipt = os.path.realpath(os.path.expanduser(a.receipt))
     attempt = _attempt_path(a, current)
     status_command = core._landing_preflight._status_command(core, a)
     confirmation = core._opt_str(a, "queue_confirmation")
     followup = "run the status command above"
+    item = core.ForgeItem.parse(current["target"])
     with core._file_lock(attempt + ".lock"):
         latest = core._read_json(receipt)
         valid_latest = isinstance(latest, dict) and latest == saved
@@ -107,14 +131,22 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation):
         elif confirmation:
             raise module.LandingRetry("no unresolved queue attempt for this receipt and head")
         live = core._landing_forge_call(a, "read")
-        if not core._landing_preflight._same_forge_range(live, current):
-            raise module.LandingRetry("forge range changed before queue submission")
+        live = landing_base.verify_live_range(
+            core, repo_dir or core._default_repo_dir(a.repo or "."), current, live,
+            reviewed_base=reviewed_base or a.base, use_queue=True,
+            merged_result_check=merged_result_check, adapter=a.adapter, item=item,
+            expected_policy_blob=expected_policy_blob, retry_exc=module.LandingRetry,
+        )
         core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
-        module.check_adapter_pending(live)
+        pending = module.check_adapter_pending(live, regime=regime)
+        if before_mutate is not None:
+            before_mutate()
         # Record the attempt before calling an adapter that can write and then lose its response.
         core._atomic_text(attempt, "queue\n", mode=0o600, transient=True)
         try:
-            core._landing_forge_call(a, "queue", current, attestation=attestation, recover_queue=True)
+            core._landing_forge_call(
+                a, "queue", live, attestation=attestation, recover_queue=True, pending_checks=pending,
+            )
         except module.QueueOutcomeUnknown as exc:
             raise ValueError(f"{exc}; queue outcome unknown; run {status_command}; "
                              f"if adapter status is unavailable, {_manual_queue_check(core, a, current)}") from None

@@ -392,6 +392,14 @@ if operation in ("status", "queue"):
                     self.assertIn("target tip " + oid[:12], self.prepare(rc=3))
                     self.assertFalse(self.receipt.exists())
                 self.set_forge(merge_queue=queue, **{"next_" + field: oid})
+                if queue and field == "base":
+                    self.assertEqual(self.gate("--operation", "merge").splitlines()[-1], "queued")
+                    self.set_forge(merge_queue=queue)
+                    self.prepare()
+                    self.set_forge(merge_queue=queue, **{"next_" + field: oid})
+                    self.assertIn("action: queued", self.execute("merge"))
+                    self.receipt.unlink()
+                    continue
                 held = self.gate("--operation", "merge", rc=3)
                 self.assertIn("action: orch.py land-check", held)
                 self.assertIn("--operation merge", held)
@@ -402,7 +410,7 @@ if operation in ("status", "queue"):
                 self.assertIn(f"--write-receipt {self.receipt}", held)
                 self.assertIn("receipt does not match", self.execute("merge", rc=3))
                 self.receipt.unlink()
-        self.assertEqual(set(self.operations()), {"read", "status"})
+        self.assertEqual(set(self.operations()), {"read", "status", "queue"})
 
     def test_conditional_write_rejects_drift_inside_adapter(self):
         for queue in (False, True):

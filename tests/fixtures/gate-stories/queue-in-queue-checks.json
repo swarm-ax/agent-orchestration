@@ -1,0 +1,57 @@
+{
+  "topology": {
+    "merge_base": "B",
+    "head": "H",
+    "target": "refs/remotes/origin/main",
+    "remotes": {
+      "origin": "https://forge.example/test/checkout.git"
+    }
+  },
+  "ref": "forge.example/test/checkout#44",
+  "risk": "high",
+  "target_policy": "- Repo-name: checkout\n- Merge-queue: on\n- Merge-queue-checks: in-queue\n",
+  "events": [
+    {
+      "event": "scope",
+      "expect": {
+        "rc": 0,
+        "action": "ok",
+        "output": [
+          "implementation receipt: forge.example/test/checkout#44 {B}..{H}; orchestrator family-a",
+          "action: ok"
+        ]
+      }
+    },
+    {
+      "event": "report",
+      "run": "linked-review",
+      "result": "clean",
+      "expect": {
+        "rc": 0,
+        "action": "review complete",
+        "output": [
+          "advisory: forge.example/test/checkout#44 (checkout) current=same shadow=unresolved",
+          "round: 1/3 for forge.example/test/checkout#44",
+          "review families: family-a -> family-b; run linked-review",
+          "evidence: {B}..{H} (full)",
+          "action: review complete"
+        ]
+      }
+    },
+    {
+      "event": "land-check",
+      "forge_target": "forge.example/test/checkout#44",
+      "expect": {
+        "rc": 0,
+        "action": "queued",
+        "commands": [],
+        "ledger_delta": [],
+        "output": [
+          "advisory: forge.example/test/checkout#44 (checkout) current=same shadow=unresolved",
+          "review receipt: cross-family; run linked-review; author role orchestrator; head {H}",
+          "queued"
+        ]
+      }
+    }
+  ]
+}

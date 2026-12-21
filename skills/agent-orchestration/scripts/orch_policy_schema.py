@@ -13,6 +13,7 @@ POLICY_KEYS = (
     "PR",
     "Land",
     "Merge-queue",
+    "Merge-queue-checks",
     "Merged-result check",
     "Merged-result env",
     "High risk",
@@ -242,6 +243,7 @@ def policy_bindings(core):
 
     _PROCESS_CHOICES = {
         "Merge-queue": ("on", "off"),
+        "Merge-queue-checks": ("auto", "before-enqueue", "in-queue"),
         "Rebalance": ("auto", "suggest", "off"),
         "Worker-self-review": ("none", "cheap", "full"),
         "Publish-mode": ("draft+hold", "ready+hold", "queue-on-publish"),
