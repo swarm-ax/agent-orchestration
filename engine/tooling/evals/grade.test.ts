@@ -336,6 +336,7 @@ await test("the entrypoint must start the command, and a repeated or malformed f
   assert.equal(run("python3", "scripts/orch.py", "history", "--last", "5"), true);
   assert.equal(run("echo", "orch.py", "history", "--last=5"), false);
   assert.equal(run("history", "--last=5"), false);
+  assert.equal(run("python3.14", "scripts/orch.py", "history", "--last", "5"), true);
   assert.equal(run("command", "-v", "orch", "history", "--last=5"), false);
   assert.equal(run("orch", "history", "--last=5=0"), false);
   assert.equal(run("orch", "history", "--last=5", "--last=10"), false);
