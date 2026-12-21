@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runDefer, runEscalate, runSelect, type RoutingEnv, type RoutingResult } from "./entry.ts";
+
+// Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
+// same files. `handled` cases must match stdout, stderr and exit code byte for byte and leave the
+// sandbox untouched; `defer` cases must hand over to Python (the port refuses to guess).
+const root = new URL("../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+
+type Kind = "select" | "defer" | "escalate";
+type Case = {
+  name: string;
+  kind: Kind;
+  args: string[];
+  /** Files below the working directory. */
+  files?: Record<string, string>;
+  /** Files below the assets directory (`assets.yaml`, `plans/…`, `ledger.jsonl`). */
+  home?: Record<string, string>;
+  defers?: boolean;
+};
+
+const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
+const sel = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: "select " + name,
+  kind: "select",
+  args,
+  ...extra,
+});
+const dfr = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: "defer " + name,
+  kind: "defer",
+  args,
+  ...extra,
+});
+const esc = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: "escalate " + name,
+  kind: "escalate",
+  args,
+  ...extra,
+});
+const worker = ["--complexity", "standard", "--risk", "low"];
+const escalation = (...over: string[]): string[] => [
+  "--role",
+  "implementer",
+  "--ref",
+  "PR-42",
+  "--cause",
+  "rework",
+  "--available",
+  known,
+  ...over,
+];
+const withCurrent = (current: string, ...over: string[]): string[] =>
+  escalation("--current", current, ...over);
+const many = Array.from({ length: 12 }, (_, at) => `bad${at}`).join(",");
+
+const cases: Case[] = [
+  sel("no arguments", []),
+  sel("no available with other flags", ["--role", "reviewer"]),
+  sel("empty available", ["--available", ""]),
+  sel("blank available entries", ["--available", " , ,"]),
+  sel("glued available", ["--available=" + known]),
+  sel("complexity and risk required", ["--available", known]),
+  sel("only complexity", ["--available", known, "--complexity", "standard"]),
+  sel("reviewer needs implementer", ["--available", known, "--role", "reviewer", ...worker]),
+  sel("implementer role refuses implementer", [
+    "--available",
+    known,
+    "--role",
+    "implementer",
+    "--implementer",
+    "opus",
+    ...worker,
+  ]),
+  sel("implementer implies reviewer", ["--available", known, "--implementer", "opus"]),
+  sel("explicit reviewer missing tier", [
+    "--available",
+    known,
+    "--role",
+    "reviewer",
+    "--implementer",
+    "opus",
+  ]),
+  sel("empty implementer is absent", ["--available", known, "--implementer", ""]),
+  sel("orchestrator needs coordination", ["--available", known, "--role", "orchestrator"]),
+  sel("orchestrator refuses implementer", [
+    "--available",
+    known,
+    "--role",
+    "orchestrator",
+    "--implementer",
+    "opus",
+    "--coordination",
+    "1",
+  ]),
+  sel("coordination out of range", ["--available", known, "--coordination", "3"]),
+  sel("coordination glued and padded", ["--available", known, "--coordination=007"]),
+  sel("missing pair separator", ["--available", "nocolon"]),
+  sel("empty provider", ["--available", ":model"]),
+  sel("empty model", ["--available", "provider:"]),
+  sel("provider with a space", ["--available", "two words:model"]),
+  sel("semicolon", ["--available", "a:b;c"]),
+  sel("bad entry beside good ones", ["--available", `${known},broken`]),
+  sel("bad entries are capped", ["--available", many]),
+  sel("repeated flag keeps the last", ["--available", "x", "--available", known]),
+  sel("a policy file does not change the refusal", ["--available", known], {
+    files: { ".agents/orchestration.md": "# Orchestration policy\n\n- Review: nonsense\n" },
+  }),
+  sel("worker selection needs the ranking", ["--available", known, ...worker], { defers: true }),
+  sel(
+    "reviewer selection needs the ranking",
+    ["--available", known, ...worker, "--implementer", "opus"],
+    { defers: true },
+  ),
+  sel(
+    "orchestrator selection needs the ladder",
+    ["--available", known, "--role", "orchestrator", "--coordination", "1"],
+    { defers: true },
+  ),
+  sel("model display name needs the catalog", ["--available", "claude:Opus 5.5", ...worker], {
+    defers: true,
+  }),
+  sel("invalid role has a did-you-mean", ["--available", known, "--role", "implementor"], {
+    defers: true,
+  }),
+  sel("abbreviated flag", ["--avail", known], { defers: true }),
+  sel("help", ["--help"], { defers: true }),
+  sel("positional", [known], { defers: true }),
+  sel("recording flags", ["--available", known, ...worker, "--ref", "PR-1"], { defers: true }),
+  sel("full output", ["--available", known, "--full"], { defers: true }),
+  sel("value that starts with a dash", ["--available", "-x"], { defers: true }),
+  sel("discovery file", ["--available", "@found.txt"], { defers: true }),
+  sel("non-ASCII entry", ["--available", "a:b\u00e9"], { defers: true }),
+  sel("assets file present", ["--available", known], {
+    home: { "assets.yaml": "providers: []\n" },
+    defers: true,
+  }),
+  sel("plans directory present", ["--available", known], {
+    home: { "plans/x.md": "# x\n" },
+    defers: true,
+  }),
+  sel("ledger present", ["--available", known], { home: { "ledger.jsonl": "" }, defers: true }),
+
+  dfr("no arguments", []),
+  dfr("empty ref", ["--ref", ""]),
+  dfr("needs without user-hold", ["--ref", "X", "--needs", "provider:a/b"]),
+  dfr("after without user-hold", ["--ref", "X", "--after", "2026-01-01T00:00:00+00:00"]),
+  dfr("on-recovery without user-hold", ["--ref", "X", "--on-recovery"]),
+  dfr("worker tier required", ["--ref", "X"]),
+  dfr("worker needs available", ["--ref", "X", ...worker]),
+  dfr("blank available", ["--ref", "X", ...worker, "--available", ","]),
+  dfr("worker needs risk", ["--ref", "X", "--complexity", "hard", "--available", known]),
+  dfr("reviewer needs implementer", [
+    "--ref",
+    "X",
+    "--role",
+    "reviewer",
+    ...worker,
+    "--available",
+    known,
+  ]),
+  dfr("implementer refuses implementer", [
+    "--ref",
+    "X",
+    "--role",
+    "implementer",
+    "--implementer",
+    "opus",
+    ...worker,
+    "--available",
+    known,
+  ]),
+  dfr("coordination only for orchestrators", [
+    "--ref",
+    "X",
+    "--coordination",
+    "1",
+    ...worker,
+    "--available",
+    known,
+  ]),
+  dfr("reviewer role coordination", ["--ref", "X", "--implementer", "opus", "--coordination", "0"]),
+  dfr("orchestrator refuses worker flags", [
+    "--ref",
+    "X",
+    "--role",
+    "orchestrator",
+    "--complexity",
+    "hard",
+    "--coordination",
+    "1",
+    "--available",
+    known,
+  ]),
+  dfr("orchestrator refuses a risk", ["--ref", "X", "--role", "orchestrator", "--risk", "low"]),
+  dfr("orchestrator refuses implementer", [
+    "--ref",
+    "X",
+    "--role",
+    "orchestrator",
+    "--implementer",
+    "opus",
+  ]),
+  dfr("orchestrator needs coordination", [
+    "--ref",
+    "X",
+    "--role",
+    "orchestrator",
+    "--available",
+    known,
+  ]),
+  dfr("orchestrator needs available", [
+    "--ref",
+    "X",
+    "--role",
+    "orchestrator",
+    "--coordination",
+    "2",
+  ]),
+  dfr("coordination out of range", ["--ref", "X", "--coordination", "9"]),
+  dfr("glued flags", ["--ref=X", "--available=" + known]),
+  dfr("empty ref beside a discovery file", ["--ref", "", "--available", "@found.txt"], {
+    defers: true,
+  }),
+  dfr("a verdict needs the gate", ["--ref", "X", ...worker, "--available", known], {
+    defers: true,
+  }),
+  dfr("user hold writes the ledger", ["--ref", "X", "--user-hold", "--needs", "provider:a/b"], {
+    defers: true,
+  }),
+  dfr("pool busy", ["--ref", "X", ...worker, "--available", known, "--pool-busy", "codex=2"], {
+    defers: true,
+  }),
+  dfr("abbreviated flag", ["--re", "X"], { defers: true }),
+  dfr("invalid role has a did-you-mean", ["--ref", "X", "--role", "implementor"], { defers: true }),
+  dfr("assets file present", ["--ref", "X", ...worker], {
+    home: { "assets.yaml": "providers: []\n" },
+    defers: true,
+  }),
+
+  esc("no arguments", []),
+  esc("only the role", ["--role", "implementer"]),
+  esc("ref missing", [
+    "--role",
+    "implementer",
+    "--current",
+    "a:b@low",
+    "--cause",
+    "rework",
+    "--available",
+    known,
+  ]),
+  esc("coordination out of range", withCurrent("a:b@low", "--coordination", "5")),
+  esc("blank available", [
+    ...withCurrent("a:b@low").slice(0, 6),
+    "--available",
+    ",",
+    "--current",
+    "a:b@low",
+  ]),
+  esc("bad available entry", [
+    "--role",
+    "implementer",
+    "--ref",
+    "PR-42",
+    "--cause",
+    "rework",
+    "--available",
+    "x,y:z",
+    "--current",
+    "a:b@low",
+  ]),
+  esc("no effort", withCurrent("a:b")),
+  esc("unknown effort", withCurrent("a:b@bogus")),
+  esc("no separator", withCurrent("model@high")),
+  esc("empty current", withCurrent("")),
+  esc("provider with a space", withCurrent("a c:b@high")),
+  esc("semicolon", withCurrent("a:b;c@high")),
+  esc("only an effort", withCurrent("@high")),
+  esc("empty model", withCurrent("a:@high")),
+  esc("dry run keeps the refusal", withCurrent("nonsense", "--dry-run")),
+  esc("a rung needs the catalog", withCurrent("codex:gpt-6-2-sol@medium"), { defers: true }),
+  esc("slash form needs the catalog", withCurrent("codex/gpt-6-2-sol@high"), { defers: true }),
+  esc("upper-case effort needs the catalog", withCurrent("a:b@HIGH"), { defers: true }),
+  esc(
+    "invalid cause has a did-you-mean",
+    [
+      "--role",
+      "implementer",
+      "--ref",
+      "x",
+      "--current",
+      "a:b@low",
+      "--cause",
+      "reworks",
+      "--available",
+      known,
+    ],
+    { defers: true },
+  ),
+  esc("ledger present", withCurrent("nonsense"), { home: { "ledger.jsonl": "" }, defers: true }),
+  esc("assets file present", withCurrent("nonsense"), {
+    home: { "assets.yaml": "providers: []\n" },
+    defers: true,
+  }),
+];
+
+function listing(dir: string): string[] {
+  return readdirSync(dir, { recursive: true }).map(String).sort();
+}
+
+function lay(dir: string, files: Record<string, string>): void {
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), content);
+  }
+}
+
+const runners: Record<Kind, (argv: string[], env: RoutingEnv) => RoutingResult> = {
+  select: runSelect,
+  defer: runDefer,
+  escalate: runEscalate,
+};
+
+for (const spec of cases) {
+  await test(spec.name, () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "routing-parity-"));
+    try {
+      const home = join(sandbox, "home");
+      const work = join(sandbox, "work");
+      mkdirSync(home);
+      mkdirSync(work);
+      lay(home, spec.home ?? {});
+      lay(work, spec.files ?? {});
+      const env = { cwd: work, assetsPath: join(home, "assets.yaml") };
+      const before = [listing(home), listing(work)];
+      // The port is pure, so it runs first: the oracle may write files in a deferred case.
+      const actual = runners[spec.kind](spec.args, env);
+      const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...spec.args], {
+        cwd: work,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: home,
+          AGENT_ORCHESTRATION_ASSETS: env.assetsPath,
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+        },
+      });
+      const after = [listing(home), listing(work)];
+      if (spec.defers === true) {
+        assert.equal(actual.kind, "defer", spec.name);
+        return;
+      }
+      assert.equal(actual.kind, "handled", JSON.stringify(actual));
+      assert.deepEqual(after, before, "the oracle must not write for a handled case");
+      assert.equal(actual.stdout, expected.stdout);
+      assert.equal(actual.stderr, expected.stderr);
+      assert.equal(actual.exitCode, expected.status);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+}
