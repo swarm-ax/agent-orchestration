@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { FrameOverflow, lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
 import { keyed } from "./daemon-rpc.ts";
 
@@ -62,4 +64,45 @@ await test("durability off sends keyed mutations at once on the direct protocol"
   t.mock.timers.tick(25);
   assert.deepEqual(lines, ["off", "1\ton"]);
   assert.deepEqual(await Promise.all([off, on]), lines);
+});
+
+await test("lineReader frames LF lines in order and ends at EOF", async () => {
+  const input = new PassThrough();
+  const lines = lineReader(input);
+  const first = [lines.next(), lines.next()];
+  input.write("a\nb");
+  input.write("c\n");
+  assert.deepEqual(await Promise.all(first), ["a", "bc"]);
+  input.write("d\ne\npartial");
+  assert.equal(await lines.next(), "d");
+  input.end();
+  assert.equal(await lines.next(), "e");
+  assert.equal(await lines.next(), undefined);
+});
+
+await test("lineReader resumes after a burst answered pending readers", async () => {
+  const input = new PassThrough();
+  const lines = lineReader(input, Infinity, 4);
+  const waiting = Array.from({ length: 8 }, () => lines.next());
+  input.write("0\n1\n2\n3\n4\n5\n6\n7\n");
+  assert.deepEqual(await Promise.all(waiting), ["0", "1", "2", "3", "4", "5", "6", "7"]);
+  assert.equal(input.isPaused(), false);
+  const next = lines.next();
+  input.write("8\n");
+  assert.equal(await next, "8");
+});
+
+await test("lineReader pauses unread lines and rejects an oversize frame after them", async () => {
+  const input = new PassThrough();
+  const lines = lineReader(input, 8, 2);
+  input.write("a\nb\nc\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(input.isPaused(), true);
+  assert.equal(await lines.next(), "a");
+  assert.equal(input.isPaused(), true);
+  assert.equal(await lines.next(), "b");
+  assert.equal(input.isPaused(), false);
+  input.write("123456789\n");
+  assert.equal(await lines.next(), "c");
+  await assert.rejects(lines.next(), FrameOverflow);
 });

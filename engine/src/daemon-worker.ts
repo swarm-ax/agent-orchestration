@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 
-import { frames } from "./daemon-frames.ts";
+import { lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
 import { interpreter } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
@@ -17,15 +17,15 @@ export function workerProcess(
       stdio: ["pipe", "pipe", "inherit"],
     },
   );
-  const lines = frames(child.stdout);
+  const lines = lineReader(child.stdout);
   child.stdin.on("error", () => child.kill());
   child.once("exit", stop);
   child.once("error", stop);
   const worker = grouped(config, async (line) => {
     child.stdin.write(line + "\n");
     const reply = await lines.next();
-    if (reply.done === true) throw new Error("Dispatcher stopped");
-    return reply.value;
+    if (reply === undefined) throw new Error("Dispatcher stopped");
+    return reply;
   });
   return {
     child,
