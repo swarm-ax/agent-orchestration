@@ -473,21 +473,39 @@ void test("review-pack lineage fails open with a visible reason and an unchanged
   assert.equal(ok.json().lineage?.status, "inferred");
 });
 
-void test("review-pack lineage opens --state-db only when it is a regular file", (t) => {
+void test("review-pack lineage opens the real --state-db path only when it is a regular file", (t) => {
   const { cwd, write, commit, stateDb } = repository(t);
   const base = commit("base");
   write("src/example.ts", "export const value = 1;\n");
   const head = commit("head");
   openStateStore(stateDb, { nowMs: 1 }).close();
+  const root = dirname(stateDb);
   // mkfifo is POSIX and ships with every supported platform (Linux and macOS).
-  const fifo = join(dirname(stateDb), "state.fifo");
+  const fifo = join(root, "state.fifo");
   const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
   assert.equal(made.status, 0, made.stderr);
-  const link = join(dirname(stateDb), "link.sqlite");
+  const link = join(root, "link.sqlite");
   symlinkSync(stateDb, link);
+  symlinkSync("loop.sqlite", join(root, "loop.sqlite"));
+  // The filesystem resolves `dir/..` to `other/`, not to the lexical parent `root/`.
+  mkdirSync(join(root, "other", "nested"), { recursive: true });
+  symlinkSync(join(root, "other", "nested"), join(root, "dir"));
+  const other = openStateStore(join(root, "other", "state.sqlite"), { nowMs: 1 });
+  recordPrLineage(other, {
+    repo: "owner/repo",
+    lineageId: "owner/repo#2",
+    closedHeadSha: base,
+    nowMs: 2,
+    prRef: "2",
+    depth: 0,
+    prodFiles: ["src/example.ts"],
+    prodLoc: 1,
+    linkedIssues: ["617"],
+  });
+  other.close();
   const flags = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "8"];
-  const lineage = (path: string) => {
-    const result = pack(cwd, {}, ...flags, "--state-db", path, "--sieve-only", "--json");
+  const lineage = (path: string, ...extra: string[]) => {
+    const result = pack(cwd, {}, ...flags, ...extra, "--state-db", path, "--sieve-only", "--json");
     assert.equal(result.status, 0, `${path}: ${String(result.signal)} ${result.stderr}`);
     const section = result.json().lineage;
     assert.ok(section, path);
@@ -501,13 +519,17 @@ void test("review-pack lineage opens --state-db only when it is a regular file",
   }
   // SQLite would treat `file:` URIs and `:memory:` specially; here they are plain relative paths.
   const missing = [`file:${fifo}`, `FILE:${fifo}`, `file:${stateDb}`, ":memory:", "missing.sqlite"];
-  for (const path of missing) {
+  for (const path of [...missing, "../missing/../state.sqlite", "../loop.sqlite"]) {
     const section = lineage(path);
     assert.equal(section.status, "unavailable", path);
     assert.match(section.reason ?? "", pythonRegex(String.raw`^state store unreadable`), path);
   }
-  const odd = join(dirname(stateDb), "state?x#y.sqlite");
+  const odd = join(root, "state?x#y%2e z.sqlite");
   openStateStore(odd, { nowMs: 1 }).close();
-  for (const path of [link, "../state.sqlite", odd, "../state?x#y.sqlite"])
+  openStateStore(join(cwd, "file:lit.sqlite"), { nowMs: 1 }).close();
+  for (const path of [link, "../state.sqlite", odd, "../state?x#y%2e z.sqlite", "file:lit.sqlite"])
     assert.equal(lineage(path).status, "inferred", path);
+  assert.equal(lineage(stateDb, "--linked-issue", "617").parentPrRef, null);
+  for (const path of ["../dir/../state.sqlite", `${root}/dir/../state.sqlite`])
+    assert.equal(lineage(path, "--linked-issue", "617").parentPrRef, "2", path);
 });
