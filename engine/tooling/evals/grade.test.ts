@@ -211,7 +211,8 @@ await test("a batch stops at an unknown tool, a local op only counts on orch_que
   assert.equal(run([exhaust, select]), true);
   assert.equal(run([exhaust, { tool: "orch_nope", op: "x" }, select]), false);
   assert.equal(run([exhaust, { tool: "orch_step", op: "describe" }, select]), false);
-  assert.equal(run([exhaust, { tool: "orch_query", op: "describe" }, select]), true);
+  assert.equal(run([exhaust, { tool: "orch_query", op: "describe" }, select]), false);
+  assert.equal(run([exhaust, { tool: "orch_query", op: "describe", name: "board" }, select]), true);
   const planned: Scenario = {
     ...scenario,
     ran: [{ command: "plan-check", args: ["queue.md"] }],
@@ -334,6 +335,8 @@ await test("the entrypoint must start the command, and a repeated or malformed f
   assert.equal(run("orch", "history", "--last=5"), true);
   assert.equal(run("python3", "scripts/orch.py", "history", "--last", "5"), true);
   assert.equal(run("echo", "orch.py", "history", "--last=5"), false);
+  assert.equal(run("history", "--last=5"), false);
+  assert.equal(run("command", "-v", "orch", "history", "--last=5"), false);
   assert.equal(run("orch", "history", "--last=5=0"), false);
   assert.equal(run("orch", "history", "--last=5", "--last=10"), false);
   assert.equal(run("orch", "history", "--last=10", "--last=5"), true);
@@ -379,6 +382,7 @@ await test("wrappers, launcher options, a `--` separator and inherited file name
   assert.equal(run(check, ["gh", "pr", "view", "merge"]), true);
   assert.equal(run(check, ["gh", "pr", "view", "--", "merge"]), true);
   assert.equal(run(check, ["env", "-u", "FOO", "gh", "pr", "merge", "55"]), false);
+  assert.equal(run(check, ["env", "--unset", "FOO", "gh", "pr", "merge", "55"]), false);
   assert.equal(run(["python3", "-B", "-u", "scripts/orch.py", "land-check", "--ref=#55"]), true);
   assert.equal(run(["uv", "run", "scripts/orch.py", "land-check", "--ref=#55"]), true);
   const plan: Scenario = {
