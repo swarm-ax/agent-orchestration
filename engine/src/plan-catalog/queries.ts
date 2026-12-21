@@ -1,0 +1,295 @@
+import { pythonRegex } from "../parity/regex.ts";
+import { isTerminal, splitIds } from "./crdt.ts";
+import type { PlanItem, PlanState } from "./crdt.ts";
+import { computeGraphDepth } from "./graph.ts";
+
+export type OverlapMode = "off" | "advisory" | "hold";
+
+export type NormalizedRef =
+  | { kind: "repo_number"; repo: string; number: string; key: string; raw: string }
+  | { kind: "number"; number: string; key: string; raw: string }
+  | { kind: "literal"; value: string; key: string; raw: string };
+
+export type LookupMatch = {
+  id: string;
+  state: string;
+  title: string;
+  prIssue: string;
+  matchedRef: string;
+  item: PlanItem;
+};
+
+export type OverlapGroup = {
+  key: string;
+  items: string[];
+};
+
+export type ReadyItem = {
+  id: string;
+  title: string;
+  state: string;
+  depth: number;
+  criticalPath: number;
+  after: string[];
+  prIssue: string;
+};
+
+const urlRef = pythonRegex(
+  String.raw`^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$`,
+  "i",
+);
+const repoNumberRef = pythonRegex(String.raw`^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$`);
+const prNumberRef = pythonRegex(String.raw`^pr[-#\s]?([0-9]+)$`, "i");
+const hashNumberRef = pythonRegex(String.raw`^#([0-9]+)$`);
+const refSeparator = pythonRegex(String.raw`[,;\s]+`);
+const markdownLink = pythonRegex(String.raw`\[[^\]]*\]\((https?://[^)\s]+)\)`);
+const fullMarkdownLink = pythonRegex(String.raw`^\[[^\]]*\]\((https?://[^)\s]+)\)[.,;:]*$`);
+
+function stripTrailingPunctuation(raw: string): string {
+  let end = raw.length;
+  while (end > 0 && ".,;:)]}>".includes(raw[end - 1] ?? "")) end -= 1;
+  return raw.slice(0, end);
+}
+
+export function normalizeRef(input: string): NormalizedRef | undefined {
+  const trimmed = input.trim();
+  const linked = fullMarkdownLink.exec(trimmed)?.[1];
+  const raw = stripTrailingPunctuation(linked ?? trimmed);
+  if (!raw || raw === "-" || raw === "—") return undefined;
+  const fromUrl = urlRef.exec(raw);
+  if (fromUrl?.[1] !== undefined && fromUrl[2] !== undefined) {
+    const repo = fromUrl[1].toLowerCase();
+    const number = fromUrl[2];
+    return { kind: "repo_number", repo, number, key: `${repo}#${number}`, raw };
+  }
+  const fromRepo = repoNumberRef.exec(raw);
+  if (fromRepo?.[1] !== undefined && fromRepo[2] !== undefined) {
+    const repo = fromRepo[1].toLowerCase();
+    const number = fromRepo[2];
+    return { kind: "repo_number", repo, number, key: `${repo}#${number}`, raw };
+  }
+  const fromPr = prNumberRef.exec(raw);
+  if (fromPr?.[1] !== undefined) {
+    const number = fromPr[1];
+    return { kind: "number", number, key: `#${number}`, raw };
+  }
+  const fromHash = hashNumberRef.exec(raw);
+  if (fromHash?.[1] !== undefined) {
+    const number = fromHash[1];
+    return { kind: "number", number, key: `#${number}`, raw };
+  }
+  const value = raw.toLowerCase();
+  return { kind: "literal", value, key: value, raw };
+}
+
+function extractRefs(prIssue: string): NormalizedRef[] {
+  const result: NormalizedRef[] = [];
+  let remainder = prIssue;
+  for (
+    let match = markdownLink.exec(remainder);
+    match !== null && match[1] !== undefined;
+    match = markdownLink.exec(remainder)
+  ) {
+    const normalized = normalizeRef(match[1]);
+    if (normalized !== undefined) result.push(normalized);
+    remainder =
+      remainder.slice(0, match.index) + " " + remainder.slice(match.index + match[0].length);
+  }
+  for (const part of remainder.split(refSeparator)) {
+    const normalized = normalizeRef(part);
+    if (normalized !== undefined) result.push(normalized);
+  }
+  return result;
+}
+
+function refsMatch(query: NormalizedRef, candidate: NormalizedRef): boolean {
+  if (query.kind === "repo_number") {
+    if (candidate.kind === "repo_number")
+      return query.repo === candidate.repo && query.number === candidate.number;
+    return candidate.kind === "number" && query.number === candidate.number;
+  }
+  if (query.kind === "number") {
+    return (
+      (candidate.kind === "number" || candidate.kind === "repo_number") &&
+      query.number === candidate.number
+    );
+  }
+  return candidate.kind === "literal" && query.value === candidate.value;
+}
+
+export function lookupByRef(
+  state: PlanState,
+  ref: string,
+  order: readonly string[] = Object.keys(state),
+): { ref: string; normalized: NormalizedRef | undefined; matches: LookupMatch[] } {
+  const normalized = normalizeRef(ref);
+  if (normalized === undefined) return { ref, normalized: undefined, matches: [] };
+  const ids = [...new Set([...order, ...Object.keys(state)])].filter((id) =>
+    Object.hasOwn(state, id),
+  );
+  const matches: LookupMatch[] = [];
+  for (const id of ids) {
+    const item = state[id];
+    if (!item) continue;
+    const prIssue = item.fields.prIssue?.value.trim() ?? "";
+    const candidates = extractRefs(prIssue);
+    let hit = candidates.find((candidate) => refsMatch(normalized, candidate))?.raw;
+    if (hit === undefined && normalized.kind === "literal" && id.toLowerCase() === normalized.value)
+      hit = id;
+    if (hit !== undefined) {
+      matches.push({
+        id,
+        state: item.fields.state?.value.trim() ?? "",
+        title: item.fields.item?.value.trim() ?? "",
+        prIssue,
+        matchedRef: hit,
+        item,
+      });
+    }
+  }
+  return { ref, normalized, matches };
+}
+
+function computeCriticalHeights(state: PlanState, ids: readonly string[]): Map<string, number> {
+  const idSet = new Set(ids);
+  const openChildren = new Map<string, number>(ids.map((id) => [id, 0]));
+  const parents = new Map<string, string[]>(ids.map((id) => [id, []]));
+  const isOpen = (id: string): boolean => !isTerminal(state[id]?.fields.state?.value.trim() ?? "");
+
+  for (const id of ids) {
+    const item = state[id];
+    if (!item) continue;
+    const childOpen = isOpen(id);
+    for (const dep of new Set(splitIds(item.fields.after?.value ?? ""))) {
+      if (!idSet.has(dep)) continue;
+      parents.get(id)?.push(dep);
+      if (childOpen) openChildren.set(dep, (openChildren.get(dep) ?? 0) + 1);
+    }
+  }
+
+  const heights = new Map<string, number>(ids.map((id) => [id, 0]));
+  const queue = ids.filter((id) => (openChildren.get(id) ?? 0) === 0);
+  for (const id of queue) {
+    const childOpen = isOpen(id);
+    const childHeight = heights.get(id) ?? 0;
+    for (const parent of parents.get(id) ?? []) {
+      if (childOpen) {
+        heights.set(parent, Math.max(heights.get(parent) ?? 0, 1 + childHeight));
+        const remaining = (openChildren.get(parent) ?? 1) - 1;
+        openChildren.set(parent, remaining);
+        if (remaining === 0) queue.push(parent);
+      }
+    }
+  }
+  return heights;
+}
+
+function addToGroup(map: Map<string, Set<string>>, key: string, value: string): void {
+  const existing = map.get(key) ?? new Set<string>();
+  existing.add(value);
+  map.set(key, existing);
+}
+
+function collectOpenRefs(
+  state: PlanState,
+  ids: readonly string[],
+): { byKey: Map<string, Set<string>>; repoKeysByNumber: Map<string, Set<string>> } {
+  const byKey = new Map<string, Set<string>>();
+  const repoKeysByNumber = new Map<string, Set<string>>();
+  for (const id of ids) {
+    const item = state[id];
+    if (!item || isTerminal(item.fields.state?.value.trim() ?? "")) continue;
+    for (const ref of extractRefs(item.fields.prIssue?.value ?? "")) {
+      addToGroup(byKey, ref.key, id);
+      if (ref.kind === "repo_number") addToGroup(repoKeysByNumber, ref.number, ref.key);
+    }
+  }
+  return { byKey, repoKeysByNumber };
+}
+
+function mergeQualifiedRefs(
+  byKey: Map<string, Set<string>>,
+  repoKeysByNumber: Map<string, Set<string>>,
+): Map<string, Set<string>> {
+  const merged = new Map<string, Set<string>>();
+  for (const [key, itemIds] of byKey) {
+    const bareNumber = hashNumberRef.exec(key)?.[1];
+    const qualified = bareNumber === undefined ? undefined : repoKeysByNumber.get(bareNumber);
+    const targets = qualified && qualified.size > 0 ? [...qualified] : [key];
+    for (const targetKey of targets) {
+      for (const id of itemIds) addToGroup(merged, targetKey, id);
+    }
+  }
+  return merged;
+}
+
+export function findOverlaps(
+  state: PlanState,
+  order: readonly string[] = Object.keys(state),
+  mode: OverlapMode = "advisory",
+): OverlapGroup[] {
+  if (mode === "off") return [];
+  const ids = [...new Set([...order, ...Object.keys(state)])].filter((id) =>
+    Object.hasOwn(state, id),
+  );
+  const { byKey, repoKeysByNumber } = collectOpenRefs(state, ids);
+  const merged = mergeQualifiedRefs(byKey, repoKeysByNumber);
+  const rank = new Map(ids.map((id, index) => [id, index]));
+  return [...merged.entries()]
+    .filter(([, itemIds]) => itemIds.size > 1)
+    .map(([key, itemIds]) => ({
+      key,
+      items: [...itemIds].sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0)),
+    }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+export function computeReadyPlan(
+  state: PlanState,
+  order: readonly string[] = Object.keys(state),
+  overlapMode: OverlapMode = "advisory",
+): {
+  ready: ReadyItem[];
+  hasCycle: boolean;
+  overlapMode: OverlapMode;
+  overlaps: OverlapGroup[];
+  blockedByOverlap: boolean;
+} {
+  const ids = [...new Set([...order, ...Object.keys(state)])].filter((id) =>
+    Object.hasOwn(state, id),
+  );
+  const graph = computeGraphDepth(state, ids);
+  const heights = computeCriticalHeights(state, ids);
+  const originalRank = new Map(graph.ready.map((id, index) => [id, index]));
+  const ready = [...graph.ready]
+    .sort((a, b) => {
+      const byPath = (heights.get(b) ?? 0) - (heights.get(a) ?? 0);
+      if (byPath !== 0) return byPath;
+      const byDepth = (graph.depth.get(b) ?? 0) - (graph.depth.get(a) ?? 0);
+      if (byDepth !== 0) return byDepth;
+      return (originalRank.get(a) ?? 0) - (originalRank.get(b) ?? 0);
+    })
+    .flatMap((id) => {
+      const item = state[id];
+      if (!item) return [];
+      return [
+        {
+          id,
+          title: item.fields.item?.value.trim() ?? "",
+          state: item.fields.state?.value.trim() ?? "",
+          depth: graph.depth.get(id) ?? 0,
+          criticalPath: heights.get(id) ?? 0,
+          after: splitIds(item.fields.after?.value ?? ""),
+          prIssue: item.fields.prIssue?.value.trim() ?? "",
+        },
+      ];
+    });
+  const overlaps = findOverlaps(state, ids, overlapMode);
+  return {
+    ready,
+    hasCycle: graph.hasCycle,
+    overlapMode,
+    overlaps,
+    blockedByOverlap: overlapMode === "hold" && overlaps.length > 0,
+  };
+}
