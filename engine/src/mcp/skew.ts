@@ -5,7 +5,7 @@ import { record } from "../contracts.ts";
 
 export type Handler = (line: string) => Promise<string | undefined>;
 
-export const listChanged = JSON.stringify({
+const listChanged = JSON.stringify({
   jsonrpc: "2.0",
   method: "notifications/tools/list_changed",
 });

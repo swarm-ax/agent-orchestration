@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { guardSkew, listChanged } from "./skew.ts";
+import { guardSkew } from "./skew.ts";
+
+const listChanged = JSON.stringify({
+  jsonrpc: "2.0",
+  method: "notifications/tools/list_changed",
+});
 
 const initialize = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
 const list = JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" });
