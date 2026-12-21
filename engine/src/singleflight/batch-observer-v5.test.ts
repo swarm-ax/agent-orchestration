@@ -245,3 +245,122 @@ void test("failing A cancels queued B for co-flight land-check [A, B]", async ()
   assert.deepEqual(seen, ["org/a"]);
   assert.equal(observer.getCursor().cursor, 0);
 });
+
+void test("aborted land-check does not enter fromTtl revalidation", async () => {
+  let now = 10;
+  const seen: string[] = [];
+  const enteredB = Promise.withResolvers<void>();
+  const releaseB = Promise.withResolvers<void>();
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    const repo = repoFromBody(init?.body);
+    seen.push(repo);
+    if (repo === "org/b") {
+      enteredB.resolve();
+      await releaseB.promise;
+      return jsonResponse({ errors: [{ message: "boom" }] });
+    }
+    return jsonResponse({ data: { repository: { r1: { pullState: "OPEN" } } } });
+  };
+  const observer = new BatchObserver({
+    client: new ForgeClient({
+      fetchImpl,
+      nowMs: () => now,
+      singleflight: new Singleflight({ freshTtlMs: 100, nowMs: () => now }),
+    }),
+    nowMs: () => now,
+    freshTtlMs: 0,
+    maxConcurrency: 1,
+  });
+
+  await observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+  now = 20;
+  const pB = observer.observe([{ repo: "org/b", number: 1 }], { mode: "land-check" });
+  await enteredB.promise;
+  const pBoardA = observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+  const pLandBA = observer.observe(
+    [
+      { repo: "org/b", number: 1 },
+      { repo: "org/a", number: 1 },
+    ],
+    { mode: "land-check" },
+  );
+  releaseB.resolve();
+  const [rB, rBoardA, rBA] = await Promise.allSettled([pB, pBoardA, pLandBA]);
+  assert.equal(rB.status, "rejected");
+  assert.equal(rBoardA.status, "fulfilled");
+  assert.equal(rBA.status, "rejected");
+  assert.deepEqual(seen, ["org/a", "org/b"]);
+});
+
+void test("late land-check joining live retry via batch key deduplicates requests and 429 wait", async () => {
+  for (const status of [200, 429] as const) {
+    let now = 10;
+    let calls = 0;
+    const enteredRetry = Promise.withResolvers<void>();
+    const releaseRetry = Promise.withResolvers<void>();
+    const fetchImpl: typeof fetch = async () => {
+      calls++;
+      if (calls === 1) {
+        return jsonResponse({ data: { repository: { r1: { pullState: "OPEN" } } } });
+      }
+      enteredRetry.resolve();
+      await releaseRetry.promise;
+      if (status === 429) {
+        return new Response("limited", { status: 429, headers: { "retry-after": "2" } });
+      }
+      return jsonResponse({ data: { repository: { r1: { pullState: "MERGED" } } } });
+    };
+    const observer = new BatchObserver({
+      client: new ForgeClient({
+        fetchImpl,
+        nowMs: () => now,
+        singleflight: new Singleflight({ freshTtlMs: 100, nowMs: () => now }),
+      }),
+      nowMs: () => now,
+      freshTtlMs: 0,
+      maxConcurrency: 2,
+    });
+    await observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+    now = 20;
+    const pBoard = observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+    const pLand1 = observer.observe([{ repo: "org/a", number: 1 }], { mode: "land-check" });
+    await enteredRetry.promise;
+    const pLand2 = observer.observe([{ repo: "org/a", number: 1 }], { mode: "land-check" });
+    releaseRetry.resolve();
+    await Promise.allSettled([pBoard, pLand1, pLand2]);
+    assert.equal(calls, 2);
+    assert.equal(observer.telemetry().requests, 2);
+    assert.equal(observer.telemetry().rateLimitWaitMs, status === 429 ? 2_000 : 0);
+  }
+});
+
+void test("outer Singleflight stale-while-revalidate background refresh runs to completion", async () => {
+  let now = 10;
+  let calls = 0;
+  const refreshDone = Promise.withResolvers<void>();
+  const fetchImpl: typeof fetch = () => {
+    calls++;
+    const state = calls === 1 ? "OPEN" : "MERGED";
+    if (calls === 2) refreshDone.resolve();
+    return Promise.resolve(jsonResponse({ data: { repository: { r1: { pullState: state } } } }));
+  };
+  const observer = new BatchObserver({
+    client: new ForgeClient({ fetchImpl, nowMs: () => now }),
+    singleflight: new Singleflight({ freshTtlMs: 5, staleTtlMs: 100, nowMs: () => now }),
+    nowMs: () => now,
+    freshTtlMs: 0,
+    maxConcurrency: 1,
+  });
+
+  await observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+  now = 20;
+  const staleRes = await observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+  assert.equal(staleRes.items[0]?.state, "open");
+  await refreshDone.promise;
+  // Let the background refresh settle into Singleflight's cache, then observe again.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const refreshed = await observer.observe([{ repo: "org/a", number: 1 }], { mode: "board" });
+  assert.equal(calls, 2);
+  assert.equal(refreshed.items[0]?.state, "merged");
+  assert.equal(observer.cachedPullRequests("org/a")[0]?.state, "merged");
+});

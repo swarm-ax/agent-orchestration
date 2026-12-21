@@ -197,13 +197,40 @@ export type ObservationContext = {
 export type BatchFlight = {
   readonly key: string;
   readonly waiters: Set<ObservationContext>;
+  hadAbort: boolean;
 };
 
 export function abortObservation(ctx: ObservationContext): void {
   if (ctx.aborted) return;
   ctx.aborted = true;
-  for (const flight of ctx.flights) flight.waiters.delete(ctx);
+  for (const flight of ctx.flights) {
+    flight.hadAbort = true;
+    flight.waiters.delete(ctx);
+  }
   ctx.flights.clear();
+}
+
+export class FlightTelemetryDedup {
+  readonly #seqs = new Set<number>();
+  readonly #errors = new WeakSet<object>();
+  readonly #maxSeqs: number;
+  constructor(maxSeqs = 512) {
+    this.#maxSeqs = maxSeqs;
+  }
+  seenSeq(seq: number): boolean {
+    if (this.#seqs.has(seq)) return false;
+    this.#seqs.add(seq);
+    if (this.#seqs.size > this.#maxSeqs) {
+      const oldest = this.#seqs.values().next();
+      if (oldest.done !== true) this.#seqs.delete(oldest.value);
+    }
+    return true;
+  }
+  seenError(error: unknown): boolean {
+    if (typeof error !== "object" || error === null || this.#errors.has(error)) return false;
+    this.#errors.add(error);
+    return true;
+  }
 }
 
 export function abortUnrecoverableWaiters(

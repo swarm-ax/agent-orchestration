@@ -8,6 +8,7 @@ import {
   buildBatchGraphqlDocument,
   buildCursorEnvelope,
   collectCachedPullRequests,
+  FlightTelemetryDedup,
   formatObserverCursorKey,
   hasAgedCache,
   isAborted,
@@ -73,6 +74,7 @@ export class BatchObserver {
   readonly #appliedSeq = new Map<string, { seq: number; fetchedAtMs: number }>();
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
   readonly #batchFlights = new Map<string, BatchFlight>();
+  readonly #telemetryDedup = new FlightTelemetryDedup();
   readonly #semaphore: BatchSemaphore;
   #cursor = 0;
   #requests = 0;
@@ -225,13 +227,15 @@ export class BatchObserver {
         bypassTtl,
         validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
       });
-      if (!response.fromTtl) this.#requests++;
+      if (!response.fromTtl && this.#telemetryDedup.seenSeq(response.fetchSeq)) this.#requests++;
       if (response.status === 304) this.#revalidated304++;
       const entries = response.data.map((item) => ({ seq: response.fetchSeq, item }));
       return { entries, fromTtl: response.fromTtl };
     } catch (error) {
-      this.#requests++;
-      if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
+      if (this.#telemetryDedup.seenError(error)) {
+        this.#requests++;
+        if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
+      }
       throw error;
     }
   }
@@ -239,7 +243,7 @@ export class BatchObserver {
   #joinFlight(key: string, ctx: ObservationContext): BatchFlight {
     let flight = this.#batchFlights.get(key);
     if (flight === undefined) {
-      flight = { key, waiters: new Set() };
+      flight = { key, waiters: new Set(), hadAbort: false };
       this.#batchFlights.set(key, flight);
     }
     flight.waiters.add(ctx);
@@ -247,12 +251,39 @@ export class BatchObserver {
     return flight;
   }
 
-  async #runWithSemaphore(task: () => Promise<BatchResult>): Promise<BatchResult> {
-    await this.#semaphore.acquire();
+  async #runFlight(
+    key: string,
+    ctx: ObservationContext,
+    repo: string,
+    numbers: readonly number[],
+    priority: Priority,
+    cacheKey: string,
+    bypassTtl: boolean,
+  ): Promise<BatchResult> {
+    const flight = this.#joinFlight(key, ctx);
     try {
-      return await task();
+      return (await this.#singleflight.run(
+        key,
+        async () => {
+          await this.#semaphore.acquire();
+          try {
+            if (flight.hadAbort && flight.waiters.size === 0) throw new BatchCancelledError();
+            return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl);
+          } catch (error) {
+            if (!(error instanceof BatchCancelledError)) {
+              abortUnrecoverableWaiters(flight, repo, numbers);
+            }
+            throw error;
+          } finally {
+            if (this.#batchFlights.get(key) === flight) this.#batchFlights.delete(key);
+            this.#semaphore.release();
+          }
+        },
+        bypassTtl ? { bypassTtl: true } : undefined,
+      )) as BatchResult;
     } finally {
-      this.#semaphore.release();
+      flight.waiters.delete(ctx);
+      ctx.flights.delete(flight);
     }
   }
 
@@ -266,37 +297,21 @@ export class BatchObserver {
     const bypassTtl = ctx.mode === "land-check";
     for (;;) {
       if (isAborted(ctx)) throw new BatchCancelledError();
-      const flight = this.#joinFlight(cacheKey, ctx);
       try {
-        const result = (await this.#singleflight.run(
+        const result = await this.#runFlight(
           cacheKey,
-          async () => {
-            await this.#semaphore.acquire();
-            try {
-              if (flight.waiters.size === 0) throw new BatchCancelledError();
-              return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl);
-            } catch (error) {
-              if (!(error instanceof BatchCancelledError)) {
-                abortUnrecoverableWaiters(flight, repo, numbers);
-              }
-              throw error;
-            } finally {
-              if (this.#batchFlights.get(cacheKey) === flight) this.#batchFlights.delete(cacheKey);
-              this.#semaphore.release();
-            }
-          },
-          bypassTtl ? { bypassTtl: true } : undefined,
-        )) as BatchResult;
+          ctx,
+          repo,
+          numbers,
+          priority,
+          cacheKey,
+          bypassTtl,
+        );
         if (bypassTtl && result.fromTtl) {
-          const live = (await this.#singleflight.run(
-            `live:${cacheKey}`,
-            () =>
-              this.#runWithSemaphore(() =>
-                this.#fetchLiveBatch(repo, numbers, priority, cacheKey, true),
-              ),
-            { bypassTtl: true },
-          )) as BatchResult;
-          return live.entries;
+          if (isAborted(ctx)) throw new BatchCancelledError();
+          return (
+            await this.#runFlight(`live:${cacheKey}`, ctx, repo, numbers, priority, cacheKey, true)
+          ).entries;
         }
         return result.entries;
       } catch (error) {
@@ -310,9 +325,6 @@ export class BatchObserver {
         }
         if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx);
         throw error;
-      } finally {
-        flight.waiters.delete(ctx);
-        ctx.flights.delete(flight);
       }
     }
   }
