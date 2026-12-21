@@ -110,10 +110,12 @@ _NEGATED_PENDING_RE = re.compile(
     re.I,
 )
 _GAP_TOKEN = (
-    r"(?!(?:and|or|but|while|passed|pass|succeeded|success|green|satisfied|"
+    r"(?!(?:are|is|were|was|be|been|being|has|have|had|do|does|did|"
+    r"and|or|but|while|yet|still|then|also|sign|signoff|"
+    r"passed|passing|pass|passes|succeeded|success|green|satisfied|"
     r"completed|complete|finished|approval|approvals|approved|review|reviews|"
     r"deployment|deploy|merge|merged|policy|protection|skipped|neutral)\b)"
-    r"[^\s,;:.!?]+"
+    r"[A-Za-z0-9_./]+"
 )
 _PENDING_REJECT_RE = re.compile(
     rf"(?:\brequired\s+(?:status\s+)?checks?\b"
@@ -255,16 +257,20 @@ _CHECK_STATUS = {
 _CHECK_PRIORITY = {"passed": 0, "skipped": 1, "pending": 2, "failed": 3}
 
 
-def _normalize_checks(runs):
+def _normalize_checks(runs, *, require_is_required=False):
     if not isinstance(runs, list):
         raise TypeError("expected a GitHub check list")
     checks = {}
     for run in runs:
+        if not isinstance(run, dict):
+            raise ValueError("invalid check entry")
         name = run.get("name") or run.get("context")
         if not isinstance(name, str) or not name.strip() or not name.isprintable():
             raise ValueError("invalid check name")
         status = _CHECK_STATUS[run.get("conclusion") if run.get("name") else run.get("state")]
         required = run.get("isRequired")
+        if require_is_required and not isinstance(required, bool):
+            raise UnknownRequiredChecks("GitHub required checks are unknown: check is missing boolean isRequired")
         check = {"name": name, "status": status}
         if previous := checks.get(name):
             if _CHECK_PRIORITY[previous["status"]] > _CHECK_PRIORITY[status]:
@@ -769,7 +775,7 @@ def _queue_status(pull, request, next_page, *, require_commits=True):
             contexts = _check_contexts(other)
             if contexts is None:
                 raise ValueError("GitHub returned incomplete required check pagination")
-        normalized = _normalize_checks(nodes)
+        normalized = _normalize_checks(nodes, require_is_required=require_commits)
         if require_commits and any(not isinstance(check.get("required"), bool) for check in normalized):
             raise UnknownRequiredChecks("GitHub required checks are unknown: check is missing boolean isRequired")
         pending = [check["name"] for check in normalized if check.get("required") and check["status"] == "pending"]

@@ -210,7 +210,7 @@ else:
         self.assertFalse(landing.is_pending_checks_rejection(ValueError("Required checks green and deploy queued")))
         pos = subprocess.CalledProcessError(1, "gh", "", "HTTP 422 Required check Build is pending")
         self.assertTrue(landing.is_pending_checks_rejection(pos))
-        self.assertTrue(landing.is_pending_checks_rejection(ValueError("Required status check build-and-deploy is pending")))
+        self.assertTrue(landing.is_pending_checks_rejection(ValueError("Required status check build_and_deploy is pending")))
 
     def test_f6_wait_checks_deadline_bounds_merge_base_is_ancestor(self):
         self.install_github_double()
@@ -244,6 +244,109 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             self.env = prev_env
         self.assertIn("held:", out)
         self.assertLess(elapsed, 1.3, f"merge-base --is-ancestor exceeded deadline: {elapsed:.2f}s")
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+    def test_r2_f1_duplicate_check_nodes_missing_is_required_hold(self):
+        self.set_base_policy(self.base_policy() + "- Merge-queue-checks: before-enqueue\n")
+        extra = """    if "enqueuePullRequest" in args[2]:
+        print(json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "E", "enqueuedAt": "2026-01-02T00:00:00Z"}}}}))
+    elif "statusCheckRollup" in args[2]:
+        cross = state.get("cross_page")
+        is_page2 = "cursor=next" in args
+        if cross:
+            checks = [{"name": "Build", "conclusion": "SUCCESS"}] if is_page2 else [{"name": "Build", "conclusion": "SUCCESS", "isRequired": True}]
+            page_info = {"hasNextPage": False, "endCursor": None} if is_page2 else {"hasNextPage": True, "endCursor": "next"}
+        else:
+            checks = [{"name": "Build", "conclusion": "SUCCESS", "isRequired": True}, {"name": "Build", "conclusion": "SUCCESS"}]
+            page_info = {"hasNextPage": False, "endCursor": None}
+        print(json.dumps({"data": {"repository": {
+            "baseRef": {"target": {"oid": state["base"]}},
+            "orchestrationBlob": _blob(state["base"], ".agents/orchestration.md"),
+            "agentsBlob": _blob(state["base"], "AGENTS.md"),
+            "pullRequest": {
+                "headRefOid": state["head"], "baseRefName": state["base_ref"], "merged": False,
+                "mergeQueueEntry": None, "mergeStateStatus": "BLOCKED", "timelineItems": {"nodes": []},
+                "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+                "commits": {"nodes": [{"commit": {"oid": state["head"], "statusCheckRollup": {"contexts": {"nodes": checks, "pageInfo": page_info}}}}]},
+            },
+        }}}))
+    elif "closingIssuesReferences" in args[2]:
+        print(json.dumps({"data": {"repository": {"pullRequest": {
+            "headRefOid": state["head"], "baseRefName": state["base_ref"], "merged": False, "closed": False,
+            "mergeQueueEntry": None, "timelineItems": {"nodes": []},
+            "closingIssuesReferences": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}},
+        }}}}))
+    else:
+        print(json.dumps({"data": {"repository": {"mergeQueue": {"id": "Q"}}}}))"""
+        self._install_custom_gh(self._base_gh_script(extra))
+        for cross_page in (False, True):
+            with self.subTest(cross_page=cross_page):
+                self.github_calls.unlink(missing_ok=True)
+                self.set_forge(pr_base=self.base, cross_page=cross_page)
+                out = self.github_gate("--operation", "merge", rc=3)
+                self.assertIn("held:", out)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+    def test_r2_f5_passing_then_signoff_pending_never_retries(self):
+        landing = orch._sibling_module("orch_landing")
+        for msg in (
+            "HTTP 422 Required checks are passing \u2014 sign-off is pending",
+            "HTTP 422 Required checks are passing yet sign-off is pending",
+        ):
+            with self.subTest(msg=msg):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertFalse(landing.is_pending_checks_rejection(exc))
+        self.install_github_double()
+        self.set_forge(
+            pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+            enqueue_stderr="HTTP 422 Required checks are passing \u2014 sign-off is pending", enqueue_rc=1,
+        )
+        prev_env = self.env
+        self.env = {**prev_env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05", "AO_WAIT_CHECKS_BUDGET_SECONDS": "4"}
+        try:
+            out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+        finally:
+            self.env = prev_env
+        self.assertIn("held:", out)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r2_f6_wait_checks_deadline_bounds_base_policy_cat_file_blob(self):
+        self.install_github_double()
+        tip = self.set_base_policy(self.base_policy() + '- Merged-result check: ["true"]\n')
+        self.set_forge(base=tip, pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
+        real_git = subprocess.check_output(["which", "git"], text=True).strip()
+        marker = self.root / "cat-file-blob-hit.txt"
+        slow_git_dir = self.root / "slow-cat-file-git"
+        slow_git_dir.mkdir()
+        slow_git = slow_git_dir / "git"
+        slow_git.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if "cat-file" in args and "blob" in args:
+    Path({str(marker)!r}).write_text("hit\\n")
+    time.sleep(2.0)
+os.execv({real_git!r}, [{real_git!r}, *args])
+""")
+        slow_git.chmod(0o700)
+        prev_env = self.env
+        self.env = {
+            **prev_env,
+            "PATH": str(slow_git_dir) + os.pathsep + prev_env["PATH"],
+            "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+            "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
+            "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+        }
+        try:
+            t0 = time.monotonic()
+            out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+            elapsed = time.monotonic() - t0
+        finally:
+            self.env = prev_env
+        self.assertTrue(marker.exists(), "expected cat-file blob to be invoked")
+        self.assertIn("held:", out)
+        self.assertLess(elapsed, 1.3, f"cat-file blob exceeded deadline: {elapsed:.2f}s")
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
 
 

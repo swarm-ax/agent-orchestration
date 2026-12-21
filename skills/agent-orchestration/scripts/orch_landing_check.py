@@ -270,7 +270,6 @@ def _check_landing_target(core, a, preflight, policy, head, cap_recovery=None, c
             return gate.hold("checks-pending", "hold landing; wait-checks budget expired")
         stale_rc, _ = core._git(
             preflight.repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", tip, head,
-            timeout=left,
         )
         if stale_rc == 124 and deadline is not None:
             return gate.hold("checks-pending", "hold landing; wait-checks budget expired")

@@ -121,6 +121,8 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
         identity_tip = prepared.state["base"] if prepared is not None else local_tip
         identity = core._load_repo_policy(repo_dir, check_fs=False, decode_errors="strict", base_tip=identity_tip)
         loaded = {"parsed": target.policy, "invalid": bool(target.error), "identity": identity["parsed"]}
+    except TimeoutError:
+        return gate.hold("checks-pending", "hold landing; wait-checks budget expired")
     except ValueError as exc:
         if str(exc).startswith(("use the same canonical forge item", "make the forge adapter return a canonical repo", "unsupported nonnumeric target")):
             gate.last_reason = "preflight"
@@ -268,6 +270,8 @@ def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
         queue = not vars(a).get("_observed_landing") and core._landing_preflight.queue_enabled(
             core, a, preflight, assets, target_policy,
         )
+    except TimeoutError:
+        return gate.hold("checks-pending", "hold landing; wait-checks budget expired")
     except ValueError as exc:
         return gate.hold(reason, f"hold landing; {exc}")
     return _LandingPolicy(
