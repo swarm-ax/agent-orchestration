@@ -34,5 +34,5 @@
 - Priority: {"default_reach": "skill"}
 - Retro: {"max_groups_per_day": 8}
 - Retro land: `orch.py land-check --ref ITEM --risk LEVEL --target ITEM --adapter github --write-receipt FILE`
-- Review-options: {"changelog_fragment_dir": "changes", "followup_target": "#861"}
+- Review-options: {"changelog_fragment_dir": "changes", "followup_target": "#861", "post_cap_fix_review": "once"}
 - High risk: .github/workflows/**; tools/pinned-rules.json; skills/agent-orchestration/scripts/orch_policy*.py; skills/agent-orchestration/scripts/orch_landing_queue_receipt.py; class:release publishing; class:changes to quota or selection rules

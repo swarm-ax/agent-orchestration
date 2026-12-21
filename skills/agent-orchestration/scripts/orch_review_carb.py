@@ -345,12 +345,14 @@ def annotate_round(core, repo_dir, row, earlier, options, policy=None, *, args=N
              if isinstance(r.get("lineage_depth"), int) and not isinstance(r.get("lineage_depth"), bool) and r["lineage_depth"] >= 0),
             default=0,
         )
-        if row.get("resolves"):
+        prior_patches = {r.get("patch_id") for r in prior_rounds if r.get("patch_id")}
+        same_patch = bool(row.get("patch_id") and row.get("patch_id") in prior_patches)
+        if row.get("resolves") and not same_patch:
             depth = max_depth + 1
         elif row.get("delta_from") or row.get("scope") in ("range-diff", "merge-resolution"):
             depth = max(max_depth, 1)
         else:
-            depth = 0
+            depth = max_depth
         if depth >= 1:
             row["lineage_depth"] = depth
 
@@ -395,11 +397,14 @@ def check_divergence(core, row, earlier, options):
     cur_b = _blocking_count(row)
     if cur_b is None or cur_b == 0:
         return None
-    prior_counts = [
-        cnt for r in (earlier or ())
-        if isinstance(r, dict) and not r.get("cap_decision") and r.get("result") != "clean"
-        and (cnt := _blocking_count(r)) is not None
-    ]
+    prior_counts = []
+    for r in (earlier or ()):
+        if not isinstance(r, dict) or r.get("cap_decision"):
+            continue
+        if r.get("result") == "clean":
+            prior_counts.append(0)
+        elif (cnt := _blocking_count(r)) is not None:
+            prior_counts.append(cnt)
     if not prior_counts:
         return None
     streak = 0

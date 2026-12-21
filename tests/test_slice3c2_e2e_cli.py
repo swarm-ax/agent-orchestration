@@ -36,14 +36,10 @@ class Slice3c2EndToEndCliTests(ReceiptFixture, unittest.TestCase):
         self.cli(
             "select", "--role", "implementer", "--repo", "example", "--repo-dir", str(self.checkout),
             "--ref", self.ref, "--run-id", "sel-ab-1", "--risk", "low", "--complexity", "standard",
-            "--available", "pool-a:engine-a",
+            "--available", "pool-a:engine-a", "--paths", "src/critical.py", "src/helper.py",
         )
-        # Attach paths on the real select receipt (as launch --paths does).
-        rows = self._rows()
-        for row in rows:
-            if row.get("event") in ("select", "select-receipt") and row.get("run_id") == "sel-ab-1":
-                row["paths"] = ["src/critical.py", "src/helper.py"]
-        self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        sel_rows = [r for r in self._rows("select-receipt") if r.get("run_id") == "sel-ab-1"]
+        self.assertEqual(sel_rows[-1].get("paths"), ["src/critical.py", "src/helper.py"])
 
         self.record(
             "rev-ab-1", self.head, "--finding-class", "security=1",

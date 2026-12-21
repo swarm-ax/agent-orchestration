@@ -392,11 +392,15 @@ def validate_new_round(core, path, row, assets, command_args, repo_dir, retry, n
     if correction.enabled(options) and not decision and not budget.capped:
         if budget.count + 1 >= options["max_rounds"]:
             correction.coordinates(core, command_args, repo_dir, row["repo"], row["ref"])
+    carb = core._sibling_module("orch_review_carb")
     if decision or not budget.capped:
         record_patch(core, repo_dir, row, earlier, command_args, retry, ordinary=not decision, options=options)
-        carb = core._sibling_module("orch_review_carb")
         carb.annotate_round(core, repo_dir, row, earlier, options, args=command_args, ordinary=not decision)
         carb.check_divergence(core, row, earlier, options)
+    elif carb.annotate_round(core, repo_dir, dict(row), earlier, options, args=command_args, ordinary=True).get("hygiene_delta"):
+        record_patch(core, repo_dir, row, earlier, command_args, retry, ordinary=True, options=options)
+        carb.annotate_round(core, repo_dir, row, earlier, options, args=command_args, ordinary=True)
+        return rounds, decision, final
     if not decision:
         if budget.capped:
             ref = recorded_ref(rounds, decision, row["ref"])
