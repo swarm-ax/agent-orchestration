@@ -35,6 +35,8 @@ type RunOptions = {
 const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const spaceOrControl = pythonRegex(String.raw`[\s\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const suffixSeparator = pythonRegex("[,|]");
+// Suffixes match literally (endsWith), so path, escape and glob characters could never match.
+const suffixMeta = pythonRegex(String.raw`[/\\*?\[\]]`);
 // `\Z`, not `$`: Python `$` also matches before a trailing newline.
 const layerName = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 const shown = (value: string) => ` (got ${JSON.stringify(value)})`;
@@ -43,11 +45,12 @@ function generatedGlob(value: string): string {
   if (
     value.trim() !== value ||
     value.includes("\\") ||
+    value.includes(":") ||
     control.test(value) ||
     value.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
   )
     throw new Error(
-      `--generated-globs expects a repository-relative glob without empty, "." or ".." segments, backslashes, surrounding spaces, or control characters${shown(value)}`,
+      `--generated-globs expects a repository-relative glob without empty, "." or ".." segments, backslashes, colons, surrounding spaces, or control characters${shown(value)}`,
     );
   return value;
 }
@@ -55,7 +58,7 @@ function generatedGlob(value: string): string {
 function suffixes(side: string): string[] | undefined {
   const tokens = side.split(suffixSeparator).map((token) => token.trim());
   return tokens.every(
-    (token) => token !== "" && !token.includes("/") && !spaceOrControl.test(token),
+    (token) => token !== "" && !suffixMeta.test(token) && !spaceOrControl.test(token),
   )
     ? tokens
     : undefined;
@@ -74,7 +77,7 @@ function parityPair(value: string): readonly [string, string] {
     lower(left).some((t) => lower(right).includes(t))
   )
     throw new Error(
-      `--parity-pairs expects LEFT:RIGHT suffix lists such as .py:.ts or .py:.mts,.ts, with distinct non-empty suffixes and no "/", spaces, or control characters${shown(value)}`,
+      `--parity-pairs expects LEFT:RIGHT suffix lists such as .py:.ts or .py:.mts,.ts, with distinct non-empty suffixes and no "/", "\\", "*", "?", "[", "]", spaces, or control characters${shown(value)}`,
     );
   return [left.join(","), right.join(",")];
 }
@@ -166,6 +169,11 @@ export function runReviewPack(
   flags: ReviewPackFlags,
   options: RunOptions,
 ): { output: string; status: 0 | 1 } {
+  // No lineage section in this build: refuse the request instead of ignoring it.
+  if (flags.lineage !== undefined)
+    throw new Error(
+      "lineage flags need the review-pack lineage section (not available in this build)",
+    );
   const { base, head, files } = input;
   const sieve = runReviewSieve({ base, head, files, ...flags.sieve });
   const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
