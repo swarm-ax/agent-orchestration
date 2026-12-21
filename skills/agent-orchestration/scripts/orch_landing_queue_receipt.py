@@ -40,10 +40,34 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
         core, a, reader="queue_receipt", current=current, recheck_live=live, active_allow=True,
     )
     module = core._sibling_module("orch_landing")
+    landing_base = core._sibling_module("orch_landing_base")
+    ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
+    marker_path = landing_base.attempt_marker_path(
+        ledger_path, a.adapter, current["target"], current["base_ref"], current["head"], "queue",
+    )
+    marker = landing_base.read_attempt_marker(core, marker_path)
+    if marker is not None and marker.get("state") == "pending":
+        try:
+            result = core._landing_forge_call(a, "status", dict(current, decision="land"))
+        except ValueError:
+            result = None
+        if isinstance(result, dict) and result.get("status") == "pending" and result.get("range_changed") is not True:
+            if save_queued_receipt(core, a, decision, result.get("enqueued_at")):
+                landing_base.clear_attempt_marker(marker_path)
+            return "queued"
+        if (isinstance(result, dict) and result.get("status") == "merged"
+                and isinstance(result.get("sha"), str) and core.COMMIT_SHA.fullmatch(result["sha"])):
+            if save_queued_receipt(core, a, decision):
+                landing_base.clear_attempt_marker(marker_path)
+            return "merged"
+        status_command = core._landing_preflight._status_command(core, a)
+        raise ValueError(
+            f"queue outcome unknown: a previous attempt for this head did not finish; "
+            f"run {status_command}; if unavailable, {_manual_queue_check(core, a, current)}"
+        )
     pending = module.check_adapter_pending(live, regime=regime)
     verify_base = None
     if not merged_result_check and reviewed_base and repo_dir:
-        landing_base = core._sibling_module("orch_landing_base")
         item = core.ForgeItem.parse(current["target"])
 
         def verify_base(live_base, live_blob):
@@ -55,16 +79,35 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
             if not ok:
                 raise module.LandingRetry(f"{reason} before execution")
 
+    def mark_pending():
+        if before_mutate is not None:
+            before_mutate()
+        landing_base.write_attempt_marker(core, marker_path, {
+            "state": "pending", "target": current["target"], "base_ref": current["base_ref"],
+            "head": current["head"], "operation": "queue",
+        })
+
     try:
         enqueued_at = core._landing_forge_call(
             a, "queue", live, attestation=attestation,
             verify_base=verify_base, merge_queue_checks=regime, pending_checks=pending,
-            before_mutate=before_mutate,
+            before_mutate=mark_pending,
         )
     except module.UnknownRequiredChecks:
         core._landing_preflight.manual_queue(core, a.ref, current["head"], {"Land": land})
         raise
-    save_queued_receipt(core, a, decision, enqueued_at)
+    except module.QueueOutcomeUnknown as exc:
+        status_command = core._landing_preflight._status_command(core, a)
+        raise ValueError(
+            f"{exc}; queue outcome unknown; run {status_command}; "
+            f"if unavailable, {_manual_queue_check(core, a, current)}"
+        ) from None
+    except ValueError:
+        landing_base.clear_attempt_marker(marker_path)
+        raise
+    if save_queued_receipt(core, a, decision, enqueued_at):
+        landing_base.clear_attempt_marker(marker_path)
+    return "queued"
 
 
 def _attempt_path(a, current):

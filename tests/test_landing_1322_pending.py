@@ -181,6 +181,69 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
             landing._github_status = orig_status
             landing.subprocess.run = orig_run
 
+    def test_r1_f1_receipt_flow_preserves_pending_and_blocks_repeat_mutation(self):
+        bodies = (
+            ("null_then_entry", '{"data":null,"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}}}'),
+            ("entry_then_null", '{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}},"data":null}'),
+        )
+        self.install_github_double()
+        for label, body in bodies:
+            for extra in ((), ("--wait-checks",)):
+                with self.subTest(label=label, extra=extra):
+                    self._clear_attempt_markers()
+                    self.receipt.unlink(missing_ok=True)
+                    self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+                                   enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0)
+                    self.github_gate("--write-receipt", str(self.receipt))
+                    out1 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", *extra, rc=3)
+                    self.assertIn("queue outcome unknown", out1)
+                    self.assertNotIn("queued", out1)
+                    self.assertEqual(json.loads(self.receipt.read_text())["decision"], "land")
+                    self.assertEqual(self._marker_states(), ["pending"])
+                    self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+                    out2 = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", *extra, rc=3)
+                    self.assertIn("queue outcome unknown", out2)
+                    self.assertNotIn("queued", out2)
+                    self.assertEqual(self._marker_states(), ["pending"])
+                    self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r1_f2_empty_or_false_errors_key_fails_closed(self):
+        self.install_github_double()
+        for errors_val in ([], False, None):
+            body = json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "Q"}}}, "errors": errors_val})
+            with self.subTest(errors=errors_val):
+                out = self._run_wait_checks(enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0, rc=3)
+                self.assertIn("queue outcome unknown", out)
+                self.assertNotIn("queued", out)
+                self.assertNotIn("admitted", out)
+                self.assertEqual(self._marker_states(), ["pending"])
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+        clean_ack = json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "Q", "enqueuedAt": "2026-01-02T00:00:00Z"}}}})
+        out = self._run_wait_checks(enqueue_stdout=clean_ack, enqueue_stderr="", enqueue_rc=0, rc=0)
+        self.assertIn("queued", out)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r1_f3_truncation_cannot_hide_second_error_and_retry(self):
+        self.install_github_double()
+        body = json.dumps({
+            "data": None,
+            "errors": [
+                {"message": "Required status check " + "x" * 366 + " is expected"},
+                {"message": "forbidden"},
+            ],
+        })
+        out = self._run_wait_checks(enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0, rc=3)
+        self.assertNotIn("queued", out)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+        single_long = json.dumps({
+            "data": None,
+            "errors": [{"message": "Required status check " + "x" * 366 + " is expected; forbidden"}],
+        })
+        out_long = self._run_wait_checks(enqueue_stdout=single_long, enqueue_stderr="", enqueue_rc=0, rc=3)
+        self.assertNotIn("queued", out_long)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
