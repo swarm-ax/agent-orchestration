@@ -53,7 +53,7 @@ void test("hook command runs the direct path, honours AO_HOOKS=0 and never exits
   const command = stopCommand(plan.next);
   assert.ok(command.startsWith(": ao-lifecycle-hook; "));
   assert.ok(command.includes('[ "${AO_HOOKS:-1}" != 0 ] || exit 0'));
-  assert.ok(command.includes("b='/opt/ao/cache/current/orch'"));
+  assert.ok(!command.includes("current/orch"), "the legacy route never calls the cached orch");
   assert.ok(command.includes("n='/opt/it'\\''s/engine/node_modules/.bin/node'"));
   assert.ok(command.includes("--harness claude"));
   assert.ok(!command.includes("pnpm"));
@@ -137,11 +137,11 @@ void test("codex apply appends blocks, preserves comments and is idempotent", (t
   }
   assert.ok(text.includes('command = ": ao-lifecycle-hook; [ \\"${AO_HOOKS:-1}\\" != 0 ]'));
   assert.equal(applyHookInstall(options(root, "codex")).status, "unchanged");
-  const moved = applyHookInstall({ ...options(root, "codex"), cacheDir: "/srv/cache" });
+  const moved = applyHookInstall({ ...options(root, "codex"), engineDir: "/srv/engine" });
   assert.equal(moved.status, "changed");
   const updated = readFileSync(path, "utf8");
   assert.equal(updated.split("[[hooks.Stop]]").length, 2);
-  assert.ok(updated.includes("/srv/cache/current/orch"));
+  assert.ok(updated.includes("/srv/engine/src/lifecycle-hook-cli.ts"));
 });
 
 void test("codex inline hooks definitions are a conflict", (t) => {
@@ -163,14 +163,32 @@ void test("AO_HOOKS=0 makes apply a no-op while dry run still shows the diff", (
   assert.throws(() => statSync(join(root, ".codex")), { code: "ENOENT" });
 });
 
-void test("cache dir defaults to AO_BIN_CACHE_DIR, then XDG_CACHE_HOME", (t) => {
+void test("native cache dir defaults to AO_BIN_CACHE_DIR, then XDG_CACHE_HOME", (t) => {
   const root = fixture(t);
-  const base = { harness: "codex" as const, root, engineDir: "/e" };
+  const base = { harness: "codex" as const, root, engineDir: "/e", route: "native" as const };
   const env = { HOME: root, XDG_CACHE_HOME: "/xdg", AO_BIN_CACHE_DIR: "/pinned" };
-  assert.ok((planHookInstall({ ...base, env }).next ?? "").includes("/pinned/current/orch"));
+  assert.ok((planHookInstall({ ...base, env }).reason ?? "").includes("/pinned/current/orch"));
   const xdg = { HOME: root, XDG_CACHE_HOME: "/xdg" };
-  const next = planHookInstall({ ...base, env: xdg }).next ?? "";
-  assert.ok(next.includes("/xdg/agent-orchestration/bin/current"));
+  const reason = planHookInstall({ ...base, env: xdg }).reason ?? "";
+  assert.ok(reason.includes("/xdg/agent-orchestration/bin/current"));
+});
+
+void test("guard entries carry each harness's matcher and stay opt-in", (t) => {
+  const root = fixture(t);
+  const events = ["PreToolUse"];
+  const claude = JSON.parse(planHookInstall({ ...options(root, "claude"), events }).next ?? "") as {
+    hooks: { PreToolUse: { matcher: string; hooks: { command: string }[] }[] };
+  };
+  const group = claude.hooks.PreToolUse[0];
+  assert.ok(group !== undefined);
+  assert.equal(group.matcher, "Bash|Monitor");
+  assert.ok((group.hooks[0]?.command ?? "").includes("AO_CMD_GUARD"));
+  const codex = planHookInstall({ ...options(root, "codex"), events }).next ?? "";
+  assert.ok(
+    codex.includes('[[hooks.PreToolUse]]\nmatcher = "^Bash$"\n\n[[hooks.PreToolUse.hooks]]'),
+  );
+  const defaults = planHookInstall(options(root, "claude")).next ?? "";
+  assert.ok(!defaults.includes("PreToolUse"));
 });
 
 void test("unified diff marks missing final newlines and keeps 3 context lines", () => {

@@ -93,12 +93,15 @@ void test("storage settings default to split and validate overrides", () => {
   assert.equal(SHARD_DEFAULTS.layout, "split");
   const custom = resolveShardSettings({ layout: "sharded", durability: "on", max_drift_ms: 5 });
   assert.deepEqual(custom, { ...SHARD_DEFAULTS, layout: "sharded", durable: true, maxDriftMs: 5 });
+  const slowest = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
+  assert.equal(resolveShardSettings({ lock_retry_max_ms: slowest }).lockRetryMaxMs, slowest);
   for (const bad of [
     [],
     { layout: "merged" },
     { durability: true },
     { lock_timeout_ms: 0 },
     { lock_retry_min_ms: 20 },
+    { lock_retry_max_ms: slowest + 1 },
   ])
     assert.throws(() => resolveShardSettings(bad), hint("action: "));
 });

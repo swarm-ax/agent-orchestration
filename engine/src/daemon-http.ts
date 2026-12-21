@@ -25,14 +25,17 @@ type Handle = (
   budget: number,
 ) => Promise<string>;
 
-function authorized(req: IncomingMessage, expected: Buffer): boolean {
+function loopback(req: IncomingMessage): boolean {
   const fields = req.headersDistinct;
   const host = fields.host?.[0];
   const port = req.socket.localPort;
   if (fields.host?.length !== 1 || (host !== "127.0.0.1:" + port && host !== "localhost:" + port))
     return false;
-  if (fields.origin && (fields.origin.length !== 1 || fields.origin[0] !== "http://" + host))
-    return false;
+  return !fields.origin || (fields.origin.length === 1 && fields.origin[0] === "http://" + host);
+}
+
+function bearer(req: IncomingMessage, expected: Buffer): boolean {
+  const fields = req.headersDistinct;
   if (fields.authorization?.length !== 1) return false;
   const supplied = Buffer.from(fields.authorization[0] ?? "");
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
@@ -81,6 +84,57 @@ function validHttpReply(raw: string, reply: string): boolean {
   return isInvalidRpcErrorReply(res);
 }
 
+function hasKey(request: Record<string, unknown>): boolean {
+  const params = request.params;
+  const argv = record(params) && Array.isArray(params.argv) ? params.argv : [];
+  return argv.some(
+    (arg: unknown) =>
+      typeof arg === "string" && arg.startsWith("--idempotency-key=") && arg.length > 18,
+  );
+}
+
+async function mcp(
+  req: IncomingMessage,
+  res: ServerResponse,
+  bytes: Buffer,
+  respond: Handle,
+  deadline: number,
+) {
+  const { serveMcp, transportEnabled } = await import("./mcp/http.ts");
+  if (!transportEnabled(process.env)) {
+    res
+      .writeHead(404, { "Content-Type": "text/plain", Connection: "close" })
+      .end("action: unset AO_MCP_TRANSPORT=stdio to serve MCP over HTTP\n");
+    return;
+  }
+  const closed = new AbortController();
+  res.once("close", () => closed.abort());
+  const { keyed } = await import("./daemon-rpc.ts");
+  const { pythonSend } = await import("./mcp/proxy.ts");
+  const send = async (request: unknown): Promise<unknown> => {
+    const left = deadline - performance.now();
+    if (closed.signal.aborted || left <= 0) throw new Error("closed");
+    const safe =
+      record(request) && (request.method === "query" || (keyed(request) && hasKey(request)));
+    if (!safe) return pythonSend(left)(request);
+    const line = JSON.stringify(request);
+    const out = await respond(line, "null", false, undefined, closed.signal, left);
+    return out === "" ? {} : JSON.parse(out);
+  };
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    res
+      .writeHead(400, { "Content-Type": "application/json", Connection: "close" })
+      .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
+    return;
+  }
+  const reply = await serveMcp(req.headers, text, send, process.env, engineVersion);
+  const type = { "Content-Type": "application/json" };
+  res.writeHead(reply.status, reply.body === "" ? {} : type).end(reply.body);
+}
+
 async function answer(
   req: IncomingMessage,
   res: ServerResponse,
@@ -90,8 +144,14 @@ async function answer(
   isClosing: () => boolean,
 ) {
   const deadline = performance.now() + deadlineMs;
-  if (req.method !== "POST" || req.url !== "/mcp" || !authorized(req, expected)) {
+  const modern = req.headers["mcp-method"] !== undefined;
+  const known = bearer(req, expected);
+  if (req.method !== "POST" || req.url !== "/mcp" || !loopback(req) || (!known && !modern)) {
     res.writeHead(403, { Connection: "close" }).end();
+    return;
+  }
+  if (!known) {
+    res.writeHead(401, { "WWW-Authenticate": "Bearer", Connection: "close" }).end();
     return;
   }
   const bytes = await body(req);
@@ -102,6 +162,10 @@ async function answer(
     return;
   }
   if (res.destroyed || !current()) return;
+  if (modern) {
+    await mcp(req, res, bytes, respond, deadline);
+    return;
+  }
   const versions = req.headersDistinct["x-orch-client-version"];
   const skew = versions?.length !== 1 || versions[0] !== engineVersion;
   let raw: string;

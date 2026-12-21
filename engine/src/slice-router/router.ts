@@ -11,7 +11,17 @@ export type Runtime = "native" | "node" | "python-bridge";
  * Commands with a TypeScript implementation. Slice PRs add their commands
  * here; everything else always routes to the Python bridge.
  */
-export const PORTED_COMMANDS = ["hook probe"] as const;
+export const PORTED_COMMANDS = [
+  "hook probe",
+  "classify",
+  "surface",
+  "policy",
+  "select",
+  "defer",
+  "escalate",
+  "dispatch-check",
+  "launch",
+] as const;
 
 export type Env = Readonly<Record<string, string | undefined>>;
 

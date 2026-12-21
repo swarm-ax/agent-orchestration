@@ -306,7 +306,8 @@ ENGINE_STANDALONE = {
     )},
     *{f"src/{name}.ts" for name in (
         "ctx-cli", "ctx-cli-plan", "lifecycle-commands", "lifecycle-events", "lifecycle-events-log",
-        "lifecycle-hook-cli", "lifecycle-install", "lifecycle-install-diff", "lifecycle-projection",
+        "lifecycle-hook-cli", "lifecycle-install", "lifecycle-install-command", "lifecycle-install-diff",
+        "lifecycle-projection",
         "lifecycle-sanitize", "lifecycle-stdin", "lifecycle-supervisor", "tools-cli", "tools-cli-diff", "tools-cli-reviewers",
         "tools-cli-spec",
     )},

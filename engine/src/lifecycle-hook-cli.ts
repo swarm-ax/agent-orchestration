@@ -327,7 +327,13 @@ export async function runHookMain(argv: readonly string[]): Promise<void> {
         );
   }
   process.stdout.write(JSON.stringify(output) + "\n");
-  if (!options.project && "event" in output) logLifecycleRow(output.event, options.eventsPath);
+  if (options.project) return;
+  if ("event" in output) logLifecycleRow(output.event, options.eventsPath);
+  else if ("fallback_path" in output && output.status === "fallback") {
+    process.stderr.write(
+      `lifecycle: fallback to snapshot ${output.fallback_path} (${output.reason})\n`,
+    );
+  }
 }
 
 if (import.meta.main) {

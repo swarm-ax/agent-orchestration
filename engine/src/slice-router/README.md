@@ -34,3 +34,17 @@ run, and valid siblings stay effective.
 `parity.process.test.ts` runs both on the same inputs. The `python` override
 value and the bridge fallbacks are router-only, because the Python resolver is
 frozen.
+
+## Slice A dispatcher
+
+`dispatchSliceA(command, argv, ctx)` (`slice-a.ts`) runs the ported `classify`,
+`surface`, `policy`, `select`, `defer`, `escalate`, `dispatch-check` and
+`launch` commands behind `routeCommand`. It returns `{ status: "handled",
+exitCode, stdout, stderr }` or `{ status: "defer", reason }`; `defer` means
+run the Python command. A command routed to `python-bridge` defers before any
+TypeScript handler runs, so the default `python` engine changes nothing. It
+also defers when it cannot resolve the assets path (no `HOME` and no
+`AGENT_ORCHESTRATION_ASSETS`) or the git checkout root, for an unknown
+command, and when a handler throws. Callers may pass `assetsPath`, `repoRoot`
+and `home`; otherwise `core` and `git rev-parse --show-toplevel` supply them.
+`slice-a.process.test.ts` runs every command against the real `orch.py`.
