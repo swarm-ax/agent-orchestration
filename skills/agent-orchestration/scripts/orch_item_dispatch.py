@@ -337,12 +337,51 @@ def _item_completion(core, a, plan, row, state, options, now, *, emit=True):
     return plan, receipts
 
 
+def _critical_heights(rows):
+    """Longest downstream chain per item ID, by reverse Kahn (no recursion). Items upstream of a cycle keep the height gathered so far."""
+    after = {}
+    for row in rows:
+        after.setdefault(row["id"], set()).update(dep for dep in row["after"] if dep != row["id"])
+    after = {item: {dep for dep in deps if dep in after} for item, deps in after.items()}
+    open_dependents = dict.fromkeys(after, 0)
+    for deps in after.values():
+        for dep in deps:
+            open_dependents[dep] += 1
+    height = dict.fromkeys(after, 0)
+    stack = [item for item, count in open_dependents.items() if not count]
+    while stack:
+        item = stack.pop()
+        for dep in after[item]:
+            height[dep] = max(height[dep], height[item] + 1)
+            open_dependents[dep] -= 1
+            if not open_dependents[dep]:
+                stack.append(dep)
+    return height
+
+
 def _ready_items(core, plan, options, receipts, skip=()):
     rows = core._item_rows(plan)
     core._project_items(rows, options)
     reserved = {record["item"] for _, record in _pending_dispatch(core, receipts, plan, options)}
-    return [row for row in rows if row["readiness"] == "ready" and row["id"] not in reserved and row["id"] not in skip
-            and not core.plan_hold(plan, ref=row["id"])]
+    height = _critical_heights(rows)
+    ready = [row for row in rows if row["readiness"] == "ready" and row["id"] not in reserved and row["id"] not in skip
+             and not core.plan_hold(plan, ref=row["id"])]
+    return sorted(ready, key=lambda row: -height[row["id"]])
+
+
+def _ready_json(core, plan, options, receipts, skip=()):
+    """`item ready --json`: the ready queue plus the normalized board.state_prefixes for other runtimes."""
+    height = _critical_heights(core._item_rows(plan))
+    prefixes = options["state_prefixes"]
+    print(json.dumps({
+        "plan": plan["path"],
+        "ready": [{"id": row["id"], "title": row["title"], "height": height[row["id"]]}
+                  for row in _ready_items(core, plan, options, receipts, skip)],
+        "pending": [{"request": key, "item": record["item"], "step": record["step"]}
+                    for key, record in _pending_dispatch(core, receipts, plan, options)],
+        "state_prefixes": prefixes,
+        "state_prefixes_folded": {kind: [" ".join(p.casefold().split()) for p in group] for kind, group in prefixes.items()},
+    }, ensure_ascii=False))
 
 
 def _successor_step(row):

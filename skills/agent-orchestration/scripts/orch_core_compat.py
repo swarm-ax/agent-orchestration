@@ -303,6 +303,7 @@ _EXPORTS = (
         '_dispatch_assignment',
         '_item_completion',
         '_ready_items',
+        '_ready_json',
         '_advance_items',
     )),
     ("_item_lifecycle_module", "orch_item_lifecycle", (
