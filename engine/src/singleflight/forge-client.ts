@@ -1,8 +1,26 @@
-import { isIP } from "node:net";
-
 import { BurstShaper, type Priority } from "./burst-shaper.ts";
 import { buildPreflightGraphqlQuery, EtagCache } from "./etag-cache.ts";
+import {
+  createReadOnlyGraphqlQuery,
+  ForgeRateLimitError,
+  graphqlEndpoint,
+  hasGraphqlErrors,
+  hasGraphqlRateLimitError,
+  isReadOnlyGraphqlQuery,
+  parseBaseUrl,
+  resolveRestPath,
+  retryDelay,
+  type ForgeGraphqlRequest,
+  type ForgeGraphqlResponse,
+  type ReadOnlyGraphqlQuery,
+} from "./forge-graphql.ts";
 import { Singleflight } from "./singleflight.ts";
+export {
+  ForgeRateLimitError,
+  type ForgeGraphqlRequest,
+  type ForgeGraphqlResponse,
+  type ReadOnlyGraphqlQuery,
+};
 export type ForgeEtagEntry = {
   cacheKey: string;
   etag: string;
@@ -86,54 +104,6 @@ export type ForgeJsonResponse<T> = {
 export type ForgePreflightRequest = { owner: string; number: number } & PriorityScope;
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
-function parseBaseUrl(baseUrl: string): string {
-  const url = URL.parse(baseUrl);
-  if (url === null || url.username || url.password || url.search || url.hash) {
-    throw new Error("Invalid forge base URL");
-  }
-  const host = url.hostname;
-  const loopback =
-    host === "localhost" || host === "[::1]" || (isIP(host) === 4 && host.startsWith("127."));
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw new Error("Forge base URL must use HTTPS or loopback HTTP");
-  }
-  const path = url.pathname;
-  return url.origin + (path.endsWith("/") ? path.slice(0, -1) : path);
-}
-
-function unsafeSegment(segment: string): boolean {
-  try {
-    const part = decodeURIComponent(segment);
-    return part === "." || part === ".." || ["/", "\\", "%"].some((char) => part.includes(char));
-  } catch {
-    return true;
-  }
-}
-function resolveRestPath(base: string, path: string): URL {
-  const pathname = path.split("?", 1)[0] ?? "";
-  if (
-    !pathname ||
-    path.trim() !== path ||
-    pathname.startsWith("//") ||
-    pathname.includes(":") ||
-    path.includes("#") ||
-    pathname.split("/").some(unsafeSegment) ||
-    path.split("").some((char) => char.charCodeAt(0) < 32)
-  ) {
-    throw new Error("Invalid forge REST path");
-  }
-  return new URL(base + (path.startsWith("/") ? path : "/" + path));
-}
-function retryDelay(headers: Headers, nowMs: number): number {
-  const retry = headers.get("retry-after")?.trim() ?? "";
-  const reset = headers.get("x-ratelimit-reset")?.trim() ?? "";
-  let delay = NaN;
-  if (retry !== "") {
-    const seconds = Number(retry);
-    delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(retry) - nowMs;
-  } else if (reset !== "") delay = Number(reset) * 1000 - nowMs;
-  return Number.isNaN(delay) ? 60_000 : Math.max(0, Math.min(delay, 120_000));
-}
 function record(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -229,31 +199,57 @@ export class ForgeClient {
     const result = await this.#singleflight.run(key, () => this.#getJson(url, request));
     return result as ForgeJsonResponse<T>;
   }
+  async graphql<T>(request: ForgeGraphqlRequest<T>): Promise<ForgeGraphqlResponse<T>> {
+    const { repo, priority, query, variables, cacheKey, validate } = request;
+    if (!isReadOnlyGraphqlQuery(query)) {
+      throw new Error("Forge GraphQL only accepts client-constructed read-only query documents");
+    }
+    const payload = JSON.stringify(
+      variables === undefined ? { query: query.query } : { query: query.query, variables },
+    );
+    const key = JSON.stringify([this.#clientId, "GQL", repo, cacheKey ?? "", payload]);
+    return this.#singleflight.run(key, async () => {
+      const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
+      const headers = { "Content-Type": "application/json", ...etagHeaders };
+      const init = { method: "POST", headers, body: payload };
+      const response = await this.#request(
+        graphqlEndpoint(this.#baseUrl),
+        { repo, priority },
+        init,
+      );
+      if (response.status === 304) {
+        if (cacheKey === undefined) throw new Error("Forge returned 304 without a cache key");
+        const applied = this.#etagCache.applyResponse(cacheKey, 304, response.headers, undefined);
+        if (applied.kind !== "revalidated")
+          throw new Error("Forge returned 304 without a cached body");
+        const data = validate === undefined ? (applied.body as T) : validate(applied.body);
+        this.#shaper.recordSuccess();
+        return { data, status: 304 as const, fromCache: true, revalidated: true };
+      }
+      const envelope = record(await readJson(response));
+      if (hasGraphqlRateLimitError(envelope)) {
+        const delay = retryDelay(response.headers, this.#nowMs());
+        this.#shaper.recordRateLimit(delay);
+        throw new ForgeRateLimitError(delay, "Forge GraphQL returned errors");
+      }
+      if (hasGraphqlErrors(envelope)) throw new Error("Forge GraphQL returned errors");
+      const dataObj = record(envelope?.data);
+      if (dataObj === undefined) throw new Error("Invalid forge GraphQL response: missing data");
+      // Validate before persisting ETag so rejected payloads never poison conditional revalidation.
+      const data = validate === undefined ? (dataObj as T) : validate(dataObj);
+      if (cacheKey !== undefined)
+        this.#etagCache.applyResponse(cacheKey, 200, response.headers, dataObj);
+      this.#shaper.recordSuccess();
+      return { data, status: 200 as const, fromCache: false, revalidated: false };
+    }) as Promise<ForgeGraphqlResponse<T>>;
+  }
   async preflightPullRequest(request: ForgePreflightRequest): Promise<ForgePreflightData> {
     const { owner, repo, number, priority } = request;
-    const query = buildPreflightGraphqlQuery(owner, repo, number);
-    const key = JSON.stringify([this.#clientId, "POST", owner, repo, number]);
-    const base = this.#baseUrl;
-    const endpoint = new URL(base).pathname.endsWith("/api/v3") ? base.slice(0, -3) : base;
-    return this.#singleflight.run(key, async () => {
-      const scope = { repo: owner + "/" + repo, priority };
-      const headers = { "Content-Type": "application/json" };
-      const init = { method: "POST", headers, body: JSON.stringify({ query }) };
-      const response = await this.#request(new URL(endpoint + "/graphql"), scope, init);
-      const envelope = record(await readJson(response));
-      const errors = envelope?.errors;
-      if (Array.isArray(errors) && errors.some((error) => record(error)?.type === "RATE_LIMITED")) {
-        this.#shaper.recordRateLimit(retryDelay(response.headers, this.#nowMs()));
-      }
-      if (errors !== undefined && (!Array.isArray(errors) || errors.length > 0)) {
-        throw new Error("Forge GraphQL returned errors");
-      }
-      const repository = record(record(envelope?.data)?.repository);
-      const pullRequest = record(repository?.pullRequest);
-      if (pullRequest === undefined) throw new Error("Invalid forge GraphQL preflight response");
-      this.#shaper.recordSuccess();
-      return { repository: { pullRequest } };
-    }) as Promise<ForgePreflightData>;
+    const query = createReadOnlyGraphqlQuery(buildPreflightGraphqlQuery(owner, repo, number));
+    const { data } = await this.graphql<unknown>({ repo: owner + "/" + repo, priority, query });
+    const pullRequest = record(record(record(data)?.repository)?.pullRequest);
+    if (pullRequest === undefined) throw new Error("Invalid forge GraphQL preflight response");
+    return { repository: { pullRequest } };
   }
   async requestJson<T>(request: ForgeSafeRequest): Promise<ForgeSafeResponse<T>> {
     validateSafetyClass(request);
@@ -369,8 +365,12 @@ export class ForgeClient {
   async #httpError(response: Response): Promise<never> {
     const { headers, status } = response;
     const limited = await isSecondaryRateLimit(response, isRateLimitedStatus(status, headers));
-    if (limited) this.#shaper.recordRateLimit(retryDelay(headers, this.#nowMs()));
     void response.body?.cancel().catch(() => undefined);
+    if (limited) {
+      const delay = retryDelay(headers, this.#nowMs());
+      this.#shaper.recordRateLimit(delay);
+      throw new ForgeRateLimitError(delay, `Forge request failed with HTTP ${status}`);
+    }
     throw new Error(`Forge request failed with HTTP ${status}`);
   }
   #admit(scope: PriorityScope): Promise<void> {

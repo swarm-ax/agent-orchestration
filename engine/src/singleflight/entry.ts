@@ -19,9 +19,12 @@ export {
 export {
   ForgeAmbiguousWriteError,
   ForgeClient,
+  ForgeRateLimitError,
   shouldRetryForgeFailure,
   type ForgeClientOptions,
   type ForgeEtagEntry,
+  type ForgeGraphqlRequest,
+  type ForgeGraphqlResponse,
   type ForgeJsonRequest,
   type ForgeJsonResponse,
   type ForgePreflightData,
@@ -29,9 +32,36 @@ export {
   type ForgeSafeRequest,
   type ForgeSafeResponse,
   type ForgeSafetyClass,
+  type ReadOnlyGraphqlQuery,
 } from "./forge-client.ts";
 export {
   classifyCiFailure,
   type CiFailureClassification,
   type CiFailureInput,
 } from "./ci-classifier.ts";
+export {
+  detectPrOverlaps,
+  type CachedPrEntry,
+  type PrChangedFile,
+  type PrFileEntry,
+  type PrOverlap,
+  type PrOverlapReport,
+  type TruncatedPrRef,
+} from "./overlap.ts";
+export {
+  BatchObserver,
+  buildBatchedRepoQuery,
+  buildBatchGraphqlDocument,
+  formatObserverCursorKey,
+  type BatchObserverOptions,
+  type CursorAdvanceInput,
+  type ObservedItem,
+  type ObservedState,
+  type ObserveMode,
+  type ObserveOptions,
+  type ObserverCursorResult,
+  type ObserverEnvelope,
+  type ObserverTelemetry,
+  type ObserveResult,
+  type ObserveTarget,
+} from "./batch-observer.ts";
