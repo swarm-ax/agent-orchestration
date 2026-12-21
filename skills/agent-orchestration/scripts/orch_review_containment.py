@@ -124,14 +124,31 @@ def inherited_findings(core, evidence, groups, findings, covers_range, full_revi
     return result
 
 
-def recovery_commands(core, a, repo_dir, repo, ref, rows, *, fix=False, current=None, verified=()):
+def recovery_commands(core, a, repo_dir, repo, ref, rows, *, fix=False, current=None, verified=(), options=None):
     commands = []
-    if current:
-        sources = core._sibling_module("orch_merge_review")._reviewed_merge_sources(core, repo_dir, current, verified)
-        fixes = {row["run_id"] for row in rows if (row["base"], row["head"]) in sources
-                 and core._review_rounds._resolution_target(core, row)}
+    if current and all(current):
+        merge = core._sibling_module("orch_merge_review")
+        sources = merge._reviewed_merge_sources(core, repo_dir, current, verified, options=options)
+        eligible = [row for row in rows if core._review_rounds._resolution_target(core, row)]
+        missing_sources = {
+            (row["base"], row["head"]) for row in eligible
+            if row.get("base") != current[0] and row.get("dirty") is False
+            and (row["base"], row["head"]) not in sources
+        }
+        advice, pending = merge._pending_merge_resolutions(
+            core, a, repo_dir, repo, ref, current, missing_sources, verified, options=options,
+        )
+        covered = sources | pending
+        fixes = {row["run_id"] for row in eligible if (row["base"], row["head"]) in covered}
         if fixes:
-            commands.append(core._review_fix_command(a, repo_dir, repo, ref, *current, resolves=sorted(fixes)))
+            full = core._review_fix_command(a, repo_dir, repo, ref, *current, resolves=sorted(fixes))
+            if advice:
+                commands.extend(advice)
+                commands.append(core._sibling_module("orch_review_plan").Advice(
+                    f"verify the fixes with a full review: {full}", full,
+                ))
+            else:
+                commands.append(full)
             rows = [row for row in rows if core._runs.key(row.get("run_id")) not in fixes]
     affected = {}
     for row in rows:

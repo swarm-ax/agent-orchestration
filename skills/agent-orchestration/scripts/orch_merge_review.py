@@ -225,21 +225,35 @@ def _merge_chain_review_action(core, a, repo_dir, repo, ref, old, merge_range, t
     return core._sibling_module("orch_review_plan").Advice(action, *((scope_command,) if scope_command else steps), replan=bool(scope_command))
 
 
-def _clean_merge_reviews(verified):
-    return [row for row in verified if row.get("scope") == "merge-resolution" and row.get("result") == "clean"]
+def _merge_evidence_ok(core, row, options=None, n=1):
+    if (row.get("scope") != "merge-resolution" or "unexecuted" in row or row.get("_implementer_run")
+            or row.get("dirty") is not False or not core._review_row_shape(row)):
+        return False
+    if options is None:
+        return row.get("result") == "clean"
+    return not core._sibling_module("orch_review_policy").blocks_landing(core, row, n, options)
 
 
-def _reviewed_merge_sources(core, repo_dir, current, verified):
+def _clean_merge_reviews(verified, core=None, options=None):
+    if core is None:
+        return [row for row in verified if row.get("scope") == "merge-resolution" and row.get("result") == "clean"
+                and row.get("dirty") is False]
+    return [row for row in verified if _merge_evidence_ok(core, row, options, row.get("_cap_round", 1))]
+
+
+def _reviewed_merge_sources(core, repo_dir, current, verified, *, options=None, planned=()):
     """Follow verified merge edges back from the reviewed tree."""
     base, head = current
     edges = {}
-    clean = _clean_merge_reviews(verified)
+    clean = _clean_merge_reviews(verified, core=core, options=options)
     core._sibling_module("orch_identity_shadow_router").observe_rows(
         core, "merge_review", clean, require_same=True, repo_dir=repo_dir,
     )
     for row in clean:
         destination = row["base"], row["head"]
         edges.setdefault(destination, set()).add((row["old_base"], row["old_head"]))
+    for old, new in planned:
+        edges.setdefault(new, set()).add(old)
     pending = [destination for destination in edges if destination[0] == base
                and _same_tree_merge_tail(core, repo_dir, destination[1], head)]
     sources = set()
@@ -256,11 +270,12 @@ def _same_tree_merge_tail(core, repo_dir, merge, head):
                              and deltas._delta_diff_status(core, repo_dir, merge, head) == 0)
 
 
-def _pending_merge_resolutions(core, a, repo_dir, repo, ref, current, sources, verified):
+def _pending_merge_resolutions(core, a, repo_dir, repo, ref, current, sources, verified, *, options=None):
     if not sources:
         return [], set()
-    clean = _clean_merge_reviews(verified)
+    clean = _clean_merge_reviews(verified, core=core, options=options)
     reviewed = {(row["base"], row["head"]) for row in clean}
+    planned_edges = []
     steps, covered = [], set()
     for source in sorted(sources):
         if source in covered:
@@ -272,13 +287,13 @@ def _pending_merge_resolutions(core, a, repo_dir, repo, ref, current, sources, v
         if not route or route[-1][0] != current[0] or not _same_tree_merge_tail(core, repo_dir, route[-1][1], current[1]):
             continue
         missing = [(old, new) for old, new in zip([source, *route], route) if new not in reviewed]
-        planned = [{"scope": "merge-resolution", "result": "clean", "old_base": old[0], "old_head": old[1],
-                    "base": new[0], "head": new[1]} for old, new in missing]
-        future = _reviewed_merge_sources(core, repo_dir, current, [*clean, *planned])
+        future = _reviewed_merge_sources(
+            core, repo_dir, current, clean, options=options, planned=[*planned_edges, *missing],
+        )
         if source in future:
             steps.extend(_record_merge_resolution_advice(core, a, repo_dir, repo, ref, old, new) for old, new in missing)
             reviewed.update(new for _, new in missing)
-            clean.extend(planned)
+            planned_edges.extend(missing)
             covered.update(future)
     return steps, covered
 
@@ -292,12 +307,12 @@ def _record_merge_resolution_advice(core, a, repo_dir, repo, ref, source, destin
     )
 
 
-def _rebased_resolution(core, repo_dir, bound, clean, head):
-    if not any(row.get("scope") == "merge-resolution" and row.get("result") == "clean" for _, row in bound):
+def _rebased_resolution(core, repo_dir, bound, clean, head, *, options=None):
+    if not any(_merge_evidence_ok(core, row, options, n) for n, row in bound):
         return None
     full = {id(row) for row in clean if not row.get("delta_from") and not core._has_range_diff(row)}
-    for _, row in reversed(bound):
-        resolution = row.get("scope") == "merge-resolution" and row.get("result") == "clean"
+    for n, row in reversed(bound):
+        resolution = _merge_evidence_ok(core, row, options, n)
         if not resolution and id(row) not in full:
             continue
         sha = row.get("head")
@@ -352,21 +367,32 @@ def _update_stale_base_command(core, a, repo_dir, ref, base, head):
             f"&& {update} && {push} && {retry}")
 
 
+def _scope_only_rebase_error(row, error):
+    return (row.get("result") == "clean" and isinstance(error, str) and row.get("base") and row.get("head")
+            and error.startswith(f"record scope for {row['base']}..{row['head']} "))
+
+
 def _landing_merge_chain(core, a, repo_dir, repo, ref, target, bound, rebase_errors, rebase_author, options, *,
                          historical=False):
     full = core._review_fix_command(a, repo_dir, repo, ref, *target)
-    clean = [row for n, row in bound if n not in rebase_errors and row.get("dirty") is False
-             and row.get("result") == "clean" and not row.get("_implementer_run")
-             and core._review_row_shape(row)]
+    verified = [(n, row) for n, row in bound if n not in rebase_errors and row.get("dirty") is False
+                and not row.get("_implementer_run") and core._review_row_shape(row)]
+    clean = [row for n, row in verified
+             if (_merge_evidence_ok(core, row, options, n) if row.get("scope") == "merge-resolution"
+                 else row.get("result") == "clean")]
     exact = [row for row in clean if (row["base"], row["head"]) == target]
 
     # Full reviews stand on their own. The landing gate evaluates their findings below.
-    if any(n not in rebase_errors and (row.get("base"), row.get("head")) == target
-           and row.get("dirty") is False and not row.get("_implementer_run")
-           and not row.get("delta_from") and not core._has_range_diff(row) and core._review_row_shape(row)
-           for n, row in bound):
+    if any((row.get("base"), row.get("head")) == target
+           and not row.get("delta_from") and not core._has_range_diff(row)
+           for _, row in verified):
         return (), {}
-    if resolution_head := _rebased_resolution(core, repo_dir, bound, clean, target[1]):
+    rebased_candidates = [
+        (n, row) for n, row in bound
+        if (n not in rebase_errors or _scope_only_rebase_error(row, rebase_errors[n]))
+        and row.get("dirty") is False and not row.get("_implementer_run") and core._review_row_shape(row)
+    ]
+    if resolution_head := _rebased_resolution(core, repo_dir, rebased_candidates, clean, target[1], options=options):
         message = f"review the full range {target[0]}..{target[1]} after reviewed merge {resolution_head} with {full}"
         raise ValueError(core._sibling_module("orch_review_plan").Advice(message, full))
     if exact:

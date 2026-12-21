@@ -166,3 +166,66 @@ class EmptyDeltaResolutions(MergeFixture, unittest.TestCase):
         self.assertEqual("verify the fixes with a full review: " + self.full_command(base, head, "finding"), full)
         self.follow(full.split("with a full review: ")[1], "full")
         self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+    def test_land_check_names_missing_auto_merge_link_and_converges(self):
+        self.scope()
+        self.record("finding", self.head, "--finding-class", "security", result="findings")
+        old, first_base, first_merge = self.merge_update(True)
+        self.record("first-merge", first_merge, "--merge-from", f"{self.base}..{old}", base=first_base)
+        _, base, merge = self.merge_update(False, old_head=first_merge, old_base=first_base, upstream="second")
+        held = self.land(risk="low", rc=3).splitlines()[-1]
+        self.assertNotIn(f"--head {first_merge} --merge-from", held)
+        merge_step, full_step = held.split("; then ")
+        merge_command = merge_step.split("; record with ", 1)[1]
+        self.assertIn(f"--head {merge} --merge-from {first_base}..{first_merge}", merge_command)
+        self.assertEqual("verify the fixes with a full review: " + self.full_command(base, merge, "finding"), full_step)
+        self.follow(merge_command, "second-merge")
+        self.follow(full_step.split("with a full review: ", 1)[1], "full")
+        self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+    def test_land_check_and_review_round_name_same_missing_merge_step(self):
+        self.scope()
+        self.record("finding", self.head, "--finding-class", "security", result="findings")
+        old, first_base, first_merge = self.merge_update(True)
+        self.record("first-merge", first_merge, "--merge-from", f"{self.base}..{old}", base=first_base)
+        _, base, merge = self.merge_update(False, old_head=first_merge, old_base=first_base, upstream="second")
+        self.record("predecessor", merge, base=base)
+        head = self.empty_commit()
+        self.select_target(base, head)
+
+        round_action = self.record("empty", head, "--delta-from", merge, "--resolves", "finding",
+                                   base=base, rc=1).splitlines()[-1]
+        land_action = self.land(risk="low", rc=3).splitlines()[-1]
+        round_tail = round_action.split("cannot resolve finding from this delta; ", 1)[1]
+        land_tail = land_action.removeprefix("action: hold landing; ")
+        self.assertEqual(round_tail, land_tail)
+
+        merge_step, full_step = land_tail.split("; then ")
+        merge_command = merge_step.split("; record with ", 1)[1]
+        self.assertIn(f"--head {merge} --merge-from {first_base}..{first_merge}", merge_command)
+        full_command = full_step.split("with a full review: ", 1)[1]
+        self.assertEqual(self.full_command(base, head, "finding"), full_command)
+
+        planned = self.land("--plan", risk="low", rc=0).splitlines()
+        self.assertIn(f"2. {merge_command}", planned)
+        self.assertIn(f"3. {full_command}", planned)
+
+        self.follow(merge_command, "second-merge")
+        self.follow(full_command, "full")
+        self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+    def test_followup_only_conflict_merge_then_unreviewed_auto_merge_converges(self):
+        self.scope()
+        self.record("finding", self.head, "--finding-class", "security", result="findings")
+        old, first_base, first_merge = self.merge_update(True)
+        self.record("first-merge-fu", first_merge, "--merge-from", f"{self.base}..{old}",
+                    "--finding-class", "follow-up", base=first_base, result="findings")
+        _, base, merge = self.merge_update(False, old_head=first_merge, old_base=first_base, upstream="second")
+        held = self.land(risk="low", rc=3).splitlines()[-1]
+        self.assertNotIn(f"--head {first_merge} --merge-from", held)
+        merge_step, full_step = held.split("; then ")
+        merge_command = merge_step.split("; record with ", 1)[1]
+        self.assertIn(f"--head {merge} --merge-from {first_base}..{first_merge}", merge_command)
+        self.follow(merge_command, "second-merge")
+        self.follow(full_step.split("with a full review: ", 1)[1], "full")
+        self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
