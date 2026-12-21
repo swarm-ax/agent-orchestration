@@ -156,3 +156,116 @@ void test("graphql accepts only client-constructed query documents and validates
   );
   assert.equal(seenIfNoneMatch[2], '"e2"');
 });
+
+void test("co-flight graphql validation defers ETag commit until all callers validate cleanly", async () => {
+  const doc = buildBatchGraphqlDocument("acme", "widgets", [1]);
+
+  // 1. Concurrent HTTP 200: permissive #1 + strict #2 -> cache MUST NOT store "new".
+  let calls200 = 0;
+  const cache200 = new EtagCache({ nowMs: () => 20 });
+  const client200 = new ForgeClient({
+    etagCache: cache200,
+    nowMs: () => 20,
+    fetchImpl: () => {
+      calls200++;
+      return Promise.resolve(
+        Response.json({ data: { repository: {} } }, { headers: { etag: '"new"' } }),
+      );
+    },
+  });
+  const [ok200, bad200] = await Promise.allSettled([
+    client200.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query: doc,
+      cacheKey: "gql:coflight-200",
+      validate: (payload) => payload,
+    }),
+    client200.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query: doc,
+      cacheKey: "gql:coflight-200",
+      validate: () => {
+        throw new Error("missing r1");
+      },
+    }),
+  ]);
+  assert.equal(calls200, 1);
+  assert.equal(ok200.status, "fulfilled");
+  assert.equal(bad200.status, "rejected");
+  assert.equal(cache200.metadata("gql:coflight-200"), undefined);
+
+  // 2. Concurrent HTTP 304: permissive #1 + strict #2 -> cached "old" stays untouched.
+  let now = 10;
+  let calls304 = 0;
+  const cache304 = new EtagCache({ nowMs: () => now });
+  cache304.applyResponse("gql:coflight-304", 200, { etag: '"old"' }, { repository: {} });
+  now = 20;
+  const client304 = new ForgeClient({
+    etagCache: cache304,
+    nowMs: () => now,
+    fetchImpl: () => {
+      calls304++;
+      return Promise.resolve(new Response(null, { status: 304, headers: { etag: '"new"' } }));
+    },
+  });
+  const [ok304, bad304] = await Promise.allSettled([
+    client304.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query: doc,
+      cacheKey: "gql:coflight-304",
+      validate: (payload) => payload,
+    }),
+    client304.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query: doc,
+      cacheKey: "gql:coflight-304",
+      validate: () => {
+        throw new Error("missing r1");
+      },
+    }),
+  ]);
+  assert.equal(calls304, 1);
+  assert.equal(ok304.status, "fulfilled");
+  assert.equal(bad304.status, "rejected");
+  assert.deepEqual(cache304.metadata("gql:coflight-304"), { etag: '"old"', validatedAtMs: 10 });
+  assert.equal(cache304.stats().hits304, 0);
+
+  // 3. Concurrent HTTP 200 where BOTH callers pass -> cache stores "ok" once.
+  let callsBoth = 0;
+  const cacheBoth = new EtagCache({ nowMs: () => 30 });
+  const clientBoth = new ForgeClient({
+    etagCache: cacheBoth,
+    nowMs: () => 30,
+    fetchImpl: () => {
+      callsBoth++;
+      return Promise.resolve(
+        Response.json({ data: { repository: { r1: null } } }, { headers: { etag: '"ok"' } }),
+      );
+    },
+  });
+  const [bothA, bothB] = await Promise.all([
+    clientBoth.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query: doc,
+      cacheKey: "gql:both",
+      validate: (payload) => payload,
+    }),
+    clientBoth.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query: doc,
+      cacheKey: "gql:both",
+      validate: (payload) => payload,
+    }),
+  ]);
+  assert.equal(callsBoth, 1);
+  assert.equal(bothA.status, 200);
+  assert.equal(bothB.status, 200);
+  assert.deepEqual(cacheBoth.metadata("gql:both"), { etag: '"ok"', validatedAtMs: 30 });
+  assert.equal(cacheBoth.stats().misses200, 1);
+});

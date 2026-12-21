@@ -179,6 +179,7 @@ export class ForgeClient {
   readonly #etagCache: EtagCache;
   readonly #shaper: BurstShaper<() => void>;
   readonly #clientId = clientId++;
+  readonly #gqlFlights = new Map<string, { remaining: number; rejected: boolean }>();
   #wake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ForgeClientOptions = {}) {
@@ -208,30 +209,52 @@ export class ForgeClient {
       variables === undefined ? { query: query.query } : { query: query.query, variables },
     );
     const key = JSON.stringify([this.#clientId, "GQL", repo, cacheKey ?? "", payload]);
-    const raw = (await this.#singleflight.run(key, () =>
-      this.#fetchGraphqlRaw(repo, priority, payload, cacheKey),
-    )) as {
+    let flight = this.#gqlFlights.get(key);
+    if (flight === undefined) {
+      flight = { remaining: 0, rejected: false };
+      this.#gqlFlights.set(key, flight);
+    }
+    flight.remaining++;
+    const current = flight;
+    let raw: {
       rawData: unknown;
       status: 200 | 304;
       fromCache: boolean;
       revalidated: boolean;
       headers: Headers;
-      applied: boolean;
     };
-    const data = validate === undefined ? (raw.rawData as T) : validate(raw.rawData);
-    if (!raw.applied) {
-      raw.applied = true;
-      if (cacheKey !== undefined) {
-        this.#etagCache.applyResponse(
-          cacheKey,
-          raw.status,
-          raw.headers,
-          raw.status === 200 ? raw.rawData : undefined,
-        );
+    try {
+      raw = (await this.#singleflight.run(key, () =>
+        this.#fetchGraphqlRaw(repo, priority, payload, cacheKey),
+      )) as typeof raw;
+    } catch (error) {
+      if (--current.remaining === 0 && this.#gqlFlights.get(key) === current) {
+        this.#gqlFlights.delete(key);
       }
-      this.#shaper.recordSuccess();
+      throw error;
     }
-    return { data, status: raw.status, fromCache: raw.fromCache, revalidated: raw.revalidated };
+    try {
+      return {
+        data: validate === undefined ? (raw.rawData as T) : validate(raw.rawData),
+        status: raw.status,
+        fromCache: raw.fromCache,
+        revalidated: raw.revalidated,
+      };
+    } catch (error) {
+      current.rejected = true;
+      throw error;
+    } finally {
+      if (--current.remaining === 0) {
+        if (this.#gqlFlights.get(key) === current) this.#gqlFlights.delete(key);
+        if (!current.rejected) {
+          if (cacheKey !== undefined) {
+            const body = raw.status === 200 ? raw.rawData : undefined;
+            this.#etagCache.applyResponse(cacheKey, raw.status, raw.headers, body);
+          }
+          this.#shaper.recordSuccess();
+        }
+      }
+    }
   }
   async #fetchGraphqlRaw(repo: string, priority: Priority, payload: string, cacheKey?: string) {
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
@@ -248,7 +271,6 @@ export class ForgeClient {
         fromCache: true,
         revalidated: true,
         headers: response.headers,
-        applied: false,
       };
     }
     const envelope = record(await readJson(response));
@@ -266,7 +288,6 @@ export class ForgeClient {
       fromCache: false,
       revalidated: false,
       headers: response.headers,
-      applied: false,
     };
   }
   async preflightPullRequest(request: ForgePreflightRequest): Promise<ForgePreflightData> {
