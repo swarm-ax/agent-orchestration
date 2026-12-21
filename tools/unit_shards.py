@@ -300,7 +300,7 @@ ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
     "tooling/guard/", "tooling/parity/",
     *{f"src/{name}/" for name in (
-        "circuit", "commands", "decision-projection", "escrow", "fleet", "forge-auth", "leases", "mcp", "pipe",
+        "circuit", "commands", "core", "decision-projection", "escrow", "fleet", "forge-auth", "leases", "mcp", "pipe",
         "plan-catalog", "replay", "review-pack", "routing", "rule-cards", "schedule", "selection", "session-ctx",
         "shards", "slice-router", "webhooks",
     )},
