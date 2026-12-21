@@ -189,6 +189,92 @@ void test("an abort drops a request queued behind backoff, so nothing is sent la
   assert.equal(shaper.cancel({ repo: "acme/other", priority: "P2", value: () => {} }), false);
 });
 
+void test("an abort ends a shared GraphQL read only when its last waiter leaves", async () => {
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const release: (() => void)[] = [];
+  const fetchImpl = mock.fn((_url: URL | RequestInfo, init?: RequestInit) => {
+    signals.push(init?.signal);
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        init?.signal?.addEventListener("abort", () => stream.error(new Error("aborted body")));
+        release.push(() => {
+          stream.enqueue(new TextEncoder().encode('{"data":{"ok":1}}'));
+          stream.close();
+        });
+      },
+    });
+    return Promise.resolve(new Response(body, { headers: { "Content-Type": "application/json" } }));
+  });
+  const client = new ForgeClient({ fetchImpl });
+  const query = buildBatchGraphqlDocument("acme", "widgets", [1]);
+  const read = (signal?: AbortSignal) =>
+    client.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query,
+      bypassTtl: true,
+      ...(signal === undefined ? {} : { signal }),
+    });
+  const ticks = async () => {
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  };
+  const first = new AbortController();
+  const cancelled = read(first.signal);
+  const kept = read();
+  await ticks();
+  assert.equal(fetchImpl.mock.callCount(), 1, "one shared request");
+  const reason = new Error("deadline");
+  first.abort(reason);
+  await assert.rejects(
+    cancelled,
+    (error) => error === reason,
+    "the leaving caller keeps its reason",
+  );
+  assert.equal(signals[0]?.aborted, false, "a waiter without a signal keeps the read alive");
+  release[0]?.();
+  assert.deepEqual((await kept).data, { ok: 1 });
+  // Counterexample: when every waiter leaves, the shared request is aborted.
+  const [a, b] = [new AbortController(), new AbortController()];
+  const both = [read(a.signal), read(b.signal)];
+  await ticks();
+  const shared = signals[1];
+  assert.ok(shared instanceof AbortSignal);
+  a.abort(new Error("a"));
+  await ticks();
+  assert.equal(shared.aborted, false);
+  b.abort(new Error("b"));
+  await ticks();
+  assert.equal(shared.aborted, true, "the last waiter aborts the shared request");
+  const results = await Promise.allSettled(both);
+  assert.deepEqual(
+    results.map((result) => result.status === "rejected" && (result.reason as Error).message),
+    ["a", "b"],
+  );
+});
+
+void test("cancelling the last queued request clears the backoff wake timer", async () => {
+  const shaper = new BurstShaper<() => void>({ capacity: 8, maxRate: 8 });
+  shaper.recordRateLimit(30_000);
+  const fetchImpl = mock.fn(() => Promise.resolve(Response.json({ data: {} })));
+  const client = new ForgeClient({ shaper, fetchImpl });
+  const query = buildBatchGraphqlDocument("acme", "widgets", [1]);
+  const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+  const before = timers();
+  const abort = new AbortController();
+  const queued = client.graphql({
+    repo: "acme/widgets",
+    priority: "P2",
+    query,
+    signal: abort.signal,
+  });
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.equal(timers(), before + 1, "the wake timer waits out retry-after");
+  abort.abort(new Error("deadline"));
+  await assert.rejects(queued);
+  assert.equal(timers(), before, "no timer keeps the process alive");
+  assert.equal(fetchImpl.mock.callCount(), 0);
+});
+
 void test("preflight coalesces to one GraphQL POST and rejects partial data or malformed JSON", async () => {
   let calls = 0;
   const responses = [

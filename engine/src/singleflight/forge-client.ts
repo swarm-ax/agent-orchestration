@@ -128,21 +128,21 @@ export class ForgeClient {
     let tracked: GqlFlight | undefined;
     const shared = this.#singleflight.run(
       key,
-      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight, signal),
+      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight),
       request.bypassTtl === true ? { bypassTtl: true } : undefined,
     );
     tracked = this.#gqlFlights.get(shared);
     if (tracked === undefined) {
-      tracked = { remaining: 0, rejected: false };
+      tracked = { remaining: 0, rejected: false, abort: new AbortController() };
       this.#gqlFlights.set(shared, tracked);
     }
     tracked.remaining++;
     let flight = tracked;
     let raw: GqlRaw;
     try {
-      raw = (await shared) as GqlRaw;
+      raw = (await this.#join(shared, signal)) as GqlRaw;
     } catch (error) {
-      flight.remaining--;
+      if (--flight.remaining === 0) flight.abort.abort(error);
       throw error;
     }
     // On a Singleflight TTL hit, `shared` is a new resolved Promise wrapping the original `GqlRaw`.
@@ -192,14 +192,14 @@ export class ForgeClient {
     payload: string,
     cacheKey: string | undefined,
     flight: GqlFlight,
-    signal: AbortSignal | undefined,
   ): Promise<GqlRaw> {
+    const { signal } = flight.abort;
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const init = {
       method: "POST",
       headers: { "Content-Type": "application/json", ...etagHeaders },
       body: payload,
-      ...(signal === undefined ? {} : { signal }),
+      signal,
     };
     const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
     const fetchedAtMs = this.#nowMs();
@@ -361,11 +361,8 @@ export class ForgeClient {
     }
   }
   async #request(url: URL, scope: PriorityScope, init: RequestInit): Promise<Response> {
-    const signal = init.signal ?? undefined;
-    await this.#admit(scope, signal);
-    const response = await sanitized("Forge request failed", () => this.#fetch(url, init)).catch(
-      (error: Error) => Promise.reject(signal?.aborted === true ? abortReason(signal) : error),
-    );
+    await this.#admit(scope, init.signal ?? undefined);
+    const response = await sanitized("Forge request failed", () => this.#fetch(url, init));
     if (!response.ok && response.status !== 304) await this.#httpError(response);
     return response;
   }
@@ -381,18 +378,28 @@ export class ForgeClient {
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
   }
+  /** A caller whose signal aborts leaves at once; the shared read ends with its last waiter. */
+  #join(shared: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> {
+    if (signal === undefined) return shared;
+    return new Promise((resolve, reject) => {
+      const leave = () => reject(abortReason(signal));
+      if (signal.aborted) leave();
+      else signal.addEventListener("abort", leave, { once: true });
+      void shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", leave));
+    });
+  }
   /** An abort before admission leaves the shaper queue, so nothing is sent later. */
   #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((admit, reject) => {
-      const value = () => {
-        signal?.removeEventListener("abort", drop);
-        admit();
-      };
       const drop = () => {
-        if (this.#shaper.cancel({ ...scope, value })) reject(abortReason(signal));
+        if (!this.#shaper.cancel({ ...scope, value: admit })) return;
+        reject(abortReason(signal));
+        if (this.#shaper.stats().pending > 0) return;
+        clearTimeout(this.#wake); // nothing is left to wake for
+        this.#wake = undefined;
       };
       if (signal?.aborted === true) reject(abortReason(signal));
-      else if (!this.#shaper.enqueue({ ...scope, cost: 1, value }))
+      else if (!this.#shaper.enqueue({ ...scope, cost: 1, value: admit }))
         reject(new Error("Forge request queue is full"));
       else {
         signal?.addEventListener("abort", drop, { once: true });

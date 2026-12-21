@@ -83,7 +83,7 @@ export type ObserveOptions = {
   readonly mode?: ObserveMode;
   readonly priority?: Priority;
   readonly busy?: boolean;
-  /** Abandons the call: flights no other call waits for leave the queues and send nothing. */
+  /** One per call: abandons it, and flights no other call waits for send nothing. */
   readonly signal?: AbortSignal;
 };
 
@@ -92,8 +92,8 @@ export type ForgeSignal = { readonly rateLimited: boolean; readonly source: obje
 
 export type ObserveResult = {
   readonly items: readonly ObservedItem[];
-  /** Set when the forge answered this call, not only the observer or TTL caches. */
-  readonly forge: ForgeSignal | undefined;
+  /** One per forge answer behind this call (several when a repo needs several batches). */
+  readonly forge: readonly ForgeSignal[];
   readonly envelopes: readonly ObserverEnvelope[];
   readonly cursor: number;
   readonly telemetry: ObserverTelemetry;
@@ -197,7 +197,7 @@ export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fr
 export type ObservationContext = {
   readonly mode: ObserveMode;
   aborted: boolean;
-  forge: ForgeSignal | undefined;
+  readonly forge: ForgeSignal[];
   readonly flights: Set<BatchFlight>;
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
@@ -318,7 +318,6 @@ export function buildAgedFallback(
     if (cached !== undefined && Math.max(0, now - cached.fetchedAtMs) < maxAgeMs)
       out.push({ ...cached, stale: true });
   }
-  // Refs without aged cache stay out, so callers fetch only those.
   return out.length > 0 ? out : undefined;
 }
 

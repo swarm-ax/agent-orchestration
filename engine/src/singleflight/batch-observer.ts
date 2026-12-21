@@ -190,12 +190,12 @@ export class BatchObserver {
     mode: ObserveMode,
     priority: Priority,
     signal: AbortSignal | undefined,
-  ): Promise<{ fetched: BatchEntry[]; forge: ForgeSignal | undefined }> {
-    if (batches.length === 0) return { fetched: [], forge: undefined };
+  ): Promise<{ fetched: BatchEntry[]; forge: ForgeSignal[] }> {
+    if (batches.length === 0) return { fetched: [], forge: [] };
     const ctx: ObservationContext = {
       mode,
       aborted: false,
-      forge: undefined,
+      forge: [],
       flights: new Set(),
       canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
@@ -208,15 +208,10 @@ export class BatchObserver {
         batchKey(batch.repo, batch.numbers),
       ),
     );
-    const stop = () => abortObservation(ctx);
-    if (signal?.aborted === true) stop();
-    signal?.addEventListener("abort", stop, { once: true });
+    if (signal?.aborted === true) abortObservation(ctx);
+    signal?.addEventListener("abort", () => abortObservation(ctx), { once: true });
     const results: BatchEntry[] = [];
-    try {
-      for (const chunk of await Promise.all(jobs)) results.push(...chunk);
-    } finally {
-      signal?.removeEventListener("abort", stop);
-    }
+    for (const chunk of await Promise.all(jobs)) results.push(...chunk);
     return { fetched: results, forge: ctx.forge };
   }
 
@@ -325,10 +320,10 @@ export class BatchObserver {
           if (isAborted(ctx)) throw new BatchCancelledError();
           const live = `live:${cacheKey}`;
           const fresh = await this.#runFlight(live, ctx, repo, numbers, priority, cacheKey, true);
-          ctx.forge ??= { rateLimited: false, source: fresh };
+          ctx.forge.push({ rateLimited: false, source: fresh });
           return fresh.entries;
         }
-        if (!result.fromTtl) ctx.forge ??= { rateLimited: false, source: result };
+        if (!result.fromTtl) ctx.forge.push({ rateLimited: false, source: result });
         return result.entries;
       } catch (error) {
         if (error instanceof BatchCancelledError) {
@@ -338,7 +333,7 @@ export class BatchObserver {
         if (ctx.mode === "board") {
           const fallback = this.#agedFallback(repo, numbers);
           if (fallback !== undefined && error instanceof ForgeRateLimitError)
-            ctx.forge = { rateLimited: true, source: error };
+            ctx.forge.push({ rateLimited: true, source: error });
           if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
         }
         if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx);

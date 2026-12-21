@@ -58,7 +58,6 @@ export async function reconcileFleet(
   let done = false;
   const stop = new AbortController();
   const reconcileRepo = async ([repo, numbers]: [string, readonly number[]]) => {
-    // Coalesced calls share one forge answer: the ledger counts each `source` once.
     const learn = (contended: boolean, source: object) =>
       done || deps.capacity.observe(repo, contended, source);
     try {
@@ -72,8 +71,7 @@ export async function reconcileFleet(
         entries[String(item.number)] = { state: item.state, ts, stale: item.stale };
       }
       answered.set(repo, entries);
-      if (forge?.rateLimited === true || (forge && !items.some((item) => item.stale)))
-        learn(forge.rateLimited, forge.source);
+      for (const answer of forge) learn(answer.rateLimited, answer.source);
     } catch (error) {
       if (error instanceof ForgeRateLimitError) learn(true, error);
     }

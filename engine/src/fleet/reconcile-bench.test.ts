@@ -260,3 +260,16 @@ void test("a 429 answers cached refs stale and leaves only uncached refs missing
   assert.deepEqual(value.missing, { "org/a": [2] });
   assert.equal(runtime.capacity.limit("org/a"), 2, "the 429 behind the aged answer counts");
 });
+
+void test("every batch of a repository adjusts capacity", async (t) => {
+  const forge = new FakeForge({ latencyMs: 10 });
+  const { deps, runtime } = fleet(t, forge);
+  runtime.capacity.observe("org/a", true);
+  runtime.capacity.observe("org/a", true);
+  const refs = Array.from({ length: 51 }, (_, i) => i + 1);
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": refs }, 1_000));
+  assert.ok(!value.fallback);
+  assert.equal(Object.keys(value.states["org/a"] ?? {}).length, 51);
+  assert.equal(forge.calls, 2, "two batches of at most 50 refs");
+  assert.equal(runtime.capacity.limit("org/a"), 3, "each live answer adds one slot back");
+});
