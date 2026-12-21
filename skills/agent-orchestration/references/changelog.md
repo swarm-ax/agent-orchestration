@@ -1,5 +1,18 @@
 # Orchestrator changelog
 
+## 0.133.0
+
+- Resolve reviewer and implementer models by canonical catalog IDs, explicit aliases, and declared namespaces so mis-familied aliases, underscore variants, and namespace duplicates cannot satisfy independent review.
+- Store verbatim catalog IDs in dispatch receipts while accepting unique legacy `norm()`-rewritten IDs when reading historical receipts, check fallback `norm()` collisions in shared `resolve_implementer` priority order (stopping at the first matching spelling), keep `handback` `dispatch-check` matching case-insensitive for tagged IDs, and name the next `land-check` command on attestation holds.
+- Print `catalog_id=` on `select` dispatch lines when the offered spelling differs from the catalog ID, strip `@ effort` and dispatch pool prefixes on `review-round --implementer`, and warn on near-miss `class:auto-activating` spellings in `policy --check`.
+- Anchor Merge Queue landing receipts and in-flight admission to `Policy-Blob-Hash` (`sha256` of committed `.agents/orchestration.md` and `AGENTS.md` blob OIDs, fetched in the same GraphQL preflight query) plus `merge-base` and ancestor checks, with safe read-only `--refmap=` auto-fetch for missing commits; fail closed on policy edits, force-pushes, merge-base shifts, or linked-issue drift.
+- Release `ledger.jsonl.reviews.lock` before gate evaluation and forge network calls, acquiring `.reviews.lock` only for atomic ledger snapshot/append and isolating concurrent PRs on per-target `land.<sha256(target)>.lock` locks.
+- Add optional `Merge-queue-checks: auto | before-enqueue | in-queue` repository policy key (default `auto`) with 4xx pending-check degradation in `in-queue` and bounded `--wait-checks` polling on `land-check --operation merge`.
+- Add single-pass in-memory ledger snapshots in `review-round` and `land-check`, and composable `review-round --land` (compatible with `--adapter`, `--target`, `--risk`, `--wait-checks`) returning `queued`/`merged`, `waiting_checks`, or `held:<reason>` with the exact next `action:` command.
+- Allow `orch.py correct-identity` to re-home misattributed `external: "unverified"` bare `PR-N` rows to a different repository when run from the destination checkout with fetch-proven canonical target evidence, recording an append-only `identity-correction` event with `rehome_from` (#1299, #1314).
+- Fail closed on re-homing already fetch-proven, adapter-proven, legacy, or `kind: "unverified"` rows, blank or padded `ref_identity.namespace`, padded `repo`, `rehome_from`, or source `row["repo"]` values, missing or adapter-only target proof, mismatched targets, and conflicting corrections across both `bindings()`/`load_bindings()` and `Scope` projections.
+- Point users who supply an unproven cross-repository `--ref` on an `external: "unverified"` row to rerun with `--repo-dir <its checkout>`, and bump `_INDEX_FORMAT` to `4` so cached identity indexes rebuild with `rehome_from`.
+
 ## 0.132.0
 
 - Exclude `@swarm-ax/swarmready-tools` and its 5 active native POSIX packages from `minimumReleaseAge` in both `engine/pnpm-workspace.yaml` and `engine/tooling/cross/pnpm-workspace.yaml`.
