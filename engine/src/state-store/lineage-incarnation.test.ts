@@ -1,4 +1,4 @@
-// Incarnation case table rows I1-I16 (see the #1460 description).
+// Incarnation case table rows I1-I19 (see the #1460 description).
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -52,9 +52,15 @@ function close(store: StateStore, prRef: string, closedHeadSha: string, options:
   });
 }
 
-function certify(store: StateStore, prRef: string, path: string, verifiedHeadSha: string) {
+function certify(
+  store: StateStore,
+  prRef: string,
+  path: string,
+  verifiedHeadSha: string,
+  repo = REPO,
+) {
   recordCertifiedBlob(store, {
-    repo: REPO,
+    repo,
     prRef,
     path,
     blobSha: BLOB,
@@ -285,3 +291,168 @@ void test("I16: a simplification reset keeps the incarnation key", (t) => {
   assert.equal(keyOf(next), root.lineageId);
   assert.deepEqual(carried(ok, "pr:12", next, ["a/1.ts"]), ["a/1.ts"]);
 });
+
+type Fixture = {
+  readonly row: string;
+  readonly setup: (store: StateStore) => void;
+  readonly prRef: string;
+  readonly files: string[];
+  /** parent, depth, ratchet, carried */
+  readonly expected: [string | undefined, number, boolean, string[]];
+};
+
+const OBSERVED = ["a/1.ts", "a/2.ts", "b/1.ts", "c/1.ts", "e/1.ts"];
+
+function later(store: StateStore, prRef: string, lineageId: string, n: number) {
+  recordPrLineage(store, {
+    repo: REPO,
+    prRef,
+    lineageId,
+    depth: 1,
+    closedHeadSha: head(n),
+    prodFiles: ["far/away.ts"],
+    prodLoc: 100,
+    linkedIssues: [],
+    nowMs: 100,
+  });
+  certify(store, prRef, "e/1.ts", head(n));
+}
+
+const FIXTURES: Fixture[] = [
+  {
+    row: "I17 parent recorded after (R3-F1)",
+    setup: (s) => {
+      close(s, "pr:10", head(1));
+      close(s, "pr:11", head(11), { files: B });
+      certify(s, "pr:11", "b/1.ts", head(11));
+    },
+    prRef: "pr:10",
+    files: B,
+    expected: [undefined, 0, false, []],
+  },
+  {
+    row: "I18 parent recorded before",
+    setup: (s) => {
+      close(s, "pr:10", head(1));
+      certify(s, "pr:10", "a/1.ts", head(1));
+    },
+    prRef: "pr:11",
+    files: A,
+    expected: ["pr:10", 1, true, ["a/1.ts"]],
+  },
+  {
+    row: "I18 reopened root after its own descendant (same work)",
+    setup: (s) => {
+      close(s, "pr:10", head(1));
+      close(s, "pr:11", head(11));
+      certify(s, "pr:11", "a/1.ts", head(11));
+    },
+    prRef: "pr:10",
+    files: A,
+    expected: [undefined, 0, false, []],
+  },
+  {
+    row: "I18 other repo",
+    setup: (s) => {
+      close(s, "pr:10", head(1), { repo: OTHER_REPO });
+      certify(s, "pr:10", "a/1.ts", head(1), OTHER_REPO);
+    },
+    prRef: "pr:11",
+    files: A,
+    expected: [undefined, 0, false, []],
+  },
+  {
+    row: "I18 different key",
+    setup: (s) => {
+      close(s, "pr:10", head(1));
+      certify(s, "pr:10", "a/1.ts", head(1));
+      close(s, "pr:50", head(5), { files: C });
+      certify(s, "pr:50", "a/2.ts", head(5));
+    },
+    prRef: "pr:11",
+    files: A,
+    expected: ["pr:10", 1, true, ["a/1.ts"]],
+  },
+  {
+    row: "I18 reused number, old work",
+    setup: (s) => {
+      close(s, "pr:10", head(1));
+      close(s, "pr:11", head(11));
+      certify(s, "pr:11", "a/1.ts", head(11));
+      close(s, "pr:10", head(2), { files: B });
+    },
+    prRef: "pr:12",
+    files: A,
+    expected: ["pr:11", 2, true, ["a/1.ts"]],
+  },
+  {
+    row: "I18 reused number, new work",
+    setup: (s) => {
+      close(s, "pr:10", head(1));
+      close(s, "pr:11", head(11));
+      certify(s, "pr:11", "a/1.ts", head(11));
+      close(s, "pr:10", head(2), { files: B });
+      certify(s, "pr:10", "b/1.ts", head(2));
+    },
+    prRef: "pr:13",
+    files: B,
+    expected: ["pr:10", 1, true, ["b/1.ts"]],
+  },
+  {
+    row: "I19 reopened follow-up skips a later PR of its key",
+    setup: (s) => {
+      const key = close(s, "pr:10", head(1)).entry.lineageId;
+      certify(s, "pr:10", "a/1.ts", head(1));
+      close(s, "pr:11", head(11));
+      later(s, "pr:12", key, 12);
+    },
+    prRef: "pr:11",
+    files: A,
+    expected: ["pr:10", 1, true, ["a/1.ts"]],
+  },
+];
+
+for (const fixture of FIXTURES)
+  void test(`${fixture.row}: starting and closing admit the same parent and donors`, (t) => {
+    const viaStart = openTemp(t);
+    fixture.setup(viaStart);
+    const ok = lineageAccess(viaStart, {});
+    const start = begin(ok, fixture.prRef, fixture.files);
+    const parent = start.status === "lineage" ? start.parent : undefined;
+    const fromStart = [
+      parent?.prRef,
+      start.depth,
+      start.scopeRatchet,
+      carried(ok, fixture.prRef, start, OBSERVED),
+    ];
+    assert.deepEqual([fixture.row, ...fromStart], [fixture.row, ...fixture.expected]);
+    assert.equal(start.version, start.depth + 1);
+
+    const viaClose = openTemp(t);
+    fixture.setup(viaClose);
+    const { entry, inference } = close(viaClose, fixture.prRef, head(99), { files: fixture.files });
+    const closed: LineageStart = {
+      status: "lineage",
+      lineageId: entry.lineageId,
+      depth: entry.depth,
+      epoch: entry.epoch,
+      version: entry.depth + 1,
+      round: 1,
+      scopeRatchet: entry.depth >= 1,
+      ...(inference?.parent === undefined ? {} : { parent: inference.parent }),
+    };
+    const done = lineageAccess(viaClose, {});
+    const fromClose = [
+      inference?.parent?.prRef,
+      entry.depth,
+      closed.scopeRatchet,
+      carried(done, fixture.prRef, closed, OBSERVED),
+    ];
+    assert.deepEqual([fixture.row, ...fromClose], [fixture.row, ...fromStart]);
+    // A root start keeps the provisional id: it never carries another incarnation's key.
+    if (parent === undefined) return assert.equal(KEY_RE.test(keyOf(start)), false);
+    assert.deepEqual(
+      [keyOf(start), entry.lineageId],
+      [parent.lineageId, inference?.parent?.lineageId],
+    );
+  });

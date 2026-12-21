@@ -3,7 +3,7 @@
 // with a reason under AO_NO_DAEMON=1, AO_ENGINE=python, or without a readable v4 store.
 // Incarnation design and case table: the #1460 description (rows I1-I16 and C1).
 import crypto from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -23,6 +23,7 @@ import {
 } from "./store.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
+export type Row = Record<string, SQLOutputValue>;
 
 const FULL_OID_RE = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const KEY_RE = pythonRegex("^~[0-9a-f]{32}\\Z");
@@ -40,30 +41,18 @@ export function isIncarnationKey(value: string): boolean {
   return KEY_RE.test(value);
 }
 
-export type NoLineageReason =
-  | "daemon-disabled"
-  | "python-engine"
-  | "no-state-store"
-  | "state-store-outdated"
-  | "state-store-unsupported"
-  | "state-store-unavailable"
-  | "state-store-error";
-
-const DETAILS: Readonly<Record<NoLineageReason, string>> = {
-  "daemon-disabled":
-    "AO_NO_DAEMON=1 turns cross-PR lineage and certified-blob carry-over off; unset it to use the state store",
-  "python-engine":
-    "AO_ENGINE=python turns cross-PR lineage and certified-blob carry-over off; unset it to use the state store",
-  "no-state-store":
-    "no state store is configured; cross-PR lineage and certified-blob carry-over need one",
+const DETAILS = {
+  "daemon-disabled": "AO_NO_DAEMON=1 turns lineage and carry-over off; unset it to use the store",
+  "python-engine": "AO_ENGINE=python turns lineage and carry-over off; unset it to use the store",
+  "no-state-store": "no state store is configured; lineage and blob carry-over need one",
   "state-store-outdated":
     "the state store predates the v4 lineage tables; open it once with a writer (the daemon) to migrate it",
-  "state-store-unsupported":
-    "the state store has an unknown or newer schema; upgrade the engine before reading lineage from it",
+  "state-store-unsupported": "the store schema is unknown or newer; upgrade the engine",
   "state-store-unavailable": "the state store could not be opened",
-  "state-store-error":
-    "reading lineage from the state store failed; check or rebuild the store file",
-};
+  "state-store-error": "reading lineage from the state store failed; check or rebuild it",
+} as const;
+
+export type NoLineageReason = keyof typeof DETAILS;
 
 /** Why cross-PR lineage is off, with the next action in `detail`. */
 export type Refusal = {
@@ -147,9 +136,31 @@ export function openLineageReader(path: string | undefined, env: Env = process.e
   }
 }
 
-function inTransaction(store: StateStore, db: DatabaseSync): StateStore {
+function inTransaction(db: DatabaseSync, path: string): StateStore {
   const inline = <T>(fn: (connection: DatabaseSync) => T): T => fn(db);
-  return { db, path: store.path, read: inline, tx: inline, close: () => undefined };
+  return { db, path, read: inline, tx: inline, close: () => undefined };
+}
+
+/** A PR's row (`seq` = its rowid, set at its first close), or undefined before it first closes. */
+export function rowOf(db: DatabaseSync, repo: string, prRef: string): Row | undefined {
+  return db.prepare(SEQ).get(repo, prRef);
+}
+
+/**
+ * The one admission rule for parents and donors: a PR that already has a row builds only on PRs
+ * first recorded before it (lower rowid), so no PR builds on its own descendant.
+ */
+export function precedes(candidate: SQLOutputValue | undefined, own: Row | undefined): boolean {
+  return own === undefined || readCount(candidate, "rowid") < readCount(own.seq, "rowid");
+}
+
+/** inferLineage under the admission rule (a refused parent makes a root), inside `db`'s tx. */
+function inferAdmitted(db: DatabaseSync, path: string, input: InferLineageInput, own?: Row) {
+  const inferred = inferLineage(inTransaction(db, path), input);
+  const { parent } = inferred;
+  if (parent === undefined || precedes(rowOf(db, input.repo, parent.prRef)?.seq, own))
+    return inferred;
+  return { ...ROOT, lineageId: `${input.repo}#${input.prRef}` };
 }
 
 /** A fresh incarnation key from the CSPRNG; the closing aborts if any row already has it. */
@@ -161,14 +172,10 @@ function allocateKey(db: DatabaseSync): string {
 }
 
 /**
- * Infers a closing PR's lineage from the persisted entries of other PRs and records it in one
- * write transaction, so concurrent writers serialize and each follow-up sees earlier ones.
- * - Replaying a stored closing (same repo, PR and head) writes nothing and returns the stored
- *   record without `inference`.
- * - A root gets a fresh random incarnation key, so a reused number never joins old work, and a
- *   follow-up adopts its parent's key.
- * - A PR that closes again follows only PRs first recorded before it (lower rowid); otherwise
- *   it becomes a root, so no PR can follow its own descendant.
+ * Infers a closing PR's lineage (under the admission rule) and records it in one write
+ * transaction, so concurrent writers serialize. Replaying a stored closing (same repo, PR and
+ * head) writes nothing and returns the record without `inference`. A root gets a fresh random
+ * incarnation key, so a reused number never joins old work; a follow-up adopts its parent's key.
  */
 export function recordInferredLineage(
   store: StateStore,
@@ -177,22 +184,17 @@ export function recordInferredLineage(
   if (!isFullOid(input.closedHeadSha))
     throw new RangeError("closedHeadSha must be a full lowercase hex object id");
   return store.tx((db) => {
-    const view = inTransaction(store, db);
-    const seq = db.prepare(SEQ);
-    const own = seq.get(input.repo, input.prRef);
+    const view = inTransaction(db, store.path);
+    const own = rowOf(db, input.repo, input.prRef);
     const replay =
       own?.closed_head_sha === input.closedHeadSha
         ? listRecentPrLineage(view, input.repo, 0).find((row) => row.prRef === input.prRef)
         : undefined;
     if (replay !== undefined) return { entry: replay };
-    const inferred = inferLineage(view, input);
-    const { parent } = inferred;
-    const follows =
-      parent !== undefined &&
-      (own === undefined ||
-        readCount(seq.get(input.repo, parent.prRef)?.seq, "rowid") < readCount(own.seq, "rowid"));
-    const inference = follows ? inferred : { ...ROOT, lineageId: allocateKey(db) };
-    const { lineageId, depth, epoch } = inference;
+    const inferred = inferAdmitted(db, store.path, input, own);
+    const lineageId = inferred.parent === undefined ? allocateKey(db) : inferred.lineageId;
+    const inference = { ...inferred, lineageId };
+    const { depth, epoch } = inference;
     return { entry: recordPrLineage(view, { ...input, lineageId, depth, epoch }), inference };
   });
 }
@@ -211,7 +213,10 @@ export function resolveLineageStart(access: LineageAccess, input: InferLineageIn
   let inference: LineageInference;
   try {
     if (!access.ok) return noLineage(access);
-    inference = inferLineage(access.store, input);
+    const { store } = access;
+    inference = store.read((db) =>
+      inferAdmitted(db, store.path, input, rowOf(db, input.repo, input.prRef)),
+    );
   } catch (error) {
     return noLineage(storeError(error));
   }

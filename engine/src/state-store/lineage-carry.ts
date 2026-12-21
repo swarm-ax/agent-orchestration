@@ -1,18 +1,19 @@
 // Certified-blob carry-over between PRs of one lineage on the v4 state store: the persistence
 // half of collapse_certified_blobs in skills/agent-orchestration/scripts/orch_review_lineage.py.
 // The caller observes blobs and deps fingerprints from git at the pinned head under review.
-import type { SQLOutputValue } from "node:sqlite";
-
 import { record } from "../contracts.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   isFullOid,
   isIncarnationKey,
+  precedes,
+  rowOf,
   storeError,
   type LineageAccess,
   type LineageStart,
   type NoLineageReason,
   type Refusal,
+  type Row,
 } from "./lineage-start.ts";
 import { assertNonEmptyText, readText, type StateReader } from "./store.ts";
 
@@ -80,7 +81,8 @@ function observedByPath(observed: readonly ObservedBlob[]): Map<string, Observed
   return byPath;
 }
 
-const DONORS_SQL = `SELECT c.pr_ref, c.verified_head_sha, l.lineage_id, l.closed_head_sha
+const DONORS_SQL = `SELECT c.pr_ref, c.verified_head_sha, l.lineage_id, l.closed_head_sha,
+  l.rowid AS seq
   FROM certified_blobs AS c
   LEFT JOIN pr_lineage AS l ON l.repo = c.repo AND l.pr_ref = c.pr_ref
   WHERE c.repo = ? AND c.path = ? AND c.blob_sha = ? AND c.deps_fingerprint = ?
@@ -100,18 +102,19 @@ type DonorQuery = {
  * that key, and only if it was verified at the head the donor closed at. Keys are never reused,
  * so a stale start, a reused PR number, or a later push cannot donate.
  */
-function admits(row: Record<string, SQLOutputValue>, query: DonorQuery, closed: boolean): boolean {
+function admits(row: Row, query: DonorQuery, own: Row | undefined): boolean {
   const donor = readText(row.pr_ref, "pr_ref");
   const verified = readText(row.verified_head_sha, "verified_head_sha");
   if (!isFullOid(verified)) return false;
-  if (donor === query.prRef) return !closed;
+  if (donor === query.prRef) return own === undefined;
   const { start } = query;
   return (
     start.status === "lineage" &&
     start.parent !== undefined &&
     isIncarnationKey(start.lineageId) &&
     row.lineage_id === start.lineageId &&
-    row.closed_head_sha === verified
+    row.closed_head_sha === verified &&
+    precedes(row.seq, own)
   );
 }
 
@@ -122,10 +125,7 @@ function refused(paths: string[], why: Omit<Refusal, "ok">): CollapseCertifiedBl
 function readDonors(store: StateReader, query: DonorQuery): CarriedBlob[] {
   const { repo, prRef, paths, observed } = query;
   return store.read((db) => {
-    const closed =
-      db
-        .prepare("SELECT 1 AS hit FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
-        .get(repo, prRef) !== undefined;
+    const own = rowOf(db, repo, prRef);
     const donors = db.prepare(DONORS_SQL);
     const found: CarriedBlob[] = [];
     for (const path of new Set(paths)) {
@@ -133,7 +133,7 @@ function readDonors(store: StateReader, query: DonorQuery): CarriedBlob[] {
       if (blob === undefined || blob === null) continue;
       const row = donors
         .all(repo, path, blob.blobSha, blob.depsFingerprint)
-        .find((candidate) => admits(candidate, query, closed));
+        .find((candidate) => admits(candidate, query, own));
       if (row !== undefined)
         found.push({
           path,
