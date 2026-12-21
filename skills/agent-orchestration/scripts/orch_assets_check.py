@@ -293,6 +293,8 @@ def _phase_and_escalation_errors(core, loaded_assets, errs):
     overlap = core._preference(loaded_assets, "plans.overlap", "advisory")
     if overlap not in ("off", "advisory", "hold"):
         errs.append(f"assets preferences.plans.overlap: bad value {overlap} (expected off|advisory|hold)")
+    if (state := core._preference(loaded_assets, "plans.state", "markdown")) not in ("markdown", "structured"):
+        errs.append(f"assets preferences.plans.state: bad value {state} (expected markdown|structured)")
     ouf, ope = core._preference(loaded_assets, "orchestrator.unflagged_findings"), core._preference(loaded_assets, "orchestrator.phase_effort")
     if ouf is not None and not (core._is_int(ouf) and ouf >= 1):
         errs.append(f"assets preferences.orchestrator.unflagged_findings: bad value {ouf} (expected int >= 1)")

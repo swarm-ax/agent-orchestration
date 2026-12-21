@@ -528,7 +528,7 @@ def _export_board(core, a, pdir, *, view, records, assets, ap, nudges, skipped, 
                 raise OSError("incomplete data")
             target = os.path.abspath(os.path.expanduser(publish))
             local = os.path.join(os.path.realpath(os.path.dirname(target)), os.path.basename(target))
-            protected = (".md", core._THREAD_SNAPSHOT, ".tick.json", ".tick.json.lock", ".items.lock", ".dispatch.json", _NUDGE_STATE, _NUDGE_STATE + ".lock", ".skill-versions.json", ".skill-versions.json.lock")
+            protected = (".md", core._THREAD_SNAPSHOT, ".tick.json", ".tick.json.lock", ".items.lock", ".catalog.sqlite", ".catalog.sqlite-wal", ".catalog.sqlite-shm", ".dispatch.json", _NUDGE_STATE, _NUDGE_STATE + ".lock", ".skill-versions.json", ".skill-versions.json.lock")
             if any(os.path.dirname(path) == os.path.realpath(pdir) and path.endswith(protected)
                    or os.path.basename(path) in (core._FORGE_CACHE, core._FORGE_CACHE + ".lock")
                    for path in (local, os.path.realpath(target))):

@@ -236,7 +236,8 @@ BRIEF_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workflow
 RECEIPT_WORKFLOW = "test_repo_output_contract.RepoContract.test_behaviour_workflow_verified_handback"
 BRIEF_TESTS = {"test_launch_brief", "test_behaviour", BRIEF_WORKFLOW}
 RECEIPT_TESTS = BRIEF_TESTS | {"test_receipt_cli", RECEIPT_WORKFLOW}
-CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap"}
+CLI_TESTS = RECEIPT_TESTS | {"test_engine_settings", "test_review_shadow", "test_daemon_durability", "test_index_handoff", "test_plans_state", "test_plan_overlap",
+             "test_plan_structured"}
 NODE_TESTS = CLI_TESTS | PROJECTION_TESTS | {"test_ci_recovery", "test_index_settings"}
 ENGINE_INPUTS = {
     "bridge.py": {"test_daemon_durability", "test_landing_adapter", "test_engine_oracle", "test_engine_workflow"},
@@ -275,6 +276,7 @@ ENGINE_ENTRY_READERS = {
         "node_modules/": BRIEF_TESTS, "src/brief.ts": BRIEF_TESTS, "src/cli.ts": BRIEF_TESTS,
     },
     SCRIPT_ROOT + "orch_check.py": {"node_modules/": CLI_TESTS | {"test_index_settings"}},
+    SCRIPT_ROOT + "orch_plan_state.py": {"node_modules/": {"test_plan_structured"}, "src/cli.ts": {"test_plan_structured"}},
     SCRIPT_ROOT + "orch_projection.py": {
         "node_modules/": {"test_index_settings", "test_projection_recovery"},
         "src/index-store/": {"test_index_settings", "test_projection_recovery"},

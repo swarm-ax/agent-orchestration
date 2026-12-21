@@ -13,7 +13,12 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
-import { planLookupCommand, planReadyCommand, readPlanTable } from "./ctx-cli-plan.ts";
+import {
+  planLookupCommand,
+  planReadyCommand,
+  planSyncCommand,
+  readPlanTable,
+} from "./ctx-cli-plan.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import {
   assertAbsolutePosixPath,
@@ -75,6 +80,12 @@ const commandFields = {
   "plan-ready": {
     file: { flag: "--file", type: "string", required: true },
     statePrefixesJson: { flag: "--state-prefixes-json", type: "string" },
+    json,
+  },
+  "plan-sync": {
+    file: { flag: "--file", type: "string", required: true },
+    rollback: { flag: "--rollback", type: "boolean" },
+    resumeStructured: { flag: "--resume-structured", type: "boolean" },
     json,
   },
   schema: {
@@ -276,6 +287,12 @@ function commandHelp(schema: CommandSchema): string {
       "\nReference-style and bracketed shortcut links in PR / issue cells are ignored; use bare refs like owner/repo#42 or inline GitHub URLs."
     );
   }
+  if (schema.name === "plan-sync") {
+    return (
+      usage(schema) +
+      "\nProjects <plan>.catalog.sqlite into the Items table; exit 2 when the catalog defers. orch.py writers commit through it when preferences.plans.state is structured."
+    );
+  }
   if (schema.name === "plan-ready") {
     return (
       usage(schema) +
@@ -323,6 +340,8 @@ export async function runCtxCli(group: "ctx" | "plan" | "schema", args: string[]
       process.stdout.write(await planLookupCommand(values));
     } else if (name === "plan-ready") {
       process.stdout.write(await planReadyCommand(values));
+    } else if (name === "plan-sync") {
+      process.stdout.write(await planSyncCommand(values));
     } else if (operand !== undefined) {
       if (group === "schema") console.log(schemaOutput(operand, values, now));
       else process.stdout.write(await planCommand(name as Command, operand, values));

@@ -238,6 +238,39 @@ void test("migration and projection retain Markdown row order, opaque cells, tim
   assert.ok(!readFileSync(file, "utf8").includes("thread-a"));
 });
 
+void test("a commit keeps earlier deltas for cells it imports or only adds empty", (t) => {
+  const { root, db, file } = temporary(t);
+  const narrow =
+    "| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n";
+  const rows = "| a | First | pending |  | no |\n| b | Second | pending |  | no |\n";
+  const five = ["# Example", "", "## Current state", start, narrow + rows + end, ""].join("\n");
+  const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+  writeFileSync(file, five);
+  const catalog = new PlanCatalog(root, db);
+  t.after(() => catalog.close());
+  const first = nextClock("ts-writer", Date.now() - 50);
+  const running = five.replace("| a | First | pending |", "| a | First | running |");
+  assert.equal(catalog.commit(".example.md", sha(five), running).status, "synced");
+  assert.equal(
+    catalog.update(".example.md", { b: item({ state: "blocked" }, first) }).status,
+    "synced",
+  );
+  const imported = readFileSync(file, "utf8");
+  assert.ok(imported.includes("| b | Second | blocked |"), imported);
+  const second = nextClock("ts-writer", Date.now() - 50);
+  const wide = imported
+    .replace("| Needs owner |", "| Needs owner | Note |")
+    .replace("| --- |\n", "| --- | --- |\n")
+    .replace("| a | First | running |  | no |", "| a | First | running |  | no | py-a |")
+    .replace("| b | Second | blocked |  | no |", "| b | Second | blocked |  | no |  |");
+  assert.equal(catalog.commit(".example.md", sha(imported), wide).status, "synced");
+  const delta = { a: item({ note: "ts-a" }, second), b: item({ note: "ts-b" }, second) };
+  assert.equal(catalog.update(".example.md", delta).status, "synced");
+  const merged = readFileSync(file, "utf8");
+  assert.ok(merged.includes("| a | First | running |  | no | py-a |"), merged);
+  assert.ok(merged.includes("| b | Second | blocked |  | no | ts-b |"), merged);
+});
+
 void test("exact CRLF digest recovers a replace that finished before the SQLite digest commit", (t) => {
   const { root, db, file } = temporary(t);
   writeFileSync(file, plan.replaceAll("\n", "\r\n"));
