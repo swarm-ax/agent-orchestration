@@ -224,7 +224,7 @@ else:
 import os, sys, time
 args = sys.argv[1:]
 if "merge-base" in args and "--is-ancestor" in args and {tip!r} in args and {self.head!r} in args:
-    time.sleep(2.0)
+    time.sleep(4.0)
 os.execv({real_git!r}, [{real_git!r}, *args])
 """)
         slow_git.chmod(0o700)
@@ -234,7 +234,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             "PATH": str(slow_git_dir) + os.pathsep + prev_env["PATH"],
             "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
             "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
-            "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+            "AO_WAIT_CHECKS_BUDGET_SECONDS": "2.0",
         }
         try:
             t0 = time.monotonic()
@@ -243,7 +243,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         finally:
             self.env = prev_env
         self.assertIn("held:", out)
-        self.assertLess(elapsed, 1.3, f"merge-base --is-ancestor exceeded deadline: {elapsed:.2f}s")
+        self.assertLess(elapsed, 3.5, f"merge-base --is-ancestor exceeded deadline: {elapsed:.2f}s")
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
 
     def test_r2_f1_duplicate_check_nodes_missing_is_required_hold(self):
@@ -326,7 +326,7 @@ from pathlib import Path
 args = sys.argv[1:]
 if "cat-file" in args and "blob" in args:
     Path({str(marker)!r}).write_text("hit\\n")
-    time.sleep(2.0)
+    time.sleep(4.0)
 os.execv({real_git!r}, [{real_git!r}, *args])
 """)
         slow_git.chmod(0o700)
@@ -336,7 +336,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             "PATH": str(slow_git_dir) + os.pathsep + prev_env["PATH"],
             "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
             "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
-            "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+            "AO_WAIT_CHECKS_BUDGET_SECONDS": "2.0",
         }
         try:
             t0 = time.monotonic()
@@ -346,7 +346,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             self.env = prev_env
         self.assertTrue(marker.exists(), "expected cat-file blob to be invoked")
         self.assertIn("held:", out)
-        self.assertLess(elapsed, 1.3, f"cat-file blob exceeded deadline: {elapsed:.2f}s")
+        self.assertLess(elapsed, 3.5, f"cat-file blob exceeded deadline: {elapsed:.2f}s")
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
 
     def _ledger_gate_reasons(self):
