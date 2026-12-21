@@ -331,7 +331,7 @@ def _normalized_blob_content(data):
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return None
+        return b"".join(data.split())
     return "".join(text.split())
 
 
@@ -379,7 +379,7 @@ def _substantive_changed_paths(core, repo_dir, start, end, *, candidates=None):
     return frozenset(substantive)
 
 
-def _external_merges(core, repo_dir, start, end):
+def _ancestry_merges(core, repo_dir, start, end):
     if not repo_dir or not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (start, end)):
         return None
     if start == end:
@@ -395,18 +395,30 @@ def _external_merges(core, repo_dir, start, end):
     entries = [line.split() for line in output.splitlines()]
     lineage = {start, *(entry[0] for entry in entries)}
     return tuple(
-        (sha, tuple(parents)) for sha, *parents in entries
-        if len(parents) > 1 and any(parent not in lineage for parent in parents)
+        (sha, tuple(parents), any(parent not in lineage for parent in parents))
+        for sha, *parents in entries
+        if len(parents) > 1
     )
 
 
-def _merge_is_reviewed(core, merge_sha, parents, verified, options):
-    if len(parents) != 2:
+def _merge_is_reviewed(core, merge_sha, parents, verified, options, *, external=True, base=None, head=None):
+    if external:
+        if len(parents) != 2:
+            return False
+        merge_review = core._sibling_module("orch_merge_review")
+        return any(
+            prior.get("head") == merge_sha and prior.get("base") == parents[1]
+            and merge_review._merge_evidence_ok(core, prior, options, prior.get("_cap_round", 1))
+            for prior in verified
+        )
+    if merge_sha != head or not base:
         return False
-    merge_review = core._sibling_module("orch_merge_review")
     return any(
-        prior.get("head") == merge_sha and prior.get("base") == parents[1]
-        and merge_review._merge_evidence_ok(core, prior, options, prior.get("_cap_round", 1))
+        prior.get("base") == base and prior.get("head") == merge_sha
+        and not prior.get("delta_from") and not core._has_range_diff(prior)
+        and prior.get("dirty") is False and not prior.get("_implementer_run")
+        and "unexecuted" not in prior and core._review_row_shape(prior)
+        and prior.get("result") == "clean"
         for prior in verified
     )
 
@@ -418,7 +430,7 @@ def _delta_resolution_issue(core, repo_dir, row, target, verified, options, *, d
         isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (base, head, delta, t_base, t_head)
     ):
         return None
-    merges = _external_merges(core, repo_dir, t_head, head)
+    merges = _ancestry_merges(core, repo_dir, t_head, head)
     if merges is None:
         return f"cannot verify merge history for {t_head}..{head}"
     if not merges:
@@ -428,13 +440,17 @@ def _delta_resolution_issue(core, repo_dir, row, target, verified, options, *, d
             delta_commits = _delta_commits(core, repo_dir, delta, head)
         except ValueError:
             return f"cannot read delta {delta}..{head}"
+    encloses_target = t_head in delta_commits
     unreviewed = [
-        sha for sha, parents in merges
-        if sha in delta_commits and not _merge_is_reviewed(core, sha, parents, verified, options)
+        sha for sha, parents, external in merges
+        if sha in delta_commits and (external or not encloses_target)
+        and not _merge_is_reviewed(
+            core, sha, parents, verified, options, external=external, base=base, head=head,
+        )
     ]
     if unreviewed:
         return f"delta {delta}..{head} spans unreviewed merge {unreviewed[-1]}"
-    pre_delta_merges = [sha for sha, _ in merges if sha not in delta_commits]
+    pre_delta_merges = [sha for sha, _, _ in merges if sha not in delta_commits]
     if not pre_delta_merges:
         return None
     target_paths = _changed_paths(core, repo_dir, t_base, t_head)
@@ -453,6 +469,19 @@ def _delta_resolution_issue(core, repo_dir, row, target, verified, options, *, d
     return None
 
 
+def _delta_resolution_issues(core, repo_dir, row, blocking, verified, options):
+    try:
+        delta_commits = _delta_commits(core, repo_dir, row["delta_from"], row["head"])
+    except ValueError:
+        delta_commits = None
+    return [
+        (target, issue) for target in blocking
+        if (issue := _delta_resolution_issue(
+            core, repo_dir, row, target, verified, options, delta_commits=delta_commits,
+        ))
+    ]
+
+
 def _filter_delta_resolutions(core, repo_dir, row, earlier, checked, options):
     resolves = row["resolves"]
     if not resolves:
@@ -463,17 +492,9 @@ def _filter_delta_resolutions(core, repo_dir, row, earlier, checked, options):
         return resolves
     if _delta_diff_status(core, repo_dir, row["delta_from"], row["head"]) != 1:
         return [target_run for target_run in resolves if target_run not in blocking]
-    try:
-        delta_commits = _delta_commits(core, repo_dir, row["delta_from"], row["head"])
-    except ValueError:
-        delta_commits = None
-    rejected = {
-        target_run for target_run in blocking
-        if _delta_resolution_issue(
-            core, repo_dir, row, earlier[target_run][0], checked, options, delta_commits=delta_commits,
-        )
-    }
-    return [target_run for target_run in resolves if target_run not in rejected] if rejected else resolves
+    issues = _delta_resolution_issues(core, repo_dir, row, [earlier[run][0] for run in blocking], checked, options)
+    rejected = {core._runs.key(target["run_id"]) for target, _ in issues}
+    return [run for run in resolves if core._runs.key(run) not in rejected] if rejected else resolves
 
 
 def _same_tree_successor(core, repo_dir, start, end):

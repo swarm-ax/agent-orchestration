@@ -269,3 +269,101 @@ class DeltaRelevantEvidence(MergeFixture, unittest.TestCase):
             h2 = self.commit_change(base, "real fix after merge")
             self.record("fix", h2, "--delta-from", merge, "--resolves", "finding", base=base)
             self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+    def test_descendant_merge_after_finding_requires_substantive_delta_or_full_review(self):
+        self.scope()
+        h1 = self.head
+        self.record("finding", h1, "--finding-class", "security", result="findings")
+
+        self.git("checkout", "-qb", "side-fix", h1)
+        (self.checkout / "index.txt").write_text("fixed on side branch\n", encoding="utf-8")
+        self.git("commit", "-qam", "side branch fix")
+
+        self.git("checkout", "-q", "--detach", h1)
+        self.git("commit", "--allow-empty", "-qm", "empty commit on main line")
+        self.git("merge", "--no-ff", "-s", "ours", "-qm", "merge side-fix with ours", "side-fix")
+        merge = self.git("rev-parse", "HEAD")
+        self.select_target(self.base, merge)
+        saved_unreviewed_merge = self.ledger.read_text()
+
+        with self.subTest(case="post-merge-unrelated-delta-rejected"):
+            self.reset_to(merge, saved_unreviewed_merge)
+            self.record("merge-delta", merge, "--delta-from", h1)
+            (self.checkout / "other.txt").write_text("unrelated file\n", encoding="utf-8")
+            self.git("add", "other.txt")
+            h2 = self.commit_change(self.base, "add unrelated file after descendant merge")
+
+            before = self.ledger.read_text()
+            held = self.record("delta-attempt", h2, "--delta-from", merge, "--resolves", "finding", rc=1)
+            self.assertEqual(before, self.ledger.read_text())
+            action = held.splitlines()[-1]
+            expected_full = self.full_command(self.base, h2)
+            self.assertIn("action: hold review;", action)
+            self.assertIn("cannot resolve finding from this delta", action)
+            self.assertTrue(action.endswith(f"verify the fixes with a full review: {expected_full}"), action)
+            self.follow(expected_full, "full-recovery")
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+        with self.subTest(case="spanning-unreviewed-descendant-merge-rejected"):
+            self.reset_to(merge, saved_unreviewed_merge)
+            (self.checkout / "other.txt").write_text("unrelated file\n", encoding="utf-8")
+            self.git("add", "other.txt")
+            h2 = self.commit_change(self.base, "add unrelated file spanning unreviewed descendant merge")
+
+            before = self.ledger.read_text()
+            held = self.record("span-attempt", h2, "--delta-from", h1, "--resolves", "finding", rc=1)
+            self.assertEqual(before, self.ledger.read_text())
+            action = held.splitlines()[-1]
+            expected_full = self.full_command(self.base, h2)
+            self.assertIn("action: hold review;", action)
+            self.assertIn(f"spans unreviewed merge {merge}", action)
+            self.assertTrue(action.endswith(f"verify the fixes with a full review: {expected_full}"), action)
+            self.follow(expected_full, "full-recovery-span")
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+        with self.subTest(case="substantive-fix-after-descendant-merge-passes"):
+            self.reset_to(merge, saved_unreviewed_merge)
+            self.record("merge-delta", merge, "--delta-from", h1)
+            (self.checkout / "index.txt").write_text("real fix after descendant merge\n", encoding="utf-8")
+            self.git("add", "index.txt")
+            h2 = self.commit_change(self.base, "real fix after descendant merge")
+            self.record("fix", h2, "--delta-from", merge, "--resolves", "finding")
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+    def test_latin1_whitespace_only_edit_after_merge_cannot_resolve_pre_merge_finding(self):
+        (self.checkout / "index.txt").write_bytes(b"caf\xe9\n")
+        self.git("commit", "-qam", "latin-1 content")
+        self.head = self.git("rev-parse", "HEAD")
+        self.range = ["--base", self.base, "--head", self.head]
+        self.scope()
+        h1 = self.head
+        self.record("finding", h1, "--finding-class", "security", result="findings")
+        saved_linear = self.ledger.read_text()
+
+        with self.subTest(case="linear-latin1-whitespace-untouched"):
+            self.reset_to(h1, saved_linear)
+            (self.checkout / "index.txt").write_bytes(b"  caf\xe9\n")
+            self.git("add", "index.txt")
+            h2 = self.commit_change(self.base, "linear latin-1 whitespace edit")
+            self.record("linear-fix", h2, "--delta-from", h1, "--resolves", "finding")
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+        self.reset_to(h1, saved_linear)
+        old, base, merge = self.merge_update(False, old_head=h1)
+        self.record("merge-review", merge, "--merge-from", f"{self.base}..{old}", base=base)
+        saved_merged = self.ledger.read_text()
+
+        with self.subTest(case="post-merge-latin1-whitespace-rejected"):
+            self.reset_to(merge, saved_merged)
+            (self.checkout / "index.txt").write_bytes(b"  caf\xe9\n")
+            self.git("add", "index.txt")
+            head = self.commit_change(base, "latin-1 leading spaces after merge")
+            self.assert_rejected_and_recovers(base, merge, head)
+
+        with self.subTest(case="post-merge-latin1-substantive-fix-passes"):
+            self.reset_to(merge, saved_merged)
+            (self.checkout / "index.txt").write_bytes(b"caf\xe9 fixed\n")
+            self.git("add", "index.txt")
+            head = self.commit_change(base, "latin-1 substantive fix after merge")
+            self.record("fix", head, "--delta-from", merge, "--resolves", "finding", base=base)
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])

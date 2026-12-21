@@ -204,24 +204,15 @@ def empty_delta_resolution_action(core, args, repo_dir, row, targets, options, v
     base, head, delta = row["base"], row["head"], row["delta_from"]
     deltas = core._review_deltas
     status = deltas._delta_diff_status(core, repo_dir, delta, head)
-    if status != 1:
-        reason = f"delta {delta}..{head} is empty" if status == 0 else f"cannot read delta {delta}..{head}"
-        rejected = blocking
-    else:
-        try:
-            delta_commits = deltas._delta_commits(core, repo_dir, delta, head)
-        except ValueError:
-            delta_commits = None
-        issues = [
-            (target, issue) for target in blocking
-            if (issue := deltas._delta_resolution_issue(
-                core, repo_dir, row, target, verified, options, delta_commits=delta_commits,
-            ))
-        ]
+    if status == 1:
+        issues = deltas._delta_resolution_issues(core, repo_dir, row, blocking, verified, options)
         if not issues:
             return None
         reason = "; ".join(dict.fromkeys(issue for _, issue in issues))
         rejected = [target for target, _ in issues]
+    else:
+        reason = f"delta {delta}..{head} is empty" if status == 0 else f"cannot read delta {delta}..{head}"
+        rejected = blocking
     current = base, head
     sources = {(target["base"], target["head"]) for target in rejected}
     merge = core._sibling_module("orch_merge_review")
