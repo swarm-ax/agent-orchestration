@@ -122,6 +122,12 @@
       }
     },
     {
+      "files": ["src/lifecycle-supervisor.ts"],
+      "rules": {
+        "swarmready/no-direct-process-group-signals": "off"
+      }
+    },
+    {
       "files": ["**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx}"],
       "rules": {
         "swarmready/no-file-handoff-by-existence": "off",

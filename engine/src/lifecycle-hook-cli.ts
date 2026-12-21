@@ -305,8 +305,15 @@ function readBoundedStdin(maxBytes: number): StdinRead {
   return { ok: true, text: Buffer.concat(chunks, totalBytes).toString("utf8") };
 }
 
-if (import.meta.main) {
-  const argv = process.argv.slice(2);
+// `install` (dry-run diff unless --apply) and `supervise` load lazily, so the hook path pays no extra import.
+async function runSubcommand(argv: readonly string[]): Promise<number | null> {
+  if (argv[0] !== "install" && argv[0] !== "supervise") return null;
+  const commands = await import("./lifecycle-commands.ts");
+  if (argv[0] === "install") return commands.runInstallCli(argv.slice(1), process.env);
+  return commands.runSupervisorCli(argv.slice(1));
+}
+
+function runHookMain(argv: readonly string[]): void {
   const options = parseArgs(argv);
   const snapshotPath = resolveSnapshotPath(process.env, options.snapshotPath);
   let output: LifecycleReceiveResult | LifecycleProjection;
@@ -328,4 +335,12 @@ if (import.meta.main) {
         );
   }
   process.stdout.write(JSON.stringify(output) + "\n");
+}
+
+if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  void runSubcommand(argv).then((status) => {
+    if (status === null) runHookMain(argv);
+    else process.exitCode = status;
+  });
 }

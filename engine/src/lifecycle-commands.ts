@@ -1,0 +1,60 @@
+import { applyHookInstall, planHookInstall } from "./lifecycle-install.ts";
+import type { HookInstallOptions } from "./lifecycle-install.ts";
+import { exitStatus, superviseCommand } from "./lifecycle-supervisor.ts";
+import type { SuperviseOptions } from "./lifecycle-supervisor.ts";
+
+// Lifecycle subcommands that lifecycle-hook-cli.ts loads lazily, off the hook path.
+
+const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+
+function flagValue(argv: readonly string[], flag: string, end = argv.length): string | undefined {
+  const index = argv.indexOf(flag);
+  return index === -1 || index + 1 >= end ? undefined : argv[index + 1];
+}
+
+// `install --harness claude|codex [--root DIR] [--config PATH] [--apply]`. Without --apply it is
+// a dry run: prints the exact diff to stdout and writes nothing. Exit 1 on conflict, 2 on usage.
+export function runInstallCli(argv: readonly string[], env: NodeJS.ProcessEnv): number {
+  const harness = flagValue(argv, "--harness");
+  if (harness !== "claude" && harness !== "codex") {
+    process.stderr.write(
+      "usage: install --harness claude|codex [--root DIR] [--config PATH] [--apply]\n",
+    );
+    return 2;
+  }
+  const options: HookInstallOptions = { harness, env };
+  const root = flagValue(argv, "--root");
+  const configPath = flagValue(argv, "--config");
+  if (root !== undefined) options.root = root;
+  if (configPath !== undefined) options.configPath = configPath;
+  const plan = argv.includes("--apply") ? applyHookInstall(options) : planHookInstall(options);
+  process.stdout.write(plan.diff);
+  const reason = plan.reason === null ? "" : ` (${plan.reason})`;
+  process.stderr.write(`${plan.status}: ${plan.path}${reason}\n`);
+  return plan.status === "conflict" ? 1 : 0;
+}
+
+// `supervise [--grace-ms N] -- <command> [args...]`: runs the command in its own process group,
+// forwards SIGINT/SIGTERM/SIGHUP to the group, and exits with the child's status.
+export async function runSupervisorCli(argv: readonly string[]): Promise<number> {
+  const separator = argv.indexOf("--");
+  const command = separator === -1 ? undefined : argv[separator + 1];
+  const grace = flagValue(argv, "--grace-ms", separator);
+  const graceFlag = argv.slice(0, Math.max(separator, 0)).includes("--grace-ms");
+  if (command === undefined || (graceFlag && !(Number(grace) >= 0))) {
+    process.stderr.write("usage: supervise [--grace-ms N] -- <command> [args...]\n");
+    return 2;
+  }
+  const options: SuperviseOptions = {};
+  if (grace !== undefined) options.graceMs = Number(grace);
+  const supervised = superviseCommand(command, argv.slice(separator + 2), options);
+  const handlers = FORWARDED_SIGNALS.map((signal) => {
+    const handler = () => supervised.cancel(signal);
+    process.on(signal, handler);
+    return () => process.off(signal, handler);
+  });
+  const result = await supervised.done;
+  for (const remove of handlers) remove();
+  if (result.error !== null) process.stderr.write(`supervise: ${result.error}\n`);
+  return exitStatus(result);
+}
