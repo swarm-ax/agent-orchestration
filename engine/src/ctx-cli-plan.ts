@@ -103,16 +103,21 @@ export async function planLookupCommand(options: Options): Promise<string> {
 }
 
 export async function planReadyCommand(options: Options): Promise<string> {
-  const { path, order, state } = await readCheckedPlan(options);
+  const { path, text, order, state } = await readCheckedPlan(options);
   const { parseStatePrefixes } = await import("./plan-catalog/states.ts");
   const { readyItems } = await import("./plan-catalog/ready.ts");
+  const { heldItems } = await import("./plan-catalog/pauses.ts");
+  const { pendingReservations, readReceipts } = await import("./plan-catalog/receipts.ts");
   const json = options["state-prefixes-json"];
-  const ready = readyItems(
-    state,
-    order,
-    parseStatePrefixes(typeof json === "string" ? json : undefined),
-  );
-  if (options.json === true) return canonicalJson({ file: path, ready }) + "\n";
-  if (ready.length === 0) return "ready: 0 items\n";
-  return ready.map((r) => `${r.id} (height ${r.height}) ${r.title}`).join("\n") + "\n";
+  const prefixes = parseStatePrefixes(typeof json === "string" ? json : undefined);
+  const held = heldItems(text, state, order);
+  const pending = pendingReservations(readReceipts(path), state, order, prefixes, held);
+  const reserved = new Set([...held, ...pending.map((reservation) => reservation.item)]);
+  const ready = readyItems(state, order, prefixes, reserved);
+  if (options.json === true) return canonicalJson({ file: path, pending, ready }) + "\n";
+  const lines = [
+    ...pending.map((p) => `reconcile: ${p.item} --dispatch ${p.step} request ${p.request}`),
+    ...ready.map((r) => `${r.id} (height ${r.height}) ${r.title}`),
+  ];
+  return lines.length === 0 ? "ready: 0 items\n" : lines.join("\n") + "\n";
 }
