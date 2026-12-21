@@ -2,23 +2,41 @@ import { BurstShaper, type Priority } from "./burst-shaper.ts";
 import { EtagCache } from "./etag-cache.ts";
 import {
   buildPreflightGraphqlDocument,
+  ForgeAmbiguousWriteError,
   ForgeRateLimitError,
   graphqlEndpoint,
   hasGraphqlErrors,
   hasGraphqlRateLimitError,
+  isAmbiguousStatus,
+  isRateLimitedStatus,
   isReadOnlyGraphqlQuery,
+  isRetryableStatus,
+  isSecondaryRateLimit,
   parseBaseUrl,
   resolveRestPath,
   retryDelay,
+  shouldRetryForgeFailure,
+  validateSafetyClass,
   type ForgeGraphqlRequest,
   type ForgeGraphqlResponse,
+  type ForgeHttpMethod,
+  type ForgeSafeRequest,
+  type ForgeSafeResponse,
+  type ForgeSafetyClass,
+  type GqlFlight,
+  type GqlRaw,
   type ReadOnlyGraphqlQuery,
 } from "./forge-graphql.ts";
 import { Singleflight } from "./singleflight.ts";
 export {
+  ForgeAmbiguousWriteError,
   ForgeRateLimitError,
+  shouldRetryForgeFailure,
   type ForgeGraphqlRequest,
   type ForgeGraphqlResponse,
+  type ForgeSafeRequest,
+  type ForgeSafeResponse,
+  type ForgeSafetyClass,
   type ReadOnlyGraphqlQuery,
 };
 export type ForgeEtagEntry = {
@@ -29,51 +47,6 @@ export type ForgeEtagEntry = {
   expiresAtMs: number | null;
   updatedAtMs: number;
 };
-export type ForgeSafetyClass = "read" | "idempotent" | "once";
-type ForgeHttpMethod = "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
-const READ_ONLY_METHODS = new Set<ForgeHttpMethod>(["GET", "HEAD", "OPTIONS"]);
-const IDEMPOTENT_METHODS = new Set<ForgeHttpMethod>(["PUT", "DELETE", "HEAD", "OPTIONS"]);
-/** POST paths verified to deduplicate by Idempotency-Key (empty: GitHub issue POST does not). */
-const VERIFIED_IDEMPOTENT_POST_PATHS: readonly string[] = [];
-export type ForgeSafeRequest = PriorityScope & {
-  method: ForgeHttpMethod;
-  path: string;
-  body?: unknown;
-  headers?: Readonly<Record<string, string>>;
-  safety: ForgeSafetyClass;
-  /** Required for allowlisted verified-idempotent POST endpoints. Sent as Idempotency-Key. */
-  idempotencyKey?: string;
-  /** Maximum attempts for "read" and "idempotent" (default 3). Ignored for "once". */
-  maxAttempts?: number;
-};
-export type ForgeSafeResponse<T> = {
-  body: T;
-  status: number;
-  attempts: number;
-  safety: ForgeSafetyClass;
-};
-export class ForgeAmbiguousWriteError extends Error {
-  readonly safety = "once" as const;
-  readonly ambiguous = true;
-  readonly status: number | undefined;
-  constructor(status?: number) {
-    const detail = status === undefined ? "transport failure" : `HTTP ${status}`;
-    super(
-      `Forge once-only write encountered ambiguous ${detail}; verify remote state before retrying`,
-    );
-    this.name = "ForgeAmbiguousWriteError";
-    this.status = status;
-  }
-}
-export function shouldRetryForgeFailure(
-  safety: ForgeSafetyClass,
-  failure: { status?: number | undefined; transport?: boolean; rateLimited?: boolean },
-): boolean {
-  if (safety === "once") return false;
-  if (failure.transport === true || failure.rateLimited === true) return true;
-  const status = failure.status;
-  return status === 500 || status === 502 || status === 503 || status === 504;
-}
 export type ForgeClientOptions = {
   fetchImpl?: typeof fetch;
   token?: string;
@@ -116,33 +89,6 @@ async function sanitized<T>(message: string, action: () => T | Promise<T>): Prom
     throw new Error(message);
   }
 }
-function validateSafetyClass(request: ForgeSafeRequest): void {
-  const { method, safety, path, idempotencyKey } = request;
-  if (safety === "read" && !READ_ONLY_METHODS.has(method))
-    throw new Error(`Forge safety class "read" does not allow ${method}`);
-  if (safety !== "read" && READ_ONLY_METHODS.has(method))
-    throw new Error(`Forge ${method} must use safety class "read"`);
-  if (safety === "idempotent" && !IDEMPOTENT_METHODS.has(method)) {
-    const pathname = path.split("?", 1)[0] ?? "";
-    if (method !== "POST" || !VERIFIED_IDEMPOTENT_POST_PATHS.includes(pathname))
-      throw new Error(
-        `Forge ${method} on "${pathname}" cannot use safety "idempotent"; use "once" unless allowlisted`,
-      );
-    if ((idempotencyKey?.trim() ?? "") === "")
-      throw new Error('Forge POST with safety "idempotent" requires a non-empty idempotencyKey');
-  }
-}
-function isRateLimitedStatus(status: number, headers: Headers): boolean {
-  const hasHint = headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0";
-  return status === 429 || (status === 403 && hasHint);
-}
-const isAmbiguousStatus = (s: number): boolean => s >= 500 && s < 600;
-const isRetryableStatus = (s: number): boolean => s === 500 || s === 502 || s === 503 || s === 504;
-async function isSecondaryRateLimit(response: Response, alreadyLimited: boolean): Promise<boolean> {
-  if (response.status !== 403 || alreadyLimited) return alreadyLimited;
-  const text = (await response.text().catch(() => "")).toLowerCase();
-  return text.includes("secondary rate limit") || text.includes("abuse detection");
-}
 async function readSafeBody(
   response: Response,
   method: ForgeHttpMethod,
@@ -179,7 +125,7 @@ export class ForgeClient {
   readonly #etagCache: EtagCache;
   readonly #shaper: BurstShaper<() => void>;
   readonly #clientId = clientId++;
-  readonly #gqlFlights = new Map<string, { remaining: number; rejected: boolean }>();
+  readonly #gqlFlights = new WeakMap<Promise<unknown>, GqlFlight>();
   #wake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ForgeClientOptions = {}) {
@@ -210,31 +156,22 @@ export class ForgeClient {
     );
     const keyTag = cacheKey === undefined ? "none" : "k:" + cacheKey;
     const key = JSON.stringify([this.#clientId, "GQL", repo, keyTag, payload]);
-    let flight = this.#gqlFlights.get(key);
+    // Key validation group by the exact Singleflight Promise identity so no caller
+    // can ever share the same HTTP response in a separate validation group.
+    const promise = this.#singleflight.run(key, () =>
+      this.#fetchGraphqlRaw(repo, priority, payload, cacheKey),
+    );
+    let flight = this.#gqlFlights.get(promise);
     if (flight === undefined) {
       flight = { remaining: 0, rejected: false };
-      this.#gqlFlights.set(key, flight);
+      this.#gqlFlights.set(promise, flight);
     }
     flight.remaining++;
-    const current = flight;
-    let raw: {
-      rawData: unknown;
-      status: 200 | 304;
-      fromCache: boolean;
-      revalidated: boolean;
-      headers: Headers;
-      applied: boolean;
-    };
+    let raw: GqlRaw;
     try {
-      raw = (await this.#singleflight.run(key, () =>
-        this.#fetchGraphqlRaw(repo, priority, payload, cacheKey).finally(() => {
-          if (this.#gqlFlights.get(key) === current) this.#gqlFlights.delete(key);
-        }),
-      )) as typeof raw;
-      if (this.#gqlFlights.get(key) === current) this.#gqlFlights.delete(key);
+      raw = (await promise) as GqlRaw;
     } catch (error) {
-      if (this.#gqlFlights.get(key) === current) this.#gqlFlights.delete(key);
-      --current.remaining;
+      flight.remaining--;
       throw error;
     }
     try {
@@ -245,10 +182,10 @@ export class ForgeClient {
         revalidated: raw.revalidated,
       };
     } catch (error) {
-      current.rejected = true;
+      flight.rejected = true;
       throw error;
     } finally {
-      if (--current.remaining === 0 && !current.rejected && !raw.applied) {
+      if (--flight.remaining === 0 && !flight.rejected && !raw.applied) {
         raw.applied = true;
         if (cacheKey !== undefined) {
           const body = raw.status === 200 ? raw.rawData : undefined;
@@ -258,7 +195,12 @@ export class ForgeClient {
       }
     }
   }
-  async #fetchGraphqlRaw(repo: string, priority: Priority, payload: string, cacheKey?: string) {
+  async #fetchGraphqlRaw(
+    repo: string,
+    priority: Priority,
+    payload: string,
+    cacheKey?: string,
+  ): Promise<GqlRaw> {
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const headers = { "Content-Type": "application/json", ...etagHeaders };
     const init = { method: "POST", headers, body: payload };

@@ -360,3 +360,55 @@ void test('empty cacheKey "" stays distinct from omitted cacheKey undefined', as
   assert.equal(withoutKey.status, 200);
   assert.deepEqual(etagCache.metadata(""), { etag: '"empty-key"', validatedAtMs: 40 });
 });
+
+void test("late caller joining settled fetch before singleflight cleanup shares validation group", async () => {
+  let calls = 0;
+  let resolveBody!: () => void;
+  const bodyReady = new Promise<void>((resolve) => {
+    resolveBody = resolve;
+  });
+  const etagCache = new EtagCache({ nowMs: () => 10 });
+  const client = new ForgeClient({
+    etagCache,
+    nowMs: () => 10,
+    fetchImpl: () => {
+      calls++;
+      const response = new Response(null, { status: 200, headers: { etag: '"race"' } });
+      response.json = async () => {
+        await bodyReady;
+        return { data: { repository: {} } };
+      };
+      return Promise.resolve(response);
+    },
+  });
+  const doc = buildBatchGraphqlDocument("acme", "widgets", [1]);
+  const first = client.graphql({
+    repo: "acme/widgets",
+    priority: "P0",
+    query: doc,
+    cacheKey: "gql:race",
+    validate: () => {
+      throw new Error("rejected");
+    },
+  });
+  await Promise.resolve();
+  resolveBody();
+  // Yield between fetch settlement and Singleflight.#inflight cleanup.
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  const second = client.graphql({
+    repo: "acme/widgets",
+    priority: "P0",
+    query: doc,
+    cacheKey: "gql:race",
+    validate: (payload) => payload,
+  });
+  const [res1, res2] = await Promise.allSettled([first, second]);
+  assert.equal(calls, 1);
+  assert.equal(res1.status, "rejected");
+  assert.equal(res2.status, "fulfilled");
+  assert.equal(etagCache.metadata("gql:race"), undefined);
+  assert.equal(etagCache.stats().misses200, 0);
+});

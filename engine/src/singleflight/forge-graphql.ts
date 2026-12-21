@@ -198,3 +198,101 @@ export function hasGraphqlErrors(envelope: Record<string, unknown> | undefined):
   const errors = envelope?.errors;
   return errors !== undefined && (!Array.isArray(errors) || errors.length > 0);
 }
+
+export function isRateLimitedStatus(status: number, headers: Headers): boolean {
+  const hasHint = headers.has("retry-after") || headers.get("x-ratelimit-remaining") === "0";
+  return status === 429 || (status === 403 && hasHint);
+}
+
+export const isAmbiguousStatus = (s: number): boolean => s >= 500 && s < 600;
+export const isRetryableStatus = (s: number): boolean =>
+  s === 500 || s === 502 || s === 503 || s === 504;
+
+export async function isSecondaryRateLimit(
+  response: Response,
+  alreadyLimited: boolean,
+): Promise<boolean> {
+  if (response.status !== 403 || alreadyLimited) return alreadyLimited;
+  const text = (await response.text().catch(() => "")).toLowerCase();
+  return text.includes("secondary rate limit") || text.includes("abuse detection");
+}
+
+export type GqlRaw = {
+  rawData: unknown;
+  status: 200 | 304;
+  fromCache: boolean;
+  revalidated: boolean;
+  headers: Headers;
+  applied: boolean;
+};
+
+export type GqlFlight = { remaining: number; rejected: boolean };
+
+export type ForgeSafetyClass = "read" | "idempotent" | "once";
+export type ForgeHttpMethod = "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";
+const READ_ONLY_METHODS = new Set<ForgeHttpMethod>(["GET", "HEAD", "OPTIONS"]);
+const IDEMPOTENT_METHODS = new Set<ForgeHttpMethod>(["PUT", "DELETE", "HEAD", "OPTIONS"]);
+/** POST paths verified to deduplicate by Idempotency-Key (empty: GitHub issue POST does not). */
+const VERIFIED_IDEMPOTENT_POST_PATHS: readonly string[] = [];
+
+export type ForgeSafeRequest = {
+  repo: string;
+  priority: Priority;
+  method: ForgeHttpMethod;
+  path: string;
+  body?: unknown;
+  headers?: Readonly<Record<string, string>>;
+  safety: ForgeSafetyClass;
+  /** Required for allowlisted verified-idempotent POST endpoints. Sent as Idempotency-Key. */
+  idempotencyKey?: string;
+  /** Maximum attempts for "read" and "idempotent" (default 3). Ignored for "once". */
+  maxAttempts?: number;
+};
+
+export type ForgeSafeResponse<T> = {
+  body: T;
+  status: number;
+  attempts: number;
+  safety: ForgeSafetyClass;
+};
+
+export class ForgeAmbiguousWriteError extends Error {
+  readonly safety = "once" as const;
+  readonly ambiguous = true;
+  readonly status: number | undefined;
+  constructor(status?: number) {
+    const detail = status === undefined ? "transport failure" : `HTTP ${status}`;
+    super(
+      `Forge once-only write encountered ambiguous ${detail}; verify remote state before retrying`,
+    );
+    this.name = "ForgeAmbiguousWriteError";
+    this.status = status;
+  }
+}
+
+export function shouldRetryForgeFailure(
+  safety: ForgeSafetyClass,
+  failure: { status?: number | undefined; transport?: boolean; rateLimited?: boolean },
+): boolean {
+  if (safety === "once") return false;
+  if (failure.transport === true || failure.rateLimited === true) return true;
+  const status = failure.status;
+  return status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+export function validateSafetyClass(request: ForgeSafeRequest): void {
+  const { method, safety, path, idempotencyKey } = request;
+  if (safety === "read" && !READ_ONLY_METHODS.has(method))
+    throw new Error(`Forge safety class "read" does not allow ${method}`);
+  if (safety !== "read" && READ_ONLY_METHODS.has(method))
+    throw new Error(`Forge ${method} must use safety class "read"`);
+  if (safety === "idempotent" && !IDEMPOTENT_METHODS.has(method)) {
+    const pathname = path.split("?", 1)[0] ?? "";
+    if (method !== "POST" || !VERIFIED_IDEMPOTENT_POST_PATHS.includes(pathname))
+      throw new Error(
+        `Forge ${method} on "${pathname}" cannot use safety "idempotent"; use "once" unless allowlisted`,
+      );
+    if ((idempotencyKey?.trim() ?? "") === "")
+      throw new Error('Forge POST with safety "idempotent" requires a non-empty idempotencyKey');
+  }
+}
