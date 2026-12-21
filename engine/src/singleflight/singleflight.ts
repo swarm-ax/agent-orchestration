@@ -33,18 +33,25 @@ export class Singleflight<T> {
     }
   }
 
-  run(key: string, load: () => T | PromiseLike<T>): Promise<T> {
-    const cached = this.#cache.get(key);
-    if (cached !== undefined) {
-      const age = Math.max(0, this.#nowMs() - cached.storedAt);
-      if (age < this.#freshTtlMs) return Promise.resolve(cached.value);
-      if (age - this.#freshTtlMs < this.#staleTtlMs) {
-        if (!this.#inflight.has(key)) void this.#load(key, load).catch(() => undefined);
-        return Promise.resolve(cached.value);
+  run(key: string, load: () => T | PromiseLike<T>, options?: { bypassTtl?: boolean }): Promise<T> {
+    if (options?.bypassTtl !== true) {
+      const cached = this.#cache.get(key);
+      if (cached !== undefined) {
+        const age = Math.max(0, this.#nowMs() - cached.storedAt);
+        if (age < this.#freshTtlMs) return Promise.resolve(cached.value);
+        if (age - this.#freshTtlMs < this.#staleTtlMs) {
+          if (!this.#inflight.has(key)) void this.#load(key, load).catch(() => undefined);
+          return Promise.resolve(cached.value);
+        }
+        this.#cache.delete(key);
       }
-      this.#cache.delete(key);
     }
     return this.#load(key, load);
+  }
+
+  /** Delete `key` from the TTL cache only if its stored value is strictly `value`. */
+  evictValue(key: string, value: T): void {
+    if (this.#cache.get(key)?.value === value) this.#cache.delete(key);
   }
 
   #load(key: string, load: () => T | PromiseLike<T>): Promise<T> {

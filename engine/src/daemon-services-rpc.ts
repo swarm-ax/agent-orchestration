@@ -1,6 +1,7 @@
 import { record } from "./contracts.ts";
 import { invalidRequestReply } from "./daemon-frames.ts";
 import type { DaemonRuntimeServices } from "./daemon-runtime-services.ts";
+import type { CachedPrEntry, CursorAdvanceInput, PrFileEntry } from "./singleflight/entry.ts";
 import type { EffortCeiling, PutEtagEntryInput } from "./state-store/entry.ts";
 import type { CleanLandInput, PreBriefReviewInput, WakeupEvent } from "./wakeup/entry.ts";
 
@@ -77,6 +78,49 @@ const preBrief: Shape<PreBriefReviewInput> = {
   ...edgeGuards,
   handbackReady: optional(boolean),
 };
+const positiveInt: Validator<number> = (value): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+const prState = oneOf("open", "closed", "merged");
+const prFileEntry: Validator<PrFileEntry> = (value): value is PrFileEntry =>
+  text(value) ||
+  (record(value) &&
+    text(value.path) &&
+    (value.previousPath === undefined || text(value.previousPath)) &&
+    Object.keys(value).every((key) => key === "path" || key === "previousPath"));
+const prFileList: Validator<PrFileEntry[]> = (value): value is PrFileEntry[] =>
+  Array.isArray(value) && value.every(prFileEntry);
+const cursorAdvance: Shape<CursorAdvanceInput> = {
+  repo: text,
+  number: positiveInt,
+  state: prState,
+  headRefOid: optional(text),
+  runId: optional(text),
+  attempt: optional(timestamp),
+  atMs: optional(timestamp),
+};
+const cachedPrEntry: Shape<CachedPrEntry> = {
+  repo: text,
+  number: positiveInt,
+  state: prState,
+  headRefOid: optional(text),
+  baseRefName: optional(text),
+  files: prFileList,
+  filesTruncated: optional(boolean),
+  renamesKnown: optional(boolean),
+};
+const cachedPrList: Validator<CachedPrEntry[] | undefined> = (
+  value,
+): value is CachedPrEntry[] | undefined =>
+  value === undefined ||
+  (Array.isArray(value) &&
+    value.every((item) => {
+      try {
+        parse(item, cachedPrEntry, "params.entries[]");
+        return true;
+      } catch {
+        return false;
+      }
+    }));
 const cleanLand: Shape<CleanLandInput> = {
   ...edgeGuards,
   verdict: optional(string),
@@ -158,6 +202,23 @@ const routes = {
   "daemon.effort.clear": route({ scopeKey: text }, (services, { scopeKey }) => ({
     removed: services.clearEffortCeiling(scopeKey),
   })),
+  "daemon.forge.cursor.get": route({ key: optional(text) }, (services, { key }) =>
+    services.getObserverCursor(key),
+  ),
+  "daemon.forge.cursor.advance": route(cursorAdvance, (services, input) =>
+    services.advanceObserverCursor(input),
+  ),
+  "daemon.forge.seed": route(
+    { entries: cachedPrList, fetchedAtMs: optional(timestamp) },
+    (services, { entries, fetchedAtMs }) => {
+      if (entries === undefined) throw new InvalidParams("Invalid params.entries");
+      return { seeded: services.seedObserverPrs(entries, fetchedAtMs) };
+    },
+  ),
+  "daemon.forge.overlap": route(
+    { repo: optional(text), entries: cachedPrList },
+    (services, { repo, entries }) => services.detectPrOverlaps(repo, entries),
+  ),
   "daemon.autopilot.evaluate": route(
     { edge: oneOf("pre-brief", "clean-land"), input: object },
     (services, { edge, input }): unknown => {
