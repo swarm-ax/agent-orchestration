@@ -9,6 +9,11 @@ const standardGenerated = pythonRegex(
 );
 const hashCommentPath = pythonRegex("\\.(?:pyi?|sh|bash|zsh|rb|ya?ml|toml|r|pl)$", "i");
 const dashCommentPath = pythonRegex("\\.(?:sql|lua|l?hs|ada|vhdl?)$", "i");
+const nonJsCommentPath = pythonRegex(
+  "\\.(?:sh|bash|zsh|rb|ya?ml|toml|r|pl|sql|lua|l?hs|ada|vhdl?|rs)$",
+  "i",
+);
+const debugSuppression = pythonRegex(String.raw`(?:^|\s)review-sieve: allow-debug(?:\s|$)`);
 const rustLifetime = pythonRegex("^'[A-Za-z_][A-Za-z0-9_]*");
 const contextDelimiter = pythonRegex("^(`|\x22{3}|''')\\s*[;,)]*$");
 const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
@@ -77,7 +82,7 @@ function globToRegExp(glob: string): RegExp {
   return pythonRegex(`${source}$`, "i");
 }
 
-function isGeneratedOrLockfile(path: string, generatedGlobs?: readonly string[]): boolean {
+export function isGeneratedOrLockfile(path: string, generatedGlobs?: readonly string[]): boolean {
   if (standardGenerated.test(path)) return true;
   if (!generatedGlobs || generatedGlobs.length === 0) return false;
   return generatedGlobs.some((glob) => globToRegExp(glob).test(path));
@@ -128,14 +133,22 @@ type StripState = {
   isRust: boolean;
 };
 
-type StepResult = { step: number; stop?: boolean; emit?: string };
+export function isNonJsCommentFile(path: string): boolean {
+  return nonJsCommentPath.test(path);
+}
+
+type StepResult = { step: number; stop?: boolean; emit?: string; commentTail?: string };
 
 function commentStartStep(text: string, offset: number, state: StripState): StepResult | undefined {
   const ch = text[offset] ?? "";
-  if (state.isHash && ch === "#") return { step: 0, stop: true };
-  if (state.isDash && text.startsWith("--", offset)) return { step: 0, stop: true };
+  if (state.isHash && ch === "#") {
+    return { step: 0, stop: true, commentTail: text.slice(offset + 1) };
+  }
+  if (state.isDash && text.startsWith("--", offset)) {
+    return { step: 0, stop: true, commentTail: text.slice(offset + 2) };
+  }
   if (!state.isHash && !state.isDash && text.startsWith("//", offset)) {
-    return { step: 0, stop: true };
+    return { step: 0, stop: true, commentTail: text.slice(offset + 2) };
   }
   if (!state.isHash && text.startsWith("/*", offset)) {
     state.delimiter.active = "*/";
@@ -190,11 +203,11 @@ function stripCommentStep(
   return quoteStartStep(text, offset, state) ?? { step: 1, emit: text[offset] ?? "" };
 }
 
-function stripHeuristicComments(
+export function stripHeuristicCommentsWithSuppression(
   text: string,
   filePath: string,
   delimiter: { active: string | undefined },
-): string {
+): { code: string; allowed: boolean } {
   const state: StripState = {
     delimiter,
     isHash: hashCommentPath.test(filePath),
@@ -202,17 +215,29 @@ function stripHeuristicComments(
     isRust: filePath.toLowerCase().endsWith(".rs"),
   };
   let code = "";
+  let allowed = false;
   let i = 0;
   while (i < text.length) {
     const result = stripCommentStep(text, i, state, code);
-    if (result.stop === true) break;
+    if (result.stop === true) {
+      allowed = result.commentTail !== undefined && debugSuppression.test(result.commentTail);
+      break;
+    }
     if (result.emit !== undefined) code += result.emit;
     i += result.step;
   }
   if (delimiter.active === '"' || delimiter.active === "'") {
     delimiter.active = undefined;
   }
-  return code;
+  return { code, allowed };
+}
+
+function stripHeuristicComments(
+  text: string,
+  filePath: string,
+  delimiter: { active: string | undefined },
+): string {
+  return stripHeuristicCommentsWithSuppression(text, filePath, delimiter).code;
 }
 
 function scanProductionHunk(
@@ -251,6 +276,12 @@ export function collectHeuristicWarnings(
   isProduction: (path: string) => boolean,
 ): SieveFinding[] {
   const warnings: SieveFinding[] = [];
+  if (
+    input.sizeBudgetLoc !== undefined &&
+    (!Number.isSafeInteger(input.sizeBudgetLoc) || input.sizeBudgetLoc < 0)
+  ) {
+    throw new RangeError("sizeBudgetLoc must be a non-negative safe integer");
+  }
   const budget = input.sizeBudgetLoc ?? DEFAULT_SIZE_BUDGET_LOC;
   const parityPairs = input.parityPairs ?? [];
   const layers = buildLayerMatchers(input.concurrencyLayers);
@@ -268,7 +299,7 @@ export function collectHeuristicWarnings(
     }
   }
 
-  if (prodLoc > budget) {
+  if (budget > 0 && prodLoc > budget) {
     warnings.push(
       warning(
         "size-budget",

@@ -302,7 +302,7 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   }
   const winningId = best.entry.lineageId;
   const { parent, epoch } = selectEpochParent(candidates, matches, winningId, best.entry);
-  const resetBySimplification = prodLoc <= simplifyRatio * parent.prodLoc;
+  const resetBySimplification = parent.prodLoc > 0 && prodLoc <= simplifyRatio * parent.prodLoc;
   return {
     lineageId: winningId,
     depth: resetBySimplification ? 0 : parent.depth + 1,

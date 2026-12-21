@@ -210,3 +210,35 @@ void test("root PR moving to a new lineage adopts the new lineage epoch (F11)", 
     { allow: true },
   );
 });
+
+void test("zero-LOC parent does not trigger simplification reset (P2-3)", (t) => {
+  const store = openTempStore(t);
+  const allFiles = ["docs/guide.md", "docs/ref.md"];
+  const first = recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:1",
+    lineageId: "docs-lin",
+    depth: 0,
+    epoch: 0,
+    closedHeadSha: "sha-1",
+    prodFiles: [],
+    allFiles,
+    prodLoc: 0,
+    linkedIssues: [],
+    nowMs: 100,
+  });
+  assert.equal(first.depth, 0);
+  assert.equal(first.epoch, 0);
+
+  const second = inferLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:2",
+    prodFiles: [],
+    allFiles,
+    prodLoc: 0,
+    linkedIssues: [],
+  });
+  assert.equal(second.resetBySimplification, false);
+  assert.equal(second.depth, 1);
+  assert.equal(second.epoch, 0);
+});
