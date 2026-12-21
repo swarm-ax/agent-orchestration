@@ -115,7 +115,7 @@ class PlanItems(PlanItemsFixture, unittest.TestCase):
         self.run_orch("item", self.plan, "Review pending", "--ref", "#45", "--state", "running, waiting for review")
         self.assertIn("1 lagging", self.run_orch("item", "sync", self.plan, env=env))
 
-    def test_sync_receipt_omits_tracker_observations_for_done_batch(self):
+    def test_sync_receipt_keeps_done_batch_out_of_observations(self):
         env, calls = self.fake_forge({"demo/app": {
             31: {"issueState": "CLOSED"}, 32: {"issueState": "OPEN"}, 33: {"issueState": "OPEN"},
         }})
@@ -131,7 +131,9 @@ class PlanItems(PlanItemsFixture, unittest.TestCase):
         self.assertFalse(receipt["incomplete"])
         self.assertEqual(len(receipt["observations"]), 1)
         self.assertEqual(receipt["observations"][0][:2], ["demo/app", 33])
-        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["demo/app", [33]]])
+        self.assertEqual([json.loads(line) for line in calls.read_text().splitlines()], [["demo/app", [31, 32, 33]]],
+                         "done rows are queried only to report open refs")
+        self.assertEqual(receipt["open_done"], [[receipt["items"][0]["id"], ["demo/app#32"]]])
 
     def test_sync_leaves_unrecognized_states_untouched(self):
         env, calls = self.fake_forge({"demo/app": {

@@ -14,7 +14,7 @@ _NUDGE_STATE = ".board-nudges.json"
 _BOARD_FILTERS = ("mine", "plans_dir", "assets", "repo", "available", "now", "ledger", "forge_repo", "forge_adapter")
 
 def _plan_close_due(core, plan, rows, options, now):
-    if not rows or not all(row["needs"] is False and core._state_kind(row["state"], options) == "done" for row in rows):
+    if not rows or any(row.get("open_done") for row in rows) or not all(row["needs"] is False and core._state_kind(row["state"], options) == "done" for row in rows):
         return False
     finished = max(core._ts({"ts": row["updated"]}) or plan["updated"] for row in rows)
     return (now - finished).total_seconds() >= options["close_after_days"] * 86400
@@ -34,6 +34,7 @@ def _plan_status(core, plan, snapshot, options, now, states):
             "hold" not in row and (row["needs"] or core._state_kind(row["state"], options) != "done") for row in rows)))
     lag_ids = {row["id"] for row in lagging if "hold" not in row}
     for row in rows:
+        row["open_done"] = core._open_done_refs(row, states)
         row["lagging"] = row["id"] in lag_ids
         row["effective_state"] = options["state_prefixes"]["done"][0] if row["lagging"] else row["state"]
     core._project_items(rows, options)
@@ -43,6 +44,18 @@ def _plan_status(core, plan, snapshot, options, now, states):
     return {"rows": rows, "threads": threads, "last_updated_at": updated.isoformat(timespec="seconds"),
             "age_hours": round(age / 3600, 2), "stale": bool(active) and age >= options["stale_hours"] * 3600,
             "lag_count": len(lag_ids), "holds": core.plan_holds(plan), "forge_incomplete": incomplete, "owning_thread": core._owning_thread(plan, snapshot, options["thread_id_max_chars"])}
+
+
+def _open_done_notes(core, a, pdir, plans, options):
+    """Done rows whose tracker refs are still open: never reopened here, and they hold back plan close."""
+    pending = options["state_prefixes"]["pending"][0]
+    for name, plan in plans.items():
+        for row in plan["rows"]:
+            if row.get("open_done") and "hold" not in row:
+                reopen = core._orch_command(a, "item", os.path.join(pdir, name + ".md"), row["id"], "--state", pending,
+                                            preserve=("assets", "repo"))
+                yield (f"advisory: {name} done item {row['id']} has open {', '.join(row['open_done'])}; "
+                       f"close the tracker item or reopen the row with {reopen}")
 
 
 def _plan_refresh_reason(core, plan, snapshot, options, ap, now):
@@ -630,6 +643,7 @@ def board_cmd(core, a):
         view.parts.append("send the listed daily nudges" if a.nudge else "claim nudges with " + claim)
     notes = [core._FORGE_NOTE.removeprefix("note: ")] if any(p["forge_incomplete"] for p in view.plans.values()) else []
     notes.extend([nudge_note] if nudge_note else [])
+    notes.extend(core._capped(_open_done_notes(core, a, pdir, view.plans, options)))
     backlog = core._sibling_module("orch_backlog_board")
     try:
         lines, ranking_notes, proposal, entries = backlog.board_ranking(core, a, assets, ap, now, options, records)
