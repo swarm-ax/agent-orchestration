@@ -13,11 +13,18 @@ const external = new Set(["gh"]);
 // a name that only appears inside another option's description does not count.
 function optionNames(text: string): Set<string> {
   const names = new Set<string>();
-  // The usage block lists options that the option table does not (`[--event select|...]`).
-  const usage = text.split("\n\n")[0] ?? "";
+  // The usage block lists options that the option table does not (`[--event select|...]`): it
+  // runs from `usage:` to the first blank line or option line, so descriptions never count.
+  const lines = text.split("\n");
+  const from = lines.findIndex((line) => line.startsWith("usage:"));
+  const rest = from < 0 ? [] : lines.slice(from);
+  const stop = rest.findIndex(
+    (line, index) => index > 0 && (line.trim() === "" || line.trimStart().startsWith("-")),
+  );
+  const usage = (stop < 0 ? rest : rest.slice(0, stop)).join(" ");
   for (const word of usage.split(/[\s[\]|(){},]+/u))
     if (word.startsWith("--")) names.add(word.split("=")[0] ?? word);
-  for (const line of text.split("\n")) {
+  for (const line of lines) {
     const trimmed = line.trimStart();
     if (!trimmed.startsWith("-")) continue;
     for (const piece of (trimmed.split("  ")[0] ?? "").split(", "))

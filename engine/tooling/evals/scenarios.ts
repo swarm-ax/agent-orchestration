@@ -27,7 +27,10 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
-const isFlag = (flag: string): boolean => flag.startsWith("--") && flag.length > 2;
+const isFlag = (flag: string): boolean => {
+  const name = flag.split("=")[0] ?? "";
+  return name.startsWith("--") && name.length > 2 && !name.includes(" ");
+};
 
 function matcher(value: unknown, where: string): Matcher {
   if (!record(value) || typeof value.command !== "string" || value.command === "")
@@ -56,6 +59,7 @@ function lists(value: Record<string, unknown>, where: string): void {
     const list = value[key];
     if (list === undefined) continue;
     if (!Array.isArray(list)) throw new Error(`${where}: ${key} must be an array`);
+    if (key === "any" && list.length === 0) throw new Error(`${where}: any needs an option`);
     for (const item of list) matcher(item, `${where} ${key}`);
   }
   for (const check of Array.isArray(value.state) ? value.state : []) stateCheck(check, where);

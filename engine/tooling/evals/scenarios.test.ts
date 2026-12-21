@@ -66,5 +66,8 @@ await test("a flag without dashes and an unreachable call budget are refused", (
   const ran = [{ command: "board" }, { command: "board" }];
   assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: ["typo"] }] })));
   assert.throws(() => loadScenarios(write({ ran, max_calls: 1 })), /required steps/u);
+  assert.throws(() => loadScenarios(write({ any: [] })), /any needs/u);
+  assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: ["--=x"] }] })));
+  assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: ["--a b"] }] })));
   assert.ok(loadScenarios(write({ ran, max_calls: 2 })).length === 1);
 });
