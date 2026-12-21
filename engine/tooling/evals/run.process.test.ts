@@ -36,3 +36,9 @@ await test("an unreadable record or a hung agent fails with the next action", as
     action,
   );
 });
+
+await test("a command that cannot start fails at once and leaves no timer behind", async () => {
+  const started = Date.now();
+  await assert.rejects(processAgent(["/nonexistent-adapter-binary"], 600_000)(request));
+  assert.ok(Date.now() - started < 5000);
+});

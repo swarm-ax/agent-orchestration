@@ -79,3 +79,20 @@ await test("a missing agent command or a bad option exits 2 with the next action
   assert.equal(await main(["--k", "0"], rig(solving()).io), 2);
   assert.equal(await main(["--mode", "web"], rig(solving()).io), 2);
 });
+
+await test("bad timeouts and unusable baselines exit 2 before any trial or reservation", async () => {
+  for (const args of [
+    ["--timeout-ms", "abc"],
+    ["--timeout-ms", "0"],
+    ["--baseline", "/nonexistent.json"],
+  ]) {
+    const { io, dir } = rig(solving());
+    assert.equal(await main(args, io), 2);
+    assert.throws(() => readFileSync(join(dir, "agent-orchestration/evals/budget.json"), "utf8"));
+  }
+  const first = rig(solving());
+  const short = join(first.dir, "short.json");
+  await main(["--k", "1", "--out", short], first.io);
+  const second = rig(solving());
+  assert.equal(await main(["--k", "3", "--baseline", short], second.io), 2);
+});

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -17,18 +17,20 @@ export function monthlyTrials(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 export function budgetFile(env: NodeJS.ProcessEnv = process.env): string {
-  const state = env.XDG_STATE_HOME ?? join(homedir(), ".local/state");
+  const configured = env.XDG_STATE_HOME ?? "";
+  const state = configured === "" ? join(homedir(), ".local/state") : configured;
   return join(state, "agent-orchestration/evals/budget.json");
 }
 
 function used(path: string, month: string): number {
+  if (!existsSync(path)) return 0;
   try {
     const stored: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return record(stored) && stored.month === month && Number.isSafeInteger(stored.used)
-      ? (stored.used as number)
-      : 0;
+    if (!record(stored) || typeof stored.month !== "string" || !Number.isSafeInteger(stored.used))
+      throw new Error("shape");
+    return stored.month === month ? (stored.used as number) : 0;
   } catch {
-    return 0;
+    throw new Error(`action: ${path} is not a trial budget file; fix or delete it`);
   }
 }
 

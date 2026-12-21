@@ -47,7 +47,10 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         output += chunk;
       });
       child.stdin.on("error", () => undefined);
-      child.once("error", reject);
+      child.once("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
       child.once("close", () => {
         clearTimeout(timer);
         try {

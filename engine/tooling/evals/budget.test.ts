@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { budgetFile, monthlyTrials, reserve } from "./budget.ts";
@@ -32,4 +32,22 @@ await test("reservations accumulate within a UTC month, reset in the next and st
 
 await test("a cap of zero disables the evals", () => {
   assert.throws(() => reserve(scratch(), 1, 0), action);
+});
+
+await test("an empty XDG_STATE_HOME falls back to the home state directory", () => {
+  assert.ok(
+    budgetFile({ XDG_STATE_HOME: "" }).endsWith(
+      "/.local/state/agent-orchestration/evals/budget.json",
+    ),
+  );
+  assert.ok(budgetFile({ XDG_STATE_HOME: "" }).startsWith("/"));
+});
+
+await test("a corrupt budget file stops the run instead of resetting the count", () => {
+  const path = scratch();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "{trunc");
+  assert.throws(() => reserve(path, 1, 10), action);
+  writeFileSync(path, JSON.stringify({ month: "2026-12" }));
+  assert.throws(() => reserve(path, 1, 10), action);
 });
