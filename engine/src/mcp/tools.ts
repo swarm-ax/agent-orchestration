@@ -154,7 +154,8 @@ async function batch(args: unknown, deps: ToolDeps): Promise<ToolResult> {
     return failure(`action: pass ops as 1 to ${batchLimit} operations`, "batch");
   const keepGoing = record(args) && args.continue_on_hold === true;
   const results: Record<string, unknown>[] = [];
-  let status = 0;
+  let hold = 0;
+  let failed = false;
   for (const item of items) {
     const tool = record(item) ? toolNames.find((name) => name === item.tool) : undefined;
     const { tool: _tool, ...rest } = record(item) ? item : {};
@@ -164,10 +165,12 @@ async function batch(args: unknown, deps: ToolDeps): Promise<ToolResult> {
     results.push(result.structuredContent);
     const code = result.structuredContent.status;
     if (typeof code === "number" && code !== 0) {
-      status = Math.max(status, code);
-      if (!keepGoing) break;
+      failed ||= code === 1;
+      hold = Math.max(hold, code);
+      if (failed || !keepGoing) break;
     }
   }
+  const status = failed ? 1 : hold;
   return {
     content: [{ type: "text", text: `${results.length} of ${items.length} operations ran` }],
     structuredContent: { op: "batch", status, results },

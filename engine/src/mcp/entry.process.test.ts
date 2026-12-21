@@ -95,8 +95,9 @@ await test("an invalid setting stops startup with the next action", () => {
 
 await test("a call past the timeout fails with the next action and the server keeps answering", () => {
   const fake = mkdtempSync(join(tmpdir(), "mcp-slow-"));
+  const started = Date.now();
   try {
-    writeFileSync(join(fake, "python3"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+    writeFileSync(join(fake, "python3"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
     const { results, status } = session(
       [call(1, "orch_query", { op: "policy" }), { jsonrpc: "2.0", id: 2, method: "ping" }],
       { AO_MCP_CALL_TIMEOUT_MS: "1000", PATH: `${fake}:${process.env.PATH ?? ""}` },
@@ -109,6 +110,7 @@ await test("a call past the timeout fails with the next action and the server ke
       ),
     );
     assert.deepEqual(results.get(2), {});
+    assert.ok(Date.now() - started < 10_000);
   } finally {
     rmSync(fake, { recursive: true, force: true });
   }

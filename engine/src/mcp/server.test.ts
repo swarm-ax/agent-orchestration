@@ -229,6 +229,22 @@ await test("orch_batch runs in order and stops at the first hold", async () => {
   assert.equal((await tool("orch_batch", { ops: [{ tool: "x", op: "y" }] })).structured.status, 1);
 });
 
+await test("orch_batch keeps an error visible and never continues past one", async () => {
+  const { tool, requests, replies } = harness();
+  const ops = [
+    { tool: "orch_query", op: "check" },
+    { tool: "orch_query", op: "probe" },
+    { tool: "orch_step", op: "select" },
+  ];
+  replies.push(ok(1, "action: fix input\n"), ok(3, "hold"), ok(0, "c"));
+  const failed = await tool("orch_batch", { ops, continue_on_hold: true });
+  assert.deepEqual([failed.structured.status, failed.reply.isError, requests.length], [1, true, 1]);
+  replies.length = 0;
+  replies.push(ok(3, "hold"), ok(1, "action: fix input\n"), ok(0, "c"));
+  const mixed = await tool("orch_batch", { ops, continue_on_hold: true });
+  assert.deepEqual([mixed.structured.status, mixed.reply.isError, requests.length], [1, true, 3]);
+});
+
 await test("AO_MCP=0 serves no tools and every call says how to use the CLI", async () => {
   const { result, tool, requests } = harness({ enabled: false });
   assert.deepEqual((await result("tools/list")).tools, []);

@@ -23,6 +23,8 @@ Calls run `bridge.py` in an isolated Python child, so results match the CLI. Rep
 
 An invalid value stops startup with an `action:` line.
 
+A call past the timeout is answered at the deadline and its Python child is killed. Processes that child started (`git`, `gh`) are not tracked and finish on their own, so a timed-out write may still complete: check history before retrying with the same key.
+
 ## Adding an operation
 
 Add one row to `rows` in `ops.ts`: `tool command rpc positional flags required fixed`. A flag is `param` (sent as `--param=value`, underscores become hyphens) or `param:--flag`. Columns that do not apply are `-`. `query` rows must be on the dispatcher's read-only list; everything else uses `mutate`.
