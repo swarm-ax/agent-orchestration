@@ -17,6 +17,16 @@
 
 `args` are the tokens after the command and before its first `--flag`; the value of a spaced flag is never an argument, so a positional written after a flag (`item --state=hecho queue.md`) is not compared: write positionals first, as the skill's examples do. A leading `--harness NAME` is skipped. A flag entry is `--name` (present with any value) or `--name=value` (that value, attached or as the next token). The `--idempotency-key`, `--assets` and `--now` flags are ignored so CLI and MCP trials compare equal.
 
+## What a scenario does not pin
+
+A scenario pins the shape of a run, not its values (design decision, #1445), because the prompts carry no full fixtures and the CLI accepts several equivalent spellings. A flag entry written `--name` only requires the flag; values are compared only where the entry writes `--name=value`. These gaps are deliberate and the grader inherits them:
+
+- Resource-naming values (`--ref`, `--report`, `--model`, `--current`, `--findings`, `--implementer`) are checked for presence, so a run that targets another PR or model still passes (`land-readiness` for a PR other than the one asked, `select-reviewer` for another implementer).
+- Scenarios without a sandbox plan or report file (`plan-check`, `item-state`, `handback-report`) check the command shape and call budget, not that the file existed or changed; `state` checks cover only the scenarios that have a file fixture.
+- `quota-error-recover` requires a second `exhaust` argument, not its wording, so a capacity message passes as a usage limit.
+
+Closing a gap means adding a fixture and a `state` check or a pinned value to that scenario, one scenario at a time.
+
 ## Check the corpus
 
 ```sh
