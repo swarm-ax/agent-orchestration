@@ -305,3 +305,113 @@ void test("certified_blobs carries over exact matches and fails closed on 1-byte
     undefined,
   );
 });
+
+void test("revert-between-versions keeps max depth within winning lineageId and blocks v3+ monolith (F1)", (t) => {
+  const { store } = openTempStore(t);
+  const baseFiles = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+  recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:1",
+    lineageId: "lin-rev",
+    depth: 0,
+    closedHeadSha: "sha-1",
+    prodFiles: baseFiles,
+    prodLoc: 1200,
+    linkedIssues: ["#7"],
+    nowMs: 1000,
+  });
+  recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:2",
+    lineageId: "lin-rev",
+    depth: 1,
+    closedHeadSha: "sha-2",
+    prodFiles: [...baseFiles, "f.ts"],
+    prodLoc: 1200,
+    linkedIssues: ["#7"],
+    nowMs: 2000,
+  });
+
+  // PR3 reverts to the original 5 files (1.0 Jaccard with PR1, 5/6 with PR2).
+  const inferred = inferLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:3",
+    prodFiles: baseFiles,
+    prodLoc: 1200,
+    linkedIssues: ["#7"],
+  });
+  assert.equal(inferred.lineageId, "lin-rev");
+  assert.equal(inferred.depth, 2);
+  assert.equal(inferred.parent?.prRef, "pr:2");
+  assert.deepEqual(
+    evaluateLineageGuard({
+      depth: inferred.depth,
+      prodLoc: 1200,
+      parentProdLoc: inferred.parent.prodLoc,
+    }),
+    {
+      allow: false,
+      reason: "lineage-split-required",
+      depth: 2,
+      prodLoc: 1200,
+      parentProdLoc: 1200,
+    },
+  );
+});
+
+void test("recordPrLineage keeps updated_at_ms monotonic when given an older nowMs (F2)", (t) => {
+  const { store } = openTempStore(t);
+  recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:9",
+    lineageId: "lin-9",
+    depth: 0,
+    closedHeadSha: "sha-new",
+    prodFiles: ["a.ts"],
+    prodLoc: 100,
+    linkedIssues: [],
+    nowMs: 200,
+  });
+  const afterOlder = recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:9",
+    lineageId: "lin-9",
+    depth: 0,
+    closedHeadSha: "sha-old",
+    prodFiles: ["a.ts"],
+    prodLoc: 100,
+    linkedIssues: [],
+    nowMs: 90,
+  });
+  assert.equal(afterOlder.updatedAtMs, 200);
+  assert.equal(listRecentPrLineage(store, "owner/repo", 100).length, 1);
+});
+
+void test("inferLineage and listRecentPrLineage bound candidate scans with limit (F3)", (t) => {
+  const { store } = openTempStore(t);
+  const paths = Array.from({ length: 50 }, (_, i) => `src/file-${i}.ts`);
+  store.tx((db) => {
+    const stmt = db.prepare(
+      `INSERT INTO pr_lineage(
+        repo, pr_ref, lineage_id, depth, closed_head_sha, prod_files_json,
+        prod_loc, linked_issues_json, created_at_ms, updated_at_ms
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const filesJson = JSON.stringify(paths);
+    for (let i = 0; i < 1000; i++) {
+      stmt.run("owner/repo", `pr:${i}`, `lin-${i}`, 0, `sha-${i}`, filesJson, 100, "[]", i, i);
+    }
+  });
+  assert.equal(listRecentPrLineage(store, "owner/repo", 0, 25).length, 25);
+  assert.equal(listRecentPrLineage(store, "owner/repo", 0).length, 1000);
+  const inferred = inferLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:new",
+    prodFiles: paths,
+    prodLoc: 100,
+    linkedIssues: [],
+    limit: 50,
+  });
+  assert.equal(inferred.depth, 1);
+  assert.equal(inferred.parent?.prRef, "pr:999");
+});

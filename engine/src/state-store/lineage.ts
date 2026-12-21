@@ -3,6 +3,7 @@ import type { SQLOutputValue } from "node:sqlite";
 import {
   assertNonEmptyText,
   assertNonNegativeInt,
+  assertPositiveInt,
   readCount,
   readText,
   type StateReader,
@@ -15,6 +16,7 @@ const SIMPLIFICATION_LOC_RATIO = 0.65;
 const MONOLITH_LOC_THRESHOLD = 600;
 const MONOLITH_RATIO_THRESHOLD = 0.5;
 const MIN_BLOCKED_DEPTH = 2;
+const DEFAULT_LINEAGE_CANDIDATE_LIMIT = 200;
 
 export type PrLineageEntry = {
   readonly repo: string;
@@ -48,6 +50,7 @@ export type InferLineageInput = {
   readonly prodLoc: number;
   readonly linkedIssues: readonly string[];
   readonly sinceMs?: number;
+  readonly limit?: number;
 };
 
 export type LineageInference = {
@@ -190,7 +193,7 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
         prod_files_json = excluded.prod_files_json,
         prod_loc = excluded.prod_loc,
         linked_issues_json = excluded.linked_issues_json,
-        updated_at_ms = excluded.updated_at_ms
+        updated_at_ms = MAX(pr_lineage.updated_at_ms, excluded.updated_at_ms)
     `).run(
       repo,
       prRef,
@@ -215,16 +218,25 @@ export function listRecentPrLineage(
   store: StateReader,
   repo: string,
   sinceMs: number,
+  limit?: number,
 ): PrLineageEntry[] {
   assertNonEmptyText(repo, "repo");
   assertNonNegativeInt(sinceMs, "sinceMs");
+  if (limit !== undefined) assertPositiveInt(limit, "limit");
   return store.read((db) =>
-    db
-      .prepare(
-        "SELECT * FROM pr_lineage WHERE repo = ? AND updated_at_ms >= ? ORDER BY updated_at_ms DESC, depth DESC, pr_ref ASC",
-      )
-      .all(repo, sinceMs)
-      .map(toPrLineageEntry),
+    limit === undefined
+      ? db
+          .prepare(
+            "SELECT * FROM pr_lineage WHERE repo = ? AND updated_at_ms >= ? ORDER BY updated_at_ms DESC, depth DESC, pr_ref ASC",
+          )
+          .all(repo, sinceMs)
+          .map(toPrLineageEntry)
+      : db
+          .prepare(
+            "SELECT * FROM pr_lineage WHERE repo = ? AND updated_at_ms >= ? ORDER BY updated_at_ms DESC, depth DESC, pr_ref ASC LIMIT ?",
+          )
+          .all(repo, sinceMs, limit)
+          .map(toPrLineageEntry),
   );
 }
 
@@ -245,27 +257,29 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
   const linkedIssues = normalizeStringList(input.linkedIssues, "linkedIssues");
   const sinceMs = assertNonNegativeInt(input.sinceMs ?? 0, "sinceMs");
+  const limit = assertPositiveInt(input.limit ?? DEFAULT_LINEAGE_CANDIDATE_LIMIT, "limit");
 
-  const candidates = listRecentPrLineage(store, repo, sinceMs).filter(
+  const candidates = listRecentPrLineage(store, repo, sinceMs, limit).filter(
     (entry) => entry.prRef !== prRef,
   );
-  let best:
-    | {
-        readonly entry: PrLineageEntry;
-        readonly similarity: number;
-        readonly sharedIssues: readonly string[];
-      }
-    | undefined;
+  type Match = {
+    readonly entry: PrLineageEntry;
+    readonly similarity: number;
+    readonly sharedIssues: readonly string[];
+  };
+  const matches: Match[] = [];
+  let best: Match | undefined;
 
   for (const entry of candidates) {
     const similarity = jaccardSimilarity(prodFiles, entry.prodFiles);
     const sharedIssues = findSharedIssues(linkedIssues, entry.linkedIssues);
-    const matches =
+    if (
       similarity >= JACCARD_MATCH_THRESHOLD ||
-      (sharedIssues.length > 0 && similarity >= ISSUE_JACCARD_MATCH_THRESHOLD);
-    if (!matches) continue;
-    if (best === undefined || similarity > best.similarity) {
-      best = { entry, similarity, sharedIssues };
+      (sharedIssues.length > 0 && similarity >= ISSUE_JACCARD_MATCH_THRESHOLD)
+    ) {
+      const match: Match = { entry, similarity, sharedIssues };
+      matches.push(match);
+      if (best === undefined || similarity > best.similarity) best = match;
     }
   }
 
@@ -279,11 +293,24 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
     };
   }
 
-  const resetBySimplification = prodLoc <= SIMPLIFICATION_LOC_RATIO * best.entry.prodLoc;
+  const winningId = best.entry.lineageId;
+  let parentMatch = best;
+  for (const match of matches) {
+    if (match.entry.lineageId !== winningId) continue;
+    if (
+      match.entry.depth > parentMatch.entry.depth ||
+      (match.entry.depth === parentMatch.entry.depth &&
+        match.entry.prodLoc > parentMatch.entry.prodLoc)
+    ) {
+      parentMatch = match;
+    }
+  }
+
+  const resetBySimplification = prodLoc <= SIMPLIFICATION_LOC_RATIO * parentMatch.entry.prodLoc;
   return {
-    lineageId: best.entry.lineageId,
-    depth: resetBySimplification ? 0 : best.entry.depth + 1,
-    parent: best.entry,
+    lineageId: winningId,
+    depth: resetBySimplification ? 0 : parentMatch.entry.depth + 1,
+    parent: parentMatch.entry,
     similarity: best.similarity,
     sharedIssues: best.sharedIssues,
     resetBySimplification,
