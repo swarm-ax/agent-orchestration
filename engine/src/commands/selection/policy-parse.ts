@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -54,8 +54,15 @@ function parseFields(text: string): Map<string, string> {
 }
 
 function read(path: string, strict: boolean): string | undefined {
-  const info = statSync(path, { throwIfNoEntry: false });
-  if (info === undefined) return undefined;
+  let info;
+  try {
+    info = statSync(path);
+  } catch (error) {
+    // Only a truly absent path is "no policy"; dangling links and ENOTDIR are Python read errors.
+    const absent = (error as NodeJS.ErrnoException).code === "ENOENT";
+    if (absent && lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+    return deferNow("unreadable policy file");
+  }
   if (!info.isFile() || (info.mode & 0o444) === 0) deferNow("unreadable policy file");
   try {
     return new TextDecoder("utf-8", { fatal: strict }).decode(readFileSync(path));

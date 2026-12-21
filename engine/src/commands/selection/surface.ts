@@ -24,7 +24,7 @@ const DEFAULTS = {
   min_children: 4,
   min_hours: 4,
 };
-const hours = pythonRegex(String.raw`^[0-9]+(\.[0-9]+)?$`);
+const hours = pythonRegex(String.raw`^-?[0-9]+(\.[0-9]+)?$`);
 
 /** Policy `Surface` wins over a valid assets value, which wins over the default. */
 function option(
@@ -49,12 +49,14 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       ["--phases", "--children", "--expected-hours", "--assets"],
       ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
     );
-    const phases = wholeNumber(flagText(flags, "--phases", "0"));
-    const children = wholeNumber(flagText(flags, "--children", "0"));
-    const expected = flagText(flags, "--expected-hours", "0");
-    if (phases < 0 || children < 0 || expected.startsWith("-"))
-      return handled(1, [action("pass non-negative counts and finite expected hours")]);
+    // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
+    const given = (name: string) => String(flags.get(name) ?? "0");
+    const phases = wholeNumber(given("--phases"));
+    const children = wholeNumber(given("--children"));
+    const expected = given("--expected-hours");
     if (!hours.test(expected)) deferNow("expected hours need Python float parsing");
+    if (phases < 0 || children < 0 || Number(expected) < 0)
+      return handled(1, [action("pass non-negative counts and finite expected hours")]);
     const assets = resolve(env.cwd, flagText(flags, "--assets", env.assetsPath));
     const prefs = readPreferences(assets);
     const policy = loadPolicy(checkoutRoot(env.cwd), true);

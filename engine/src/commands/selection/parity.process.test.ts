@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -34,6 +34,8 @@ type Case = {
   assets?: string;
   /** Extra files next to assets.yaml. */
   home?: Record<string, string>;
+  /** Symbolic links below the working directory: path -> target. */
+  links?: Record<string, string>;
   defers?: boolean;
 };
 
@@ -195,6 +197,21 @@ const cases: Case[] = [
     defers: true,
   }),
   surface("nan hours", ["--expected-hours", "nan"], { defers: true }),
+  surface("negative zero hours", ["--expected-hours", "-0"]),
+  surface("negative one hour", ["--expected-hours", "-1"]),
+  surface("negative fractional hours", ["--expected-hours=-0.5"]),
+  surface("minus-word hours", ["--expected-hours", "-abc"], { defers: true }),
+  surface("minus-nan hours", ["--expected-hours", "-nan"], { defers: true }),
+  surface("minus-inf hours", ["--expected-hours", "-inf"], { defers: true }),
+  surface("empty phases", ["--phases="], { defers: true }),
+  surface("empty children", ["--children="], { defers: true }),
+  surface("empty expected hours", ["--expected-hours="], { defers: true }),
+  surface("dangling policy link", ["--phases", "3", "--approved"], {
+    links: { ".agents/orchestration.md": "missing.md" },
+    defers: true,
+  }),
+  surface("dangling AGENTS.md link", [], { links: { "AGENTS.md": "missing.md" }, defers: true }),
+  surface("agents path is a file", [], { files: { ".agents": "not a directory\n" }, defers: true }),
 
   policyCase("missing", undefined),
   policyCase("empty agents directory", { ".agents/README.md": "x\n" }),
@@ -234,6 +251,22 @@ const cases: Case[] = [
     "subdirectory falls back to checkout root",
     { ...policy("- Implement: root"), "pkg/file.txt": "x\n" },
     { args: ["--repo", "pkg"] },
+  ),
+  policyCase("dangling policy link", undefined, {
+    links: { ".agents/orchestration.md": "missing.md" },
+    defers: true,
+  }),
+  policyCase("dangling AGENTS.md link", undefined, {
+    links: { "AGENTS.md": "missing.md" },
+    defers: true,
+  }),
+  policyCase("agents path is a file", { ".agents": "not a directory\n" }, { defers: true }),
+  policyCase(
+    "policy symlink to a file",
+    { "real.md": "- Implement: a\n" },
+    {
+      links: { ".agents/orchestration.md": "../real.md" },
+    },
   ),
   policyCase("agents file without a section", { "AGENTS.md": "# A\n\nplain\n" }),
   // Everything below is deferred: the oracle prints diagnostics or needs machinery the port lacks.
@@ -314,8 +347,10 @@ for (const spec of cases) {
       lay(work, spec.files ?? {});
       if (spec.name.includes("subdirectory"))
         assert.equal(spawnSync("git", ["init", "-q"], { cwd: work }).status, 0);
-      if (spec.name.includes("outside repo") || spec.name.includes("dangling"))
-        spawnSync("ln", ["-s", "../outside.md", join(work, "link")]);
+      for (const [path, target] of Object.entries(spec.links ?? {})) {
+        mkdirSync(dirname(join(work, path)), { recursive: true });
+        symlinkSync(target, join(work, path));
+      }
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may rewrite files such as a gate index.
       const actual = run(spec, work, assets);
