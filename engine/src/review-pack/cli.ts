@@ -10,24 +10,19 @@ import { buildReviewPack, type PackInput, type ReviewPack } from "./pack.ts";
 import { runReviewSieve, type SieveInput, type SieveResult } from "./sieve.ts";
 
 const many = { type: "string", multiple: true } as const;
-const one = { type: "string" } as const;
 
-/** `parseArgs` options that review-pack adds to its base flags. */
+/** `parseArgs` options that review-pack adds; scalar flags too, so a repeat is rejected, not dropped. */
 export const reviewPackFlags = {
   "generated-globs": many,
   "parity-pairs": many,
   "concurrency-layers": many,
-  "state-db": one,
-  repo: one,
-  pr: one,
+  "state-db": many,
+  repo: many,
+  pr: many,
   "linked-issue": many,
 } as const;
 
-type FlagValues = {
-  readonly [
-    Flag in keyof typeof reviewPackFlags
-  ]?: (typeof reviewPackFlags)[Flag] extends typeof many ? string[] : string;
-};
+type FlagValues = { readonly [Flag in keyof typeof reviewPackFlags]?: string[] };
 type SieveFlags = Pick<SieveInput, "generatedGlobs" | "parityPairs" | "concurrencyLayers">;
 type ReviewPackFlags = { sieve: SieveFlags; lineage?: LineageRequest };
 type RunOptions = {
@@ -108,8 +103,15 @@ function concurrencyLayers(values: readonly string[]): Record<string, string[]> 
   return Object.fromEntries(layers);
 }
 
+function once(values: FlagValues, flag: "repo" | "pr" | "state-db"): string | undefined {
+  const given = values[flag];
+  if (given !== undefined && given.length > 1) throw new Error(`--${flag} takes one value`);
+  return given?.[0];
+}
+
 function lineageRequest(values: FlagValues): { lineage?: LineageRequest } {
-  const { repo, pr, "state-db": stateDb, "linked-issue": issues } = values;
+  const [repo, pr, stateDb] = [once(values, "repo"), once(values, "pr"), once(values, "state-db")];
+  const issues = values["linked-issue"];
   if ([repo, pr, stateDb, issues].every((value) => value === undefined)) return {};
   if (repo === undefined || pr === undefined)
     throw new Error("Pass --repo and --pr together to read PR lineage");
