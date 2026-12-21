@@ -617,3 +617,74 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
             seed(("r1", "r-equiv", "r2"))
             out = self.land(risk="high", rc=3)
             self.assertIn("reconcile conflicting scope author receipts for the current range", out)
+
+    def test_land_check_ignores_disqualified_same_family_retry_past_equivalent(self):
+        options = json.dumps({"cross_family_high_risk": "strict"})
+        self.configure_target(f"- Repo-name: example\n- Review-options: {options}\n")
+        self.scope()
+        h1 = self.head
+        (self.checkout / "feature.txt").write_text("step two\n")
+        self.git("add", "feature.txt")
+        self.git("commit", "-qm", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        self.git("checkout", "-q", "--detach", h1)
+        self.git("commit", "--amend", "-qm", "equivalent step one")
+        e1 = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(e1, h1)
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        self.git("checkout", "-q", "--detach", h2)
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        base_ledger = self.ledger.read_text()
+        base_rows = [json.loads(line) for line in base_ledger.splitlines()]
+        e1_source = next(row for row in base_rows if row.get("event") == "implementation" and row.get("head") == e1)
+        e1_conflict = {**e1_source, "repo": "former-example", "provider": "pool-b",
+                       "model": "engine-b", "family": "b"}
+        assets = self.root / "pools.yaml"
+        assets.write_text("preferences: {review: {max_rounds: 12}, ledger: {repo_aliases: {former-example: example}}}\n",
+                          encoding="utf-8")
+        available = ("--available", "pool-a:engine-a@high,pool-a:engine-z@high,pool-b:engine-b@high")
+        self.range = ["--base", self.base, "--head", h2]
+
+        def seed(steps, *, conflict=True):
+            content = base_ledger + (json.dumps(e1_conflict) + "\n" if conflict else "")
+            self.ledger.write_text(content, encoding="utf-8")
+            for step in steps:
+                if step == "r1":
+                    self.record("r1", h1, result="clean")
+                elif step == "r2":
+                    self.record("r2", h2, "--delta-from", h1, result="clean")
+                elif step == "r-equiv":
+                    self.record("r-equiv", e1, result="clean")
+                elif step == "r2-same-family":
+                    self.record("r2-same-family", h2, "--delta-from", h1,
+                                result="clean", reviewer="pool-a:engine-z@high")
+                elif step == "r2-cross-family":
+                    self.record("r2-cross-family", h2, "--delta-from", h1, result="clean")
+
+        with self.subTest(case="same-family-retry-leaves-cutoff"):
+            seed(("r1", "r2", "r-equiv", "r2-same-family"))
+            out = self.cli(
+                "land-check", "--repo", str(self.checkout), "--ref", self.ref,
+                "--base", self.base, "--head", h2, "--risk", "high", *available,
+            )
+            self.assertIn("action: land now", out)
+            self.assertIn("review receipt: cross-family; run r2;", out)
+
+        with self.subTest(case="admissible-cross-family-retry-still-holds"):
+            seed(("r1", "r2", "r-equiv", "r2-cross-family"))
+            out = self.cli(
+                "land-check", "--repo", str(self.checkout), "--ref", self.ref,
+                "--base", self.base, "--head", h2, "--risk", "high", *available, rc=3,
+            )
+            self.assertIn("reconcile conflicting scope author receipts for the current range", out)
+
+        with self.subTest(case="only-same-family-retry-rejected"):
+            seed(("r1", "r-equiv", "r2-same-family"), conflict=False)
+            out = self.cli(
+                "land-check", "--repo", str(self.checkout), "--ref", self.ref,
+                "--base", self.base, "--head", h2, "--risk", "high", *available, rc=3,
+            )
+            self.assertIn("another family", out)

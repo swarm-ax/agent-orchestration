@@ -112,6 +112,14 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
     """Return qualified delta links and resolved-chain fixes for target ranges."""
     if not qualifying or not any(row.get("delta_from") for _, row in earlier if row.get("dirty") is False):
         return set(), set()
+    qualified_cache = {}
+
+    def is_qualified(row):
+        key = id(row)
+        if key not in qualified_cache:
+            qualified_cache[key] = bool(qualify_fix(row, [row], verified_fixes={key}))
+        return qualified_cache[key]
+
     relevant = {}
     for n, fix in qualifying:
         if fix.get("dirty") is not False:
@@ -119,7 +127,10 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
         examined = fix.get("base"), fix.get("head")
         if not all(isinstance(sha, str) and sha for sha in examined):
             continue
-        if fix.get("delta_from"):
+        delta = fix.get("delta_from")
+        if delta and (fix.get("_implementer_run") or "unexecuted" in fix or not is_qualified(fix)):
+            continue
+        if delta:
             relevant[examined] = max(relevant.get(examined, -1), n + 1)
         if fix.get("scope") in ("merge-resolution", "range-diff"):
             old = fix.get("old_base"), fix.get("old_head")
@@ -142,6 +153,8 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
         if not ((cutoff is not None and n < cutoff)
                 or any(n < target_cutoff and observation.preserves(examined, target)
                        for target, target_cutoff in relevant.items() if target != examined)):
+            continue
+        if delta and not is_qualified(row):
             continue
         if is_range_diff:
             old = row.get("old_base"), row.get("old_head")
@@ -178,7 +191,7 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
                 if (predecessor not in covered_ranges
                         and not any(observation.preserves(seen, predecessor) for seen in covered_ranges)):
                     continue
-                if not qualify_fix(row, [row], verified_fixes={id(row)}):
+                if not is_qualified(row):
                     continue
                 qualified_links.add(id(row))
                 if n < relevant.get(examined, -1) and rounds._resolution_source_ready(core, row, n, options):
