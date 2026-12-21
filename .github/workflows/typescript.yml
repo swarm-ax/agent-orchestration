@@ -75,6 +75,7 @@ jobs:
             '.swarmready/' \
             '.nvmrc' \
             'engine/' \
+            'evals/' \
             'tools/added-comments/' \
             'scripts/worktree-setup.sh' \
             'tools/validation_key.py' \

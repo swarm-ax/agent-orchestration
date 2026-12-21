@@ -38,4 +38,4 @@ The process test fails when a scenario names a command or flag that the real CLI
 
 ## Monthly cap
 
-`AO_EVALS_MONTHLY_TRIALS` (default `600`, `0` disables) caps the agent trials the scenario evals may start per UTC month. Each trial also counts under normal quota rules. It is an environment setting, like the fleet observer's, because `assets.yaml` preference keys are registered and read by the Python scripts and this tooling does not touch them.
+`AO_EVALS_MONTHLY_TRIALS` (default `600`, `0` disables) is the cap the scenario runner will apply to the agent trials it starts (the runner lands in the next PRs; nothing reads the variable yet). It caps the trials the scenario evals may start per UTC month. Each trial also counts under normal quota rules. It is an environment setting, like the fleet observer's, because `assets.yaml` preference keys are registered and read by the Python scripts and this tooling does not touch them.

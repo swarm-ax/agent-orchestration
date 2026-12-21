@@ -54,3 +54,17 @@ await test("a malformed or duplicated corpus is refused with the offending scena
   assert.throws(() => loadScenarios(write([good, good])), mentions("unique"));
   assert.equal(loadScenarios(write([good])).length, 1);
 });
+
+await test("a flag without dashes and an unreachable call budget are refused", () => {
+  const write = (patch: object) => {
+    const [first] = loadScenarios();
+    const dir = mkdtempSync(join(tmpdir(), "scenarios-"));
+    const path = join(dir, "scenarios.json");
+    writeFileSync(path, JSON.stringify([{ ...first, ...patch }]));
+    return path;
+  };
+  const ran = [{ command: "board" }, { command: "board" }];
+  assert.throws(() => loadScenarios(write({ ran: [{ command: "board", flags: ["typo"] }] })));
+  assert.throws(() => loadScenarios(write({ ran, max_calls: 1 })), /required steps/u);
+  assert.ok(loadScenarios(write({ ran, max_calls: 2 })).length === 1);
+});

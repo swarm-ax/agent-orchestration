@@ -27,11 +27,13 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string");
 }
 
+const isFlag = (flag: string): boolean => flag.startsWith("--") && flag.length > 2;
+
 function matcher(value: unknown, where: string): Matcher {
   if (!record(value) || typeof value.command !== "string" || value.command === "")
     throw new Error(`${where}: pass a command`);
-  if (value.flags !== undefined && !strings(value.flags))
-    throw new Error(`${where}: flags must be strings`);
+  if (value.flags !== undefined && !(strings(value.flags) && value.flags.every(isFlag)))
+    throw new Error(`${where}: flags must be --name or --name=value`);
   if (value.args !== undefined && !strings(value.args))
     throw new Error(`${where}: args must be strings`);
   if (value.min_args !== undefined && !Number.isSafeInteger(value.min_args))
@@ -74,6 +76,8 @@ function scenario(value: unknown, index: number): Scenario {
   if (!Number.isSafeInteger(value.max_calls) || (value.max_calls as number) < 1)
     throw new Error(`${where}: max_calls must be a positive integer`);
   for (const item of value.ran) matcher(item, `${where} ran`);
+  if ((value.max_calls as number) < value.ran.length)
+    throw new Error(`${where}: max_calls is below the ${value.ran.length} required steps`);
   lists(value, where);
   return value as unknown as Scenario;
 }

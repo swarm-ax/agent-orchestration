@@ -9,6 +9,23 @@ const repository = fileURLToPath(new URL("../../..", import.meta.url));
 const orch = `${repository}/skills/agent-orchestration/scripts/orch.py`;
 const external = new Set(["gh"]);
 
+// Option lines of argparse help start with the option names, `-h, --help` or `--ref REF, --alias`;
+// a name that only appears inside another option's description does not count.
+function optionNames(text: string): Set<string> {
+  const names = new Set<string>();
+  // The usage block lists options that the option table does not (`[--event select|...]`).
+  const usage = text.split("\n\n")[0] ?? "";
+  for (const word of usage.split(/[\s[\]|(){},]+/u))
+    if (word.startsWith("--")) names.add(word.split("=")[0] ?? word);
+  for (const line of text.split("\n")) {
+    const trimmed = line.trimStart();
+    if (!trimmed.startsWith("-")) continue;
+    for (const piece of (trimmed.split("  ")[0] ?? "").split(", "))
+      names.add(piece.split(" ")[0]?.split("=")[0] ?? "");
+  }
+  return names;
+}
+
 await test("every command and flag a scenario expects exists in the real CLI help", () => {
   const help = new Map<string, string>();
   for (const item of loadScenarios()) {
@@ -28,13 +45,8 @@ await test("every command and flag a scenario expects exists in the real CLI hel
       }
       for (const flag of matcher.flags ?? []) {
         const name = flag.split("=")[0] ?? flag;
-        const text = help.get(matcher.command) ?? "";
-        const starts = [" ", "[", "|", "(", ","];
-        const ends = [" ", "=", ",", "\n", "[", "]", "|", ")"];
-        assert.ok(
-          starts.some((start) => ends.some((end) => text.includes(`${start}${name}${end}`))),
-          `${item.id}: ${matcher.command} has no ${name}`,
-        );
+        const names = optionNames(help.get(matcher.command) ?? "");
+        assert.ok(names.has(name), `${item.id}: ${matcher.command} has no ${name}`);
       }
     }
   }
