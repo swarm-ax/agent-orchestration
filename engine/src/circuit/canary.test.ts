@@ -212,6 +212,105 @@ void test("unreadable persisted circuit state fails open", (t) => {
   assert.equal(selectPool(createSqliteCircuitStore(state), "p", T0, ON).decision, "allow");
 });
 
+function persist(t: TestContext, rows: Record<string, string>): CircuitStore {
+  const root = mkdtempSync(join(tmpdir(), "circuit-canary-"));
+  const state = openStateStore(join(root, "state.sqlite"));
+  t.after(() => {
+    state.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const [pool, json] of Object.entries(rows))
+    state.tx((db) =>
+      db
+        .prepare(
+          "INSERT INTO provider_runtime_state(provider_key, state_json, updated_at_ms) VALUES (?, ?, 0)",
+        )
+        .run(`circuit:${pool}`, json),
+    );
+  return createSqliteCircuitStore(state);
+}
+
+void test("corrupt persisted circuit rows recover to CLOSED instead of wedging or throwing", (t) => {
+  const ticket = { ticketId: "t1", pool: "p", issuedAtMs: 0, expiresAtMs: T0 + 60_000 };
+  const row = (patch: object) =>
+    JSON.stringify({ phase: "HALF_OPEN", cooldownUntilMs: 0, failures: 0, ticket, ...patch });
+  const bad: Record<string, string> = {
+    "missing-ticket-id": row({ ticket: { ...ticket, ticketId: undefined } }),
+    "empty-ticket-id": row({ ticket: { ...ticket, ticketId: "" } }),
+    "non-numeric-expiry": row({ ticket: { ...ticket, expiresAtMs: "never" } }),
+    "expiry-before-issue": row({ ticket: { ...ticket, expiresAtMs: -1 } }),
+    "other-pool": row({ ticket: { ...ticket, pool: "elsewhere" } }),
+    "half-open-without-ticket": row({ ticket: null }),
+    "open-with-ticket": row({ phase: "OPEN" }),
+    "negative-failures": row({ phase: "OPEN", ticket: null, failures: -1 }),
+    "negative-cooldown": row({ phase: "OPEN", ticket: null, cooldownUntilMs: -5 }),
+    "fractional-failures": row({ phase: "OPEN", ticket: null, failures: 0.5 }),
+    "unknown-phase": row({ phase: "AJAR", ticket: null }),
+    "not-an-object": "42",
+  };
+  const store = persist(
+    t,
+    Object.fromEntries(
+      Object.entries(bad).map(([name, json]) => [
+        name,
+        json.replaceAll('"p"', JSON.stringify(name)),
+      ]),
+    ),
+  );
+  for (const name of Object.keys(bad)) {
+    assert.equal(selectPool(store, name, T0, ON).decision, "allow", name);
+    tripCircuit(store, name, T0, T0);
+    const election = canaryOf(store, name, T0);
+    const done = {
+      pool: name,
+      ticketId: election.ticketId,
+      outcome: "quota",
+      nowMs: T0,
+      nextCooldownMs: 1000,
+    } as const;
+    assert.equal(completeCanary(store, done, ON).accepted, true, name);
+  }
+});
+
+void test("boundary inputs are rejected before any state is mutated", (t) => {
+  for (const store of [createMemoryCircuitStore(), sqliteStore(t)]) {
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5]) {
+      assert.throws(() => tripCircuit(store, "p", bad, T0), RangeError);
+      assert.throws(() => closeCircuit(store, "p", bad), RangeError);
+      assert.throws(() => selectPool(store, "p", bad, ON), RangeError);
+    }
+    assert.throws(() => tripCircuit(store, "p", T0, Number.NaN), RangeError);
+    assert.deepEqual(peek(store, "p", T0), {
+      phase: "CLOSED",
+      cooldownUntilMs: 0,
+      failures: 0,
+      ticket: null,
+    });
+    tripCircuit(store, "p", T0, T0);
+    for (const ticketTtlMs of [0, -100, Number.NaN, Number.POSITIVE_INFINITY])
+      assert.throws(() => selectPool(store, "p", T0, { ...ON, ticketTtlMs }), RangeError);
+    assert.equal(
+      selectPool(store, "p", T0, { ...OFF, ticketTtlMs: 0 }).decision,
+      "allow",
+      "off never reads the ttl",
+    );
+    assert.equal(peek(store, "p", T0).phase, "OPEN", "rejected selects minted nothing");
+    const ticket = canaryOf(store, "p", T0);
+    const before = peek(store, "p", T0);
+    for (const maxCooldownMs of [-100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const input = {
+        pool: "p",
+        ticketId: ticket.ticketId,
+        outcome: "quota",
+        nowMs: T0,
+        nextCooldownMs: 1000,
+      } as const;
+      assert.throws(() => completeCanary(store, input, { maxCooldownMs }), RangeError);
+      assert.deepEqual(peek(store, "p", T0), before);
+    }
+  }
+});
+
 type Op =
   | { op: "select"; dt: number }
   | { op: "trip"; dt: number; cool: number }

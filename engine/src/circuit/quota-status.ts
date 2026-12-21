@@ -58,6 +58,7 @@ export function parseTime(value: string | null | undefined, off = 0): number | n
   if (m === null) return null;
   const [y = 0, mo = 0, d = 0, h, mi, s] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0));
   const at = offsetOf(m[7], off);
+  if ((m[4] === undefined && m[7] !== undefined) || Math.abs(at) >= 1440) return null;
   return m[4] === undefined ? wall(at, y, mo, d) : wall(at, y, mo, d, h, mi, s);
 }
 
@@ -68,7 +69,7 @@ export function parseRelativeReset(message: string, nowMs: number): number | nul
     total += Number(m[1]) * (SCALE[(m[2] ?? "s").charAt(0).toLowerCase()] ?? 0);
     rest = rest.slice(m.index + m[0].length);
   }
-  return total > 0 ? nowMs + total : null;
+  return total > 0 && nowMs + total <= 8e15 ? nowMs + total : null;
 }
 
 function namedReset(message: string, nowMs: number, off: number): number | null {
@@ -172,7 +173,11 @@ export function scopeState(scope: Scope, nowMs: number, off = 0): ScopeState {
 type Status = ScopeState & { circuit: string; retryAfterMs: number };
 
 export function statusView(scope: Scope, circuit: PoolCircuit, nowMs: number, off = 0): Status {
-  const retryAfterMs = Math.max(0, circuit.cooldownUntilMs - nowMs);
+  const ticket = circuit.phase === "HALF_OPEN" ? circuit.ticket : null;
+  const retryAfterMs = Math.max(
+    0,
+    Math.max(circuit.cooldownUntilMs, ticket?.expiresAtMs ?? 0) - nowMs,
+  );
   return { ...scopeState(scope, nowMs, off), circuit: circuit.phase, retryAfterMs };
 }
 
@@ -200,17 +205,13 @@ export function keepErrorExhaustion(prev: Scope, probed: Reading, nowMs: number,
 export const PACE_MIN_USED = 25;
 
 const WINDOW_LABEL = pythonRegex(String.raw`^([1-9][0-9]{0,5})([mhdw])\Z`);
-const ALIAS: Record<string, string> = {
-  weekly: "7d",
-  seven_day: "7d",
-  five_hour: "5h",
-  session: "5h",
-  daily: "1d",
-};
+const ALIAS = new Map(
+  Object.entries({ weekly: "7d", seven_day: "7d", five_hour: "5h", session: "5h", daily: "1d" }),
+);
 
 export function windowSeconds(label: string): number | null {
   const key = label.trim().toLowerCase();
-  const m = WINDOW_LABEL.exec(ALIAS[key] ?? key);
+  const m = WINDOW_LABEL.exec(ALIAS.get(key) ?? key);
   return m === null
     ? null
     : Number(m[1]) * ({ m: 60, h: 3600, d: 86_400, w: 604_800 }[m[2] ?? "m"] ?? 0);

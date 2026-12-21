@@ -175,6 +175,33 @@ void test("statusView combines quota recovery with the circuit cooldown", () => 
   });
 });
 
+void test("statusView reports the live canary deadline while HALF_OPEN", () => {
+  const ticket = { ticketId: "t", pool: "p", issuedAtMs: NOW, expiresAtMs: NOW + 9000 };
+  const half = { phase: "HALF_OPEN" as const, cooldownUntilMs: NOW - 1, failures: 0, ticket };
+  assert.equal(statusView({}, half, NOW).retryAfterMs, 9000);
+  assert.equal(statusView({}, half, NOW + 9000).retryAfterMs, 0);
+  assert.equal(
+    statusView({}, { ...half, cooldownUntilMs: NOW + 20_000 }, NOW).retryAfterMs,
+    20_000,
+  );
+});
+
+void test("hostile messages and labels cannot overflow or reach the prototype", () => {
+  assert.equal(parseReset("resets in 999999999999999999 days", NOW), null);
+  assert.equal(
+    exhaustPayload({ message: "resets in 999999999999999999 days", nowMs: NOW, kind: "group" })
+      .untilMs,
+    NOW + HOUR,
+  );
+  assert.equal(parseTime("2026-12-22T08:30:15+25:00"), null);
+  assert.equal(parseTime("2026-12-22T08:30:15-24:00"), null);
+  assert.notEqual(parseTime("2026-12-22T08:30:15+23:59"), null);
+  assert.equal(parseTime("2026-12-21Z"), null);
+  assert.equal(parseTime("2026-12-21+02:00"), null);
+  for (const label of ["toString", "__proto__", "constructor", "hasOwnProperty"])
+    assert.equal(windowSeconds(label), null, label);
+});
+
 void test("probe helpers match _is_error_exhaustion and _keep_error_exhaustion", () => {
   const until = iso(NOW + HOUR);
   const lock: Scope = { status: "exhausted", exhausted_until: until, status_note: "x" };

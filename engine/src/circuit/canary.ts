@@ -36,9 +36,9 @@ export const DEFAULT_MAX_COOLDOWN_MS = 86_400_000;
 const IDLE = { cooldownUntilMs: 0, failures: 0, ticket: null };
 export const CLOSED: PoolCircuit = { phase: "CLOSED", ...IDLE };
 
-function nonNegativeInt(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value < 0)
-    throw new RangeError(`${name} must be a non-negative safe integer`);
+function safeInt(value: number, name: string, min = 0): number {
+  if (!Number.isSafeInteger(value) || value < min)
+    throw new RangeError(`${name} must be a safe integer >= ${min}`);
   return value;
 }
 
@@ -77,7 +77,8 @@ export function selectPool(
   nowMs: number,
   config: CanaryConfig,
 ): SelectDecision {
-  nonNegativeInt(nowMs, "nowMs");
+  safeInt(nowMs, "nowMs");
+  if (config.enabled) safeInt(config.ticketTtlMs, "ticketTtlMs", 1);
   return store.update<SelectDecision>(pool, nowMs, (state) => {
     if (state.phase === "CLOSED") return { state, result: { decision: "allow" } as const };
     if (nowMs < state.cooldownUntilMs)
@@ -90,7 +91,7 @@ export function selectPool(
       ticketId: randomUUID(),
       pool,
       issuedAtMs: nowMs,
-      expiresAtMs: nonNegativeInt(nowMs + config.ticketTtlMs, "expiresAtMs"),
+      expiresAtMs: safeInt(nowMs + config.ticketTtlMs, "expiresAtMs"),
     };
     return {
       state: { ...state, phase: "HALF_OPEN", ticket },
@@ -105,7 +106,8 @@ export function tripCircuit(
   nowMs: number,
   cooldownUntilMs: number,
 ): void {
-  nonNegativeInt(cooldownUntilMs, "cooldownUntilMs");
+  safeInt(nowMs, "nowMs");
+  safeInt(cooldownUntilMs, "cooldownUntilMs");
   store.update(pool, nowMs, (state) => ({
     state: {
       phase: "OPEN",
@@ -117,16 +119,19 @@ export function tripCircuit(
   }));
 }
 
-export const closeCircuit = (store: CircuitStore, pool: string, nowMs: Ms): void =>
+export function closeCircuit(store: CircuitStore, pool: string, nowMs: Ms): void {
+  safeInt(nowMs, "nowMs");
   store.update(pool, nowMs, () => ({ state: CLOSED, result: undefined }));
+}
 
 export function completeCanary(
   store: CircuitStore,
   input: CompleteInput,
   config: Pick<CanaryConfig, "maxCooldownMs">,
 ): CompleteResult {
-  nonNegativeInt(input.nowMs, "nowMs");
-  nonNegativeInt(input.nextCooldownMs, "nextCooldownMs");
+  safeInt(input.nowMs, "nowMs");
+  safeInt(input.nextCooldownMs, "nextCooldownMs");
+  safeInt(config.maxCooldownMs, "maxCooldownMs");
   return store.update(input.pool, input.nowMs, (state): Step<CompleteResult> => {
     const ticket = state.phase === "HALF_OPEN" ? state.ticket : null;
     const reject = (reason: Rejection) => ({
@@ -140,7 +145,7 @@ export function completeCanary(
       return { state: CLOSED, result: { accepted: true, phase: "CLOSED", cooldownUntilMs: 0 } };
     const grown = input.nextCooldownMs * 2 ** Math.min(state.failures, 30);
     const wait = Math.min(config.maxCooldownMs, grown);
-    const cooldownUntilMs = nonNegativeInt(input.nowMs + wait, "cooldownUntilMs");
+    const cooldownUntilMs = safeInt(input.nowMs + wait, "cooldownUntilMs");
     const failures = input.outcome === "quota" ? state.failures + 1 : state.failures;
     return {
       state: { phase: "OPEN", cooldownUntilMs, failures, ticket: null },

@@ -1,14 +1,25 @@
 import type { DatabaseSync } from "node:sqlite";
 
 import type { StateStore } from "../state-store/entry.ts";
-import { CLOSED, type CircuitStore, type PoolCircuit } from "./canary.ts";
+import { CLOSED, type CanaryTicket, type CircuitStore, type PoolCircuit } from "./canary.ts";
+
+const int = (v: unknown, min = 0): boolean => Number.isSafeInteger(v) && Number(v) >= min;
 
 function parseCircuit(pool: string, text: unknown): PoolCircuit {
   try {
-    const raw = JSON.parse(String(text)) as PoolCircuit;
-    const shape = ["CLOSED", "OPEN", "HALF_OPEN"].includes(raw.phase);
-    const ints = [raw.cooldownUntilMs, raw.failures].every(Number.isSafeInteger);
-    return shape && ints && (raw.ticket === null || raw.ticket.pool === pool) ? raw : CLOSED;
+    const raw = JSON.parse(String(text)) as Partial<PoolCircuit>;
+    const t: Partial<CanaryTicket> | null | undefined = raw.ticket;
+    const sound = int(raw.cooldownUntilMs) && int(raw.failures);
+    const live =
+      t === null
+        ? raw.phase === "CLOSED" || raw.phase === "OPEN"
+        : raw.phase === "HALF_OPEN" &&
+          typeof t?.ticketId === "string" &&
+          t.ticketId !== "" &&
+          t.pool === pool &&
+          int(t.issuedAtMs) &&
+          int(t.expiresAtMs, Number(t.issuedAtMs) + 1);
+    return sound && live ? (raw as PoolCircuit) : CLOSED;
   } catch {
     return CLOSED;
   }
