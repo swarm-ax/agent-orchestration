@@ -10,6 +10,7 @@ const standardGenerated = pythonRegex(
 const hashCommentPath = pythonRegex("\\.(?:pyi?|sh|bash|zsh|rb|ya?ml|toml|r|pl)$", "i");
 const dashCommentPath = pythonRegex("\\.(?:sql|lua|l?hs|ada|vhdl?)$", "i");
 const rustLifetime = pythonRegex("^'[A-Za-z_][A-Za-z0-9_]*");
+const contextDelimiter = pythonRegex("^(`|\x22{3}|''')\\s*[;,)]*$");
 const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
 const regexPrefix = pythonRegex(
   String.raw`(?:^|[=(\[{:;,!?&|~^%*/<>+\-]|\b(?:return|throw|yield|case))\s*$`,
@@ -222,9 +223,20 @@ function scanProductionHunk(
 ): number {
   let prodLoc = 0;
   const delimiter: { active: string | undefined } = { active: undefined };
-  for (const line of lines) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (line === undefined) continue;
     if (line.kind === "delete") {
       prodLoc++;
+      continue;
+    }
+    const trimmed = line.text.trim();
+    if (
+      line.kind === "context" &&
+      delimiter.active === undefined &&
+      contextDelimiter.test(trimmed) &&
+      !lines.slice(index + 1).some((next) => next.kind !== "delete" && next.text.includes(trimmed))
+    ) {
       continue;
     }
     const code = stripHeuristicComments(line.text, filePath, delimiter);

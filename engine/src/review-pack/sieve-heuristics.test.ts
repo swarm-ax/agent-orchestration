@@ -157,3 +157,21 @@ void test("sieve supports custom concurrencyLayers keyword overrides", () => {
     ["multi-layer-concurrency-smell"],
   );
 });
+
+void test("sieve treats an isolated closing docstring delimiter in context as closing (F8)", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/worker.py",
+        { kind: "context", line: 1, text: '"""' },
+        added(2, "with mutex:"),
+        added(3, "    cache.set(k, v)"),
+      ),
+    ],
+  });
+  assert.deepEqual(
+    result.warnings.map(({ rule }) => rule),
+    ["multi-layer-concurrency-smell"],
+  );
+});
