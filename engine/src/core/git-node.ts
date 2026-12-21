@@ -1,0 +1,37 @@
+// Node adapter for `Exec`: spawnSync with an argv array, no shell, piped stdio and no output cap
+// (Python subprocess pipes have none). A timeout kills git with SIGKILL, as Python does.
+import { spawnSync } from "node:child_process";
+import type { SpawnSyncReturns } from "node:child_process";
+import { constants } from "node:os";
+
+import type { Exec, ExecOutcome } from "./git-exec.ts";
+
+export function spawnOutcome(result: SpawnSyncReturns<Buffer>): ExecOutcome {
+  if (result.error) {
+    const code = "code" in result.error ? result.error.code : undefined;
+    return code === "ETIMEDOUT"
+      ? { kind: "timeout" }
+      : { kind: "error", message: result.error.message };
+  }
+  const signal = result.signal === null ? 0 : constants.signals[result.signal];
+  return {
+    kind: "exit",
+    status: result.status ?? -signal,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
+}
+
+export const spawnExec: Exec = (request) =>
+  spawnOutcome(
+    spawnSync(request.file, request.args, {
+      cwd: request.cwd,
+      env: request.env,
+      input: request.input,
+      timeout: request.timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer: Number.POSITIVE_INFINITY,
+      stdio: "pipe",
+      shell: false,
+    }),
+  );
