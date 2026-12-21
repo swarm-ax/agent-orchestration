@@ -49,6 +49,13 @@ export class Singleflight<T> {
     return this.#load(key, load);
   }
 
+  readonly inflight = (key: string): Promise<T> | undefined => this.#inflight.get(key);
+
+  /** Drops `key`'s in-flight entry if it is still `pending`: the next run starts fresh work. */
+  forget(key: string, pending: Promise<T>): void {
+    if (this.#inflight.get(key) === pending) this.#inflight.delete(key);
+  }
+
   /** Delete `key` from the TTL cache only if its stored value is strictly `value`. */
   evictValue(key: string, value: T): void {
     if (this.#cache.get(key)?.value === value) this.#cache.delete(key);
@@ -60,6 +67,7 @@ export class Singleflight<T> {
     const pending = Promise.resolve()
       .then(load)
       .then((value) => {
+        if (this.#inflight.get(key) !== pending) return value; // forgotten: never cache it (R5-1)
         if (this.#maxEntries > 0 && (this.#freshTtlMs > 0 || this.#staleTtlMs > 0)) {
           this.#cache.delete(key);
           this.#cache.set(key, { value, storedAt: this.#nowMs() });
@@ -70,12 +78,31 @@ export class Singleflight<T> {
         }
         return value;
       })
-      .finally(() => {
-        this.#inflight.delete(key);
-      });
+      .finally(() => this.forget(key, pending));
     this.#inflight.set(key, pending);
     return pending;
   }
+}
+
+export const abortReason = (signal?: AbortSignal): Error =>
+  signal?.reason instanceof Error ? signal.reason : new Error("Operation aborted");
+
+/** Like `promise`, but a signal abort first rejects at once and runs `onLeave`; no listener stays. */
+export function abortable<T>(
+  promise: Promise<T>,
+  signal?: AbortSignal,
+  onLeave?: () => void,
+): Promise<T> {
+  if (signal === undefined) return promise;
+  return new Promise<T>((settle, reject) => {
+    const leave = () => {
+      reject(abortReason(signal));
+      onLeave?.();
+    };
+    void promise.finally(() => signal.removeEventListener("abort", leave)).then(settle, reject);
+    if (signal.aborted) leave();
+    else signal.addEventListener("abort", leave, { once: true });
+  });
 }
 
 export function inflightLockPath(dir: string, key: string): string {

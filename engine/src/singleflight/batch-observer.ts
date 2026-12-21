@@ -36,7 +36,7 @@ import {
 import type { BurstShaper, Priority } from "./burst-shaper.ts";
 import { ForgeRateLimitError, type ForgeClient } from "./forge-client.ts";
 import { detectPrOverlaps, type CachedPrEntry, type PrOverlapReport } from "./overlap.ts";
-import { Singleflight } from "./singleflight.ts";
+import { abortable, abortReason, Singleflight } from "./singleflight.ts";
 
 export {
   buildBatchedRepoQuery,
@@ -124,7 +124,7 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const fetched = await this.#runBounded(batches, mode, priority);
+    const fetched = await this.#runBounded(batches, mode, priority, options.signal);
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
       const item: ObservedItem = {
@@ -187,11 +187,13 @@ export class BatchObserver {
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
+    signal: AbortSignal | undefined,
   ): Promise<BatchEntry[]> {
+    if (signal?.aborted === true) throw abortReason(signal);
     if (batches.length === 0) return [];
     const ctx: ObservationContext = {
       mode,
-      aborted: false,
+      abort: new AbortController(),
       flights: new Set(),
       canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
@@ -204,9 +206,10 @@ export class BatchObserver {
         batchKey(batch.repo, batch.numbers),
       ),
     );
-    const results: BatchEntry[] = [];
-    for (const chunk of await Promise.all(jobs)) results.push(...chunk);
-    return results;
+    const leave = () => abortObservation(ctx, abortReason(signal));
+    signal?.addEventListener("abort", leave, { once: true });
+    const done = () => signal?.removeEventListener("abort", leave);
+    return (await Promise.all(jobs).finally(done)).flat();
   }
 
   async #fetchLiveBatch(
@@ -215,6 +218,7 @@ export class BatchObserver {
     priority: Priority,
     cacheKey: string,
     bypassTtl: boolean,
+    signal: AbortSignal,
   ): Promise<BatchResult> {
     const [owner, name] = splitRepo(repo);
     const query = buildBatchGraphqlDocument(owner, name, numbers);
@@ -225,6 +229,7 @@ export class BatchObserver {
         query,
         cacheKey,
         bypassTtl,
+        signal,
         validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
       });
       if (!response.fromTtl && this.#telemetryDedup.seenSeq(response.fetchSeq)) this.#requests++;
@@ -232,7 +237,7 @@ export class BatchObserver {
       const entries = response.data.map((item) => ({ seq: response.fetchSeq, item }));
       return { entries, fromTtl: response.fromTtl };
     } catch (error) {
-      if (this.#telemetryDedup.seenError(error)) {
+      if (!(error instanceof BatchCancelledError) && this.#telemetryDedup.seenError(error)) {
         this.#requests++;
         if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
       }
@@ -243,7 +248,7 @@ export class BatchObserver {
   #joinFlight(key: string, ctx: ObservationContext): BatchFlight {
     let flight = this.#batchFlights.get(key);
     if (flight === undefined) {
-      flight = { key, waiters: new Set(), hadAbort: false };
+      flight = { key, waiters: new Set(), hadAbort: false, abort: new AbortController() };
       this.#batchFlights.set(key, flight);
     }
     flight.waiters.add(ctx);
@@ -262,16 +267,17 @@ export class BatchObserver {
   ): Promise<BatchResult> {
     const flight = this.#joinFlight(key, ctx);
     try {
-      return (await this.#singleflight.run(
+      const shared = this.#singleflight.run(
         key,
         async () => {
           await this.#semaphore.acquire();
           try {
             if (flight.hadAbort && flight.waiters.size === 0) throw new BatchCancelledError();
-            return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl);
+            const { signal } = flight.abort;
+            return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl, signal);
           } catch (error) {
             if (!(error instanceof BatchCancelledError)) {
-              abortUnrecoverableWaiters(flight, repo, numbers);
+              abortUnrecoverableWaiters(flight, repo, numbers, error);
             }
             throw error;
           } finally {
@@ -280,7 +286,13 @@ export class BatchObserver {
           }
         },
         bypassTtl ? { bypassTtl: true } : undefined,
-      )) as BatchResult;
+      );
+      flight.abort.signal.onabort ??= () => {
+        // the last reader left: free both keys now (R3-1)
+        if (this.#batchFlights.get(key) === flight) this.#batchFlights.delete(key);
+        this.#singleflight.forget(key, shared);
+      };
+      return (await abortable(shared, ctx.abort.signal)) as BatchResult;
     } finally {
       flight.waiters.delete(ctx);
       ctx.flights.delete(flight);
@@ -296,7 +308,7 @@ export class BatchObserver {
   ): Promise<readonly BatchEntry[]> {
     const bypassTtl = ctx.mode === "land-check";
     for (;;) {
-      if (isAborted(ctx)) throw new BatchCancelledError();
+      if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
       try {
         const result = await this.#runFlight(
           cacheKey,
@@ -308,22 +320,21 @@ export class BatchObserver {
           bypassTtl,
         );
         if (bypassTtl && result.fromTtl) {
-          if (isAborted(ctx)) throw new BatchCancelledError();
+          if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
           return (
             await this.#runFlight(`live:${cacheKey}`, ctx, repo, numbers, priority, cacheKey, true)
           ).entries;
         }
         return result.entries;
       } catch (error) {
-        if (error instanceof BatchCancelledError) {
-          if (!isAborted(ctx)) continue;
-          throw error;
-        }
+        if (isAborted(ctx)) throw error;
+        if (error instanceof BatchCancelledError) continue;
         if (ctx.mode === "board") {
           const fallback = this.#agedFallback(repo, numbers);
           if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
         }
-        if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx);
+        if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers))
+          abortObservation(ctx, error);
         throw error;
       }
     }

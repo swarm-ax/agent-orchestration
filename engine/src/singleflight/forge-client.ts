@@ -32,7 +32,7 @@ import {
   type ReadOnlyGraphqlQuery,
   type SafeAttempt,
 } from "./forge-graphql.ts";
-import { Singleflight } from "./singleflight.ts";
+import { abortable, abortReason, Singleflight } from "./singleflight.ts";
 export {
   ForgeAmbiguousWriteError,
   ForgeRateLimitError,
@@ -114,7 +114,8 @@ export class ForgeClient {
     return result as ForgeJsonResponse<T>;
   }
   async graphql<T>(request: ForgeGraphqlRequest<T>): Promise<ForgeGraphqlResponse<T>> {
-    const { repo, priority, query, variables, cacheKey, validate } = request;
+    const { repo, priority, query, variables, cacheKey, validate, signal } = request;
+    if (signal?.aborted === true) throw abortReason(signal);
     if (!isReadOnlyGraphqlQuery(query)) {
       throw new Error("Forge GraphQL only accepts client-constructed read-only query documents");
     }
@@ -123,24 +124,32 @@ export class ForgeClient {
     );
     const keyTag = cacheKey === undefined ? "none" : "k:" + cacheKey;
     const key = JSON.stringify([this.#clientId, "GQL", repo, keyTag, payload]);
-    let tracked: GqlFlight | undefined;
+    const started: GqlFlight = { remaining: 0, rejected: false, abort: new AbortController() };
     const shared = this.#singleflight.run(
       key,
-      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight),
+      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, started),
       request.bypassTtl === true ? { bypassTtl: true } : undefined,
     );
-    tracked = this.#gqlFlights.get(shared);
+    this.#adopt(this.#singleflight.inflight(key), started);
+    let tracked = this.#gqlFlights.get(shared);
     if (tracked === undefined) {
-      tracked = { remaining: 0, rejected: false };
+      tracked = { remaining: 0, rejected: false, abort: new AbortController() };
       this.#gqlFlights.set(shared, tracked);
     }
     tracked.remaining++;
     let flight = tracked;
+    let left = false as boolean;
+    const leave = () => {
+      left = true;
+      if (--flight.remaining > 0) return;
+      flight.abort.abort(abortReason(signal)); // the last waiter ends the read
+      this.#singleflight.forget(key, shared); // and a retry starts a new one
+    };
     let raw: GqlRaw;
     try {
-      raw = (await shared) as GqlRaw;
+      raw = (await abortable(shared, signal, leave)) as GqlRaw;
     } catch (error) {
-      flight.remaining--;
+      if (!left) flight.remaining--;
       throw error;
     }
     // On a Singleflight TTL hit, `shared` is a new resolved Promise wrapping the original `GqlRaw`.
@@ -191,11 +200,13 @@ export class ForgeClient {
     cacheKey: string | undefined,
     flight: GqlFlight,
   ): Promise<GqlRaw> {
+    const { signal } = flight.abort;
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const init = {
       method: "POST",
       headers: { "Content-Type": "application/json", ...etagHeaders },
       body: payload,
+      signal,
     };
     const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
     const fetchedAtMs = this.#nowMs();
@@ -357,7 +368,7 @@ export class ForgeClient {
     }
   }
   async #request(url: URL, scope: PriorityScope, init: RequestInit): Promise<Response> {
-    await this.#admit(scope);
+    await this.#admit(scope, init.signal ?? undefined);
     const response = await sanitized("Forge request failed", () => this.#fetch(url, init));
     if (!response.ok && response.status !== 304) await this.#httpError(response);
     return response;
@@ -374,10 +385,27 @@ export class ForgeClient {
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
   }
-  #admit(scope: PriorityScope): Promise<void> {
+  /** A stale hit answers from cache; its background refresh `p` is a flight its caller never joins. */
+  #adopt(p: Promise<unknown> | undefined, started: GqlFlight): void {
+    if (p !== undefined && !this.#gqlFlights.has(p)) this.#gqlFlights.set(p, started);
+  }
+  /** An abort before admission leaves the shaper queue, so nothing is sent later. */
+  #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((admit, reject) => {
-      if (this.#shaper.enqueue({ ...scope, cost: 1, value: admit })) this.#drain();
-      else reject(new Error("Forge request queue is full"));
+      const drop = () => {
+        if (!this.#shaper.cancel({ ...scope, value: admit })) return;
+        reject(abortReason(signal));
+        if (this.#shaper.stats().pending > 0) return;
+        clearTimeout(this.#wake); // nothing is left to wake for
+        this.#wake = undefined;
+      };
+      if (signal?.aborted === true) reject(abortReason(signal));
+      else if (!this.#shaper.enqueue({ ...scope, cost: 1, value: admit }))
+        reject(new Error("Forge request queue is full"));
+      else {
+        signal?.addEventListener("abort", drop, { once: true });
+        this.#drain();
+      }
     });
   }
   #fetch(url: URL, init: RequestInit): Promise<Response> {

@@ -99,6 +99,14 @@ export class BurstShaper<T = unknown> {
     return true;
   }
 
+  /** Drops a still-queued request by its value; false when it already left the queue. */
+  cancel(request: Omit<BurstRequest<T>, "cost">): boolean {
+    const queued = this.#queues.get(request.priority)?.get(request.repo)?.requests ?? [];
+    const at = queued.findIndex((entry) => entry.value === request.value);
+    if (at >= 0) this.#pending -= queued.splice(at, 1).length;
+    return at >= 0;
+  }
+
   /** Returns dispatchable requests in priority and DRR order. The caller controls wakeups. */
   drain(): BurstRequest<T>[] {
     this.#refill();
