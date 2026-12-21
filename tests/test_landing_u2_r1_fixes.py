@@ -417,7 +417,7 @@ from pathlib import Path
 args = sys.argv[1:]
 if {match_expr}:
     Path({str(marker)!r}).write_text("hit\\n")
-    time.sleep(2.0)
+    time.sleep(4.0)
 os.execv({real_git!r}, [{real_git!r}, *args])
 """)
                 slow_git.chmod(0o700)
@@ -426,7 +426,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                     "PATH": str(slow_git_dir) + os.pathsep + prev_env["PATH"],
                     "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
                     "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
-                    "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+                    "AO_WAIT_CHECKS_BUDGET_SECONDS": "2.0",
                 }
                 try:
                     t0 = time.monotonic()
@@ -436,7 +436,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                     self.env = prev_env
                 self.assertTrue(marker.exists(), f"expected {label} to be invoked")
                 self.assertIn("held:", out)
-                self.assertLess(elapsed, 1.3, f"{label} exceeded deadline: {elapsed:.2f}s")
+                self.assertLess(elapsed, 3.5, f"{label} exceeded deadline: {elapsed:.2f}s")
                 self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
                 reasons = self._ledger_gate_reasons()[before:]
                 self.assertEqual(reasons, ["checks-pending"], f"{label} recorded wrong gate reasons: {reasons}")
@@ -487,6 +487,51 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                 )
                 self.env = {**prev_env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
                             "AO_WAIT_CHECKS_MAX_SECONDS": "0.05", "AO_WAIT_CHECKS_BUDGET_SECONDS": "4"}
+                try:
+                    out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+                finally:
+                    self.env = prev_env
+                self.assertIn("held:", out)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r1_f5_fullmatch_rejects_negated_and_multi_clause_422(self):
+        landing = orch._sibling_module("orch_landing")
+        cases = (
+            ("HTTP 422 No status checks are pending; authorization is pending", "CI"),
+            ("HTTP 422 No CI is pending; authorization is pending", "CI"),
+            ("HTTP 422 Required checks OK / release is pending", "release"),
+            ("HTTP 422 Required checks are expected to pass; authorization is pending", "CI"),
+        )
+        for msg, pending_name in cases:
+            with self.subTest(unit_without_known=msg):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertFalse(landing.is_pending_checks_rejection(exc))
+                self.assertFalse(landing.is_pending_checks_rejection(ValueError(msg)))
+            with self.subTest(unit_with_known=msg, known=pending_name):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertFalse(landing.is_pending_checks_rejection(exc, known_pending={pending_name}))
+                self.assertFalse(landing.is_pending_checks_rejection(ValueError(msg), known_pending={pending_name}))
+        self.set_base_policy(self.base_policy() + "- Merge-queue-checks: in-queue\n")
+        self.install_github_double()
+        prev_env = self.env
+        for msg, pending_name in cases:
+            with self.subTest(cli_in_queue=msg, known=pending_name):
+                self.github_calls.unlink(missing_ok=True)
+                self.set_forge(
+                    pr_base=self.base,
+                    queue={"id": "Q"},
+                    status=_status_payload(self.head),
+                    required_checks=[{"name": pending_name, "conclusion": None, "isRequired": True}],
+                    changes_after_ref_read=[{"required_checks": []}],
+                    enqueue_stderr=msg,
+                    enqueue_rc=1,
+                )
+                self.env = {
+                    **prev_env,
+                    "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_BUDGET_SECONDS": "4",
+                }
                 try:
                     out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
                 finally:

@@ -102,36 +102,31 @@ _NON_PENDING_REJECT_RE = re.compile(
     r"not\s+found|does\s+not\s+exist|rate\s+limit|locked)\b",
     re.I,
 )
-_NEGATED_PENDING_RE = re.compile(
-    r"\b(?:not\s+(?:a\s+|an\s+|the\s+)?required\b|"
-    r"no\s+required\s+(?:status\s+)?checks?\b|"
-    r"not\s+(?:currently\s+|still\s+)?(?:pending|expected|in\s+progress|waiting|queued)\b|"
-    r"without\s+pending\b)",
+_PENDING_PREFIX_RE = re.compile(
+    r"^(?:gh:\s*)?(?:HTTP(?:/\d+(?:\.\d+)?)?\s+422(?:\s+Unprocessable\s+Entity)?(?:\s*[:\-]\s*|\s+)|GraphQL(?:\s+error)?\s*[:\-]\s*)+",
     re.I,
 )
 _PENDING_STATE = r"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|pending|queued)"
-_CHECK_NAME = (
-    r"(?!(?:is|are|was|were|not|and|or|but|yet|ok|good|passed|passing|green)\b)"
-    r"[A-Za-z0-9_./]+(?:-[A-Za-z0-9_./]+)*"
-)
+_CHECK_NAME = r"(?!(?:is|are|was|were|not|and|or|but|yet|ok|good|passed|passing|green)\b)[A-Za-z0-9_./]+(?:-[A-Za-z0-9_./]+)*"
 _PENDING_REJECT_RE = re.compile(
-    rf"(?:\brequired\s+(?:status\s+)?checks?\s+"
-    rf"(?:{_PENDING_STATE}|(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))"
-    rf"|\brequired\s+(?:status\s+)?checks?\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)"
-    rf"|\brequired\s+(?:status\s+)?check\s+{_CHECK_NAME}\s+{_PENDING_STATE}"
-    rf"|\bwaiting\s+for\s+(?:required\s+(?:status\s+)?|status\s+)checks?"
-    rf"|\bstatus\s+checks?\s+(?:(?:is|are)\s+)?pending)\b",
+    rf"(?:required\s+(?:status\s+)?checks?\s+"
+    rf"(?:{_PENDING_STATE}(?:\s*[\u2014-]\s*waiting\s+for\s+status)?|"
+    rf"(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))"
+    rf"|required\s+(?:status\s+)?checks?\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)"
+    rf"|required\s+(?:status\s+)?check\s+{_CHECK_NAME}\s+{_PENDING_STATE}"
+    rf"|waiting\s+for\s+(?:all\s+)?(?:required\s+)?(?:status\s+)?checks?(?:\s+to\s+(?:pass|complete|finish|succeed))?"
+    rf"|status\s+checks?\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|queued|in\s+progress|expected|waiting))",
     re.I,
 )
 
 
-def _matches_known_pending(clause, known_pending):
+def _matches_known_pending(stmt, known_pending):
     for name in known_pending:
         if not isinstance(name, str) or not (cleaned := name.strip()):
             continue
-        pat = (rf"(?<![A-Za-z0-9_./-]){re.escape(cleaned)}(?![A-Za-z0-9_./-])"
-               rf"(?:\s+{_PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))\b")
-        if re.search(pat, clause, re.I):
+        pat = (rf"(?:required\s+(?:status\s+)?)?(?:checks?\s+)?{re.escape(cleaned)}"
+               rf"(?:\s+{_PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))")
+        if re.fullmatch(pat, stmt, re.I):
             return True
     return False
 
@@ -177,14 +172,13 @@ def is_pending_checks_rejection(exc, *, known_pending=()):
         return False
     if _has_non_422_http_code(*streams):
         return False
-    text = " ".join(part for part in streams if part)
-    if _NON_PENDING_REJECT_RE.search(text):
+    raw = " ".join(part.strip() for part in streams if part and part.strip()).strip()
+    if not raw or "\n" in raw or "\r" in raw:
         return False
-    clauses = re.split(r"(?<=[.!?;])\s+|\n+", text)
-    if any(_NEGATED_PENDING_RE.search(clause) for clause in clauses):
+    stmt = re.sub(r"\.\Z", "", _PENDING_PREFIX_RE.sub("", " ".join(raw.split())).strip()).strip()
+    if not stmt or _NON_PENDING_REJECT_RE.search(stmt):
         return False
-    return any(_PENDING_REJECT_RE.search(clause) or _matches_known_pending(clause, known_pending)
-               for clause in clauses)
+    return bool(_PENDING_REJECT_RE.fullmatch(stmt)) or _matches_known_pending(stmt, known_pending)
 
 
 def _forge_message(message, *, redact=None):
