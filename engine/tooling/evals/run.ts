@@ -65,6 +65,8 @@ function parseRecord(output: string): Answer | undefined {
   }
 }
 
+const drainGraceMs = 1000;
+
 export function processAgent(command: string[], timeoutMs: number): Agent {
   return async (request) => {
     const [program = "", ...args] = command;
@@ -98,7 +100,17 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         process.off("SIGINT", interrupt);
         process.off("SIGTERM", interrupt);
       });
-      await drained;
+      // A descendant in another session can keep stdout open after the adapter exits: give the
+      // pipe a moment to drain, then close it so the trial cannot hang on it.
+      let grace: NodeJS.Timeout | undefined;
+      await Promise.race([
+        drained,
+        new Promise<void>((resolve) => {
+          grace = setTimeout(resolve, drainGraceMs);
+        }),
+      ]);
+      clearTimeout(grace);
+      child.stdout?.destroy();
       clearTimeout(timer);
       if (state.interrupted)
         throw new Error("action: the run was interrupted and its agent command stopped; rerun it");

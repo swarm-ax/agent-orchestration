@@ -114,8 +114,11 @@ function commit(path: string, trials: number, cap: number, now: Date): number {
   const staged = `${path}.${randomUUID()}.tmp`;
   const handle = openSync(staged, "wx");
   try {
-    writeFileSync(handle, JSON.stringify({ month, used: before + trials }));
-    closeSync(handle);
+    try {
+      writeFileSync(handle, JSON.stringify({ month, used: before + trials }));
+    } finally {
+      closeSync(handle);
+    }
     renameSync(staged, path);
   } catch (error) {
     rmSync(staged, { force: true });

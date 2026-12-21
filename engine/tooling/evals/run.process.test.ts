@@ -103,3 +103,13 @@ await test("an interrupt stops the agent command instead of leaving it running",
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.throws(() => process.kill(pid, 0));
 });
+
+await test("a descendant that keeps stdout open after the adapter exits cannot hang the trial", async () => {
+  const command = script(
+    'import { spawn } from "node:child_process";spawn("sleep",["3"],{detached:true,stdio:["ignore",1,"ignore"]}).unref();console.log(JSON.stringify({calls:[]}))',
+  );
+  const started = Date.now();
+  const answer = await processAgent(command, 20_000)(request);
+  assert.deepEqual(answer.calls, []);
+  assert.ok(Date.now() - started < 2500);
+});
