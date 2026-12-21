@@ -85,6 +85,8 @@ class Replay:
     def restore(self, prefix):
         # Do not carry gate telemetry deduplication across independent invocations.
         self.ledger.with_suffix(".jsonl.gates.json").unlink(missing_ok=True)
+        for marker in self.ledger.parent.glob("land-attempt.*.json"):
+            marker.unlink(missing_ok=True)
         self.ledger.write_bytes(prefix)
 
     def call(self, ref, command, case=None, project="checkout"):

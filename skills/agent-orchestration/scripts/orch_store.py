@@ -275,10 +275,18 @@ class JsonlStore(StorageBackend):
 
     def iter_entries(self, *, shard=None, strict=False, validate=False):
         _local(shard)
+        snap_mod = getattr(self.ledger, "_snapshot", None)
+        if snap_mod is not None and (snap := snap_mod.active_for(self.path)) is not None:
+            yield from snap.iter_entries(self, strict=strict, validate=validate)
+            return
         yield from self.ledger._decode_lines(self.lines(), strict, validate)
 
     def iter_decisions(self, *, shard=None):
         _local(shard)
+        snap_mod = getattr(self.ledger, "_snapshot", None)
+        if snap_mod is not None and (snap := snap_mod.active_for(self.path)) is not None:
+            yield from snap.iter_decisions(self, TELEMETRY)
+            return
         for pos, row in self.ledger._decode_lines(self._source_lines(self.path), True, False):
             if row.get("event") not in TELEMETRY:
                 row.pop("_ledger_order", None)
@@ -452,6 +460,8 @@ class JsonlStore(StorageBackend):
         if binding or (change and change.admission and any(r.get("event") in guarded for r in rows)):
             change.core._sibling_module("orch_identity_admission").validate_effect(change.core)
         self._write_rows(target, rows, mode, limit, paired)
+        if (snap_mod := getattr(self.ledger, "_snapshot", None)) is not None:
+            snap_mod.invalidate_active(self.path)
         if binding:
             # The binding precedes the dispatch result. Advance only our own ledger cursor under the lock.
             state = change.core._sibling_module("orch_identity_shadow_router")._state(change)

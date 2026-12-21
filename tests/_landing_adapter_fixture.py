@@ -70,8 +70,11 @@ else:
     if drift.exists():
         target.update(json.loads(drift.read_text()))
     assert supplied is None or verified
-    assert request == dict(repo=target["repo"], expected_base=target["base"],
-                           expected_base_ref=target["base_ref"], expected_head=target["head"])
+    expected = dict(repo=target["repo"], expected_base=target["base"],
+                    expected_base_ref=target["base_ref"], expected_head=target["head"])
+    if request != expected:
+        print("HTTP/1.1 409 Conflict: precondition failed", file=sys.stderr)
+        sys.exit(1)
     Path("applied").write_text(operation)
 """)
         self.set_forge()

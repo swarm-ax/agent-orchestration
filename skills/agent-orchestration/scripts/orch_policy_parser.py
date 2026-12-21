@@ -2,6 +2,7 @@
 
 import json, os, re, subprocess
 import stat
+import time
 
 
 _RETRO_DECLARATION = re.compile(r"^\s*[*_`]*Retro lanes[*_`]*\s*:", re.I)
@@ -44,11 +45,19 @@ def _base_policy_reader(core, repo_dir, tip):
         return core._git_read(repo_dir, ("object", args), lambda: read_bytes(*args))
 
     def read_bytes(*args):
+        deadline = core._git_deadline.get()
+        timeout = None
+        if deadline is not None:
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise TimeoutError("wait-checks budget expired")
         try:
             return subprocess.check_output(
                 ["git", "--no-replace-objects", *args], cwd=repo_dir, stderr=subprocess.DEVNULL,
-                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+                env={**os.environ, "GIT_NO_LAZY_FETCH": "1"}, timeout=timeout,
             )
+        except subprocess.TimeoutExpired:
+            raise TimeoutError("wait-checks budget expired") from None
         except (OSError, subprocess.CalledProcessError):
             raise ValueError("fetch the exact live base commit and its tree from the trusted remote") from None
 

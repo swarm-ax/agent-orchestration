@@ -67,6 +67,7 @@ class Target(NamedTuple):
     cap_policy: str = "{}"  # A contained head still needs the target setting to request a fresh PR SHA.
     skill_hold: str | None = None
     range_error: str = ""  # Why Git cannot verify the reviewed range from an explicit --base.
+    timed_out: bool = False  # True when gather hit the wait-checks deadline.
 
     @property
     def policy(self):
@@ -430,6 +431,11 @@ def gather(core, a, root, assets, *, state=None):
     """Return the target; never raise. A failure becomes an unknown target with a warning."""
     try:
         return _resolve_target(core, a, root, assets, state)
+    except TimeoutError as exc:
+        reason = f"target facts timed out ({core._shown(str(exc), 120)})"
+        return Target(None, None, None, kind="unreadable", reason=reason,
+                      warnings=(f"target unknown: {reason}, so the checkout policy applies",),
+                      timed_out=True)
     except Exception as exc:  # Clarification 11: only land-check may hold on target facts.
         reason = f"target facts are unreadable ({type(exc).__name__}: {core._shown(str(exc), 120)})"
         return Target(None, None, None, kind="unreadable", reason=reason,
@@ -521,7 +527,9 @@ def admit(core, a, target, gate, replay, repo_dir):
 
     Only land-check calls this. It returns None to admit the target, else the hold's exit code.
     """
-    if target.fresh and not target.moved:
+    if target.fresh and (not target.moved
+                         or target.tip in vars(a).get("_auto_fetched_commits", ())
+                         or target.tip == vars(a).get("_queue_base_invariant")):
         return None
     retry = core._land_check_command(replay, "--repo", repo_dir, omit=("repo",))
     if target.kind == "unresolved":
@@ -529,6 +537,8 @@ def admit(core, a, target, gate, replay, repo_dir):
             retry = core._land_check_command(replay, "--repo", repo_dir, omit=("repo", "head")) + f" --head {REVIEW_HEAD}"
         return _hold_steps(gate, target.reason, target.resolve or target.fix, retry, ask=target.ask)
     if target.kind == "unreadable":
+        if target.timed_out:
+            return gate.hold("checks-pending", "hold landing; wait-checks budget expired")
         if target.fix:
             return _hold_steps(gate, target.reason, target.fix, retry)
         return gate.hold("target-tip-unknown", f"hold landing; {target.reason}; run {retry}")
