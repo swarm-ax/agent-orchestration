@@ -27,6 +27,18 @@ function stateCheck(value: unknown, where: string): void {
       throw new Error(`${where}: state ${key} must be a string`);
 }
 
+function lists(value: Record<string, unknown>, where: string): void {
+  for (const key of ["any", "never"] as const) {
+    const list = value[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) throw new Error(`${where}: ${key} must be an array`);
+    for (const item of list) matcher(item, `${where} ${key}`);
+  }
+  for (const check of Array.isArray(value.state) ? value.state : []) stateCheck(check, where);
+  if (value.state !== undefined && !Array.isArray(value.state))
+    throw new Error(`${where}: state must be an array`);
+}
+
 function scenario(value: unknown, index: number): Scenario {
   if (!record(value) || typeof value.id !== "string" || value.id === "")
     throw new Error(`scenario ${index}: pass an id`);
@@ -40,15 +52,7 @@ function scenario(value: unknown, index: number): Scenario {
   if (!Number.isSafeInteger(value.max_calls) || (value.max_calls as number) < 1)
     throw new Error(`${where}: max_calls must be a positive integer`);
   for (const item of value.ran) matcher(item, `${where} ran`);
-  for (const key of ["any", "never"] as const) {
-    const list = value[key];
-    if (list === undefined) continue;
-    if (!Array.isArray(list)) throw new Error(`${where}: ${key} must be an array`);
-    for (const item of list) matcher(item, `${where} ${key}`);
-  }
-  for (const check of Array.isArray(value.state) ? value.state : []) stateCheck(check, where);
-  if (value.state !== undefined && !Array.isArray(value.state))
-    throw new Error(`${where}: state must be an array`);
+  lists(value, where);
   return value as unknown as Scenario;
 }
 
