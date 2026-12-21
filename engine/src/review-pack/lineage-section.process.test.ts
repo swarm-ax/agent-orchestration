@@ -327,6 +327,50 @@ void test("review-pack lineage ignores diff.relative and measures base...head fr
   assert.notDeepEqual(python(cwd, moved, head, 0).metrics.prod_files, section.metrics.prodFiles);
 });
 
+void test("review-pack lineage counts ignore Git settings that change numstat output", (t) => {
+  const { cwd, git, write, commit, stateDb } = repository(t);
+  const nested = (...args: string[]) => git("-C", "lib/sub", ...args);
+  mkdirSync(join(cwd, "lib", "sub"), { recursive: true });
+  nested("init", "-q");
+  nested("commit", "-q", "--allow-empty", "-m", "one");
+  // Myers counts 4 added and 6 deleted lines here; histogram counts 8 and 10.
+  write("src/list.py", "c\nb\na\nb\nc\na\na\na\nb\nx\nx\nc\n");
+  const base = commit("base");
+  nested("commit", "-q", "--allow-empty", "-m", "two");
+  write("src/list.py", "x\nc\nc\nb\nb\nb\na\nc\nx\nc\n");
+  const head = commit("bump the submodule");
+  openStateStore(stateDb, { nowMs: 1 }).close();
+  const expected = python(cwd, base, head, 0);
+  assert.deepEqual(expected.metrics.prod_files, ["lib/sub", "src/list.py"]);
+  assert.equal(expected.metrics.prod_loc, 12);
+  const settings: (readonly [string, string][])[] = [
+    [["diff.ignoreSubmodules", "all"]],
+    [["diff.algorithm", "histogram"]],
+    [["core.bigFileThreshold", "1"]],
+    [
+      ["color.ui", "always"],
+      ["core.quotePath", "true"],
+      ["diff.context", "0"],
+      ["diff.external", "false"],
+      ["diff.indentHeuristic", "false"],
+      ["diff.mnemonicPrefix", "true"],
+      ["diff.noprefix", "true"],
+    ],
+  ];
+  const flags = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "6"];
+  for (const group of settings) {
+    for (const [key, value] of group) git("config", key, value);
+    const label = JSON.stringify(group);
+    const result = pack(cwd, {}, ...flags, "--state-db", stateDb, "--sieve-only", "--json");
+    assert.equal(result.status, 0, `${label}: ${result.stderr}`);
+    const section = result.json().lineage;
+    assert.ok(section, label);
+    assert.equal(section.status, "inferred", `${label}: ${JSON.stringify(section)}`);
+    assertMetricsParity(section, expected);
+    for (const [key] of group) git("config", "--unset", key);
+  }
+});
+
 void test("review-pack lineage refuses non-UTF-8 paths instead of merging their identities", (t) => {
   const { cwd, write, commit, stateDb } = repository(t);
   const base = commit("base");

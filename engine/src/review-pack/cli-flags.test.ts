@@ -211,6 +211,28 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
   assert.match(missingValue.stderr, pythonRegex(String.raw`action: see review-pack --help`));
 });
 
+void test("review-pack rejects C0, C1 and Unicode line separators in every sieve flag form", (t) => {
+  const { diff, run } = harness(t);
+  const clean = diff(change("src/a.ts", "export const value = 1;"));
+  const values = [
+    ["--generated-globs", (char: string) => `ab${char}.ts`],
+    ["--parity-pairs", (char: string) => `.py:.ts${char}`],
+    ["--concurrency-layers", (char: string) => `db=lock${char}`],
+  ] as const;
+  for (const char of ["\u0000", "\u001b", "\u007f", "\u0085", "\u2028", "\u2029"]) {
+    for (const [flag, value] of values) {
+      for (const args of [[`${flag}=${value(char)}`], [flag, value(char)]]) {
+        const label = JSON.stringify(args);
+        const result = run("--diff", clean, ...args, "--sieve-only", "--json");
+        assert.equal(result.status, 2, `${label}: ${result.stdout}`);
+        assert.equal(result.stdout, "", label);
+        assert.match(result.stderr, pythonRegex(`${flag} expects`), label);
+        assert.match(result.stderr, pythonRegex(String.raw`; action: see review-pack --help$`));
+      }
+    }
+  }
+});
+
 void test("review-pack validates lineage flags and degrades visibly without a Git range", (t) => {
   const { diff, run, sieve } = harness(t);
   const clean = diff(change("src/file.ts", "export const added = 2;"));
