@@ -149,6 +149,9 @@ def _check_runtime(core, assets):
         errors.append("set preferences.daemon.group_commit_ms to an integer from 0 to 25")
     if core._preference(assets, "daemon.durability", "off") not in ("off", "on"):
         errors.append("set preferences.daemon.durability to off or on")
+    sources = core._preference(assets, "tick.sources", "llm")
+    if sources not in (None, "llm", "local", "auto") and not (type(sources) is list and sources and all(s in ("llm", "local") for s in sources)):
+        errors.append("set preferences.tick.sources to llm, local, auto, or a list of llm and local")
     capacity = core._preference(assets, "daemon.event_capacity", 4096)
     if type(capacity) is not int or not 1 <= capacity <= 65536:
         errors.append("set preferences.daemon.event_capacity to an integer from 1 to 65536")

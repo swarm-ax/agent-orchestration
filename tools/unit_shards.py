@@ -302,7 +302,7 @@ ENGINE_STANDALONE = {
     *{f"src/{name}/" for name in (
         "circuit", "commands", "core", "decision-projection", "escrow", "fleet", "forge-auth", "leases", "mcp", "pipe",
         "plan-catalog", "replay", "review-pack", "routing", "rule-cards", "schedule", "selection", "session-ctx",
-        "shards", "slice-router", "webhooks",
+        "shards", "slice-router", "supervision", "webhooks",
     )},
     *{f"src/{name}.ts" for name in (
         "ctx-cli", "ctx-cli-plan", "lifecycle-commands", "lifecycle-events", "lifecycle-events-log",

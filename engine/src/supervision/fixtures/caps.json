@@ -1,0 +1,1253 @@
+{
+  "description": "More than CAP owners and blocks, truncated unobserved IDs, and --full on the next day.",
+  "stall": {
+    "minutes": 60
+  },
+  "plans": [
+    {
+      "slug": "p01",
+      "owner": "o01",
+      "items": [
+        {
+          "id": "i-01",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-01"]
+        },
+        {
+          "id": "x-01",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-01"]
+        },
+        {
+          "id": "x-02",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-02"]
+        },
+        {
+          "id": "x-03",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-03"]
+        },
+        {
+          "id": "x-04",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-04"]
+        },
+        {
+          "id": "x-05",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-05"]
+        },
+        {
+          "id": "x-06",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-06"]
+        },
+        {
+          "id": "x-07",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-07"]
+        },
+        {
+          "id": "x-08",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-08"]
+        },
+        {
+          "id": "x-09",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-09"]
+        },
+        {
+          "id": "x-10",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["extra-10"]
+        }
+      ]
+    },
+    {
+      "slug": "p02",
+      "owner": "o02",
+      "items": [
+        {
+          "id": "i-02",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-02"]
+        }
+      ]
+    },
+    {
+      "slug": "p03",
+      "owner": "o03",
+      "items": [
+        {
+          "id": "i-03",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-03"]
+        }
+      ]
+    },
+    {
+      "slug": "p04",
+      "owner": "o04",
+      "items": [
+        {
+          "id": "i-04",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-04"]
+        }
+      ]
+    },
+    {
+      "slug": "p05",
+      "owner": "o05",
+      "items": [
+        {
+          "id": "i-05",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-05"]
+        }
+      ]
+    },
+    {
+      "slug": "p06",
+      "owner": "o06",
+      "items": [
+        {
+          "id": "i-06",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-06"]
+        }
+      ]
+    },
+    {
+      "slug": "p07",
+      "owner": "o07",
+      "items": [
+        {
+          "id": "i-07",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-07"]
+        }
+      ]
+    },
+    {
+      "slug": "p08",
+      "owner": "o08",
+      "items": [
+        {
+          "id": "i-08",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-08"]
+        }
+      ]
+    },
+    {
+      "slug": "p09",
+      "owner": "o09",
+      "items": [
+        {
+          "id": "i-09",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-09"]
+        }
+      ]
+    },
+    {
+      "slug": "p10",
+      "owner": "o10",
+      "items": [
+        {
+          "id": "i-10",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-10"]
+        }
+      ]
+    },
+    {
+      "slug": "p11",
+      "owner": "o11",
+      "items": [
+        {
+          "id": "i-11",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["fail-11"]
+        }
+      ]
+    },
+    {
+      "slug": "p12",
+      "owner": "o01",
+      "items": [
+        {
+          "id": "u-01",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-01"]
+        },
+        {
+          "id": "u-02",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-02"]
+        },
+        {
+          "id": "u-03",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-03"]
+        },
+        {
+          "id": "u-04",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-04"]
+        },
+        {
+          "id": "u-05",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-05"]
+        },
+        {
+          "id": "u-06",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-06"]
+        },
+        {
+          "id": "u-07",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-07"]
+        },
+        {
+          "id": "u-08",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-08"]
+        },
+        {
+          "id": "u-09",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-09"]
+        },
+        {
+          "id": "u-10",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-10"]
+        },
+        {
+          "id": "u-11",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-11"]
+        },
+        {
+          "id": "u-12",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["unlisted-thread-with-a-long-identifier-12"]
+        }
+      ]
+    }
+  ],
+  "ticks": [
+    {
+      "now": "2026-11-20T21:00:00Z",
+      "threads": [
+        {
+          "id": "fail-01",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-02",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-03",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-04",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-05",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-06",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-07",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-08",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-09",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-10",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "fail-11",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "failed"
+        },
+        {
+          "id": "extra-01",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-02",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-03",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-04",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-05",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-06",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-07",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-08",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-09",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        },
+        {
+          "id": "extra-10",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T19:59:00Z",
+          "last_run_outcome": "interrupted"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 11 failed, 10 interrupted, 12 unobserved",
+        "blocks": [
+          "failed p01/i-01",
+          "interrupted p01/x-01",
+          "interrupted p01/x-02",
+          "interrupted p01/x-03",
+          "interrupted p01/x-04",
+          "interrupted p01/x-05",
+          "interrupted p01/x-06",
+          "interrupted p01/x-07",
+          "interrupted p01/x-08",
+          "interrupted p01/x-09",
+          "failed p02/i-02",
+          "failed p03/i-03",
+          "failed p04/i-04",
+          "failed p05/i-05",
+          "failed p06/i-06",
+          "failed p07/i-07",
+          "failed p08/i-08",
+          "failed p09/i-09",
+          "failed p10/i-10"
+        ],
+        "action": "route the listed blocks; rerun with --full to claim the remaining blocks and steps; provide verified observations for unlisted-thread-with-a-long-identifier-01, unlisted-thread-with-a-long-identifier-02, unlisted-thread-with-a-long-identifier-03, unlisted-thread-with-a-long-identifier-04 (… 8 more (rerun with --full)) and rerun tick",
+        "days": {
+          "[\"o01\", \"fail-01\"]": "2026-11-20",
+          "[\"o01\", \"extra-01\"]": "2026-11-20",
+          "[\"o01\", \"extra-02\"]": "2026-11-20",
+          "[\"o01\", \"extra-03\"]": "2026-11-20",
+          "[\"o01\", \"extra-04\"]": "2026-11-20",
+          "[\"o01\", \"extra-05\"]": "2026-11-20",
+          "[\"o01\", \"extra-06\"]": "2026-11-20",
+          "[\"o01\", \"extra-07\"]": "2026-11-20",
+          "[\"o01\", \"extra-08\"]": "2026-11-20",
+          "[\"o01\", \"extra-09\"]": "2026-11-20",
+          "[\"o02\", \"fail-02\"]": "2026-11-20",
+          "[\"o03\", \"fail-03\"]": "2026-11-20",
+          "[\"o04\", \"fail-04\"]": "2026-11-20",
+          "[\"o05\", \"fail-05\"]": "2026-11-20",
+          "[\"o06\", \"fail-06\"]": "2026-11-20",
+          "[\"o07\", \"fail-07\"]": "2026-11-20",
+          "[\"o08\", \"fail-08\"]": "2026-11-20",
+          "[\"o09\", \"fail-09\"]": "2026-11-20",
+          "[\"o10\", \"fail-10\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "p01",
+            "item": "i-01",
+            "thread": "fail-01",
+            "owning_thread": "o01",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-01",
+            "thread": "extra-01",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-02",
+            "thread": "extra-02",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-03",
+            "thread": "extra-03",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-04",
+            "thread": "extra-04",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-05",
+            "thread": "extra-05",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-06",
+            "thread": "extra-06",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-07",
+            "thread": "extra-07",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-08",
+            "thread": "extra-08",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-09",
+            "thread": "extra-09",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-10",
+            "thread": "extra-10",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p02",
+            "item": "i-02",
+            "thread": "fail-02",
+            "owning_thread": "o02",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p03",
+            "item": "i-03",
+            "thread": "fail-03",
+            "owning_thread": "o03",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p04",
+            "item": "i-04",
+            "thread": "fail-04",
+            "owning_thread": "o04",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p05",
+            "item": "i-05",
+            "thread": "fail-05",
+            "owning_thread": "o05",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p06",
+            "item": "i-06",
+            "thread": "fail-06",
+            "owning_thread": "o06",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p07",
+            "item": "i-07",
+            "thread": "fail-07",
+            "owning_thread": "o07",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p08",
+            "item": "i-08",
+            "thread": "fail-08",
+            "owning_thread": "o08",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p09",
+            "item": "i-09",
+            "thread": "fail-09",
+            "owning_thread": "o09",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p10",
+            "item": "i-10",
+            "thread": "fail-10",
+            "owning_thread": "o10",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p11",
+            "item": "i-11",
+            "thread": "fail-11",
+            "owning_thread": "o11",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T21:05:00Z",
+      "python": {
+        "summary": "conversations: 11 failed, 10 interrupted, 12 unobserved",
+        "blocks": ["interrupted p01/x-10", "failed p11/i-11"],
+        "action": "route the listed blocks; provide verified observations for unlisted-thread-with-a-long-identifier-01, unlisted-thread-with-a-long-identifier-02, unlisted-thread-with-a-long-identifier-03, unlisted-thread-with-a-long-identifier-04, unlisted-thread-with-a-long-identifier-05 (… 7 more (rerun with --full)) and rerun tick",
+        "days": {
+          "[\"o01\", \"fail-01\"]": "2026-11-20",
+          "[\"o01\", \"extra-01\"]": "2026-11-20",
+          "[\"o01\", \"extra-02\"]": "2026-11-20",
+          "[\"o01\", \"extra-03\"]": "2026-11-20",
+          "[\"o01\", \"extra-04\"]": "2026-11-20",
+          "[\"o01\", \"extra-05\"]": "2026-11-20",
+          "[\"o01\", \"extra-06\"]": "2026-11-20",
+          "[\"o01\", \"extra-07\"]": "2026-11-20",
+          "[\"o01\", \"extra-08\"]": "2026-11-20",
+          "[\"o01\", \"extra-09\"]": "2026-11-20",
+          "[\"o02\", \"fail-02\"]": "2026-11-20",
+          "[\"o03\", \"fail-03\"]": "2026-11-20",
+          "[\"o04\", \"fail-04\"]": "2026-11-20",
+          "[\"o05\", \"fail-05\"]": "2026-11-20",
+          "[\"o06\", \"fail-06\"]": "2026-11-20",
+          "[\"o07\", \"fail-07\"]": "2026-11-20",
+          "[\"o08\", \"fail-08\"]": "2026-11-20",
+          "[\"o09\", \"fail-09\"]": "2026-11-20",
+          "[\"o10\", \"fail-10\"]": "2026-11-20",
+          "[\"o01\", \"extra-10\"]": "2026-11-20",
+          "[\"o11\", \"fail-11\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "p01",
+            "item": "i-01",
+            "thread": "fail-01",
+            "owning_thread": "o01",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-01",
+            "thread": "extra-01",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-02",
+            "thread": "extra-02",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-03",
+            "thread": "extra-03",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-04",
+            "thread": "extra-04",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-05",
+            "thread": "extra-05",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-06",
+            "thread": "extra-06",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-07",
+            "thread": "extra-07",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-08",
+            "thread": "extra-08",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-09",
+            "thread": "extra-09",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-10",
+            "thread": "extra-10",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p02",
+            "item": "i-02",
+            "thread": "fail-02",
+            "owning_thread": "o02",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p03",
+            "item": "i-03",
+            "thread": "fail-03",
+            "owning_thread": "o03",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p04",
+            "item": "i-04",
+            "thread": "fail-04",
+            "owning_thread": "o04",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p05",
+            "item": "i-05",
+            "thread": "fail-05",
+            "owning_thread": "o05",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p06",
+            "item": "i-06",
+            "thread": "fail-06",
+            "owning_thread": "o06",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p07",
+            "item": "i-07",
+            "thread": "fail-07",
+            "owning_thread": "o07",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p08",
+            "item": "i-08",
+            "thread": "fail-08",
+            "owning_thread": "o08",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p09",
+            "item": "i-09",
+            "thread": "fail-09",
+            "owning_thread": "o09",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p10",
+            "item": "i-10",
+            "thread": "fail-10",
+            "owning_thread": "o10",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p11",
+            "item": "i-11",
+            "thread": "fail-11",
+            "owning_thread": "o11",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T21:10:00Z",
+      "python": {
+        "summary": "conversations: 11 failed, 10 interrupted, 12 unobserved",
+        "blocks": [],
+        "action": "provide verified observations for unlisted-thread-with-a-long-identifier-01, unlisted-thread-with-a-long-identifier-02, unlisted-thread-with-a-long-identifier-03, unlisted-thread-with-a-long-identifier-04, unlisted-thread-with-a-long-identifier-05, unlisted-thread-with-a-long-identifier-06 (… 6 more (rerun with --full)) and rerun tick",
+        "days": {
+          "[\"o01\", \"fail-01\"]": "2026-11-20",
+          "[\"o01\", \"extra-01\"]": "2026-11-20",
+          "[\"o01\", \"extra-02\"]": "2026-11-20",
+          "[\"o01\", \"extra-03\"]": "2026-11-20",
+          "[\"o01\", \"extra-04\"]": "2026-11-20",
+          "[\"o01\", \"extra-05\"]": "2026-11-20",
+          "[\"o01\", \"extra-06\"]": "2026-11-20",
+          "[\"o01\", \"extra-07\"]": "2026-11-20",
+          "[\"o01\", \"extra-08\"]": "2026-11-20",
+          "[\"o01\", \"extra-09\"]": "2026-11-20",
+          "[\"o02\", \"fail-02\"]": "2026-11-20",
+          "[\"o03\", \"fail-03\"]": "2026-11-20",
+          "[\"o04\", \"fail-04\"]": "2026-11-20",
+          "[\"o05\", \"fail-05\"]": "2026-11-20",
+          "[\"o06\", \"fail-06\"]": "2026-11-20",
+          "[\"o07\", \"fail-07\"]": "2026-11-20",
+          "[\"o08\", \"fail-08\"]": "2026-11-20",
+          "[\"o09\", \"fail-09\"]": "2026-11-20",
+          "[\"o10\", \"fail-10\"]": "2026-11-20",
+          "[\"o01\", \"extra-10\"]": "2026-11-20",
+          "[\"o11\", \"fail-11\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "p01",
+            "item": "i-01",
+            "thread": "fail-01",
+            "owning_thread": "o01",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-01",
+            "thread": "extra-01",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-02",
+            "thread": "extra-02",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-03",
+            "thread": "extra-03",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-04",
+            "thread": "extra-04",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-05",
+            "thread": "extra-05",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-06",
+            "thread": "extra-06",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-07",
+            "thread": "extra-07",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-08",
+            "thread": "extra-08",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-09",
+            "thread": "extra-09",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-10",
+            "thread": "extra-10",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p02",
+            "item": "i-02",
+            "thread": "fail-02",
+            "owning_thread": "o02",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p03",
+            "item": "i-03",
+            "thread": "fail-03",
+            "owning_thread": "o03",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p04",
+            "item": "i-04",
+            "thread": "fail-04",
+            "owning_thread": "o04",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p05",
+            "item": "i-05",
+            "thread": "fail-05",
+            "owning_thread": "o05",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p06",
+            "item": "i-06",
+            "thread": "fail-06",
+            "owning_thread": "o06",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p07",
+            "item": "i-07",
+            "thread": "fail-07",
+            "owning_thread": "o07",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p08",
+            "item": "i-08",
+            "thread": "fail-08",
+            "owning_thread": "o08",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p09",
+            "item": "i-09",
+            "thread": "fail-09",
+            "owning_thread": "o09",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p10",
+            "item": "i-10",
+            "thread": "fail-10",
+            "owning_thread": "o10",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p11",
+            "item": "i-11",
+            "thread": "fail-11",
+            "owning_thread": "o11",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-21T21:00:00Z",
+      "full": true,
+      "python": {
+        "summary": "conversations: 11 failed, 10 interrupted, 12 unobserved",
+        "blocks": [
+          "failed p01/i-01",
+          "interrupted p01/x-01",
+          "interrupted p01/x-02",
+          "interrupted p01/x-03",
+          "interrupted p01/x-04",
+          "interrupted p01/x-05",
+          "interrupted p01/x-06",
+          "interrupted p01/x-07",
+          "interrupted p01/x-08",
+          "interrupted p01/x-09",
+          "interrupted p01/x-10",
+          "failed p02/i-02",
+          "failed p03/i-03",
+          "failed p04/i-04",
+          "failed p05/i-05",
+          "failed p06/i-06",
+          "failed p07/i-07",
+          "failed p08/i-08",
+          "failed p09/i-09",
+          "failed p10/i-10",
+          "failed p11/i-11"
+        ],
+        "action": "route the listed blocks; provide verified observations for unlisted-thread-with-a-long-identifier-01, unlisted-thread-with-a-long-identifier-02, unlisted-thread-with-a-long-identifier-03, unlisted-thread-with-a-long-identifier-04, unlisted-thread-with-a-long-identifier-05, unlisted-thread-with-a-long-identifier-06, unlisted-thread-with-a-long-identifier-07, unlisted-thread-with-a-long-identifier-08, unlisted-thread-with-a-long-identifier-09, unlisted-thread-with-a-long-identifier-10, unlisted-thread-with-a-long-identifier-11, unlisted-thread-with-a-long-identifier-12 and rerun tick",
+        "days": {
+          "[\"o01\", \"fail-01\"]": "2026-11-21",
+          "[\"o01\", \"extra-01\"]": "2026-11-21",
+          "[\"o01\", \"extra-02\"]": "2026-11-21",
+          "[\"o01\", \"extra-03\"]": "2026-11-21",
+          "[\"o01\", \"extra-04\"]": "2026-11-21",
+          "[\"o01\", \"extra-05\"]": "2026-11-21",
+          "[\"o01\", \"extra-06\"]": "2026-11-21",
+          "[\"o01\", \"extra-07\"]": "2026-11-21",
+          "[\"o01\", \"extra-08\"]": "2026-11-21",
+          "[\"o01\", \"extra-09\"]": "2026-11-21",
+          "[\"o02\", \"fail-02\"]": "2026-11-21",
+          "[\"o03\", \"fail-03\"]": "2026-11-21",
+          "[\"o04\", \"fail-04\"]": "2026-11-21",
+          "[\"o05\", \"fail-05\"]": "2026-11-21",
+          "[\"o06\", \"fail-06\"]": "2026-11-21",
+          "[\"o07\", \"fail-07\"]": "2026-11-21",
+          "[\"o08\", \"fail-08\"]": "2026-11-21",
+          "[\"o09\", \"fail-09\"]": "2026-11-21",
+          "[\"o10\", \"fail-10\"]": "2026-11-21",
+          "[\"o01\", \"extra-10\"]": "2026-11-21",
+          "[\"o11\", \"fail-11\"]": "2026-11-21"
+        },
+        "alerts": [
+          {
+            "plan": "p01",
+            "item": "i-01",
+            "thread": "fail-01",
+            "owning_thread": "o01",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-01",
+            "thread": "extra-01",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-02",
+            "thread": "extra-02",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-03",
+            "thread": "extra-03",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-04",
+            "thread": "extra-04",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-05",
+            "thread": "extra-05",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-06",
+            "thread": "extra-06",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-07",
+            "thread": "extra-07",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-08",
+            "thread": "extra-08",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-09",
+            "thread": "extra-09",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p01",
+            "item": "x-10",
+            "thread": "extra-10",
+            "owning_thread": "o01",
+            "classification": "interrupted",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p02",
+            "item": "i-02",
+            "thread": "fail-02",
+            "owning_thread": "o02",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p03",
+            "item": "i-03",
+            "thread": "fail-03",
+            "owning_thread": "o03",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p04",
+            "item": "i-04",
+            "thread": "fail-04",
+            "owning_thread": "o04",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p05",
+            "item": "i-05",
+            "thread": "fail-05",
+            "owning_thread": "o05",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p06",
+            "item": "i-06",
+            "thread": "fail-06",
+            "owning_thread": "o06",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p07",
+            "item": "i-07",
+            "thread": "fail-07",
+            "owning_thread": "o07",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p08",
+            "item": "i-08",
+            "thread": "fail-08",
+            "owning_thread": "o08",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p09",
+            "item": "i-09",
+            "thread": "fail-09",
+            "owning_thread": "o09",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p10",
+            "item": "i-10",
+            "thread": "fail-10",
+            "owning_thread": "o10",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          },
+          {
+            "plan": "p11",
+            "item": "i-11",
+            "thread": "fail-11",
+            "owning_thread": "o11",
+            "classification": "failed",
+            "last_activity_at": "2026-11-20T19:59:00Z"
+          }
+        ]
+      }
+    }
+  ]
+}

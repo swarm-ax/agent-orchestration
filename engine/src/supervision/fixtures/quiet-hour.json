@@ -1,0 +1,780 @@
+{
+  "description": "A quiet hour after the first claim, one new completion, another quiet hour and a day rollover.",
+  "stall": {
+    "minutes": 60
+  },
+  "plans": [
+    {
+      "slug": "gamma",
+      "owner": "owner-g",
+      "items": [
+        {
+          "id": "g-1",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["worker-1"]
+        },
+        {
+          "id": "g-2",
+          "state": "in progress",
+          "needs": false,
+          "threads": ["worker-2"]
+        }
+      ]
+    }
+  ],
+  "ticks": [
+    {
+      "now": "2026-11-20T10:00:00Z",
+      "threads": [
+        {
+          "id": "worker-1",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T09:50:00Z",
+          "last_run_outcome": "completed"
+        },
+        {
+          "id": "worker-2",
+          "status": "waiting",
+          "last_activity_at": "2026-11-20T09:58:00Z",
+          "last_run_outcome": "unknown",
+          "wait_kind": "approval"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": ["finished-unreported gamma/g-1"],
+        "action": "route the listed blocks",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:05:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:10:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:15:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:20:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:25:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:30:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:35:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:40:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:45:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:50:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T10:55:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:00:00Z",
+      "python": {
+        "summary": "conversations: 1 finished-unreported, 1 healthy",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:05:00Z",
+      "threads": [
+        {
+          "id": "worker-1",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T09:50:00Z",
+          "last_run_outcome": "completed"
+        },
+        {
+          "id": "worker-2",
+          "status": "idle",
+          "last_activity_at": "2026-11-20T11:04:00Z",
+          "last_run_outcome": "completed"
+        }
+      ],
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": ["finished-unreported gamma/g-2"],
+        "action": "route the listed blocks",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:10:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:15:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:20:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:25:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:30:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:35:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:40:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:45:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:50:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T11:55:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T12:00:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-20T12:05:00Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-20",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-20"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-21T00:00:30Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": ["finished-unreported gamma/g-1", "finished-unreported gamma/g-2"],
+        "action": "route the listed blocks",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-21",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-21"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "now": "2026-11-21T00:05:30Z",
+      "python": {
+        "summary": "conversations: 2 finished-unreported",
+        "blocks": [],
+        "action": "none",
+        "days": {
+          "[\"owner-g\", \"worker-1\"]": "2026-11-21",
+          "[\"owner-g\", \"worker-2\"]": "2026-11-21"
+        },
+        "alerts": [
+          {
+            "plan": "gamma",
+            "item": "g-1",
+            "thread": "worker-1",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T09:50:00Z"
+          },
+          {
+            "plan": "gamma",
+            "item": "g-2",
+            "thread": "worker-2",
+            "owning_thread": "owner-g",
+            "classification": "finished-unreported",
+            "last_activity_at": "2026-11-20T11:04:00Z"
+          }
+        ]
+      }
+    }
+  ]
+}

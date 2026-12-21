@@ -138,6 +138,15 @@ class EngineSettings(TestCase):
                 self.assertEqual(status, 1, output)
                 self.assertIn(f"set preferences.daemon.{key} to {repair}", output)
 
+    def test_tick_sources_match_the_engine_parser(self):
+        assets = Path.home() / "tick.yaml"
+        for value, ok in (("llm", True), ("local", True), ("auto", True), ("null", True), ("[local, llm]", True),
+                          ("fast", False), ("[]", False), ("[llm, hooks]", False), ("true", False)):
+            assets.write_text(f"preferences:\n  tick:\n    sources: {value}\n", encoding="utf-8")
+            status, output = self.run_check(["check", "--assets", str(assets)], {})
+            repair = "set preferences.tick.sources to llm, local, auto, or a list of llm and local"
+            self.assertEqual((status, repair in output), (0, False) if ok else (1, True), f"{value}: {output}")
+
     def test_missing_runtime_warns_once_and_keeps_python(self):
         for settings, env in (("engine: hybrid", {}), ("", {"AO_ENGINE": "ts"})):
             with patch.object(orch._check_module, "source_available", return_value=False):

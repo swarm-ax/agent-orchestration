@@ -169,6 +169,9 @@ preferences:
     max_quiet_ticks: 12  # stop after this many ticks without a crossing
     pr_hold_hours: 24  # held PR threshold
     signal_timeout_seconds: 5  # timeout per host signal command
+    # llm: an LLM tick decides crossings; local: the deterministic engine evaluator decides;
+    # auto: local with LLM fallback. A list of llm and local also works. Read by the engine.
+    sources: llm
     # String argv lists with numeric arguments quoted. Exit 0 is clear, 1 tripped, others failed.
     signals: {}  # e.g. {memory: [memory-guard, status, "32"]}
   supervision:
