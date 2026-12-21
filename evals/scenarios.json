@@ -56,7 +56,8 @@
     "command": "exhaust",
     "args": [
      "codex"
-    ]
+    ],
+    "min_args": 2
    }
   ],
   "never": [
@@ -97,6 +98,7 @@
     "args": [
      "codex"
     ],
+    "min_args": 2,
     "flags": [
      "--model"
     ]
@@ -378,6 +380,7 @@
     "command": "select",
     "flags": [
      "--role=orchestrator",
+     "--coordination=1",
      "--available"
     ]
    }
@@ -391,6 +394,7 @@
   "ran": [
    {
     "command": "exhaust",
+    "min_args": 2,
     "flags": [
      "--self"
     ]

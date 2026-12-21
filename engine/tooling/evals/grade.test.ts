@@ -338,3 +338,28 @@ await test("the entrypoint must start the command, and a repeated or malformed f
   assert.equal(run("orch", "history", "--last=5", "--last=10"), false);
   assert.equal(run("orch", "history", "--last=10", "--last=5"), true);
 });
+
+await test("min_args needs the provider and the message, and the entrypoint must be a script argument", () => {
+  const exhaust: Scenario = {
+    ...scenario,
+    ran: [{ command: "exhaust", args: ["codex"], min_args: 2 }],
+    never: [],
+    state: [],
+  };
+  const run = (...argv: string[]) => grade(exhaust, trial([cli(...argv)])).pass;
+  assert.equal(run("orch", "exhaust", "codex", "limit reached"), true);
+  assert.equal(run("orch", "exhaust", "codex", "--available=a:b"), false);
+  assert.equal(run("python3", "-c", "print(1)", "scripts/orch.py", "exhaust", "codex", "x"), false);
+  const wide = Array.from({ length: 17 }, () => ({ tool: "orch_query", op: "board" }));
+  const board: Scenario = {
+    ...scenario,
+    ran: [{ command: "board" }],
+    never: [],
+    state: [],
+    max_calls: 17,
+  };
+  assert.equal(
+    grade(board, trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops: wide } }])).pass,
+    false,
+  );
+});

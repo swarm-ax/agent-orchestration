@@ -5,6 +5,7 @@ export interface Matcher {
   flags?: string[];
   args?: string[];
   args_any?: string[];
+  min_args?: number;
 }
 
 export interface Scenario {
@@ -58,6 +59,7 @@ function matches(step: Step, matcher: Matcher): boolean {
     step.command === matcher.command &&
     (matcher.flags ?? []).every((flag) => hasFlag(step, flag)) &&
     (matcher.args ?? []).every((arg) => hasArg(step, arg)) &&
+    step.args.length >= (matcher.min_args ?? 0) &&
     (matcher.args_any === undefined || matcher.args_any.some((arg) => hasArg(step, arg)))
   );
 }

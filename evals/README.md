@@ -9,7 +9,7 @@
 | `id`        | Unique slug.                                                                                                                                             |
 | `split`     | `held-out` scenarios are the ones the runner reports by default (advisory, never a merge gate); `dev` scenarios are for iterating on text.                                            |
 | `prompt`    | What the agent is asked, in the owner's words, with the discovered models inline.                                                                        |
-| `ran`       | Ordered commands the agent must have run (a subsequence of its calls). Each entry has `command`, optional `args` (positionals, all required), optional `args_any` (at least one of these positionals) and optional `flags`.    |
+| `ran`       | Ordered commands the agent must have run (a subsequence of its calls). Each entry has `command`, optional `args` (positionals, all required), optional `args_any` (at least one of these positionals), optional `min_args` (at least this many positionals) and optional `flags`.    |
 | `any`       | At least one of these must have run (use it when the skill allows two routes, for example recovering with `exhaust --available` or a separate `select`). It only counts steps at or after the last `ran` step.                |
 | `never`     | Commands that fail the trial when run, for example a hand-picked `select --override` or a direct merge.                                                  |
 | `state`     | Optional final-file checks (`file` with `contains` or `absent`) over the sandbox files the runner records.                                              |
