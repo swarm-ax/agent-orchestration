@@ -136,7 +136,7 @@ function collectMetrics(base: string, head: string): LineageMetrics | undefined 
   };
 }
 
-// `stateDb` is a real path: absolute (never a `file:` URI), symlinks resolved before "..".
+// `stateDb` comes from realpath(3): absolute (never a `file:` URI), symlinks resolved before "..".
 function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics): LineageSection {
   if (!statSync(stateDb).isFile())
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
@@ -207,7 +207,7 @@ export function readLineage(
       "rename the path to valid UTF-8 or review without lineage",
     );
   try {
-    return infer(request, realpathSync(request.stateDb), metrics);
+    return infer(request, realpathSync.native(request.stateDb), metrics);
   } catch (error) {
     return unavailable(
       `state store unreadable: ${message(error)}`,
