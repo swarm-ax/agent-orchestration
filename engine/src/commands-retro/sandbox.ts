@@ -1,18 +1,9 @@
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
+import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { deferNow, type RetroEnv } from "./types.ts";
-
-/** Only a clean ENOENT proves absence: a dangling link, ENOTDIR or an unreadable path is not. */
-export function isAbsent(path: string): boolean {
-  try {
-    lstatSync(path);
-    return false;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
-  }
-}
 
 /** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
@@ -26,23 +17,8 @@ export function requireEmptySandbox(env: RetroEnv): void {
   if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
-  const assets = resolve(env.cwd, env.assetsPath);
-  if (!isAbsent(assets)) deferNow("assets present or unreadable");
-  requireNoLedger(dirname(assets));
+  requireNoAssetsOrLedger(resolve(env.cwd, env.assetsPath));
   requireNoCheckout(resolve(env.cwd));
-}
-
-function requireNoLedger(home: string): void {
-  if (isAbsent(home)) return;
-  if (!lstatSync(home).isDirectory()) deferNow("assets directory is a link or file");
-  let names: string[];
-  try {
-    names = readdirSync(home);
-  } catch {
-    return deferNow("assets directory unreadable");
-  }
-  if (names.some((name) => name === "plans" || name.startsWith("ledger")))
-    deferNow("plans or ledger present");
 }
 
 /** No git work tree, bare repository or checkout policy: the oracle then names the repo by directory. */

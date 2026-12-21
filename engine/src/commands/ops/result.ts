@@ -1,8 +1,7 @@
 import { guarded, handled, type SelectionResult } from "../selection/types.ts";
+import type { CommandResult } from "../shared/result.ts";
 
-export type OpsCommandResult =
-  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
-  | { status: "defer"; reason: string };
+export type OpsCommandResult = CommandResult;
 
 export type OpsContext = {
   cwd: string;

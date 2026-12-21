@@ -1,9 +1,10 @@
 import { dirname, join, resolve } from "node:path";
 
+import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { flagText, parseFlags, type Spec } from "./argv.ts";
 import { PLAIN_REPO } from "./retro-check.ts";
-import { isAbsent, realPathOf, requireEmptySandbox } from "./sandbox.ts";
+import { realPathOf, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, guarded, handled, type RetroCommandResult, type RetroEnv } from "./types.ts";
 
 const BACKLOG: Spec = {

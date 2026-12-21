@@ -1,0 +1,40 @@
+/** `defer` means: run the Python oracle (fail closed, never a guess). */
+export type CommandResult =
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { status: "defer"; reason: string };
+
+class Deferral extends Error {}
+
+class Finished extends Error {
+  result: CommandResult;
+  constructor(result: CommandResult) {
+    super("finished");
+    this.result = result;
+  }
+}
+
+export function deferNow(reason: string): never {
+  throw new Deferral(reason);
+}
+
+/** Ends the command with a decided result from anywhere below `guarded`. */
+export function finish(result: CommandResult): never {
+  throw new Finished(result);
+}
+
+export function guarded(run: () => CommandResult): CommandResult {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof Deferral) return { status: "defer", reason: error.message };
+    if (error instanceof Finished) return error.result;
+    return { status: "defer", reason: "handler failed" };
+  }
+}
+
+export const handled = (exitCode: number, lines: string[], stderr = ""): CommandResult => ({
+  status: "handled",
+  exitCode,
+  stdout: lines.map((line) => line + "\n").join(""),
+  stderr,
+});
