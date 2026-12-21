@@ -228,10 +228,10 @@ function reviewSections(review: Review): string[] {
     `REVIEWED HEAD: ${review.head}`,
     `PRIOR FINDINGS: ${priorFindings.join("; ") || "none recorded"}`,
     `REVIEWED RANGES: ${[...ranges].join(", ") || "none recorded"}`,
-    `REVIEW VERIFICATION: ${review.command}\nPassed CI checks at this head: ${review.checks.join(", ") || "none verified"}. Rerun CI suites: ${review.rerun}. With passed checks and reruns off, run focused tests and reproduce findings. Otherwise run the suites in VERIFICATION. Use property or fuzz checks only for grant/reject logic and size them to the change.`,
+    `REVIEW VERIFICATION: ${review.command}\nPassed CI checks at this head: ${review.checks.join(", ") || "none verified"}. Rerun CI suites: ${review.rerun}. When reruns are false, do NOT rerun full suites covered by the verified passed checks above at this exact head; run focused tests, finding reproductions, and any suite in VERIFICATION not listed as passed above. Otherwise run the suites in VERIFICATION. Use property or fuzz checks only for grant/reject logic and size them to the change.`,
     "REVIEW FINDINGS: Report every finding on the first pass. On a delta, preserve the class of unresolved blocking findings and classify additional findings as follow-up or accepted-risk with a reason.",
     `DELTA BLOCKING CLASSES: ${review.blocking.join(", ") || "none"}. Check user-visible copy for the surface, trigger, and limits of the behavior. Flag wording that could imply blocking, navigation, or a forced action the behavior does not perform.`,
-    "VERDICT: Include one value from clean|findings|regression|design-gap. Include FINDINGS: CLASS=COUNT for findings using the classes from orch.py review-round --help. A clean verdict permits only follow-up and accepted-risk counts. Read CI state once for the reviewed head before a clean verdict and list skipped lanes.",
+    "VERDICT: Include one value from clean|findings|regression|design-gap. Include FINDINGS: CLASS=COUNT for findings using the classes from orch.py review-round --help. When VERDICT is not clean, also include ITEMS: <id>:<class>:<real|ci|contrived> (e.g., ITEMS: F1:security:real F2:accepted-risk:contrived) without changing VERDICT: or FINDINGS: CLASS=COUNT. A clean verdict permits only follow-up and accepted-risk counts. Read CI state once for the reviewed head before a clean verdict and list skipped lanes.",
   ];
 }
 

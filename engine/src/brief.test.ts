@@ -410,3 +410,41 @@ void test("reviewer Zone A includes reachability bar and stays byte-identical ac
   const impl = compileBrief({ ...fixture, role: "implementer" }).brief;
   assert.ok(!impl.includes("REACHABILITY BAR:"));
 });
+
+void test("reviewer brief requests structured ITEMS line and trusts exact-SHA green CI without touching Zone A", () => {
+  const zoneA = (text: string) => {
+    const start = text.indexOf("\nIF BLOCKED:");
+    assert.ok(start > 0);
+    const end = text.indexOf("\n\n", start);
+    return text.slice(0, end === -1 ? text.length : end);
+  };
+  const verified = compileBrief({ ...fixture, role: "reviewer", review }).brief;
+  const rerun = compileBrief({
+    ...fixture,
+    role: "reviewer",
+    review: { ...review, checks: [], rerun: true },
+  }).brief;
+
+  assert.deepEqual(checkBrief(verified, "reviewer"), []);
+  assert.deepEqual(checkBrief(rerun, "reviewer"), []);
+
+  assert.ok(verified.includes("ITEMS: <id>:<class>:<real|ci|contrived>"));
+  assert.ok(verified.includes("ITEMS: F1:security:real F2:accepted-risk:contrived"));
+  assert.ok(verified.includes("When VERDICT is not clean"));
+  assert.ok(
+    verified.includes("VERDICT: Include one value from clean|findings|regression|design-gap."),
+  );
+  assert.ok(verified.includes("FINDINGS: CLASS=COUNT"));
+
+  assert.ok(
+    verified.includes(
+      "When reruns are false, do NOT rerun full suites covered by the verified passed checks above at this exact head; run focused tests, finding reproductions, and any suite in VERIFICATION not listed as passed above.",
+    ),
+  );
+  assert.ok(verified.includes("Passed CI checks at this head: lint. Rerun CI suites: false."));
+  assert.ok(rerun.includes("Passed CI checks at this head: none verified. Rerun CI suites: true."));
+
+  assert.equal(zoneA(verified), zoneA(rerun));
+  assert.ok(!zoneA(verified).includes("ITEMS:"));
+  assert.ok(!zoneA(verified).includes("do NOT rerun full suites covered by"));
+});
