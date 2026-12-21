@@ -351,6 +351,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                 core, command_args, path, repo_dir, effective, previous, options, snapshot, implementer_runs, retry)
             if outcomes:
                 effective["_adjudications"] = outcomes
+                core._sibling_module("orch_review_correction").reconcile_adjudicated_verdict(core, command_args, repo_dir, assets, options, effective, previous)
             core._sibling_module("orch_review_receipts").validate_review_evidence(
                 core, effective, n, rows, explicit, repo_dir, catalog, options, path, names,
                 aliases, implementer_runs, command_args, retry, requested,
