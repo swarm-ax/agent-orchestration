@@ -664,6 +664,16 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         landing = orch._sibling_module("orch_landing")
         diag = 'gh: Pull request Required status check "validate" is expected.'
         bom_data = '\ufeff' + json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "E"}}}})
+        err_msg = 'Pull request Required status check "validate" is expected.'
+        dup_cases = (
+            ("dup_data", '{"data":{"enqueuePullRequest":{"clientMutationId":"x"}},"data":null,"errors":[{"message":' + json.dumps(err_msg) + '}]}', diag),
+            ("dup_enqueue", '{"data":{"enqueuePullRequest":{"id":"E"},"enqueuePullRequest":null},"errors":[{"message":' + json.dumps(err_msg) + '}]}', diag),
+            ("dup_errors", '{"data":null,"errors":[{"message":"Forbidden"}],"errors":[{"message":' + json.dumps(err_msg) + '}]}', diag),
+            ("dup_message", '{"data":null,"errors":[{"message":"Forbidden","message":' + json.dumps(err_msg) + '}]}', diag),
+            ("dup_stderr_422", "", '{"errors":[{"message":"HTTP 422"}],"errors":[{"message":"Forbidden"}]}'),
+        )
+        sep_cases = tuple((f"sep_{ord(s):x}", "", f"GraphQL: Required checks{s}are pending (enqueuePullRequest)")
+                          for s in ("\x1c", "\x1d", "\x1e"))
         cases = (
             ("bom_mutation", bom_data, diag),
             ("arbitrary_stdout", "unexpected stdout text", diag),
@@ -674,6 +684,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             ("stderr_x0b", "", diag.replace(" is ", "\x0bis ")),
             ("stderr_x0c", "", diag.replace(" is ", "\x0cis ")),
             ("stderr_cr", "", diag.replace(" is ", "\ris ")),
+            *dup_cases, *sep_cases,
         )
         for label, out, err in cases:
             with self.subTest(unit=label):
@@ -681,7 +692,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                 self.assertFalse(landing.adapter_queue_rejected(exc))
                 self.assertFalse(landing.is_pending_checks_rejection(exc))
         self.install_github_double()
-        for label, out, err in cases[:4]:
+        for label, out, err in (*cases[:4], *dup_cases[:4], sep_cases[0]):
             with self.subTest(cli=label):
                 self._clear_attempt_markers()
                 self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
@@ -691,6 +702,9 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                 self.assertEqual([json.loads(p.read_text()).get("state") for p in markers], ["pending"])
                 self.assertIn("queue outcome unknown", self.github_gate("--operation", "merge", rc=3))
                 self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+        self.assertIn("queue outcome unknown", self._run_wait_checks(
+            enqueue_stdout=dup_cases[0][1], enqueue_stderr=dup_cases[0][2], enqueue_rc=1, rc=3))
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
 
     def test_1345_r1_rejects_never_and_contractions(self):
         landing = orch._sibling_module("orch_landing")
@@ -702,6 +716,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             ("gh: Required check nor pending (HTTP 422)", ()),
             ("gh: Required check without pending (HTTP 422)", ()),
             ("gh: Required check don't pending (HTTP 422)", ("don't",)),
+            ("gh: Required checks aren`t pending (HTTP 422)", ("aren`t",)),
+            ("gh: Required checks isn\u02bct pending (HTTP 422)", ("isn\u02bct",)),
         )
         for msg, known in unit_cases:
             with self.subTest(unit=msg, known=known):
@@ -714,7 +730,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                 self.assertTrue(landing.is_pending_checks_rejection(ValueError(pos)))
         self.set_base_policy(self.base_policy() + "- Merge-queue-checks: in-queue\n")
         self.install_github_double()
-        for msg, known in unit_cases[:3]:
+        for msg, known in (*unit_cases[:3], *unit_cases[-2:]):
             with self.subTest(cli_in_queue=msg, known=known):
                 out = self._run_wait_checks(known=known, changes=[{}, {}, {}, {"required_checks": []}],
                                             enqueue_stderr=msg, enqueue_rc=1, rc=3)
@@ -728,6 +744,8 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             ("HTTP 422 no-op is pending", "no-op"),
             ("HTTP 422 ci-not-ready is pending", "ci-not-ready"),
             ("HTTP 422 ci.not.ready is pending", "ci.not.ready"),
+            ("HTTP 422 no/cache is pending", "no/cache"),
+            ("HTTP 422 build/no/cache is pending", "build/no/cache"),
         )
         for msg, name in cases:
             with self.subTest(unit=msg, known=name):
@@ -748,17 +766,26 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         err_msg = 'Pull request Required status check "validate" is expected.'
         valid_body = json.dumps({"data": {"enqueuePullRequest": None}, "errors": [{"message": err_msg}]})
         self.assertTrue(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", valid_body, diag)))
+        for pos in ("GraphQL: Required checks are pending (enqueuePullRequest) \t\n", diag[:-1] + " \t\n"):
+            with self.subTest(trailing_ws=repr(pos)):
+                self.assertTrue(landing.adapter_queue_rejected(subprocess.CalledProcessError(1, "gh", "", pos)))
+                self.assertTrue(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", "", pos)))
+                self.assertFalse(landing.adapter_queue_rejected(subprocess.CalledProcessError(1, "gh", "", pos + "\n")))
+                self.assertFalse(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", "", pos + "\n")))
         neg_cases = (
             ("multi_errors", json.dumps({"data": {"enqueuePullRequest": None}, "errors": [{"message": err_msg}, {"message": "Forbidden"}]}), diag),
             ("partial_data", json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "E"}}}, "errors": [{"message": err_msg}]}), diag),
             ("conflicting_error_msg", json.dumps({"data": {"enqueuePullRequest": None}, "errors": [{"message": "Forbidden: access denied"}]}), diag),
             ("conflicting_stderr", valid_body, "gh: Forbidden: access denied\n"),
             ("http_500", valid_body, 'gh: Pull request Required status check "validate" is expected. (HTTP 500)\n'),
+            *((f"sep_{ord(s):x}_pair", valid_body, diag.replace(" is ", f"{s}is ")) for s in ("\x1c", "\x1d", "\x1e")),
         )
         for label, out, err in neg_cases:
             with self.subTest(negative=label):
                 self.assertFalse(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", out, err)))
         self.install_github_double()
+        self.assertIn("held:", self._run_wait_checks(enqueue_stdout=valid_body, enqueue_stderr=diag.replace(" is ", "\x1cis "), enqueue_rc=1, rc=3))
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
         out = self._run_wait_checks(enqueue_stdout=valid_body, enqueue_stderr=diag, enqueue_rc=1, rc=0)
         self.assertIn("queued", out)
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 2)
