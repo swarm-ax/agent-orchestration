@@ -184,8 +184,8 @@ def _assert_finite_min(value, fallback, minimum, name):
         return fallback
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{name} must be a finite number >= {minimum}")
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ValueError(f"{name} must be a finite number >= {minimum}")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
+        raise ValueError(f"{name} must be an integer >= {minimum}")
     if value < minimum:
         raise ValueError(f"{name} must be a finite number >= {minimum}")
     return value

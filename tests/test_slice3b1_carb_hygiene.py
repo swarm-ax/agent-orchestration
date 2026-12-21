@@ -201,6 +201,9 @@ class CarbDecisionTests(unittest.TestCase):
     def test_threshold_validation_matches_typescript(self):
         with self.assertRaises(ValueError):
             CARB.evaluate_carb_decision(_base_input(surgicalMaxProdLoc=None))
+        for key in ("surgicalMaxProdLoc", "surgicalMaxHardBlocking", "divergenceRoundLimit"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                CARB.evaluate_carb_decision(_base_input(**{key: 1.5}))
         decision = CARB.evaluate_carb_decision(_base_input(surgicalMaxProdLoc=150.0, round=3, maxRounds=3, patchProdLoc=150))
         self.assertEqual(decision["action"], "reserve-surgical")
         huge = CARB.evaluate_carb_decision(_base_input(round=3, maxRounds=3, patchProdLoc=10**400))
