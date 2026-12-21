@@ -102,18 +102,21 @@ _NON_PENDING_REJECT_RE = re.compile(
     r"not\s+found|does\s+not\s+exist|rate\s+limit|locked)\b",
     re.I,
 )
+_NEGATION_RE = re.compile(r"\b(?:no|not|none|never|neither|without)\b", re.I)
 _PENDING_PREFIX_RE = re.compile(
-    r"^(?:gh:\s*)?(?:HTTP(?:/\d+(?:\.\d+)?)?\s+422(?:\s+Unprocessable\s+Entity)?(?:\s*[:\-]\s*|\s+)|GraphQL(?:\s+error)?\s*[:\-]\s*)+",
+    r"^(?:gh:\s*)?(?:HTTP(?:/\d+(?:\.\d+)?)?\s+422(?:\s+Unprocessable\s+Entity)?(?:\s*[:\-]\s*|\s+)|GraphQL(?:\s+error)?\s*[:\-]\s*)*",
     re.I,
 )
+_PENDING_SUFFIX_RE = re.compile(r"\s+\((?:HTTP(?:/\d+(?:\.\d+)?)?\s+422|enqueuePullRequest)\)\Z", re.I)
 _PENDING_STATE = r"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|pending|queued)"
 _CHECK_NAME = r"(?!(?:is|are|was|were|not|and|or|but|yet|ok|good|passed|passing|green)\b)[A-Za-z0-9_./]+(?:-[A-Za-z0-9_./]+)*"
+_GH_REQUIRED_CHECK_RE = re.compile(rf'^gh:\s+Pull\s+request\s+Required\s+status\s+check\s+"{_CHECK_NAME}"\s+is\s+expected\.?\s*$', re.I)
 _PENDING_REJECT_RE = re.compile(
     rf"(?:required\s+(?:status\s+)?checks?\s+"
     rf"(?:{_PENDING_STATE}(?:\s*[\u2014-]\s*waiting\s+for\s+status)?|"
     rf"(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))"
     rf"|required\s+(?:status\s+)?checks?\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)"
-    rf"|required\s+(?:status\s+)?check\s+{_CHECK_NAME}\s+{_PENDING_STATE}"
+    rf"|(?:pull\s+request\s+)?required\s+(?:status\s+)?check\s+(?:{_CHECK_NAME}|\"{_CHECK_NAME}\")\s+{_PENDING_STATE}"
     rf"|waiting\s+for\s+(?:all\s+)?(?:required\s+)?(?:status\s+)?checks?(?:\s+to\s+(?:pass|complete|finish|succeed))?"
     rf"|status\s+checks?\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|queued|in\s+progress|expected|waiting))",
     re.I,
@@ -176,9 +179,11 @@ def is_pending_checks_rejection(exc, *, known_pending=()):
     if not raw or "\n" in raw or "\r" in raw:
         return False
     stmt = re.sub(r"\.\Z", "", _PENDING_PREFIX_RE.sub("", " ".join(raw.split())).strip()).strip()
+    stmt = _PENDING_SUFFIX_RE.sub("", stmt).strip()
     if not stmt or _NON_PENDING_REJECT_RE.search(stmt):
         return False
-    return bool(_PENDING_REJECT_RE.fullmatch(stmt)) or _matches_known_pending(stmt, known_pending)
+    return bool(_PENDING_REJECT_RE.fullmatch(stmt)) or (
+        not _NEGATION_RE.search(stmt) and _matches_known_pending(stmt, known_pending))
 
 
 def _forge_message(message, *, redact=None):
@@ -237,7 +242,8 @@ def adapter_queue_rejected(exc):
     stdout = (exc.stdout or "").lstrip()
     if stdout[:1] in ("{", "["):
         return False
-    return bool(re.search(r"^(?:gh: )?GraphQL: [^\n]+\(enqueuePullRequest\)\s*$", exc.stderr or "", re.M))
+    return bool(re.search(r"^(?:gh: )?GraphQL: [^\n]+\(enqueuePullRequest\)\s*$", exc.stderr or "", re.M)
+                or _GH_REQUIRED_CHECK_RE.fullmatch(exc.stderr or ""))
 
 
 _CHECK_STATUS = {

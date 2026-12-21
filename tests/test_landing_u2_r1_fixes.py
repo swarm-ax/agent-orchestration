@@ -522,7 +522,7 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                     queue={"id": "Q"},
                     status=_status_payload(self.head),
                     required_checks=[{"name": pending_name, "conclusion": None, "isRequired": True}],
-                    changes_after_ref_read=[{"required_checks": []}],
+                    changes_after_ref_read=[{}, {}, {}, {"required_checks": []}],
                     enqueue_stderr=msg,
                     enqueue_rc=1,
                 )
@@ -538,6 +538,106 @@ os.execv({real_git!r}, [{real_git!r}, *args])
                     self.env = prev_env
                 self.assertIn("held:", out)
                 self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_1322_rejects_negated_literal_check_names(self):
+        landing = orch._sibling_module("orch_landing")
+        cases = (
+            ("HTTP 422 Required check not pending", "not"),
+            ("HTTP 422 No checks are pending", "No checks"),
+            ("HTTP 422 Required checks are not pending", "are not"),
+            ("HTTP 422 No CI is pending", "No CI"),
+        )
+        for msg, pending_name in cases:
+            with self.subTest(unit=msg, known=pending_name):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertFalse(landing.is_pending_checks_rejection(exc, known_pending={pending_name}))
+                self.assertFalse(landing.is_pending_checks_rejection(ValueError(msg), known_pending={pending_name}))
+        for pos in (
+            "HTTP 422 Required checks are not yet complete",
+            "HTTP 422 Required status check has not passed",
+            "HTTP 422 Required check build-and-deploy is pending",
+            "HTTP 422 Required check ci-gate is pending",
+        ):
+            with self.subTest(positive=pos):
+                exc = subprocess.CalledProcessError(1, "gh", "", pos)
+                self.assertTrue(landing.is_pending_checks_rejection(exc))
+                self.assertTrue(landing.is_pending_checks_rejection(ValueError(pos)))
+        self.set_base_policy(self.base_policy() + "- Merge-queue-checks: in-queue\n")
+        self.install_github_double()
+        prev_env = self.env
+        for msg, pending_name in cases:
+            with self.subTest(cli_in_queue=msg, known=pending_name):
+                self.github_calls.unlink(missing_ok=True)
+                self.set_forge(
+                    pr_base=self.base,
+                    queue={"id": "Q"},
+                    status=_status_payload(self.head),
+                    required_checks=[{"name": pending_name, "conclusion": None, "isRequired": True}],
+                    changes_after_ref_read=[{}, {}, {}, {"required_checks": []}],
+                    enqueue_stderr=msg,
+                    enqueue_rc=1,
+                )
+                self.env = {
+                    **prev_env,
+                    "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_BUDGET_SECONDS": "4",
+                }
+                try:
+                    out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+                finally:
+                    self.env = prev_env
+                self.assertIn("held:", out)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_1322_accepts_github_and_graphql_pending_wrappers(self):
+        landing = orch._sibling_module("orch_landing")
+        positives = (
+            'gh: Pull request Required status check "validate" is expected.',
+            'gh: Pull request Required status check "build-and-deploy" is expected.',
+            "gh: Required checks are pending (HTTP 422)",
+            "GraphQL: Required checks are pending (enqueuePullRequest)",
+        )
+        for msg in positives:
+            with self.subTest(positive=msg):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertTrue(landing.is_pending_checks_rejection(exc))
+                self.assertTrue(landing.is_pending_checks_rejection(ValueError(msg)))
+        negatives = (
+            'gh: Pull request Required status check "validate" failed.',
+            'gh: Pull request Required status check "validate" is expected; authorization is pending',
+            'gh: Pull request Required status check "validate" is expected.\nExtra detail',
+            'gh: Pull request Required status check "not" is expected.',
+            'gh: Pull request Required status check "bad name" is expected.',
+            "gh: Required checks are pending (HTTP 500)",
+            "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending",
+            "GraphQL: Required checks are pending (otherMutation)",
+        )
+        for msg in negatives:
+            with self.subTest(negative=msg):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertFalse(landing.is_pending_checks_rejection(exc))
+                self.assertFalse(landing.is_pending_checks_rejection(ValueError(msg)))
+        partial_cases = (
+            subprocess.CalledProcessError(
+                1, "gh",
+                json.dumps({"data": {"enqueuePullRequest": {"id": "E"}}}),
+                "GraphQL: Required checks are pending (enqueuePullRequest)",
+            ),
+            subprocess.CalledProcessError(
+                1, "gh",
+                json.dumps({"data": {"enqueuePullRequest": {"id": "E"}}}),
+                'gh: Pull request Required status check "validate" is expected.',
+            ),
+            subprocess.CalledProcessError(
+                1, "gh",
+                "HTTP 500",
+                "gh: Required checks are pending (HTTP 422)",
+            ),
+        )
+        for exc in partial_cases:
+            with self.subTest(partial=repr(exc)):
+                self.assertFalse(landing.is_pending_checks_rejection(exc))
 
 
 if __name__ == "__main__":
