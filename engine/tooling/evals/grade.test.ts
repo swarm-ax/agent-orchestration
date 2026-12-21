@@ -165,7 +165,12 @@ await test("any-of expectations pass on one alternative and name all when none r
 
 await test("a batch is charged per operation, stops at a rejected operation, and a mutation needs its key", () => {
   const select = { tool: "orch_step", op: "select", extra: ["--risk=medium", "--available=a:b"] };
-  const exhaust = { tool: "orch_mutate", op: "exhaust", idempotency_key: "k", extra: ["codex"] };
+  const exhaust = {
+    tool: "orch_mutate",
+    op: "exhaust",
+    idempotency_key: "k",
+    extra: ["codex", "--model=m"],
+  };
   const wide = grade(
     { ...scenario, max_calls: 3 },
     trial([
@@ -174,13 +179,18 @@ await test("a batch is charged per operation, stops at a rejected operation, and
   );
   assert.equal(wide.calls, 4);
   assert.ok(wide.failures.some((failure) => failure.includes("exceed the budget of 3")));
+  const whole = grade(
+    scenario,
+    trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops: [exhaust, select] } }]),
+  );
+  assert.equal(whole.pass, true);
   const bad = { tool: "orch_query", op: "no-such-op" };
   const stopped = grade(
     scenario,
     trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops: [exhaust, bad, select] } }]),
   );
   assert.equal(stopped.pass, false);
-  const keyless = { tool: "orch_mutate", op: "exhaust", extra: ["codex"] };
+  const keyless = { tool: "orch_mutate", op: "exhaust", extra: ["codex", "--model=m"] };
   const unkeyed = grade(
     scenario,
     trial([{ kind: "mcp", tool: "orch_batch", arguments: { ops: [keyless, select] } }]),
