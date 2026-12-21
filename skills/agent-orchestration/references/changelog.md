@@ -1,5 +1,21 @@
 # Orchestrator changelog
 
+## 0.132.0
+
+- Exclude `@swarm-ax/swarmready-tools` and its 5 active native POSIX packages from `minimumReleaseAge` in both `engine/pnpm-workspace.yaml` and `engine/tooling/cross/pnpm-workspace.yaml`.
+- Replace the unbounded local `unittest discover` instruction in `AGENTS.md` with bounded `python3 tools/repo.py unit-shards --base origin/main --run`, and add a two-line ephemeral PR-Owner contract to `references/brief-template.md`.
+- Add persistent read-only `index-store` ledger RPC sessions (`daemon.ledger.ref`, `daemon.ledger.usage`, `daemon.ledger.close`) mounted in `orchd` with bounded LRU eviction, idle/shutdown handle cleanup, tail-replay parity, strict param validation, `AO_LEDGER_INDEX=0` / `AO_NO_DAEMON=1` disablement, and zero-`fsync` immutable SQLite reads (#601, #621).
+- Reuse `daemon.ledger.*` from `orch_projection.py` over the existing UDS socket with transparent fail-open fallback to the subprocess/JSONL path (`WRITES_ENABLED` remains `False`).
+- Unlock live `pipe` DAG execution and add `pipe batch` JSONL stop-on-first-hold batching (#605), preserving primitive `orch.py` exit codes and `action:` lines, supporting `StateStore` idempotency-key replay, and honoring `--dry-run` and `AO_PIPE=0`.
+- Add deterministic CI failure classifier (`infra > env > intermittent > defect`), write safety taxonomy (`read | idempotent | once`) that restricts `"idempotent"` retries to intrinsically idempotent HTTP methods or verified deduplication allowlist endpoints and never retries ambiguous once-only writes on `ForgeClient`, and the AST-based `tooling/forge-call-guard.ts` direct-call guard (#610, #1288).
+- Add a dedicated `native-release.yml` workflow to build, checksum, and upload the five active POSIX native executables on published `v*` releases with artifact-only `workflow_dispatch` dry runs (#622).
+- Expand opt-in automatic risk coverage for CI, repository policy, hooks, and release paths. Allow repository glob exclusions and apply the same rules to retro lanes.
+- Bind clean dirty-tree `review-round` candidate-hash manifests automatically to matching commits in `land-check` without extra reviewer turns, and reject delta-only review chains that lack a full pass.
+- Switch non-breaking release notices to pull-on-turn (0 push `release notice:` lines; `.skill-versions.json` pull path preserved), exclude closed/retired/non-active plans even under `release.notify: all`, and document the Control Plane / Data Plane boundary and 3-tier in-place context refresh.
+- Refine `evaluateCleanLand` to accept non-negative follow-up counts and in-queue pending CI checks while failing closed on missing cross-family verification and failing/unknown CI (#1286).
+- Hold `land-check` when a later dirty-tree blocking finding covers a range contained inside the landing range, emitting a full-review command for the committed landing range (#724).
+- Run repeated CLI calls in-process with per-subcommand smoke checks in heavy test modules.
+
 ## 0.131.0
 
 - Reserve retro fixes by cause and count them toward the daily cap when their worker runs are bound. Pending reservations expire or can be released when resolved by an evidence comment.
