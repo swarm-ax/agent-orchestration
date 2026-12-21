@@ -1,5 +1,10 @@
 # Orchestrator changelog
 
+## 0.135.0
+
+- Add pure-Python `orch_review_carb` convergence evaluator and `hygiene_paths ∩ ¬High risk` delta check, and wire single-call `surgical_clean -> final_pending -> landed_review` resolution into `orch_review_correction.accept_verdict`. Part of #1329.
+- Add pure-Git PR lineage metrics, sibling-and-base dependency fingerprinting, monolith split guard, certified blob carry-over (`orch_review_lineage.py`), and `v2+` Scope Ratchet projection in `orch_review_adjudicate.py` while keeping hard blocking classes unchanged and degrading cleanly under `AO_NO_DAEMON=1` / `AO_ENGINE=python` (Part of #1329).
+
 ## 0.134.2
 
 - Require relevant substantive delta evidence when a `--delta-from` review resolves a blocking finding that predates a merge, holding non-empty post-merge deltas with only unrelated file edits, whitespace-only edits, file-mode-only edits, or add-then-revert changes as well as deltas spanning an unreviewed merge, and guiding recovery through missing `--merge-from` review(s) and a full review of the current range while keeping ordinary linear deltas and post-merge findings unaffected (#873).
