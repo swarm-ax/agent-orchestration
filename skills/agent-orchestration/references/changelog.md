@@ -1,5 +1,12 @@
 # Orchestrator changelog
 
+## 0.136.0
+
+- Add `#492` slice 1 scoped by-ref lookup and atomic update: `item <plan> --by-ref <ref> [--json]` / `--state <state>` in Python (under existing `.items.lock`, with strict `Repo:` scoping, `--from` parity, and Unicode-aware trailing ref boundaries) and `plan lookup --file <path> --ref <ref>` in TypeScript (part of `#492`, `#606`, `#1296`, `#1334`). Reference-style and bracketed shortcut links in `PR / issue` cells are ignored; use bare refs like `owner/repo#42` or inline GitHub URLs.
+- Order `item ready` by critical path (longest downstream dependency chain first, plan order breaks ties; iterative, cycle-safe) and add `item ready <plan> --json`, which also prints the pending dispatch requests and the normalized `board.state_prefixes` (configured and casefolded) for other runtimes (part of `#492`, `#1334`).
+- Add `plan ready --file <plan.md> [--state-prefixes-json <json>] [--json]` to the TypeScript CLI: pending items whose prerequisites are finished, longest downstream chain first, with Python's `item ready` rules for states, owner decisions and dependency problems (pause scopes and dispatch receipts follow in the next slice). Pass the output of `orch.py item <plan> ready --json` as `--state-prefixes-json` to use configured `board.state_prefixes`; the defaults are Python's, and `plan lookup` and `plan ready` now treat only column-0 headings as section bounds, so an indented heading no longer hides the Items table or adds a second Current state (part of `#492`, `#1334`).
+- `plan ready` in the TypeScript CLI now reads the plan's `orch:paused` record (fences ignored, column-0 marker inside Current state, same item and ref scopes and repository inference as `orch_pause.py`) and `<plan>.dispatch.json` (strict schema, fails closed on malformed receipts), so held and reserved items are not listed as ready. `--json` adds `pending` (`request`, `item`, `step`), like `orch.py item <plan> ready --json` (part of `#492`, `#1334`).
+
 ## 0.135.0
 
 - Add pure-Python `orch_review_carb` convergence evaluator and `hygiene_paths ∩ ¬High risk` delta check, and wire single-call `surgical_clean -> final_pending -> landed_review` resolution into `orch_review_correction.accept_verdict`. Part of #1329.
