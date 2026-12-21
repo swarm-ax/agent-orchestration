@@ -134,12 +134,19 @@ class ProjectedLoad(unittest.TestCase):
 
 
 class Scaling(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.large_ledger_seed = Path(cls.enterClassContext(tempfile.TemporaryDirectory())) / "seed"
+
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.assets = self.root / "assets.yaml"
         self.parser = orch.build_parser()
+
+    def copy_large_ledger(self, name):
+        if not self.large_ledger_seed.exists():
+            performance.write_large_ledger(self.large_ledger_seed, archived=False)
+        return Path(shutil.copytree(self.large_ledger_seed, self.root / name))
 
     def command(self, handler, *argv):
         args = self.parser.parse_args([*map(str, argv), "--assets", str(self.assets), "--now", performance.NOW])
@@ -153,7 +160,15 @@ class Scaling(unittest.TestCase):
 
         return run
 
-    def assert_scales(self, small, large, memory_mib):
+    @staticmethod
+    def measure_peak(run):
+        tracemalloc.start()
+        try:
+            return run(), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    def assert_scales(self, small, large, memory_mib, *, prewarmed=False):
         def elapsed(run):
             times = []
             for _ in range(3):
@@ -162,16 +177,12 @@ class Scaling(unittest.TestCase):
                 times.append(process_time() - started)
             return statistics.median(times)
 
-        small()
-        large()
+        if not prewarmed:
+            small()
+            large()
         small_time, large_time = elapsed(small), elapsed(large)
         self.assertLess(large_time, 8 * small_time + 0.005, f"5x input: {small_time:.4f}s -> {large_time:.4f}s CPU")
-        tracemalloc.start()
-        try:
-            large()
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
+        _, peak = self.measure_peak(large)
         self.assertLess(peak, memory_mib * 1024**2, f"peak allocation: {peak / 1024**2:.1f} MiB")
 
     def test_ledger_history_scales_and_keeps_only_the_requested_ref(self):
@@ -186,7 +197,7 @@ class Scaling(unittest.TestCase):
             self.assertIn(f"item-{rows - 1}:", run())
             return run
 
-        self.assert_scales(history(10_000), history(50_000), memory_mib=2)
+        self.assert_scales(history(10_000), history(50_000), memory_mib=2, prewarmed=True)
 
     def test_context_quality_scales_with_many_turns_and_events_for_one_item(self):
         def history(count):
@@ -201,30 +212,23 @@ class Scaling(unittest.TestCase):
             self.assertIn(f"rework observed 0/0 derived {count}/{count}", run())
             return run
 
-        self.assert_scales(history(2_000), history(10_000), memory_mib=32)
+        self.assert_scales(history(2_000), history(10_000), memory_mib=32, prewarmed=True)
 
     def test_large_unrotated_selection_stays_within_peak_memory_budget(self):
-        work = self.root / "active"
-        performance.write_large_ledger(work, archived=False)
+        work = self.copy_large_ledger("active")
         run = self.command(orch.select, "select", "--ledger", work / "ledger.jsonl",
                            "--complexity", "standard", "--risk", "low", "--available", performance.AVAILABLE)
         for phase in ("cold", "after append"):
             with self.subTest(phase=phase):
                 if phase == "after append":
                     performance.append_ledger_usage(work)
-                tracemalloc.start()
-                try:
-                    output = run()
-                    self.assertIn("dispatch ", output)
-                    self.assertIn("note: calibration would", output)
-                    _, peak = tracemalloc.get_traced_memory()
-                finally:
-                    tracemalloc.stop()
+                output, peak = self.measure_peak(run)
+                self.assertIn("dispatch ", output)
+                self.assertIn("note: calibration would", output)
                 self.assertLessEqual(peak, 25 * 1024**2, f"peak allocation: {peak / 1024**2:.1f} MiB")
 
     def test_comparison_reuses_large_active_summary_after_handback(self):
-        work = self.root / "compare"
-        performance.write_large_ledger(work, archived=False)
+        work = self.copy_large_ledger("compare")
         ledger = work / "ledger.jsonl"
         run = self.command(orch.history_cmd, "history", "--compare", "gpt-6.2-sol@low,engine-other",
                            "--ledger", ledger)
@@ -261,7 +265,7 @@ class Scaling(unittest.TestCase):
             self.assertEqual(sum(len(plan["items"]) for plan in json.loads(run())["data"]["plans"]), count * 200)
             return run
 
-        self.assert_scales(board(10), board(50), memory_mib=48)
+        self.assert_scales(board(10), board(50), memory_mib=48, prewarmed=True)
 
     def test_tick_streams_unrelated_ledger_rows(self):
         snapshot = self.root / "worker.threads.json"
@@ -277,12 +281,9 @@ class Scaling(unittest.TestCase):
         snapshot.with_name("worker.tick.json").unlink()
         # Updating the first round must not displace the second as the latest.
         ledger.write_text(first + second + performance.LEDGER_USAGE_ROW * 5000 + first, encoding="utf-8")
-        tracemalloc.start()
-        try:
-            self.assertEqual(run(), expected)
-            self.assertLess(tracemalloc.get_traced_memory()[1], 2 * 1024**2)
-        finally:
-            tracemalloc.stop()
+        output, peak = self.measure_peak(run)
+        self.assertEqual(output, expected)
+        self.assertLess(peak, 2 * 1024**2)
 
     def test_tick_scales_to_a_five_hundred_thread_snapshot(self):
         def tick(count):
@@ -297,7 +298,6 @@ class Scaling(unittest.TestCase):
             def fresh_tick():
                 path.with_name(f"tick-{count}.tick.json").unlink(missing_ok=True)
                 run()
-
             return fresh_tick
 
         self.assert_scales(tick(100), tick(500), memory_mib=8)

@@ -29,6 +29,18 @@ class RepoContract(unittest.TestCase):
     def setUp(self):
         self.repo = load_module("repo_contract", REPO)
 
+    @classmethod
+    def self_test_output(cls):
+        if not hasattr(cls, "_self_test_output"):
+            case = Case(["check", "--self-test"], 1, CHECK_FINAL)
+            cls._self_test_output = tuple((rc, tuple(lines)) for rc, lines in run(REPO, case))
+            cls.addClassCleanup(delattr, cls, "_self_test_output")
+        return cls._self_test_output
+
+    def self_test_case(self):
+        return Case(["check", "--self-test"], 1, CHECK_FINAL,
+                    runner=lambda extra: self.self_test_output()[bool(extra)])
+
     def fixture(self, mutate=None):
         tmp = tempfile.mkdtemp(prefix="repo-contract-")
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -58,7 +70,7 @@ class RepoContract(unittest.TestCase):
             Case(["check", "--root", no_base, "--base", "origin/no-such-ref"], 6, CHECK_FINAL, rc=1, env=missing_terms),
             Case(["check", "--root", private], 12, CHECK_FINAL, rc=1, last="README.md:40:",
                  env={"AO_PRIVATE_TERMS": term_path}, shows=("error: private-terms: README.md:",)),
-            Case(["check", "--self-test"], 1, CHECK_FINAL),
+            self.self_test_case(),
         ]
 
     def check_pr_cases(self):
@@ -270,10 +282,15 @@ class RepoContract(unittest.TestCase):
         self.assertIn("shard selection failed", invalid.stderr)
 
     def test_self_test_is_one_line_unless_full(self):
-        (rc, lines), (_, full) = run(REPO, Case(["check", "--self-test"], 1, CHECK_FINAL))
+        (rc, lines), (rc_full, full) = self.self_test_output()
         self.assertEqual((rc, len(lines)), (0, 1), lines)
         self.assertGreater(len(full), 20)
         self.assertTrue(all("fired" in l or "pass" in l for l in full[:-1]))
+
+        output = "\n".join(full)
+        self.assertEqual(rc_full, 0, output)
+        for rule in ("version", "fragment", "harness", "links", "budget", "leak", "private-terms", "model", "pinned", "skills"):
+            self.assertIn("%s fired" % rule, output)
 
     @requires_ruff
     def test_check_errors_say_what_to_do(self):
