@@ -1,4 +1,4 @@
-export const STATE_STORE_SCHEMA_VERSION = 3;
+export const STATE_STORE_SCHEMA_VERSION = 4;
 
 export const STATE_STORE_META_DDL = `
 CREATE TABLE IF NOT EXISTS meta(
@@ -81,6 +81,39 @@ CREATE TABLE IF NOT EXISTS effort_ceilings(
   expires_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_effort_ceilings_expires ON effort_ceilings(expires_at_ms);`;
+
+export const STATE_STORE_V4_DDL = `
+CREATE TABLE IF NOT EXISTS pr_lineage(
+  repo TEXT NOT NULL,
+  pr_ref TEXT NOT NULL,
+  lineage_id TEXT NOT NULL,
+  depth INTEGER NOT NULL CHECK(depth >= 0),
+  epoch INTEGER NOT NULL DEFAULT 0 CHECK(epoch >= 0),
+  closed_head_sha TEXT NOT NULL,
+  prod_files_json TEXT NOT NULL,
+  prod_loc INTEGER NOT NULL CHECK(prod_loc >= 0),
+  linked_issues_json TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  updated_at_ms INTEGER NOT NULL,
+  PRIMARY KEY(repo, pr_ref)
+);
+CREATE INDEX IF NOT EXISTS idx_pr_lineage_chain
+  ON pr_lineage(repo, lineage_id, depth);
+CREATE INDEX IF NOT EXISTS idx_pr_lineage_updated
+  ON pr_lineage(repo, updated_at_ms);
+
+CREATE TABLE IF NOT EXISTS certified_blobs(
+  repo TEXT NOT NULL,
+  pr_ref TEXT NOT NULL,
+  path TEXT NOT NULL,
+  blob_sha TEXT NOT NULL,
+  deps_fingerprint TEXT NOT NULL,
+  verified_head_sha TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  PRIMARY KEY(repo, pr_ref, path)
+);
+CREATE INDEX IF NOT EXISTS idx_certified_blobs_lookup
+  ON certified_blobs(repo, path, blob_sha);`;
 
 export const STATE_STORE_SCHEMA_DDL = `
 ${STATE_STORE_META_DDL}
@@ -175,4 +208,5 @@ CREATE TABLE IF NOT EXISTS rollup_cursors(
   updated_at_ms INTEGER NOT NULL
 );
 ${STATE_STORE_V2_DDL}
-${STATE_STORE_V3_DDL}`;
+${STATE_STORE_V3_DDL}
+${STATE_STORE_V4_DDL}`;

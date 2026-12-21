@@ -24,6 +24,25 @@ export {
   recordReceipt,
 } from "./idempotency.ts";
 export type { IdempotencyReceipt, RecordReceiptInput, RecordReceiptResult } from "./idempotency.ts";
+export {
+  evaluateLineageGuard,
+  findCertifiedBlob,
+  inferLineage,
+  jaccardSimilarity,
+  listRecentPrLineage,
+  recordCertifiedBlob,
+  recordPrLineage,
+} from "./lineage.ts";
+export type {
+  CertifiedBlob,
+  FindCertifiedBlobInput,
+  InferLineageInput,
+  LineageGuardInput,
+  LineageGuardResult,
+  LineageInference,
+  PrLineageEntry,
+  RecordPrLineageInput,
+} from "./lineage.ts";
 export { claimOutboxBatch, enqueueEvidence, markOutboxDone, markOutboxFailed } from "./outbox.ts";
 export type {
   EnqueueEvidenceInput,

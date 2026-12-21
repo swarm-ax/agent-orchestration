@@ -60,7 +60,7 @@ function setup(t: TestContext) {
   return { store, path };
 }
 
-void test("v1 upgrades additively while readers require v3", (t) => {
+void test("v1 upgrades additively while readers require v4", (t) => {
   const path = tempPath(t);
   using legacy = new DatabaseSync(path);
   const v1End = STATE_STORE_SCHEMA_DDL.indexOf("CREATE TABLE IF NOT EXISTS review_adjudications");
@@ -86,7 +86,7 @@ void test("v1 upgrades additively while readers require v3", (t) => {
   const store = openStateStore(path, { nowMs: 100 });
   t.after(() => store.close());
   const meta = store.db.prepare("SELECT * FROM meta").get();
-  assert.equal(meta?.schema_version, 3);
+  assert.equal(meta?.schema_version, 4);
   assert.equal(meta.created_at_ms, 42);
   assert.equal(meta.updated_at_ms, 100);
   assert.equal(store.db.prepare("SELECT total_count FROM selection_rollup").get()?.total_count, 4);
@@ -94,7 +94,7 @@ void test("v1 upgrades additively while readers require v3", (t) => {
   const reader = openStateReader(path);
   reader.close();
 
-  for (const version of [0, 4, 1.5, "corrupt", 9007199254740993n]) {
+  for (const version of [0, 5, 1.5, "corrupt", 9007199254740993n]) {
     legacy.prepare("UPDATE meta SET schema_version = ?").run(version);
     assert.throws(() => openStateStore(path), SchemaVersionError);
     assert.throws(() => openStateReader(path), SchemaVersionError);
