@@ -5,11 +5,11 @@ import type { Scalar } from "./crdt.ts";
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const cellEscape = pythonRegex(String.raw`\\([\\|])`);
 const legacyTitle = pythonRegex("^(?:what|change)$", "i");
-const currentHeading = pythonRegex(
-  String.raw`^ {0,3}##[ 	]+Current state(?:\s*\([^)]*\))?:?(?:[ 	]+#+)?[ 	]*$`,
+export const currentHeading = pythonRegex(
+  String.raw`^##[ 	]+Current state(?:\s*\([^)]*\))?:?(?:[ 	]+#+)?[ 	]*$`,
   "i",
 );
-const sectionHeading = pythonRegex(String.raw`^ {0,3}#{1,2}[ 	]`);
+export const sectionHeading = pythonRegex(String.raw`^#{1,2}[ 	]`);
 const markerPrefix = pythonRegex(String.raw`<!--\s*orch:items\b`);
 const itemId = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const separatorCell = pythonRegex("^:?-+:?$");
