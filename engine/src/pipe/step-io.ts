@@ -7,24 +7,28 @@ const actions = (text: string): string[] =>
   lines(text).filter((line) => line.startsWith("action:"));
 const isHold = (line: string): boolean => line.startsWith("action: hold");
 
-export function holdsAction(text: string): boolean {
-  return actions(text).some(isHold);
-}
-
 /** The last non-empty line, when it is a column-0 `action: ` line. */
 export function finalAction(text: string): string | undefined {
   const last = lines(text).findLast((line) => line.trim() !== "");
   return last?.startsWith("action: ") === true ? last : undefined;
 }
 
-function actionLine(text: string): string | undefined {
+function errorAction(text: string): string | undefined {
   const found = actions(text);
   return found.find(isHold) ?? found.at(-1);
 }
 
+/**
+ * A hold is the decision of stdout (its final line, so a brief or report that echoes
+ * `action: hold` cannot trigger one) or any anchored line of stderr.
+ */
+export function holds(stdout: string, stderr: string): boolean {
+  return isHold(finalAction(stdout) ?? "") || actions(stderr).some(isHold);
+}
+
 export function pickAction(stdout: string, stderr: string): string | undefined {
-  const errAction = actionLine(stderr);
-  const outAction = actionLine(stdout);
+  const errAction = errorAction(stderr);
+  const outAction = finalAction(stdout);
   if (
     outAction !== undefined &&
     isHold(outAction) &&
@@ -38,6 +42,8 @@ export function pickAction(stdout: string, stderr: string): string | undefined {
 // refused for every pipe form, including argparse abbreviations (`--oper`) and `--flag=value`.
 const FORBIDDEN: Readonly<Record<string, readonly string[]>> = {
   "land-check": ["operation", "receipt", "status", "merge-method"],
+  // `review-round --land` runs land-check with `--operation merge` in the same process.
+  "review-round": ["land", "merge-method"],
 };
 // Gates whose replay `orch_idempotency.py` revalidates against current state, and only for a ref.
 const REVALIDATED = new Set(["select", "dispatch-check", "review-round", "land-check"]);
@@ -59,9 +65,15 @@ function toArgv(operation: string, args: DagObject, key?: string): string[] {
 }
 
 function checkArgv(argv: readonly string[]): void {
+  // The subcommand is the first token: a leading option (`--harness t3 land-check`) would hide it
+  // from this check and from the gate rules, so refuse it rather than skip past known options.
+  if ((argv[0] ?? "").startsWith("-"))
+    throw new Error(`operation must start with an orch.py command, not ${argv[0]}`);
   const forbidden = FORBIDDEN[argv[0] ?? ""] ?? [];
   for (const token of argv.slice(1)) {
-    const name = token.startsWith("--") ? (token.slice(2).split("=", 1)[0] ?? "") : "";
+    const name = token.startsWith("--")
+      ? (token.slice(2).split("=", 1)[0] ?? "").toLowerCase()
+      : "";
     if (name !== "" && forbidden.some((long) => long.startsWith(name)))
       throw new Error(
         `${argv[0]} in a pipe cannot pass ${token}; run it directly to queue or merge`,

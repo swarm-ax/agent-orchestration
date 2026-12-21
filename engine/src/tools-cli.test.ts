@@ -246,6 +246,12 @@ void test("pipe prints the validated template order in dry-run and supports batc
   const localPlan = run("pipe", local, "--dry-run");
   assert.equal(localPlan.status, 0, localPlan.stderr);
   assert.ok(localPlan.stdout.indexOf("first") < localPlan.stdout.indexOf("later"));
+  for (const operation of ["land-check", "--harness t3 land-check", "review-round"]) {
+    const step = { id: "x", operation, args: { ref: "PR-1", operation: "merge", land: true } };
+    const refused = run("pipe", write("land.json", JSON.stringify({ steps: [step] })), "--dry-run");
+    assert.equal(refused.status, 2, `${operation}: ${refused.stderr}`);
+    assert.equal(refused.stdout, "");
+  }
   for (const invalid of [
     "null",
     '{"steps":[{"id":"x"}]}',

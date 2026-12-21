@@ -12,7 +12,7 @@ import {
   executePipe,
   parseJsonlBatch,
   resolveTemplate,
-  validateDag,
+  validatePipe,
   type DagObject,
 } from "./pipe/executor.ts";
 import { buildReviewPack, runReviewSieve } from "./review-pack/entry.ts";
@@ -275,7 +275,7 @@ function printDryRunPipe(
   maxOutputBytes: number | undefined,
   json: boolean,
 ): number {
-  const steps = validateDag(spec).map(({ id, operation }) => ({ id, operation }));
+  const steps = validatePipe(spec).map(({ id, operation }) => ({ id, operation }));
   const result = {
     template,
     maxIterations: spec.maxIterations ?? 16,

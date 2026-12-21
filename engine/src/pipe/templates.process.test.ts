@@ -71,15 +71,14 @@ function lifecycle(t: TestContext) {
   };
   report("report.txt", "DONE");
   let calls = 0;
-  const pipe = (template: string, params: object, key: string) => {
+  const pipe = (template: string, params: object, key?: string) => {
     calls++;
     const done = spawnSync(
       process.execPath,
-      [cli, "pipe", template, "--params", JSON.stringify(params), "--idempotency-key", key].concat([
-        "--state-db",
-        join(root, "state.db"),
-        "--json",
-      ]),
+      [cli, "pipe", template, "--params", JSON.stringify(params)].concat(
+        key === undefined ? [] : ["--idempotency-key", key],
+        ["--state-db", join(root, "state.db"), "--json"],
+      ),
       { cwd: repo, encoding: "utf8", env },
     );
     const result = (done.stdout.trim() === "" ? { steps: [] } : JSON.parse(done.stdout)) as Result;
@@ -296,4 +295,31 @@ void test("unsafe params and landing flags are refused before any step runs", (t
   }
   assert.equal(existsSync(ledger), false);
   assert.equal(existsSync(join(f.root, "state.db")), false);
+});
+
+void test("a verified orch-receipt report advances through scope and select", (t) => {
+  const f = lifecycle(t);
+  const receipt = {
+    STATUS: "DONE",
+    PR: null,
+    HEAD: f.head,
+    CHECKS: "",
+    OBSTACLES: [],
+    VERIFICATION: [],
+    SUMMARY: "",
+  };
+  const report = join(f.root, "receipt.txt");
+  writeFileSync(report, `STATUS: DONE\n\`\`\`orch-receipt\n${JSON.stringify(receipt)}\n\`\`\`\n`);
+  // No key: with one, `orch.py handback` crashes on a receipt (`sys.stdout.buffer` on a StringIO).
+  const done = f.pipe("@post-impl", postImplParams(f, { report }));
+  assert.equal(done.status, 0, done.stderr + JSON.stringify(done.result.steps));
+  assert.ok(
+    (done.result.steps[0]?.output?.action ?? "").startsWith(
+      "action: review the result (head matches checkout)",
+    ),
+  );
+  assert.deepEqual(
+    done.result.steps.map((s) => s.status),
+    ["completed", "completed", "completed"],
+  );
 });

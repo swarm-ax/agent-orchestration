@@ -28,10 +28,10 @@ import {
   checkSafe,
   RESERVED,
   finalAction,
-  holdsAction,
+  holds,
   pickAction,
 } from "./step-io.ts";
-export { resolveTemplate, validateDag } from "./entry.ts";
+export { resolveTemplate } from "./entry.ts";
 export type { DagObject } from "./entry.ts";
 
 export const DEFAULT_MAX_BATCH_BYTES = 1024 * 1024;
@@ -146,7 +146,7 @@ function parseJsonOut(stdout: string): DagObject {
 
 function toOutcome(id: string, operation: string, raw: RawStepOutput): ExecutionStepResult {
   const action = pickAction(raw.stdout, raw.stderr);
-  const held = raw.exitCode === 3 || holdsAction(raw.stdout) || holdsAction(raw.stderr);
+  const held = raw.exitCode === 3 || holds(raw.stdout, raw.stderr);
   if (raw.exitCode === 0 && !held)
     return {
       id,
@@ -412,10 +412,16 @@ function project(raw: BatchResult, maxBytes: number): PipeResult {
   return { ...summary, steps: results.slice(0, count), truncated: omitted > 0, omitted };
 }
 
+/** The steps in run order. Refuses any step a pipe may not run, before one runs (also for --dry-run). */
+export function validatePipe(spec: DagSpec): DagStep[] {
+  const ordered = validateDag(spec);
+  for (const step of ordered) buildArgv(step.operation, step.args ?? {});
+  return ordered;
+}
+
 export function executePipe(spec: DagSpec, opts: PipeExecuteOptions = {}): PipeResult {
   checkPipeKillSwitch(opts.env);
-  const ordered = validateDag(spec);
-  for (const step of ordered) buildArgv(step.operation, step.args ?? {}); // refuse before any step runs
+  const ordered = validatePipe(spec);
   return withStore(opts, (o) => {
     const out = new Map<string, DagObject>();
     return project(

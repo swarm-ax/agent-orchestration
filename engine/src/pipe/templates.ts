@@ -105,11 +105,13 @@ const MAX_ITEMS = 64;
 const ACTION_OK = "action: ok";
 const ACTION_REVIEWED = "action: review complete";
 // What `handback` prints when the report is ready for the next gate: a header-less report with
-// delivery evidence, or `STATUS: DONE` with delivery evidence or a result.
+// delivery evidence, `STATUS: DONE` with delivery evidence or a result, or a verified
+// `orch-receipt` (`review the result (head matches ...)` or `(receipt declares no commit ...)`).
 const ACTIONS_READY = [
   "action: verify delivery for ",
   "action: review the delivery evidence for ",
   "action: review the result for ",
+  "action: review the result (",
 ];
 
 const noControl = (value: string): boolean =>

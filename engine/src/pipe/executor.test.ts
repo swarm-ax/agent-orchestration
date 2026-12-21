@@ -6,7 +6,13 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { IdempotencyConflictError, openStateStore, recordReceipt } from "../state-store/entry.ts";
-import { checkPipeKillSwitch, executeBatch, executePipe, parseJsonlBatch } from "./executor.ts";
+import {
+  checkPipeKillSwitch,
+  executeBatch,
+  executePipe,
+  parseJsonlBatch,
+  validatePipe,
+} from "./executor.ts";
 import type { DagObject } from "./executor.ts";
 
 type StepExecutor = NonNullable<NonNullable<Parameters<typeof executePipe>[1]>["executor"]>;
@@ -88,6 +94,9 @@ void test("executePipe @post-impl advances on every ready handback action and st
     ["action: verify delivery for PR-1 using the 1 detected pull request", true],
     ["action: review the delivery evidence for PR-1", true],
     ["action: review the result for PR-1", true],
+    ["action: review the result (head matches checkout) and verify self-reported CHECKS", true],
+    ["action: review the result (receipt declares no commit to verify) and verify CHECKS", true],
+    ["action: pass the worker checkout with --repo-dir and rerun handback", false],
     ["action: ask the child for its delivery for PR-1", false],
     ["action: read the blocker in 'r.txt':1; then decide", false],
     ["action: use the implementer's escalation assessment at 'r.txt':1", false],
@@ -531,4 +540,79 @@ void test("only a column-0 final action line decides, so echoed text cannot forg
   );
   assert.equal(crlf.exitCode, 3);
   assert.equal(crlf.action, "action: hold wait");
+});
+
+void test("a leading option cannot hide the command from the landing and gate rules", () => {
+  const ran: string[] = [];
+  const executor: StepExecutor = (argv) => {
+    ran.push(argv.join(" "));
+    return text("action: ok\n");
+  };
+  for (const operation of [
+    "--harness t3 land-check",
+    "--har=t3 land-check",
+    "--harness t3 scope",
+    "--full select",
+    "-h",
+  ]) {
+    const step = { id: "s", operation, args: { ref: "PR-1", operation: "merge" } };
+    assert.throws(() => executeBatch([step], { executor, env: {} }), refusal("must start with"));
+    assert.throws(() => executeBatch([step], { dryRun: true }), refusal("must start with"));
+    assert.throws(
+      () => executePipe({ steps: [step] }, { executor, env: {} }),
+      refusal("must start"),
+    );
+    assert.throws(() => validatePipe({ steps: [step] }), refusal("must start with"));
+  }
+  assert.deepEqual(ran, []);
+});
+
+void test("review-round cannot land, whatever the spelling, and keeps its other flags", () => {
+  const executor: StepExecutor = () => text("action: review complete\n");
+  for (const args of [
+    { land: true },
+    { la: true },
+    { lan: true },
+    { LAND: true },
+    { argv: ["--land=true"] },
+    { argv: ["--Land"] },
+    { "merge-method": "squash" },
+    { merge: "squash" },
+  ]) {
+    const step = { id: "r", operation: "review-round", args: { ref: "PR-1", ...args } };
+    assert.throws(() => executeBatch([step], { executor, env: {} }), refusal("cannot pass --"));
+  }
+  assert.throws(
+    () =>
+      validatePipe({
+        steps: [{ id: "l", operation: "land-check", args: { ref: "PR-1", OPERATION: "merge" } }],
+      }),
+    refusal("cannot pass --OPERATION"),
+  );
+  const fine = executeBatch(
+    [
+      {
+        id: "r",
+        operation: "review-round",
+        args: { ref: "PR-1", result: "clean", "merge-from": "a..b", "delta-from": "abc" },
+      },
+    ],
+    { executor, env: {} },
+  );
+  assert.equal(fine.ok, true);
+});
+
+void test("only the final stdout line can hold, while stderr keeps every anchored hold", () => {
+  const echoed = "brief\naction: hold echoed from the brief\nmore brief\naction: ok\n";
+  const launched = executePipe(
+    { steps: [{ id: "a", operation: "launch" }] },
+    { env: {}, executor: () => text(echoed) },
+  );
+  assert.equal(launched.ok, true);
+  const stderr = executePipe(
+    { steps: [{ id: "a", operation: "status" }] },
+    { env: {}, executor: () => text("fine\n", 0, "action: hold from stderr\nnote\n") },
+  );
+  assert.equal(stderr.exitCode, 3);
+  assert.equal(stderr.action, "action: hold from stderr");
 });
