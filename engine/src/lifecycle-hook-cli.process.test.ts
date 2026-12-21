@@ -2,16 +2,22 @@
 // when a harness invokes lifecycle-hook-cli.ts directly via node.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 const cliPath = join(import.meta.dirname, "lifecycle-hook-cli.ts");
+
+// Emitted rows go to a per-run log, never to the caller's state directory.
+const events = join(mkdtempSync(join(tmpdir(), "ao-lifecycle-cli-")), "events.ndjson");
+process.on("exit", () => rmSync(dirname(events), { recursive: true, force: true }));
 
 function runCli(input: string, env: NodeJS.ProcessEnv = {}, args: string[] = []) {
   return spawnSync(process.execPath, [cliPath, ...args], {
     input,
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...process.env, AO_LIFECYCLE_EVENTS_PATH: events, ...env },
   });
 }
 

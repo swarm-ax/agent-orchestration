@@ -49,16 +49,17 @@ export async function runSupervisorCli(argv: readonly string[]): Promise<number>
   if (grace !== undefined) options.graceMs = Number(grace);
   // Handlers go in before spawn: `process.on` installs the OS handler synchronously and Node runs
   // it later from the event loop, so a signal sent once the child exists is always forwarded
-  // instead of killing this process with the default action and orphaning the group.
+  // instead of killing this process with the default action and orphaning the group. Node passes
+  // the signal name to its listener; one shared listener keeps this compilable by scriptc.
   let supervised: ReturnType<typeof superviseCommand> | undefined;
-  const handlers = FORWARDED_SIGNALS.map((signal) => {
-    const handler = () => supervised?.cancel(signal);
-    process.on(signal, handler);
-    return () => process.off(signal, handler);
-  });
-  supervised = superviseCommand(command, argv.slice(separator + 2), options);
-  const result = await supervised.done;
-  for (const remove of handlers) remove();
-  if (result.error !== null) process.stderr.write(`supervise: ${result.error}\n`);
-  return exitStatus(result);
+  const forward = (signal: NodeJS.Signals) => supervised?.cancel(signal);
+  for (const signal of FORWARDED_SIGNALS) process.on(signal, forward);
+  try {
+    supervised = superviseCommand(command, argv.slice(separator + 2), options);
+    const result = await supervised.done;
+    if (result.error !== null) process.stderr.write(`supervise: ${result.error}\n`);
+    return exitStatus(result);
+  } finally {
+    for (const signal of FORWARDED_SIGNALS) process.off(signal, forward);
+  }
 }

@@ -305,8 +305,10 @@ ENGINE_STANDALONE = {
         "shards", "slice-router", "webhooks",
     )},
     *{f"src/{name}.ts" for name in (
-        "ctx-cli", "ctx-cli-plan", "lifecycle-events", "lifecycle-hook-cli", "lifecycle-projection", "lifecycle-sanitize",
-        "tools-cli", "tools-cli-diff", "tools-cli-reviewers", "tools-cli-spec",
+        "ctx-cli", "ctx-cli-plan", "lifecycle-commands", "lifecycle-events", "lifecycle-events-log",
+        "lifecycle-hook-cli", "lifecycle-install", "lifecycle-install-diff", "lifecycle-projection",
+        "lifecycle-sanitize", "lifecycle-stdin", "lifecycle-supervisor", "tools-cli", "tools-cli-diff", "tools-cli-reviewers",
+        "tools-cli-spec",
     )},
     *{f"tooling/{name}.ts" for name in (
         "added-comments", "check-runtime", "compiler-compare", "compiler-compare-inputs", "compiler-compare-run",
@@ -321,8 +323,9 @@ ENGINE_STANDALONE = {
         "daemon-checkout.process", "daemon-cwd.process", "daemon-events", "daemon-events.process",
         "daemon-group", "daemon-group.process", "daemon-http.process", "daemon-keepalive.process",
         "daemon-lanes", "daemon-lanes.process", "daemon-parity.process", "daemon-services",
-        "daemon-services-rpc", "daemon.process", "dispatcher", "lifecycle-events",
-        "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-projection", "receipt",
+        "daemon-services-rpc", "daemon.process", "dispatcher", "lifecycle-commands", "lifecycle-events",
+        "lifecycle-hook-cli", "lifecycle-hook-cli.process", "lifecycle-hook-entry.process", "lifecycle-install",
+        "lifecycle-install.process", "lifecycle-projection", "lifecycle-supervisor.process", "receipt",
         "reviews", "tools-cli", "tools-cli.process", "tools-cli-reviewers.process",
     )},
     *{f"tooling/{name}.test.ts" for name in (

@@ -53,7 +53,9 @@ function hostTarget(): Target {
 }
 
 function inputDigest(): string {
-  const files = readdirSync("src", { recursive: true, withFileTypes: true })
+  // tooling/guard is compiled into the binary through the `hook pre-tool-use` entry.
+  const files = ["src", "tooling/guard"]
+    .flatMap((root) => readdirSync(root, { recursive: true, withFileTypes: true }))
     .filter((entry) => entry.isFile())
     .map((entry) => join(entry.parentPath, entry.name))
     .concat(

@@ -75,9 +75,13 @@ void test("AO_HOOKS=0 makes the hook a no-op before any process starts", (t) => 
 
 void test("hook falls back to the engine's Node receiver and stays silent", (t) => {
   const root = fixture(t);
-  const result = runHook(hookCommand("codex", engineDir, root), { PATH: process.env.PATH });
+  const env = { PATH: process.env.PATH, HOME: root };
+  const result = runHook(hookCommand("codex", engineDir, root), env);
   assert.equal(result.status, 0);
   assert.equal(result.stdout, "");
+  const log = join(root, ".local/state/agent-orchestration/lifecycle/events.ndjson");
+  const row = JSON.parse(readFileSync(log, "utf8")) as { kind: string; harness: string };
+  assert.deepEqual([row.kind, row.harness], ["turn.stop", "codex"]);
   assert.equal(result.stderr, "");
 });
 

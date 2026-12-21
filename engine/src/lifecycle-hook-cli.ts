@@ -1,6 +1,5 @@
-import { readSync } from "node:fs";
-
 import { record } from "./contracts.ts";
+import { logLifecycleRow } from "./lifecycle-events-log.ts";
 import {
   fallbackResult,
   isHooksEnabled,
@@ -29,11 +28,11 @@ import {
   isSensitiveIdentifier,
 } from "./lifecycle-sanitize.ts";
 import type { LifecycleReasonCategory } from "./lifecycle-sanitize.ts";
+import { readStdin } from "./lifecycle-stdin.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
 const MAX_PROJECT_BYTES = 4 * 1024 * 1024;
 const MAX_PROJECT_LINES = 10_000;
-const STDIN_CHUNK_BYTES = 16_384;
 const MAX_NORMALIZED_ID_LEN = MAX_ID_LEN + 16;
 const signatureHexSuffix = pythonRegex(String.raw`\Alf1:[a-z.]+:[0-9a-f]{16}\Z`);
 const reasonHashPattern = pythonRegex(String.raw`\A[0-9a-f]{16}\Z`);
@@ -54,6 +53,7 @@ type ProjectInputMode = "raw" | "normalized";
 
 type CliOptions = ReceiveOptions & {
   project: boolean;
+  eventsPath?: string;
   inputMode?: ProjectInputMode | "invalid";
 };
 
@@ -183,7 +183,20 @@ function parseInputMode(value: string | undefined): ProjectInputMode | "invalid"
   return "invalid";
 }
 
-function parseArgs(argv: readonly string[]): CliOptions {
+// An empty path operand is consumed but ignored, so the env var or the default applies.
+const pathFlags = new Map<string, "snapshotPath" | "eventsPath">([
+  ["--snapshot-path", "snapshotPath"],
+  ["--events-path", "eventsPath"],
+]);
+
+// `--events-path=PATH` is the same as `--events-path PATH`.
+function splitEquals(arg: string): string[] {
+  const flag = "--events-path=";
+  return arg.startsWith(flag) ? [flag.slice(0, -1), arg.slice(flag.length)] : [arg];
+}
+
+function parseArgs(rawArgv: readonly string[]): CliOptions {
+  const argv = rawArgv.flatMap(splitEquals);
   const options: CliOptions = { project: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -208,12 +221,12 @@ function parseArgs(argv: readonly string[]): CliOptions {
         }
         index += 1;
       }
-    } else if (arg === "--snapshot-path") {
+    } else {
+      const key = pathFlags.get(arg);
       const next = argv[index + 1];
-      if (next !== undefined && !next.startsWith("--")) {
-        if (next !== "") {
-          options.snapshotPath = next;
-        }
+      if (key !== undefined && next !== undefined && !next.startsWith("--")) {
+        if (next !== "" && key === "eventsPath") options.eventsPath = next;
+        else if (next !== "") options.snapshotPath = next;
         index += 1;
       }
     }
@@ -282,29 +295,6 @@ export function handleLifecycleCliInput(
   return receiveLifecycleHook(input, env, options);
 }
 
-type StdinRead = { ok: true; text: string } | { ok: false; reason: string };
-
-function readBoundedStdin(maxBytes: number): StdinRead {
-  const chunks: Buffer[] = [];
-  let totalBytes = 0;
-  try {
-    while (totalBytes <= maxBytes) {
-      const remaining = maxBytes + 1 - totalBytes;
-      const chunk = Buffer.allocUnsafe(Math.min(STDIN_CHUNK_BYTES, remaining));
-      const read = readSync(0, chunk, 0, chunk.length, null);
-      if (read === 0) break;
-      totalBytes += read;
-      if (totalBytes > maxBytes) {
-        return { ok: false, reason: "payload exceeds size limit" };
-      }
-      chunks.push(read === chunk.length ? chunk : chunk.subarray(0, read));
-    }
-  } catch {
-    return { ok: false, reason: "stdin read error" };
-  }
-  return { ok: true, text: Buffer.concat(chunks, totalBytes).toString("utf8") };
-}
-
 // `install` (dry-run diff unless --apply) and `supervise` load lazily, so the hook path pays no extra import.
 async function runSubcommand(argv: readonly string[]): Promise<number | null> {
   if (argv[0] !== "install" && argv[0] !== "supervise") return null;
@@ -313,7 +303,9 @@ async function runSubcommand(argv: readonly string[]): Promise<number | null> {
   return commands.runSupervisorCli(argv.slice(1));
 }
 
-function runHookMain(argv: readonly string[]): void {
+// Receives one hook event (or projects with --project) and prints the result. An emitted
+// single event is also appended as one row to the lifecycle events log; failures fail open.
+export async function runHookMain(argv: readonly string[]): Promise<void> {
   const options = parseArgs(argv);
   const snapshotPath = resolveSnapshotPath(process.env, options.snapshotPath);
   let output: LifecycleReceiveResult | LifecycleProjection;
@@ -323,7 +315,7 @@ function runHookMain(argv: readonly string[]): void {
     output = fallbackResult("fallback", "projection requires --input raw|normalized", snapshotPath);
   } else {
     const maxBytes = options.project ? MAX_PROJECT_BYTES : MAX_PAYLOAD_BYTES;
-    const stdin = readBoundedStdin(maxBytes);
+    const stdin = await readStdin(maxBytes);
     output = stdin.ok
       ? handleLifecycleCliInput(stdin.text, argv, process.env)
       : fallbackResult(
@@ -335,12 +327,13 @@ function runHookMain(argv: readonly string[]): void {
         );
   }
   process.stdout.write(JSON.stringify(output) + "\n");
+  if (!options.project && "event" in output) logLifecycleRow(output.event, options.eventsPath);
 }
 
 if (import.meta.main) {
   const argv = process.argv.slice(2);
-  void runSubcommand(argv).then((status) => {
-    if (status === null) runHookMain(argv);
+  void runSubcommand(argv).then(async (status) => {
+    if (status === null) await runHookMain(argv);
     else process.exitCode = status;
   });
 }
