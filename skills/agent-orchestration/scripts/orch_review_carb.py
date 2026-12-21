@@ -412,6 +412,9 @@ def check_divergence(core, row, earlier, options):
             if isinstance(candidate, dict) and same_run(candidate.get("run_id"), run_id):
                 prior_rows = prior_rows[:idx]
                 break
+    prior_patches = {r.get("patch_id") for r in prior_rows if isinstance(r, dict) and r.get("patch_id")}
+    if row.get("patch_id") and row.get("patch_id") in prior_patches:
+        return None
     prior_counts = []
     for r in prior_rows:
         if not isinstance(r, dict) or r.get("cap_decision"):
