@@ -4,8 +4,14 @@ import type { DatabaseSync } from "node:sqlite";
 
 import { parseTable } from "./boundary.ts";
 import type { Table } from "./boundary.ts";
-import { liveThreads, mergePlanState, nextClock, normalizeRelativePath } from "./crdt.ts";
-import type { PlanItem, PlanState } from "./crdt.ts";
+import {
+  emptyItem,
+  liveThreads,
+  mergePlanState,
+  nextClock,
+  normalizeRelativePath,
+} from "./crdt.ts";
+import type { Clock, PlanItem, PlanState } from "./crdt.ts";
 import { openCatalog, transaction } from "./database.ts";
 import { readStable, replaceChecked, scanDirectory } from "./files.ts";
 import type { IndexedEntry, ReadBytes } from "./files.ts";
@@ -59,23 +65,37 @@ function tableKey(table: Table | undefined): string {
   return table ? tableDigest(table) : "";
 }
 
-function keep<R extends { value: string }>(next: Record<string, R>, previous: Record<string, R>) {
+const imported = nextClock("markdown-import", 0);
+
+function initial(table: Table | undefined): Snapshot {
+  return {
+    state: table ? importTable(table, imported) : {},
+    order: table ? [...table.rows.keys()] : [],
+    digest: tableKey(table),
+  };
+}
+
+function keep<R extends { value: string; clock: Clock }>(
+  next: Record<string, R>,
+  previous: Record<string, R>,
+) {
   return Object.fromEntries(
     Object.entries(next).map(([key, register]) => {
       const old = Object.hasOwn(previous, key) ? previous[key] : undefined;
+      if (!old && !register.value.trim()) return [key, { ...register, clock: imported }];
       return [key, old?.value === register.value ? old : register];
     }),
   );
 }
 
-// Keep the clock of each value a commit leaves unchanged, so a delta made before it still wins.
-function rebase(next: PlanItem, previous: PlanItem | undefined): PlanItem {
-  if (!previous) return next;
+// Keep the clock of each value a commit leaves unchanged, and give a cell it only adds empty
+// the import clock, so a delta made before the commit still wins.
+function rebase(next: PlanItem, previous: PlanItem = emptyItem()): PlanItem {
   const threads = (item: PlanItem) => JSON.stringify([...liveThreads(item)]);
   const same = threads(next) === threads(previous);
   return {
     ...next,
-    fields: keep(next.fields as Record<string, { value: string }>, previous.fields),
+    fields: keep(next.fields as Record<string, { value: string; clock: Clock }>, previous.fields),
     customColumns: keep(next.customColumns, previous.customColumns),
     threadAdds: same ? previous.threadAdds : next.threadAdds,
     threadRemoves: same ? previous.threadRemoves : next.threadRemoves,
@@ -83,9 +103,9 @@ function rebase(next: PlanItem, previous: PlanItem | undefined): PlanItem {
 }
 
 function adopt(snapshot: Snapshot, table: Table | undefined): void {
-  const imported = table ? importTable(table, nextClock("markdown-commit", Date.now())) : {};
+  const next = table ? importTable(table, nextClock("markdown-commit", Date.now())) : {};
   snapshot.state = Object.fromEntries(
-    Object.entries(imported).map(([id, item]) => [
+    Object.entries(next).map(([id, item]) => [
       id,
       rebase(item, Object.hasOwn(snapshot.state, id) ? snapshot.state[id] : undefined),
     ]),
@@ -171,11 +191,7 @@ export class PlanCatalog {
         );
       const table = readTable(file.bytes);
       const current = tableDigest(table);
-      const snapshot = existing ?? {
-        state: importTable(table, nextClock("markdown-import", 0)),
-        order: [...table.rows.keys()],
-        digest: current,
-      };
+      const snapshot = existing ?? initial(table);
 
       if (!settle(snapshot, table) && current !== snapshot.digest)
         return deferred(known, "Markdown Items table diverged; reconcile before syncing");
@@ -302,8 +318,7 @@ export class PlanCatalog {
           const current = readStable(path, this.#readBytes);
           if (digest(current.bytes) !== base) return deferred(existing?.digest ?? "", conflict);
           const before = parseTable(current.bytes);
-          const snapshot = existing ?? { state: {}, order: [], digest: "" };
-          if (!existing) adopt(snapshot, before);
+          const snapshot = existing ?? initial(before);
           if (snapshot.pending && !settle(snapshot, before) && !snapshot.pending.adopt)
             return deferred(snapshot.digest, "Projection pending; run plan sync and retry");
           adopted = existing !== undefined && snapshot.digest !== tableKey(before);

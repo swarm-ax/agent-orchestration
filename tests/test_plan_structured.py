@@ -9,8 +9,8 @@ import unittest
 from unittest.mock import patch
 
 from tests._isolation import isolate_module
-from tests._orch_test_support import orch
-from tests._plan_items_fixture import HEADER, PlanItemsFixture
+from tests._orch_test_support import orch, run_orch_in_process
+from tests._plan_items_fixture import HEADER, ORCH, PlanItemsFixture
 
 setUpModule = isolate_module
 STATE = orch._sibling_module("orch_plan_state")
@@ -18,6 +18,9 @@ ENGINE = Path(__file__).resolve().parents[1] / "engine"
 NODE = [str(ENGINE / "node_modules/.bin/node"), str(ENGINE / "src/cli.ts")]
 TABLE = HEADER + ("| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n"
                   "| a | Seed | pending |  | no |\n")
+EDIT = "Edited outside orch.\n"
+RACES = (("pause", "--plan", "{plan}", "--item", "a", "--reason", "Hold"), ("resume", "--plan", "{plan}", "--item", "a"),
+         ("plan", "reopen", "{plan}"))
 
 
 def _executable(path, text):
@@ -55,6 +58,31 @@ class EngineEntry(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "markdown or structured"):
                     STATE.write(orch, str(plan), TABLE + "x\n", mode=None, state="Structured")
             self.assertEqual(plan.read_text(encoding="utf-8"), TABLE)
+
+
+class ConcurrentEdits(PlanItemsFixture, unittest.TestCase):
+    def test_pause_resume_and_reopen_keep_an_edit_made_after_their_read(self):
+        self.assets.write_text("preferences:\n  plans:\n    state: markdown\n", encoding="utf-8")
+        self.plan.write_text(TABLE, encoding="utf-8")
+        real = orch._atomic_text
+
+        def edited(path, text, **kwargs):
+            if os.path.realpath(path) == os.path.realpath(self.plan):
+                with open(path, "a", encoding="utf-8") as fh:
+                    fh.write(EDIT)
+            return real(path, text, **kwargs)
+
+        for race, setup in zip(RACES, (None, RACES[0], ("plan", "close", "{plan}", "--note", "bye"))):
+            with self.subTest(command=race[0]):
+                if setup:
+                    self.run_orch(*(arg.format(plan=self.plan) for arg in setup))
+                before = self.plan.read_text(encoding="utf-8")
+                with patch.object(orch, "_atomic_text", edited):
+                    result = run_orch_in_process(str(ORCH), *(arg.format(plan=self.plan) for arg in race),
+                                                 "--assets", str(self.assets), cwd=self.root)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("changed during", result.stdout)
+                self.assertEqual(self.plan.read_text(encoding="utf-8"), before + EDIT)
 
 
 @unittest.skipUnless(orch._check_module.source_available() and not os.environ.get("ORCH_BIN"),
@@ -105,6 +133,32 @@ class StructuredPlans(PlanItemsFixture, unittest.TestCase):
         self.assertEqual(self.sync("--resume-structured"), 0)
         self.run_orch("item", self.plan, "a", "--state", "done")
         self.assertEqual(self.sync(), 0)
+
+    def test_writers_refuse_a_commit_that_another_editor_beat(self):
+        wrapper = _executable(self.root / "engine-bin" / "orch-engine",
+                              f'#!/bin/sh\nprintf "{EDIT[:-1]}\\n" >> "{self.plan}"\nexec "{NODE[0]}" "{NODE[1]}" "$@"\n')
+        env = {**os.environ, "ORCH_BIN": str(wrapper)}
+        for race, setup in zip(RACES, (None, RACES[0], ("plan", "close", "{plan}", "--note", "bye"))):
+            with self.subTest(command=race[0]):
+                if setup:
+                    self.run_orch(*(arg.format(plan=self.plan) for arg in setup))
+                before = self.plan.read_text(encoding="utf-8")
+                out = self.run_orch(*(arg.format(plan=self.plan) for arg in race), want=1, env=env)
+                self.assertIn("changed during", out)
+                self.assertEqual(self.plan.read_text(encoding="utf-8"), before + EDIT)
+                self.assertEqual(self.sync(), 0)
+
+    def test_plain_sync_checks_the_plan_before_it_creates_catalog_files(self):
+        bad = self.plans / "bad.md"
+        bad.write_text(TABLE.replace("## Current state\n\n", "## Current state\n\n<!-- orch:items:start -->\n"),
+                       encoding="utf-8")
+        for plan in (bad, self.plans / "missing.md"):
+            with self.subTest(plan=plan.name):
+                result = subprocess.run([*NODE, "plan", "sync", "--file", str(plan)], capture_output=True, text=True,
+                                        check=False)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertFalse(plan.with_suffix(".catalog.sqlite").exists())
+                self.assertFalse(Path(f"{plan}.items.lock").exists())
 
     def test_hand_edits_are_kept_and_markdown_mode_leaves_the_catalog(self):
         self.run_orch("item", self.plan, "a", "--note", "first")

@@ -585,10 +585,10 @@ def plan_cmd(core, a):
             if a.operation == "reopen":
                 if not plan["span"]:
                     raise ValueError("use a plan with a Current state section")
-                if plan["closed"]:
-                    markers = set(plan["closure_markers"])
-                    core._sibling_module("orch_plan_state").write(core, path, "".join(
-                        line for index, line in enumerate(plan["lines"]) if index not in markers), mode=plan["mode"], state=options["plans_state"])
+                kept = "".join(line for index, line in enumerate(plan["lines"]) if index not in plan["closure_markers"])
+                if plan["closed"] and not core._sibling_module("orch_plan_state").write(
+                        core, path, kept, mode=plan["mode"], state=options["plans_state"], expected="".join(plan["lines"]).encode("utf-8")):
+                    raise ValueError("plan changed during update; read the latest plan and retry the command")
                 core._action("none; plan open")
                 return 0
             rows = _item_rows(plan)

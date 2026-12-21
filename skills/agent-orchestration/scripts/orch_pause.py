@@ -410,7 +410,11 @@ def pause_cmd(core, a):
                     lines[position - 1] += eol
                 lines[position:position + int(index is not None)] = [f"{_MARKER}{data}{_END}{eol}"] if records else []
                 state = core._preference(core._assets_at(ap), "plans.state", "markdown")
-                core._sibling_module("orch_plan_state").write(core, path, "".join(lines), mode=plan["mode"], state=state)
+                if not core._sibling_module("orch_plan_state").write(core, path, "".join(lines), mode=plan["mode"], state=state,
+                                                                     expected="".join(plan["lines"]).encode("utf-8")):
+                    print(f"error: plan {a.plan!r} changed during {a.cmd}; nothing was written")
+                    core._action(command)
+                    return 1
     except FileNotFoundError:
         print(f"error: plan {a.plan!r} could not be found at {path!r}")
         core._action(core._orch_command(a, "board", "--full", preserve=("assets", "plans_dir")))
