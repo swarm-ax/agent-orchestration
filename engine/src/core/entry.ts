@@ -14,3 +14,5 @@ export {
 export type { AssetsLoad, ReadBytes } from "./assets.ts";
 export { parseYaml } from "./yaml.ts";
 export type { YamlMap, YamlValue } from "./yaml.ts";
+export { POLICY_KEYS, loadPolicy, parsePolicyLines, policyDecision, pyRepr } from "./policy.ts";
+export type { FieldCheck, Policy, PolicyFile, PolicyRead } from "./policy.ts";
