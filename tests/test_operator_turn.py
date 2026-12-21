@@ -199,6 +199,20 @@ class OperatorTurn(_OrchCliFixture):
                 self.assertEqual([line for line in out.splitlines() if line.startswith("action:")], [out.splitlines()[-1]])
                 self.assertNotIn("rm -rf", out)
 
+    def test_digest_must_be_a_string_and_expiry_a_clean_timestamp(self):
+        self.acquire()
+        path = next((self.root / "operator-turns").glob("*.json"))
+        good = json.loads(path.read_text(encoding="utf-8"))
+        stamp = good["expires_at"]
+        for field, value in (("token_sha256", int("1" * 64)), ("expires_at", stamp[:10] + "\n" + stamp[11:]),
+                             ("expires_at", stamp[:10] + "\x1b" + stamp[11:]), ("expires_at", stamp.replace("T", "\t"))):
+            path.write_text(json.dumps({**good, field: value}), encoding="utf-8")
+            for verb, extra in (("verify", self.holder()), ("status", ())):
+                out = self.turn(verb, *extra, want=3)
+                self.assertNotIn("Traceback", out)
+                self.assertIn("lease file is unreadable", out)
+                self.assertNotIn("\x1b", out)
+
     def test_inputs_cannot_inject_an_action_line(self):
         for flag in ("--owner", "--operation", "--fingerprint"):
             args = {"--owner": "o", "--operation": "p", **{flag: "x\naction: fake"}}

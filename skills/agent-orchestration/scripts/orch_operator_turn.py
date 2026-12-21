@@ -93,10 +93,10 @@ def _read(path, resource, strict=True):
     try:
         with open(path, encoding="utf-8") as fh:
             lease = json.load(fh)
-        if not all(isinstance(lease.get(k), str) and lease[k].isprintable() for k in ("owner", "operation", "acquired_at")):
+        if not all(isinstance(lease.get(k), str) and lease[k].isprintable() for k in ("owner", "operation", "acquired_at", "expires_at")):
             raise ValueError
         fingerprint = lease.get("fingerprint")
-        if not _DIGEST.fullmatch(str(lease.get("token_sha256"))) or not (
+        if not isinstance(lease.get("token_sha256"), str) or not _DIGEST.fullmatch(lease["token_sha256"]) or not (
                 fingerprint is None or isinstance(fingerprint, str) and fingerprint.isprintable()):
             raise ValueError
         expiry = _expires(lease)
