@@ -108,7 +108,7 @@ export type ForgeGraphqlRequest<T = unknown> = {
   /** Skip Singleflight TTL cache lookup while still coalescing onto any active inflight fetch. */
   bypassTtl?: boolean;
   /** Optional validator run BEFORE persisting ETag or reporting a successful revalidation. */
-  validate?: (data: unknown, fetchedAtMs: number) => T;
+  validate?: (data: unknown, fetchedAtMs: number, fetchSeq: number) => T;
 };
 
 export type ForgeGraphqlResponse<T> = {
@@ -117,6 +117,7 @@ export type ForgeGraphqlResponse<T> = {
   fromCache: boolean;
   revalidated: boolean;
   fetchedAtMs: number;
+  fetchSeq: number;
 };
 
 export class ForgeRateLimitError extends Error {
@@ -267,6 +268,7 @@ export type GqlRaw = {
   revalidated: boolean;
   headers: Headers;
   fetchedAtMs: number;
+  fetchSeq: number;
   applied: boolean;
   flight: GqlFlight;
 };

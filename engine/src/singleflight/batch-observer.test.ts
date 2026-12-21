@@ -555,3 +555,73 @@ void test("land-check bypasses ForgeClient Singleflight TTL while still coalesci
   assert.equal(next.items[0].stale, false);
   assert.equal(next.items[0].fetchedAtMs, 20);
 });
+
+void test("TTL-reused response at same timestamp never reverts merged to open", async () => {
+  const now = 10;
+  let calls = 0;
+  const fetchImpl: typeof fetch = (_url, init) => {
+    calls++;
+    const { numbers } = parseQueryNumbers(bodyText(init));
+    return Promise.resolve(
+      jsonResponse(repoBatchPayload(numbers, calls === 1 ? "OPEN" : "MERGED")),
+    );
+  };
+  const observer = new BatchObserver({
+    client: new ForgeClient({
+      fetchImpl,
+      nowMs: () => now,
+      singleflight: new Singleflight({ freshTtlMs: 100, nowMs: () => now }),
+    }),
+    nowMs: () => now,
+    freshTtlMs: 0,
+  });
+  await observer.observe(
+    [
+      { repo: "org/app", number: 1 },
+      { repo: "org/app", number: 2 },
+    ],
+    { mode: "board" },
+  );
+  const land = await observer.observe([{ repo: "org/app", number: 1 }], { mode: "land-check" });
+  assert.equal(land.items[0]?.state, "merged");
+  const cursorAfterLand = land.cursor;
+
+  const reused = await observer.observe(
+    [
+      { repo: "org/app", number: 1 },
+      { repo: "org/app", number: 2 },
+    ],
+    { mode: "board" },
+  );
+  assert.equal(calls, 2);
+  assert.equal(reused.items.find((i) => i.number === 1)?.stale, true);
+  assert.equal(reused.envelopes.length, 0);
+  assert.equal(observer.getCursor().cursor, cursorAfterLand);
+  assert.equal(observer.cachedPullRequests("org/app").find((p) => p.number === 1)?.state, "merged");
+});
+
+void test("saturated semaphore still coalesces land-check->land-check and board->land-check", async () => {
+  for (const firstMode of ["land-check", "board"] as const) {
+    let calls = 0;
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      calls++;
+      entered.resolve();
+      await gate.promise;
+      const { numbers } = parseQueryNumbers(bodyText(init));
+      return jsonResponse(repoBatchPayload(numbers, "OPEN"));
+    };
+    const observer = new BatchObserver({
+      client: new ForgeClient({ fetchImpl }),
+      maxConcurrency: 1,
+      freshTtlMs: 0,
+    });
+    const first = observer.observe([{ repo: "org/app", number: 1 }], { mode: firstMode });
+    await entered.promise;
+    const second = observer.observe([{ repo: "org/app", number: 1 }], { mode: "land-check" });
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.equal(calls, 1, `expected 1 call for ${firstMode} -> land-check`);
+  }
+});

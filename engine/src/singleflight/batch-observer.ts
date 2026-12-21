@@ -58,7 +58,6 @@ export class BatchObserver {
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
   readonly #waiters: (() => void)[] = [];
   #active = 0;
-  #nextSeq = 0;
   #cursor = 0;
   #requests = 0;
   #cacheHits = 0;
@@ -229,23 +228,12 @@ export class BatchObserver {
   ): Promise<{ seq: number; item: ObservedItem }[]> {
     if (batches.length === 0) return [];
     const results: { seq: number; item: ObservedItem }[] = [];
-    let nextIndex = 0;
-    const worker = async (): Promise<void> => {
-      while (nextIndex < batches.length) {
-        const batch = batches[nextIndex++];
-        if (batch === undefined) continue;
-        await this.#acquireSlot();
-        try {
-          const seq = ++this.#nextSeq;
-          const chunk = await this.#fetchBatch(batch.repo, batch.numbers, mode, priority);
-          for (const item of chunk) results.push({ seq, item });
-        } finally {
-          this.#releaseSlot();
-        }
-      }
-    };
-    const count = Math.min(this.#maxConcurrency, batches.length);
-    await Promise.all(Array.from({ length: count }, () => worker()));
+    const chunks = await Promise.all(
+      batches.map((batch) => this.#fetchBatch(batch.repo, batch.numbers, mode, priority)),
+    );
+    for (const chunk of chunks) {
+      for (const entry of chunk) results.push(entry);
+    }
     return results;
   }
 
@@ -254,37 +242,42 @@ export class BatchObserver {
     numbers: readonly number[],
     mode: ObserveMode,
     priority: Priority,
-  ): Promise<ObservedItem[]> {
+  ): Promise<{ seq: number; item: ObservedItem }[]> {
     const [owner, name] = splitRepo(repo);
     const query = buildBatchGraphqlDocument(owner, name, numbers);
     const cacheKey = `batch:${repo}:${numbers.join(",")}`;
     const bypassTtl = mode === "land-check";
-    return this.#singleflight.run(
-      `${mode}:${cacheKey}`,
-      async () => {
-        this.#requests++;
-        try {
-          const response = await this.#client.graphql<ObservedItem[]>({
-            repo,
-            priority,
-            query,
-            cacheKey,
-            bypassTtl,
-            validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
-          });
-          if (response.status === 304) this.#revalidated304++;
-          return response.data;
-        } catch (error) {
-          if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
-          if (mode === "board") {
-            const fallback = this.#agedFallback(repo, numbers);
-            if (fallback !== undefined) return fallback;
+    try {
+      return (await this.#singleflight.run(
+        cacheKey,
+        async () => {
+          await this.#acquireSlot();
+          try {
+            this.#requests++;
+            const response = await this.#client.graphql<ObservedItem[]>({
+              repo,
+              priority,
+              query,
+              cacheKey,
+              bypassTtl,
+              validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
+            });
+            if (response.status === 304) this.#revalidated304++;
+            return response.data.map((item) => ({ seq: response.fetchSeq, item }));
+          } finally {
+            this.#releaseSlot();
           }
-          throw error;
-        }
-      },
-      bypassTtl ? { bypassTtl: true } : undefined,
-    ) as Promise<ObservedItem[]>;
+        },
+        bypassTtl ? { bypassTtl: true } : undefined,
+      )) as { seq: number; item: ObservedItem }[];
+    } catch (error) {
+      if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
+      if (mode === "board") {
+        const fallback = this.#agedFallback(repo, numbers);
+        if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
+      }
+      throw error;
+    }
   }
 
   #agedFallback(repo: string, numbers: readonly number[]): ObservedItem[] | undefined {

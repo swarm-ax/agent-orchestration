@@ -92,6 +92,7 @@ export class ForgeClient {
   readonly #shaper: BurstShaper<() => void>;
   readonly #clientId = clientId++;
   readonly #gqlFlights = new WeakMap<Promise<unknown>, GqlFlight>();
+  #nextGqlSeq = 0;
   #wake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ForgeClientOptions = {}) {
@@ -151,7 +152,9 @@ export class ForgeClient {
     }
     try {
       const data =
-        validate === undefined ? (raw.rawData as T) : validate(raw.rawData, raw.fetchedAtMs);
+        validate === undefined
+          ? (raw.rawData as T)
+          : validate(raw.rawData, raw.fetchedAtMs, raw.fetchSeq);
       if (isThenable(data)) {
         void Promise.resolve(data).catch(() => {});
         throw new TypeError("GraphQL validator must be synchronous");
@@ -162,6 +165,7 @@ export class ForgeClient {
         fromCache: raw.fromCache,
         revalidated: raw.revalidated,
         fetchedAtMs: raw.fetchedAtMs,
+        fetchSeq: raw.fetchSeq,
       };
     } catch (error) {
       flight.rejected = true;
@@ -193,6 +197,7 @@ export class ForgeClient {
     };
     const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
     const fetchedAtMs = this.#nowMs();
+    const fetchSeq = ++this.#nextGqlSeq;
     if (response.status === 304) {
       if (cacheKey === undefined) throw new Error("Forge returned 304 without a cache key");
       const rawData = this.#etagCache.peek(cacheKey);
@@ -204,6 +209,7 @@ export class ForgeClient {
         revalidated: true,
         headers: response.headers,
         fetchedAtMs,
+        fetchSeq,
         applied: false,
         flight,
       };
@@ -224,6 +230,7 @@ export class ForgeClient {
       revalidated: false,
       headers: response.headers,
       fetchedAtMs,
+      fetchSeq,
       applied: false,
       flight,
     };
