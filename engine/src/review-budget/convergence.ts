@@ -52,6 +52,9 @@ export interface ConvergenceInput {
   lineageV3Monolith?: boolean;
   surgicalSlotsRemaining: number;
   patchProdLoc?: number;
+  surgicalMaxProdLoc?: number;
+  surgicalMaxHardBlocking?: number;
+  divergenceRoundLimit?: number;
 }
 
 export interface ConvergenceDecision {
@@ -172,11 +175,13 @@ function hasValidPatchProdLoc(patchProdLoc: number | undefined): patchProdLoc is
 
 function isSurgicalEligible(input: ConvergenceInput): boolean {
   if (!hasValidPatchProdLoc(input.patchProdLoc)) return false;
+  const maxHardBlocking = input.surgicalMaxHardBlocking ?? SURGICAL_MAX_HARD_BLOCKING;
+  const maxProdLoc = input.surgicalMaxProdLoc ?? SURGICAL_MAX_PROD_LOC;
   return (
-    input.hardBlocking <= SURGICAL_MAX_HARD_BLOCKING &&
+    input.hardBlocking <= maxHardBlocking &&
     !input.designGap &&
     input.surgicalSlotsRemaining >= 1 &&
-    input.patchProdLoc <= SURGICAL_MAX_PROD_LOC
+    input.patchProdLoc <= maxProdLoc
   );
 }
 
@@ -266,6 +271,16 @@ function evaluateSurgicalBoundFindings(input: ConvergenceInput): ConvergenceDeci
 }
 
 export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecision {
+  if (input.state === "landed_review" && input.ciHygieneOnly === true) {
+    return decide(
+      input.state,
+      "post_land_ci_delta",
+      "final-pending",
+      0,
+      false,
+      "Post-land CI hygiene delta requires focused delta verification.",
+    );
+  }
   if (input.ciHygieneOnly === true) {
     return decide(
       input.state,
@@ -289,12 +304,11 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
   if (input.verdict === "clean") return evaluateClean(input);
   if (input.state === "surgical_bound") return evaluateSurgicalBoundFindings(input);
 
+  const divergenceLimit = input.divergenceRoundLimit ?? DIVERGENCE_ROUND_LIMIT;
   const divergingStreak =
     input.newBlocking >= input.resolvedBlocking ? input.consecutiveDivergingRounds + 1 : 0;
   const isDiverging =
-    input.designGap ||
-    input.structuralRegression === true ||
-    divergingStreak >= DIVERGENCE_ROUND_LIMIT;
+    input.designGap || input.structuralRegression === true || divergingStreak >= divergenceLimit;
   const atCap = input.round >= input.maxRounds;
 
   if (isDiverging) {

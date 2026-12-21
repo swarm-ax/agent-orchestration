@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { runReviewSieve, type ReviewFile, type ReviewLine } from "./entry.ts";
+
+const scope = { base: "dfb8e275", head: "b51d27c" };
+
+function added(line: number, text: string): ReviewLine {
+  return { kind: "add", line, text };
+}
+
+function changed(path: string, ...lines: ReviewLine[]): ReviewFile {
+  return { path, hunks: [{ header: "@@ -1 +1 @@", lines }] };
+}
+
+void test("sieve excludes lockfiles and generated files from size-budget and heuristics", () => {
+  const manyLines = Array.from({ length: 10 }, (_, index) => added(index + 1, `x${index}`));
+  const result = runReviewSieve({
+    ...scope,
+    sizeBudgetLoc: 3,
+    generatedGlobs: ["src/gen/**"],
+    parityPairs: [[".py", ".ts"]],
+    files: [
+      changed("Cargo.lock", ...manyLines),
+      changed("pnpm-lock.yaml", ...manyLines),
+      changed("go.sum", ...manyLines),
+      changed("proto/api.pb.ts", ...manyLines),
+      changed("src/types.generated.ts", ...manyLines),
+      changed("dist/app.min.js", ...manyLines),
+      changed("src/view.snap", ...manyLines),
+      changed("src/gen/client.py", ...manyLines),
+      changed("src/worker.ts", added(1, "export const ok = true;")),
+    ],
+  });
+  assert.equal(result.pass, true);
+  assert.deepEqual(result.warnings, []);
+});
+
+void test("sieve strips SQL -- comments and preserves Rust lifetimes during concurrency checks", () => {
+  const sqlComments = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "db/query.sql",
+        added(1, "SELECT 1; -- cache singleflight AbortController"),
+        added(2, "SELECT 'cache lock cancel' AS label;"),
+      ),
+    ],
+  });
+  assert.deepEqual(sqlComments.warnings, []);
+
+  const rustLifetimes = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/lib.rs",
+        added(1, "pub fn take<'a>(cache: &'a Cache, lock: &'a Mutex<u8>) -> &'a u8 { todo!() }"),
+      ),
+    ],
+  });
+  assert.deepEqual(
+    rustLifetimes.warnings.map(({ rule }) => rule),
+    ["multi-layer-concurrency-smell"],
+  );
+});
+
+void test("sieve supports custom concurrencyLayers keyword overrides", () => {
+  const custom = runReviewSieve({
+    ...scope,
+    concurrencyLayers: {
+      storage: ["redis", "memcache"],
+      retry: ["backoff"],
+    },
+    files: [
+      changed("src/client.ts", added(1, "const r = redis.get(k);"), added(2, "retry(backoff);")),
+    ],
+  });
+  assert.deepEqual(
+    custom.warnings.map(({ rule }) => rule),
+    ["multi-layer-concurrency-smell"],
+  );
+});
