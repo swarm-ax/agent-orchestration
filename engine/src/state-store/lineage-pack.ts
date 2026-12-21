@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { pythonRegex } from "../parity/regex.ts";
-import { assertNonEmptyText, readText } from "./store.ts";
+import { assertNonEmptyText, assertNonNegativeInt, readText } from "./store.ts";
 
 const STANDARD_GENERATED_RE = pythonRegex(
   "(?:^|/)(?:go\\.sum|[^/]*-lock\\.[^/]+|[^/]+\\.lock(?:file)?|[^/]+\\.pb\\.[^/]+|[^/]+\\.generated\\.[^/]+|[^/]+\\.min\\.[^/]+|[^/]+\\.snap)$",
@@ -10,7 +10,17 @@ const STANDARD_GENERATED_RE = pythonRegex(
 
 const MONOREPO_ROOTS = new Set(["packages", "apps"]);
 
+const DRIVE_PREFIX_RE = pythonRegex("^[A-Za-z]:");
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+export function assertNonNegativeIntOrDefault(
+  value: number | undefined,
+  fallback: number,
+  name: string,
+): number {
+  if (value === undefined) return fallback;
+  return assertNonNegativeInt(value, name);
+}
 
 export function assertUnitRatio(value: number | undefined, fallback: number, name: string): number {
   if (value === undefined) return fallback;
@@ -92,7 +102,12 @@ export function computeDepsFingerprint(
 }
 
 function isSafeRelativePath(filePath: string): boolean {
-  if (filePath.startsWith("/") || filePath.includes("\0") || filePath.includes("\\")) {
+  if (
+    filePath.startsWith("/") ||
+    DRIVE_PREFIX_RE.test(filePath) ||
+    filePath.includes("\0") ||
+    filePath.includes("\\")
+  ) {
     return false;
   }
   return !filePath.split("/").includes("..");

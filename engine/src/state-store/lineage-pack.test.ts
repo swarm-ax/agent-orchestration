@@ -99,13 +99,31 @@ void test("lineage rejects invalid explicit numeric threshold overrides (F1)", (
       RangeError,
     );
   }
-  for (const badInt of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5]) {
+  for (const badInt of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5, null as unknown as number]) {
     assert.throws(
       () => evaluateLineageGuard({ depth: 0, prodLoc: 10, monolithLoc: badInt }),
       RangeError,
     );
     assert.throws(
       () => evaluateLineageGuard({ depth: 0, prodLoc: 10, minBlockedDepth: badInt }),
+      RangeError,
+    );
+  }
+  for (const badRatio of [null as unknown as number]) {
+    assert.throws(
+      () => evaluateLineageGuard({ depth: 0, prodLoc: 10, monolithRatio: badRatio }),
+      RangeError,
+    );
+    assert.throws(
+      () =>
+        inferLineage(store, {
+          repo: "owner/repo",
+          prRef: "pr:null-ratio",
+          prodFiles: ["a.ts"],
+          prodLoc: 10,
+          linkedIssues: [],
+          simplifyRatio: badRatio,
+        }),
       RangeError,
     );
   }
@@ -140,6 +158,7 @@ void test("suggestSplitGroups orders canonically and skips unsafe traversal path
       "apps/../src/a.ts",
       "/abs/path.ts",
       "win\\path.ts",
+      "C:/repo/file.ts",
     ]),
     [
       { prefix: ".", files: ["README.md"] },

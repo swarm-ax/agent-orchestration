@@ -10,7 +10,10 @@ const standardGenerated = pythonRegex(
 const hashCommentPath = pythonRegex("\\.(?:pyi?|sh|bash|zsh|rb|ya?ml|toml|r|pl)$", "i");
 const dashCommentPath = pythonRegex("\\.(?:sql|lua|l?hs|ada|vhdl?)$", "i");
 const rustLifetime = pythonRegex("^'[A-Za-z_][A-Za-z0-9_]*");
-const contextDelimiter = pythonRegex("^(`|\x22{3}|''')\\s*[;,)]*$");
+const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
+const regexPrefix = pythonRegex(
+  String.raw`(?:^|[=(\[{:;,!?&|~^%*/<>+\-]|\b(?:return|throw|yield|case))\s*$`,
+);
 
 const DEFAULT_CONCURRENCY_LAYERS = [
   { name: "cache", pattern: pythonRegex("(?:cache|stale|\\bttl\\b|\\bswr\\b|\\betag\\b)", "i") },
@@ -162,7 +165,12 @@ function quoteStartStep(text: string, offset: number, state: StripState): StepRe
   return undefined;
 }
 
-function stripCommentStep(text: string, offset: number, state: StripState): StepResult {
+function stripCommentStep(
+  text: string,
+  offset: number,
+  state: StripState,
+  code: string,
+): StepResult {
   const active = state.delimiter.active;
   if (active !== undefined) {
     if (active !== "*/" && text[offset] === "\\") return { step: 2 };
@@ -172,10 +180,13 @@ function stripCommentStep(text: string, offset: number, state: StripState): Step
     }
     return { step: 1 };
   }
-  return (
-    commentStartStep(text, offset, state) ??
-    quoteStartStep(text, offset, state) ?? { step: 1, emit: text[offset] ?? "" }
-  );
+  const comment = commentStartStep(text, offset, state);
+  if (comment !== undefined) return comment;
+  if (!state.isHash && !state.isDash && text[offset] === "/" && regexPrefix.test(code)) {
+    const length = regexLiteral.exec(text.slice(offset))?.[0].length ?? 0;
+    if (length > 0) return { step: length, emit: '"' };
+  }
+  return quoteStartStep(text, offset, state) ?? { step: 1, emit: text[offset] ?? "" };
 }
 
 function stripHeuristicComments(
@@ -192,7 +203,7 @@ function stripHeuristicComments(
   let code = "";
   let i = 0;
   while (i < text.length) {
-    const result = stripCommentStep(text, i, state);
+    const result = stripCommentStep(text, i, state, code);
     if (result.stop === true) break;
     if (result.emit !== undefined) code += result.emit;
     i += result.step;
@@ -214,13 +225,6 @@ function scanProductionHunk(
   for (const line of lines) {
     if (line.kind === "delete") {
       prodLoc++;
-      continue;
-    }
-    if (
-      line.kind === "context" &&
-      delimiter.active === undefined &&
-      contextDelimiter.test(line.text.trim())
-    ) {
       continue;
     }
     const code = stripHeuristicComments(line.text, filePath, delimiter);

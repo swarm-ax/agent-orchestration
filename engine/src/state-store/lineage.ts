@@ -1,6 +1,7 @@
 import type { SQLOutputValue } from "node:sqlite";
 
 import {
+  assertNonNegativeIntOrDefault,
   assertUnitRatio,
   effectiveTrackedFiles,
   findSharedIssues,
@@ -316,11 +317,12 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
 export function evaluateLineageGuard(input: LineageGuardInput): LineageGuardResult {
   const depth = assertNonNegativeInt(input.depth, "depth");
   const prodLoc = assertNonNegativeInt(input.prodLoc, "prodLoc");
-  const minBlockedDepth = assertNonNegativeInt(
-    input.minBlockedDepth ?? MIN_BLOCKED_DEPTH,
+  const minBlockedDepth = assertNonNegativeIntOrDefault(
+    input.minBlockedDepth,
+    MIN_BLOCKED_DEPTH,
     "minBlockedDepth",
   );
-  const monolithLoc = assertNonNegativeInt(input.monolithLoc ?? MONOLITH_LOC, "monolithLoc");
+  const monolithLoc = assertNonNegativeIntOrDefault(input.monolithLoc, MONOLITH_LOC, "monolithLoc");
   const monolithRatio = assertUnitRatio(input.monolithRatio, MONOLITH_RATIO, "monolithRatio");
   if (input.parentProdLoc === undefined) return { allow: true };
   const parentProdLoc = assertNonNegativeInt(input.parentProdLoc, "parentProdLoc");
