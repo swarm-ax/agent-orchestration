@@ -35,6 +35,8 @@ type RunOptions = {
 const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const spaceOrControl = pythonRegex(String.raw`[\s\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const suffixSeparator = pythonRegex("[,|]");
+// No "\" or ":" (not repository-relative); only the "*", "**", "?" the sieve matcher implements.
+const globReject = pythonRegex(String.raw`[\\:\[\]{}()!|+@]`);
 // Suffixes match literally (endsWith), so path, escape and glob characters could never match.
 const suffixMeta = pythonRegex(String.raw`[/\\*?\[\]]`);
 // `\Z`, not `$`: Python `$` also matches before a trailing newline.
@@ -44,13 +46,12 @@ const shown = (value: string) => ` (got ${JSON.stringify(value)})`;
 function generatedGlob(value: string): string {
   if (
     value.trim() !== value ||
-    value.includes("\\") ||
-    value.includes(":") ||
+    globReject.test(value) ||
     control.test(value) ||
     value.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
   )
     throw new Error(
-      `--generated-globs expects a repository-relative glob without empty, "." or ".." segments, backslashes, colons, surrounding spaces, or control characters${shown(value)}`,
+      `--generated-globs expects a repository-relative glob whose only wildcards are "*", "**" and "?", without empty, "." or ".." segments, "\\", ":", "[]{}()!|+@", surrounding spaces, or control characters${shown(value)}`,
     );
   return value;
 }
@@ -141,7 +142,7 @@ export function parseReviewPackFlags(values: FlagValues): ReviewPackFlags {
   const generated = values["generated-globs"]?.map(generatedGlob);
   const pairs = values["parity-pairs"]?.map(parityPair);
   const layers = values["concurrency-layers"];
-  return {
+  const flags = {
     sieve: {
       ...(generated === undefined ? {} : { generatedGlobs: generated }),
       ...(pairs === undefined ? {} : { parityPairs: pairs }),
@@ -149,6 +150,12 @@ export function parseReviewPackFlags(values: FlagValues): ReviewPackFlags {
     },
     ...lineageRequest(values),
   };
+  // No lineage section in this build: refuse the request before any input is read.
+  if (flags.lineage !== undefined)
+    throw new Error(
+      "lineage flags need the review-pack lineage section (not available in this build)",
+    );
+  return flags;
 }
 
 function render(sieve: SieveResult, pack: ReviewPack | undefined, json: boolean): string {
@@ -169,11 +176,6 @@ export function runReviewPack(
   flags: ReviewPackFlags,
   options: RunOptions,
 ): { output: string; status: 0 | 1 } {
-  // No lineage section in this build: refuse the request instead of ignoring it.
-  if (flags.lineage !== undefined)
-    throw new Error(
-      "lineage flags need the review-pack lineage section (not available in this build)",
-    );
   const { base, head, files } = input;
   const sieve = runReviewSieve({ base, head, files, ...flags.sieve });
   const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
