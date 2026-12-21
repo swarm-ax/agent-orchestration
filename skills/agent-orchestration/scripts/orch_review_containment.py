@@ -41,7 +41,7 @@ def _commit_reader(core, repo_dir, full_review):
     return commits
 
 
-def _pending(core, evidence, destination, target, commits, start):
+def _pending(core, evidence, destination, target, commits, start, chain_merges=()):
     direct = {n for n, _ in destination}
     full, fixes = [], []
     for n, row in reversed(evidence.verified):
@@ -53,9 +53,9 @@ def _pending(core, evidence, destination, target, commits, start):
             is_full = core._review_ranges._last_full_review(core, [(n, row)], evidence.options)
             if (is_full or row.get("resolves")) and evidence.qualifies(n, row, enclosing=target):
                 if is_full:
-                    full.append(examined)
+                    full.append((n, examined))
                 if row.get("resolves"):
-                    fixes.append((examined, row["resolves"]))
+                    fixes.append((n, examined, row.get("delta_from"), row["resolves"]))
         if n in direct or core._review_outcome(row, n, evidence.options) in ("clean", "nonblocking"):
             continue
         if not examined[0] or not examined[1]:
@@ -63,9 +63,21 @@ def _pending(core, evidence, destination, target, commits, start):
         source = commits(*examined)
         if not source or not source <= commits(*target):
             continue
-        if any(source <= commits(*review) <= commits(*target) for review in full):
+        if any(source <= commits(*review) <= commits(*target)
+               and evidence.preserved(
+                   review[1], target[1],
+                   fix_ranges=(review, (examined[1], review[1])),
+                   direct_merges=tuple(m for m in chain_merges if m > n and m > review_n),
+               )
+               for review_n, review in full):
             continue
-        if any(core._runs.key(row.get("run_id")) in runs and commits(*review) <= commits(*target) for review, runs in fixes):
+        if any(core._runs.key(row.get("run_id")) in runs and commits(*review) <= commits(*target)
+               and evidence.preserved(
+                   review[1], target[1],
+                   fix_ranges=((delta_from, review[1]),) if delta_from else (review, (examined[1], review[1])),
+                   direct_merges=tuple(m for m in chain_merges if m > n and m > fix_n),
+               )
+               for fix_n, review, delta_from, runs in fixes):
             continue
         yield n, row
 
@@ -97,9 +109,14 @@ def inherited_findings(core, evidence, groups, findings, covers_range, full_revi
                         and covers_range((row["base"], row["head"]), added)):
                     findings[n] = dict(row, _landing_target=target)
         start = max(cutoff, _first_review(evidence, groups))
+        chain_merges = tuple(sorted({
+            m for earlier, _, _, _ in groups
+            for m, r in earlier
+            if r.get("scope") == "merge-resolution" and r.get("result") == "clean"
+        }))
         for earlier, destination, through, source in groups:
             if earlier:
-                for n, row in _pending(core, evidence, destination, source, commits, start):
+                for n, row in _pending(core, evidence, destination, source, commits, start, chain_merges):
                     if source != target and n < through:
                         review = verified[through]
                         examined = review["base"], review["head"]

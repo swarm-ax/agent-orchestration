@@ -1,6 +1,10 @@
 """Git ranges and finding requirements for review deltas."""
 
+import os
+from pathlib import Path
 import re
+import subprocess
+import tempfile
 
 
 def _front_matter(text):
@@ -85,6 +89,185 @@ def _delta_commits(core, repo_dir, start, end):
     return set(commits.splitlines())
 
 
+def _is_automatic_merge(core, repo_dir, sha, merge_checks):
+    if merge_checks is not None and sha in merge_checks:
+        return merge_checks[sha]
+    merge_review = core._sibling_module("orch_merge_review")
+    try:
+        ok = merge_review._remerge_empty(core, repo_dir, sha)
+    except ValueError:
+        ok = False
+    if merge_checks is not None:
+        merge_checks[sha] = ok
+    return ok
+
+
+def _reaches_via_auto_merges(core, repo_dir, old_head, target_parent, merge_checks):
+    if old_head == target_parent:
+        return True
+    if not (isinstance(old_head, str) and core.COMMIT_SHA.fullmatch(old_head)):
+        return False
+    rc, output = core._git(repo_dir, "--no-replace-objects", "rev-list", "--first-parent",
+                           "--parents", "--reverse", f"{old_head}..{target_parent}")
+    if rc or not output:
+        return False
+    prior = old_head
+    for line in output.splitlines():
+        commit, *parents = line.split()
+        if len(parents) != 2 or parents[0] != prior:
+            return False
+        if not _is_automatic_merge(core, repo_dir, commit, merge_checks):
+            return False
+        prior = commit
+    return prior == target_parent
+
+
+def _changed_paths(core, repo_dir, start, end, path_cache=None):
+    key = start, end
+    if path_cache is not None and key in path_cache:
+        return path_cache[key]
+    if not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in key):
+        paths = None
+    elif start == end:
+        paths = frozenset()
+    else:
+        try:
+            res = subprocess.run(
+                ["git", "--no-replace-objects", "diff", "--name-only", "-z", "--no-renames",
+                 "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", start, end, "--"],
+                cwd=repo_dir, capture_output=True,
+            )
+        except (OSError, subprocess.SubprocessError):
+            paths = None
+        else:
+            paths = frozenset(p for p in res.stdout.split(b"\x00") if p) if res.returncode == 0 else None
+    if path_cache is not None:
+        path_cache[key] = paths
+    return paths
+
+
+def _fix_range_paths(core, repo_dir, fix_ranges, path_cache=None):
+    if not fix_ranges:
+        return None
+    paths = set()
+    for start, end in fix_ranges:
+        changed = _changed_paths(core, repo_dir, start, end, path_cache)
+        if changed is None:
+            return None
+        paths.update(changed)
+    return frozenset(paths)
+
+
+def _merge_touched_paths(core, repo_dir, sha, start, merge_details=None):
+    key = sha, start
+    if merge_details is not None and key in merge_details:
+        return merge_details[key]
+    touched = _compute_merge_touched_paths(core, repo_dir, sha, start)
+    if merge_details is not None:
+        merge_details[key] = touched
+    return touched
+
+
+def _compute_merge_touched_paths(core, repo_dir, sha, start):
+    rc, output = core._git(repo_dir, "--no-replace-objects", "rev-parse",
+                           f"{sha}^1", f"{sha}^2", f"{sha}^{{tree}}", f"{start}^{{tree}}")
+    objects_rc, objects = core._git(repo_dir, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+    ids = output.split()
+    objects = objects.rstrip("\n")
+    if (rc or len(ids) != 4 or not all(core.COMMIT_SHA.fullmatch(value) for value in ids)
+            or objects_rc or not os.path.isabs(objects) or "\n" in objects):
+        return None
+    first, second, recorded, start_tree = ids
+    object_format = "sha256" if len(recorded) == 64 else "sha1"
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
+    try:
+        with tempfile.TemporaryDirectory(prefix="orch-merge-check-") as directory:
+            subprocess.run(
+                ["git", "init", "--bare", "--quiet", "--template=", f"--object-format={object_format}"],
+                cwd=directory, env=env, capture_output=True, check=True,
+            )
+            git_dir = Path(directory)
+            (git_dir / "info").mkdir(exist_ok=True)
+            (git_dir / "info/attributes").write_text("* merge=text\n", encoding="utf-8")
+            (git_dir / "objects/info/alternates").write_text(objects + "\n", encoding="utf-8")
+            merged = subprocess.run(
+                ["git", "--no-replace-objects", "merge-tree", "--write-tree",
+                 "--name-only", "--no-messages", "-z", first, second],
+                cwd=directory, env=env, capture_output=True,
+            )
+            if merged.returncode not in (0, 1):
+                return None
+            parts = merged.stdout.split(b"\x00")
+            if not parts:
+                return None
+            try:
+                merged_tree = parts[0].decode("ascii")
+            except UnicodeDecodeError:
+                return None
+            if not core.COMMIT_SHA.fullmatch(merged_tree):
+                return None
+            touched = {p for p in parts[1:] if p}
+            diff_res = subprocess.run(
+                ["git", "--no-replace-objects", "diff-tree", "-r", "--no-commit-id", "--name-only",
+                 "-z", "--no-renames", "--ignore-submodules=none", merged_tree, recorded],
+                cwd=directory, env=env, capture_output=True,
+            )
+            del_res = subprocess.run(
+                ["git", "--no-replace-objects", "diff-tree", "-r", "--no-commit-id", "--name-only",
+                 "-z", "--no-renames", "--diff-filter=D", "--ignore-submodules=none", start_tree, merged_tree],
+                cwd=directory, env=env, capture_output=True,
+            )
+            if diff_res.returncode != 0 or del_res.returncode != 0:
+                return None
+            touched.update(p for p in diff_res.stdout.split(b"\x00") if p)
+            touched.update(p for p in del_res.stdout.split(b"\x00") if p)
+            return frozenset(touched)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _commits_preserved(core, repo_dir, start, end, merge_checks=None, reviewed_merges=None, *,
+                       fix_ranges=(), merge_details=None, path_cache=None, direct_merges=()):
+    if not repo_dir or not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (start, end)):
+        return False
+    if start == end:
+        return bool(core._review_commit(repo_dir, start))
+    rc, output = core._git(repo_dir, "--no-replace-objects", "rev-list", "--ancestry-path", "--parents",
+                            f"{start}..{end}")
+    if rc or not output:
+        return False
+    rows = [line.split() for line in output.splitlines()]
+    lineage = {start, *(row[0] for row in rows)}
+    fix_paths = None
+    for sha, *parents in rows:
+        if len(parents) == 1:
+            continue
+        if len(parents) != 2:
+            return False
+        if _is_automatic_merge(core, repo_dir, sha, merge_checks):
+            continue
+        if not (reviewed_merges and parents[0] in lineage and parents[1] not in lineage):
+            return False
+        matched = [
+            res_n for res_n, res_base, old_head in reviewed_merges.get(sha, ())
+            if res_base == parents[1]
+            and _reaches_via_auto_merges(core, repo_dir, old_head, parents[0], merge_checks)
+        ]
+        if not matched:
+            return False
+        if direct_merges and any(res_n in direct_merges for res_n in matched):
+            continue
+        if fix_paths is None:
+            fix_paths = _fix_range_paths(core, repo_dir, fix_ranges, path_cache)
+        if not fix_paths:
+            return False
+        touched = _merge_touched_paths(core, repo_dir, sha, start, merge_details)
+        if touched is None or fix_paths & touched:
+            return False
+    return True
+
+
 def _delta_diff_status(core, repo_dir, start, end):
     return core._git(repo_dir, "--no-replace-objects", "diff", "--quiet", "--no-ext-diff", "--no-textconv",
                      "--ignore-submodules=none", start, end, "--")[0]
@@ -121,6 +304,11 @@ class _DeltaEvidence:
         self.contained = {}
         self.intermediate = {}
         self.qualification = {}
+        self.merge_checks = {}
+        self.merge_details = {}
+        self.path_cache = {}
+        self.reviewed_merges = {}
+        self.preserved_spans = {}
         self.qualifies_fix = qualifies_fix
         for n, row in rows:
             self._index(n, row, n not in errors)
@@ -137,6 +325,10 @@ class _DeltaEvidence:
                 and not row.get("_implementer_run")
                 and self.core._review_rounds._resolution_source_ready(self.core, row, n, self.options)):
             self.fixes.setdefault(base, {}).setdefault(head, []).append((n, row))
+        if (verified and row.get("scope") == "merge-resolution" and row.get("result") == "clean"
+                and row.get("dirty") is False and not row.get("_implementer_run")
+                and row.get("old_head") and head):
+            self.reviewed_merges.setdefault(head, set()).add((n, base, row["old_head"]))
 
     def _commits(self, start, end):
         key = start, end
@@ -164,6 +356,16 @@ class _DeltaEvidence:
             )
         return self.qualification[key]
 
+    def preserved(self, start, end, *, fix_ranges=(), direct_merges=()):
+        key = start, end, fix_ranges, direct_merges
+        if key not in self.preserved_spans:
+            self.preserved_spans[key] = _commits_preserved(
+                self.core, self.repo_dir, start, end, self.merge_checks, self.reviewed_merges,
+                fix_ranges=fix_ranges, merge_details=self.merge_details,
+                path_cache=self.path_cache, direct_merges=direct_merges,
+            )
+        return self.preserved_spans[key]
+
     def resolutions(self, base, start, end, before):
         if not self.fixes.get(base):
             return set()
@@ -185,7 +387,8 @@ class _DeltaEvidence:
                 if not targets:
                     continue
                 reviewed = self._commits(first, last)
-                if last not in reviewed or not self.qualifies(n, fix):
+                if (last not in reviewed or not self.qualifies(n, fix)
+                        or not self.preserved(last, end, fix_ranges=((first, last),))):
                     continue
                 for run, head in targets:
                     if head == first or head in reviewed:
