@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 
+import { FleetRuntime } from "./fleet/runtime.ts";
 import {
   BatchObserver,
   BurstShaper,
@@ -59,11 +60,9 @@ export class DaemonRuntimeServices {
   readonly observer: BatchObserver;
   readonly evaluateCleanLand = evaluateCleanLand;
   readonly evaluatePreBriefReview = evaluatePreBriefReview;
-  // Default daemon budget (16 burst, 16 req/s, 25% P0 reserve): 12 tokens are available
-  // immediately to P2 board requests, leaving 88 to refill at 16 req/s (~5.5s theoretical
-  // floor for 100 cold repos before transport). For <=5s cold board with headroom, configure
-  // capacity >= 134 or maxRate >= 25 on the observer shaper.
-  readonly #observerShaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16 });
+  readonly fleet: FleetRuntime;
+  // Budget from fleet/config.ts (136 burst, 16 req/s): 100 cold repos finish within 5 s.
+  readonly #observerShaper: BurstShaper<() => void>;
   readonly #singleflight = new Singleflight<unknown>();
   readonly #wakeups = new Map<string | symbol, WakeupBucket>();
   readonly #probe = new AmbientProbeScheduler<unknown>({ maxEntries: capacity });
@@ -78,9 +77,11 @@ export class DaemonRuntimeServices {
   #requests = 0;
   #loads = 0;
 
-  constructor(injectedStore?: StateStore, statePath?: string) {
+  constructor(injectedStore?: StateStore, statePath?: string, fleet = new FleetRuntime()) {
     this.#injectedStore = injectedStore;
     this.#statePath = statePath;
+    this.fleet = fleet;
+    this.#observerShaper = fleet.observerShaper();
     this.observer = new BatchObserver({
       client: new ForgeClient({ shaper: this.#observerShaper }),
       shaper: this.#observerShaper,
@@ -299,6 +300,9 @@ export class DaemonRuntimeServices {
   }
 
   advanceObserverCursor(input: CursorAdvanceInput): ObserverCursorResult {
+    // Kill switch AO_FLEET_OBSERVER=off: no transition is recorded or emitted.
+    if (!this.fleet.config.observer.enabled)
+      return { changed: false, cursor: this.observer.getCursor().cursor, envelope: null };
     return this.observer.advanceCursor(input);
   }
 
