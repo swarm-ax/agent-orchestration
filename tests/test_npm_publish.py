@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import string
 from subprocess import CompletedProcess, TimeoutExpired, run
 from tempfile import TemporaryDirectory
@@ -15,6 +16,26 @@ from unittest.mock import patch
 from tests.fixtures.npm_bootstrap.publish_payloads import BYPASS_PAYLOADS, BYPASS_SECRETS, PUT_PATH
 from tools import npm_publish as publish
 from tools.npm_bootstrap import DEFAULT_MANIFEST, OIDC_MARKER, load_npm_manifest
+
+
+
+def text_steps(text, job):
+    """Step keys and run bodies of one job; the repo YAML reader skips `run: |` blocks."""
+    block = re.split(r"\n  [a-z][a-z-]*:\n", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
+    steps = []
+    for chunk in re.split(r"^      - ", block.split("\n    steps:\n", 1)[1], flags=re.MULTILINE)[1:]:
+        lines = ("        " + chunk).splitlines()
+        keys = [m.group(1) for m in (re.match(r"^        ([a-z-]+):", line) for line in lines) if m]
+        run_lines, inside = [], False
+        for line in lines:
+            if re.match(r"^        [a-z-]+:", line):
+                inside = line.startswith("        run:")
+                if inside:
+                    run_lines.append(line.split(":", 1)[1])
+            elif inside:
+                run_lines.append(line)
+        steps.append((keys, "\n".join(run_lines)))
+    return steps
 
 
 class PackCases:
@@ -478,8 +499,16 @@ class PublishTests(PackCases, unittest.TestCase):
             "engine/npm/**", "tools/npm_*.py", "tests/test_npm_*.py", "tests/fixtures/npm_bootstrap/**",
             "tests/fixtures/npm_consumer/**", "tools/repo_markdown.py", "tools/repo_common.py",
             ".nvmrc", ".github/workflows/npm-*.yml"]}})
-        self.assertEqual([list(step) for step in job["steps"]], [
-            ["uses", "with"], ["name", "run"], ["uses", "with"], ["run"], ["name", "env", "run"]])
+        steps = text_steps((root / target["file"]).read_text(), "publish")
+        self.assertEqual([keys for keys, _ in steps], [
+            ["uses", "with"], ["name", "run"], ["uses", "with"], ["run"],
+            ["name", "if", "shell", "env", "run"], ["name", "env", "shell", "run"]])
+        self.assertEqual(job["steps"][4]["if"], "github.event_name == 'release'")
+        (_, assets), (_, final) = steps[4:]
+        self.assertLess(assets.index("sha256sum --strict -c SHA256SUMS"), assets.index("python3 -m tools.npm_stage"))
+        self.assertIn('--release-assets "$NPM_RELEASE_ASSETS"', final)
+        for _, body in steps:
+            self.assertNotIn("${{", body)
         self.assertEqual(job["steps"][0]["with"], {"persist-credentials": False, "fetch-depth": 0})
         for document in (workflow, pack):
             self.assertEqual(document["permissions"], {"contents": "read"})

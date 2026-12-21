@@ -7,7 +7,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/native-release.yml"
-NPM_WORKFLOW = ROOT / ".github/workflows/npm-publish.yml"
 MANIFEST = ROOT / "engine/npm/packages.json"
 UPLOAD_IF = "github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')"
 USES_RE = re.compile(r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([^'\"#\s]+)", re.MULTILINE)
@@ -67,9 +66,8 @@ class NativeReleaseWorkflow(unittest.TestCase):
             self.assertIn(target, non_comment)
         self.assertNotIn("darwin-x64", non_comment)
 
-    def job(self, name, text=None):
-        text = self.text if text is None else text
-        block = text.split(f"\n  {name}:\n", 1)[1]
+    def job(self, name):
+        block = self.text.split(f"\n  {name}:\n", 1)[1]
         return re.split(r"\n  [a-z][a-z-]*:\n", block, maxsplit=1)[0]
 
     def test_all_targets_build_on_linux(self):
@@ -90,18 +88,3 @@ class NativeReleaseWorkflow(unittest.TestCase):
         needs = re.findall(r"^    needs: \[([^]]*)\]", self.text, re.MULTILINE)
         self.assertTrue(needs)
         self.assertFalse(any("smoke-macos" in entry for entry in needs))
-
-    def test_npm_release_verifies_assets_before_publish(self):
-        text = NPM_WORKFLOW.read_text(encoding="utf-8")
-        publish = self.job("publish", text)
-        download, sep, rest = publish.partition("      - name: Download and verify GitHub Release assets\n")
-        self.assertTrue(sep)
-        self.assertIn("vars.AO_NPM_PUBLISH == '1'", publish.splitlines()[0])
-        self.assertTrue(rest.startswith("        if: github.event_name == 'release'\n"))
-        step, sep, final = rest.partition("      - name: Publish and verify\n")
-        self.assertTrue(sep)
-        self.assertIn("sha256sum --strict -c SHA256SUMS", step)
-        self.assertIn("python3 -m tools.npm_stage", step)
-        self.assertIn('--release-assets "$NPM_RELEASE_ASSETS"', final)
-        for ref in USES_RE.findall(text):
-            self.assertRegex(ref, SHA_PIN_RE)
