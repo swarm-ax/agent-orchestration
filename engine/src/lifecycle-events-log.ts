@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 
@@ -19,12 +19,21 @@ function resolveEventsPath(env: NodeJS.ProcessEnv, override?: string): string {
   return join(root, "agent-orchestration", "lifecycle", "events.ndjson");
 }
 
+// Never follows a symlink at the log path (ELOOP) and never blocks on a FIFO without a reader.
+const APPEND_FLAGS =
+  constants.O_WRONLY |
+  constants.O_CREAT |
+  constants.O_APPEND |
+  constants.O_NOFOLLOW |
+  constants.O_NONBLOCK;
+
 // Returns null on success, else the error code; callers fail open.
 function appendLifecycleRow(path: string, event: LifecycleEvent): string | null {
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const fd = openSync(path, "a", 0o600);
+    const fd = openSync(path, APPEND_FLAGS, 0o600);
     try {
+      if (!fstatSync(fd).isFile()) return "not a regular file";
       writeSync(fd, JSON.stringify(event) + "\n");
     } finally {
       closeSync(fd);

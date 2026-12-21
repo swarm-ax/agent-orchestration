@@ -34,7 +34,7 @@ async function lifecycleHook(): Promise<number> {
   if (process.env.AO_HOOKS === "0") return 0;
   try {
     const { runHookMain } = await import("./lifecycle-hook-cli.ts");
-    runHookMain(process.argv.slice(4));
+    await runHookMain(process.argv.slice(4));
   } catch {
     // Fail open: a receiver failure never blocks the session.
   }
@@ -51,7 +51,7 @@ async function preToolUseHook(): Promise<number> {
   }
   try {
     const { runPreToolUse } = await import("../tooling/guard/hook.ts");
-    return runPreToolUse(process.env);
+    return await runPreToolUse(process.env);
   } catch {
     return 0;
   }

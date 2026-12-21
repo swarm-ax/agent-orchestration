@@ -1,8 +1,9 @@
 // `orch hook lifecycle` through the real src/native.ts entry (and the compiled executable when
 // ORCH_BIN names one): same output as the direct receiver, one appended row, always exit 0.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -97,6 +98,44 @@ function suite(name: string, command: () => [string, ...string[]]) {
     assert.equal(failed.status, 0);
     assert.equal((JSON.parse(failed.stdout) as { status: string }).status, "emitted");
     assert.ok(failed.stderr.startsWith("lifecycle: events log append failed ("), failed.stderr);
+  });
+
+  void test(`${name}: stdin split across writes still appends the row`, async (t) => {
+    const { env, log } = state(t);
+    const [file, ...prefix] = command();
+    const child = spawn(file, [...prefix, "hook", "lifecycle"], { env });
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (stdout += chunk));
+    const closed = once(child, "close");
+    child.stdin.write(stop.slice(0, 20));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    child.stdin.end(stop.slice(20));
+    assert.deepEqual(await closed, [0, null]);
+    assert.equal((JSON.parse(stdout) as { status: string }).status, "emitted");
+    assert.equal(rows(log).length, 1);
+  });
+
+  void test(`${name}: symlinked events paths are never followed`, (t) => {
+    const { dir, env } = state(t);
+    const victim = join(dir, "victim");
+    writeFileSync(victim, "keep\n");
+    const created = join(dir, "created");
+    symlinkSync(victim, join(dir, "link.ndjson"));
+    symlinkSync(created, join(dir, "dangling.ndjson"));
+    for (const path of ["link.ndjson", "dangling.ndjson"]) {
+      const result = hook(stop, env, ["--events-path", join(dir, path)]);
+      assert.equal(result.status, 0);
+      assert.ok(result.stderr.startsWith("lifecycle: events log append failed ("), result.stderr);
+    }
+    assert.equal(readFileSync(victim, "utf8"), "keep\n");
+    assert.equal(existsSync(created), false);
+  });
+
+  void test(`${name}: --events-path=PATH applies`, (t) => {
+    const { dir, env } = state(t);
+    const path = join(dir, "equals.ndjson");
+    assert.equal(hook(stop, env, [`--events-path=${path}`]).status, 0);
+    assert.equal(rows(path).length, 1);
   });
 }
 

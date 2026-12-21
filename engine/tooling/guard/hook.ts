@@ -1,6 +1,4 @@
-import { Buffer } from "node:buffer";
-import { readSync } from "node:fs";
-
+import { readStdin } from "../../src/lifecycle-stdin.ts";
 import { guard } from "./command.ts";
 
 // `orch hook pre-tool-use`: the native entry for the PreToolUse command guard. It applies the
@@ -12,20 +10,8 @@ const processMessage =
   "Shared host. Run pgrep -af <pattern>, verify ownership, then kill <literal PID you recorded>. Override with AO_CMD_GUARD=0 in the harness environment.";
 const pollMessage =
   "Shared GitHub quota. Use the harness PR watch or run gh pr checks once when needed. For a user-requested poll, prepend export AO_GITHUB_POLL=user-requested;";
-const chunkBytes = 65_536;
 
 export type PreToolUseDecision = { status: 0 | 2; message: string };
-
-function readStdin(): string {
-  const chunks: Buffer[] = [];
-  for (;;) {
-    const chunk = Buffer.allocUnsafe(chunkBytes);
-    const count = readSync(0, chunk, 0, chunk.length, null);
-    if (count === 0) break;
-    chunks.push(chunk.subarray(0, count));
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
 
 function field(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object" && key in value
@@ -50,10 +36,11 @@ export function decidePreToolUse(input: string, env: NodeJS.ProcessEnv): PreTool
   return { status: 2, message: result === "process" ? processMessage : pollMessage };
 }
 
-// Fails open: a read error or an internal error allows the call.
-export function runPreToolUse(env: NodeJS.ProcessEnv): number {
+// Fails open like the Node shim: a stdin error or an internal error allows the call.
+export async function runPreToolUse(env: NodeJS.ProcessEnv): Promise<number> {
   try {
-    const decision = decidePreToolUse(readStdin(), env);
+    const stdin = await readStdin();
+    const decision = decidePreToolUse(stdin.ok ? stdin.text : "", env);
     if (decision.status === 2) process.stderr.write(decision.message + "\n");
     return decision.status;
   } catch {

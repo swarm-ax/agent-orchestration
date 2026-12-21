@@ -10,14 +10,23 @@ import { fileURLToPath } from "node:url";
 import { polls, processCases, safe } from "./fixtures.ts";
 
 type Run = { status: number | null; stderr: string };
-type Case = { input: string; env: NodeJS.ProcessEnv; expected: 0 | 2; label: string };
+type Input = string | string[];
+type Case = { input: Input; env: NodeJS.ProcessEnv; expected: 0 | 2; label: string };
 
 const shim = fileURLToPath(new URL("./run.sh", import.meta.url));
 const entry = fileURLToPath(new URL("../../src/native.ts", import.meta.url));
 const nativeBin = process.env.ORCH_BIN;
 const base = { ...process.env, AO_CMD_GUARD: "1", AO_GITHUB_POLL: "" };
 
-function run(file: string, args: string[], input: string, env: NodeJS.ProcessEnv): Promise<Run> {
+// An array is written chunk by chunk with a pause, so the hook sees stdin arrive in pieces.
+function write(stdin: NodeJS.WritableStream, input: Input) {
+  const [first, ...rest] = typeof input === "string" ? [input] : input;
+  if (rest.length === 0) return void stdin.end(first ?? "");
+  stdin.write(first ?? "");
+  setTimeout(() => write(stdin, rest), 200);
+}
+
+function run(file: string, args: string[], input: Input, env: NodeJS.ProcessEnv): Promise<Run> {
   return new Promise((resolve, reject) => {
     const child = spawn(file, args, {
       env: { ...base, ...env },
@@ -28,7 +37,7 @@ function run(file: string, args: string[], input: string, env: NodeJS.ProcessEnv
     child.on("error", reject);
     child.on("close", (status) => resolve({ status, stderr }));
     child.stdin.on("error", () => undefined);
-    child.stdin.end(input);
+    write(child.stdin, input);
   });
 }
 
@@ -64,15 +73,21 @@ const events: Omit<Case, "label">[] = [
   { input: "{broken", env: {}, expected: 0 },
   { input: "", env: {}, expected: 0 },
   { input: "[]", env: {}, expected: 0 },
+  { input: event(`echo '${"a".repeat(256 * 1024)}'; pkill node`), env: {}, expected: 2 },
+  {
+    input: [event("pkill node").slice(0, 30), event("pkill node").slice(30)],
+    env: {},
+    expected: 2,
+  },
 ];
 const cases: Case[] = events.map((item) => ({
   ...item,
-  label: `${item.input} ${JSON.stringify(item.env)}`,
+  label: `${String(item.input).slice(0, 80)} ${JSON.stringify(item.env)}`,
 }));
 
 // The Node entry pays TypeScript startup per call, so it replays every eighth suite command plus
 // all edge events; the in-process differential in hook.test.ts covers the whole corpus.
-const edges = 6;
+const edges = 8;
 const sampled = cases.filter((_, index) => index % 8 === 0 || index >= cases.length - edges);
 
 async function compare(file: string, args: string[], items: Case[]) {
