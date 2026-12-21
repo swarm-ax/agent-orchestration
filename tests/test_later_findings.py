@@ -62,7 +62,7 @@ class LaterFindings(ReceiptFixture, unittest.TestCase):
         self.record("first", self.head)
         self.finding()
         self.record("verified", self.head, "--delta-from", self.parent, "--resolves", "late")
-        self.assertIn("review-round --cap", self.land(risk="low", rc=3))
+        self.assertIn("action: land now", self.land(risk="low"))
 
     def test_unrelated_full_review_cannot_clear_a_finding(self):
         self.review_limit(5)

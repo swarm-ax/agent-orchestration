@@ -51,21 +51,38 @@ def recent_path_antibodies(core, ledger_path, repo, *, aliases=None, now_ms=None
     if not ledger_path or not repo or not isinstance(limit, int) or limit <= 0:
         return []
     items = deque(maxlen=limit)
+    select_paths = {}
     try:
         alias_map = aliases or {}
         names = {core._alias_repo(repo, alias_map)}
+        ref_key_fn = getattr(core, "_ledger_ref_key", None)
         with open(os.path.expanduser(str(ledger_path)), encoding="utf-8", errors="replace") as stream:
             for line in stream:
                 try:
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if not isinstance(row, dict) or row.get("event") != "review-round":
+                if not isinstance(row, dict):
+                    continue
+                event = row.get("event")
+                if event not in ("select", "select-receipt", "review-round"):
                     continue
                 if not core._repo_identity.matches_row(core, row, names, alias_map):
                     continue
+                raw_ref = row.get("ref")
+                norm_ref = (ref_key_fn(raw_ref) if (callable(ref_key_fn) and isinstance(raw_ref, str))
+                            else (raw_ref.strip() if isinstance(raw_ref, str) else ""))
+                canon_repo = core._alias_repo(row.get("repo"), alias_map) or ""
+                cache_key = (canon_repo, norm_ref) if norm_ref else None
+                if event in ("select", "select-receipt"):
+                    sel_paths = row.get("paths")
+                    if cache_key and isinstance(sel_paths, list) and sel_paths:
+                        select_paths[cache_key] = sel_paths
+                    continue
                 classes = row.get("finding_classes")
                 raw_paths = row.get("paths")
+                if not isinstance(raw_paths, list) or not raw_paths:
+                    raw_paths = select_paths.get(cache_key) if cache_key else None
                 if not isinstance(classes, dict) or not isinstance(raw_paths, list) or not raw_paths:
                     continue
                 recorded_at_ms = _parse_iso_ms(row.get("ts"))

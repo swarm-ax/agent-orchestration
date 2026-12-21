@@ -342,6 +342,8 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                     cap.ordinary_budget(core, snapshot[0], current)
                     cycle = correction.replay_cycle(core, command_args, repo_dir, record["repo"], record["ref"], snapshot[0], snapshots, current)
                     correction.validate(core, command_args, path, repo_dir, assets, current, effective, cycle)
+                else:
+                    core._sibling_module("orch_review_carb").check_divergence(core, effective, snapshot[0], options)
             else:
                 snapshot = cap.validate_new_round(
                     core, path, effective, assets, command_args, repo_dir, retry, names, aliases, options,
