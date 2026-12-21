@@ -205,6 +205,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_native_entry.py' \
             'skills/agent-orchestration/scripts/orch_outcomes.py' \
             'skills/agent-orchestration/scripts/orch_pause.py' \
+            'skills/agent-orchestration/scripts/orch_plan_queries.py' \
             'skills/agent-orchestration/scripts/orch_plans.py' \
             'skills/agent-orchestration/scripts/orch_policy.py' \
             'skills/agent-orchestration/scripts/orch_policy_parser.py' \
