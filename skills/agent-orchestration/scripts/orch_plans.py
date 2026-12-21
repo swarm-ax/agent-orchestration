@@ -578,11 +578,12 @@ def _close_advisories(core, plan, rows, options, path, ap, plan_arg, outcome):
         receipts = core._dispatch_receipts(path)
     except ValueError:
         receipts = {}
-    pending = sorted({(r["item"], r["step"]) for r in receipts.values() if core._unsettled_dispatch(r)})
+    ids = {row["id"] for row in rows}
+    pending = sorted({r["item"] for r in receipts.values() if r["item"] in ids and core._unsettled_dispatch(r)})
     if pending:
-        item, step = pending[0]
-        advice.append(f"advisory: plan close retired {len(pending)} pending dispatch receipt(s): {names([i for i, _ in pending])}; "
-                      f"confirm no child was created with orch.py item {name} {shlex.quote(item)} --dispatch {shlex.quote(step)} --abandon-dispatch")
+        advice.append(f"advisory: plan close retired {len(pending)} item(s) with pending dispatch receipts: {names(pending)}; "
+                      f"if work resumes, run orch.py plan reopen {name}, orch.py item {name} {shlex.quote(pending[0])} --state pending, "
+                      f"then orch.py item {name} {shlex.quote(pending[0])} --dispatch <new-step>")
     if not closed:
         forge = core._sibling_module("orch_item_refs")
         cache = forge._read_forge_cache(core, forge._forge_cache_path(ap))
