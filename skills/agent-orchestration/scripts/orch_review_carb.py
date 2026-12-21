@@ -315,3 +315,117 @@ def evaluate_carb_decision(convergence_input):
         resolved["resolutionChain"] = ["surgical_bound", "final_pending", resolved["nextState"]]
         return resolved
     return decision
+
+
+_DIVERGENCE_BLOCKING_CLASSES = ("regression-vs-base", "security", "data-loss", "false-pass", "hang", "ci-fail")
+
+
+def _round_policy_dict(core, repo_dir, policy, args):
+    if policy is not None:
+        return policy
+    target = getattr(args, "_review_target", None) if args is not None else None
+    if target is not None and getattr(target, "policy", None):
+        return target.policy
+    if repo_dir and core is not None:
+        try:
+            return core._project_options(repo_dir)
+        except Exception:
+            return {}
+    return {}
+
+
+def annotate_round(core, repo_dir, row, earlier, options, policy=None, *, args=None, ordinary=True):
+    """Annotate a new review-round row with lineage_depth and hygiene_delta."""
+    if not isinstance(row, dict) or row.get("cap_decision"):
+        return row
+    if ordinary and not (isinstance(row.get("lineage_depth"), int) and not isinstance(row.get("lineage_depth"), bool) and row["lineage_depth"] >= 1):
+        prior_rounds = [r for r in (earlier or ()) if isinstance(r, dict) and not r.get("cap_decision") and r.get("event", "review-round") == "review-round"]
+        max_depth = max(
+            (r["lineage_depth"] for r in prior_rounds
+             if isinstance(r.get("lineage_depth"), int) and not isinstance(r.get("lineage_depth"), bool) and r["lineage_depth"] >= 0),
+            default=0,
+        )
+        if row.get("resolves"):
+            depth = max_depth + 1
+        elif row.get("delta_from") or row.get("scope") in ("range-diff", "merge-resolution"):
+            depth = max(max_depth, 1)
+        else:
+            depth = 0
+        if depth >= 1:
+            row["lineage_depth"] = depth
+
+    delta_base = row.get("delta_from") or row.get("base")
+    head = row.get("head")
+    resolved_policy = _round_policy_dict(core, repo_dir, policy, args)
+    review_opts = core._map(resolved_policy.get("Review-options")) if core is not None else (resolved_policy.get("Review-options") or {})
+    if ordinary and review_opts.get("hygiene_paths") and delta_base and head:
+        if is_hygiene_delta(core, repo_dir, delta_base, head, resolved_policy):
+            row["hygiene_delta"] = True
+            row["charge_v1"] = 0
+    return row
+
+
+def delta_blocks_cap_landing(core, last, rounds, observed):
+    """Return True if last is an unverified delta that blocks landing at cap."""
+    if not last.get("delta_from"):
+        return False
+    if not all(observed) or last.get("dirty") is not False or last.get("result") != "clean":
+        return True
+    deltas = core._sibling_module("orch_review_deltas")
+    return not deltas._has_full_coverage(list(enumerate(rounds)), observed[0], observed[1], verified_range_diffs=True)
+
+
+def _blocking_count(row):
+    fc = row.get("finding_classes")
+    if not isinstance(fc, dict) or not fc:
+        return None
+    total = 0
+    saw_blocking = False
+    for kind, count in fc.items():
+        if kind in _DIVERGENCE_BLOCKING_CLASSES and isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            total += count
+            saw_blocking = True
+    return total if saw_blocking else 0
+
+
+def check_divergence(core, row, earlier, options):
+    """Evaluate CARB divergence on an incoming findings round with explicit blocking counts."""
+    if not isinstance(row, dict) or row.get("cap_decision") or row.get("result") == "clean":
+        return None
+    cur_b = _blocking_count(row)
+    if cur_b is None or cur_b == 0:
+        return None
+    prior_counts = [
+        cnt for r in (earlier or ())
+        if isinstance(r, dict) and not r.get("cap_decision") and r.get("result") != "clean"
+        and (cnt := _blocking_count(r)) is not None
+    ]
+    if not prior_counts:
+        return None
+    streak = 0
+    for prev_b, next_b in zip(prior_counts, prior_counts[1:]):
+        streak = streak + 1 if (next_b >= prev_b and next_b > 0) else 0
+    prev_b = prior_counts[-1]
+    if cur_b >= prev_b:
+        new_b, resolved_b = cur_b, 0
+    else:
+        new_b, resolved_b = 0, prev_b - cur_b
+    max_rounds = options.get("max_rounds", 3) if isinstance(options, dict) else 3
+    decision = evaluate_carb_decision({
+        "state": "ordinary",
+        "round": len(prior_counts) + 1,
+        "maxRounds": max(max_rounds, len(prior_counts) + 2),
+        "verdict": "findings",
+        "isDelta": bool(row.get("delta_from")),
+        "hardBlocking": cur_b,
+        "resolvedBlocking": resolved_b,
+        "newBlocking": new_b,
+        "consecutiveDivergingRounds": streak,
+        "designGap": row.get("result") == "design-gap",
+        "surgicalSlotsRemaining": 1,
+        "patchProdLoc": 0,
+    })
+    if decision.get("action") == "redesign-required":
+        row["carb_decision"] = "redesign-required"
+        row["carb_state"] = decision.get("nextState", "redesign_required")
+    return decision
