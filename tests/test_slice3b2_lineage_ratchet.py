@@ -180,6 +180,13 @@ class LineageRatchetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             lineage.evaluate_lineage_guard(2, 700, 800, monolith_loc=2**53)
 
+    def test_collapse_fails_closed_when_git_root_missing(self):
+        missing = self.repo / "does-not-exist"
+        cert, uncert = lineage.collapse_certified_blobs(
+            missing, self.base, ["pkg/target.py"], {"pkg/target.py": {"blob_sha": "x", "deps_fingerprint": "y"}}
+        )
+        self.assertEqual((cert, uncert), ([], ["pkg/target.py"]))
+
     def test_scope_ratchet_in_projected(self):
         base_row = {"finding_classes": {"other": 2, "security": 1}, "lineage_depth": 0}
         self.assertEqual(audit.projected(base_row, {}), {"other": 2, "security": 1})

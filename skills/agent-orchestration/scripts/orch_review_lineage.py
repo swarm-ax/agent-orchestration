@@ -264,9 +264,9 @@ def collapse_certified_blobs(
         return [], path_list
     try:
         head_ref = _require_safe_ref(head, "head")
+        resolved = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{head_ref}^{{commit}}"])
     except ValueError:
         return [], path_list
-    resolved = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{head_ref}^{{commit}}"])
     if resolved.returncode != 0:
         return [], path_list
     pinned_head = resolved.stdout.decode("ascii", "ignore").strip()
