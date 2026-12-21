@@ -26,7 +26,12 @@ function used(path: string, month: string): number {
   if (!existsSync(path)) return 0;
   try {
     const stored: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!record(stored) || typeof stored.month !== "string" || !Number.isSafeInteger(stored.used))
+    if (
+      !record(stored) ||
+      typeof stored.month !== "string" ||
+      !Number.isSafeInteger(stored.used) ||
+      (stored.used as number) < 0
+    )
       throw new Error("shape");
     return stored.month === month ? (stored.used as number) : 0;
   } catch {

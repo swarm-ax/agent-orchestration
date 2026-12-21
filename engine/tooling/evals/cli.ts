@@ -2,10 +2,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
+import { record } from "../../src/contracts.ts";
 import { budgetFile, monthlyTrials, reserve } from "./budget.ts";
 import { processAgent, runEvals, type Agent, type Mode, type Report } from "./run.ts";
 import { loadScenarios } from "./scenarios.ts";
 import { aggregate, compare, flips } from "./stats.ts";
+
+const maxTimeout = 2_147_483_647;
 
 export interface Io {
   agent?: Agent;
@@ -39,19 +42,53 @@ function summarize(report: Report, baseline: Report | undefined): string[] {
   return lines;
 }
 
-function loadBaseline(path: string, k: number): Report {
-  let report: Report;
+function wellFormed(report: unknown): report is Report {
+  if (!record(report) || !record(report.modes)) return false;
+  return Object.values(report.modes).every(
+    (entry) =>
+      record(entry) &&
+      Array.isArray(entry.outcomes) &&
+      entry.outcomes.every(
+        (outcome: unknown) =>
+          record(outcome) &&
+          typeof outcome.scenario === "string" &&
+          Number.isSafeInteger(outcome.passed) &&
+          Number.isSafeInteger(outcome.trials),
+      ),
+  );
+}
+
+function loadBaseline(path: string, k: number, modes: Mode[]): Report {
+  let report: unknown;
   try {
-    report = JSON.parse(readFileSync(path, "utf8")) as Report;
+    report = JSON.parse(readFileSync(path, "utf8"));
   } catch {
-    throw new Error(`action: ${path} is not a readable eval report; pass a file written by --out`);
+    report = undefined;
   }
-  const outcomes = Object.values(report.modes).flatMap((entry) => entry.outcomes);
+  if (!wellFormed(report))
+    throw new Error(`action: ${path} is not a readable eval report; pass a file written by --out`);
+  const outcomes = modes.flatMap((mode) => report.modes[mode]?.outcomes ?? []);
   if (outcomes.some((outcome) => outcome.trials < k))
     throw new Error(
       `action: ${path} ran fewer than ${k} trials per scenario; rerun it with --k ${k}`,
     );
   return report;
+}
+
+function validated(
+  rawK: string,
+  asked: string,
+  rawTimeout: string,
+): { k: number; modes: Mode[]; timeout: number } | string {
+  const k = Number(rawK);
+  const modes: Mode[] | undefined =
+    asked === "both" ? ["cli", "mcp"] : asked === "cli" || asked === "mcp" ? [asked] : undefined;
+  if (!Number.isSafeInteger(k) || k < 1 || modes === undefined)
+    return "action: pass --k as a positive integer and --mode as cli, mcp or both";
+  const timeout = Number(rawTimeout);
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > maxTimeout)
+    return `action: pass --timeout-ms as an integer from 1 to ${maxTimeout}`;
+  return { k, modes, timeout };
 }
 
 export async function main(argv: string[], io: Io): Promise<number> {
@@ -68,22 +105,15 @@ export async function main(argv: string[], io: Io): Promise<number> {
       "timeout-ms": { type: "string", default: "600000" },
     },
   });
-  const k = Number(values.k);
-  const asked = values.mode;
-  const modes: Mode[] | undefined =
-    asked === "both" ? ["cli", "mcp"] : asked === "cli" || asked === "mcp" ? [asked] : undefined;
-  if (!Number.isSafeInteger(k) || k < 1 || modes === undefined) {
-    console.error("action: pass --k as a positive integer and --mode as cli, mcp or both");
+  const limits = validated(values.k, values.mode, values["timeout-ms"]);
+  if (typeof limits === "string") {
+    console.error(limits);
     return 2;
   }
-  const timeout = Number(values["timeout-ms"]);
-  if (!Number.isSafeInteger(timeout) || timeout < 1) {
-    console.error("action: pass --timeout-ms as a positive integer");
-    return 2;
-  }
+  const { k, modes, timeout } = limits;
   let baseline: Report | undefined;
   try {
-    baseline = values.baseline === undefined ? undefined : loadBaseline(values.baseline, k);
+    baseline = values.baseline === undefined ? undefined : loadBaseline(values.baseline, k, modes);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;

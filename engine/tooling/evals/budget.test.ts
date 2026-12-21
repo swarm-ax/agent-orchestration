@@ -51,3 +51,10 @@ await test("a corrupt budget file stops the run instead of resetting the count",
   writeFileSync(path, JSON.stringify({ month: "2026-12" }));
   assert.throws(() => reserve(path, 1, 10), action);
 });
+
+await test("a negative stored count is not a budget file", () => {
+  const path = scratch();
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ month: "2026-12", used: -1 }));
+  assert.throws(() => reserve(path, 11, 10, new Date("2026-12-05T00:00:00Z")), action);
+});

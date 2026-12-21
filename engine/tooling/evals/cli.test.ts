@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -95,4 +95,16 @@ await test("bad timeouts and unusable baselines exit 2 before any trial or reser
   await main(["--k", "1", "--out", short], first.io);
   const second = rig(solving());
   assert.equal(await main(["--k", "3", "--baseline", short], second.io), 2);
+});
+
+await test("a baseline only needs the modes being run and must be well formed", async () => {
+  const first = rig(solving());
+  const mcpOnly = join(first.dir, "mcp.json");
+  await main(["--mode", "mcp", "--k", "1", "--out", mcpOnly], first.io);
+  const second = rig(solving());
+  assert.equal(await main(["--mode", "cli", "--k", "3", "--baseline", mcpOnly], second.io), 0);
+  const odd = join(first.dir, "odd.json");
+  writeFileSync(odd, JSON.stringify({ modes: { cli: { outcomes: {} } } }));
+  assert.equal(await main(["--mode", "cli", "--baseline", odd], rig(solving()).io), 2);
+  assert.equal(await main(["--timeout-ms", "2147483648"], rig(solving()).io), 2);
 });
