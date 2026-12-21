@@ -98,19 +98,35 @@ const REQUIRED: Record<string, readonly string[]> = {
 };
 // `argparse` nargs="+" flags: a repeated flag keeps only its last value, so pass one flag, many values.
 const LISTS = new Set(["expect", "paths"]);
+const REPEATED = new Set(["finding-class", "evidence", "resolves", "exclude-provider"]);
+const SWITCHES = new Set(["expect-pr", "dirty", "no-probe", "print-brief"]);
+const INTEGERS = new Set(["max-files", "max-lines"]);
 const MAX_ITEMS = 64;
 const ACTION_OK = "action: ok";
 const ACTION_REVIEWED = "action: review complete";
-const ACTION_DELIVERED = "action: verify delivery for ";
+// What `handback` prints when the report is ready for the next gate: a header-less report with
+// delivery evidence, or `STATUS: DONE` with delivery evidence or a result.
+const ACTIONS_READY = [
+  "action: verify delivery for ",
+  "action: review the delivery evidence for ",
+  "action: review the result for ",
+];
 
-const text = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
-const valid = (flag: string, value: unknown): boolean =>
-  LISTS.has(flag)
-    ? Array.isArray(value) && value.length > 0 && value.every(text)
-    : typeof value === "boolean" ||
-      typeof value === "number" ||
-      text(value) ||
-      (Array.isArray(value) && value.length > 0 && value.every(text));
+const noControl = (value: string): boolean =>
+  Array.from(value).every((char) => char.charCodeAt(0) > 31 && char !== "\u007f");
+// Text that argparse can take as a value: no leading `-` (it would parse as another flag).
+const text = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "" && !value.startsWith("-") && noControl(value);
+const texts = (value: unknown): boolean =>
+  Array.isArray(value) && value.length > 0 && value.every(text);
+function valid(flag: string, value: unknown): boolean {
+  if (LISTS.has(flag)) return texts(value);
+  if (REPEATED.has(flag)) return text(value) || texts(value);
+  if (SWITCHES.has(flag)) return typeof value === "boolean";
+  if (INTEGERS.has(flag))
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  return text(value);
+}
 
 function checkParams(label: string, params: DagObject, operations: readonly Operation[]): void {
   const known = new Set<string>(operations.flatMap((op) => FLAGS[op]));
@@ -121,7 +137,9 @@ function checkParams(label: string, params: DagObject, operations: readonly Oper
     );
   const invalid = Object.entries(params).filter(([flag, value]) => !valid(flag, value));
   if (invalid.length > 0)
-    throw new Error(`${label}: invalid values for ${invalid.map(([flag]) => flag).join(", ")}`);
+    throw new Error(
+      `${label}: invalid values for ${invalid.map(([flag]) => flag).join(", ")}; use non-empty text without control characters or a leading "-" (switches take true or false, integers take a non-negative number)`,
+    );
   const missing = (REQUIRED[label] ?? []).filter((flag) => !(flag in params));
   if (missing.length > 0) throw new Error(`${label} requires params: ${missing.join(", ")}`);
 }
@@ -152,7 +170,8 @@ export function postImplTemplate(params: DagObject): DagSpec {
         id: "scope",
         operation: "scope",
         args: stepArgs("scope", params),
-        when: { op: "startsWith", value: "$handback.action", operand: ACTION_DELIVERED },
+        when: { op: "startsWith", value: "$handback.action", operand: ACTIONS_READY },
+        gate: true,
         outputs: ["action"],
       },
       {
@@ -160,6 +179,7 @@ export function postImplTemplate(params: DagObject): DagSpec {
         operation: "select",
         args: { ...stepArgs("select", params), role: "reviewer" },
         when: { op: "equals", value: "$scope.action", operand: ACTION_OK },
+        gate: true,
       },
     ],
   };
@@ -202,6 +222,7 @@ export function postReviewTemplate(params: DagObject): DagSpec {
         operation: "land-check",
         args: stepArgs("land-check", params),
         when: { op: "equals", value: "$review.action", operand: ACTION_REVIEWED },
+        gate: true,
       },
     ],
   };

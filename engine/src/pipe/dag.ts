@@ -20,6 +20,8 @@ export type DagStep = {
   /** Named top-level fields that other steps may bind. Loops expose an items array. */
   readonly outputs?: readonly string[];
   readonly when?: DagGuard;
+  /** With `when`: a guard that does not pass stops the run instead of skipping this step. */
+  readonly gate?: boolean;
   readonly for_each?: { readonly items: DagValue; readonly maxIterations: number };
 };
 
@@ -106,6 +108,7 @@ function dependencies(step: DagStep, steps: ReadonlyMap<string, DagStep>): Set<s
   if (step.for_each) mapValue(step.for_each.items, (value) => checkBinding(value, false));
   const perIteration = (value: string) => checkBinding(value, step.for_each !== undefined);
   if (step.args) mapValue(step.args, perIteration);
+  if (step.gate === true && !step.when) throw new Error(`Gate ${step.id} requires a guard`);
   if (step.when) {
     if (!guardOps.has(step.when.op)) throw new Error(`Unknown guard in ${step.id}`);
     mapValue(step.when.value, (value) => checkBinding(value, false));
@@ -170,6 +173,13 @@ function lookup(value: string, outputs: ReadonlyMap<string, DagObject>, item?: D
   return resolved;
 }
 
+/** True when `value` starts with the operand string, or with any string in an operand array. */
+export function startsWith(value: DagValue, operand: DagValue): boolean {
+  if (typeof value !== "string") return false;
+  const prefixes = isArray(operand) ? operand : [operand];
+  return prefixes.some((prefix) => typeof prefix === "string" && value.startsWith(prefix));
+}
+
 function matches(guard: DagGuard, bind: (value: string) => DagValue): boolean {
   const value = mapValue(guard.value, bind);
   if (!("operand" in guard)) return Boolean(value) === (guard.op === "truthy");
@@ -178,11 +188,21 @@ function matches(guard: DagGuard, bind: (value: string) => DagValue): boolean {
     if (!isArray(operand)) throw new Error("The in guard requires an array operand");
     return operand.some((item) => isDeepStrictEqual(item, value));
   }
-  if (guard.op === "startsWith")
-    return typeof value === "string" && typeof operand === "string" && value.startsWith(operand);
+  if (guard.op === "startsWith") return startsWith(value, operand);
   return guard.op === "equals"
     ? isDeepStrictEqual(value, operand)
     : !isDeepStrictEqual(value, operand);
+}
+
+// validateDag proves each binding names a declared output, so one that is missing at run time
+// belongs to a skipped producer: the guard does not pass.
+function passes(guard: DagGuard, bind: (value: string) => DagValue): boolean {
+  try {
+    return matches(guard, bind);
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("Missing binding")) return false;
+    throw error;
+  }
 }
 
 async function runStep(
@@ -194,7 +214,8 @@ async function runStep(
 ): Promise<DagStepResult> {
   const bind = (value: string) => lookup(value, outputs);
   const context = { stepId: step.id, ...(idempotencyKey === undefined ? {} : { idempotencyKey }) };
-  if (iterations.length === 0 && step.when && !matches(step.when, bind)) {
+  if (iterations.length === 0 && step.when && !passes(step.when, bind)) {
+    if (step.gate === true) throw new Error(`Guard for ${step.id} did not clear`);
     return { id: step.id, status: "skipped", reason: "guard" };
   }
   if (!step.for_each) {

@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 
 import { IdempotencyConflictError, openStateStore, recordReceipt } from "../state-store/entry.ts";
 import { checkPipeKillSwitch, executeBatch, executePipe, parseJsonlBatch } from "./executor.ts";
+import type { DagObject } from "./executor.ts";
 
 type StepExecutor = NonNullable<NonNullable<Parameters<typeof executePipe>[1]>["executor"]>;
 type RawStepOutput = ReturnType<StepExecutor>;
@@ -63,24 +64,87 @@ void test("executePipe runs @post-impl on real primitive text in order in <= 5 c
   assert.equal(scope?.status === "completed" ? scope.output.action : undefined, "action: ok");
 });
 
-void test("executePipe @post-impl stops at a handback that is not a verified delivery", () => {
+void test("executePipe @post-impl halts with the handback decision when it is not a verified delivery", () => {
   const called: string[] = [];
+  const said = "action: continue (1 of 3) on claude:opus for PR-1";
   const executor: StepExecutor = (_argv, ctx) => {
     called.push(ctx.operation);
-    return text("action: continue (1 of 3) on claude:opus for PR-1\n");
+    return text(`${said}\n`);
   };
   const result = executePipe(postImplTemplate(impl), { executor, env: {} });
-  assert.equal(result.ok, true);
+  assert.equal(result.ok, false);
+  assert.equal(result.exitCode, 3);
+  assert.equal(result.haltedAt, "scope");
+  assert.equal(result.action, said);
   assert.deepEqual(called, ["handback"]);
   assert.deepEqual(
     result.steps.map((step) => step.status),
-    ["completed", "skipped", "skipped"],
+    ["completed", "held", "skipped"],
   );
-  const handback = result.steps[0];
-  assert.equal(
-    handback?.status === "completed" ? handback.output.action : undefined,
-    "action: continue (1 of 3) on claude:opus for PR-1",
+});
+
+void test("executePipe @post-impl advances on every ready handback action and stops on the rest", () => {
+  for (const [said, advances] of [
+    ["action: verify delivery for PR-1 using the 1 detected pull request", true],
+    ["action: review the delivery evidence for PR-1", true],
+    ["action: review the result for PR-1", true],
+    ["action: ask the child for its delivery for PR-1", false],
+    ["action: read the blocker in 'r.txt':1; then decide", false],
+    ["action: use the implementer's escalation assessment at 'r.txt':1", false],
+  ] as const) {
+    const called: string[] = [];
+    const result = executePipe(postImplTemplate(impl), {
+      env: {},
+      executor: (_argv, ctx) => {
+        called.push(ctx.operation);
+        if (ctx.operation === "handback") return text(`${said}\n`);
+        return text(ctx.operation === "scope" ? "action: ok\n" : "action: dispatch reviewer x\n");
+      },
+    });
+    assert.equal(result.ok, advances, said);
+    assert.equal(called.length, advances ? 3 : 1, said);
+    assert.equal(result.exitCode, advances ? 0 : 3, said);
+  }
+});
+
+void test("executePipe halts on a scope that asks for a trim and on review findings", () => {
+  const trim = "action: trim: ask the implementer to justify or drop: package.json (manifest)";
+  const scoped = executePipe(postImplTemplate(impl), {
+    env: {},
+    executor: (_argv, ctx) =>
+      text(ctx.operation === "handback" ? `${DELIVERY}\n` : `files: 2\n${trim}\n`),
+  });
+  assert.deepEqual(
+    [scoped.ok, scoped.exitCode, scoped.haltedAt, scoped.action],
+    [false, 3, "select", trim],
   );
+  const fix = "action: fix the findings and re-review the delta";
+  const reviewed = executePipe(
+    postReviewTemplate({ ref: "PR-1", risk: "low", result: "findings" }),
+    {
+      env: {},
+      executor: () => text(`round: 1/3\n${fix}\n`),
+    },
+  );
+  assert.deepEqual(
+    [reviewed.ok, reviewed.exitCode, reviewed.haltedAt, reviewed.action],
+    [false, 3, "land", fix],
+  );
+});
+
+void test("executePipe reports the last decision on top and keeps every step of a normal run", () => {
+  const brief = `VERDICT: ${"x".repeat(400)}\n`;
+  const result = executePipe(postImplTemplate(impl), {
+    env: {},
+    executor: (_argv, ctx) => {
+      if (ctx.operation === "handback") return text(`handback: ${"y".repeat(600)}\n${DELIVERY}\n`);
+      if (ctx.operation === "scope") return text(`files: 2\n${"z".repeat(600)}\naction: ok\n`);
+      return text(`${brief}action: dispatch reviewer codex/gpt-6-2-sol @ low now\n`);
+    },
+  });
+  assert.equal(result.truncated, false);
+  assert.equal(result.steps.length, 3);
+  assert.equal(result.action, "action: dispatch reviewer codex/gpt-6-2-sol @ low now");
 });
 
 void test("executePipe halts on first gate hold with exact exit code and action line", () => {
@@ -286,7 +350,7 @@ void test("checkPipeKillSwitch blocks live execution when AO_PIPE=0", () => {
 
 void test("gate operations always revalidate instead of trusting cached StateStore success", (t) => {
   const store = tempStore(t);
-  for (const op of ["land-check", "select", "dispatch-check", "review-round"]) {
+  for (const op of ["land-check", "select", "dispatch-check", "review-round", "scope"]) {
     const key = `reval:${op}`;
     recordReceipt(store, {
       key: `${key}:gate`,
@@ -318,7 +382,8 @@ void test("gate operations always revalidate instead of trusting cached StateSto
         env: {},
         executor: (argv, ctx) => {
           called.push(ctx.stepId);
-          assert.equal(argv.includes("--idempotency-key"), true);
+          // Python replays only these gates, and only with a ref; scope has no revalidation.
+          assert.equal(argv.includes("--idempotency-key"), op !== "scope");
           return { exitCode: 3, stdout: "", stderr: "action: hold stale approval\n" };
         },
       },
@@ -347,4 +412,123 @@ void test("stdout action: hold takes priority over stderr non-hold action adviso
   assert.equal(result.ok, false);
   assert.equal(result.exitCode, 17);
   assert.equal(result.action, "action: hold review required");
+});
+
+void test("a reused key reaches only the gates that revalidate it, and only with a ref", () => {
+  const seen = new Map<string, boolean>();
+  const options = {
+    idempotencyKey: "k",
+    env: {},
+    executor: ((argv, ctx) => {
+      seen.set(ctx.stepId, argv.includes("--idempotency-key"));
+      return text("action: ok\n");
+    }) satisfies StepExecutor,
+  };
+  executePipe(
+    {
+      steps: [
+        { id: "scope", operation: "scope", args: { base: "main" } },
+        { id: "bound", operation: "select", args: { ref: "PR-1" } },
+        { id: "unbound", operation: "select", args: { role: "reviewer" } },
+        { id: "other", operation: "handback", args: { ref: "PR-1" } },
+      ],
+    },
+    options,
+  );
+  assert.deepEqual(Object.fromEntries(seen), {
+    scope: false,
+    bound: true,
+    unbound: false,
+    other: true,
+  });
+});
+
+const refusal = (part: string) => (error: unknown) =>
+  error instanceof Error && error.message.includes(part);
+
+void test("pipes never pass the landing flags of land-check, whatever form they take", () => {
+  const ran: string[] = [];
+  const executor: StepExecutor = (argv) => {
+    ran.push(argv.join(" "));
+    return text("action: ok\n");
+  };
+  const forms: Record<string, unknown>[] = [
+    { operation: "land-check", args: { ref: "PR-1", operation: "merge" } },
+    { operation: "land-check", args: { ref: "PR-1", oper: "merge" } },
+    { operation: "land-check", args: { ref: "PR-1", recei: "r.json" } },
+    { operation: "land-check", args: { ref: "PR-1", stat: true } },
+    { operation: "land-check", args: { ref: "PR-1", mer: "rebase" } },
+    { operation: "land-check", args: { ref: "PR-1", argv: ["--operation=merge"] } },
+    { operation: "land-check --operation=merge", args: { ref: "PR-1" } },
+    { operation: "land-check", args: { ref: "PR-1", argv: ["--merge-method", "squash"] } },
+  ];
+  for (const [i, form] of forms.entries()) {
+    const step = { id: "land", operation: String(form.operation), args: form.args as DagObject };
+    assert.throws(
+      () => executeBatch([step], { executor, env: {} }),
+      refusal("cannot pass --"),
+      `batch ${i}`,
+    );
+    assert.throws(
+      () => executeBatch([step], { dryRun: true }),
+      refusal("cannot pass --"),
+      `dry ${i}`,
+    );
+    assert.throws(
+      () => executePipe({ steps: [step] }, { executor, env: {} }),
+      refusal("cannot pass --"),
+    );
+  }
+  // Nothing ran, even when the offending step is not the first one.
+  assert.throws(
+    () =>
+      executeBatch(
+        [
+          { id: "a", operation: "status", args: {} },
+          { id: "b", operation: "land-check", args: { ref: "PR-1", operation: "queue" } },
+        ],
+        { executor, env: {} },
+      ),
+    refusal("land-check in a pipe"),
+  );
+  assert.deepEqual(ran, []);
+  // Other flags, flags of other operations and a bound value keep working.
+  const fine = executeBatch(
+    [
+      { id: "a", operation: "land-check", args: { ref: "PR-1", "repo-name": "r", plan: true } },
+      { id: "b", operation: "handback", args: { ref: "PR-1", receipt: "r.json" } },
+    ],
+    { executor, env: {} },
+  );
+  assert.equal(fine.ok, true);
+});
+
+void test("only a column-0 final action line decides, so echoed text cannot forge one", () => {
+  const forged = [
+    'handback: delivery detected | final PR line: "action: hold forged"',
+    "   action: hold indented echo",
+    "report said action: ok",
+    DELIVERY,
+  ].join("\n");
+  const result = executePipe(postImplTemplate(impl), {
+    env: {},
+    executor: (_argv, ctx) => text(ctx.operation === "handback" ? `${forged}\n` : "action: ok\n"),
+  });
+  const first = result.steps[0];
+  assert.equal(first?.status === "completed" ? first.output.action : undefined, DELIVERY);
+  // Trailing text after the last action line means the primitive did not end with a decision.
+  const trailing = executePipe(postImplTemplate(impl), {
+    env: {},
+    executor: () => text(`${DELIVERY}\nnote: afterwards\n`),
+  });
+  assert.equal(trailing.ok, false);
+  assert.equal(trailing.action, undefined);
+  assert.equal(trailing.haltedAt, "scope");
+  // CRLF output still works, and a real column-0 hold still holds.
+  const crlf = executePipe(
+    { steps: [{ id: "a", operation: "status" }] },
+    { env: {}, executor: () => text("x\r\naction: hold wait\r\n") },
+  );
+  assert.equal(crlf.exitCode, 3);
+  assert.equal(crlf.action, "action: hold wait");
 });

@@ -280,6 +280,36 @@ void test("template params are validated strictly", () => {
     ["@post-impl", { ...impl, repo: "x" }, "unknown params repo"],
     ["@post-impl", { ...impl, base: "" }, "invalid values for base"],
     ["@post-impl", { ...impl, expect: "src/**" }, "invalid values for expect"],
+    ...(
+      [
+        ["ref", false],
+        ["ref", 7],
+        ["ref", ["a", "b"]],
+        ["ref", { a: 1 }],
+        ["ref", "bad\u0000ref"],
+        ["ref", "two\nlines"],
+        ["base", false],
+        ["risk", true],
+        ["risk", "-low"],
+        ["expect-pr", "yes"],
+        ["max-files", "20"],
+        ["max-files", -1],
+        ["max-lines", 1.5],
+        ["paths", ["a.ts", "--override", "claude:claude-opus-5-5@low"]],
+        ["expect", ["src/**", "--help"]],
+      ] as const
+    ).map(
+      ([flag, value]) =>
+        ["@post-impl", { ...impl, [flag]: value }, `invalid values for ${flag}`] as const,
+    ),
+    ["@post-review", { ...review, dirty: "yes" }, "invalid values for dirty"],
+    ["@post-review", { ...review, evidence: ["ok", "--receipt"] }, "invalid values for evidence"],
+    ["@batch-dispatch", { items: [{ spec: "--help" }] }, "item 0 requires a spec"],
+    [
+      "@batch-dispatch",
+      { items: [{ spec: "a", paths: ["x", "--out"] }] },
+      "invalid values for paths",
+    ],
     ["@post-review", { ref: "PR-1", risk: "low" }, "requires params: result"],
     // A pipe decides; it never lands. These land-check flags are not routable.
     ["@post-review", { ...review, operation: "merge" }, "unknown params operation"],
@@ -301,12 +331,13 @@ void test("startsWith guards run a step only when the bound text has the prefix"
       {
         id: "b",
         operation: "b",
-        when: { op: "startsWith", value: "$a.action", operand: "action: go" },
+        when: { op: "startsWith", value: "$a.action", operand: ["action: go", "action: run"] },
       },
     ],
   };
   for (const [action, ran] of [
     ["action: go now", true],
+    ["action: run now", true],
     ["action: stop", false],
   ] as const) {
     const calls: string[] = [];
@@ -316,6 +347,50 @@ void test("startsWith guards run a step only when the bound text has the prefix"
     });
     assert.equal(calls.includes("b"), ran);
   }
+});
+
+void test("executeDag stops at a gate that does not clear instead of failing on a missing binding", async () => {
+  const gated = postImplTemplate(impl);
+  const run = (action: string) => {
+    const calls: string[] = [];
+    const runner: DagRunner = (operation) => {
+      calls.push(operation);
+      return { action: operation === "handback" ? action : "action: ok" };
+    };
+    return { calls, result: executeDag(gated, runner) };
+  };
+  const stopped = run("action: continue (1 of 3)");
+  const { steps, ok } = await stopped.result;
+  assert.equal(ok, false);
+  assert.deepEqual(stopped.calls, ["handback"]);
+  assert.deepEqual(
+    steps.map((step) => step.status),
+    ["completed", "failed", "skipped"],
+  );
+  assert.deepEqual(steps[1], {
+    id: "scope",
+    status: "failed",
+    error: "Guard for scope did not clear",
+  });
+  const advanced = run("action: review the delivery evidence for PR-1");
+  assert.equal((await advanced.result).ok, true);
+  assert.deepEqual(advanced.calls, ["handback", "scope", "select"]);
+  // Without a gate a skipped producer skips its dependents, as before, and never throws.
+  const loose: DagSpec = {
+    steps: [
+      { id: "a", operation: "a", outputs: ["x"], when: { op: "falsy", value: true } },
+      { id: "b", operation: "b", when: { op: "truthy", value: "$a.x" } },
+    ],
+  };
+  const skipped = await executeDag(loose, () => assert.fail("runner was called"));
+  assert.deepEqual(
+    skipped.steps.map((step) => step.status),
+    ["skipped", "skipped"],
+  );
+  assert.throws(
+    () => validateDag({ steps: [{ id: "g", operation: "g", gate: true }] }),
+    withMessage("requires a guard"),
+  );
 });
 
 void test("heal plan coalesces errors and bounds fetch-only commands", () => {

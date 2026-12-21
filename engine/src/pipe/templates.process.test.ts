@@ -64,7 +64,12 @@ function lifecycle(t: TestContext) {
     join(root, "a.launch.yaml"),
     "role: implementer\nbrief: brief.md\nrubric: {size: 1, uncertainty: 1, deps: 1, consequences: 1, verification: 1, coordination: 0}\nladder: auto\navailable: [codex:gpt-6.2-sol, claudeAgent:claude-opus-5-5]\n",
   );
-  writeFileSync(join(root, "report.txt"), "Done.\nPR: https://github.com/o/r/pull/5\n");
+  const report = (name: string, status: string) => {
+    const path = join(root, name);
+    writeFileSync(path, `STATUS: ${status}\nPR: https://github.com/o/r/pull/5\n`);
+    return path;
+  };
+  report("report.txt", "DONE");
   let calls = 0;
   const pipe = (template: string, params: object, key: string) => {
     calls++;
@@ -73,15 +78,14 @@ function lifecycle(t: TestContext) {
       [cli, "pipe", template, "--params", JSON.stringify(params), "--idempotency-key", key].concat([
         "--state-db",
         join(root, "state.db"),
-        "--max-output-bytes",
-        "65536",
         "--json",
       ]),
       { cwd: repo, encoding: "utf8", env },
     );
-    return { status: done.status, stderr: done.stderr, result: JSON.parse(done.stdout) as Result };
+    const result = (done.stdout.trim() === "" ? { steps: [] } : JSON.parse(done.stdout)) as Result;
+    return { status: done.status, stderr: done.stderr, result };
   };
-  return { root, repo, env, base, head, assets, pipe, calls: () => calls };
+  return { root, repo, env, base, head, assets, pipe, report, calls: () => calls };
 }
 
 void test("a PR lifecycle runs live in at most five pipe calls and keeps gate holds exact", (t) => {
@@ -121,9 +125,14 @@ void test("a PR lifecycle runs live in at most five pipe calls and keeps gate ho
       ["select", "completed"],
     ],
   );
+  // A conforming `STATUS: DONE` report is "review the delivery evidence"; that must advance.
   assert.ok(
-    (post.result.steps[0]?.output?.action ?? "").startsWith("action: verify delivery for PR-1 "),
+    (post.result.steps[0]?.output?.action ?? "").startsWith(
+      "action: review the delivery evidence for PR-1",
+    ),
   );
+  assert.ok((post.result.action ?? "").startsWith("action: dispatch reviewer"), post.result.action);
+  assert.equal(post.result.steps.length, 3);
   assert.equal(post.result.steps[1]?.output?.action, "action: ok");
 
   // Retrying with the same key replays the recorded handback instead of running it again.
@@ -194,4 +203,97 @@ void test("live templates fail closed on bad params and honor the kill switch", 
   assert.equal(bad.status, 2);
   assert.ok(bad.stderr.includes("requires params: ref, risk, result"), bad.stderr);
   assert.equal(existsSync(join(root, "state.db")), false);
+});
+
+function postImplParams(f: ReturnType<typeof lifecycle>, over: Record<string, unknown> = {}) {
+  return {
+    ref: "PR-1",
+    report: join(f.root, "report.txt"),
+    base: f.base,
+    expect: ["feature.ts"],
+    "repo-dir": f.repo,
+    assets: f.assets,
+    ledger: join(f.root, "ledger.jsonl"),
+    implementer: "claude-opus-5-5",
+    available: "claude:claude-opus-5-5,codex:gpt-6.2-sol",
+    complexity: "standard",
+    risk: "low",
+    ...over,
+  };
+}
+
+void test("a reused key never replays a stale scope decision over a dirtied tree", (t) => {
+  const f = lifecycle(t);
+  const params = postImplParams(f);
+  const clean = f.pipe("@post-impl", params, "dirty-1");
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.equal(clean.result.steps[1]?.output?.action, "action: ok");
+
+  writeFileSync(join(f.repo, "package.json"), "{}\n");
+  writeFileSync(join(f.repo, "stray.tmp"), "x\n");
+  const dirty = f.pipe("@post-impl", params, "dirty-1");
+  assert.equal(dirty.result.steps[0]?.replayed, true);
+  assert.equal(dirty.status, 3, dirty.stderr);
+  assert.equal(dirty.result.haltedAt, "select");
+  assert.ok((dirty.result.action ?? "").startsWith("action: trim:"), dirty.result.action);
+  assert.equal(dirty.result.steps[1]?.replayed, false);
+  assert.equal(dirty.result.steps[2]?.status, "held");
+});
+
+void test("a handback that does not deliver stops the pipe with its own action and a non-zero exit", (t) => {
+  const f = lifecycle(t);
+  for (const status of ["BLOCKED", "INCOMPLETE"]) {
+    const report = f.report(`${status}.txt`, status);
+    const blocked = f.pipe("@post-impl", postImplParams(f, { report }), `stop-${status}`);
+    assert.equal(blocked.status, 3, `${status}: ${blocked.stderr}`);
+    assert.equal(blocked.result.ok, false);
+    assert.equal(blocked.result.haltedAt, "scope");
+    assert.ok((blocked.result.action ?? "").startsWith("action: "), blocked.result.action);
+    assert.deepEqual(
+      blocked.result.steps.map((s) => s.status),
+      ["completed", "held", "skipped"],
+    );
+  }
+});
+
+void test("unsafe params and landing flags are refused before any step runs", (t) => {
+  const f = lifecycle(t);
+  const ledger = join(f.root, "ledger.jsonl");
+  for (const over of [
+    { paths: ["feature.ts", "--override", "claude:claude-opus-5-5@low", "--reason", "x"] },
+    { expect: ["feature.ts", "--help"] },
+    { base: false },
+    { ref: ["a", "b"] },
+  ]) {
+    const refused = f.pipe("@post-impl", postImplParams(f, over), "unsafe");
+    assert.equal(refused.status, 2, JSON.stringify(over));
+    assert.ok(refused.stderr.includes("invalid values for"), refused.stderr);
+  }
+  const spec = join(f.root, "land.json");
+  const batch = join(f.root, "land.jsonl");
+  writeFileSync(
+    spec,
+    JSON.stringify({
+      steps: [{ id: "land", operation: "land-check", args: { ref: "PR-1", oper: "merge" } }],
+    }),
+  );
+  writeFileSync(
+    batch,
+    `${JSON.stringify({ id: "a", operation: "handback", args: { ref: "PR-1", report: "r.txt", ledger } })}\n` +
+      `${JSON.stringify({ id: "b", operation: "land-check", args: { argv: ["--ref", "PR-1", "--risk", "low", "--recei", "r.json"] } })}\n`,
+  );
+  for (const args of [
+    ["pipe", spec],
+    ["pipe", "batch", "--file", batch],
+  ]) {
+    const done = spawnSync(process.execPath, [cli, ...args], {
+      cwd: f.repo,
+      encoding: "utf8",
+      env: f.env,
+    });
+    assert.equal(done.status, 2, done.stderr);
+    assert.ok(done.stderr.includes("cannot pass --"), done.stderr);
+  }
+  assert.equal(existsSync(ledger), false);
+  assert.equal(existsSync(join(f.root, "state.db")), false);
 });
