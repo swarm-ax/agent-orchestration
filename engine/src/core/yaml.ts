@@ -24,7 +24,7 @@ const isSpace = (char: string | undefined): boolean => char !== undefined && spa
 export const strip = (text: string): string => text.replace(leading, "").replace(trailing, "");
 
 /** Python str.splitlines(): the same separators, no trailing empty line. */
-function splitLines(text: string): string[] {
+export function splitLines(text: string): string[] {
   const lines = text.split(lineBreak);
   if (lines.at(-1) === "") lines.pop();
   return lines;
