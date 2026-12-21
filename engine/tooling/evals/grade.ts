@@ -11,10 +11,10 @@ export interface Scenario {
   split: "dev" | "held-out";
   prompt: string;
   ran: Matcher[];
+  any?: Matcher[];
   never?: Matcher[];
   state?: { file: string; contains?: string; absent?: string }[];
   max_calls: number;
-  seed?: Record<string, string>;
 }
 
 export interface Trial {
@@ -59,6 +59,11 @@ export function grade(scenario: Scenario, trial: Trial): Grade {
     if (found < 0) failures.push(`missing or out of order: ${label(matcher)}`);
     else at = found + 1;
   }
+  if (
+    scenario.any !== undefined &&
+    !scenario.any.some((matcher) => done.some((step) => matches(step, matcher)))
+  )
+    failures.push(`none of: ${scenario.any.map(label).join(" | ")}`);
   for (const matcher of scenario.never ?? [])
     if (done.some((candidate) => matches(candidate, matcher)))
       failures.push(`forbidden: ${label(matcher)}`);

@@ -16,22 +16,39 @@ const toolNames = new Set<string>(["orch_query", "orch_step", "orch_mutate"]);
 const entrypoints = new Set(["orch", "orch.py"]);
 const ignored = new Set(["--idempotency-key", "--assets", "--now"]);
 
-function step(command: string, tokens: string[]): Step {
-  const args: string[] = [];
-  const flags: string[] = [];
-  for (const token of tokens) {
-    if (!token.startsWith("--")) {
-      args.push(token);
+function relevant(tokens: string[]): string[] {
+  const kept: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index] ?? "";
+    if (!ignored.has(token.split("=")[0] ?? "")) {
+      kept.push(token);
       continue;
     }
-    if (!ignored.has(token.split("=")[0] ?? "")) flags.push(token);
+    if (!token.includes("=") && tokens[index + 1]?.startsWith("--") === false) index += 1;
   }
+  return kept;
+}
+
+function step(command: string, all: string[]): Step {
+  const tokens = relevant(all);
+  const first = tokens.findIndex((token) => token.startsWith("--"));
+  const args = first < 0 ? tokens : tokens.slice(0, first);
+  const flags = tokens.filter((token) => token.startsWith("--"));
   return { command, args, flags, tokens };
+}
+
+function withoutGlobals(tokens: string[]): string[] {
+  const rest = [...tokens];
+  while (rest[0]?.startsWith("--harness") === true) {
+    const attached = rest[0].includes("=");
+    rest.splice(0, attached ? 1 : 2);
+  }
+  return rest;
 }
 
 function fromCli(argv: string[]): Step {
   const index = argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
-  const tokens = index < 0 ? argv.slice(1) : argv.slice(index + 1);
+  const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
   const command = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
   return step(command ?? "", tokens);
 }
@@ -48,7 +65,8 @@ function fromMcp(tool: string, args: Record<string, unknown>): Step[] {
   if (!toolNames.has(tool)) return [];
   const op = typeof args.op === "string" ? args.op : "";
   try {
-    const found = findOp(tool as ToolName, { idempotency_key: "x", ...args });
+    const keyed = tool === "orch_mutate" ? { idempotency_key: "x" } : {};
+    const found = findOp(tool as ToolName, { ...keyed, ...args });
     return [step(found.op.command, buildArgv(found.name, found.op, found.args))];
   } catch {
     return [step(`mcp:${op}`, [])];

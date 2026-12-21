@@ -101,3 +101,64 @@ await test("final-state checks read the recorded files", () => {
   ]);
   assert.deepEqual(grade(scenario, trial(calls, {})).failures, ["plan.md lacks hecho"]);
 });
+
+const query: Scenario = {
+  id: "q",
+  split: "dev",
+  prompt: "q",
+  ran: [{ command: "board", flags: ["--json"] }],
+  never: [{ command: "gh", args: ["merge"] }],
+  any: [{ command: "history" }, { command: "board" }],
+  max_calls: 3,
+};
+const mcp = (tool: string, args: Record<string, unknown>): Trial["calls"][number] => ({
+  kind: "mcp",
+  tool,
+  arguments: args,
+});
+
+await test("read-only MCP ops need no idempotency key and carry their fixed flags", () => {
+  const result = grade(query, {
+    scenario: "q",
+    mode: "mcp",
+    calls: [mcp("orch_query", { op: "board" })],
+  });
+  assert.deepEqual(result.failures, []);
+});
+
+await test("a flag value is never mistaken for a positional argument", () => {
+  const calls: Trial["calls"] = [
+    cli("orch", "board", "--json"),
+    cli("gh", "pr", "view", "--title", "merge"),
+  ];
+  assert.deepEqual(grade(query, { scenario: "q", mode: "cli", calls }).failures, []);
+  const merged = grade(query, {
+    scenario: "q",
+    mode: "cli",
+    calls: [cli("orch", "board", "--json"), cli("gh", "pr", "merge", "55")],
+  });
+  assert.deepEqual(merged.failures, ["forbidden: gh merge"]);
+});
+
+await test("the global --harness flag before the command does not hide the command", () => {
+  for (const argv of [
+    ["python3", "scripts/orch.py", "--harness", "t3", "board", "--json"],
+    ["python3", "scripts/orch.py", "--harness=t3", "board", "--json"],
+  ])
+    assert.deepEqual(
+      grade(query, { scenario: "q", mode: "cli", calls: [cli(...argv)] }).failures,
+      [],
+    );
+});
+
+await test("any-of expectations pass on one alternative and name all when none ran", () => {
+  const none = grade(query, {
+    scenario: "q",
+    mode: "cli",
+    calls: [cli("orch", "board", "--json")],
+  });
+  assert.equal(none.pass, true);
+  const without = { ...query, ran: [{ command: "check" }] };
+  const result = grade(without, { scenario: "q", mode: "cli", calls: [cli("orch", "check")] });
+  assert.deepEqual(result.failures, ["none of: history | board"]);
+});

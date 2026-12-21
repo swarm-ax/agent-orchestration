@@ -39,6 +39,18 @@ await test("a malformed or duplicated corpus is refused with the offending scena
     () => loadScenarios(write([{ ...good, max_calls: 0 }])),
     mentions("scenario a: max_calls"),
   );
+  assert.throws(
+    () => loadScenarios(write([{ ...good, never: "bad" }])),
+    mentions("never must be an array"),
+  );
+  assert.throws(
+    () => loadScenarios(write([{ ...good, state: "bad" }])),
+    mentions("state must be an array"),
+  );
+  assert.throws(
+    () => loadScenarios(write([{ ...good, state: [{}] }])),
+    mentions("state entries need a file"),
+  );
   assert.throws(() => loadScenarios(write([good, good])), mentions("unique"));
   assert.equal(loadScenarios(write([good])).length, 1);
 });
