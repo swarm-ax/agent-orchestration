@@ -248,8 +248,12 @@ The dry run reads only repository variables. Defining it at organization
 level could enable the workflow without appearing in that plan. Every value
 except `1` prints `npm: disabled` without entering the environment.
 `python3 tools/repo.py release` reports the switch in its dry run.
-Keep publication disabled until the workflow stages the payload and release
-assets described below. Once ready, enable it with
+In release mode `npm-publish.yml` waits up to 30 minutes for the release's
+`SHA256SUMS`, which `native-release.yml` uploads after building all five
+targets on Linux. It then downloads the assets, checks every hash with
+`sha256sum -c`, and stages them with `tools/npm_stage.py`. Keep publication
+disabled until a tagged release has shown those assets verified. Once ready,
+enable it with
 `gh variable set AO_NPM_PUBLISH --body 1`. To disable it again, run
 `gh variable delete AO_NPM_PUBLISH`.
 

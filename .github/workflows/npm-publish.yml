@@ -43,8 +43,54 @@ jobs:
           package-manager-cache: false
       # The owner requires npm@latest for trusted publishing (#622).
       - run: npm install --global npm@latest --ignore-scripts # zizmor: ignore[adhoc-packages]
+      # Release mode only: native-release.yml uploads the assets for the same
+      # release event, so wait for its SHA256SUMS before downloading.
+      - name: Download and verify GitHub Release assets
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          deadline=$((SECONDS + 1800))
+          query='[.assets[] | select(.name == "SHA256SUMS" and .state == "uploaded")] | length'
+          until [ "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq "$query")" = 1 ]; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error::Release $RELEASE_TAG has no SHA256SUMS after 30 minutes; rerun native-release.yml for this tag, then rerun this job"
+              exit 1
+            fi
+            sleep 30
+          done
+          download="$RUNNER_TEMP/release-download"
+          mkdir "$download"
+          gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir "$download"
+          (cd "$download" && sha256sum --strict -c SHA256SUMS)
+          listed=$(sed 's/^[0-9a-f]\{64\}  //' "$download/SHA256SUMS" | sort)
+          present=$(find "$download" -mindepth 1 -maxdepth 1 ! -name SHA256SUMS -printf '%f\n' | sort)
+          if [ "$listed" != "$present" ]; then
+            echo "::error::Release $RELEASE_TAG assets do not match its SHA256SUMS"
+            printf 'Listed:\n%s\nPresent:\n%s\n' "$listed" "$present"
+            exit 1
+          fi
+          assets="$GITHUB_WORKSPACE/engine/npm/assets"
+          mkdir "$assets"
+          while IFS= read -r asset; do
+            install -m 0755 "$download/$asset" "$assets/$asset"
+          done <<< "$listed"
+          payload="$RUNNER_TEMP/npm-payload"
+          python3 -m tools.npm_stage --assets "$assets" --out "$payload"
+          cp engine/npm/packages.json "$payload/packages.json"
+          echo "NPM_MANIFEST=$payload/packages.json" >> "$GITHUB_ENV"
+          echo "NPM_RELEASE_ASSETS=$assets" >> "$GITHUB_ENV"
       - name: Publish and verify
         env:
           AO_NPM_PUBLISH: ${{ vars.AO_NPM_PUBLISH }}
           MODE: ${{ inputs.mode || 'release' }}
-        run: python3 -m tools.npm_publish "$MODE"
+        shell: bash
+        run: |
+          options=()
+          if [ "$MODE" = release ]; then
+            options=(--manifest "$NPM_MANIFEST" --release-assets "$NPM_RELEASE_ASSETS")
+          fi
+          python3 -m tools.npm_publish "$MODE" "${options[@]}"
