@@ -438,7 +438,7 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
 
   assert.ok(
     verified.includes(
-      "When reruns are false, do NOT rerun full suites covered by the verified passed checks above at this exact head; run focused tests, finding reproductions, and any suite in VERIFICATION not listed as passed.",
+      "When reruns are false, do NOT rerun full suites covered by the verified passed checks above at this exact head; run focused tests, finding reproductions, and any suite in VERIFICATION not listed as passed above.",
     ),
   );
   assert.ok(verified.includes("Passed CI checks at this head: lint. Rerun CI suites: false."));
