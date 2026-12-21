@@ -409,10 +409,11 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
         self.configure_target("- Repo-name: example\n")
         self.scope()
         h1 = self.head
-        (self.checkout / "index.txt").write_text("step two\n")
-        self.git("commit", "-qam", "step two")
+        (self.checkout / "feature.txt").write_text("step two\n")
+        self.git("add", "feature.txt")
+        self.git("commit", "-qm", "step two")
         h2 = self.git("rev-parse", "HEAD")
-        (self.checkout / "index.txt").write_text("step three\n")
+        (self.checkout / "feature.txt").write_text("step three\n")
         self.git("commit", "-qam", "step three")
         h3 = self.git("rev-parse", "HEAD")
         base_scope = self.ledger.read_text()
@@ -568,5 +569,51 @@ class MergeResolutions(MergeFixture, unittest.TestCase):
 
         with self.subTest(case="contributing-range-still-holds"):
             self.ledger.write_text("".join(json.dumps(row) + "\n" for row in (*rows, aliased_conflict(h1))))
+            out = self.land(risk="high", rc=3)
+            self.assertIn("reconcile conflicting scope author receipts for the current range", out)
+
+    def test_land_check_ignores_late_equivalent_review_with_conflicting_scope(self):
+        self.configure_target("- Repo-name: example\n")
+        self.scope()
+        h1 = self.head
+        (self.checkout / "index.txt").write_text("step two\n")
+        self.git("commit", "-qam", "step two")
+        h2 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        self.git("checkout", "-q", "--detach", h1)
+        self.git("commit", "--amend", "-qm", "equivalent step one")
+        e1 = self.git("rev-parse", "HEAD")
+        self.assertNotEqual(e1, h1)
+        self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "implementer")
+        self.git("checkout", "-q", "--detach", h2)
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        base_ledger = self.ledger.read_text()
+        base_rows = [json.loads(line) for line in base_ledger.splitlines()]
+        e1_source = next(row for row in base_rows if row.get("event") == "implementation" and row.get("head") == e1)
+        e1_conflict = {**e1_source, "repo": "former-example", "provider": "pool-b",
+                       "model": "engine-b", "family": "b"}
+        assets = self.root / "pools.yaml"
+        assets.write_text("preferences: {review: {max_rounds: 12}, ledger: {repo_aliases: {former-example: example}}}\n",
+                          encoding="utf-8")
+        self.range = ["--base", self.base, "--head", h2]
+
+        def seed(order):
+            self.ledger.write_text(base_ledger + json.dumps(e1_conflict) + "\n")
+            for step in order:
+                if step == "r1":
+                    self.record("r1", h1, result="clean")
+                elif step == "r2":
+                    self.record("r2", h2, "--delta-from", h1, result="clean")
+                else:
+                    self.record("r-equiv", e1, result="clean")
+
+        with self.subTest(case="late-equivalent-ignored"):
+            seed(("r1", "r2", "r-equiv"))
+            self.assertIn("action: land now", self.land(risk="high"))
+
+        with self.subTest(case="timely-equivalent-still-holds"):
+            seed(("r1", "r-equiv", "r2"))
             out = self.land(risk="high", rc=3)
             self.assertIn("reconcile conflicting scope author receipts for the current range", out)

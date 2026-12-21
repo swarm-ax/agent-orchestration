@@ -112,24 +112,24 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
     """Return qualified delta links and resolved-chain fixes for target ranges."""
     if not qualifying or not any(row.get("delta_from") for _, row in earlier if row.get("dirty") is False):
         return set(), set()
-    relevant = set()
-    for _, fix in qualifying:
+    relevant = {}
+    for n, fix in qualifying:
         if fix.get("dirty") is not False:
             continue
         examined = fix.get("base"), fix.get("head")
         if not all(isinstance(sha, str) and sha for sha in examined):
             continue
         if fix.get("delta_from"):
-            relevant.add(examined)
+            relevant[examined] = max(relevant.get(examined, -1), n + 1)
         if fix.get("scope") in ("merge-resolution", "range-diff"):
             old = fix.get("old_base"), fix.get("old_head")
             if all(isinstance(sha, str) and sha for sha in old):
-                relevant.add(old)
+                relevant[old] = max(relevant.get(old, -1), n)
     if not relevant:
         return set(), set()
     ref = next((fix["ref"] for _, fix in qualifying if isinstance(fix.get("ref"), str)), "")
     observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, ref)
-    for _, row in reversed(earlier):
+    for n, row in reversed(earlier):
         examined = row.get("base"), row.get("head")
         if (row.get("dirty") is not False or row.get("_implementer_run") or "unexecuted" in row
                 or not all(isinstance(sha, str) and sha for sha in examined)):
@@ -138,24 +138,31 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
         is_range_diff = row.get("scope") in ("merge-resolution", "range-diff")
         if not delta and not is_range_diff:
             continue
-        if examined not in relevant and not any(observation.preserves(examined, target) for target in relevant):
+        cutoff = relevant.get(examined)
+        if not ((cutoff is not None and n < cutoff)
+                or any(n < target_cutoff and observation.preserves(examined, target)
+                       for target, target_cutoff in relevant.items() if target != examined)):
             continue
         if is_range_diff:
             old = row.get("old_base"), row.get("old_head")
             if all(isinstance(sha, str) and sha for sha in old):
-                relevant.add(old)
+                relevant[old] = max(relevant.get(old, -1), n)
         if delta:
-            relevant.add((examined[0], delta))
+            pred = examined[0], delta
+            relevant[pred] = max(relevant.get(pred, -1), n)
     deltas = core._review_deltas
     rounds = core._review_rounds
     relevant_cache = {}
 
-    def contributes(examined):
-        if examined in relevant:
+    def contributes(examined, n):
+        cutoff = relevant.get(examined)
+        if cutoff is not None and n < cutoff:
             return True
         if examined not in relevant_cache:
-            relevant_cache[examined] = any(observation.preserves(examined, target) for target in relevant)
-        return relevant_cache[examined]
+            relevant_cache[examined] = tuple(
+                target for target in relevant if target != examined and observation.preserves(examined, target)
+            )
+        return any(n < relevant[target] for target in relevant_cache[examined])
 
     covered_ranges, resolved_ranges, targets = set(), set(), {}
     qualified_links, verified_fixes = set(), set()
@@ -166,7 +173,7 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
             continue
         delta = row.get("delta_from")
         if delta:
-            if contributes(examined):
+            if contributes(examined, n):
                 predecessor = row["base"], delta
                 if (predecessor not in covered_ranges
                         and not any(observation.preserves(seen, predecessor) for seen in covered_ranges)):
@@ -174,7 +181,7 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
                 if not qualify_fix(row, [row], verified_fixes={id(row)}):
                     continue
                 qualified_links.add(id(row))
-                if examined in relevant and rounds._resolution_source_ready(core, row, n, options):
+                if n < relevant.get(examined, -1) and rounds._resolution_source_ready(core, row, n, options):
                     inherited = (predecessor in resolved_ranges
                                  or any(observation.preserves(seen, predecessor) for seen in resolved_ranges))
                     resolved = inherited
@@ -192,7 +199,7 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
                         resolved_ranges.add(examined)
                         verified_fixes.add(id(row))
                 covered_ranges.add(examined)
-        elif contributes(examined) and qualify_fix(row, [row]):
+        elif contributes(examined, n) and qualify_fix(row, [row]):
             covered_ranges.add(examined)
         if rounds._resolution_target(core, row):
             targets[row["run_id"]] = (n, row)
