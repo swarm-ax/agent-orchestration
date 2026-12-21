@@ -135,7 +135,7 @@ def _review_outcome(core, record, rounds, options):
     counts = core._sibling_module("orch_review_adjudicate").projected(record, options)
     blocking = isinstance(counts, dict) and any(kind in counts for kind in REVIEW_CAP_BLOCKING_CLASSES)
     final = record.get("cap_decision")
-    if final == "close-and-redesign":
+    if final == "close-and-redesign" or record.get("carb_decision") == "redesign-required":
         return "redesign"
     if final == "land":
         return "redesign" if blocking else "clean"

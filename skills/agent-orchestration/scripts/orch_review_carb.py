@@ -154,7 +154,8 @@ def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None)
         return False
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "--no-replace-objects", "diff", "--name-only", "--no-renames", "-z", base_ref, head_ref, "--"],
+            ["git", "-C", str(root), "--no-replace-objects", "diff", "--raw", "--no-renames",
+             "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "-z", base_ref, head_ref, "--"],
             capture_output=True, text=False, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -165,7 +166,11 @@ def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None)
         decoded = proc.stdout.decode("utf-8")
     except UnicodeDecodeError:
         return False
-    files = [part for part in decoded.split("\0") if part]
+    parts = decoded.split("\0")[:-1]
+    if not parts or len(parts) % 2:
+        return False
+    files = [(part, "160000" in meta.removeprefix(":").split()[:2])
+             for meta, part in zip(parts[::2], parts[1::2]) if part]
     if not files:
         return False
 
@@ -186,10 +191,10 @@ def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None)
             risk_matcher = core._sibling_module("orch_risk_paths").risk_path_matcher(core, matcher_policy)
     risk_patterns = _extract_high_risk_patterns(policy, high_risk_patterns) if risk_matcher is None else []
 
-    for path in files:
+    for path, subtree in files:
         if any(_matches_pattern(core, path, pat) for pat in risk_patterns):
             return False
-        if risk_matcher is not None and risk_matcher(path):
+        if risk_matcher is not None and risk_matcher(path, subtree=subtree):
             return False
         if not any(_matches_pattern(core, path, pat) for pat in hygiene_paths):
             return False
@@ -362,7 +367,7 @@ def annotate_round(core, repo_dir, row, earlier, options, policy=None, *, args=N
     head = row.get("head")
     resolved_policy = _round_policy_dict(core, repo_dir, policy, args)
     review_opts = core._map(resolved_policy.get("Review-options")) if core is not None else (resolved_policy.get("Review-options") or {})
-    if ordinary and review_opts.get("hygiene_paths") and delta_base and head:
+    if ordinary and row.get("dirty") is False and review_opts.get("hygiene_paths") and delta_base and head:
         if is_hygiene_delta(core, repo_dir, delta_base, head, resolved_policy):
             row["hygiene_delta"] = True
             row["charge_v1"] = 0
@@ -407,13 +412,27 @@ def check_divergence(core, row, earlier, options):
             if isinstance(candidate, dict) and same_run(candidate.get("run_id"), run_id):
                 prior_rows = prior_rows[:idx]
                 break
+    prior_patches = {r.get("patch_id") for r in prior_rows if isinstance(r, dict) and r.get("patch_id")}
+    if row.get("patch_id") and row.get("patch_id") in prior_patches:
+        return None
     prior_counts = []
+    seen_patches = {}
     for r in prior_rows:
         if not isinstance(r, dict) or r.get("cap_decision"):
             continue
         if r.get("result") == "clean":
-            prior_counts.append(0)
-        elif (cnt := _blocking_count(r)) is not None:
+            cnt = 0
+        else:
+            cnt = _blocking_count(r)
+            if cnt is None:
+                continue
+        patch = r.get("patch_id")
+        if patch and patch in seen_patches:
+            idx = seen_patches[patch]
+            prior_counts[idx] = max(prior_counts[idx], cnt) if cnt > 0 and prior_counts[idx] > 0 else cnt
+        else:
+            if patch:
+                seen_patches[patch] = len(prior_counts)
             prior_counts.append(cnt)
     if not prior_counts:
         return None

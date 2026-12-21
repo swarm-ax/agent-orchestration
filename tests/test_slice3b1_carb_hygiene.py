@@ -252,6 +252,38 @@ class CarbDecisionTests(unittest.TestCase):
         huge = CARB.evaluate_carb_decision(_base_input(round=3, maxRounds=3, patchProdLoc=10**400))
         self.assertEqual(huge["nextState"], "redesign_required")
 
+    def test_review_outcome_honors_carb_redesign_required(self):
+        policy_mod = orch._sibling_module("orch_review_policy")
+        record = {"result": "findings", "finding_classes": {"security": 1}, "carb_decision": "redesign-required"}
+        options = {"max_rounds": 3, "stop_on_regression": True, "after_cap_blocking": ["security"]}
+        self.assertEqual(policy_mod._review_outcome(orch, record, 2, options), "redesign")
+        self.assertTrue(policy_mod.blocks_landing(orch, record, 2, options))
+
+    def test_annotate_round_requires_clean_tree_for_hygiene_delta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "-C", str(root), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.email", "t@example.com"], check=True)
+            subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+            (root / "README.md").write_text("init\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "init"], check=True, capture_output=True)
+            base = _git(root, "rev-parse", "HEAD")
+            (root / "changes").mkdir()
+            (root / "changes/a.md").write_text("bump: patch\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(root), "commit", "-m", "chg"], check=True, capture_output=True)
+            head = _git(root, "rev-parse", "HEAD")
+            policy = {"Review-options": {"hygiene_paths": ["changes/"]}}
+            dirty_row = {"base": base, "head": head, "dirty": True, "charge_v1": 1}
+            CARB.annotate_round(orch, root, dirty_row, [], {}, policy=policy)
+            self.assertNotIn("hygiene_delta", dirty_row)
+            self.assertEqual(dirty_row["charge_v1"], 1)
+            clean_row = {"base": base, "head": head, "dirty": False, "charge_v1": 1}
+            CARB.annotate_round(orch, root, clean_row, [], {}, policy=policy)
+            self.assertTrue(clean_row["hygiene_delta"])
+            self.assertEqual(clean_row["charge_v1"], 0)
+
 
 class AcceptVerdictCarbIntegrationTests(unittest.TestCase):
     def _cycle_and_options(self):

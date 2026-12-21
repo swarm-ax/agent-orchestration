@@ -46,8 +46,6 @@ def _parse_iso_ms(ts):
 
 def recent_path_antibodies(core, ledger_path, repo, *, aliases=None, now_ms=None, limit=200):
     """Read-only projection of recent hard blocking review findings into PathAntibody dicts."""
-    if os.environ.get("AO_NO_DAEMON") == "1" or os.environ.get("AO_ENGINE") == "python":
-        return []
     if not ledger_path or not repo or not isinstance(limit, int) or limit <= 0:
         return []
     items = deque(maxlen=limit)

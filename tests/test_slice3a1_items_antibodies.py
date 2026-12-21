@@ -107,7 +107,9 @@ class RecentPathAntibodiesTests(unittest.TestCase):
         ])
         for key, value in (("AO_NO_DAEMON", "1"), ("AO_ENGINE", "python")):
             with self.subTest(env=f"{key}={value}"), patch.dict(os.environ, {key: value}):
-                self.assertEqual(bridge_mod.recent_path_antibodies(orch, self.ledger, "demo"), [])
+                found = bridge_mod.recent_path_antibodies(orch, self.ledger, "demo")
+                self.assertEqual(len(found), 1)
+                self.assertEqual(found[0]["path"], "src/a.py")
 
     def test_missing_ledger_returns_empty(self):
         missing = Path(self.tmp.name) / "does-not-exist.jsonl"
@@ -176,15 +178,14 @@ class CompilePayloadAntibodyWiringTests(unittest.TestCase):
             "paths": ["src/app.py"],
             "finding_classes": {"false-pass": 1},
         }) + "\n", encoding="utf-8")
-        for label, paths, env in (
-            ("empty paths", [], {}),
-            ("AO_NO_DAEMON=1", ["src/app.py"], {"AO_NO_DAEMON": "1"}),
-            ("AO_ENGINE=python", ["src/app.py"], {"AO_ENGINE": "python"}),
-        ):
+        payload = self._compile([], env={})
+        self.assertNotIn("antibodies", payload)
+        self.assertNotIn("nowMs", payload)
+        for label, env in (("AO_NO_DAEMON=1", {"AO_NO_DAEMON": "1"}), ("AO_ENGINE=python", {"AO_ENGINE": "python"})):
             with self.subTest(label=label):
-                payload = self._compile(paths, env=env)
-                self.assertNotIn("antibodies", payload)
-                self.assertNotIn("nowMs", payload)
+                payload = self._compile(["src/app.py"], env=env)
+                self.assertIn("antibodies", payload)
+                self.assertIn("nowMs", payload)
 
     def test_skips_invalid_utf8_and_overflowing_counts(self):
         good = json.dumps({
