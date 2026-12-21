@@ -38,11 +38,12 @@ The process test fails when a scenario names a command or flag that the real CLI
 
 ```sh
 cd engine
-AO_EVALS_AGENT="my-agent-adapter" node tooling/evals/cli.ts --mode both --k 3 --model <model> --out report.json
-node tooling/evals/cli.ts --baseline report.json --mode both --k 3 --model <model>
+export AO_EVALS_AGENT="my-agent-adapter"
+node tooling/evals/cli.ts --mode both --k 3 --model MODEL --out report.json
+node tooling/evals/cli.ts --baseline report.json --mode both --k 3 --model MODEL --out next.json
 ```
 
-Options: `--mode cli|mcp|both` (default `both`), `--k` trials per scenario (default `3`), `--split held-out|dev|all` (default `held-out`), `--model` (recorded in the report; choose it with `orch.py select`, never by hand), `--out` report file, `--baseline` earlier report, `--agent` adapter command (or `AO_EVALS_AGENT`), `--timeout-ms` per trial.
+Options: `--mode cli|mcp|both` (default `both`), `--k` trials per scenario (default `3`), `--split held-out|dev|all` (default `held-out`), `--model` (recorded in the report; choose it with `orch.py select`, never by hand), `--out` new report file (it must not exist; the run refuses to overwrite), `--baseline` earlier report, `--agent` adapter command split on spaces, or a JSON array such as `'["/path with spaces/adapter","--flag"]'` (or `AO_EVALS_AGENT`), `--timeout-ms` per trial.
 
 The adapter is any command that reads one JSON request on stdin, `{scenario, mode, prompt, trial, model?}`, runs the agent in a sandbox with the CLI (`cli`) or `orch mcp` (`mcp`) as its only route, and writes one trial record on stdout (`{calls, files?, tokens?}`, see Trial records). The adapter must exit `0`; a non-zero exit, a timeout (its whole process group is killed) or calls of the other mode (a `cli` call in an `mcp` trial) reject the trial with an `action:` line instead of grading it. The runner never starts an agent itself, so it works with any harness or provider.
 

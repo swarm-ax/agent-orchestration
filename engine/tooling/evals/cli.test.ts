@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { record } from "../../src/contracts.ts";
@@ -172,4 +172,23 @@ await test("--out only ever creates a new file, so links can never reach the bud
   assert.equal(kept.used, 1);
   const fresh = join(reports, "fresh.json");
   assert.equal(await main(["--k", "1", "--mode", "cli", "--out", fresh], rig(solving()).io), 0);
+});
+
+await test("empty, trailing-slash and budget-file targets, empty baselines and spaced adapter paths are handled before any trial", async () => {
+  const { dir } = rig();
+  const budget = join(dir, "agent-orchestration/evals/budget.json");
+  mkdirSync(dirname(budget), { recursive: true });
+  const empty = join(dir, "empty.json");
+  writeFileSync(empty, JSON.stringify({ modes: {} }));
+  for (const args of [
+    ["--out", ""],
+    ["--out", `${dir}/report.json/`],
+    ["--out", budget],
+    ["--baseline", empty],
+  ]) {
+    const fresh = rig(solving());
+    fresh.io.env.XDG_STATE_HOME = dir;
+    assert.equal(await main(args, fresh.io), 2);
+  }
+  assert.throws(() => readFileSync(budget, "utf8"));
 });

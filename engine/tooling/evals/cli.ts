@@ -1,5 +1,5 @@
 import { accessSync, constants, lstatSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -70,6 +70,10 @@ function loadBaseline(path: string, k: number, modes: Mode[]): Report {
   }
   if (!wellFormed(report))
     throw new Error(`action: ${path} is not a readable eval report; pass a file written by --out`);
+  if (modes.every((mode) => report.modes[mode] === undefined))
+    throw new Error(
+      `action: ${path} holds none of the modes ${modes.join(", ")}; pass a report from --out`,
+    );
   const outcomes = modes.flatMap((mode) => report.modes[mode]?.outcomes ?? []);
   if (outcomes.some((outcome) => outcome.trials < k))
     throw new Error(
@@ -98,7 +102,9 @@ function options(argv: string[]) {
   }
 }
 
-function outFault(out: string): string | undefined {
+function outFault(out: string, budget: string): string | undefined {
+  if (out === "" || out.endsWith("/") || resolve(out) === resolve(budget))
+    return `action: pass a new report file path to --out, not ${out === "" ? "an empty value" : out}`;
   try {
     if (lstatSync(out, { throwIfNoEntry: false }) !== undefined)
       return `action: pass a new report file path to --out; ${out} already exists`;
@@ -107,6 +113,20 @@ function outFault(out: string): string | undefined {
   } catch {
     return `action: create the directory of --out ${out} and make it writable`;
   }
+}
+
+function agentCommand(text: string): string[] {
+  if (text.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(text);
+      if (Array.isArray(parsed) && parsed.every((part: unknown) => typeof part === "string"))
+        return parsed;
+    } catch {
+      return [];
+    }
+    return [];
+  }
+  return text.split(" ").filter((part) => part !== "");
 }
 
 function validated(
@@ -147,14 +167,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
   }
-  const unusable = values.out === undefined ? undefined : outFault(values.out);
+  const unusable = values.out === undefined ? undefined : outFault(values.out, budgetFile(io.env));
   if (unusable !== undefined) {
     console.error(unusable);
     return 2;
   }
-  const command = (values.agent ?? io.env.AO_EVALS_AGENT ?? "")
-    .split(" ")
-    .filter((part) => part !== "");
+  const command = agentCommand(values.agent ?? io.env.AO_EVALS_AGENT ?? "");
   const agent = io.agent ?? (command.length === 0 ? undefined : processAgent(command, timeout));
   if (agent === undefined) {
     console.error(
