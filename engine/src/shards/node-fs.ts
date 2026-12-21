@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname } from "node:path";
 
-import { deadline, retry } from "../index-store/locks.ts";
-import { openProjection } from "../projection/sqlite.ts";
+import { deadline, locked } from "../index-store/locks.ts";
 import type { ShardFs } from "./log.ts";
 
 function withFd<T>(path: string, flags: string, use: (fd: number) => T): T {
@@ -18,7 +17,7 @@ function withFd<T>(path: string, flags: string, use: (fd: number) => T): T {
 const missing = (path: string) => fs.statSync(path, { throwIfNoEntry: false }) === undefined;
 const syncDir = (path: string) => withFd(path, "r", fs.fsyncSync);
 
-/** Node implementation of the shard file layer; locks are `BEGIN IMMEDIATE` on a WAL lock DB. */
+/** Node implementation of the shard file layer; locks reuse the index store's permanent 1-row lock DB. */
 export const nodeShardFs: ShardFs = {
   stat(path) {
     const stat = fs.statSync(path, { throwIfNoEntry: false });
@@ -56,24 +55,20 @@ export const nodeShardFs: ShardFs = {
     return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   },
   lock(path, settings, critical) {
-    const db = openProjection(path);
+    const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;
+    const state = { entered: false };
+    withFd(path, "a", () => undefined);
     try {
-      const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;
-      try {
-        retry(deadline({ timeout, min, max }), () => db.exec("BEGIN IMMEDIATE"));
-      } catch (error) {
-        throw new Error(
-          `Shard lock busy at ${path}; action: retry, or raise preferences.storage.lock_timeout_ms`,
-          { cause: error },
-        );
-      }
-      try {
+      return locked(path, deadline({ timeout, min, max }), () => {
+        state.entered = true;
         return critical();
-      } finally {
-        db.exec("ROLLBACK");
-      }
-    } finally {
-      db.close();
+      });
+    } catch (error) {
+      if (state.entered) throw error;
+      throw new Error(
+        `Cannot lock shard at ${path}; action: retry, or raise preferences.storage.lock_timeout_ms`,
+        { cause: error },
+      );
     }
   },
   digest(bytes) {

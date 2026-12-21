@@ -68,7 +68,7 @@ export function send(last: Hlc, physical: number): Hlc {
  * Rejects stamps more than `maxDriftMs` ahead of the physical clock.
  */
 export function receive(last: Hlc, remote: Hlc, physical: number, maxDriftMs: number): Hlc {
-  if (checked(remote).wall > physical + maxDriftMs)
+  if (!(checked(remote).wall <= physical + maxDriftMs))
     throw new HlcDriftError(
       "HLC drift; action: fix the peer clock or raise preferences.storage.max_drift_ms",
     );

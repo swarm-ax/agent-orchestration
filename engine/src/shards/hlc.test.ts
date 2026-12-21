@@ -82,6 +82,10 @@ void test("receive rejects stamps beyond the drift bound", () => {
     node: "a",
   });
   assert.throws(() => zero("bad-node"), RangeError);
+  const remote = { wall: 1, counter: 0, node: "b" };
+  assert.throws(() => receive(zero("a"), remote, Number.NaN, 1000), hint("max_drift_ms"));
+  assert.throws(() => receive(zero("a"), remote, 0, Number.NaN), hint("max_drift_ms"));
+  assert.equal(receive(zero("a"), remote, 0, Number.POSITIVE_INFINITY).wall, 1);
 });
 
 void test("storage settings default to split and validate overrides", () => {

@@ -138,6 +138,23 @@ void test("a torn trailing line is not consumed, then sealed by the next append"
     assert.equal(highWater([first.watermark, after.watermark]), after.watermark.hlc);
   }));
 
+void test("an unsealed complete record stays torn and never lowers later stamps", () =>
+  withRoot((root) => {
+    const shard = { host: "h1", repo: "r" };
+    const path = logPath(root, shard);
+    backend(root).append(shard, [{ n: 1 }]);
+    appendFileSync(path, '{"hlc":"000001000000-0000-h1","n":2}');
+    const late = backend(root, { now: () => 5 });
+    const { offset } = late.append(shard, [{ n: 3 }]);
+    const { entries, torn } = late.read(shard);
+    const stamps = entries.map((entry) => entry.record.hlc);
+    assert.deepEqual(stamps, [...stamps].sort());
+    assert.deepEqual(entries.map((entry) => [entry.offset, entry.record.n]).slice(1), [
+      [offset, 3],
+    ]);
+    assert.equal(torn.length, 1);
+  }));
+
 void test("a watermark fails closed when its shard log is replaced", () =>
   withRoot((root) => {
     const shard = { host: "h1", repo: "r" };
@@ -159,7 +176,7 @@ void test("a held shard lock blocks only that shard", () =>
     store.append(hot, [{ n: 0 }]);
     nodeShardFs.lock(`${shardDir(root, hot)}/${LOCK_FILE}`, settings, () => {
       assert.equal(store.append(cold, [{ n: 1 }]).stamps.length, 1);
-      assert.throws(() => store.append(hot, [{ n: 2 }]), hint("Shard lock busy"));
+      assert.throws(() => store.append(hot, [{ n: 2 }]), hint("Cannot lock shard"));
     });
     assert.equal(store.append(hot, [{ n: 3 }]).stamps.length, 1);
     assert.deepEqual(

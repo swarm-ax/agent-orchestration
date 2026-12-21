@@ -25,6 +25,8 @@ export type BackendOptions = {
 };
 
 const encoder = new TextEncoder();
+// Closes a torn tail with a NUL, which JSON rejects, so the torn bytes always read as torn.
+const SEAL = "\u0000\n";
 
 function parsed(stamp: string): Hlc {
   const value = decode(stamp);
@@ -59,7 +61,7 @@ export class LocalShardBackend implements StorageBackend {
       if (end.stamp !== undefined)
         this.clock = receive(this.clock, parsed(end.stamp), now(), Number.POSITIVE_INFINITY);
       const stamps: string[] = [];
-      let text = end.sealed ? "" : "\n";
+      let text = end.sealed ? "" : SEAL;
       for (const body of bodies) {
         this.clock = send(this.clock, now());
         const hlc = encode(this.clock);
@@ -67,7 +69,7 @@ export class LocalShardBackend implements StorageBackend {
         text += `${JSON.stringify({ hlc, ...body })}\n`;
       }
       fs.append(path, encoder.encode(text), settings.durable);
-      return { stamps, offset: size + (end.sealed ? 0 : 1) };
+      return { stamps, offset: size + (end.sealed ? 0 : SEAL.length) };
     });
   }
 
