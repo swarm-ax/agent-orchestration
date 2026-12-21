@@ -56,7 +56,6 @@ def parse_shards(log):
 def normalize_shards(shards, previous):
     """Center median per-test CPU ratios without flattening heavier shards."""
     ratios = {}
-    totals = [math.fsum(shard.values()) for shard in shards]
     for index, shard in enumerate(shards):
         samples = [weight / previous[name] for name, weight in shard.items()
                    if previous.get(name, 0) > 0]
@@ -68,9 +67,7 @@ def normalize_shards(shards, previous):
     center = median(ratios.values())
     factors = {index: min(MAX_VM_FACTOR, max(1 / MAX_VM_FACTOR, center / ratio))
                for index, ratio in ratios.items()}
-    # Recenter the clamped corrections to conserve the measured CPU total.
-    scale = math.fsum(totals[i] for i in factors) / math.fsum(totals[i] * f for i, f in factors.items())
-    return {name: weight * (factors[index] * scale if index in factors else 1)
+    return {name: weight * factors.get(index, 1)
             for index, shard in enumerate(shards) for name, weight in shard.items()}
 
 

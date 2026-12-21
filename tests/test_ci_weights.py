@@ -1,6 +1,7 @@
 """CI timing log refresh validates coverage before replacing weights."""
 import io
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -47,7 +48,7 @@ class CITimings(unittest.TestCase):
             weights.unlink()
             self.assertEqual(performance.report_suite(tmp, 90, lambda _: None, lambda _: result), 0)
 
-    def test_normalization_preserves_cpu_and_relative_predicted_load(self):
+    def test_normalization_preserves_relative_predicted_load(self):
         previous = {f"{group}{i}": cost for group, cost in (("a", 10), ("b", 20), ("c", 10))
                     for i in range(10)}
         shards = [{f"{group}{i}": cost for i in range(10)}
@@ -55,7 +56,7 @@ class CITimings(unittest.TestCase):
         shards[0]["new"] = 3
         shards.append({"uncalibrated": 12, "zero": 0})
         weights = ci_weights.normalize_shards(shards, previous)
-        self.assertAlmostEqual(sum(weights.values()), sum(sum(shard.values()) for shard in shards))
+        self.assertEqual(weights["b0"], 20)
         self.assertAlmostEqual(weights["b0"], 2 * weights["a0"])
         self.assertAlmostEqual(weights["a0"], weights["c0"])
         self.assertAlmostEqual(weights["new"], weights["a0"] / 5)
@@ -68,7 +69,7 @@ class CITimings(unittest.TestCase):
         raw = {name: cost for shard in shards for name, cost in shard.items()}
         weights = ci_weights.normalize_shards(shards, dict.fromkeys(raw, 10))
         self.assertAlmostEqual(weights["a0"] / weights["b0"], 0.155)
-        self.assertAlmostEqual(sum(weights.values()), 210)
+        self.assertAlmostEqual(weights["a0"], 1.55)
         for previous in ({}, shards[0]):
             self.assertEqual(ci_weights.normalize_shards(shards, previous), raw)
 
@@ -82,6 +83,20 @@ class CITimings(unittest.TestCase):
         raw = {name: cost for shard in shards for name, cost in shard.items()}
         self.assertEqual(ci_weights.normalize_shards(shards, previous), raw)
         self.assertEqual(ci_weights.normalize_shards(shards, {}), raw)
+
+    def test_fast_vm_does_not_reduce_normal_shard_cpu(self):
+        baseline = [{f"{group}{i}": 8.98 for i in range(10)} for group in ("normal", "peer", "fast")]
+        previous = {name: cost for shard in baseline for name, cost in shard.items()}
+        normal, peer, fast = [dict(shard) for shard in baseline]
+        normal["normal0"] = 9.48
+        fast = {name: cost * 0.8 for name, cost in fast.items()}
+
+        weights = ci_weights.normalize_shards([normal, peer, fast], previous)
+
+        self.assertGreaterEqual(weights["normal0"], 9.48)
+        self.assertGreaterEqual(math.fsum(weights[name] for name in normal), 90.30)
+        self.assertEqual({name: weights[name] for name in peer}, peer)
+        self.assertAlmostEqual(weights["fast0"], 8.98)
 
     def test_refresh_is_atomic_when_run_has_missing_or_extra_tests(self):
         with tempfile.TemporaryDirectory() as tmp:
