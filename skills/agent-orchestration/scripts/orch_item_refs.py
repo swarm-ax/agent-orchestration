@@ -141,7 +141,7 @@ def _daemon_reconcile(core, wanted):
     if os.environ.get("AO_FLEET_OBSERVER") == "off" or not wanted:
         return {}
     raw = os.environ.get("AO_FLEET_RECONCILE_TIMEOUT_MS", "")
-    timeout_ms = int(raw) if raw.isdigit() and 100 <= int(raw) <= 60000 else 4000  # the daemon default
+    timeout_ms = int(raw) if raw.isascii() and raw.isdigit() and 100 <= int(raw) <= 60000 else 4000  # the daemon default
     params = {"wanted": {repo: sorted(numbers) for repo, numbers in sorted(wanted.items())}, "timeoutMs": timeout_ms}
     deadline = time.monotonic() + timeout_ms / 1000 + 1
     reply = core._sibling_module("orch_projection")._daemon_call("daemon.fleet.reconcile", params, deadline)
@@ -156,7 +156,7 @@ def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
     ttl = options["forge_cache_ttl_seconds"]
     if path:
         snapshot = _read_regular_json(core, path)
-    elif daemon:  # Ask only for refs the local cache cannot answer; daemon answers are not persisted.
+    elif daemon and ttl > 0:  # Ask only for refs the local cache cannot answer; answers are not persisted.
         stale = {repo: [n for n in numbers if not _fresh_forge_state(
             core, core._map(core._map(cache.get(repo)).get(str(n))), now, ttl)] for repo, numbers in wanted.items()}
         snapshot = _daemon_reconcile(core, {repo: numbers for repo, numbers in stale.items() if numbers})

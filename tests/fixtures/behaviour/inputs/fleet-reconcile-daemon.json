@@ -2,10 +2,19 @@
   "daemon.fleet.reconcile": {
     "fallback": false,
     "states": {"team/example": {"5": {"state": "merged", "ts": "2026-11-20T20:59:58.000Z", "stale": false}}},
-    "missing": [],
+    "missing": {},
     "timedOut": false,
-    "cursor": "c1",
-    "elapsedMs": 12,
-    "telemetry": {}
+    "cursor": 1,
+    "elapsedMs": 412,
+    "telemetry": {
+      "requests": 1,
+      "cacheHits": 0,
+      "staleServed": 0,
+      "revalidated304": 0,
+      "rateLimitWaitMs": 0,
+      "emittedEnvelopes": 1,
+      "dedupedPolls": 0,
+      "cursor": 1
+    }
   }
 }

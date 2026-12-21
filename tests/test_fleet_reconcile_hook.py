@@ -31,7 +31,7 @@ def _answer(states):
 
 
 class ReconcileHook(unittest.TestCase):
-    def lookup(self, reply, *, cache=None, daemon=True, env=None):
+    def lookup(self, reply, *, cache=None, daemon=True, env=None, options=OPTIONS):
         """Run the real lookup with the daemon reply and a fake gh; return states, cache, gh refs, calls."""
         gh_refs, calls = [], []
 
@@ -49,7 +49,7 @@ class ReconcileHook(unittest.TestCase):
               mock.patch.object(orch_item_refs, "_github_graphql", side_effect=graphql),
               mock.patch.object(orch, "_sibling_module", side_effect=lambda name: (
                   mock.Mock(_daemon_call=call) if name == "orch_projection" else SIBLING(name)))):
-            states, updated = orch_item_refs._forge_lookup(orch, WANTED, OPTIONS, cache or {}, NOW, daemon=daemon)
+            states, updated = orch_item_refs._forge_lookup(orch, WANTED, options, cache or {}, NOW, daemon=daemon)
         return states, updated, sorted(gh_refs), calls
 
     def gh_only(self):
@@ -94,6 +94,11 @@ class ReconcileHook(unittest.TestCase):
                 self.assertEqual(tuple(result), expected)
                 self.assertEqual(calls, [])
 
+    def test_disabled_forge_cache_never_asks_the_daemon(self):
+        # Every daemon answer would fail the zero TTL, so the call would only add latency.
+        *_, calls = self.lookup(_answer({}), options={**OPTIONS, "forge_cache_ttl_seconds": 0})
+        self.assertEqual(calls, [])
+
     def test_only_refs_the_local_cache_cannot_answer_are_requested(self):
         cache = {"org/a": {"1": {"state": "open", "ts": NOW.isoformat()}}}
         *_, calls = self.lookup(_answer({}), cache=cache)
@@ -104,7 +109,7 @@ class ReconcileHook(unittest.TestCase):
         self.assertEqual(self.lookup(_answer({}), cache=everything_cached)[3], [])
 
     def test_timeout_follows_the_daemon_setting(self):
-        for raw, expected in (("2500", 2500), ("60000", 60000), ("99", 4000), ("x", 4000), ("", 4000)):
+        for raw, expected in (("2500", 2500), ("60000", 60000), ("99", 4000), ("x", 4000), ("", 4000), ("²00", 4000)):
             with self.subTest(raw=raw):
                 *_, calls = self.lookup(_answer({}), env={"AO_FLEET_RECONCILE_TIMEOUT_MS": raw})
                 self.assertEqual(calls[0][1]["timeoutMs"], expected)
