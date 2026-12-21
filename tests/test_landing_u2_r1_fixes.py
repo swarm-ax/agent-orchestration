@@ -639,6 +639,130 @@ os.execv({real_git!r}, [{real_git!r}, *args])
             with self.subTest(partial=repr(exc)):
                 self.assertFalse(landing.is_pending_checks_rejection(exc))
 
+    def _clear_attempt_markers(self):
+        self.github_calls.unlink(missing_ok=True)
+        for p in self.ledger.parent.glob("land-attempt.*.json"):
+            p.unlink()
+
+    def _run_wait_checks(self, *, known=(), changes=None, rc=3, **forge_kwargs):
+        prev_env = self.env
+        self._clear_attempt_markers()
+        kw = dict(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head), **forge_kwargs)
+        if known:
+            kw["required_checks"] = [{"name": n, "conclusion": None, "isRequired": True} for n in known]
+        if changes is not None:
+            kw["changes_after_ref_read"] = changes
+        self.set_forge(**kw)
+        self.env = {**prev_env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05", "AO_WAIT_CHECKS_BUDGET_SECONDS": "4"}
+        try:
+            return self.github_gate("--operation", "merge", "--wait-checks", rc=rc)
+        finally:
+            self.env = prev_env
+
+    def test_1345_r1_ambiguous_gh_response_preserves_attempt_marker(self):
+        landing = orch._sibling_module("orch_landing")
+        diag = 'gh: Pull request Required status check "validate" is expected.'
+        bom_data = '\ufeff' + json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "E"}}}})
+        cases = (
+            ("bom_mutation", bom_data, diag),
+            ("arbitrary_stdout", "unexpected stdout text", diag),
+            ("stderr_internal_lf", "", diag + "\nextra line"),
+            ("stderr_u2028", "", diag.replace(" is ", "\u2028is ")),
+            ("stderr_u2029", "", diag.replace(" is ", "\u2029is ")),
+            ("stderr_x85", "", diag.replace(" is ", "\x85is ")),
+            ("stderr_x0b", "", diag.replace(" is ", "\x0bis ")),
+            ("stderr_x0c", "", diag.replace(" is ", "\x0cis ")),
+            ("stderr_cr", "", diag.replace(" is ", "\ris ")),
+        )
+        for label, out, err in cases:
+            with self.subTest(unit=label):
+                exc = subprocess.CalledProcessError(1, "gh", out, err)
+                self.assertFalse(landing.adapter_queue_rejected(exc))
+                self.assertFalse(landing.is_pending_checks_rejection(exc))
+        self.install_github_double()
+        for label, out, err in cases[:4]:
+            with self.subTest(cli=label):
+                self._clear_attempt_markers()
+                self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+                               enqueue_stdout=out, enqueue_stderr=err, enqueue_rc=1)
+                self.assertIn("queue outcome unknown", self.github_gate("--operation", "merge", rc=3))
+                markers = list(self.ledger.parent.glob("land-attempt.*.json"))
+                self.assertEqual([json.loads(p.read_text()).get("state") for p in markers], ["pending"])
+                self.assertIn("queue outcome unknown", self.github_gate("--operation", "merge", rc=3))
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_1345_r1_rejects_never_and_contractions(self):
+        landing = orch._sibling_module("orch_landing")
+        unit_cases = (
+            ("gh: Required check never pending (HTTP 422)", ()),
+            ("gh: Required checks aren't pending (HTTP 422)", ("aren't",)),
+            ("gh: Required checks isn\u2019t pending (HTTP 422)", ("isn\u2019t",)),
+            ("gh: Required check isn't pending (HTTP 422)", ("isn't",)),
+            ("gh: Required check nor pending (HTTP 422)", ()),
+            ("gh: Required check without pending (HTTP 422)", ()),
+            ("gh: Required check don't pending (HTTP 422)", ("don't",)),
+        )
+        for msg, known in unit_cases:
+            with self.subTest(unit=msg, known=known):
+                self.assertFalse(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", "", msg), known_pending=known))
+                self.assertFalse(landing.is_pending_checks_rejection(ValueError(msg), known_pending=known))
+        for verb in ("complete", "completed", "finished", "passed", "satisfied"):
+            pos = f"HTTP 422 Required checks are not yet {verb}"
+            with self.subTest(not_yet=verb):
+                self.assertTrue(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", "", pos)))
+                self.assertTrue(landing.is_pending_checks_rejection(ValueError(pos)))
+        self.set_base_policy(self.base_policy() + "- Merge-queue-checks: in-queue\n")
+        self.install_github_double()
+        for msg, known in unit_cases[:3]:
+            with self.subTest(cli_in_queue=msg, known=known):
+                out = self._run_wait_checks(known=known, changes=[{}, {}, {}, {"required_checks": []}],
+                                            enqueue_stderr=msg, enqueue_rc=1, rc=3)
+                self.assertIn("held:", out)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_1345_r1_preserves_identifier_segments_with_hyphen_or_dot(self):
+        landing = orch._sibling_module("orch_landing")
+        cases = (
+            ("HTTP 422 CI / no-op is pending", "CI / no-op"),
+            ("HTTP 422 no-op is pending", "no-op"),
+            ("HTTP 422 ci-not-ready is pending", "ci-not-ready"),
+            ("HTTP 422 ci.not.ready is pending", "ci.not.ready"),
+        )
+        for msg, name in cases:
+            with self.subTest(unit=msg, known=name):
+                self.assertTrue(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", "", msg), known_pending={name}))
+                self.assertTrue(landing.is_pending_checks_rejection(ValueError(msg), known_pending={name}))
+        self.set_base_policy(self.base_policy() + "- Merge-queue-checks: in-queue\n")
+        self.install_github_double()
+        for msg, name in cases:
+            with self.subTest(cli_in_queue=msg, known=name):
+                out = self._run_wait_checks(known=(name,), changes=[{}, {}, {}, {"required_checks": []}],
+                                            enqueue_stderr=msg, enqueue_rc=1, rc=0)
+                self.assertIn("queued", out)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 2)
+
+    def test_1345_r1_parses_gh_api_stdout_json_and_stderr_pair(self):
+        landing = orch._sibling_module("orch_landing")
+        diag = 'gh: Pull request Required status check "validate" is expected.\n'
+        err_msg = 'Pull request Required status check "validate" is expected.'
+        valid_body = json.dumps({"data": {"enqueuePullRequest": None}, "errors": [{"message": err_msg}]})
+        self.assertTrue(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", valid_body, diag)))
+        neg_cases = (
+            ("multi_errors", json.dumps({"data": {"enqueuePullRequest": None}, "errors": [{"message": err_msg}, {"message": "Forbidden"}]}), diag),
+            ("partial_data", json.dumps({"data": {"enqueuePullRequest": {"mergeQueueEntry": {"id": "E"}}}, "errors": [{"message": err_msg}]}), diag),
+            ("conflicting_error_msg", json.dumps({"data": {"enqueuePullRequest": None}, "errors": [{"message": "Forbidden: access denied"}]}), diag),
+            ("conflicting_stderr", valid_body, "gh: Forbidden: access denied\n"),
+            ("http_500", valid_body, 'gh: Pull request Required status check "validate" is expected. (HTTP 500)\n'),
+        )
+        for label, out, err in neg_cases:
+            with self.subTest(negative=label):
+                self.assertFalse(landing.is_pending_checks_rejection(subprocess.CalledProcessError(1, "gh", out, err)))
+        self.install_github_double()
+        out = self._run_wait_checks(enqueue_stdout=valid_body, enqueue_stderr=diag, enqueue_rc=1, rc=0)
+        self.assertIn("queued", out)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

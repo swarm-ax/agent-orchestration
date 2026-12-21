@@ -94,69 +94,91 @@ def check_adapter_pending(current, *, regime="auto"):
 
 
 _NON_PENDING_REJECT_RE = re.compile(
-    r"\b(?:forbidden|unauthorized|permission|access\s+denied|not\s+authorized|"
-    r"conflict|not\s+mergeable|merge\s+conflict|out\s+of\s+date|"
-    r"failed|failing|failure|errored|timed\s+out|cancelled|canceled|"
-    r"optional|non[- ]required|advisory|informational|"
-    r"protected\s+branch\s+policy|review(?:s)?\s+required|changes\s+requested|draft|"
-    r"not\s+found|does\s+not\s+exist|rate\s+limit|locked)\b",
-    re.I,
-)
-_NEGATION_RE = re.compile(r"\b(?:no|not|none|never|neither|without)\b", re.I)
-_PENDING_PREFIX_RE = re.compile(
-    r"^(?:gh:\s*)?(?:HTTP(?:/\d+(?:\.\d+)?)?\s+422(?:\s+Unprocessable\s+Entity)?(?:\s*[:\-]\s*|\s+)|GraphQL(?:\s+error)?\s*[:\-]\s*)*",
-    re.I,
-)
+    r"\b(?:forbidden|unauthorized|permission|access\s+denied|not\s+authorized|conflict|not\s+mergeable|merge\s+conflict|"
+    r"out\s+of\s+date|failed|failing|failure|errored|timed\s+out|cancelled|canceled|optional|non[- ]required|advisory|"
+    r"informational|protected\s+branch\s+policy|review(?:s)?\s+required|changes\s+requested|draft|not\s+found|"
+    r"does\s+not\s+exist|rate\s+limit|locked)\b", re.I)
+_LINE_BREAK_RE = re.compile(r"[\n\r\x0b\x0c\x85\u2028\u2029]")
+_NEG_WORDS = (r"no|not|none|never|neither|nor|without|aren't|isn't|wasn't|weren't|"
+              r"don't|doesn't|didn't|won't|wouldn't|can't|couldn't|shouldn't|haven't|hasn't|hadn't|ain't")
+_NEGATION_RE = re.compile(rf"(?<![A-Za-z0-9_.-])(?:{_NEG_WORDS})(?![A-Za-z0-9_.-])", re.I)
+_PENDING_PREFIX_RE = re.compile(r"^(?:gh:\s*)?(?:HTTP(?:/\d+(?:\.\d+)?)?\s+422(?:\s+Unprocessable\s+Entity)?(?:\s*[:\-]\s*|\s+)|GraphQL(?:\s+error)?\s*[:\-]\s*)*", re.I)
 _PENDING_SUFFIX_RE = re.compile(r"\s+\((?:HTTP(?:/\d+(?:\.\d+)?)?\s+422|enqueuePullRequest)\)\Z", re.I)
 _PENDING_STATE = r"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|pending|queued)"
-_CHECK_NAME = r"(?!(?:is|are|was|were|not|and|or|but|yet|ok|good|passed|passing|green)\b)[A-Za-z0-9_./]+(?:-[A-Za-z0-9_./]+)*"
-_GH_REQUIRED_CHECK_RE = re.compile(rf'^gh:\s+Pull\s+request\s+Required\s+status\s+check\s+"{_CHECK_NAME}"\s+is\s+expected\.?\s*$', re.I)
+_CHECK_NAME = rf"(?!(?:is|are|was|were|and|or|but|yet|ok|good|passed|passing|green|{_NEG_WORDS})(?![A-Za-z0-9_.-]))[A-Za-z0-9_./]+(?:-[A-Za-z0-9_./]+)*"
+_GH_REQUIRED_CHECK_RE = re.compile(rf'^gh:[ \t]+Pull[ \t]+request[ \t]+Required[ \t]+status[ \t]+check[ \t]+"{_CHECK_NAME}"[ \t]+is[ \t]+expected\.?\Z', re.I)
 _PENDING_REJECT_RE = re.compile(
-    rf"(?:required\s+(?:status\s+)?checks?\s+"
-    rf"(?:{_PENDING_STATE}(?:\s*[\u2014-]\s*waiting\s+for\s+status)?|"
+    rf"(?:required\s+(?:status\s+)?checks?\s+(?:{_PENDING_STATE}(?:\s*[\u2014-]\s*waiting\s+for\s+status)?|"
     rf"(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))"
     rf"|required\s+(?:status\s+)?checks?\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)"
     rf"|(?:pull\s+request\s+)?required\s+(?:status\s+)?check\s+(?:{_CHECK_NAME}|\"{_CHECK_NAME}\")\s+{_PENDING_STATE}"
     rf"|waiting\s+for\s+(?:all\s+)?(?:required\s+)?(?:status\s+)?checks?(?:\s+to\s+(?:pass|complete|finish|succeed))?"
-    rf"|status\s+checks?\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|queued|in\s+progress|expected|waiting))",
-    re.I,
-)
+    rf"|status\s+checks?\s+(?:(?:is|are)\s+)?(?:still\s+)?(?:pending|queued|in\s+progress|expected|waiting))", re.I)
 
 
 def _matches_known_pending(stmt, known_pending):
     for name in known_pending:
-        if not isinstance(name, str) or not (cleaned := name.strip()):
-            continue
-        pat = (rf"(?:required\s+(?:status\s+)?)?(?:checks?\s+)?{re.escape(cleaned)}"
-               rf"(?:\s+{_PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))")
-        if re.fullmatch(pat, stmt, re.I):
+        if isinstance(name, str) and (cleaned := name.strip()) and re.fullmatch(
+                rf"(?:required\s+(?:status\s+)?)?(?:checks?\s+)?{re.escape(cleaned)}"
+                rf"(?:\s+{_PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))", stmt, re.I):
             return True
     return False
+
+
+def _parse_json_no_partial(stream):
+    if not isinstance(stream, str) or not re.sub(r"\r?\n\Z", "", stream).strip(" \t"):
+        return None
+    if stream.lstrip().startswith("\ufeff"):
+        return False
+    try:
+        response = json.loads(stream)
+    except ValueError:
+        return False
+    data = response.get("data") if isinstance(response, dict) else False
+    if data is False or (data is not None and (not isinstance(data, dict) or any(v is not None for v in data.values()))):
+        return False
+    return response
 
 
 def _has_partial_graphql_data(*streams):
     for stream in streams:
-        if not isinstance(stream, str) or not stream.strip():
+        if not isinstance(stream, str) or not (cleaned := stream.lstrip().lstrip("\ufeff")).strip():
             continue
         try:
-            response = json.loads(stream)
+            response = json.loads(cleaned)
         except ValueError:
             continue
-        if isinstance(response, dict) and "data" in response:
-            data = response.get("data")
-            if data is not None and (not isinstance(data, dict) or any(value is not None for value in data.values())):
-                return True
+        data = response.get("data") if isinstance(response, dict) and "data" in response else None
+        if data is not None and (not isinstance(data, dict) or any(v is not None for v in data.values())):
+            return True
     return False
 
 
 def _has_non_422_http_code(*streams):
-    for stream in streams:
-        if not isinstance(stream, str):
-            continue
-        codes = re.findall(r"\bHTTP(?:/\d+(?:\.\d+)?)?\s+(\d{3})\b", stream, re.I)
-        if codes and any(code != "422" for code in codes):
-            return True
-    return False
+    return any(isinstance(s, str) and any(
+        c != "422" for c in re.findall(r"\bHTTP(?:/\d+(?:\.\d+)?)?\s+(\d{3})\b", s, re.I)) for s in streams)
+
+
+def _is_pending_text(raw, known_pending):
+    if not isinstance(raw, str) or _LINE_BREAK_RE.search(text := re.sub(r"\r?\n\Z", "", raw)):
+        return False
+    if not (norm := " ".join(text.split())):
+        return False
+    stmt = _PENDING_SUFFIX_RE.sub("", re.sub(r"\.\Z", "", _PENDING_PREFIX_RE.sub("", norm).strip()).strip()).strip()
+    if not stmt or _NON_PENDING_REJECT_RE.search(stmt):
+        return False
+    return bool(_PENDING_REJECT_RE.fullmatch(stmt)) or (
+        not _NEGATION_RE.search(stmt.replace("\u2019", "'")) and _matches_known_pending(stmt, known_pending))
+
+
+def _graphql_pending_error(stream, known_pending):
+    if not isinstance(response := _parse_json_no_partial(stream), dict):
+        return response
+    errors = response.get("errors")
+    if not isinstance(errors, list) or len(errors) != 1 or not isinstance(errors[0], dict):
+        return False
+    msg = errors[0].get("message")
+    return isinstance(msg, str) and not _has_non_422_http_code(msg) and _is_pending_text(msg, known_pending)
 
 
 def is_pending_checks_rejection(exc, *, known_pending=()):
@@ -164,26 +186,18 @@ def is_pending_checks_rejection(exc, *, known_pending=()):
     if isinstance(exc, QueueOutcomeUnknown):
         return False
     if isinstance(exc, subprocess.CalledProcessError):
-        streams = (exc.stderr or "", exc.stdout or "")
-        if _has_partial_graphql_data(*streams) or not adapter_queue_rejected(exc):
+        err, out = exc.stderr or "", exc.stdout or ""
+        if _has_partial_graphql_data(err, out) or _has_non_422_http_code(err, out) or not adapter_queue_rejected(exc):
             return False
-    elif isinstance(exc, ValueError):
-        streams = (str(exc),)
-        if _has_partial_graphql_data(*streams):
+        if (out_pending := _graphql_pending_error(out, known_pending)) is False:
             return False
-    else:
-        return False
-    if _has_non_422_http_code(*streams):
-        return False
-    raw = " ".join(part.strip() for part in streams if part and part.strip()).strip()
-    if not raw or "\n" in raw or "\r" in raw:
-        return False
-    stmt = re.sub(r"\.\Z", "", _PENDING_PREFIX_RE.sub("", " ".join(raw.split())).strip()).strip()
-    stmt = _PENDING_SUFFIX_RE.sub("", stmt).strip()
-    if not stmt or _NON_PENDING_REJECT_RE.search(stmt):
-        return False
-    return bool(_PENDING_REJECT_RE.fullmatch(stmt)) or (
-        not _NEGATION_RE.search(stmt) and _matches_known_pending(stmt, known_pending))
+        if out_pending is True:
+            return not re.sub(r"\r?\n\Z", "", err).strip(" \t") or _is_pending_text(err, known_pending)
+        return _is_pending_text(err, known_pending)
+    if isinstance(exc, ValueError):
+        raw = str(exc)
+        return not _has_partial_graphql_data(raw) and not _has_non_422_http_code(raw) and _is_pending_text(raw, known_pending)
+    return False
 
 
 def _forge_message(message, *, redact=None):
@@ -210,40 +224,24 @@ def adapter_queue_rejected(exc):
         return True  # The adapter could not be started.
     if not isinstance(exc, subprocess.CalledProcessError):
         return False
-    if _has_partial_graphql_data(exc.stdout, exc.stderr):
+    err, out = exc.stderr or "", exc.stdout or ""
+    if _has_partial_graphql_data(out, err):
         return False
-    codes = re.findall(r"\bHTTP(?:/\d+(?:\.\d+)?)?\s+([1-5]\d\d)\b",
-                       f"{exc.stderr or ''}\n{exc.stdout or ''}", re.I)
+    out_obj = _parse_json_no_partial(out)
+    if out_obj is False:
+        return False
+    codes = re.findall(r"\bHTTP(?:/\d+(?:\.\d+)?)?\s+([1-5]\d\d)\b", f"{err}\n{out}", re.I)
     if codes:
-        if len(set(codes)) != 1 or not codes[0].startswith("4") or codes[0] == "408":
-            return False
-        stdout = (exc.stdout or "").lstrip()
-        if stdout[:1] in ("{", "["):
-            try:
-                json.loads(stdout)
-            except ValueError:
-                return False
-        return True
-    for stream in (exc.stdout, exc.stderr):
-        try:
-            response = json.loads(stream or "")
-        except ValueError:
-            continue
-        if not isinstance(response, dict):
-            continue
-        data = response.get("data")
-        if data is not None and (not isinstance(data, dict) or any(value is not None for value in data.values())):
-            return False
-        errors = response.get("errors")
+        return len(set(codes)) == 1 and codes[0].startswith("4") and codes[0] != "408"
+    for response in (out_obj, _parse_json_no_partial(err)):
+        errors = response.get("errors") if isinstance(response, dict) else None
         if isinstance(errors, list) and any(
-                isinstance(error, dict) and isinstance(error.get("message"), str) and error["message"].strip()
-                for error in errors):
+                isinstance(e, dict) and isinstance(e.get("message"), str) and e["message"].strip() for e in errors):
             return True
-    stdout = (exc.stdout or "").lstrip()
-    if stdout[:1] in ("{", "["):
-        return False
-    return bool(re.search(r"^(?:gh: )?GraphQL: [^\n]+\(enqueuePullRequest\)\s*$", exc.stderr or "", re.M)
-                or _GH_REQUIRED_CHECK_RE.fullmatch(exc.stderr or ""))
+    err_line = re.sub(r"\r?\n\Z", "", err)
+    return bool(out_obj is None and not _LINE_BREAK_RE.search(err_line) and (
+        re.search(r"^(?:gh: )?GraphQL: [^\n]+\(enqueuePullRequest\)$", err_line)
+        or _GH_REQUIRED_CHECK_RE.fullmatch(err_line)))
 
 
 _CHECK_STATUS = {
