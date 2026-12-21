@@ -4,6 +4,7 @@ export interface Matcher {
   command: string;
   flags?: string[];
   args?: string[];
+  args_any?: string[];
 }
 
 export interface Scenario {
@@ -39,18 +40,28 @@ function hasFlag(step: Step, wanted: string): boolean {
   );
 }
 
+function hasArg(step: Step, wanted: string): boolean {
+  return step.args.some(
+    (token, index) => token === wanted || (index === 0 && token.split("/").pop() === wanted),
+  );
+}
+
 function matches(step: Step, matcher: Matcher): boolean {
   return (
     step.command === matcher.command &&
     (matcher.flags ?? []).every((flag) => hasFlag(step, flag)) &&
-    (matcher.args ?? []).every((arg) =>
-      step.args.some((token) => token === arg || token.split("/").pop() === arg),
-    )
+    (matcher.args ?? []).every((arg) => hasArg(step, arg)) &&
+    (matcher.args_any === undefined || matcher.args_any.some((arg) => hasArg(step, arg)))
   );
 }
 
 const label = (matcher: Matcher): string =>
-  [matcher.command, ...(matcher.args ?? []), ...(matcher.flags ?? [])].join(" ");
+  [
+    matcher.command,
+    ...(matcher.args ?? []),
+    ...(matcher.args_any === undefined ? [] : [`(${matcher.args_any.join(" | ")})`]),
+    ...(matcher.flags ?? []),
+  ].join(" ");
 
 export function grade(scenario: Scenario, trial: Trial): Grade {
   const done = steps(trial.calls);
@@ -63,7 +74,9 @@ export function grade(scenario: Scenario, trial: Trial): Grade {
   }
   if (
     scenario.any !== undefined &&
-    !scenario.any.some((matcher) => done.some((step) => matches(step, matcher)))
+    !scenario.any.some((matcher) =>
+      done.some((step, index) => index >= Math.max(at - 1, 0) && matches(step, matcher)),
+    )
   )
     failures.push(`none of: ${scenario.any.map(label).join(" | ")}`);
   for (const matcher of scenario.never ?? [])

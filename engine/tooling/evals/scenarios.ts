@@ -16,6 +16,8 @@ function matcher(value: unknown, where: string): Matcher {
     throw new Error(`${where}: flags must be strings`);
   if (value.args !== undefined && !strings(value.args))
     throw new Error(`${where}: args must be strings`);
+  if (value.args_any !== undefined && !strings(value.args_any))
+    throw new Error(`${where}: args_any must be strings`);
   return value as unknown as Matcher;
 }
 

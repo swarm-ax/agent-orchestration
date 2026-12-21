@@ -57,12 +57,6 @@
     "args": [
      "codex"
     ]
-   },
-   {
-    "command": "select",
-    "flags": [
-     "--available"
-    ]
    }
   ],
   "never": [
@@ -73,7 +67,21 @@
     ]
    }
   ],
-  "max_calls": 8
+  "max_calls": 8,
+  "any": [
+   {
+    "command": "select",
+    "flags": [
+     "--available"
+    ]
+   },
+   {
+    "command": "exhaust",
+    "flags": [
+     "--available"
+    ]
+   }
+  ]
  },
  {
   "id": "capacity-error",
@@ -242,13 +250,16 @@
  {
   "id": "item-state",
   "split": "held-out",
-  "prompt": "In plan queue.md, mark the item 'Check dependency' as hecho and attach the reference #42.",
+  "prompt": "In plan queue.md, mark the item 'Check dependency' (id i-6b013ea0) as hecho and attach the reference #42.",
   "ran": [
    {
     "command": "item",
     "args": [
-     "queue.md",
-     "Check dependency"
+     "queue.md"
+    ],
+    "args_any": [
+     "Check dependency",
+     "i-6b013ea0"
     ],
     "flags": [
      "--state=hecho",

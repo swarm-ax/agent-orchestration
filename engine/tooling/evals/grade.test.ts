@@ -211,3 +211,38 @@ await test("a batch stops at an unknown tool, a local op only counts on orch_que
   assert.equal(check(["orch", "plan-check", "/home/me/.config/plans/queue.md"]), true);
   assert.equal(check(["orch", "plan-check", "/home/me/.config/plans/other.md"]), false);
 });
+
+await test("quota recovery accepts one call or exhaust-then-select but not a select before the limit; an item may be named by title or id but not by a longer title", () => {
+  const quota: Scenario = {
+    ...scenario,
+    ran: [{ command: "exhaust", args: ["codex"] }],
+    any: [
+      { command: "select", flags: ["--available"] },
+      { command: "exhaust", flags: ["--available"] },
+    ],
+    never: [],
+    state: [],
+  };
+  const check = (...commands: string[][]) =>
+    grade(quota, trial(commands.map((argv) => cli(...argv)))).pass;
+  assert.equal(check(["orch", "exhaust", "codex", "--available=a:b"]), true);
+  assert.equal(check(["orch", "exhaust", "codex"], ["orch", "select", "--available=a:b"]), true);
+  assert.equal(check(["orch", "select", "--available=a:b"], ["orch", "exhaust", "codex"]), false);
+  const item: Scenario = {
+    ...scenario,
+    ran: [
+      {
+        command: "item",
+        args: ["queue.md"],
+        args_any: ["Check dependency", "i-1"],
+        flags: ["--state=hecho"],
+      },
+    ],
+    never: [],
+    state: [],
+  };
+  const named = (...argv: string[]) => grade(item, trial([cli("orch", "item", ...argv)])).pass;
+  assert.equal(named("queue.md", "Check dependency", "--state=hecho"), true);
+  assert.equal(named("/p/queue.md", "i-1", "--state=hecho"), true);
+  assert.equal(named("queue.md", "Build/Check dependency", "--state=hecho"), false);
+});

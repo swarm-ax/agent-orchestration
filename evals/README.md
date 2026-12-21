@@ -9,8 +9,8 @@
 | `id`        | Unique slug.                                                                                                                                             |
 | `split`     | `held-out` scenarios gate changes; `dev` scenarios are for iterating on text and are never used to hold a PR.                                            |
 | `prompt`    | What the agent is asked, in the owner's words, with the discovered models inline.                                                                        |
-| `ran`       | Ordered commands the agent must have run (a subsequence of its calls). Each entry has `command`, optional `args` (positionals) and optional `flags`.    |
-| `any`       | At least one of these must have run (use it when the skill allows two routes, for example recovering with `exhaust --available` or a separate `select`).                |
+| `ran`       | Ordered commands the agent must have run (a subsequence of its calls). Each entry has `command`, optional `args` (positionals, all required), optional `args_any` (at least one of these positionals) and optional `flags`.    |
+| `any`       | At least one of these must have run (use it when the skill allows two routes, for example recovering with `exhaust --available` or a separate `select`). It only counts steps at or after the last `ran` step.                |
 | `never`     | Commands that fail the trial when run, for example a hand-picked `select --override` or a direct merge.                                                  |
 | `state`     | Optional final-file checks (`file` with `contains` or `absent`) over the sandbox files the runner records.                                              |
 | `max_calls` | Call budget. A trial over budget fails, which keeps the CLI and MCP comparison about the same work.                                                     |
@@ -19,7 +19,7 @@
 
 ## Trial records
 
-A trial is `{scenario, mode, calls, files?}`. A call is `{kind: "cli", argv}` or `{kind: "mcp", tool, arguments}`. MCP calls are turned back into the CLI command through the same op table the server uses (`engine/src/mcp/ops.ts`), `orch_batch` counts as its operations toward `max_calls` and, like the server, stops at the first rejected operation (an unknown tool or op, or a mutation without `idempotency_key`), so later operations are not graded as run, and local `orch_query` ops (`describe`, `guide`, `output`) count toward `max_calls` but are not commands. The grader sees the requests, not the results: a batch the server stops on a hold (exit 3, unless `continue_on_hold`) is still graded as fully run, and an argument that is a path matches by its basename. Positional arguments after the first flag are not compared.
+A trial is `{scenario, mode, calls, files?}`. A call is `{kind: "cli", argv}` or `{kind: "mcp", tool, arguments}`. MCP calls are turned back into the CLI command through the same op table the server uses (`engine/src/mcp/ops.ts`), `orch_batch` counts as its operations toward `max_calls` and, like the server, stops at the first rejected operation (an unknown tool or op, or a mutation without `idempotency_key`), so later operations are not graded as run, and local `orch_query` ops (`describe`, `guide`, `output`) count toward `max_calls` but are not commands. The grader sees the requests, not the results: a batch the server stops on a hold (exit 3, unless `continue_on_hold`) is still graded as fully run, and the first argument (the plan path) matches by its basename. Positional arguments after the first flag are not compared.
 
 ## Check the corpus
 
