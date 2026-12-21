@@ -70,10 +70,14 @@ function withoutRepo(tokens: string[]): string[] {
 function unwrapped(argv: string[]): string[] {
   let rest = argv;
   while (wrappers.has((rest[0] ?? "").split("/").pop() ?? "")) {
+    // `command -v orch` only looks a name up; it runs nothing.
+    if ((rest[0] ?? "").split("/").pop() === "command" && ["-v", "-V"].includes(rest[1] ?? ""))
+      return ["lookup"];
     const at = rest.findIndex(
       (token, index) =>
         index > 0 &&
         rest[index - 1] !== "-u" &&
+        rest[index - 1] !== "--unset" &&
         !token.startsWith("-") &&
         !token.includes("=") &&
         !Number.isInteger(Number(token)),
@@ -98,11 +102,25 @@ function fromCli(call: string[]): Step {
   const index =
     direct || (!entrypoints.has(first) && !launchers.has(first)) ? -1 : entrypointAt(argv);
   const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
-  const command = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
-  return step(command ?? "", command === "gh" ? withoutRepo(tokens) : tokens);
+  // Only gh and the orch entrypoint name a step; any other executable (a shell builtin such as
+  // `history`) cannot satisfy an orch command.
+  const name = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
+  const command = index < 0 && name !== "gh" ? `external:${name}` : name;
+  return step(command ?? "", name === "gh" ? withoutRepo(tokens) : tokens);
 }
 
-const localOps = new Set(["describe", "guide", "output"]);
+// Local `orch_query` ops never reach the CLI; the server refuses one that lacks its required field.
+const localOps: Record<string, string | undefined> = {
+  describe: "name",
+  guide: undefined,
+  output: "sha256",
+};
+
+function acceptedLocal(tool: string, op: string, args: Record<string, unknown>): boolean {
+  if (tool !== "orch_query" || !Object.hasOwn(localOps, op)) return false;
+  const need = localOps[op];
+  return need === undefined || typeof args[need] === "string";
+}
 
 interface Run {
   steps: Step[];
@@ -136,7 +154,7 @@ function fromMcp(tool: string, args: Record<string, unknown>): Run {
   } catch {
     return {
       steps: [step(`mcp:${op}`, [])],
-      rejected: !(tool === "orch_query" && localOps.has(op)),
+      rejected: !acceptedLocal(tool, op, args),
     };
   }
 }
