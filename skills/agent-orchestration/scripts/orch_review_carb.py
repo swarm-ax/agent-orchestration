@@ -416,12 +416,23 @@ def check_divergence(core, row, earlier, options):
     if row.get("patch_id") and row.get("patch_id") in prior_patches:
         return None
     prior_counts = []
+    seen_patches = {}
     for r in prior_rows:
         if not isinstance(r, dict) or r.get("cap_decision"):
             continue
         if r.get("result") == "clean":
-            prior_counts.append(0)
-        elif (cnt := _blocking_count(r)) is not None:
+            cnt = 0
+        else:
+            cnt = _blocking_count(r)
+            if cnt is None:
+                continue
+        patch = r.get("patch_id")
+        if patch and patch in seen_patches:
+            idx = seen_patches[patch]
+            prior_counts[idx] = max(prior_counts[idx], cnt) if cnt > 0 and prior_counts[idx] > 0 else cnt
+        else:
+            if patch:
+                seen_patches[patch] = len(prior_counts)
             prior_counts.append(cnt)
     if not prior_counts:
         return None
