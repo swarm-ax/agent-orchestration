@@ -46,7 +46,16 @@ void test("recognizes only full lowercase SHA-1 or SHA-256 object names", () => 
 });
 
 void test("rejects refs that git could read as options, ranges or control text", () => {
-  for (const ref of ["main", "origin/main", "v1.2", "main@{0}", "HEAD~1", "caf\u00e9", "a\ufeffb", SHA])
+  for (const ref of [
+    "main",
+    "origin/main",
+    "v1.2",
+    "main@{0}",
+    "HEAD~1",
+    "caf\u00e9",
+    "a\ufeffb",
+    SHA,
+  ])
     assert.equal(safeRef(ref, "base"), ref);
   for (const ref of [
     "",
@@ -127,7 +136,10 @@ void test("returns only a unique merge base", () => {
   const unique = fakeGit(() => exit(0, `${SHA}\n`));
   assert.equal(uniqueMergeBase(unique.git, "x", "y"), SHA);
   assert.deepEqual(unique.calls, [["--no-replace-objects", "merge-base", "--all", "x", "y"]]);
-  assert.equal(uniqueMergeBase(fakeGit(() => exit(0, `${SHA}\n${SHA256}\n`)).git, "x", "y"), undefined);
+  assert.equal(
+    uniqueMergeBase(fakeGit(() => exit(0, `${SHA}\n${SHA256}\n`)).git, "x", "y"),
+    undefined,
+  );
   assert.equal(uniqueMergeBase(fakeGit(() => exit(1)).git, "x", "y"), undefined);
   const skipped = fakeGit(() => exit(0, `${SHA}\n`));
   assert.equal(uniqueMergeBase(skipped.git, "", "y"), undefined);
@@ -137,7 +149,9 @@ void test("returns only a unique merge base", () => {
 
 void test("names both range ends as full commit SHAs or asks for them", () => {
   const head = "d".repeat(40);
-  const { calls, git } = fakeGit((args) => exit(0, `${args.at(-1)?.startsWith("HEAD") === true ? head : SHA}\n`));
+  const { calls, git } = fakeGit((args) =>
+    exit(0, `${args.at(-1)?.startsWith("HEAD") === true ? head : SHA}\n`),
+  );
   assert.deepEqual(reviewRange(git, SHA, undefined), { ok: true, base: SHA, head });
   assert.deepEqual(reviewRange(git, SHA, ""), { ok: true, base: SHA, head });
   assert.equal(calls.filter((args) => args.at(-1) === "HEAD^{commit}").length, 2);

@@ -15,11 +15,16 @@ const report = (changed: Record<string, number>, options: Partial<ScopeReportInp
     changed: new Map(Object.entries(changed)),
     ...options,
   });
-const fields = (lines: readonly string[]) =>
-  Object.fromEntries(lines.map((line) => [line.split(": ")[0], line.slice(line.indexOf(": ") + 2)]));
+function fields(lines: readonly string[]): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const line of lines)
+    out[line.slice(0, line.indexOf(": "))] = line.slice(line.indexOf(": ") + 2);
+  return out;
+}
 
 void test("reads numstat records, renames and binary files", () => {
-  const text = "1\t1\tsrc/app.py\x002\t0\t\0src/old.py\0src/new.py\0-\t-\timg.png\x000\t0\t\0a\0b\0";
+  const text =
+    "1\t1\tsrc/app.py\x002\t0\t\0src/old.py\0src/new.py\0-\t-\timg.png\x000\t0\t\0a\0b\0";
   assert.deepEqual(
     [...parseNumstat(text)],
     [
@@ -42,10 +47,19 @@ void test("counts untracked lines like Python and treats NUL as binary", () => {
 });
 
 void test("a clean diff within budget is ok", () => {
-  const lines = report({ "src/app.py": 1, "src/new.py": 3 }, { maxFiles: 3, maxLines: 10, expect: ["src/**"] });
+  const lines = report(
+    { "src/app.py": 1, "src/new.py": 3 },
+    { maxFiles: 3, maxLines: 10, expect: ["src/**"] },
+  );
   const f = fields(lines);
-  assert.deepEqual([f.base, f.files, f.lines], ["0123456 (merge-base of main and HEAD)", "2/3", "4/10"]);
-  assert.deepEqual([f["manifests/lockfiles"], f["outside --expect"], f.stray], ["none", "none", "none"]);
+  assert.deepEqual(
+    [f.base, f.files, f.lines],
+    ["0123456 (merge-base of main and HEAD)", "2/3", "4/10"],
+  );
+  assert.deepEqual(
+    [f["manifests/lockfiles"], f["outside --expect"], f.stray],
+    ["none", "none", "none"],
+  );
   assert.equal(lines.at(-1), "action: ok");
 });
 
@@ -71,24 +85,52 @@ void test("flags files outside --expect, with bare paths meaning that file or di
   const changed = { "src/app.py": 1, "src/deep/x.py": 1, "docs/readme.md": 1, "top.py": 1 };
   let lines = report(changed, { expect: ["src/*.py", "docs/"] });
   assert.equal(fields(lines)["outside --expect"], "src/deep/x.py, top.py");
-  assert.equal(lines.at(-1), "action: trim: ask the implementer to justify or drop: src/deep/x.py, top.py");
+  assert.equal(
+    lines.at(-1),
+    "action: trim: ask the implementer to justify or drop: src/deep/x.py, top.py",
+  );
   lines = report(changed, { expect: ["src/**", "docs/**", "*.py"] });
   assert.deepEqual([fields(lines)["outside --expect"], lines.at(-1)], ["none", "action: ok"]);
-  lines = report({ "src/deep/x.py": 1, "README.md": 1, "srcother/y.py": 1 }, { expect: ["src", "README.md"] });
+  lines = report(
+    { "src/deep/x.py": 1, "README.md": 1, "srcother/y.py": 1 },
+    { expect: ["src", "README.md"] },
+  );
   assert.equal(fields(lines)["outside --expect"], "srcother/y.py");
   assert.equal(fields(report(changed))["outside --expect"], undefined);
 });
 
 void test("flags stray files and scratch directories", () => {
-  const strays = ["a.orig", "b.rej", "run.log", ".DS_Store", "c.tmp", "scratch/n.py", "pkg/tmp/m.py", "d.bak"];
-  const lines = report(Object.fromEntries([...strays, "src/keep.py", "tmp"].map((path) => [path, 1])));
-  assert.equal(fields(lines).stray, ".DS_Store, a.orig, b.rej, c.tmp, d.bak, pkg/tmp/m.py, run.log, scratch/n.py");
-  assert.ok(lines.at(-1)?.startsWith("action: trim: ask the implementer to justify or drop: .DS_Store, a.orig"));
+  const strays = [
+    "a.orig",
+    "b.rej",
+    "run.log",
+    ".DS_Store",
+    "c.tmp",
+    "scratch/n.py",
+    "pkg/tmp/m.py",
+    "d.bak",
+  ];
+  const lines = report(
+    Object.fromEntries([...strays, "src/keep.py", "tmp"].map((path) => [path, 1])),
+  );
+  assert.equal(
+    fields(lines).stray,
+    ".DS_Store, a.orig, b.rej, c.tmp, d.bak, pkg/tmp/m.py, run.log, scratch/n.py",
+  );
+  assert.equal(
+    lines
+      .at(-1)
+      ?.startsWith("action: trim: ask the implementer to justify or drop: .DS_Store, a.orig"),
+    true,
+  );
   assert.ok(!(lines.at(-1) ?? "").includes("keep.py"));
 });
 
 void test("names the largest files when only the budget is exceeded", () => {
-  const lines = report({ "src/small.py": 1, "src/big.py": 50, "src/mid.py": 5 }, { maxFiles: 2, maxLines: 40 });
+  const lines = report(
+    { "src/small.py": 1, "src/big.py": 50, "src/mid.py": 5 },
+    { maxFiles: 2, maxLines: 40 },
+  );
   assert.deepEqual([fields(lines).files, fields(lines).lines], ["3/2", "56/40"]);
   assert.equal(
     lines.at(-1),
@@ -102,7 +144,12 @@ void test("names the largest files when only the budget is exceeded", () => {
 });
 
 void test("compact output labels each flagged file and caps the list", () => {
-  const changed: Record<string, number> = { "package.json": 1, "x.orig": 1, "src/ok.py": 1, "other/a.py": 1 };
+  const changed: Record<string, number> = {
+    "package.json": 1,
+    "x.orig": 1,
+    "src/ok.py": 1,
+    "other/a.py": 1,
+  };
   let lines = report(changed, { expect: ["src/**"], full: false });
   assert.equal(lines.length, 1);
   assert.equal(
@@ -111,8 +158,13 @@ void test("compact output labels each flagged file and caps the list", () => {
   );
   for (let index = 0; index < 8; index++) changed[`other/f${index}.py`] = 1;
   lines = report(changed, { expect: ["src/**"], full: false });
-  assert.ok(lines[0]?.endsWith("\u2026 6 more (rerun with --full)"), lines[0]);
-  assert.equal(report(changed, { expect: ["src/**"] }).at(-1)?.includes("more (rerun"), false);
+  assert.equal(lines[0]?.endsWith("\u2026 6 more (rerun with --full)"), true, lines[0]);
+  assert.equal(
+    report(changed, { expect: ["src/**"] })
+      .at(-1)
+      ?.includes("more (rerun"),
+    false,
+  );
 });
 
 void test("sorts paths by code point like Python sorted()", () => {

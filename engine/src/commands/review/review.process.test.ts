@@ -8,11 +8,12 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { gitEnv, spawnExec } from "../../core/entry.ts";
+import { gitEnv, loadPolicy, spawnExec } from "../../core/entry.ts";
+import type { PolicyFile } from "../../core/entry.ts";
 import {
   changedPaths,
   classifyHighRisk,
-  parseHighRiskRules,
+  highRiskRules,
   reviewCommit,
   reviewGit,
   runScope,
@@ -34,6 +35,8 @@ def run(op):
         return orch._review_commit(repo, args[0])
     if kind == "merge_base":
         return target.merge_base(orch, repo, *args)
+    if kind == "rules":
+        return orch._load_repo_policy(repo, check_fs=False)["parsed"].get("High risk", [])
     if kind == "risk":
         rules, _, _ = orch._parse_high_risk_field(args[0], None, check_fs=False)
         try:
@@ -82,12 +85,15 @@ function sandbox() {
     return result.stdout.trim();
   };
   const put = (path: string | Buffer, text = "1\n") => {
-    const full = typeof path === "string" ? join(repo, path) : Buffer.concat([Buffer.from(`${repo}/`), path]);
-    if (typeof path === "string") mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, text);
+    if (typeof path !== "string") {
+      writeFileSync(Buffer.concat([Buffer.from(`${repo}/`), path]), text);
+      return;
+    }
+    mkdirSync(dirname(join(repo, path)), { recursive: true });
+    writeFileSync(join(repo, path), text);
   };
-  const commit = (message: string) => {
-    raw("add", "-A");
+  const commit = (message: string, stage = true) => {
+    if (stage) raw("add", "-A");
     raw("commit", "-q", "-m", message);
     return raw("rev-parse", "HEAD");
   };
@@ -122,7 +128,22 @@ void test("resolves commits and merge bases like Python, ignoring replace refs",
       env: box.env,
     });
     assert.equal(plain.stdout.trim(), tag, "replace refs are active without the flag");
-    const revisions = ["HEAD", a, a.toUpperCase(), a.slice(0, 7), tag, x1, "main", "v1", "-x", `${a}..HEAD`, "HEAD~0", "main@{0}", `${a}\n`, "f".repeat(40)];
+    const revisions = [
+      "HEAD",
+      a,
+      a.toUpperCase(),
+      a.slice(0, 7),
+      tag,
+      x1,
+      "main",
+      "v1",
+      "-x",
+      `${a}..HEAD`,
+      "HEAD~0",
+      "main@{0}",
+      `${a}\n`,
+      "f".repeat(40),
+    ];
     const pairs: [string | undefined, string | undefined][] = [
       [x1, y1],
       [x2, y2],
@@ -152,6 +173,30 @@ void test("resolves commits and merge bases like Python, ignoring replace refs",
   }
 });
 
+void test("reads the High risk rules of real policy files like the Python policy parser", () => {
+  const repos = [
+    ".",
+    "tests/fixtures/happy-path-inputs/policy-globs",
+    "tests/fixtures/behaviour/inputs/hooks",
+    "tests/fixtures/behaviour/inputs/retro-automatic-risk",
+  ].map((repo) => join(root, repo));
+  const expected = python(
+    repos.map((repo) => ["rules", repo]),
+    gitEnv(process.env),
+  );
+  const read = (repo: string) => (file: PolicyFile) => {
+    try {
+      return readFileSync(join(repo, file));
+    } catch {
+      return undefined;
+    }
+  };
+  const actual = repos.map((repo) =>
+    highRiskRules(loadPolicy(repo, read(repo)).fields.get("High risk") ?? ""),
+  );
+  assert.deepEqual(actual, expected);
+});
+
 void test("classifies committed diffs like Python diff_matches", () => {
   const box = sandbox();
   try {
@@ -160,26 +205,37 @@ void test("classifies committed diffs like Python diff_matches", () => {
     box.put("sub.txt");
     const base = box.commit("base");
     const ranges: [string, string][] = [];
-    const step = (message: string, change: () => void) => {
+    const step = (message: string, change: () => void, stage = true) => {
       const before = box.raw("rev-parse", "HEAD");
       change();
-      ranges.push([before, box.commit(message)]);
+      ranges.push([before, box.commit(message, stage)]);
     };
     step("readme", () => box.put("README.md", "2\n"));
-    step("gitlink", () => box.raw("update-index", "--add", "--cacheinfo", `160000,${base},vendor/lib`));
     step("newline", () => box.put(".github/workflows/a\nb.yml"));
     step("carriage return", () => box.put(".github/workflows/c\rd.yml"));
     step("not utf-8", () => box.put(Buffer.from([0x62, 0x61, 0x64, 0xff, 0x2e, 0x74])));
     step("workflow", () => box.put(".github/workflows/ok.yml"));
-    // The last commit is replaced by the README commit; the classified diff must not follow it.
-    box.raw("replace", ranges.at(-1)?.[1] ?? "", ranges[0]?.[1] ?? "");
+    const gitlink = `160000,${base},vendor/lib`;
+    step("gitlink", () => box.raw("update-index", "--add", "--cacheinfo", gitlink), false);
+    // The workflow commit is replaced by the README commit; the classified diff must not follow it.
+    const [parent, workflow] = ranges[4] ?? ["", ""];
+    box.raw("replace", workflow, ranges[0]?.[1] ?? "");
+    const replaced = spawnSync("git", ["diff", "--raw", "-z", parent, workflow, "--"], {
+      cwd: box.repo,
+      env: box.env,
+    });
+    assert.ok(!replaced.stdout.includes("ok.yml"), "replace refs are active without the flag");
     const rules = ".github/workflows/**; vendor/lib/**; bad*";
-    const ops = [...ranges, [base, ranges.at(-1)?.[1] ?? ""] as [string, string], ["-x", base] as [string, string]];
+    const ops = [
+      ...ranges,
+      [base, ranges.at(-1)?.[1] ?? ""] as [string, string],
+      ["-x", base] as [string, string],
+    ];
     const expected = python(
       ops.map(([from, to]) => ["risk", box.repo, rules, from, to]),
       box.env,
     );
-    const input = parseHighRiskRules(rules);
+    const input = { rules: highRiskRules(rules) };
     const actual = ops.map(([from, to]) => {
       try {
         return classifyHighRisk(input, changedPaths(box.git, from, to)).risk === "high";
@@ -188,8 +244,18 @@ void test("classifies committed diffs like Python diff_matches", () => {
       }
     });
     assert.deepEqual(actual, expected);
-    assert.deepEqual(expected, [false, true, false, false, "UndecodablePath", true, "UndecodablePath", "UnclassifiedDiff"]);
-    assert.deepEqual(changedPaths(box.git, ...(ranges[3] ?? ["", ""])), [
+    const verdicts = [
+      false,
+      false,
+      false,
+      "UndecodablePath",
+      true,
+      true,
+      "UndecodablePath",
+      "UnclassifiedDiff",
+    ];
+    assert.deepEqual(expected, verdicts);
+    assert.deepEqual(changedPaths(box.git, ...(ranges[2] ?? ["", ""])), [
       { path: ".github/workflows/c\nd.yml", gitlink: false },
     ]);
   } finally {
@@ -225,9 +291,18 @@ void test("reports scope like Python scope_cmd on real repositories", () => {
         ["--base", "main", "--expect", "src/**", "--max-files", "2", "--max-lines", "3", "--full"],
         { base: "main", expect: ["src/**"], maxFiles: 2, maxLines: 3, full: true },
       ],
-      [["--base", "main", "--head", committed, "--full"], { base: "main", head: committed, expect: [], full: true }],
-      [["--base", "main", "--head", "HEAD"], { base: "main", head: "HEAD", expect: [], full: false }],
-      [["--base", "main", "--head", committed.slice(0, 7)], { base: "main", head: committed.slice(0, 7), expect: [], full: false }],
+      [
+        ["--base", "main", "--head", committed, "--full"],
+        { base: "main", head: committed, expect: [], full: true },
+      ],
+      [
+        ["--base", "main", "--head", "HEAD"],
+        { base: "main", head: "HEAD", expect: [], full: false },
+      ],
+      [
+        ["--base", "main", "--head", committed.slice(0, 7)],
+        { base: "main", head: committed.slice(0, 7), expect: [], full: false },
+      ],
       [["--base", "origin/nope"], { base: "origin/nope", expect: [], full: false }],
       [["--base=--all"], { base: "--all", expect: [], full: false }],
       [["--base", "main@{0}", "--full"], { base: "main@{0}", expect: [], full: true }],
@@ -243,7 +318,10 @@ void test("reports scope like Python scope_cmd on real repositories", () => {
     assert.deepEqual(actual, expected);
     const plain = join(box.dir, "plain");
     mkdirSync(plain);
-    const outside = reviewGit(spawnExec, { cwd: plain, env: { ...box.env, GIT_CEILING_DIRECTORIES: box.dir } });
+    const outside = reviewGit(spawnExec, {
+      cwd: plain,
+      env: { ...box.env, GIT_CEILING_DIRECTORIES: box.dir },
+    });
     assert.deepEqual(scope(outside, { base: "main", expect: [], full: false }), {
       code: 1,
       lines: ["error: not a git repository", "action: run scope inside the target repo"],

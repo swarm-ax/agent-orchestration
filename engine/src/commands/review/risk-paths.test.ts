@@ -10,15 +10,13 @@ import {
   UnclassifiedDiff,
   autoPath,
   classifyHighRisk,
-  parseHighRiskRules,
+  highRiskRules,
   parseRawDiff,
   riskPathMatcher,
-  splitPolicyItems,
 } from "./entry.ts";
 import type { HighRiskInput } from "./entry.ts";
 
 const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
-const EX = "(example: High risk: db/migrations/**; source:<path>; class:<phrase>)";
 
 function policyInput(repo: string): HighRiskInput {
   const read = (file: PolicyFile) => {
@@ -29,11 +27,9 @@ function policyInput(repo: string): HighRiskInput {
     }
   };
   const fields = loadPolicy(repo, read).fields;
-  const parsed = parseHighRiskRules(fields.get("High risk") ?? "");
-  assert.deepEqual(parsed.errors, [], repo);
   const options = JSON.parse(fields.get("Review-options") ?? "{}") as Record<string, unknown>;
   const exclude = options.auto_activating_exclude as string[] | undefined;
-  return { rules: parsed.rules, autoActivatingExclude: exclude };
+  return { rules: highRiskRules(fields.get("High risk") ?? ""), autoActivatingExclude: exclude };
 }
 
 const paths = [
@@ -61,16 +57,19 @@ const paths = [
   "README.md",
   "engine/src/main.ts",
 ];
-const workflows = [".github/workflows/ci.yml", ".github/workflows/README.md"];
-const auto = [".agents/orchestration.md", "hooks/react", "hooks/x.js", ".claude/settings.json"];
+const ci = ".github/workflows/ci.yml";
+const workflowDoc = ".github/workflows/README.md";
+const parser = "skills/agent-orchestration/scripts/orch_policy_parser.py";
+const policy = ".agents/orchestration.md";
+const settings = ".claude/settings.json";
 const autoTail = [".codex/config.toml", "release/notes"];
 
 // Recorded from Python risk_path_matcher over orch._load_repo_policy of each repository.
 const golden: readonly { repo: string; file: string[]; subtree: string[] }[] = [
   {
     repo: ".",
-    file: [...workflows, "tools/pinned-rules.json", paths[4]],
-    subtree: [...workflows, ".github", "tools/pinned-rules.json", paths[4], "skills"],
+    file: [ci, workflowDoc, "tools/pinned-rules.json", parser],
+    subtree: [ci, workflowDoc, ".github", "tools/pinned-rules.json", parser, "skills"],
   },
   {
     repo: "tests/fixtures/happy-path-inputs/policy-globs",
@@ -79,15 +78,15 @@ const golden: readonly { repo: string; file: string[]; subtree: string[] }[] = [
   },
   {
     repo: "tests/fixtures/behaviour/inputs/hooks",
-    file: [workflows[0], auto[0], "hooks/react/x.js", ...auto.slice(1), ...autoTail],
-    subtree: [workflows[0], ".github", auto[0], "hooks/react/x.js", ...auto.slice(1, 3), "hooks"]
-      .concat(auto.slice(3))
+    file: [ci, policy, "hooks/react/x.js", "hooks/react", "hooks/x.js", settings, ...autoTail],
+    subtree: [ci, ".github", policy, "hooks/react/x.js", "hooks/react", "hooks/x.js", "hooks"]
+      .concat(settings)
       .concat(autoTail),
   },
   {
     repo: "tests/fixtures/behaviour/inputs/retro-automatic-risk",
-    file: [workflows[0], ...auto, ...autoTail],
-    subtree: [workflows[0], ".github", auto[0], "hooks/x.js", "hooks", auto[3], ...autoTail],
+    file: [ci, policy, "hooks/react", "hooks/x.js", settings, ...autoTail],
+    subtree: [ci, ".github", policy, "hooks/x.js", "hooks", settings, ...autoTail],
   },
 ];
 
@@ -171,9 +170,9 @@ void test("excludes only auto-activating paths and only whole subtrees for gitli
       [true, true],
     ],
   );
-  const deep = riskPathMatcher(
-    parseHighRiskRules("vendor/lib/**; deep/a/b/c.txt; x/**/y.md; source:sub/mod/file.py"),
-  );
+  const deep = riskPathMatcher({
+    rules: highRiskRules("vendor/lib/**; deep/a/b/c.txt; x/**/y.md; source:sub/mod/file.py"),
+  });
   assert.ok(deep);
   const tree = ["vendor", "vendor/lib", "deep", "deep/a", "deep/a/b", "x", "x/q", "sub", "sub/mod"];
   for (const path of tree) assert.deepEqual([deep(path), deep(path, true)], [false, true], path);
@@ -200,43 +199,32 @@ void test("decides which paths auto-activate like Python auto_path", () => {
   for (const [path, auto] of expected) assert.equal(autoPath(path), auto, JSON.stringify(path));
 });
 
-void test("parses High risk items like Python _parse_high_risk_field", () => {
-  const repo = parseHighRiskRules(
-    "x/**; class:release publishing; source:./a.py; src/[a;b]/**; `a;b`; (a;b)",
-  );
-  assert.deepEqual(repo, {
-    rules: [
-      { kind: "glob", value: "x/**" },
-      { kind: "class", value: "release publishing" },
-      { kind: "source", value: "./a.py" },
-      { kind: "glob", value: "src/[a;b]/**" },
-      { kind: "glob", value: "`a;b`" },
-      { kind: "glob", value: "(a;b)" },
+void test("reads High risk rules like Python _normalize_policy_for_matcher", () => {
+  const glob = (value: string) => ({ kind: "glob", value }) as const;
+  const cases: readonly (readonly [string, readonly unknown[]])[] = [
+    [
+      "x/**; class:release publishing; source:./a.py",
+      [
+        glob("x/**"),
+        { kind: "class", value: "release publishing" },
+        { kind: "source", value: "./a.py" },
+      ],
     ],
-    errors: [],
-  });
-  assert.deepEqual(splitPolicyItems("  ; ;x;"), ["x"]);
-  const errors: readonly (readonly [string, string])[] = [
-    ["a/{b,c}", "brace expansion unsupported in 'a/{b,c}'; list each glob with ';'"],
-    ["/abs/**", "glob must be repo-relative: '/abs/**'"],
-    ["a/../b", "glob must not contain '..': 'a/../b'"],
-    ["a/***", "invalid glob '***' in 'a/***'"],
-    ["x:y", "unknown prefix in 'x:y'"],
-    ["a[b", "invalid character class in glob 'a[b'"],
-    ["[]", "invalid character class in glob '[]'"],
-    ["source: x y", "invalid repo-relative path 'x y' in source:"],
-    ["source:", "source: takes a plain repo-relative path: 'source:'"],
-    ["class:", "empty phrase after 'class:'"],
-    ["free text here", "free-text format is not supported"],
-    ["a, b", "free-text format is not supported"],
-    ["[x](y)", "free-text format is not supported"],
+    ["  ; ;x;", [glob("x")]],
+    [
+      "class:  auto-activating ; source: sub/f.py ;db/**",
+      [
+        { kind: "class", value: "auto-activating" },
+        { kind: "source", value: "sub/f.py" },
+        glob("db/**"),
+      ],
+    ],
+    ["src/[a;b]/**", [glob("src/[a"), glob("b]/**")]],
+    ["class:", [{ kind: "class", value: "" }]],
+    ["a\u00a0;\u2003b", [glob("a"), glob("b")]],
+    ["CLASS:x; Source:y", [glob("CLASS:x"), glob("Source:y")]],
   ];
-  for (const [value, message] of errors)
-    assert.deepEqual(parseHighRiskRules(value), { rules: [], errors: [`High risk: ${message} ${EX}`] });
-  assert.deepEqual(parseHighRiskRules("ok/**; free text"), {
-    rules: [],
-    errors: [`High risk: free-text format is not supported ${EX}`],
-  });
+  for (const [value, rules] of cases) assert.deepEqual(highRiskRules(value), rules, value);
 });
 
 void test("reads git diff --raw -z records and marks gitlinks", () => {
