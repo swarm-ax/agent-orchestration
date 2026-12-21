@@ -272,7 +272,7 @@ def accept_verdict(core, cycle, row, options):
     if cycle.facts.fix_origin and not nonblocking:
         row["cap_decision"] = "close-and-redesign"
     carb = core._sibling_module("orch_review_carb")
-    if cycle.facts.fix_origin and not carb.is_degraded():
+    if cycle.facts.fix_origin:
         hard_blocking = 0 if nonblocking else 1
         effective_clean = nonblocking and row.get("cap_decision") != "close-and-redesign"
         decision = carb.evaluate_carb_decision({
@@ -303,6 +303,8 @@ def reconcile_adjudicated_verdict(core, command_args, repo_dir, assets, options,
     current = policy(core, command_args, repo_dir, assets, options, target=getattr(command_args, "_review_target", None))
     if _nonblocking_correction_only(core, row, current):
         row["cap_decision"] = "land"
+        if "carb_state" in row or row.get("cap_cycle"):
+            row["carb_state"] = "landed_review"
 
 
 def revalidate(core, args, root, repo, path, assets, options):

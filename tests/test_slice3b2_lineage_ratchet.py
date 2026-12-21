@@ -112,7 +112,13 @@ class LineageRatchetTests(unittest.TestCase):
                 self.assertTrue(lineage.is_degraded())
                 self.assertEqual(
                     lineage.evaluate_lineage_guard(3, 1500, 1500),
-                    {"allow": True, "degraded": True},
+                    {
+                        "allow": False,
+                        "reason": "lineage-split-required",
+                        "depth": 3,
+                        "effective_loc": 1500,
+                        "parent_loc": 1500,
+                    },
                 )
 
     def test_collapse_certified_blobs(self):
@@ -187,6 +193,13 @@ class LineageRatchetTests(unittest.TestCase):
         )
         self.assertEqual((cert, uncert), ([], ["pkg/target.py"]))
 
+    def test_collapse_fails_closed_when_ls_tree_raises(self):
+        target_sha = _git(self.repo, "rev-parse", f"{self.base}:pkg/target.py")
+        prior = {"pkg/target.py": {"blob_sha": target_sha, "deps_fingerprint": "y"}}
+        with patch.object(lineage, "_head_blob_map", side_effect=ValueError("git command failed: timeout")):
+            cert, uncert = lineage.collapse_certified_blobs(self.repo, self.base, ["pkg/target.py"], prior)
+        self.assertEqual((cert, uncert), ([], ["pkg/target.py"]))
+
     def test_scope_ratchet_in_projected(self):
         base_row = {"finding_classes": {"other": 2, "security": 1}, "lineage_depth": 0}
         self.assertEqual(audit.projected(base_row, {}), {"other": 2, "security": 1})
@@ -198,10 +211,68 @@ class LineageRatchetTests(unittest.TestCase):
             {"other": 2, "security": 1, "hang": 1},
         )
         with patch.dict(os.environ, {"AO_ENGINE": "python"}, clear=False):
-            self.assertEqual(audit.projected(v2_row, {}), {"other": 2, "security": 1, "hang": 1})
+            self.assertEqual(audit.projected(v2_row, {}), {"follow-up": 2, "security": 1, "hang": 1})
 
         bool_row = {"finding_classes": {"other": 1}, "lineage_depth": True}
         self.assertEqual(audit.projected(bool_row, {}), {"other": 1})
+
+
+    def test_deps_fingerprint_invalidates_on_subdir_edit(self):
+        head_sub = self._commit("pkg/sub/helper.py", "H = 1\n", "add subdir file")
+        target_sha = _git(self.repo, "rev-parse", f"{head_sub}:pkg/target.py")
+        fp_before = lineage.compute_deps_fingerprint(self.repo, head_sub, "pkg/target.py", base=head_sub)
+        prior = {"pkg/target.py": {"blob_sha": target_sha, "deps_fingerprint": fp_before}}
+
+        cert_before, uncert_before = lineage.collapse_certified_blobs(
+            self.repo, head_sub, ["pkg/target.py"], prior, base=head_sub
+        )
+        self.assertEqual((cert_before, uncert_before), (["pkg/target.py"], []))
+
+        head_sub2 = self._commit("pkg/sub/helper.py", "H = 2\n", "edit subdir file")
+        fp_after = lineage.compute_deps_fingerprint(self.repo, head_sub2, "pkg/target.py", base=head_sub)
+        self.assertNotEqual(fp_before, fp_after)
+
+        cert_after, uncert_after = lineage.collapse_certified_blobs(
+            self.repo, head_sub2, ["pkg/target.py"], prior, base=head_sub
+        )
+        self.assertEqual((cert_after, uncert_after), ([], ["pkg/target.py"]))
+
+    def test_deps_fingerprint_matches_typescript_parity(self):
+        import json
+        import shutil
+
+        head_sub = self._commit("pkg/sub/helper.py", "H = 1\n", "add subdir for parity")
+        fp_py_no_base = lineage.compute_deps_fingerprint(self.repo, head_sub, "pkg/target.py")
+        fp_py_with_base = lineage.compute_deps_fingerprint(self.repo, head_sub, "pkg/target.py", base=self.base)
+
+        if not shutil.which("node"):
+            self.skipTest("node not installed")
+        entries = _git(self.repo, "ls-tree", f"{head_sub}:pkg").splitlines()
+        siblings = {}
+        for line in entries:
+            meta, name = line.split("\t", 1)
+            _, obj_type, oid = meta.split(" ")
+            if obj_type in ("blob", "tree") and name != "target.py":
+                siblings[name] = oid
+        base_tree = _git(self.repo, "rev-parse", f"{self.base}:pkg")
+        ts_path = Path(__file__).resolve().parent.parent / "engine" / "src" / "state-store" / "lineage-pack.ts"
+        script = (
+            f'import {{ computeDepsFingerprint }} from {json.dumps(str(ts_path))};'
+            f'const s = {json.dumps(siblings)};'
+            'console.log(JSON.stringify(['
+            'computeDepsFingerprint("pkg/target.py", s),'
+            f'computeDepsFingerprint("pkg/target.py", s, {json.dumps(base_tree)})'
+            ']));'
+        )
+        proc = subprocess.run(
+            ["node", "--experimental-strip-types", "-e", script],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        fp_ts_no_base, fp_ts_with_base = json.loads(proc.stdout)
+        self.assertEqual(fp_py_no_base, fp_ts_no_base)
+        self.assertEqual(fp_py_with_base, fp_ts_with_base)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import math
 import os
 import subprocess
 
-DEFAULT_HYGIENE_PATHS = ("changes/", "tests/fixtures/perf/")
+DEFAULT_HYGIENE_PATHS = ()
 SURGICAL_MAX_HARD_BLOCKING = 2
 SURGICAL_MAX_PROD_LOC = 150
 DIVERGENCE_ROUND_LIMIT = 2
@@ -41,7 +41,7 @@ REVIEW_BUDGET_TRANSITIONS = {
         "ci_hygiene_delta": "final_pending", "converging_findings": None,
         "diverging_findings": "redesign_required", "cap_convergent": None,
         "cap_divergent": "redesign_required", "bind_surgical": None,
-        "surgical_clean": None, "surgical_hard_fail": "redesign_required",
+        "surgical_clean": "landed_review", "surgical_hard_fail": "redesign_required",
         "post_land_ci_delta": None, "lineage_v3_monolith": "redesign_required",
     },
     "landed_review": {
@@ -131,13 +131,30 @@ def _normalize_policy_for_matcher(policy):
     return normalized
 
 
+def _require_safe_ref(ref, name):
+    if (
+        not isinstance(ref, str)
+        or not ref
+        or ref.startswith("-")
+        or ".." in ref
+        or any(ord(ch) < 32 or ch == "\x7f" or ch.isspace() for ch in ref)
+    ):
+        raise ValueError(f"invalid {name} ref")
+    return ref
+
+
 def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None):
     """Return True iff every changed file is in hygiene_paths and none is High risk."""
-    if is_degraded() or not root or not base or not head:
+    if not root or not base or not head:
+        return False
+    try:
+        base_ref = _require_safe_ref(base, "base")
+        head_ref = _require_safe_ref(head, "head")
+    except ValueError:
         return False
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", f"{base}..{head}"],
+            ["git", "-C", str(root), "--no-replace-objects", "diff", "--name-only", "--no-renames", "-z", base_ref, head_ref, "--"],
             capture_output=True, text=False, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
@@ -159,15 +176,15 @@ def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None)
     if not hygiene_paths:
         return False
 
-    risk_patterns = _extract_high_risk_patterns(policy, high_risk_patterns)
     risk_matcher = None
     if high_risk_patterns is None and core is not None:
         matcher_policy = _normalize_policy_for_matcher(policy)
         raw_rules = matcher_policy.get("High risk")
         if isinstance(raw_rules, (list, tuple)) and any(
-            isinstance(item, dict) and item.get("kind") == "class" for item in raw_rules
+            isinstance(item, dict) and item.get("kind") in ("class", "source", "glob") for item in raw_rules
         ):
             risk_matcher = core._sibling_module("orch_risk_paths").risk_path_matcher(core, matcher_policy)
+    risk_patterns = _extract_high_risk_patterns(policy, high_risk_patterns) if risk_matcher is None else []
 
     for path in files:
         if any(_matches_pattern(core, path, pat) for pat in risk_patterns):
@@ -230,7 +247,8 @@ def _evaluate_clean(inp):
 
 def _evaluate_surgical_bound_findings(inp):
     if inp["hardBlocking"] == 0 and not inp.get("designGap") and inp.get("structuralRegression") is not True:
-        return _decide(inp["state"], "surgical_clean", "final-pending", 1, False,
+        action = "land" if inp["state"] == "final_pending" else "final-pending"
+        return _decide(inp["state"], "surgical_clean", action, 1, False,
                        "Surgical fix has zero hard blockers (follow-up/accepted-risk tolerated).")
     return _decide(inp["state"], "surgical_hard_fail", "redesign-required", 1, False,
                    "Surgical fix failed with hard blockers or structural gap.")
@@ -258,10 +276,7 @@ def _evaluate_step(inp):
                        "Lineage v3 monolith requires redesign and decomposition.")
     if inp["verdict"] == "clean":
         return _evaluate_clean(inp)
-    if state == "surgical_bound" or (
-        state == "final_pending"
-        and (inp["hardBlocking"] > 0 or inp.get("designGap") or inp.get("structuralRegression") is True)
-    ):
+    if state in ("surgical_bound", "final_pending"):
         return _evaluate_surgical_bound_findings(inp)
 
     streak = inp["consecutiveDivergingRounds"] + 1 if inp["newBlocking"] >= inp["resolvedBlocking"] else 0
@@ -288,8 +303,6 @@ def _evaluate_step(inp):
 
 def evaluate_carb_decision(convergence_input):
     """Evaluate CARB convergence, chaining surgical_clean -> final_pending -> landed_review in one call."""
-    if is_degraded():
-        return None
     decision = _evaluate_step(convergence_input)
     if (convergence_input.get("state") == "surgical_bound"
             and not decision.get("transitionError")

@@ -153,6 +153,9 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
             ("tests/test_engine_workflow.py", "src/config.ts"),
+            ("tests/test_slice3b2_lineage_ratchet.py", "src"),
+            ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store"),
+            ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store/lineage-pack.ts"),
         }
         missing = set()
         for path in unit_shards.git_paths(ROOT, "ls-files", "--cached", "--others", "--exclude-standard",

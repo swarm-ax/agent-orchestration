@@ -88,7 +88,7 @@ const EXPECTED_MATRIX: Record<ReviewBudgetState, Record<ReviewEvent, ReviewBudge
     cap_convergent: null,
     cap_divergent: "redesign_required",
     bind_surgical: null,
-    surgical_clean: null,
+    surgical_clean: "landed_review",
     surgical_hard_fail: "redesign_required",
     post_land_ci_delta: null,
     lineage_v3_monolith: "redesign_required",
@@ -468,4 +468,22 @@ void test("final_pending with blocking findings emits surgical_hard_fail (P2-1)"
     assert.equal(decision.nextState, "redesign_required");
     assert.equal(decision.transitionError, undefined);
   }
+});
+
+void test("final_pending with zero hard blockers lands via surgical_clean (P3-2)", () => {
+  const decision = evaluateConvergence(
+    baseInput({
+      state: "final_pending",
+      round: 3,
+      maxRounds: 3,
+      verdict: "findings",
+      hardBlocking: 0,
+      followUpOrAccepted: 2,
+    }),
+  );
+  assert.equal(decision.event, "surgical_clean");
+  assert.equal(decision.action, "land");
+  assert.equal(decision.nextState, "landed_review");
+  assert.equal(decision.charge, 1);
+  assert.equal(decision.transitionError, undefined);
 });

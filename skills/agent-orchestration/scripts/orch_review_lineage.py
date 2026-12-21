@@ -156,7 +156,7 @@ def compute_deps_fingerprint(root, head: str, file_path: str, *, base: str | Non
     siblings = [
         [name, blob_sha]
         for obj_type, blob_sha, name in _parse_ls_tree_z(proc.stdout)
-        if obj_type == "blob" and name != target_name
+        if obj_type in ("blob", "tree") and name != target_name
     ]
     siblings.sort(key=lambda pair: (pair[0].encode("utf-16-be", "surrogatepass"), pair[1]))
 
@@ -213,9 +213,7 @@ def evaluate_lineage_guard(
     monolith_ratio: float = MONOLITH_RATIO,
     min_blocked_depth: int = MIN_BLOCKED_DEPTH,
 ) -> dict:
-    """Evaluate the v3+ unsplit monolith lineage guard, degrading open under AO_NO_DAEMON/AO_ENGINE=python."""
-    if is_degraded():
-        return {"allow": True, "degraded": True}
+    """Evaluate the v3+ unsplit monolith lineage guard."""
     depth_val = _require_non_negative_int(depth, "depth")
     loc_val = _require_non_negative_int(effective_loc, "effective_loc")
     mono_loc = _require_non_negative_int(monolith_loc, "monolith_loc")
@@ -235,17 +233,42 @@ def evaluate_lineage_guard(
     return {"allow": True}
 
 
-def _head_blob_sha(root, head_ref: str, file_path: str) -> str | None:
-    proc = _run_git(root, ["--literal-pathspecs", "ls-tree", "-z", head_ref, "--", file_path])
+def _head_blob_map(root, head_ref: str) -> dict[str, str] | None:
+    proc = _run_git(root, ["ls-tree", "-r", "-z", head_ref])
     if proc.returncode != 0:
         return None
-    for obj_type, blob_sha, name in _parse_ls_tree_z(proc.stdout):
-        if obj_type == "blob" and name == file_path:
-            check = _run_git(root, ["cat-file", "-t", blob_sha])
-            if check.returncode == 0 and check.stdout.decode("ascii", "ignore").strip() == "blob":
-                return blob_sha
-            return None
-    return None
+    try:
+        return {
+            name: blob_sha
+            for obj_type, blob_sha, name in _parse_ls_tree_z(proc.stdout)
+            if obj_type == "blob"
+        }
+    except ValueError:
+        return None
+
+
+def _verify_blob_oids(root, oids: set[str]) -> set[str]:
+    if not oids:
+        return set()
+    query = ("\n".join(sorted(oids)) + "\n").encode("ascii", "ignore")
+    try:
+        proc = subprocess.run(
+            ["git", "--no-replace-objects", "cat-file", "--batch-check"],
+            cwd=root,
+            input=query,
+            capture_output=True,
+            timeout=_GIT_TIMEOUT_S,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if proc.returncode != 0:
+        return set()
+    verified: set[str] = set()
+    for line in proc.stdout.decode("ascii", "ignore").splitlines():
+        parts = line.split(" ")
+        if len(parts) >= 2 and parts[1] == "blob":
+            verified.add(parts[0])
+    return verified
 
 
 def collapse_certified_blobs(
@@ -273,11 +296,17 @@ def collapse_certified_blobs(
     if not pinned_head:
         return [], path_list
 
-    certified: list[str] = []
-    uncertified: list[str] = []
+    try:
+        blob_map = _head_blob_map(root, pinned_head)
+    except ValueError:
+        return [], path_list
+    if blob_map is None:
+        return [], path_list
+
+    candidates: list[tuple[str, Mapping, str]] = []
+    candidate_oids: set[str] = set()
     for path in path_list:
         if not isinstance(path, str) or not _is_safe_relative_path(path):
-            uncertified.append(path)
             continue
         prior = prior_blobs.get(path)
         if (
@@ -287,15 +316,31 @@ def collapse_certified_blobs(
             or not isinstance(prior.get("deps_fingerprint"), str)
             or not prior["deps_fingerprint"]
         ):
-            uncertified.append(path)
+            continue
+        current_sha = blob_map.get(path)
+        if current_sha == prior["blob_sha"]:
+            candidates.append((path, prior, current_sha))
+            candidate_oids.add(current_sha)
+
+    try:
+        verified_oids = _verify_blob_oids(root, candidate_oids)
+    except ValueError:
+        return [], path_list
+    certified_set: set[str] = set()
+    for path, prior, current_sha in candidates:
+        if current_sha not in verified_oids:
             continue
         try:
-            current_sha = _head_blob_sha(root, pinned_head, path)
             current_fp = compute_deps_fingerprint(root, pinned_head, path, base=base)
         except ValueError:
-            uncertified.append(path)
             continue
-        if current_sha == prior["blob_sha"] and current_fp == prior["deps_fingerprint"]:
+        if current_fp == prior["deps_fingerprint"]:
+            certified_set.add(path)
+
+    certified: list[str] = []
+    uncertified: list[str] = []
+    for path in path_list:
+        if isinstance(path, str) and path in certified_set:
             certified.append(path)
         else:
             uncertified.append(path)

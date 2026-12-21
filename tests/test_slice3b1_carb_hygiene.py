@@ -66,9 +66,12 @@ class HygieneDeltaTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.root), "commit", "-m", f"add {rel_path}"], check=True, capture_output=True)
         return _git(self.root, "rev-parse", "HEAD")
 
-    def test_accepts_changes_md_under_default_hygiene_paths(self):
+    def test_default_hygiene_paths_is_empty_and_opt_in(self):
         head = self._commit("changes/foo.md", "bump: patch\n")
-        self.assertTrue(CARB.is_hygiene_delta(orch, self.root, self.base, head, {}))
+        self.assertEqual(CARB.DEFAULT_HYGIENE_PATHS, ())
+        self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, {}))
+        policy = {"Review-options": {"hygiene_paths": ["changes/"]}}
+        self.assertTrue(CARB.is_hygiene_delta(orch, self.root, self.base, head, policy))
 
     def test_accepts_custom_hygiene_paths(self):
         head = self._commit("docs/notes/changelog.txt", "note\n")
@@ -102,14 +105,43 @@ class HygieneDeltaTests(unittest.TestCase):
     def test_rejects_mixed_hygiene_and_prod_files(self):
         self._commit("changes/foo.md", "bump: patch\n")
         head = self._commit("src/app.py", "print('hi')\n")
-        self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, {}))
+        policy = {"Review-options": {"hygiene_paths": ["changes/"]}}
+        self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, policy))
 
-    def test_rejects_when_degraded(self):
+    def test_remains_active_when_degraded(self):
         head = self._commit("changes/foo.md", "bump: patch\n")
+        policy = {"Review-options": {"hygiene_paths": ["changes/"]}}
         for env in ({"AO_NO_DAEMON": "1"}, {"AO_ENGINE": "python"}):
             with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=False):
                 self.assertTrue(CARB.is_degraded())
-                self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, {}))
+                self.assertTrue(CARB.is_hygiene_delta(orch, self.root, self.base, head, policy))
+
+    def test_rejects_source_high_risk_directive_even_when_in_hygiene_paths(self):
+        head = self._commit("changes/foo.md", "bump: patch\n")
+        for high_risk in (
+            "source:changes/foo.md",
+            [{"kind": "source", "value": "changes/foo.md"}],
+        ):
+            with self.subTest(high_risk=high_risk):
+                policy = {"High risk": high_risk, "Review-options": {"hygiene_paths": ["changes/"]}}
+                self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, policy))
+
+    def test_rejects_unsafe_refs(self):
+        head = self._commit("changes/foo.md", "bump: patch\n")
+        policy = {"Review-options": {"hygiene_paths": ["changes/"]}}
+        for bad in ("--option", f"{self.base}..{head}", "bad ref", "bad\nref", "bad\x00ref"):
+            with self.subTest(bad=bad):
+                self.assertFalse(CARB.is_hygiene_delta(orch, self.root, bad, head, policy))
+                self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, bad, policy))
+
+    def test_policy_schema_validates_hygiene_paths(self):
+        validator = orch._PROCESS_MAPS["Review-options"]["hygiene_paths"]
+        self.assertTrue(validator(["changes/", "docs/notes/**"]))
+        self.assertTrue(validator([]))
+        self.assertFalse(validator("changes/"))
+        self.assertFalse(validator(["./changes/"]))
+        self.assertFalse(validator(["source:changes/foo.md"]))
+        self.assertFalse(validator(["../outside"]))
 
     def test_rejects_rename_from_high_risk_path(self):
         base = self._commit(".github/workflows/ci.yml", "name: ci\n")
@@ -193,10 +225,21 @@ class CarbDecisionTests(unittest.TestCase):
         self.assertEqual(decision["transitionError"], "illegal-transition")
         self.assertEqual(decision["nextState"], "redesign_required")
 
-    def test_degraded_returns_none(self):
+    def test_degraded_keeps_pure_evaluator_active(self):
         for env in ({"AO_NO_DAEMON": "1"}, {"AO_ENGINE": "python"}):
             with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=False):
-                self.assertIsNone(CARB.evaluate_carb_decision(_base_input()))
+                decision = CARB.evaluate_carb_decision(_base_input())
+                self.assertIsNotNone(decision)
+                self.assertEqual(decision["action"], "continue")
+
+    def test_final_pending_nonblocking_findings_lands(self):
+        decision = CARB.evaluate_carb_decision(
+            _base_input(state="final_pending", verdict="findings", hardBlocking=0, followUpOrAccepted=2)
+        )
+        self.assertEqual(decision["event"], "surgical_clean")
+        self.assertEqual(decision["action"], "land")
+        self.assertEqual(decision["nextState"], "landed_review")
+        self.assertNotIn("transitionError", decision)
 
     def test_threshold_validation_matches_typescript(self):
         with self.assertRaises(ValueError):
@@ -251,6 +294,20 @@ class AcceptVerdictCarbIntegrationTests(unittest.TestCase):
         CORRECTION.accept_verdict(orch, cycle, row, options)
         self.assertEqual(row["cap_decision"], "close-and-redesign")
         self.assertEqual(row["carb_state"], "redesign_required")
+
+    def test_reconcile_adjudicated_verdict_updates_carb_state(self):
+        row = {
+            "cap_cycle": "cyc-1",
+            "cap_decision": "close-and-redesign",
+            "carb_state": "redesign_required",
+            "result": "findings",
+            "finding_classes": {"follow-up": 1},
+        }
+        options = {"after_cap_nonblocking": ["follow-up"]}
+        with mock.patch.object(CORRECTION, "policy", return_value=options):
+            CORRECTION.reconcile_adjudicated_verdict(orch, mock.Mock(), ".", None, options, row, None)
+        self.assertEqual(row["cap_decision"], "land")
+        self.assertEqual(row["carb_state"], "landed_review")
 
 
 if __name__ == "__main__":
