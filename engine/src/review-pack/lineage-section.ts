@@ -1,6 +1,7 @@
 // Read-only PR lineage for review-pack: Git metrics, state-store inference, guard and budget event.
 // Every failure degrades to an `unavailable` section; the pack's exit code never depends on it.
 import { Buffer } from "node:buffer";
+import { statSync } from "node:fs";
 import process from "node:process";
 
 import { runGit, spawnExec } from "../core/entry.ts";
@@ -205,6 +206,8 @@ export function readLineage(
       "rename the path to valid UTF-8 or review without lineage",
     );
   try {
+    if (statSync(request.stateDb, { throwIfNoEntry: false })?.isFile() === false)
+      return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
     return infer(request, request.stateDb, metrics);
   } catch (error) {
     return unavailable(
