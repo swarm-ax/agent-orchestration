@@ -47,12 +47,16 @@ export async function runSupervisorCli(argv: readonly string[]): Promise<number>
   }
   const options: SuperviseOptions = {};
   if (grace !== undefined) options.graceMs = Number(grace);
-  const supervised = superviseCommand(command, argv.slice(separator + 2), options);
+  // Handlers go in before spawn: `process.on` installs the OS handler synchronously and Node runs
+  // it later from the event loop, so a signal sent once the child exists is always forwarded
+  // instead of killing this process with the default action and orphaning the group.
+  let supervised: ReturnType<typeof superviseCommand> | undefined;
   const handlers = FORWARDED_SIGNALS.map((signal) => {
-    const handler = () => supervised.cancel(signal);
+    const handler = () => supervised?.cancel(signal);
     process.on(signal, handler);
     return () => process.off(signal, handler);
   });
+  supervised = superviseCommand(command, argv.slice(separator + 2), options);
   const result = await supervised.done;
   for (const remove of handlers) remove();
   if (result.error !== null) process.stderr.write(`supervise: ${result.error}\n`);
