@@ -1,7 +1,14 @@
 // Repository policy discovery and structural parsing, matching _locate_repo_policy and
 // _parse_policy_bullets in skills/agent-orchestration/scripts/orch_policy_parser.py.
-// Typed field grammars plug in through `FieldCheck`; I/O is injected.
+// I/O is injected. Typed field grammars plug in through `FieldCheck`; none are ported yet:
+// _typed_process_field, High risk items, Retro lanes rules, Models, Known failures,
+// Skill-version semver, glob_errors, Retro.cap_exempt_severity and --check link verification.
+// Python _report_policy_result reports glob_errors and Retro.cap_exempt_severity before the
+// Publish-mode, Skill-version and Retro repairs, so a policyDecision built on a FieldCheck
+// matches Python only once the slice porting those two checks extends it. Without a
+// FieldCheck, policyDecision never reports a found policy as valid.
 import { pythonRegex } from "../parity/regex.ts";
+import { agentsSection, isKeyedBullet, policyText, pyRepr } from "./policy-text.ts";
 import { splitLines, strip } from "./yaml.ts";
 
 export const POLICY_KEYS: readonly string[] = (
@@ -27,6 +34,8 @@ export interface Policy {
   warnings: string[];
   errors: string[];
   invalidFields: Set<string>;
+  /** True when a FieldCheck ran, or when no policy was found. */
+  typed: boolean;
 }
 
 const re = (source: string) => pythonRegex(source, "i");
@@ -44,81 +53,26 @@ const gateDeclaration = re(
 );
 const retroLanes = re(String.raw`^\s*[*_` + "`]*Retro lanes[*_`]*" + String.raw`\s*:`);
 const retroSettings = re(
-  String.raw`^\s*\ufeff?\s*(?:[-*+|]\s*)?[*_` + "`]*Retro[*_`]*" + String.raw`\s*[:|]`,
+  String.raw`^\s*(?:\ufeff\s*)?(?:[-*+|]\s*)?[*_` + "`]*Retro[*_`]*" + String.raw`\s*[:|]`,
 );
 const capMention = re(String.raw`\bcap_exempt_severity\b`);
 const malformedRetro = re(
-  String.raw`^\s*\ufeff?\s*(?:(?:[-*+|>•]|\d+[.)])\s*)?[*_` +
+  String.raw`^\s*(?:\ufeff\s*)?(?:(?:[-*+|>•]|\d+[.)])\s*)?[*_` +
     "`]*Retros?[*_`]*" +
     String.raw`\s*(?:[:={|]|$)`,
 );
 const highRisk = re(String.raw`^\s*[*_` + "`]*High risk[*_`]*" + String.raw`\s*:`);
-const fenceOpen = pythonRegex(String.raw`^\s{0,3}(` + "`{3,}|~{3,})");
-const fenceClose = pythonRegex(String.raw`^\s{0,3}(` + "`{3,}|~{3,})" + String.raw`\s*$`);
-const orchestrationHeading = re(String.raw`^##\s+Orchestration(?:\s+#*)?\s*$`);
-const sectionEnd = pythonRegex(String.raw`^#{1,2}\s+`);
 const anyHeading = pythonRegex(String.raw`^#{1,6}\s+`);
 const nested = pythonRegex(String.raw`^[ \t]+[-*+]\s+`);
 const plus = pythonRegex(String.raw`^\+\s+`);
 const indented = pythonRegex(String.raw`^[ \t]+\S`);
 const bullet = pythonRegex(String.raw`^[-*]\s+`);
 const field = pythonRegex(String.raw`^[-*]\s+([^:\n]+?):\s*(.*)$`);
-const keyedBullet = pythonRegex(String.raw`^[-*]\s+[^:\n]+?:`);
+// Without a colon the lazy key group would rescan the line for every split of the
+// leading whitespace, so colon-free lines skip the regex (they never match).
+const fieldMatch = (line: string) => (line.includes(":") ? field.exec(line) : null);
 const markerPrefix = pythonRegex(String.raw`^\s*(?:[-*+|]\s*)?`);
-const unprintable = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
 const decode = (bytes: Uint8Array) => new TextDecoder("utf-8").decode(bytes);
-
-/** Python `repr()` of a string. */
-export function pyRepr(text: string): string {
-  const quote = text.includes("'") && !text.includes('"') ? '"' : "'";
-  const named: Record<string, string> = {
-    "\\": "\\\\",
-    "\t": "\\t",
-    "\n": "\\n",
-    "\r": "\\r",
-    [quote]: `\\${quote}`,
-  };
-  let body = "";
-  for (const char of text) {
-    const code = char.codePointAt(0) ?? 0;
-    const width = code < 0x100 ? 2 : code < 0x10000 ? 4 : 8;
-    const prefix = width === 2 ? "\\x" : width === 4 ? "\\u" : "\\U";
-    const escaped = unprintable.test(char) ? prefix + code.toString(16).padStart(width, "0") : char;
-    body += named[char] ?? escaped;
-  }
-  return quote + body + quote;
-}
-
-function fenceAfter(fence: string | undefined, line: string): string | undefined {
-  if (fence === undefined) return fenceOpen.exec(line)?.[1];
-  const close = fenceClose.exec(line)?.[1];
-  return close !== undefined && close[0] === fence[0] && close.length >= fence.length
-    ? undefined
-    : fence;
-}
-
-/** Lines outside fences; an opening fence reads as a blank line. */
-function* policyText(lines: readonly string[]): Generator<string> {
-  let fence: string | undefined;
-  for (const line of lines) {
-    const inside = fence !== undefined;
-    fence = fenceAfter(fence, line);
-    if (!inside) yield fence === undefined ? line : "";
-  }
-}
-
-function agentsSection(lines: readonly string[]): string[] | undefined {
-  let section: string[] | undefined;
-  let fence: string | undefined;
-  for (const line of lines) {
-    const inside = fence !== undefined;
-    fence = fenceAfter(fence, line);
-    if (!inside && fence === undefined && section && sectionEnd.test(line)) return section;
-    if (!inside && fence === undefined && !section && orchestrationHeading.test(line)) section = [];
-    else section?.push(line);
-  }
-  return section;
-}
 
 const stripMarkup = (raw: string): string => {
   let key = strip(raw);
@@ -155,7 +109,7 @@ function reject(state: BulletState, line: string, message: string): void {
 }
 
 function addField(state: BulletState, line: string, full: boolean): void {
-  const match = field.exec(line);
+  const match = fieldMatch(line);
   if (!match)
     return reject(state, line, `malformed policy line (expected '- Key: value'): ${strip(line)}`);
   const raw = stripMarkup(match[1] ?? "");
@@ -221,6 +175,7 @@ export function parsePolicyLines(lines: readonly string[], full = false): Policy
     warnings: [],
     errors: [],
     invalidFields: new Set(),
+    typed: false,
     last: undefined,
     seenBullet: false,
     riskDiagnostics: [],
@@ -262,13 +217,16 @@ export function loadPolicy(
     warnings: [],
     errors: [],
     invalidFields: new Set(),
+    typed: true,
   };
+  const typed = check !== undefined;
   const dot = readLines(read, ".agents/orchestration.md");
   const failed = (source: PolicyFile, error: string): Policy => ({
     ...none,
     found: true,
     source,
     errors: [error],
+    typed,
   });
   if (dot.error !== undefined)
     return failed(".agents/orchestration.md", `cannot read .agents/orchestration.md: ${dot.error}`);
@@ -277,13 +235,14 @@ export function loadPolicy(
   let policy: Policy;
   if (dot.lines) {
     policy = { ...parsePolicyLines(dot.lines, full), source: ".agents/orchestration.md" };
-    if (section?.some((line) => keyedBullet.test(line)) === true) {
+    if (section?.some(isKeyedBullet) === true) {
       policy.warnings.push(
         "both .agents/orchestration.md and AGENTS.md ## Orchestration exist; ignoring AGENTS.md section",
       );
     }
   } else if (agents.error !== undefined) {
-    return failed("AGENTS.md", `cannot read ${repoDir}/AGENTS.md: ${agents.error}`);
+    const label = repoDir === "" || repoDir.endsWith("/") ? repoDir : `${repoDir}/`;
+    return failed("AGENTS.md", `cannot read ${label}AGENTS.md: ${agents.error}`);
   } else if (section) {
     policy = { ...parsePolicyLines(section, full), source: "AGENTS.md" };
   } else {
@@ -294,15 +253,10 @@ export function loadPolicy(
     policy.errors.push(...errors);
     if (errors.length > 0) policy.invalidFields.add(key);
   }
-  return policy;
+  return { ...policy, typed };
 }
 
-/**
- * The final `ok:`, `error:` or `action:` line of `orch.py policy` for this result.
- * `rerun` is the policy check command that the repair actions name.
- */
-export function policyDecision(policy: Policy, rerun: string): { ok: boolean; line: string } {
-  if (!policy.found) return { ok: true, line: "ok: no policy found (defaults apply)" };
+function repairLine(policy: Policy, rerun: string): string | undefined {
   const source = policy.source ?? "AGENTS.md";
   const invalid = policy.invalidFields;
   if (invalid.has("Publish-mode")) {
@@ -312,24 +266,51 @@ export function policyDecision(policy: Policy, rerun: string): { ok: boolean; li
     const fix = duplicate
       ? "remove duplicate Publish-mode entries and keep one"
       : "set Publish-mode to draft+hold, ready+hold, or queue-on-publish";
-    return { ok: false, line: `action: edit ${source}: ${fix}; then run ${rerun}` };
+    return `action: edit ${source}: ${fix}; then run ${rerun}`;
   }
   if (invalid.has("Skill-version")) {
     const edit = policy.fields.has("Skill-version")
       ? "replace the Skill-version declaration with one"
       : "keep one";
-    return {
-      ok: false,
-      line: `action: edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`,
-    };
+    return `action: edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`;
   }
-  if (invalid.has("Retro"))
-    return { ok: false, line: `action: fix the retro policy in ${source} and run ${rerun}` };
+  return invalid.has("Retro")
+    ? `action: fix the retro policy in ${source} and run ${rerun}`
+    : undefined;
+}
+
+export interface PolicyDecision {
+  ok: boolean;
+  /** False when no FieldCheck ran: the line then only says to run the full Python check. */
+  typed: boolean;
+  line: string;
+}
+
+/**
+ * The final `ok:`, `error:` or `action:` line of `orch.py policy` for this result.
+ * `rerun` is the policy check command that the action lines name.
+ */
+export function policyDecision(policy: Policy, rerun: string): PolicyDecision {
+  if (!policy.found) return { ok: true, typed: true, line: "ok: no policy found (defaults apply)" };
+  if (!policy.typed) {
+    const line = `action: typed policy checks are not ported; run ${rerun}`;
+    return { ok: false, typed: false, line };
+  }
+  const repair = repairLine(policy, rerun);
+  if (repair !== undefined) return { ok: false, typed: true, line: repair };
   if (policy.errors.length > 0) {
     const action =
       "proceed with skill defaults for the invalid field(s) and tell the user once (converting is their call; references/repo-policy.md)";
-    return { ok: false, line: `error: ${policy.errors.length} problem(s); action: ${action}` };
+    return {
+      ok: false,
+      typed: true,
+      line: `error: ${policy.errors.length} problem(s); action: ${action}`,
+    };
   }
   const count = policy.fields.size;
-  return { ok: true, line: `ok: policy valid (${count} field${count === 1 ? "" : "s"})` };
+  return {
+    ok: true,
+    typed: true,
+    line: `ok: policy valid (${count} field${count === 1 ? "" : "s"})`,
+  };
 }
