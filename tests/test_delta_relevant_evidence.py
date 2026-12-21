@@ -348,6 +348,14 @@ class DeltaRelevantEvidence(MergeFixture, unittest.TestCase):
             self.record("linear-fix", h2, "--delta-from", h1, "--resolves", "finding")
             self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
 
+        with self.subTest(case="linear-latin1-nbsp-untouched"):
+            self.reset_to(h1, saved_linear)
+            (self.checkout / "index.txt").write_bytes(b"\xa0caf\xe9\n")
+            self.git("add", "index.txt")
+            h2 = self.commit_change(self.base, "linear latin-1 nbsp edit")
+            self.record("linear-nbsp", h2, "--delta-from", h1, "--resolves", "finding")
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
         self.reset_to(h1, saved_linear)
         old, base, merge = self.merge_update(False, old_head=h1)
         self.record("merge-review", merge, "--merge-from", f"{self.base}..{old}", base=base)
@@ -358,11 +366,18 @@ class DeltaRelevantEvidence(MergeFixture, unittest.TestCase):
             (self.checkout / "index.txt").write_bytes(b"  caf\xe9\n")
             self.git("add", "index.txt")
             head = self.commit_change(base, "latin-1 leading spaces after merge")
+            self.assert_rejected_and_recovers(base, merge, head, check_recovery=False)
+
+        with self.subTest(case="post-merge-latin1-nbsp-rejected"):
+            self.reset_to(merge, saved_merged)
+            (self.checkout / "index.txt").write_bytes(b"\xa0caf\xe9\n")
+            self.git("add", "index.txt")
+            head = self.commit_change(base, "latin-1 nbsp after merge")
             self.assert_rejected_and_recovers(base, merge, head)
 
         with self.subTest(case="post-merge-latin1-substantive-fix-passes"):
             self.reset_to(merge, saved_merged)
-            (self.checkout / "index.txt").write_bytes(b"caf\xe9 fixed\n")
+            (self.checkout / "index.txt").write_bytes(b"caf\xe8\n")
             self.git("add", "index.txt")
             head = self.commit_change(base, "latin-1 substantive fix after merge")
             self.record("fix", head, "--delta-from", merge, "--resolves", "finding", base=base)

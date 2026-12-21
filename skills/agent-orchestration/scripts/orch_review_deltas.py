@@ -331,7 +331,7 @@ def _normalized_blob_content(data):
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
-        return b"".join(data.split())
+        text = data.decode("latin-1")
     return "".join(text.split())
 
 
