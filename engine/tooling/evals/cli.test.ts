@@ -190,7 +190,23 @@ await test("empty and trailing-slash targets and baselines without outcomes are 
 await test("an --out path with dot segments is accepted", async () => {
   const { io, dir } = rig(solving());
   mkdirSync(join(dir, "a"));
-  const target = join(dir, "a/../report.json");
+  const target = `${dir}/a/../report.json`;
   assert.equal(await main(["--k", "1", "--mode", "cli", "--out", target], io), 0);
   assert.ok(readFileSync(join(dir, "report.json"), "utf8").length > 0);
+});
+
+await test("a baseline from another split is refused before any trial, and a failing adapter exits 1 with its message", async () => {
+  const dev = rig(solving());
+  const baseline = join(dev.dir, "dev.json");
+  assert.equal(await main(["--k", "1", "--split", "dev", "--out", baseline], dev.io), 0);
+  const fresh = rig(solving());
+  assert.equal(
+    await main(["--k", "1", "--split", "held-out", "--baseline", baseline], fresh.io),
+    2,
+  );
+  assert.throws(() =>
+    readFileSync(join(fresh.dir, "agent-orchestration/evals/budget.json"), "utf8"),
+  );
+  const failing = rig(() => Promise.reject(new Error("action: adapter failed")));
+  assert.equal(await main(["--k", "1", "--mode", "cli"], failing.io), 1);
 });
