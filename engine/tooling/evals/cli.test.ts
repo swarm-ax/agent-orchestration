@@ -106,5 +106,11 @@ await test("a baseline only needs the modes being run and must be well formed", 
   const odd = join(first.dir, "odd.json");
   writeFileSync(odd, JSON.stringify({ modes: { cli: { outcomes: {} } } }));
   assert.equal(await main(["--mode", "cli", "--baseline", odd], rig(solving()).io), 2);
+  for (const passed of [6, -1]) {
+    const impossible = join(first.dir, `impossible${passed}.json`);
+    const outcomes = [{ scenario: "select-standard", passed, trials: 3 }];
+    writeFileSync(impossible, JSON.stringify({ modes: { cli: { outcomes } } }));
+    assert.equal(await main(["--mode", "cli", "--baseline", impossible], rig(solving()).io), 2);
+  }
   assert.equal(await main(["--timeout-ms", "2147483648"], rig(solving()).io), 2);
 });

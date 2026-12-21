@@ -53,7 +53,9 @@ function wellFormed(report: unknown): report is Report {
           record(outcome) &&
           typeof outcome.scenario === "string" &&
           Number.isSafeInteger(outcome.passed) &&
-          Number.isSafeInteger(outcome.trials),
+          Number.isSafeInteger(outcome.trials) &&
+          (outcome.passed as number) >= 0 &&
+          (outcome.passed as number) <= (outcome.trials as number),
       ),
   );
 }
