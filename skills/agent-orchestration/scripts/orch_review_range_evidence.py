@@ -124,7 +124,7 @@ def _unresolved_merge_findings(core, matching, evidence, inherited):
         if not runs or fix.get("delta_from") or core._has_range_diff(fix):
             continue
         earlier = [row for m, row in evidence.verified if m < n]
-        sources = merge._reviewed_merge_sources(core, evidence.repo_dir, (fix["base"], fix["head"]), earlier)
+        sources = merge._reviewed_merge_sources(core, evidence.repo_dir, (fix["base"], fix["head"]), earlier, options=evidence.options)
         resolved.update(run for run in runs if pending[run] in sources)
     return [row for row in inherited if core._runs.key(row.get("run_id")) not in resolved]
 

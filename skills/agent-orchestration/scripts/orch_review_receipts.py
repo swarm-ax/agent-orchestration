@@ -177,7 +177,7 @@ def _validate_resolution_ranges(core, repo_dir, row, resolutions, options, histo
             if merge_review._automatic_merge(core, repo_dir, source, examined):
                 continue
             if merge_sources is None:
-                merge_sources = merge_review._reviewed_merge_sources(core, repo_dir, examined, history)
+                merge_sources = merge_review._reviewed_merge_sources(core, repo_dir, examined, history, options=options)
             if source in merge_sources or (row.get("result") == "clean"
                                            and _full_review_after_target_merges(core, repo_dir, source, examined)):
                 continue
@@ -209,10 +209,10 @@ def empty_delta_resolution_action(core, args, repo_dir, row, targets, options, v
     current = base, head
     sources = {(target["base"], target["head"]) for target in blocking}
     merge = core._sibling_module("orch_merge_review")
-    covered = merge._reviewed_merge_sources(core, repo_dir, current, verified)
+    covered = merge._reviewed_merge_sources(core, repo_dir, current, verified, options=options)
     advice, pending = (merge._pending_merge_resolutions(
         core, args, repo_dir, row["repo"], row["ref"], current,
-        {source for source in sources - covered if source[0] != base}, verified,
+        {source for source in sources - covered if source[0] != base}, verified, options=options,
     ) if status == 0 else ([], set()))
     covered.update(pending)
     covered.update(source for source in sources - covered
