@@ -42,4 +42,20 @@ The process test fails when a scenario names a command or flag that the real CLI
 
 ## Monthly cap
 
-`AO_EVALS_MONTHLY_TRIALS` (default `600`, `0` disables) is the cap the scenario runner will apply to the agent trials it starts (the runner lands in the next PRs; nothing reads the variable yet). It caps the trials the scenario evals may start per UTC month. Each trial also counts under normal quota rules. It is an environment setting, like the fleet observer's, because `assets.yaml` preference keys are registered and read by the Python scripts and this tooling does not touch them.
+`AO_EVALS_MONTHLY_TRIALS` (default `600`, `0` disables) caps the agent trials the scenario evals may start per UTC month. Each trial also counts under normal quota rules. It is an environment setting, like the fleet observer's, because `assets.yaml` preference keys are registered and read by the Python scripts and this tooling does not touch them.
+
+## Run pass^k
+
+```sh
+cd engine
+AO_EVALS_AGENT="my-agent-adapter" node tooling/evals/cli.ts --mode both --k 3 --model <model> --out report.json
+node tooling/evals/cli.ts --baseline report.json --mode both --k 3 --model <model>
+```
+
+Options: `--mode cli|mcp|both` (default `both`), `--k` trials per scenario (default `3`), `--split held-out|dev|all` (default `held-out`), `--model` (recorded in the report; choose it with `orch.py select`, never by hand), `--out` report file, `--baseline` earlier report, `--agent` adapter command (or `AO_EVALS_AGENT`), `--timeout-ms` per trial.
+
+The adapter is any command that reads one JSON request on stdin, `{scenario, mode, prompt, trial, model?}`, runs the agent in a sandbox with the CLI (`cli`) or `orch mcp` (`mcp`) as its only route, and writes one trial record on stdout (`{calls, files?, tokens?}`, see Trial records). The adapter must exit `0`; a non-zero exit, a timeout (its whole process group is killed) or calls of the other mode (a `cli` call in an `mcp` trial) reject the trial with an `action:` line instead of grading it. The runner never starts an agent itself, so it works with any harness or provider.
+
+`pass^k` is the share of scenarios that pass all `k` trials (unbiased when a scenario ran more than `k`). `cli-vs-mcp` prints the pass^k difference and its binomial standard error; `within=true` means the two routes are not distinguishable at this size. `--baseline` prints advisory lines only: scenarios that flipped between all-pass and all-fail, and whether the difference is within one standard error. Nothing here holds a merge.
+
+The run reserves its trials from the monthly cap before it starts, in `$XDG_STATE_HOME/agent-orchestration/evals/budget.json` (default `~/.local/state`), and exits `1` with the next action when the cap would be exceeded.
