@@ -9,7 +9,7 @@ async function nodeMain(): Promise<number | undefined> {
   if (
     command === "ctx" ||
     command === "schema" ||
-    (command === "plan" && (args[0] === "capsule" || args[0] === "compact"))
+    (command === "plan" && (args[0] === "capsule" || args[0] === "compact" || args[0] === "lookup"))
   ) {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
