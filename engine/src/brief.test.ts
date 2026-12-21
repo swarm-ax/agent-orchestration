@@ -439,7 +439,7 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
 
   assert.ok(
     verified.includes(
-      "When reruns are false, do NOT rerun full suites covered by the verified passed checks above at this exact head; run focused tests, finding reproductions, and any suite in VERIFICATION not listed as passed above.",
+      "When reruns are false, do NOT rerun a full suite only when a verified passed check above at this exact head unambiguously covers it; run focused tests, finding reproductions, and any suite in VERIFICATION not unambiguously listed as passed above.",
     ),
   );
   assert.ok(verified.includes("Passed CI checks at this head: lint. Rerun CI suites: false."));
@@ -447,7 +447,7 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
 
   assert.equal(zoneA(verified), zoneA(rerun));
   assert.ok(!zoneA(verified).includes("ITEMS:"));
-  assert.ok(!zoneA(verified).includes("do NOT rerun full suites covered by"));
+  assert.ok(!zoneA(verified).includes("do NOT rerun a full suite"));
 });
 
 void test("PATH ANTIBODIES is injected in Zone B only when matching and stays within 120 bytes", () => {
