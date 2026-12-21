@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -26,6 +26,10 @@ type Case = {
   files?: Record<string, string>;
   /** Files below the assets directory (`assets.yaml`, `plans/…`, `ledger.jsonl`). */
   home?: Record<string, string>;
+  /** Symbolic links below the assets directory: path -> target. */
+  links?: Record<string, string>;
+  /** assets.yaml location below the assets directory (default `assets.yaml`). */
+  assetsAt?: string;
   defers?: boolean;
 };
 
@@ -315,6 +319,24 @@ const cases: Case[] = [
   }),
 ];
 
+// A path that exists in no usable way is not an empty sandbox: a dangling link or a regular file
+// where a directory should be must defer, whatever the oracle prints for it.
+const dangling = (name: string): Record<string, string> => ({ [name]: "no-such-target" });
+const blocked = { home: { blocker: "not a directory\n" }, assetsAt: "blocker/assets.yaml" };
+const unusable: Array<[string, Partial<Case>]> = [
+  ["dangling assets.yaml", { links: dangling("assets.yaml") }],
+  ["dangling ledger.jsonl", { links: dangling("ledger.jsonl") }],
+  ["dangling plans", { links: dangling("plans") }],
+  ["assets directory is a file", blocked],
+];
+for (const [what, extra] of unusable) {
+  cases.push(
+    sel(what, ["--available", known], { ...extra, defers: true }),
+    dfr(what, ["--ref", "X"], { ...extra, defers: true }),
+    esc(what, withCurrent("nonsense"), { ...extra, defers: true }),
+  );
+}
+
 function listing(dir: string): string[] {
   return readdirSync(dir, { recursive: true }).map(String).sort();
 }
@@ -342,7 +364,9 @@ for (const spec of cases) {
       mkdirSync(work);
       lay(home, spec.home ?? {});
       lay(work, spec.files ?? {});
-      const env = { cwd: work, assetsPath: join(home, "assets.yaml") };
+      for (const [path, target] of Object.entries(spec.links ?? {}))
+        symlinkSync(target, join(home, path));
+      const env = { cwd: work, assetsPath: join(home, spec.assetsAt ?? "assets.yaml") };
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
       const actual = runners[spec.kind](spec.args, env);

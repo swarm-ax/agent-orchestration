@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -12,12 +12,20 @@ const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 /**
  * The oracle reads assets.yaml, the plans directory and the ledger next to it before it validates
  * anything. Only a sandbox where none of them exists has one fixed outcome, so any of them defers.
+ * Only a clean ENOENT proves absence: a dangling link, a file where a directory should be
+ * (ENOTDIR) or an unreadable path all defer.
  */
 export function requireEmptySandbox(env: RoutingEnv): void {
   const assets = resolve(env.cwd, env.assetsPath);
   const home = dirname(assets);
-  for (const path of [assets, join(home, "plans"), join(home, "ledger.jsonl")])
-    if (existsSync(path)) deferNow("assets, plans or ledger present");
+  for (const path of [assets, join(home, "plans"), join(home, "ledger.jsonl")]) {
+    try {
+      lstatSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+    }
+    deferNow("assets, plans or ledger present or unreadable");
+  }
 }
 
 /** `--available` as the oracle normalises it: trimmed, non-empty entries. `@file` and non-ASCII defer. */
