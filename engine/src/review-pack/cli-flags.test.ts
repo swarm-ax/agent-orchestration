@@ -91,6 +91,19 @@ void test("review-pack --generated-globs exempts matching production files from 
   assert.match(range.stderr, pythonRegex(String.raw`--generated-globs expects`));
   for (const glob of ["gen/out?.ts", "**/out?.ts", "gen/*", "gen/**"])
     assert.equal(sieve("--diff", numbered, "--generated-globs", glob).status, 0, glob);
+  // Other characters are literal in the matcher and occur in real paths, so they stay accepted.
+  const literal = [
+    ["packages/@acme/generated/**", "packages/@acme/generated/out.ts"],
+    ["app/(marketing)/generated/**", "app/(marketing)/generated/out.ts"],
+    ["lib/c++/gen/a!b|c#%.ts", "lib/c++/gen/a!b|c#%.ts"],
+  ];
+  for (const [glob = "", path = ""] of literal) {
+    const blocked = diff(change(path, "debugger;"));
+    assert.equal(sieve("--diff", blocked).status, 1, path);
+    const kept = sieve("--diff", blocked, "--generated-globs", glob);
+    assert.equal(kept.status, 0, `${glob}: ${kept.stderr}`);
+    assert.deepEqual(kept.json.blockers, [], glob);
+  }
 });
 
 void test("review-pack --parity-pairs opts into the dual-engine smell per suffix pair", (t) => {
@@ -168,13 +181,24 @@ void test("review-pack rejects malformed sieve flags with exit 2 and the help ac
     ["--generated-globs", " gen/**", pythonRegex(String.raw`--generated-globs expects`)],
     ["--generated-globs", "C:/gen/**", pythonRegex(String.raw`--generated-globs expects`)],
     ["--generated-globs", "gen/a:b", pythonRegex(String.raw`--generated-globs expects`)],
-    ...["[", "]", "{", "}", "!", "(", ")", "|", "+", "@"].map((char): [string, string, RegExp] => [
+    // Syntax another glob dialect reads differently, which the matcher would take literally.
+    ...[
+      "gen/out[0-9].ts",
+      "gen/a]b.ts",
+      "{a,b}",
+      "gen/a}b.ts",
+      "!gen/**",
+      "gen/+(a|b).ts",
+      "gen/@(a|b).ts",
+      "gen/?(a).ts",
+      "gen/*(a).ts",
+      "gen/!(a).ts",
+      String.raw`a\*b`,
+    ].map((glob): [string, string, RegExp] => [
       "--generated-globs",
-      `gen/a${char}b.ts`,
+      glob,
       pythonRegex(String.raw`--generated-globs expects`),
     ]),
-    ["--generated-globs", "gen/{a,b}.ts", pythonRegex(String.raw`--generated-globs expects`)],
-    ["--generated-globs", "!gen/**", pythonRegex(String.raw`--generated-globs expects`)],
     ["--parity-pairs", "", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
     ["--parity-pairs", ".py", pythonRegex(String.raw`--parity-pairs expects LEFT:RIGHT`)],
     ["--parity-pairs", ".py:", pythonRegex(String.raw`--parity-pairs expects`)],
