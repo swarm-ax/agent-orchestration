@@ -51,6 +51,23 @@ The daemon serves the same four tools over stateless `POST /mcp` on its loopback
 
 `http.process.test.ts` drives a real daemon with the 2026-07-28 `@modelcontextprotocol/client` Streamable HTTP transport.
 
+### Invalidation streams (`subscriptions/listen`)
+
+A `POST /mcp` with `Mcp-Method: subscriptions/listen` passes the same auth and header checks, then gets a `text/event-stream` reply instead of JSON. Over HTTP, `server/discover` advertises `resources.subscribe: true`; stdio does not serve listen.
+
+- Request: list the URIs in `params.notifications.resourceSubscriptions`, at most 64: `orch://plans/{repo}/{slug}`, `orch://fleet/exceptions`, `orch://leases/{repo}`, `orch://gates/{repo}/{ref}`. Each variable is one percent-encoded path segment, so repo `o/r` is written `o%2Fr`. Any other URI, or more than 64 of them, answers `400` with code `-32602`, and no stream opens.
+- Stream: the first event is `notifications/subscriptions/acknowledged`, naming the honored filter (resource URIs only; list-change kinds are left out). Then each committed write sends `notifications/resources/updated` with `uri` and `_meta["orch/seq"]` (the event bus `seq`) for every URI on the write's repo or every URI when the write names no repo. `orch://fleet/exceptions` follows every write, and a gate URI matches on repo alone. A notification tells the client to re-read: it never carries the resource body. Expect some extra invalidations.
+- Coalescing: a stream holds at most one pending invalidation per URI (the latest `seq`). A burst, or a reader that stops draining the socket, sends one notification per URI once the socket drains; the stream never queues.
+- Reconnect: there is no session, `Last-Event-ID` or replay. After any reconnect, re-read each URI once with `orch_query`; `seq` lets the client skip URIs that are already current. Invalidations normally arrive within 100 ms of the commit.
+- End: the client closes the stream to cancel. The server ends it with the `subscriptions/listen` result (`resultType: "complete"`) when the daemon stops or after `AO_MCP_LISTEN_IDLE_SECONDS` without a notification. An SSE comment line every 15 s keeps the connection open and does not count as activity.
+
+| Variable                     | Default | Allowed    | Effect                                                                                                            |
+| ---------------------------- | ------- | ---------- | ----------------------------------------------------------------------------------------------------------------- |
+| `AO_MCP_LISTEN_IDLE_SECONDS` | `14400` | 1 to 86400 | A stream with no notification for this long ends gracefully; the client reconnects and re-reads.                  |
+| `AO_MCP_MAX_LISTENERS`       | `1024`  | 1 to 65536 | Open listen streams per daemon. A new listen past the cap answers `429` with code `-32000` and an `action:` line. |
+
+An invalid value fails only listen requests, answering `500` with code `-32603` and an `action:` line naming the variable. Listen streams take no `AO_EVENT_MAX_WAITERS` slot. `AO_MCP_TRANSPORT=stdio` refuses listen with the same `404` as every other MCP request.
+
 ## Adding an operation
 
 Add one row to `rows` in `ops.ts`: `tool command rpc positional flags required fixed`. A flag is `param` (sent as `--param=value`, underscores become hyphens) or `param:--flag`. Columns that do not apply are `-`. `query` rows must be on the dispatcher's read-only list; everything else uses `mutate`.

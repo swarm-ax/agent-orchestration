@@ -16,6 +16,7 @@ import {
 } from "./daemon-checkout.ts";
 import { maxRequest, oversizeReply } from "./daemon-frames.ts";
 
+type EventBus = import("./daemon-events.ts").EventBus;
 type Handle = (
   line: string,
   context: string,
@@ -24,6 +25,9 @@ type Handle = (
   signal: AbortSignal,
   budget: number,
 ) => Promise<string>;
+
+// Listen streams outlive the per-request deadline; the deadline timer skips them.
+const streams = new WeakSet<ServerResponse>();
 
 function loopback(req: IncomingMessage): boolean {
   const fields = req.headersDistinct;
@@ -99,6 +103,7 @@ async function mcp(
   bytes: Buffer,
   respond: Handle,
   deadline: number,
+  bus: EventBus,
 ) {
   const { serveMcp, transportEnabled } = await import("./mcp/http.ts");
   if (!transportEnabled(process.env)) {
@@ -130,7 +135,13 @@ async function mcp(
       .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
     return;
   }
-  const reply = await serveMcp(req.headers, text, send, process.env, engineVersion);
+  const { openListen } = await import("./mcp/listen.ts");
+  const listen = (request: Record<string, unknown>) => openListen(res, request, bus, process.env);
+  const reply = await serveMcp(req.headers, text, send, process.env, engineVersion, listen);
+  if (reply === undefined) {
+    streams.add(res);
+    return;
+  }
   const type = { "Content-Type": "application/json" };
   res.writeHead(reply.status, reply.body === "" ? {} : type).end(reply.body);
 }
@@ -142,6 +153,7 @@ async function answer(
   current: () => boolean,
   respond: Handle,
   isClosing: () => boolean,
+  bus: EventBus,
 ) {
   const deadline = performance.now() + deadlineMs;
   const modern = req.headers["mcp-method"] !== undefined;
@@ -163,7 +175,7 @@ async function answer(
   }
   if (res.destroyed || !current()) return;
   if (modern) {
-    await mcp(req, res, bytes, respond, deadline);
+    await mcp(req, res, bytes, respond, deadline, bus);
     return;
   }
   const versions = req.headersDistinct["x-orch-client-version"];
@@ -201,6 +213,7 @@ export async function startHttp(
   signal: AbortSignal,
   current: () => boolean,
   respond: Handle,
+  bus: EventBus,
 ): Promise<void> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from("Bearer " + token);
@@ -209,9 +222,11 @@ export async function startHttp(
   const server = createServer(
     { headersTimeout: deadlineMs, requestTimeout: deadlineMs, connectionsCheckingInterval: 250 },
     (req, res) => {
-      const deadline = setTimeout(() => res.destroy(), deadlineMs);
+      const deadline = setTimeout(() => {
+        if (!streams.has(res)) res.destroy();
+      }, deadlineMs);
       res.once("close", () => clearTimeout(deadline));
-      void answer(req, res, expected, current, respond, () => closing).catch(() => {
+      void answer(req, res, expected, current, respond, () => closing, bus).catch(() => {
         if (!res.destroyed) res.writeHead(502, { Connection: "close" }).end();
       });
     },

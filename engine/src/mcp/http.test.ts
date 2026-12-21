@@ -8,8 +8,12 @@ const env = { AO_MCP_OUTPUT_DIR: "/tmp/ao-http-test" };
 const version = "2026-07-28";
 const meta = { _meta: { "io.modelcontextprotocol/protocolVersion": version } };
 const send = (): Promise<unknown> => Promise.resolve({});
-const call = (body: unknown, headers: Record<string, string>) =>
-  serveMcp(headers, typeof body === "string" ? body : JSON.stringify(body), send, env, "9.9.9");
+async function call(body: unknown, headers: Record<string, string>) {
+  const raw = typeof body === "string" ? body : JSON.stringify(body);
+  const reply = await serveMcp(headers, raw, send, env, "9.9.9");
+  assert.ok(reply !== undefined);
+  return reply;
+}
 const listing = { jsonrpc: "2.0", id: 1, method: "tools/list", params: meta };
 const listed = { "mcp-method": "tools/list", "mcp-protocol-version": version };
 

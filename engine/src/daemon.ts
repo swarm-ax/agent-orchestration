@@ -382,7 +382,8 @@ async function runServer(
     const closed = once(server, "close");
     if (port !== undefined) {
       const { startHttp } = await import("./daemon-http.ts");
-      if (!signal.aborted) await startHttp(port, path, runtime, signal, currentEngine, respond);
+      if (!signal.aborted)
+        await startHttp(port, path, runtime, signal, currentEngine, respond, args.events);
     }
     console.log("listening", path);
     if (signal.aborted) stop();

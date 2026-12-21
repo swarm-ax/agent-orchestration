@@ -11,6 +11,8 @@ import { freshHandler, guardSkew } from "./skew.ts";
 const limits = {
   AO_MCP_BYTE_BUDGET: { fallback: 16_384, min: 1024, max: 1_048_576 },
   AO_MCP_CALL_TIMEOUT_MS: { fallback: 55_000, min: 1000, max: 600_000 },
+  AO_MCP_LISTEN_IDLE_SECONDS: { fallback: 14_400, min: 1, max: 86_400 },
+  AO_MCP_MAX_LISTENERS: { fallback: 1024, min: 1, max: 65_536 },
 };
 
 export function setting(env: NodeJS.ProcessEnv, name: keyof typeof limits): number {
