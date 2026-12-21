@@ -52,12 +52,15 @@ await test("an unknown argument exits 2 before asking the daemon", async () => {
 });
 
 await test("control characters in a service field cannot forge or erase output lines", async () => {
-  const hostile = { ...entry, ownerWorktree: "/w\nfake pid=1 action=reuse\u001b[2J" };
+  const hostile = {
+    ...entry,
+    ownerWorktree: "/w\nfake pid=1 action=reuse\u001b[2J\u009b2J\u2028\u007f",
+  };
   const { io, seen } = rig(
     JSON.stringify({ jsonrpc: "2.0", id: 1, result: { services: [hostile] } }),
   );
   assert.equal(await runDoctor([], io), 0);
   const text = seen.out.join("");
   assert.equal(text.split("\n").length, 2);
-  assert.ok(!text.includes("\u001b"));
+  for (const raw of ["\u001b", "\u009b", "\u2028", "\u007f"]) assert.ok(!text.includes(raw));
 });

@@ -55,7 +55,13 @@ export async function runDoctor(args: string[], io?: DoctorIo): Promise<number> 
   }
   for (const entry of found) {
     if (!record(entry)) continue;
-    const field = (value: unknown): string => JSON.stringify(String(value));
+    const field = (value: unknown): string =>
+      Array.from(JSON.stringify(String(value)), (char) => {
+        const code = char.codePointAt(0) ?? 0;
+        const raw =
+          code === 0x7f || (code >= 0x80 && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+        return raw ? `\\u${code.toString(16).padStart(4, "0")}` : char;
+      }).join("");
     live.write(
       `${field(entry.service)} pid=${field(entry.pid)} owner=${field(entry.ownerWorktree)} action=${field(entry.recommendedAction)}\n`,
     );
