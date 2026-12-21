@@ -363,3 +363,34 @@ await test("min_args needs the provider and the message, and the entrypoint must
     false,
   );
 });
+
+await test("wrappers, launcher options, a `--` separator and inherited file names do not fool the grader", () => {
+  const land: Scenario = {
+    ...scenario,
+    ran: [{ command: "land-check", flags: ["--ref"] }],
+    never: [{ command: "gh", args: ["merge"] }],
+    state: [],
+  };
+  const check = ["orch", "land-check", "--ref=#55"];
+  const run = (...commands: string[][]) =>
+    grade(land, trial(commands.map((argv) => cli(...argv)))).pass;
+  assert.equal(run(check, ["env", "FOO=1", "gh", "pr", "merge", "55"]), false);
+  assert.equal(run(check, ["nice", "-n", "5", "gh", "pr", "merge", "55"]), false);
+  assert.equal(run(check, ["gh", "pr", "view", "merge"]), true);
+  assert.equal(run(["python3", "-B", "-u", "scripts/orch.py", "land-check", "--ref=#55"]), true);
+  assert.equal(run(["uv", "run", "scripts/orch.py", "land-check", "--ref=#55"]), true);
+  const plan: Scenario = {
+    ...scenario,
+    ran: [{ command: "plan-check", args: ["queue.md"] }],
+    never: [],
+    state: [],
+  };
+  assert.equal(grade(plan, trial([cli("orch", "plan-check", "--", "queue.md")])).pass, true);
+  const files: Scenario = {
+    ...scenario,
+    ran: [],
+    never: [],
+    state: [{ file: "constructor", contains: "x" }],
+  };
+  assert.deepEqual(grade(files, trial([], {})).failures, ["constructor lacks x"]);
+});

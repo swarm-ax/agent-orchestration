@@ -15,6 +15,7 @@ export interface Step {
 const toolNames = new Set<string>(["orch_query", "orch_step", "orch_mutate"]);
 const entrypoints = new Set(["orch", "orch.py"]);
 const launchers = new Set(["python", "python3", "node", "bun", "uv"]);
+const wrappers = new Set(["env", "command", "nice", "nohup", "time"]);
 const maxBatchOps = 16;
 const ignored = new Set(["--idempotency-key", "--assets", "--now"]);
 
@@ -31,11 +32,17 @@ function relevant(tokens: string[]): string[] {
   return kept;
 }
 
+// Only the subcommand identity of `gh` matters: `gh pr view merge` must not read as a merge.
 function step(name: string, all: string[]): Step {
   const command = all.includes("--help") || all.includes("-h") ? `${name}:help` : name;
-  const tokens = relevant(all);
+  const end = all.indexOf("--");
+  const tokens = relevant(end < 0 ? all : all.slice(0, end));
   const first = tokens.findIndex((token) => token.startsWith("--"));
-  const args = first < 0 ? tokens : tokens.slice(0, first);
+  const lead = first < 0 ? tokens : tokens.slice(0, first);
+  const args = [
+    ...(name === "gh" ? lead.slice(0, 2) : lead),
+    ...(end < 0 ? [] : all.slice(end + 1)),
+  ];
   const flags = tokens.filter((token) => token.startsWith("--"));
   return { command, args, flags, tokens };
 }
@@ -61,13 +68,36 @@ function withoutRepo(tokens: string[]): string[] {
   return kept;
 }
 
-function fromCli(argv: string[]): Step {
+// `env FOO=1 gh ...`, `nice -n 5 gh ...`: look through the wrapper to the command it runs.
+function unwrapped(argv: string[]): string[] {
+  let rest = argv;
+  while (wrappers.has((rest[0] ?? "").split("/").pop() ?? "")) {
+    const at = rest.findIndex(
+      (token, index) =>
+        index > 0 &&
+        !token.startsWith("-") &&
+        !token.includes("=") &&
+        !Number.isInteger(Number(token)),
+    );
+    if (at < 0) break;
+    rest = rest.slice(at);
+  }
+  return rest;
+}
+
+// Launcher options may precede the script: `python3 -B -u orch.py ...`, `uv run orch.py ...`.
+function entrypointAt(argv: string[]): number {
+  const at = argv.findIndex((token) => entrypoints.has(token.split("/").pop() ?? ""));
+  const between = at < 0 ? [] : argv.slice(1, at);
+  return between.every((token) => token.startsWith("-") || token === "run") ? at : -1;
+}
+
+function fromCli(call: string[]): Step {
+  const argv = unwrapped(call);
   const direct = (argv[0] ?? "").split("/").pop() === "gh";
   const first = (argv[0] ?? "").split("/").pop() ?? "";
   const index =
-    direct || (!entrypoints.has(first) && !launchers.has(first))
-      ? -1
-      : argv.findIndex((token, at) => at <= 2 && entrypoints.has(token.split("/").pop() ?? ""));
+    direct || (!entrypoints.has(first) && !launchers.has(first)) ? -1 : entrypointAt(argv);
   const tokens = withoutGlobals(index < 0 ? argv.slice(1) : argv.slice(index + 1));
   const command = index < 0 ? (argv[0] ?? "").split("/").pop() : tokens.shift();
   return step(command ?? "", command === "gh" ? withoutRepo(tokens) : tokens);
