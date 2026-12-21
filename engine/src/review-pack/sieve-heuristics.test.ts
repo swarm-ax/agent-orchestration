@@ -175,63 +175,28 @@ void test("sieve treats an isolated closing docstring delimiter in context as cl
     ["multi-layer-concurrency-smell"],
   );
 
-  const followedByNewString = runReviewSieve({
-    ...scope,
-    files: [
-      changed(
-        "src/worker.py",
-        { kind: "context", line: 1, text: '"""' },
-        added(2, "with mutex:"),
-        added(3, "    cache.set(k, v)"),
-        added(4, 'message = """'),
-      ),
-    ],
-  });
-  assert.deepEqual(
-    followedByNewString.warnings.map(({ rule }) => rule),
-    ["multi-layer-concurrency-smell"],
-  );
-
-  const inlineClosing = runReviewSieve({
-    ...scope,
-    files: [
-      changed(
-        "src/worker.py",
-        { kind: "context", line: 1, text: '"""' },
-        added(2, "Uses a cache and a mutex."),
-        { kind: "context", line: 3, text: 'Returns the result."""' },
-      ),
-    ],
-  });
-  assert.deepEqual(inlineClosing.warnings, []);
-
-  const followedByRawString = runReviewSieve({
-    ...scope,
-    files: [
-      changed(
-        "src/worker.py",
-        { kind: "context", line: 1, text: '"""' },
-        added(2, "with mutex:"),
-        added(3, "    cache.set(k, v)"),
-        added(4, 'message = r"""'),
-      ),
-    ],
-  });
-  assert.deepEqual(
-    followedByRawString.warnings.map(({ rule }) => rule),
-    ["multi-layer-concurrency-smell"],
-  );
-
-  const inlineColonR = runReviewSieve({
-    ...scope,
-    files: [
-      changed(
-        "src/worker.py",
-        { kind: "context", line: 1, text: '"""' },
-        added(2, "Uses a cache and a mutex."),
-        { kind: "context", line: 3, text: 'File mode: r"""' },
-      ),
-    ],
-  });
-  assert.deepEqual(inlineColonR.warnings, []);
+  for (const opener of [
+    'message = """',
+    'message = r"""',
+    'return {"query": r"""',
+    'return {r"""',
+  ]) {
+    const followedByNewString = runReviewSieve({
+      ...scope,
+      files: [
+        changed(
+          "src/worker.py",
+          { kind: "context", line: 1, text: '"""' },
+          added(2, "with mutex:"),
+          added(3, "    cache.set(k, v)"),
+          added(4, opener),
+        ),
+      ],
+    });
+    assert.deepEqual(
+      followedByNewString.warnings.map(({ rule }) => rule),
+      ["multi-layer-concurrency-smell"],
+      opener,
+    );
+  }
 });

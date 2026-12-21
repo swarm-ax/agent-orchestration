@@ -10,7 +10,6 @@ const standardGenerated = pythonRegex(
 const hashCommentPath = pythonRegex("\\.(?:pyi?|sh|bash|zsh|rb|ya?ml|toml|r|pl)$", "i");
 const dashCommentPath = pythonRegex("\\.(?:sql|lua|l?hs|ada|vhdl?)$", "i");
 const rustLifetime = pythonRegex("^'[A-Za-z_][A-Za-z0-9_]*");
-const pythonRawOpener = pythonRegex(String.raw`(?:^|[=(\[,])\s*[rbuRfBU]{1,2}$`);
 const contextDelimiter = pythonRegex("^(`|\x22{3}|''')\\s*[;,)]*$");
 const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
 const regexPrefix = pythonRegex(
@@ -216,14 +215,6 @@ function stripHeuristicComments(
   return code;
 }
 
-function closesDelimiter(text: string, delimiter: string): boolean {
-  const trimmed = text.trimEnd();
-  if (!trimmed.endsWith(delimiter)) return false;
-  const before = trimmed.slice(0, -delimiter.length).trimEnd();
-  if (before === "") return true;
-  return !"=([{:,".includes(before.at(-1) ?? "") && !pythonRawOpener.test(before);
-}
-
 function scanProductionHunk(
   lines: readonly ReviewLine[],
   filePath: string,
@@ -246,7 +237,7 @@ function scanProductionHunk(
       contextDelimiter.test(trimmed) &&
       !lines
         .slice(index + 1)
-        .some((next) => next.kind !== "delete" && closesDelimiter(next.text, trimmed))
+        .some((next) => next.kind === "context" && next.text.trim() === trimmed)
     ) {
       continue;
     }
