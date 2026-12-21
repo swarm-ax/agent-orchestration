@@ -154,3 +154,71 @@ class PostCapCorrectionFollowupTests(ReceiptFixture, unittest.TestCase):
                 self.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
                 out = self.land(rc=3)
                 self.assertIn("hold landing", out)
+
+    def test_adjudicated_other_finding_lands_on_correction(self):
+        self._prepare_bound_correction()
+        adj = json.dumps({
+            "finding_id": "F1",
+            "original_class": "other",
+            "adjudicated_class": "accepted-risk",
+            "reason_code": "unreachable_guard",
+            "evidence_ref": "index.txt:1",
+            "note": "Minor edge case guarded by caller",
+        })
+        out = self.cli(
+            "review-round", *self.common, *self.range,
+            "--selection", "sel-1", "--implementer", "engine-a",
+            "--from-report", str(self._write_report("VERDICT: findings\nFINDINGS: other=1\nITEMS: F1:other:real\n")),
+            "--evidence", "tests", "--adjudicate", adj,
+        )
+        self.assertIn("review cap: EX-7: land", out)
+        self.assertEqual(self._last_round()["cap_decision"], "land")
+        self.assertIn("land now", self.land())
+
+    def _write_report(self, text):
+        report = self.root / "correction-report.md"
+        report.write_text(text)
+        return report
+
+    def test_adjudicated_other_with_security_still_closes_and_redesigns(self):
+        self._prepare_bound_correction()
+        adj = json.dumps({
+            "finding_id": "F1",
+            "original_class": "other",
+            "adjudicated_class": "accepted-risk",
+            "reason_code": "unreachable_guard",
+            "evidence_ref": "index.txt:1",
+            "note": "Minor edge case guarded by caller",
+        })
+        out = self.cli(
+            "review-round", *self.common, *self.range,
+            "--selection", "sel-1", "--implementer", "engine-a",
+            "--from-report", str(self._write_report(
+                "VERDICT: findings\nFINDINGS: other=1 security=1\nITEMS: F1:other:real F2:security:real\n"
+            )),
+            "--evidence", "tests", "--adjudicate", adj,
+        )
+        self.assertIn("review cap: EX-7: close-and-redesign", out)
+        self.assertEqual(self._last_round()["cap_decision"], "close-and-redesign")
+        self.assertIn("review-round --cap", self.land(rc=3))
+
+    def test_adjudicating_security_on_correction_is_rejected(self):
+        self._prepare_bound_correction()
+        adj = json.dumps({
+            "finding_id": "F1",
+            "original_class": "security",
+            "adjudicated_class": "accepted-risk",
+            "reason_code": "unreachable_guard",
+            "evidence_ref": "index.txt:1",
+            "note": "Attempted downgrade of security finding",
+        })
+        out = self.cli(
+            "review-round", *self.common, *self.range,
+            "--selection", "sel-1", "--implementer", "engine-a",
+            "--from-report", str(self._write_report(
+                "VERDICT: findings\nFINDINGS: security=1\nITEMS: F1:security:real\n"
+            )),
+            "--evidence", "tests", "--adjudicate", adj,
+            rc=1,
+        )
+        self.assertIn("hard downgrade at cap or final-review", out)

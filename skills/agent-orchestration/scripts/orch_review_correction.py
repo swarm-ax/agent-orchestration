@@ -274,6 +274,14 @@ def accept_verdict(core, cycle, row, options):
     _checked(rule, rule.transition_cap(cycle.facts, c.CapIntent(c.CapEvent.RECORD, verdict)))
 
 
+def reconcile_adjudicated_verdict(core, command_args, repo_dir, assets, options, row, previous):
+    if previous or not row.get("cap_cycle") or row.get("cap_decision") != "close-and-redesign":
+        return
+    current = policy(core, command_args, repo_dir, assets, options, target=getattr(command_args, "_review_target", None))
+    if _nonblocking_correction_only(core, row, current):
+        row["cap_decision"] = "land"
+
+
 def revalidate(core, args, root, repo, path, assets, options):
     """Check a cached success against the current cycle without replaying the mutation."""
     cap = core._sibling_module("orch_review_cap")
