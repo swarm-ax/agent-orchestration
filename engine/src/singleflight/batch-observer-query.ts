@@ -177,6 +177,66 @@ function parseBatchNode(
   };
 }
 
+export class BatchSemaphore {
+  readonly #limit: number;
+  readonly #waiters: (() => void)[] = [];
+  #active = 0;
+
+  constructor(limit: number) {
+    this.#limit = limit;
+  }
+
+  async acquire(): Promise<void> {
+    if (this.#active < this.#limit) {
+      this.#active++;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      this.#waiters.push(resolve);
+    });
+  }
+
+  release(): void {
+    const next = this.#waiters.shift();
+    if (next !== undefined) next();
+    else this.#active--;
+  }
+}
+
+export type BatchWork = { repo: string; numbers: number[]; meta: Map<number, ObserveTarget> };
+
+export function partitionObserveTargets(
+  targets: readonly ObserveTarget[],
+  maxBatchSize: number,
+  readCache: (target: ObserveTarget) => ObservedItem | undefined,
+): { items: ObservedItem[]; batches: BatchWork[] } {
+  const byRepo = new Map<string, Map<number, ObserveTarget>>();
+  const items: ObservedItem[] = [];
+  for (const target of targets) {
+    const hit = readCache(target);
+    if (hit !== undefined) {
+      items.push(hit);
+      continue;
+    }
+    let repoMap = byRepo.get(target.repo);
+    if (repoMap === undefined) {
+      repoMap = new Map();
+      byRepo.set(target.repo, repoMap);
+    }
+    repoMap.set(target.number, target);
+  }
+  const batches: BatchWork[] = [];
+  for (const repo of [...byRepo.keys()].sort()) {
+    const repoMap = byRepo.get(repo);
+    if (repoMap === undefined) continue;
+    const sorted = [...repoMap.keys()].sort((a, b) => a - b);
+    for (let i = 0; i < sorted.length; i += maxBatchSize) {
+      batches.push({ repo, numbers: sorted.slice(i, i + maxBatchSize), meta: repoMap });
+    }
+  }
+  return { items, batches };
+}
+
 export function parseBatchNodes(
   repo: string,
   numbers: readonly number[],

@@ -118,6 +118,7 @@ export type ForgeGraphqlResponse<T> = {
   revalidated: boolean;
   fetchedAtMs: number;
   fetchSeq: number;
+  fromTtl: boolean;
 };
 
 export class ForgeRateLimitError extends Error {

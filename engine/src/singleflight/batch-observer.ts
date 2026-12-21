@@ -1,10 +1,13 @@
 import {
+  BatchSemaphore,
   buildBatchedRepoQuery,
   buildBatchGraphqlDocument,
   formatObserverCursorKey,
   parseBatchNodes,
+  partitionObserveTargets,
   splitRepo,
   type BatchObserverOptions,
+  type BatchWork,
   type CursorAdvanceInput,
   type ObservedItem,
   type ObservedState,
@@ -38,7 +41,8 @@ export {
   type ObserveTarget,
 };
 
-type BatchWork = { repo: string; numbers: number[]; meta: Map<number, ObserveTarget> };
+type BatchEntry = { seq: number; item: ObservedItem; fromTtl?: boolean };
+const batchKey = (repo: string, numbers: readonly number[]) => `batch:${repo}:${numbers.join(",")}`;
 
 function itemKey(repo: string, number: number): string {
   return `${repo}#${number}`;
@@ -56,8 +60,8 @@ export class BatchObserver {
   readonly #cache = new Map<string, ObservedItem>();
   readonly #appliedSeq = new Map<string, { seq: number; fetchedAtMs: number }>();
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
-  readonly #waiters: (() => void)[] = [];
-  #active = 0;
+  readonly #batchWaiters = new Map<string, number>();
+  readonly #semaphore: BatchSemaphore;
   #cursor = 0;
   #requests = 0;
   #cacheHits = 0;
@@ -86,6 +90,7 @@ export class BatchObserver {
     if (!Number.isSafeInteger(this.#maxConcurrency) || this.#maxConcurrency < 1) {
       throw new RangeError("maxConcurrency must be a positive safe integer");
     }
+    this.#semaphore = new BatchSemaphore(this.#maxConcurrency);
     if (this.#freshTtlMs < 0 || this.#staleTtlMs < 0) {
       throw new RangeError("Cache TTLs must be nonnegative");
     }
@@ -106,7 +111,9 @@ export class BatchObserver {
     const now = this.#nowMs();
     const rateLimited = this.#shaper !== undefined && this.#shaper.stats().retryAtMs > now;
     const preferStale = mode === "board" && (options.busy === true || rateLimited);
-    const { items, batches } = this.#partitionTargets(targets, mode, now, preferStale);
+    const { items, batches } = partitionObserveTargets(targets, this.#maxBatchSize, (target) =>
+      mode === "board" ? this.#readBoardCache(target, now, preferStale) : undefined,
+    );
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
@@ -150,39 +157,6 @@ export class BatchObserver {
     });
   }
 
-  #partitionTargets(
-    targets: readonly ObserveTarget[],
-    mode: ObserveMode,
-    now: number,
-    preferStale: boolean,
-  ): { items: ObservedItem[]; batches: BatchWork[] } {
-    const byRepo = new Map<string, Map<number, ObserveTarget>>();
-    const items: ObservedItem[] = [];
-    for (const target of targets) {
-      const hit = mode === "board" ? this.#readBoardCache(target, now, preferStale) : undefined;
-      if (hit !== undefined) {
-        items.push(hit);
-        continue;
-      }
-      let repoMap = byRepo.get(target.repo);
-      if (repoMap === undefined) {
-        repoMap = new Map();
-        byRepo.set(target.repo, repoMap);
-      }
-      repoMap.set(target.number, target);
-    }
-    const batches: BatchWork[] = [];
-    for (const repo of [...byRepo.keys()].sort()) {
-      const repoMap = byRepo.get(repo);
-      if (repoMap === undefined) continue;
-      const sorted = [...repoMap.keys()].sort((a, b) => a - b);
-      for (let i = 0; i < sorted.length; i += this.#maxBatchSize) {
-        batches.push({ repo, numbers: sorted.slice(i, i + this.#maxBatchSize), meta: repoMap });
-      }
-    }
-    return { items, batches };
-  }
-
   #readBoardCache(
     target: ObserveTarget,
     now: number,
@@ -202,39 +176,71 @@ export class BatchObserver {
     return undefined;
   }
 
-  async #acquireSlot(): Promise<void> {
-    if (this.#active < this.#maxConcurrency) {
-      this.#active++;
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      this.#waiters.push(resolve);
-    });
-  }
-
-  #releaseSlot(): void {
-    const next = this.#waiters.shift();
-    if (next !== undefined) {
-      next();
-      return;
-    }
-    this.#active--;
+  #decWaiter(key: string): void {
+    const next = (this.#batchWaiters.get(key) ?? 0) - 1;
+    if (next <= 0) this.#batchWaiters.delete(key);
+    else this.#batchWaiters.set(key, next);
   }
 
   async #runBounded(
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
-  ): Promise<{ seq: number; item: ObservedItem }[]> {
+  ): Promise<BatchEntry[]> {
     if (batches.length === 0) return [];
-    const results: { seq: number; item: ObservedItem }[] = [];
-    const chunks = await Promise.all(
-      batches.map((batch) => this.#fetchBatch(batch.repo, batch.numbers, mode, priority)),
-    );
-    for (const chunk of chunks) {
-      for (const entry of chunk) results.push(entry);
-    }
+    const pending = new Set<string>();
+    let aborted = false;
+    const cancelRemaining = () => {
+      if (aborted) return;
+      aborted = true;
+      for (const key of pending) this.#decWaiter(key);
+      pending.clear();
+    };
+    const jobs = batches.map((batch) => {
+      const key = batchKey(batch.repo, batch.numbers);
+      pending.add(key);
+      this.#batchWaiters.set(key, (this.#batchWaiters.get(key) ?? 0) + 1);
+      return this.#fetchBatch(
+        batch.repo,
+        batch.numbers,
+        mode,
+        priority,
+        key,
+        pending,
+        cancelRemaining,
+      );
+    });
+    const results: BatchEntry[] = [];
+    for (const chunk of await Promise.all(jobs)) results.push(...chunk);
     return results;
+  }
+
+  async #fetchLiveBatch(
+    repo: string,
+    numbers: readonly number[],
+    priority: Priority,
+    cacheKey: string,
+    bypassTtl: boolean,
+  ): Promise<BatchEntry[]> {
+    const [owner, name] = splitRepo(repo);
+    const query = buildBatchGraphqlDocument(owner, name, numbers);
+    this.#requests++;
+    try {
+      const response = await this.#client.graphql<ObservedItem[]>({
+        repo,
+        priority,
+        query,
+        cacheKey,
+        bypassTtl,
+        validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
+      });
+      if (response.status === 304) this.#revalidated304++;
+      const { fetchSeq, fromTtl } = response;
+      return response.data.map((item) => ({ seq: fetchSeq, item, fromTtl }));
+    } catch (error) {
+      if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
+      throw error;
+    }
   }
 
   async #fetchBatch(
@@ -242,41 +248,42 @@ export class BatchObserver {
     numbers: readonly number[],
     mode: ObserveMode,
     priority: Priority,
-  ): Promise<{ seq: number; item: ObservedItem }[]> {
-    const [owner, name] = splitRepo(repo);
-    const query = buildBatchGraphqlDocument(owner, name, numbers);
-    const cacheKey = `batch:${repo}:${numbers.join(",")}`;
+    cacheKey: string,
+    pending: Set<string>,
+    cancelRemaining: () => void,
+  ): Promise<BatchEntry[]> {
     const bypassTtl = mode === "land-check";
     try {
-      return (await this.#singleflight.run(
+      const result = (await this.#singleflight.run(
         cacheKey,
         async () => {
-          await this.#acquireSlot();
+          await this.#semaphore.acquire();
           try {
-            this.#requests++;
-            const response = await this.#client.graphql<ObservedItem[]>({
-              repo,
-              priority,
-              query,
-              cacheKey,
-              bypassTtl,
-              validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
-            });
-            if (response.status === 304) this.#revalidated304++;
-            return response.data.map((item) => ({ seq: response.fetchSeq, item }));
+            if ((this.#batchWaiters.get(cacheKey) ?? 0) === 0) return [];
+            return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl);
+          } catch (error) {
+            // Cancel sibling unstarted batches synchronously BEFORE releasing the semaphore slot.
+            cancelRemaining();
+            throw error;
           } finally {
-            this.#releaseSlot();
+            this.#semaphore.release();
           }
         },
         bypassTtl ? { bypassTtl: true } : undefined,
-      )) as { seq: number; item: ObservedItem }[];
+      )) as BatchEntry[];
+      if (bypassTtl && result.some((entry) => entry.fromTtl === true)) {
+        return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, true);
+      }
+      return result;
     } catch (error) {
-      if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
+      cancelRemaining();
       if (mode === "board") {
         const fallback = this.#agedFallback(repo, numbers);
         if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
       }
       throw error;
+    } finally {
+      if (pending.delete(cacheKey)) this.#decWaiter(cacheKey);
     }
   }
 

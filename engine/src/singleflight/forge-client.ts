@@ -145,7 +145,8 @@ export class ForgeClient {
     }
     // On a Singleflight TTL hit, `shared` is a new resolved Promise wrapping the original `GqlRaw`.
     // Rebind to `raw.flight` so pending validators and permanent rejections stay shared.
-    if (raw.flight !== flight) {
+    const fromTtl = raw.flight !== flight;
+    if (fromTtl) {
       flight.remaining--;
       flight = raw.flight;
       flight.remaining++;
@@ -166,6 +167,7 @@ export class ForgeClient {
         revalidated: raw.revalidated,
         fetchedAtMs: raw.fetchedAtMs,
         fetchSeq: raw.fetchSeq,
+        fromTtl,
       };
     } catch (error) {
       flight.rejected = true;
