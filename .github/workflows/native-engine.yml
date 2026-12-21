@@ -203,6 +203,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_merge_review.py' \
             'skills/agent-orchestration/scripts/orch_model_views.py' \
             'skills/agent-orchestration/scripts/orch_native_entry.py' \
+            'skills/agent-orchestration/scripts/orch_operator_turn.py' \
             'skills/agent-orchestration/scripts/orch_outcomes.py' \
             'skills/agent-orchestration/scripts/orch_pause.py' \
             'skills/agent-orchestration/scripts/orch_plan_overlap.py' \

@@ -446,6 +446,20 @@ def _plan_and_snapshot_options(core, n, p):
         p.add_argument("--source", metavar="THREAD", help="conversation where the owner answered")
         p.add_argument("--repo", metavar="DIR", help="repository policy for the plan")
         p.add_argument("--plans-dir", metavar="DIR", help="plan files (default: plans/ next to assets.yaml)")
+    if n == "operator-turn":
+        p.add_argument("verb", choices=("status", "acquire", "renew", "verify", "release", "break"))
+        p.add_argument("--resource", required=True, help="shared resource name, e.g. ci-runners")
+        p.add_argument("--owner", help="who takes the turn (acquire)")
+        p.add_argument("--operation", help="what you will change (acquire)")
+        p.add_argument("--ttl-seconds", type=int, help="lease length for acquire or renew (default 900, max 86400)")
+        p.add_argument("--token", help="token printed by acquire (visible in process lists; prefer --token-file)")
+        p.add_argument("--token-file", metavar="FILE", help="file holding the token printed by acquire")
+        p.add_argument("--fingerprint", help="resource state fingerprint; verify and release report drift")
+        p.add_argument("--outcome", choices=("ok", "failed", "aborted"), default="ok", help="release outcome")
+        p.add_argument("--reason", help="why the turn is broken (break)")
+        p.add_argument("--actor", help="who breaks the turn (break)")
+        p.add_argument("--state-dir", metavar="DIR", help="lease files (default: operator-turns/ next to assets.yaml)")
+        p.add_argument("--json", action="store_true", help="print the result as JSON")
     if n in ("board", "tick"):
         p.add_argument("--mine", metavar="THREAD", help="show work owned by this conversation")
     if n == "board":

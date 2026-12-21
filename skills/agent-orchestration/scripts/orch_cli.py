@@ -108,6 +108,7 @@ EXAMPLES = {  # one example per subcommand, shown at the end of `<command> --hel
     "runtime-evidence": "runtime-evidence",
     "board": "board --mine owner-thread",
     "decide": 'decide plan.md item-a "Use the current scope" --source coordinator',
+    "operator-turn": 'operator-turn acquire --resource ci-runners --owner "thread-1" --operation "restart pool"',
 }
 
 
@@ -614,7 +615,7 @@ def _build_command(ap, sub, n, core):
         p.add_argument("--now", help=argparse.SUPPRESS if n in ("board", "log", "defer", "exhaust", "review-round", "select", "item", "scope", "usage", "retro-check") else None)
     elif n in ("policy", "classify", "export-sessions"):
         p.add_argument("--assets")
-    if n not in ("log", "surface", "classify", "plan-check", "export-sessions", "ledger-check", "retro-check", "backlog", "tick", "snapshot", "board", "item", "decide", "plan", "prod-check", "report"):
+    if n not in ("log", "surface", "classify", "plan-check", "export-sessions", "ledger-check", "retro-check", "backlog", "tick", "snapshot", "board", "item", "decide", "plan", "prod-check", "report", "operator-turn"):
         p.add_argument("--catalog", help=argparse.SUPPRESS if n in ("defer", "exhaust", "review-round") else None)
     options._check_and_probe_options(core, n, p)
     options._selection_options(core, n, p)

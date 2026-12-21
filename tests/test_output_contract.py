@@ -53,6 +53,8 @@ class OrchContract(unittest.TestCase):
             "backlog": backlog_cases(w, assets, NOW),
             "worktrees": [Case(["worktrees", "--repo", w.dir, "--assets", assets], 1, ORCH_FINAL,
                                rc=1, env=env, cwd=w.dir)],
+            "operator-turn": [Case(["operator-turn", "status", "--resource", "ci-runners", "--assets", assets], 2, ORCH_FINAL,
+                                   env=env, cwd=w.dir, shows=("state: free",))],
             "severity": [Case(["severity", "--assets", assets], 5, re.compile(r"^P4:"), env=env, cwd=w.dir)],
             "classify": [
                 Case(
