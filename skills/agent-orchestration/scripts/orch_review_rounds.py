@@ -441,7 +441,6 @@ def _review_resolution_rows(core, rows, options, implementer_runs, repo_dir):
     earlier = {}
     checked = []
     cap = core._sibling_module("orch_review_cap")
-    blocks_landing = core._sibling_module("orch_review_policy").blocks_landing
     for n, (count, row) in enumerate(cap.numbered_rounds(rows, options), 1):
         run = row.get("run_id")
         row = {**row, "_cap_round": count, "_implementer_run": isinstance(run, str) and core._runs.key(run) in implementer_runs}
@@ -452,10 +451,9 @@ def _review_resolution_rows(core, rows, options, implementer_runs, repo_dir):
                 and not _resolution_issue(core, row, *earlier[target_run], options)
             ] if independent else []
             if row.get("delta_from"):
-                blocking = {target_run for target_run in row["resolves"]
-                            if blocks_landing(core, *earlier[target_run], options)}
-                if blocking and core._review_deltas._delta_diff_status(core, repo_dir, row["delta_from"], row["head"]) != 1:
-                    row["resolves"] = [target_run for target_run in row["resolves"] if target_run not in blocking]
+                row["resolves"] = core._review_deltas._filter_delta_resolutions(
+                    core, repo_dir, row, earlier, checked, options,
+                )
         checked.append(row)
         if isinstance(run, str) and _resolution_target(core, row):
             earlier[run] = (row, n)

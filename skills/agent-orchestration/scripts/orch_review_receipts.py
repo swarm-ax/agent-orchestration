@@ -202,26 +202,42 @@ def empty_delta_resolution_action(core, args, repo_dir, row, targets, options, v
     if not blocking:
         return None
     base, head, delta = row["base"], row["head"], row["delta_from"]
-    status = core._review_deltas._delta_diff_status(core, repo_dir, delta, head)
-    if status == 1:
-        return None
-    reason = f"delta {delta}..{head} is empty" if status == 0 else f"cannot read delta {delta}..{head}"
+    deltas = core._review_deltas
+    status = deltas._delta_diff_status(core, repo_dir, delta, head)
+    if status != 1:
+        reason = f"delta {delta}..{head} is empty" if status == 0 else f"cannot read delta {delta}..{head}"
+        rejected = blocking
+    else:
+        try:
+            delta_commits = deltas._delta_commits(core, repo_dir, delta, head)
+        except ValueError:
+            delta_commits = None
+        issues = [
+            (target, issue) for target in blocking
+            if (issue := deltas._delta_resolution_issue(
+                core, repo_dir, row, target, verified, options, delta_commits=delta_commits,
+            ))
+        ]
+        if not issues:
+            return None
+        reason = "; ".join(dict.fromkeys(issue for _, issue in issues))
+        rejected = [target for target, _ in issues]
     current = base, head
-    sources = {(target["base"], target["head"]) for target in blocking}
+    sources = {(target["base"], target["head"]) for target in rejected}
     merge = core._sibling_module("orch_merge_review")
     covered = merge._reviewed_merge_sources(core, repo_dir, current, verified, options=options)
     advice, pending = (merge._pending_merge_resolutions(
         core, args, repo_dir, row["repo"], row["ref"], current,
         {source for source in sources - covered if source[0] != base}, verified, options=options,
-    ) if status == 0 else ([], set()))
+    ) if status in (0, 1) else ([], set()))
     covered.update(pending)
     covered.update(source for source in sources - covered
-                   if source[0] == base and core._review_deltas._same_tree_successor(core, repo_dir, source[1], head))
+                   if source[0] == base and deltas._same_tree_successor(core, repo_dir, source[1], head))
     observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, repo_dir, row["ref"])
     covered.update(source for source in sources - covered if observation.preserves(source, current))
-    resolves = [target["run_id"] for target in blocking if (target["base"], target["head"]) in covered]
+    resolves = [target["run_id"] for target in rejected if (target["base"], target["head"]) in covered]
     full = core._review_fix_command(args, repo_dir, row["repo"], row["ref"], *current, resolves=resolves)
     prefix = "".join(f"{step}; then " for step in advice)
-    runs = ", ".join(target["run_id"] for target in blocking)
+    runs = ", ".join(target["run_id"] for target in rejected)
     message = f"{reason}; cannot resolve {runs} from this delta; {prefix}verify the fixes with a full review: {full}"
     return core._sibling_module("orch_review_plan").Advice(message, *(command for step in advice for command in step.steps), full)
