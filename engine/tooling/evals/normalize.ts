@@ -113,7 +113,7 @@ function fromCli(call: string[]): Step {
 // Local `orch_query` ops never reach the CLI; the server refuses one that lacks its required field.
 const localOps: Record<string, string | undefined> = {
   describe: "name",
-  guide: undefined,
+  guide: "topic",
   output: "sha256",
 };
 

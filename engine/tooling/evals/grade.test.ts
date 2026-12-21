@@ -213,6 +213,8 @@ await test("a batch stops at an unknown tool, a local op only counts on orch_que
   assert.equal(run([exhaust, { tool: "orch_step", op: "describe" }, select]), false);
   assert.equal(run([exhaust, { tool: "orch_query", op: "describe" }, select]), false);
   assert.equal(run([exhaust, { tool: "orch_query", op: "describe", name: "board" }, select]), true);
+  assert.equal(run([exhaust, { tool: "orch_query", op: "guide" }, select]), false);
+  assert.equal(run([exhaust, { tool: "orch_query", op: "guide", topic: "review" }, select]), true);
   const planned: Scenario = {
     ...scenario,
     ran: [{ command: "plan-check", args: ["queue.md"] }],
