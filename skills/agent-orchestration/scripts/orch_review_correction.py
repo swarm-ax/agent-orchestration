@@ -268,8 +268,30 @@ def accept_verdict(core, cycle, row, options):
     binding = rule._active_cap_binding(cycle.facts)
     if not binding:
         raise ValueError("restore the final review binding and rerun land-check")
-    if cycle.facts.fix_origin and not _nonblocking_correction_only(core, row, options):
+    nonblocking = _nonblocking_correction_only(core, row, options)
+    if cycle.facts.fix_origin and not nonblocking:
         row["cap_decision"] = "close-and-redesign"
+    carb = core._sibling_module("orch_review_carb")
+    if cycle.facts.fix_origin and not carb.is_degraded():
+        hard_blocking = 0 if nonblocking else 1
+        decision = carb.evaluate_carb_decision({
+            "state": "surgical_bound",
+            "round": options.get("max_rounds", 3),
+            "maxRounds": options.get("max_rounds", 3),
+            "verdict": "clean" if row.get("result") == "clean" else "findings",
+            "isDelta": False,
+            "hardBlocking": hard_blocking,
+            "resolvedBlocking": 0,
+            "newBlocking": hard_blocking,
+            "consecutiveDivergingRounds": 0,
+            "designGap": row.get("result") == "design-gap",
+            "structuralRegression": row.get("result") == "regression",
+            "surgicalSlotsRemaining": 0,
+        })
+        if decision is not None:
+            row["carb_state"] = decision["nextState"]
+            if decision["action"] == "redesign-required":
+                row["cap_decision"] = "close-and-redesign"
     verdict = c.CapVerdict(binding, row["run_id"], row["cap_decision"] == "land")
     _checked(rule, rule.transition_cap(cycle.facts, c.CapIntent(c.CapEvent.RECORD, verdict)))
 
