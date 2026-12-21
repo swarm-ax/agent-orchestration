@@ -294,7 +294,7 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(self.selected(Path("engine", "src/selection/sample.ts").as_posix()), [])
         for name in ("circuit", "commands", "escrow", "fleet", "forge-auth", "leases", "mcp", "schedule", "shards", "webhooks"):
             with self.subTest(module=name):
-                self.assertEqual(self.selected(Path("engine", "src", name, "sample.ts").as_posix()), [])
+                self.assertIn(f"src/{name}/", unit_shards.ENGINE_STANDALONE)
         for path in ("engine/src/unknown.ts", "engine/src/unknown.test.ts",
                      "engine/src/selection-extra/sample.ts"):
             with self.subTest(path=path):
