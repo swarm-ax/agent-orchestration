@@ -69,12 +69,13 @@ void test("tick prints one informational envelope per crossing, then stays silen
   }
 });
 
-void test("timer install is a dry run without --apply and rejects unknown flags", () => {
+void test("timer install is a dry run without --apply and rejects every unknown flag", () => {
   const root = mkdtempSync(join(tmpdir(), "orch-supervision-timer-cli-"));
   try {
     const config = join(root, "config");
     const env = { XDG_CONFIG_HOME: config, XDG_CACHE_HOME: join(root, "cache") };
-    const dry = run(root, ["timer", "install", "--scheduler", "systemd"], env);
+    const flags = ["--scheduler", "systemd", "--allow-transient-path"];
+    const dry = run(root, ["timer", "install", ...flags], env);
     assert.equal(dry.status, 0, dry.stderr);
     assert.ok(dry.stdout.includes("+OnUnitInactiveSec=5min"), dry.stdout);
     assert.ok(dry.stdout.includes(`${entry}" "tick"`), dry.stdout);
@@ -86,9 +87,17 @@ void test("timer install is a dry run without --apply and rejects unknown flags"
     assert.equal(tail[1], "changed: systemd timer");
     assert.equal(tail.at(-1), "action: rerun timer install with --apply to write and activate");
     assert.equal(existsSync(join(config, "systemd")), false);
-    const usage = run(root, ["timer", "install", "--scheduler", "upstart"]);
-    assert.equal(usage.status, 2);
-    assert.ok(usage.stderr.startsWith("usage: timer install|uninstall"), usage.stderr);
+    for (const bad of [
+      ["--scheduler", "upstart"],
+      ["--bogus"],
+      ["--no-apply", "--apply"],
+      ["--scheduler"],
+      ["--apply", "--scheduler", "cron", "extra"],
+    ]) {
+      const usage = run(root, ["timer", "install", ...bad]);
+      assert.equal(usage.status, 2, bad.join(" "));
+      assert.ok(usage.stderr.startsWith("usage: timer install|uninstall"), usage.stderr);
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
