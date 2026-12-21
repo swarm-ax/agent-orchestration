@@ -159,6 +159,22 @@ void test(
   },
 );
 
+// The child signals the CLI the instant it starts, while it ignores SIGTERM and exits 7: a CLI
+// whose handlers were not yet installed dies of the default action (exit by signal, code null).
+void test(
+  "supervise CLI forwards a signal that arrives as soon as the child starts",
+  testTimeout,
+  () => {
+    const script = 'trap "" TERM; kill -TERM $PPID; sleep 0.05; exit 7';
+    for (let run = 0; run < 10; run += 1) {
+      const cli = spawnSync(process.execPath, [cliPath, "supervise", "--", "sh", "-c", script], {
+        encoding: "utf8",
+      });
+      assert.deepEqual([cli.status, cli.signal], [7, null], `run ${run}`);
+    }
+  },
+);
+
 void test("F4: supervise rejects --grace-ms without a value", testTimeout, () => {
   const run = spawnSync(
     process.execPath,
