@@ -137,6 +137,24 @@ function suite(name: string, command: () => [string, ...string[]]) {
     assert.equal(hook(stop, env, [`--events-path=${path}`]).status, 0);
     assert.equal(rows(path).length, 1);
   });
+
+  void test(`${name}: closed stdin exits at once with a fallback`, (t) => {
+    const { env, log } = state(t);
+    const result = spawnSync(
+      "sh",
+      ["-c", 'exec 0<&-; exec "$@" hook lifecycle', "sh", ...command()],
+      {
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        timeout: 10_000,
+      },
+    );
+    assert.equal(result.signal, null, "hook did not exit");
+    assert.equal(result.status, 0);
+    assert.equal((JSON.parse(result.stdout) as { ok: boolean }).ok, false);
+    assert.equal(existsSync(log), false);
+  });
 }
 
 suite("node", () => [process.execPath, entry]);

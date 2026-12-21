@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { fstatSync } from "node:fs";
 import process from "node:process";
 
 export type StdinRead = { ok: true; text: string } | { ok: false; reason: string };
@@ -10,6 +11,8 @@ export async function readStdin(maxBytes = Number.POSITIVE_INFINITY): Promise<St
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
+    // A closed fd 0 throws EBADF here; the native stream would otherwise poll it forever.
+    fstatSync(0);
     for await (const chunk of process.stdin) {
       const bytes: unknown = chunk;
       if (!(bytes instanceof Uint8Array)) continue;

@@ -1,7 +1,8 @@
 // Differential: every fixture through the Node shim (run.sh) and through `orch hook pre-tool-use`
 // via the real src/native.ts entry, plus the compiled executable when ORCH_BIN names one.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import process from "node:process";
 import test from "node:test";
@@ -116,3 +117,32 @@ await test("extra arguments print usage and fail open with exit 1", async () => 
   assert.equal(result.status, 1);
   assert.match(result.stderr, /usage: orch hook pre-tool-use/u);
 });
+
+// Edge stdio shapes, bounded by a timeout so a hang fails fast: a closed fd 0 allows like the shim,
+// and a failed stderr write still blocks.
+const targets: [string, string[]][] = [[process.execPath, [entry]]];
+if (nativeBin !== undefined) targets.push([nativeBin, []]);
+for (const [file, args] of targets) {
+  const label = file === process.execPath ? "Node entry" : "compiled executable";
+  await test(`${label}: closed stdin exits at once and allows`, () => {
+    const script = 'exec 0<&-; exec "$@" hook pre-tool-use';
+    const result = spawnSync("sh", ["-c", script, "sh", file, ...args], {
+      env: base,
+      stdio: ["ignore", "ignore", "pipe"],
+      timeout: 10_000,
+    });
+    assert.equal(result.signal, null, "hook did not exit");
+    assert.equal(result.status, 0);
+  });
+  await test(`${label}: a failed stderr write still blocks with exit 2`, (t) => {
+    const full = openSync("/dev/full", "w");
+    t.after(() => closeSync(full));
+    const result = spawnSync(file, [...args, "hook", "pre-tool-use"], {
+      env: base,
+      input: event("pkill node"),
+      stdio: ["pipe", "ignore", full],
+      timeout: 10_000,
+    });
+    assert.equal(result.status, 2);
+  });
+}

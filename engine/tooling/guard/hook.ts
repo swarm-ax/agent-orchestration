@@ -41,7 +41,8 @@ export async function runPreToolUse(env: NodeJS.ProcessEnv): Promise<number> {
   try {
     const stdin = await readStdin();
     const decision = decidePreToolUse(stdin.ok ? stdin.text : "", env);
-    if (decision.status === 2) process.stderr.write(decision.message + "\n");
+    // console.error drops a failed write, so EPIPE or ENOSPC on stderr cannot turn a block into allow.
+    if (decision.status === 2) console.error(decision.message);
     return decision.status;
   } catch {
     return 0;
