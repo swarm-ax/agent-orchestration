@@ -7,6 +7,7 @@ export type FleetConfig = {
     readonly maxRate: number;
     readonly concurrency: number;
     readonly timeoutMs: number;
+    readonly forgeTimeoutMs: number;
   };
   readonly digest: { readonly enabled: boolean; readonly dailyCap: number };
   readonly capacity: {
@@ -23,7 +24,14 @@ export type FleetConfig = {
 // 8 take 13 waves (~5.5 s). The reconcile deadline answers the rest as missing.
 // A repo starts at perRepo claim slots; measured contention shrinks it (fleet/capacity.ts).
 export const fleetDefaults: FleetConfig = {
-  observer: { enabled: true, capacity: 136, maxRate: 16, concurrency: 16, timeoutMs: 4_000 },
+  observer: {
+    enabled: true,
+    capacity: 136,
+    maxRate: 16,
+    concurrency: 16,
+    timeoutMs: 4_000,
+    forgeTimeoutMs: 20_000,
+  },
   digest: { enabled: true, dailyCap: 5 },
   capacity: { enabled: true, perRepo: 4, leaseMs: 600_000, waitMs: 60_000 },
 };
@@ -49,19 +57,15 @@ function switchOf(env: Env, name: string, fallback: boolean): boolean {
 }
 
 export function resolveFleetConfig(env: Env, base: FleetConfig = fleetDefaults): FleetConfig {
+  const o = base.observer;
   return {
     observer: {
       enabled: switchOf(env, "AO_FLEET_OBSERVER", base.observer.enabled),
       capacity: integer(env, "AO_FLEET_OBSERVER_CAPACITY", base.observer.capacity, 1, 4096),
       maxRate: integer(env, "AO_FLEET_OBSERVER_MAX_RATE", base.observer.maxRate, 1, 1000),
       concurrency: integer(env, "AO_FLEET_OBSERVER_CONCURRENCY", base.observer.concurrency, 1, 64),
-      timeoutMs: integer(
-        env,
-        "AO_FLEET_RECONCILE_TIMEOUT_MS",
-        base.observer.timeoutMs,
-        100,
-        60_000,
-      ),
+      timeoutMs: integer(env, "AO_FLEET_RECONCILE_TIMEOUT_MS", o.timeoutMs, 100, 60_000),
+      forgeTimeoutMs: integer(env, "AO_FLEET_FORGE_TIMEOUT_MS", o.forgeTimeoutMs, 1000, 300_000),
     },
     digest: {
       enabled: switchOf(env, "AO_FLEET_DIGEST", base.digest.enabled),
