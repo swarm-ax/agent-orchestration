@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   MAP_WARNING,
   PORTED_COMMANDS,
+  SLICE_A_COMMANDS,
   overrideWarning,
   pyRepr,
   routeCommand,
@@ -29,8 +30,8 @@ function ctx(overrides: Partial<RouteContext> = {}): RouteContext {
   };
 }
 
-void test("registry starts with the already-native hook probe only", () => {
-  assert.deepEqual([...PORTED_COMMANDS], [HOOK]);
+void test("registry holds the hook probe and the Slice A commands", () => {
+  assert.deepEqual([...PORTED_COMMANDS], [HOOK, ...SLICE_A_COMMANDS]);
 });
 
 void test("precedence table", () => {
@@ -126,8 +127,8 @@ void test("precedence table", () => {
 });
 
 void test("unknown commands always use the Python bridge", () => {
-  const { routes, warnings } = routeCommands(["select", HOOK], ctx());
-  assert.deepEqual(routes.select, {
+  const { routes, warnings } = routeCommands(["board", HOOK], ctx());
+  assert.deepEqual(routes.board, {
     runtime: "python-bridge",
     reason: "command not ported",
     daemonAllowed: true,
