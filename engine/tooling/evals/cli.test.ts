@@ -73,7 +73,11 @@ await test("a baseline run names flips and whether the difference is within one 
   await main(["--baseline", baseline], second.io);
   const text = second.out.join("");
   assert.ok(text.includes("advisory: cli vs baseline: flips=select-standard"));
-  assert.ok(text.includes("within-one-se="));
+  const line = text.split("\n").find((item) => item.startsWith("advisory: cli vs baseline"));
+  assert.equal(
+    line,
+    "advisory: cli vs baseline: flips=select-standard difference=0.050 within-one-se=false",
+  );
 });
 
 await test("the monthly cap stops a run before any trial starts", async () => {
@@ -104,12 +108,12 @@ await test("bad timeouts and unusable baselines exit 2 before any trial or reser
   assert.equal(await main(["--k", "3", "--baseline", short], second.io), 2);
 });
 
-await test("a baseline only needs the modes being run and must be well formed", async () => {
+await test("a baseline needs only the modes being run, at least one of them, and must be well formed", async () => {
   const first = rig(solving());
-  const mcpOnly = join(first.dir, "mcp.json");
-  await main(["--mode", "mcp", "--k", "1", "--out", mcpOnly], first.io);
+  const both = join(first.dir, "both.json");
+  await main(["--mode", "both", "--k", "3", "--out", both], first.io);
   const second = rig(solving());
-  assert.equal(await main(["--mode", "cli", "--k", "3", "--baseline", mcpOnly], second.io), 0);
+  assert.equal(await main(["--mode", "cli", "--k", "3", "--baseline", both], second.io), 0);
   const odd = join(first.dir, "odd.json");
   writeFileSync(odd, JSON.stringify({ modes: { cli: { outcomes: {} } } }));
   assert.equal(await main(["--mode", "cli", "--baseline", odd], rig(solving()).io), 2);
@@ -208,5 +212,21 @@ await test("a baseline from another split is refused before any trial, and a fai
     readFileSync(join(fresh.dir, "agent-orchestration/evals/budget.json"), "utf8"),
   );
   const failing = rig(() => Promise.reject(new Error("action: adapter failed")));
-  assert.equal(await main(["--k", "1", "--mode", "cli"], failing.io), 1);
+  const errors: unknown[] = [];
+  const original = console.error;
+  console.error = (message: unknown) => errors.push(message);
+  try {
+    assert.equal(await main(["--k", "1", "--mode", "cli"], failing.io), 1);
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(errors, ["action: adapter failed"]);
+  const other = rig(solving());
+  const mcpOnly = join(other.dir, "mcp.json");
+  assert.equal(
+    await main(["--k", "1", "--mode", "mcp", "--split", "dev", "--out", mcpOnly], other.io),
+    0,
+  );
+  const cliRun = rig(solving());
+  assert.equal(await main(["--k", "1", "--mode", "cli", "--baseline", mcpOnly], cliRun.io), 2);
 });

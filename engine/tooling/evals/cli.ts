@@ -94,9 +94,9 @@ function requireOverlap(path: string, baseline: Report, split: string, modes: Mo
       .map((item) => item.id),
   );
   const held = modes.flatMap((mode) => baseline.modes[mode]?.outcomes ?? []);
-  if (held.length > 0 && !held.some((outcome) => wanted.has(outcome.scenario)))
+  if (!held.some((outcome) => wanted.has(outcome.scenario)))
     throw new Error(
-      `action: ${path} holds none of the ${split} scenarios; rerun it with the same --split`,
+      `action: ${path} holds no ${split} scenario for ${modes.join(" or ")}; rerun it with the same --mode and --split`,
     );
 }
 
