@@ -214,3 +214,58 @@ void test("a 429 answers cached refs stale and leaves only uncached refs missing
   assert.deepEqual(Object.keys(value.states["org/a"] ?? {}), ["1"]);
   assert.deepEqual(value.missing, { "org/a": [2] });
 });
+
+// A1 review R2 (cases.md P1-P3): one failed batch never drops the repository's other answers.
+void test("P1: a 429 for an uncached ref keeps the fresh cached ref", async (t) => {
+  const forge = new FakeForge({ latencyMs: 10 });
+  const { deps } = fleet(t, forge);
+  await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));
+  forge.busy = true;
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1, 2] }, 1_000));
+  assert.ok(!value.fallback);
+  assert.equal(value.states["org/a"]?.["1"]?.stale, false);
+  assert.deepEqual(value.missing, { "org/a": [2] });
+});
+
+void test("P2: a failed second batch keeps the first batch's 50 answers", async (t) => {
+  const forge = new FakeForge({ latencyMs: 10 });
+  const fails: typeof fetch = (url, init) =>
+    typeof init?.body === "string" && init.body.includes("r51: ")
+      ? Promise.reject(new Error("connection reset"))
+      : forge.fetch(url, init);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const runtime = new FleetRuntime(fleetDefaults, { fetchImpl: fails, token: "t" });
+  const deps = runtime.reconcileDeps(runtime.createObserver(runtime.observerShaper()));
+  const refs = Array.from({ length: 51 }, (_, i) => i + 1);
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": refs }, 1_000));
+  assert.ok(!value.fallback);
+  assert.equal(Object.keys(value.states["org/a"] ?? {}).length, 50);
+  assert.deepEqual(value.missing, { "org/a": [51] });
+});
+
+void test("P3: during a backoff the deadline keeps the aged ref of a repo still waiting", async (t) => {
+  const forge = new FakeForge({ latencyMs: 10, retryAfterS: 30 });
+  const { deps } = fleet(t, forge);
+  await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));
+  t.mock.timers.tick(40_000); // past fresh, inside the aged window
+  forge.busy = true;
+  await virtualTime(t, () => reconcileFleet(deps, { "org/b": [1] }, 1_000)); // the backoff starts
+  forge.busy = false;
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1, 2] }, 200));
+  assert.ok(!value.fallback && value.timedOut);
+  assert.equal(value.states["org/a"]?.["1"]?.stale, true, "the aged answer survives the deadline");
+  assert.deepEqual(value.missing, { "org/a": [2] });
+});
+
+// A1 review R3 (cases.md P4): the P0 reserve leaves a 1-token bucket nothing for the board.
+void test("P4: observer capacity starts at 2, the smallest that answers a 1-ref board", async (t) => {
+  assert.throws(
+    () => resolveFleetConfig({ AO_FLEET_OBSERVER_CAPACITY: "1" }),
+    (error: Error) => error.message.includes("AO_FLEET_OBSERVER_CAPACITY to an integer from 2 to"),
+  );
+  const forge = new FakeForge({ latencyMs: 10 });
+  const { deps } = fleet(t, forge, resolveFleetConfig({ AO_FLEET_OBSERVER_CAPACITY: "2" }));
+  const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));
+  assert.ok(!value.fallback);
+  assert.deepEqual([Object.keys(value.states), forge.calls], [["org/a"], 1]);
+});

@@ -124,13 +124,14 @@ export class ForgeClient {
     );
     const keyTag = cacheKey === undefined ? "none" : "k:" + cacheKey;
     const key = JSON.stringify([this.#clientId, "GQL", repo, keyTag, payload]);
-    let tracked: GqlFlight | undefined;
+    const started: GqlFlight = { remaining: 0, rejected: false, abort: new AbortController() };
     const shared = this.#singleflight.run(
       key,
-      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight),
+      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, started),
       request.bypassTtl === true ? { bypassTtl: true } : undefined,
     );
-    tracked = this.#gqlFlights.get(shared);
+    this.#adopt(this.#singleflight.inflight(key), started);
+    let tracked = this.#gqlFlights.get(shared);
     if (tracked === undefined) {
       tracked = { remaining: 0, rejected: false, abort: new AbortController() };
       this.#gqlFlights.set(shared, tracked);
@@ -383,6 +384,10 @@ export class ForgeClient {
       throw new ForgeRateLimitError(delay, `Forge request failed with HTTP ${status}`);
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
+  }
+  /** A stale hit answers from cache; its background refresh `p` is a flight its caller never joins. */
+  #adopt(p: Promise<unknown> | undefined, started: GqlFlight): void {
+    if (p !== undefined && !this.#gqlFlights.has(p)) this.#gqlFlights.set(p, started);
   }
   /** An abort before admission leaves the shaper queue, so nothing is sent later. */
   #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {

@@ -193,7 +193,6 @@ export type ObservationContext = {
   readonly mode: ObserveMode;
   readonly abort: AbortController;
   readonly flights: Set<BatchFlight>;
-  readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
 
 export type BatchFlight = {
@@ -237,17 +236,10 @@ export class FlightTelemetryDedup {
   }
 }
 
-export function abortUnrecoverableWaiters(
-  flight: BatchFlight,
-  repo: string,
-  numbers: readonly number[],
-  error: unknown,
-): void {
-  for (const waiter of flight.waiters) {
-    if (waiter.mode === "land-check" || !waiter.canRecover(repo, numbers)) {
-      abortObservation(waiter, error);
-    }
-  }
+/** A failed read fails each land-check waiting on it; board calls keep their other batches. */
+export function abortLandChecks(flight: BatchFlight, error: unknown): void {
+  for (const waiter of flight.waiters)
+    if (waiter.mode === "land-check") abortObservation(waiter, error);
 }
 
 export const isAborted = (ctx: ObservationContext): boolean => ctx.abort.signal.aborted;
@@ -288,16 +280,6 @@ export function validateObserverConfig(
     throw new RangeError("maxConcurrency must be a positive safe integer");
   }
   if (freshTtlMs < 0 || staleTtlMs < 0) throw new RangeError("Cache TTLs must be nonnegative");
-}
-
-export function hasAgedCache(
-  cache: ReadonlyMap<string, ObservedItem>,
-  repo: string,
-  numbers: readonly number[],
-  now: number,
-  maxAgeMs: number,
-): boolean {
-  return buildAgedFallback(cache, repo, numbers, now, maxAgeMs) !== undefined;
 }
 
 export function buildAgedFallback(

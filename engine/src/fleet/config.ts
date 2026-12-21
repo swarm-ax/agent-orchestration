@@ -53,7 +53,7 @@ export function resolveFleetConfig(env: Env, base: FleetConfig = fleetDefaults):
   return {
     observer: {
       enabled: switchOf(env, "AO_FLEET_OBSERVER", base.observer.enabled),
-      capacity: integer(env, "AO_FLEET_OBSERVER_CAPACITY", base.observer.capacity, 1, 4096),
+      capacity: integer(env, "AO_FLEET_OBSERVER_CAPACITY", base.observer.capacity, 2, 4096),
       maxRate: integer(env, "AO_FLEET_OBSERVER_MAX_RATE", base.observer.maxRate, 1, 1000),
       concurrency: integer(env, "AO_FLEET_OBSERVER_CONCURRENCY", base.observer.concurrency, 1, 64),
       timeoutMs: integer(env, "AO_FLEET_RECONCILE_TIMEOUT_MS", o.timeoutMs, 100, 60_000),

@@ -83,6 +83,8 @@ export async function reconcileFleet(
   done = true;
   stop.abort();
   clearTimeout(timer);
+  // Aborted reads leave at once (microtasks): let in-flight repos keep what they already have.
+  await Promise.race([Promise.all(workers), new Promise((resolve) => setImmediate(resolve))]);
   const states: Record<string, Record<string, ReconcileEntry>> = {};
   const missing: Record<string, number[]> = {};
   for (const [repo, numbers] of Object.entries(wanted)) {

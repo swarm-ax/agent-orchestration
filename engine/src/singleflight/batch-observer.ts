@@ -1,6 +1,6 @@
 import {
   abortObservation,
-  abortUnrecoverableWaiters,
+  abortLandChecks,
   BatchCancelledError,
   BatchSemaphore,
   buildAgedFallback,
@@ -10,7 +10,6 @@ import {
   collectCachedPullRequests,
   FlightTelemetryDedup,
   formatObserverCursorKey,
-  hasAgedCache,
   isAborted,
   parseBatchNodes,
   partitionObserveTargets,
@@ -195,7 +194,6 @@ export class BatchObserver {
       mode,
       abort: new AbortController(),
       flights: new Set(),
-      canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
     const stop = () => abortObservation(ctx, abortReason(signal));
     signal?.addEventListener("abort", stop, { once: true });
@@ -208,9 +206,11 @@ export class BatchObserver {
         batchKey(batch.repo, batch.numbers),
       ),
     );
+    // A board call keeps what its other batches answered: a failed batch only leaves its refs out.
+    const settled = mode === "board" ? jobs.map((job) => job.catch(() => [])) : jobs;
     const results: BatchEntry[] = [];
     try {
-      for (const chunk of await Promise.all(jobs)) results.push(...chunk);
+      for (const chunk of await Promise.all(settled)) results.push(...chunk);
     } finally {
       signal?.removeEventListener("abort", stop);
     }
@@ -282,7 +282,7 @@ export class BatchObserver {
             return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl, signal);
           } catch (error) {
             if (!(error instanceof BatchCancelledError)) {
-              abortUnrecoverableWaiters(flight, repo, numbers, error);
+              abortLandChecks(flight, error);
             }
             throw error;
           } finally {
@@ -333,21 +333,10 @@ export class BatchObserver {
           const fallback = this.#agedFallback(repo, numbers);
           if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
         }
-        if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers))
-          abortObservation(ctx, error);
+        if (ctx.mode === "land-check") abortObservation(ctx, error);
         throw error;
       }
     }
-  }
-
-  #hasAgedCache(repo: string, numbers: readonly number[]): boolean {
-    return hasAgedCache(
-      this.#cache,
-      repo,
-      numbers,
-      this.#nowMs(),
-      this.#freshTtlMs + this.#staleTtlMs,
-    );
   }
 
   #agedFallback(repo: string, numbers: readonly number[]): ObservedItem[] | undefined {

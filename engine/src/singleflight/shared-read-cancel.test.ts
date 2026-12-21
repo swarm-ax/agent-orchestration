@@ -208,6 +208,64 @@ void test("C13: an abandoned read that settles late never fills the TTL cache", 
   assert.deepEqual([retry.status, third.status], ["pending", "pending"], "joins the retry");
 });
 
+void test("C14: a stale-while-revalidate refresh is not ended by the caller served from cache", async (t) => {
+  // A1 review R1: S gets the cached value and leaves; N (bypassTtl) waits on the refresh.
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const forge = heldForge(okBody);
+  const shaper = new BurstShaper<() => void>({ capacity: 8, maxRate: 8 });
+  const singleflight = new Singleflight<unknown>({ staleTtlMs: 30_000 });
+  const api = new ForgeClient({ fetchImpl: forge.fetchImpl, shaper, singleflight });
+  const warm = watch(read(api));
+  await ticks();
+  forge.requests[0]?.headers();
+  forge.requests[0]?.body();
+  await ticks();
+  assert.equal(warm.status, "ok");
+  const controller = new AbortController();
+  const s = watch(read(api, controller.signal));
+  const n = watch(api.graphql({ repo: "acme/widgets", priority: "P0", query, bypassTtl: true }));
+  controller.abort(new Error("S leaves"));
+  await ticks();
+  assert.equal(forge.requests.length, 2, "one background refresh");
+  assert.equal(forge.requests[1]?.signal?.aborted, false, "S never owned the refresh");
+  forge.requests[1].headers();
+  forge.requests[1].body();
+  await ticks();
+  assert.equal(n.status, "ok", "N reads the refresh");
+  assert.notEqual(s.status, "pending");
+});
+
+void test("C15: a background refresh ends when its last real waiter leaves", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+  const forge = heldForge(okBody);
+  const shaper = new BurstShaper<() => void>({ capacity: 8, maxRate: 8 });
+  const singleflight = new Singleflight<unknown>({ staleTtlMs: 30_000 });
+  const api = new ForgeClient({ fetchImpl: forge.fetchImpl, shaper, singleflight });
+  void read(api);
+  await ticks();
+  forge.requests[0]?.headers();
+  forge.requests[0]?.body();
+  await ticks();
+  const served = await read(api); // stale hit: answered from cache, refresh in the background
+  assert.equal(served.fromCache || served.status === 200, true);
+  await ticks();
+  const controller = new AbortController();
+  const n = watch(
+    api.graphql({
+      repo: "acme/widgets",
+      priority: "P0",
+      query,
+      bypassTtl: true,
+      signal: controller.signal,
+    }),
+  );
+  await ticks();
+  controller.abort(new Error("N leaves"));
+  await ticks();
+  assert.equal(n.status, "error");
+  assert.equal(forge.requests[1]?.signal?.aborted, true, "its only real waiter left");
+});
+
 void test("C11: a pre-aborted signal rejects at once and starts nothing", async (t) => {
   const { forge, shaper, client: api } = client(t);
   const controller = new AbortController();
