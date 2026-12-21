@@ -139,3 +139,74 @@ void test("re-inferring and saving unchanged root PR preserves epoch (F10)", (t)
     },
   );
 });
+
+void test("root PR moving to a new lineage adopts the new lineage epoch (F11)", (t) => {
+  const store = openTempStore(t);
+  const files = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+  recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:x",
+    lineageId: "lin-a",
+    depth: 0,
+    epoch: 0,
+    closedHeadSha: "sha-xa",
+    prodFiles: ["old.ts"],
+    prodLoc: 750,
+    linkedIssues: [],
+    nowMs: 100,
+  });
+  recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:b1",
+    lineageId: "lin-b",
+    depth: 0,
+    epoch: 1,
+    closedHeadSha: "sha-b1",
+    prodFiles: files,
+    prodLoc: 1200,
+    linkedIssues: [],
+    nowMs: 200,
+  });
+  const inferred = inferLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:x",
+    prodFiles: files,
+    prodLoc: 750,
+    linkedIssues: [],
+  });
+  assert.equal(inferred.lineageId, "lin-b");
+  assert.equal(inferred.depth, 0);
+  assert.equal(inferred.epoch, 2);
+
+  const saved = recordPrLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:x",
+    lineageId: inferred.lineageId,
+    depth: inferred.depth,
+    epoch: inferred.epoch,
+    closedHeadSha: "sha-xb",
+    prodFiles: files,
+    prodLoc: 750,
+    linkedIssues: [],
+    nowMs: 300,
+  });
+  assert.equal(saved.epoch, 2);
+
+  const next = inferLineage(store, {
+    repo: "owner/repo",
+    prRef: "pr:next",
+    prodFiles: files,
+    prodLoc: 1000,
+    linkedIssues: [],
+  });
+  assert.equal(next.depth, 1);
+  assert.equal(next.epoch, 2);
+  assert.deepEqual(
+    evaluateLineageGuard({
+      depth: next.depth,
+      prodLoc: 1000,
+      parentProdLoc: next.parent?.prodLoc ?? 0,
+    }),
+    { allow: true },
+  );
+});

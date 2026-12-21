@@ -171,7 +171,9 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
 
   return store.tx((db) => {
     const existing = db
-      .prepare("SELECT depth, epoch, prod_loc FROM pr_lineage WHERE repo = ? AND pr_ref = ?")
+      .prepare(
+        "SELECT lineage_id, depth, epoch, prod_loc FROM pr_lineage WHERE repo = ? AND pr_ref = ?",
+      )
       .get(repo, prRef);
     const maxRow = db
       .prepare("SELECT MAX(epoch) AS max_epoch FROM pr_lineage WHERE repo = ? AND lineage_id = ?")
@@ -179,7 +181,7 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
     const hasLineage = maxRow?.max_epoch !== null && maxRow?.max_epoch !== undefined;
     const maxEpoch = hasLineage ? readCount(maxRow.max_epoch, "max_epoch") : 0;
     let epoch = requestedEpoch ?? 0;
-    if (existing !== undefined) {
+    if (existing !== undefined && readText(existing.lineage_id, "lineage_id") === lineageId) {
       const prevDepth = readCount(existing.depth, "depth");
       const prevEpoch = readCount(existing.epoch, "epoch");
       const prevLoc = readCount(existing.prod_loc, "prod_loc");
