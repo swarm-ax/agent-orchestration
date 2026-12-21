@@ -42,9 +42,9 @@ await test("a scenario flipping from all trials to none, or back, is reported", 
 
 await test("unequal scenario counts use the pooled binomial standard error", () => {
   const small = [
-    outcome("a", 1),
-    outcome("b", 1),
-    outcome("c", 1),
+    outcome("a", 3),
+    outcome("b", 3),
+    outcome("c", 3),
     ...[0, 0, 0].map((_, i) => outcome("d" + i, 0)),
   ];
   const large = [

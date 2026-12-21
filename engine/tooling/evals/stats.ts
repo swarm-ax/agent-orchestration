@@ -4,16 +4,12 @@ export interface Outcome {
   trials: number;
 }
 
-function choose(n: number, k: number): number {
-  if (k < 0 || k > n) return 0;
-  let result = 1;
-  for (let index = 1; index <= k; index += 1) result = (result * (n - k + index)) / index;
-  return result;
-}
-
 export function passK(outcome: Outcome, k: number): number {
   if (outcome.trials < k) throw new Error(`action: run at least ${k} trials per scenario`);
-  return choose(outcome.passed, k) / choose(outcome.trials, k);
+  let result = 1;
+  for (let index = 0; index < k; index += 1)
+    result *= (outcome.passed - index) / (outcome.trials - index);
+  return Math.max(result, 0);
 }
 
 export function aggregate(outcomes: Outcome[], k: number): number {
@@ -32,9 +28,12 @@ export interface Comparison {
 export function compare(a: Outcome[], b: Outcome[], k: number): Comparison {
   const left = aggregate(a, k);
   const right = aggregate(b, k);
-  const pooled = (left + right) / 2;
-  const count = Math.min(a.length, b.length);
-  const standardError = count === 0 ? 0 : Math.sqrt((2 * pooled * (1 - pooled)) / count);
+  const total = a.length + b.length;
+  const pooled = total === 0 ? 0 : (left * a.length + right * b.length) / total;
+  const standardError =
+    a.length === 0 || b.length === 0
+      ? 0
+      : Math.sqrt(pooled * (1 - pooled) * (1 / a.length + 1 / b.length));
   const difference = left - right;
   return {
     a: left,

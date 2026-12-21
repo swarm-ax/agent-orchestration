@@ -1,6 +1,10 @@
-import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { closeSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { record } from "../../src/contracts.ts";
+import { superviseCommand } from "../../src/lifecycle-supervisor.ts";
 import { grade, type Scenario, type Trial } from "./grade.ts";
 import type { Outcome } from "./stats.ts";
 
@@ -31,46 +35,59 @@ export interface Report {
   modes: Partial<Record<Mode, ModeReport>>;
 }
 
+const quiet = 200;
+
+function parseRecord(output: string): Answer | undefined {
+  try {
+    const parsed: unknown = JSON.parse(output);
+    return record(parsed) && Array.isArray(parsed.calls)
+      ? (parsed as unknown as Answer)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function processAgent(command: string[], timeoutMs: number): Agent {
-  return (request) =>
-    new Promise((resolve, reject) => {
-      const [program = "", ...args] = command;
-      const child = spawn(program, args, { stdio: ["pipe", "pipe", "inherit"] });
+  return async (request) => {
+    const [program = "", ...args] = command;
+    const dir = mkdtempSync(join(tmpdir(), "evals-request-"));
+    const file = join(dir, "request.json");
+    writeFileSync(file, JSON.stringify(request));
+    const input = openSync(file, "r");
+    try {
+      const child = superviseCommand(program, args, {
+        stdio: [input, "pipe", "inherit"],
+        graceMs: quiet,
+      });
       let output = "";
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(
-          new Error("action: the agent command timed out; raise --timeout-ms or check the adapter"),
-        );
-      }, timeoutMs);
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
         output += chunk;
       });
-      child.stdin.on("error", () => undefined);
-      child.once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      child.once("close", () => {
-        clearTimeout(timer);
-        try {
-          const parsed: unknown = JSON.parse(output);
-          if (!record(parsed) || !Array.isArray(parsed.calls)) throw new Error("no calls");
-          resolve({
-            ...(parsed as unknown as Answer),
-            scenario: request.scenario,
-            mode: request.mode,
-          });
-        } catch {
-          reject(
-            new Error(
-              "action: the agent command must print one JSON trial record {calls, files?, tokens?}",
-            ),
-          );
-        }
-      });
-      child.stdin.end(JSON.stringify(request));
-    });
+      const drained = child.stdout === null ? Promise.resolve() : once(child.stdout, "close");
+      const state = { timedOut: false };
+      const timer = setTimeout(() => {
+        state.timedOut = true;
+        child.cancel("SIGKILL");
+      }, timeoutMs);
+      const exit = await child.done;
+      await drained;
+      clearTimeout(timer);
+      if (state.timedOut)
+        throw new Error(
+          "action: the agent command timed out; raise --timeout-ms or check the adapter",
+        );
+      const answer = exit.code === 0 ? parseRecord(output) : undefined;
+      if (answer === undefined)
+        throw new Error(
+          "action: the agent command must exit 0 and print one JSON trial record {calls, files?, tokens?}",
+        );
+      return { ...answer, scenario: request.scenario, mode: request.mode };
+    } finally {
+      closeSync(input);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
 }
 
 export async function runEvals(options: {
@@ -94,6 +111,8 @@ export async function runEvals(options: {
           trial,
           model,
         });
+        if (answer.calls.some((call) => call.kind !== mode))
+          throw new Error(`action: a ${mode} trial may only hold ${mode} calls; fix the adapter`);
         const result = grade(scenario, answer);
         entry.calls += result.calls;
         entry.tokens += answer.tokens ?? 0;

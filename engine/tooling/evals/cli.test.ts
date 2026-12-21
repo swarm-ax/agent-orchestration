@@ -17,6 +17,13 @@ function solving(broken: string[] = []): Agent {
     const steps = broken.includes(request.scenario)
       ? []
       : [...(scenario?.ran ?? []), ...(scenario?.any?.slice(0, 1) ?? [])];
+    if (request.mode === "mcp")
+      return Promise.resolve({
+        scenario: request.scenario,
+        mode: request.mode,
+        tokens: 5,
+        calls: [{ kind: "mcp" as const, tool: "orch_query", arguments: { op: "board" } }],
+      });
     return Promise.resolve({
       scenario: request.scenario,
       mode: request.mode,
@@ -51,8 +58,8 @@ await test("a run reports pass^k per mode, the CLI-vs-MCP comparison and writes 
   assert.equal(await main(["--out", file], io), 0);
   const text = out.join("");
   assert.ok(text.includes("cli: pass^3=1.000 calls="));
-  assert.ok(text.includes("mcp: pass^3=1.000"));
-  assert.ok(text.includes("cli-vs-mcp: difference=0.000"));
+  assert.ok(text.includes("mcp: pass^3=0."));
+  assert.ok(text.includes("cli-vs-mcp: difference=0.9"));
   const report: unknown = JSON.parse(readFileSync(file, "utf8"));
   assert.ok(record(report));
   assert.equal(report.trials, 120);

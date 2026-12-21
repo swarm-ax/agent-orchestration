@@ -20,7 +20,10 @@ const agent: Agent = (request) =>
     scenario: request.scenario,
     mode: request.mode,
     tokens: 10,
-    calls: [{ kind: "cli", argv: ["orch", request.scenario === "a" ? "select" : "history"] }],
+    calls:
+      request.mode === "cli"
+        ? [{ kind: "cli", argv: ["orch", request.scenario === "a" ? "select" : "history"] }]
+        : [{ kind: "mcp", tool: "orch_query", arguments: { op: "board" } }],
   });
 
 await test("every scenario runs k trials per mode and is graded by its own expectations", async () => {

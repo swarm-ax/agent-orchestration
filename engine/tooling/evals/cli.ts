@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -118,6 +119,12 @@ export async function main(argv: string[], io: Io): Promise<number> {
     baseline = values.baseline === undefined ? undefined : loadBaseline(values.baseline, k, modes);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
+    return 2;
+  }
+  try {
+    if (values.out !== undefined) accessSync(dirname(values.out), constants.W_OK);
+  } catch {
+    console.error(`action: create the directory of --out ${values.out ?? ""} and make it writable`);
     return 2;
   }
   const command = (values.agent ?? io.env.AO_EVALS_AGENT ?? "")
