@@ -752,9 +752,9 @@ elif req["operation"] == "queue":
     def test_r3_5b_timeout_inside_mutation_preserves_pending_and_blocks_duplicate(self):
         self.install_github_double()
         self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
-                       blob_query_delay=0.28, enqueue_delay=0.32)
+                       blob_query_delay=0.05, enqueue_delay=3.0)
         once = orch._sibling_module("orch_landing_once")
-        overrides = {"PATH": self.env["PATH"], "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+        overrides = {"PATH": self.env["PATH"], "AO_WAIT_CHECKS_BUDGET_SECONDS": "1.5",
                      "AO_WAIT_CHECKS_BASE_SECONDS": "0.05", "AO_WAIT_CHECKS_MAX_SECONDS": "0.05"}
         saved_env = {k: os.environ.get(k) for k in overrides}
         os.environ.update(overrides)
@@ -767,7 +767,7 @@ elif req["operation"] == "queue":
                 assets=self.env["AGENT_ORCHESTRATION_ASSETS"], catalog=str(self.catalog), merge_method="squash",
                 forge_state=None, receipt=None, write_receipt=None, retry_removed=None, wait_checks=True,
                 queue_confirmation=None, _admission_path=str(self.ledger.parent / "adm.json"),
-                _linked_issues=(), _wait_checks_deadline=time.monotonic() + 0.45)
+                _linked_issues=(), _wait_checks_deadline=time.monotonic() + 1.5)
             current = {"repo": "forge.example/team/example", "target": self.ref, "base": self.target["base"],
                        "base_ref": "main", "head": self.head, "draft": False, "linked_issues": []}
             gate = type("G", (), {"inputs": None, "hold": staticmethod(lambda *a, **k: 3), "passed": staticmethod(lambda: None)})()

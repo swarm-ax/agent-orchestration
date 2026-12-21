@@ -181,8 +181,9 @@ def _landing_checkout(core, root, repo):
         raise ValueError("choose a checkout remote whose effective fetch URL matches the canonical forge repository")
 
 
-def _landing_merge_base(core, root, tip, head):
-    rc, out = core._git(root, "--no-replace-objects", "merge-base", "--all", tip, head)
+def _landing_merge_base(core, root, tip, head, *, deadline=None):
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
+    rc, out = core._git(root, "--no-replace-objects", "merge-base", "--all", tip, head, timeout=timeout)
     base = out.strip()
     return base if rc == 0 and core.COMMIT_SHA.fullmatch(base) else None
 
@@ -208,18 +209,19 @@ class ReviewBase(NamedTuple):
     on_target: bool
 
 
-def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, discover_ref=None):
+def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, discover_ref=None, deadline=None):
     """Resolve a review base and verify ancestry before substituting a supplied base."""
     start = supplied or target_tip
-    merge_base = _landing_merge_base(core, root, start, head) if start and head else None
+    merge_base = _landing_merge_base(core, root, start, head, deadline=deadline) if start and head else None
     if target_tip is None and discover_ref is not None and merge_base == supplied:
         return ReviewBase(merge_base, merge_base, None, False)
     if target_tip is None and discover_ref is not None:
         _, tips = _fetched_default_tips(core, root, core.ForgeItem.parse(discover_ref))
         if len(tips) == 1:
             target_tip = next(iter(tips))
+    timeout = None if deadline is None else max(0.0, deadline - time.monotonic())
     on_target = bool(target_tip and (not supplied or supplied == target_tip or not core._git(
-        root, "--no-replace-objects", "merge-base", "--is-ancestor", supplied, target_tip,
+        root, "--no-replace-objects", "merge-base", "--is-ancestor", supplied, target_tip, timeout=timeout,
     )[0]))
     base = merge_base if on_target or merge_base == supplied else None
     return ReviewBase(base, merge_base, target_tip, on_target)

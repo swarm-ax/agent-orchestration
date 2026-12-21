@@ -156,17 +156,17 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate, inputs=Non
     merged_check = (inputs or {}).get("merged_result_check")
     regime = (inputs or {}).get("merge_queue_checks") or "auto"
     item = core.ForgeItem.parse(current["target"])
-    expected_blob = landing_base.policy_blob_oid_local(core, repo_dir, current["base"])
-    allow_base_advance = bool(use_queue and not merged_check)
     wait_checks = core._opt_bool(a, "wait_checks")
-    operation = "queue" if use_queue else "merge"
-    marker_path = landing_base.attempt_marker_path(
-        ledger_path, a.adapter, current["target"], current["base_ref"], current["head"], operation,
-    )
     base_delay, max_delay, budget = landing_base.wait_checks_config()
     deadline = vars(a).get("_wait_checks_deadline") if wait_checks else None
     if wait_checks and deadline is None:
         deadline = time.monotonic() + budget
+    expected_blob = landing_base.policy_blob_oid_local(core, repo_dir, current["base"], deadline=deadline)
+    allow_base_advance = bool(use_queue and not merged_check)
+    operation = "queue" if use_queue else "merge"
+    marker_path = landing_base.attempt_marker_path(
+        ledger_path, a.adapter, current["target"], current["base_ref"], current["head"], operation,
+    )
     last_pending = []
 
     def check_deadline():

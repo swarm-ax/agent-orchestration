@@ -109,14 +109,20 @@ _NEGATED_PENDING_RE = re.compile(
     r"without\s+pending\b)",
     re.I,
 )
+_GAP_TOKEN = (
+    r"(?!(?:and|or|but|while|passed|pass|succeeded|success|green|satisfied|"
+    r"completed|complete|finished|approval|approvals|approved|review|reviews|"
+    r"deployment|deploy|merge|merged|policy|protection|skipped|neutral)\b)"
+    r"[^\s,;:.!?]+"
+)
 _PENDING_REJECT_RE = re.compile(
-    r"(?:\brequired\s+(?:status\s+)?checks?\b"
-    r"(?:(?:\s+[^\s,;:.!?]+){0,6}\s+"
-    r"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?"
-    r"(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|"
-    r"(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))|"
-    r"(?:\s+[^\s,;:.!?]+){0,4}\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))"
-    r"\b|\bwaiting\s+for\s+required\s+(?:status\s+)?checks?\b)",
+    rf"(?:\brequired\s+(?:status\s+)?checks?\b"
+    rf"(?:(?:\s+{_GAP_TOKEN}){{0,6}}\s+"
+    rf"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?"
+    rf"(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|"
+    rf"(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))|"
+    rf"(?:\s+{_GAP_TOKEN}){{0,4}}\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))"
+    rf"\b|\bwaiting\s+for\s+required\s+(?:status\s+)?checks?\b)",
     re.I,
 )
 
@@ -200,7 +206,7 @@ def adapter_queue_rejected(exc):
     codes = re.findall(r"\bHTTP(?:/\d+(?:\.\d+)?)?\s+([1-5]\d\d)\b",
                        f"{exc.stderr or ''}\n{exc.stdout or ''}", re.I)
     if codes:
-        if not all(code.startswith("4") and code != "408" for code in codes):
+        if len(set(codes)) != 1 or not codes[0].startswith("4") or codes[0] == "408":
             return False
         stdout = (exc.stdout or "").lstrip()
         if stdout[:1] in ("{", "["):
@@ -450,7 +456,8 @@ def _enqueue(host, slug, number, request, node_id, *, live_base=None, verify_bas
         if request.get("one_call") or isinstance(exc, (UnicodeError, json.JSONDecodeError, KeyError, TypeError)):
             raise QueueOutcomeUnknown(f"GitHub enqueuePullRequest failed: {_command_error(exc)}") from None
         raise LandingRetry(f"GitHub enqueuePullRequest failed: {_command_error(exc)}") from None
-    if not isinstance(entry, dict) or not entry.get("id"):
+    entry_id = entry.get("id") if isinstance(entry, dict) else None
+    if not isinstance(entry_id, str) or not entry_id.strip():
         if request.get("one_call"):
             raise QueueOutcomeUnknown("GitHub enqueuePullRequest returned no queue entry")
         raise LandingRetry("GitHub enqueuePullRequest returned no queue entry")
@@ -467,12 +474,13 @@ def _graphql(host, query, *, expose_errors=False, timeout=None, deadline=None, *
         partial_data = data is not None and (not isinstance(data, dict) or any(v is not None for v in data.values()))
         if expose_errors:
             errors = response["errors"]
-            messages = [_forge_message(error.get("message")) for error in errors
-                        if isinstance(error, dict) and isinstance(error.get("message"), str)]
-            msg = _forge_message("; ".join(filter(None, messages))) or "GitHub returned GraphQL errors"
-            if partial_data:
-                raise QueueOutcomeUnknown(msg)
-            raise _GraphQLRejection(msg)
+            messages = ([_forge_message(error.get("message")) for error in errors
+                         if isinstance(error, dict) and isinstance(error.get("message"), str)]
+                        if isinstance(errors, list) else [])
+            valid_messages = [m for m in messages if m]
+            if partial_data or not valid_messages:
+                raise QueueOutcomeUnknown(_forge_message("; ".join(valid_messages)) or "GitHub returned GraphQL errors")
+            raise _GraphQLRejection(_forge_message("; ".join(valid_messages)))
         raise _GraphQLRejection("check GitHub GraphQL access and rerun land-check")
     return response["data"]
 
@@ -559,10 +567,15 @@ def github_landing_state(target, *, retry_removed=None, timeout=None, deadline=N
             if snapshot != first:
                 raise ValueError("PR range changed while reading linked issues")
             events = pull["timelineItems"]["nodes"]
-            if status == "open" and events and (event := events[-1]).get("__typename") == "RemovedFromMergeQueueEvent":
+            if not isinstance(events, list):
+                raise ValueError("GitHub returned invalid timelineItems")
+            event = events[-1] if events else None
+            if status == "open" and isinstance(event, dict) and event.get("__typename") == "RemovedFromMergeQueueEvent":
                 if not retry_removed or event.get("id") != retry_removed:
                     return (snapshot[0], snapshot[1], "removed", event)
-                matched_removed = event.get("id")
+                matched_removed = event.get("id") if (cursor is None or matched_removed == event.get("id")) else None
+            else:
+                matched_removed = None
             links = pull["closingIssuesReferences"]
             page = links.get("pageInfo") if isinstance(links, dict) else None
             if not isinstance(page, dict) or not isinstance(page.get("hasNextPage"), bool):
@@ -663,12 +676,33 @@ def _status_snapshot(host, slug, number, cursor=None, *, include_checks=True, po
     return pull
 
 
+def _status_blob_meta(pull):
+    meta = {}
+    if "_policy_blob_present" in pull:
+        meta["policy_blob_present"] = pull["_policy_blob_present"]
+        meta["policy_blob_oid"] = pull.get("_policy_blob_oid")
+    if "_base_tip_oid" in pull:
+        meta["base_tip_oid"] = pull["_base_tip_oid"]
+    if "_linked_issues" in pull:
+        meta["linked_issues"] = pull["_linked_issues"]
+    return meta
+
+
 def _check_contexts(pull):
-    commits = pull.get("commits", {}).get("nodes", [])
-    commit = commits[-1]["commit"] if commits else None
-    if commit is not None and commit.get("oid") != pull["headRefOid"]:
+    commits_conn = pull.get("commits")
+    if not isinstance(commits_conn, dict) or not isinstance(commits_conn.get("nodes"), list):
+        raise ValueError("GitHub returned incomplete commits connection")
+    commits = commits_conn["nodes"]
+    if not commits:
+        raise ValueError("GitHub returned incomplete commits connection")
+    commit = commits[-1].get("commit") if isinstance(commits[-1], dict) else None
+    if not isinstance(commit, dict):
+        raise ValueError("GitHub returned an invalid commit object")
+    if commit.get("oid") != pull["headRefOid"]:
         raise UnknownRequiredChecks("GitHub required checks are unknown: check-rollup commit differs from the PR head")
-    rollup = commit["statusCheckRollup"] if commit else None
+    if "statusCheckRollup" not in commit:
+        raise ValueError("GitHub returned incomplete statusCheckRollup field")
+    rollup = commit["statusCheckRollup"]
     if rollup is None:
         return None
     if not isinstance(rollup, dict):
@@ -690,22 +724,15 @@ def _github_status(host, slug, number, request, *, allow_status_fallback=False, 
             raise
         pull = _status_snapshot(host, slug, number, include_checks=False, policy_ref=policy_ref,
                                 timeout=timeout, deadline=deadline)
-        result = _queue_status(pull, request, snapshot)
+        result = _queue_status(pull, request, snapshot, require_commits=False)
         result["checks_error"] = _command_error(exc)
         if isinstance(exc, UnknownRequiredChecks):
             _, result["checks_guidance"] = _manual_check_route(host, slug, number, request["expected_head"])
         return result
 
 
-def _queue_status(pull, request, next_page):
-    blob_meta = {}
-    if "_policy_blob_present" in pull:
-        blob_meta["policy_blob_present"] = pull["_policy_blob_present"]
-        blob_meta["policy_blob_oid"] = pull.get("_policy_blob_oid")
-    if "_base_tip_oid" in pull:
-        blob_meta["base_tip_oid"] = pull["_base_tip_oid"]
-    if "_linked_issues" in pull:
-        blob_meta["linked_issues"] = pull["_linked_issues"]
+def _queue_status(pull, request, next_page, *, require_commits=True):
+    blob_meta = _status_blob_meta(pull)
     if pull["headRefOid"] != request["expected_head"] or pull["baseRefName"] != request["expected_base_ref"]:
         if not request["admitted"]:
             return {"status": "not admitted", "reason": "PR head or target changed", "range_changed": True, **blob_meta}
@@ -716,7 +743,7 @@ def _queue_status(pull, request, next_page):
         return {"status": "pending", "enqueued_at": pull["mergeQueueEntry"].get("enqueuedAt"), **blob_meta}
     if not request["admitted"]:
         nodes, cursors = [], set()
-        contexts = _check_contexts(pull)
+        contexts = _check_contexts(pull) if require_commits else None
         while contexts is not None:
             page = contexts.get("pageInfo")
             if not isinstance(page, dict) or not isinstance(page.get("hasNextPage"), bool):
@@ -731,12 +758,20 @@ def _queue_status(pull, request, next_page):
             other = next_page(cursor)
             if (other["headRefOid"], other["baseRefName"]) != (pull["headRefOid"], pull["baseRefName"]):
                 return {"status": "not admitted", "reason": "PR head or target changed", "range_changed": True, **blob_meta}
+            other_meta = _status_blob_meta(other)
+            if blob_meta and (other_meta != blob_meta or (
+                "policy_blob_present" in blob_meta and (
+                    not other_meta.get("policy_blob_present")
+                    or not _landing_base.valid_policy_blob_oid(other_meta.get("policy_blob_oid"))))):
+                raise LandingRetry("forge base, policy blob, or linked issues changed while reading required checks")
             if other["merged"] or other["mergeQueueEntry"]:
                 return _queue_status(other, request, next_page)
             contexts = _check_contexts(other)
             if contexts is None:
                 raise ValueError("GitHub returned incomplete required check pagination")
         normalized = _normalize_checks(nodes)
+        if require_commits and any(not isinstance(check.get("required"), bool) for check in normalized):
+            raise UnknownRequiredChecks("GitHub required checks are unknown: check is missing boolean isRequired")
         pending = [check["name"] for check in normalized if check.get("required") and check["status"] == "pending"]
         failed = [check["name"] for check in normalized if check.get("required") and check["status"] == "failed"]
         state = _forge_message(pull.get("mergeStateStatus")) or "unknown"

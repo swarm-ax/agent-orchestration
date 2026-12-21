@@ -5,7 +5,7 @@ import argparse as argparse
 import sys as sys
 import hashlib as hashlib
 import json as json
-import os, re, subprocess, tempfile
+import os, re, subprocess, tempfile, time
 import shlex
 from datetime import datetime, timedelta, timezone, date
 from functools import lru_cache, partial
@@ -496,6 +496,7 @@ def _glob_re(glob, *, subtree=True):
 
 
 _git_cache = ContextVar("git_cache", default=None)
+_git_deadline = ContextVar("git_deadline", default=None)
 
 
 def _git_read(root, query, read):
@@ -509,27 +510,34 @@ def _git_read(root, query, read):
     return cache[key]
 
 
-def _git(root, *argv):
+def _git(root, *argv, timeout=None):
     """Memoize known reads, run worktree probes live and invalidate before possible writes."""
     args = argv[1:] if argv[:1] == ("--no-replace-objects",) else argv
     if (args[:1] in (("rev-parse",), ("merge-base",))
             or args[:2] in (("cat-file", "-t"), ("remote", "get-url"), ("config", "--get"), ("config", "--get-all"))
             or args == ("remote",)
             or (args[:2] == ("symbolic-ref", "--quiet") and len(args) == 3)):
-        return _git_read(root, ("text", argv), lambda: _run_git(root, *argv))
+        return _git_read(root, ("text", argv), lambda: _run_git(root, *argv, timeout=timeout))
     if args and args[0] in ("diff", "status", "rev-list", "ls-files", "for-each-ref"):
-        return _run_git(root, *argv)
+        return _run_git(root, *argv, timeout=timeout)
     if args[:2] == ("--no-optional-locks", "status"):
-        return _run_git(root, *argv)
+        return _run_git(root, *argv, timeout=timeout)
     cache = _git_cache.get()
     if cache is not None:
         cache.clear()
-    return _run_git(root, *argv)
+    return _run_git(root, *argv, timeout=timeout)
 
 
-def _run_git(root, *argv):
+def _run_git(root, *argv, timeout=None):
+    if timeout is None and (dl := _git_deadline.get()) is not None:
+        timeout = dl - time.monotonic()
+    if timeout is not None and timeout <= 0:
+        return 124, "git timed out"
     try:
-        p = subprocess.run(["git", *argv], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        p = subprocess.run(["git", *argv], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           universal_newlines=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return 124, "git timed out"
     except OSError as exc:
         return 127, str(exc)
     return p.returncode, p.stdout if p.returncode == 0 else p.stdout + p.stderr

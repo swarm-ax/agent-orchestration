@@ -92,18 +92,20 @@ def base_tip_oid_from_graphql(repo_data):
     return oid.lower() if isinstance(oid, str) and _HEX_OID.fullmatch(oid.lower()) else None
 
 
-def policy_blob_oid_local(core, repo_dir, commit):
+def policy_blob_oid_local(core, repo_dir, commit, *, deadline=None):
     """Compute policy_blob_oid from committed Git tree entries at `commit` (fail-closed -> None)."""
     if not isinstance(commit, str) or not core.COMMIT_SHA.fullmatch(commit.lower()):
         return None
     commit = commit.lower()
 
     def read_bytes(*args):
+        dl = deadline if deadline is not None else core._git_deadline.get()
         return subprocess.check_output(
             ["git", "--no-replace-objects", *args],
             cwd=repo_dir,
             stderr=subprocess.DEVNULL,
             env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            timeout=remaining_deadline(dl),
         )
 
     def object_read(*args):
@@ -147,7 +149,7 @@ def policy_blob_oid_local(core, repo_dir, commit):
                 return None
             agents_oid = fsha
         return policy_blob_digest(orch_oid, agents_oid)
-    except (OSError, subprocess.CalledProcessError, UnicodeError, ValueError):
+    except (OSError, TimeoutError, subprocess.SubprocessError, UnicodeError, ValueError):
         return None
 
 
@@ -249,8 +251,8 @@ def is_base_invariant(
     if not (core._review_commit(repo_dir, old_tip) and core._review_commit(repo_dir, new_tip)
             and core._review_commit(repo_dir, head)):
         return False, "moved target commit could not be fetched"
-    old_blob = policy_blob_oid_local(core, repo_dir, old_tip)
-    new_blob = policy_blob_oid_local(core, repo_dir, new_tip)
+    old_blob = policy_blob_oid_local(core, repo_dir, old_tip, deadline=deadline)
+    new_blob = policy_blob_oid_local(core, repo_dir, new_tip, deadline=deadline)
     if not old_blob or not new_blob:
         return False, "target policy blob could not be verified"
     if expected_policy_blob and old_blob != expected_policy_blob:
@@ -259,11 +261,19 @@ def is_base_invariant(
         return False, "target policy changed on base branch"
     if old_tip == new_tip:
         return True, None
-    if core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", old_tip, new_tip)[0] != 0:
-        return False, "target branch was force-pushed"
-    if core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor", head, new_tip)[0] == 0:
-        return False, "PR head is already contained in target branch"
-    new_merge_base = core._landing_preflight.resolve_review_base(core, repo_dir, head, target_tip=new_tip).base
+    try:
+        old_anc_rc, _ = core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor",
+                                  old_tip, new_tip, timeout=remaining_deadline(deadline))
+        if old_anc_rc != 0:
+            return False, "target branch was force-pushed"
+        head_anc_rc, _ = core._git(repo_dir, "--no-replace-objects", "merge-base", "--is-ancestor",
+                                   head, new_tip, timeout=remaining_deadline(deadline))
+        if head_anc_rc == 0:
+            return False, "PR head is already contained in target branch"
+        new_merge_base = core._landing_preflight.resolve_review_base(
+            core, repo_dir, head, target_tip=new_tip, deadline=deadline).base
+    except TimeoutError:
+        return False, "wait-checks budget expired"
     if new_merge_base != reviewed_base:
         return False, "merge-base changed on target branch"
     return True, None
