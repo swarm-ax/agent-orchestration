@@ -24,7 +24,12 @@ export function budgetFile(env: NodeJS.ProcessEnv = process.env): string {
 }
 
 function digits(text: string, length: number): boolean {
-  return text.length === length && [...text].every((char) => char >= "0" && char <= "9");
+  if (text.length !== length) return false;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 48 || code > 57) return false;
+  }
+  return true;
 }
 
 function validMonth(month: string): boolean {
