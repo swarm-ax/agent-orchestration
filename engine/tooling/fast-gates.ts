@@ -1,11 +1,18 @@
 import { exec } from "node:child_process";
 
-const gates = ["format:check", "lint", "typecheck", "knip"];
+const gates = new Map([
+  ["format:check", "pnpm run format:check"],
+  ["lint", "pnpm run lint"],
+  ["typecheck", "pnpm run typecheck"],
+  ["knip", "pnpm run knip"],
+  ["forge-call-guard", "node tooling/forge-call-guard.ts"],
+  ["clone-guard", "node tooling/clone-guard.ts"],
+]);
 const results = await Promise.all(
-  gates.map(
-    (gate) =>
+  [...gates].map(
+    ([gate, command]) =>
       new Promise<{ gate: string; failed: boolean; output: string }>((resolve) => {
-        exec(`pnpm run ${gate}`, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) =>
+        exec(command, { maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) =>
           resolve({
             gate,
             failed: error !== null,
