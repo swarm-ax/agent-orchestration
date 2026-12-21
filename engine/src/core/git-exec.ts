@@ -1,0 +1,118 @@
+// The one place ported commands run git: an argv array (never a shell), a scrubbed
+// non-interactive environment, a timeout, and captured exit status and output.
+// Result codes follow _run_git in skills/agent-orchestration/scripts/orch_core.py.
+
+/** Default per-command timeout; override with `GitOptions.timeoutMs`. */
+export const GIT_TIMEOUT_MS = 60_000;
+/**
+ * Default `GIT_*` variables kept from the caller; every other `GIT_*` variable (such as a
+ * hook's GIT_INDEX_FILE or GIT_PREFIX) is dropped. A trailing `*` keeps a prefix.
+ * Override with `GitOptions.keepEnv`.
+ */
+export const GIT_KEEP_ENV: readonly string[] = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_CONFIG_*",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_NO_LAZY_FETCH",
+  "GIT_SSH",
+  "GIT_SSH_COMMAND",
+  "GIT_SSH_VARIANT",
+  "GIT_ALLOW_PROTOCOL",
+];
+/** Always set, so git never prompts, opens an editor or starts a pager. */
+export const GIT_NONINTERACTIVE_ENV: Readonly<Record<string, string>> = {
+  GIT_TERMINAL_PROMPT: "0",
+  GCM_INTERACTIVE: "never",
+  GIT_EDITOR: ":",
+  GIT_SEQUENCE_EDITOR: ":",
+  GIT_MERGE_AUTOEDIT: "no",
+  GIT_PAGER: "cat",
+  PAGER: "cat",
+};
+export const GIT_TIMEOUT_CODE = 124;
+export const GIT_SPAWN_CODE = 127;
+
+export interface ExecRequest {
+  file: string;
+  args: readonly string[];
+  cwd: string;
+  env: Readonly<Record<string, string>>;
+  timeoutMs: number;
+  /** Written to stdin, which is then closed. */
+  input: Uint8Array;
+}
+/** `status` is the exit code, or the negated signal number when a signal ended the process. */
+export type ExecOutcome =
+  | { kind: "exit"; status: number; stdout: Uint8Array; stderr: Uint8Array }
+  | { kind: "timeout" }
+  | { kind: "error"; message: string };
+/** Runs `file` with `args` directly (no shell) and never throws. */
+export type Exec = (request: ExecRequest) => ExecOutcome;
+
+export interface GitOptions {
+  cwd: string;
+  env: Readonly<Record<string, string | undefined>>;
+  timeoutMs?: number;
+  keepEnv?: readonly string[];
+  input?: Uint8Array;
+}
+export interface GitResult {
+  code: number;
+  stdoutBytes: Uint8Array;
+  stdout: string;
+  stderr: string;
+  /** Python `_run_git` text: stdout on success, stdout + stderr otherwise, or the failure reason. */
+  text: string;
+}
+
+const textDecoder = new TextDecoder("utf-8");
+const empty = new Uint8Array();
+
+/** UTF-8 with replacement and universal newlines, like Python text-mode pipes. */
+export function decodeOutput(bytes: Uint8Array): string {
+  return textDecoder.decode(bytes).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+}
+
+export function gitEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  keep: readonly string[] = GIT_KEEP_ENV,
+): Record<string, string> {
+  const kept = (name: string) =>
+    keep.some((entry) =>
+      entry.endsWith("*") ? name.startsWith(entry.slice(0, -1)) : name === entry,
+    );
+  const result: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (value !== undefined && (!name.startsWith("GIT_") || kept(name))) result[name] = value;
+  }
+  return { ...result, ...GIT_NONINTERACTIVE_ENV };
+}
+
+const failure = (code: number, text: string): GitResult => ({
+  code,
+  stdoutBytes: empty,
+  stdout: "",
+  stderr: "",
+  text,
+});
+
+export function runGit(exec: Exec, args: readonly string[], options: GitOptions): GitResult {
+  const timeoutMs = options.timeoutMs ?? GIT_TIMEOUT_MS;
+  if (!(timeoutMs > 0)) return failure(GIT_TIMEOUT_CODE, "git timed out");
+  if (args.some((arg) => arg.includes("\0"))) return failure(GIT_SPAWN_CODE, "embedded null byte");
+  const outcome = exec({
+    file: "git",
+    args,
+    cwd: options.cwd,
+    env: gitEnv(options.env, options.keepEnv),
+    timeoutMs,
+    input: options.input ?? empty,
+  });
+  if (outcome.kind === "timeout") return failure(GIT_TIMEOUT_CODE, "git timed out");
+  if (outcome.kind === "error") return failure(GIT_SPAWN_CODE, outcome.message);
+  const stdout = decodeOutput(outcome.stdout);
+  const stderr = decodeOutput(outcome.stderr);
+  const text = outcome.status === 0 ? stdout : stdout + stderr;
+  return { code: outcome.status, stdoutBytes: outcome.stdout, stdout, stderr, text };
+}

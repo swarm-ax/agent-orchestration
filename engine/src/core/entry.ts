@@ -14,3 +14,15 @@ export {
 export type { AssetsLoad, ReadBytes } from "./assets.ts";
 export { parseYaml } from "./yaml.ts";
 export type { YamlMap, YamlValue } from "./yaml.ts";
+export {
+  GIT_KEEP_ENV,
+  GIT_NONINTERACTIVE_ENV,
+  GIT_SPAWN_CODE,
+  GIT_TIMEOUT_CODE,
+  GIT_TIMEOUT_MS,
+  decodeOutput,
+  gitEnv,
+  runGit,
+} from "./git-exec.ts";
+export type { Exec, ExecOutcome, ExecRequest, GitOptions, GitResult } from "./git-exec.ts";
+export { spawnExec, spawnOutcome } from "./git-node.ts";
