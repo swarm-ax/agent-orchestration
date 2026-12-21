@@ -100,3 +100,6 @@ class NativeReleaseWorkflow(unittest.TestCase):
             'gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --clobber',
             'gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GH_REPO" --clobber'])
         self.assertLess(upload.index("gh release delete-asset"), upload.index("gh release upload"))
+        # Own-line assignment so set -e aborts when gh release view fails.
+        self.assertIn('\n          sums_count=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets '
+                      '--jq "$query")\n          if [ "$sums_count" != 0 ]; then\n', upload)

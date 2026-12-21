@@ -188,7 +188,8 @@ jobs:
           sha256sum -c SHA256SUMS
           # SHA256SUMS goes last: npm-publish.yml treats it as "all binaries uploaded".
           query='[.assets[] | select(.name == "SHA256SUMS")] | length'
-          if [ "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq "$query")" != 0 ]; then
+          sums_count=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq "$query")
+          if [ "$sums_count" != 0 ]; then
             gh release delete-asset "$RELEASE_TAG" SHA256SUMS --repo "$GH_REPO" --yes
           fi
           gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --clobber

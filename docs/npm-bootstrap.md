@@ -261,9 +261,14 @@ not prove where the binaries came from. It is stored in the same mutable
 release, so anyone with `contents: write` can replace binaries and sums
 together. Before enabling the switch, close that gap: attach build
 provenance attestations in `native-release.yml` and check them with
-`gh attestation verify` before staging, or turn on immutable releases for
-the repository. Keep publication disabled until that check exists and a
-tagged release has shown its assets verified. Once ready, enable it with
+`gh attestation verify` before staging. Immutable releases do not replace
+this. They only lock assets after publication and do not prove where the
+binaries came from. They also break the current flow, because
+`native-release.yml` uploads and deletes assets on an already published
+release, which then fails with HTTP 422. Using them would require uploading
+to a draft release and publishing it afterwards. Keep publication disabled
+until the attestation check exists and a tagged release has shown its
+assets verified. Once ready, enable it with
 `gh variable set AO_NPM_PUBLISH --body 1`. To disable it again, run
 `gh variable delete AO_NPM_PUBLISH`.
 
