@@ -39,10 +39,8 @@ function step(name: string, all: string[]): Step {
   const tokens = relevant(end < 0 ? all : all.slice(0, end));
   const first = tokens.findIndex((token) => token.startsWith("--"));
   const lead = first < 0 ? tokens : tokens.slice(0, first);
-  const args = [
-    ...(name === "gh" ? lead.slice(0, 2) : lead),
-    ...(end < 0 ? [] : all.slice(end + 1)),
-  ];
+  const positionals = [...lead, ...(end < 0 ? [] : all.slice(end + 1))];
+  const args = name === "gh" ? positionals.slice(0, 2) : positionals;
   const flags = tokens.filter((token) => token.startsWith("--"));
   return { command, args, flags, tokens };
 }
@@ -75,6 +73,7 @@ function unwrapped(argv: string[]): string[] {
     const at = rest.findIndex(
       (token, index) =>
         index > 0 &&
+        rest[index - 1] !== "-u" &&
         !token.startsWith("-") &&
         !token.includes("=") &&
         !Number.isInteger(Number(token)),
