@@ -377,6 +377,8 @@ await test("wrappers, launcher options, a `--` separator and inherited file name
   assert.equal(run(check, ["env", "FOO=1", "gh", "pr", "merge", "55"]), false);
   assert.equal(run(check, ["nice", "-n", "5", "gh", "pr", "merge", "55"]), false);
   assert.equal(run(check, ["gh", "pr", "view", "merge"]), true);
+  assert.equal(run(check, ["gh", "pr", "view", "--", "merge"]), true);
+  assert.equal(run(check, ["env", "-u", "FOO", "gh", "pr", "merge", "55"]), false);
   assert.equal(run(["python3", "-B", "-u", "scripts/orch.py", "land-check", "--ref=#55"]), true);
   assert.equal(run(["uv", "run", "scripts/orch.py", "land-check", "--ref=#55"]), true);
   const plan: Scenario = {
