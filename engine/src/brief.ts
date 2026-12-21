@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { pythonRegex } from "./parity/regex.ts";
 import { receiptFields, receiptInstructions } from "./receipt.ts";
+import { type PathAntibody, selectPathAntibodies } from "./review-pack/antibodies.ts";
 
 const fencePattern = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const fieldPattern = pythonRegex(
@@ -45,6 +46,7 @@ const generatedFields = [
   "PHASE",
   "REPOSITORY GUIDE",
   "PATHS",
+  "PATH ANTIBODIES",
   "EVIDENCE",
   "CHECKPOINTS",
   "DOC REVIEW",
@@ -94,6 +96,8 @@ type BriefRequest = {
   publishMode?: "draft+hold" | "ready+hold" | "queue-on-publish";
   review?: Review | null;
   adjudicated?: string[];
+  antibodies?: readonly PathAntibody[];
+  nowMs?: number;
 };
 type CheckRequest = { mode: "check"; text: string; role?: Role };
 
@@ -335,6 +339,10 @@ function compileBrief(req: BriefRequest): { brief: string; brief_sha: string } {
   const dynamicInputs = inputs.filter(({ name }) => name !== "WORKSPACE");
   const headers = partitionHeader(req.header, req.role);
   const review = selfReview(req);
+  const antibodies =
+    req.antibodies !== undefined && req.antibodies.length > 0
+      ? selectPathAntibodies(req.antibodies, req.paths, req.nowMs ?? 0)
+      : "";
   const phase =
     req.phase === "prepare"
       ? ["PHASE: Preparation only. Read, plan, and write failing tests. Confirm red and hand back."]
@@ -362,6 +370,7 @@ Read the output when the wait completes. Every poll is a full model turn that ca
       ...workspace.map(({ name, text }) => `${name}: ${text.trim()}`),
       ...headers.zoneB,
       ...(req.paths.length ? [`PATHS: ${JSON.stringify(req.paths)}`] : []),
+      ...(antibodies ? [`PATH ANTIBODIES: ${antibodies}`] : []),
       ...review.cap,
       ...(req.parent !== undefined && req.parent !== null ? [`COORDINATOR: ${req.parent}`] : []),
       // Zone C: dynamic per turn

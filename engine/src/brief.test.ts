@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -447,4 +448,83 @@ void test("reviewer brief requests structured ITEMS line and trusts exact-SHA gr
   assert.equal(zoneA(verified), zoneA(rerun));
   assert.ok(!zoneA(verified).includes("ITEMS:"));
   assert.ok(!zoneA(verified).includes("do NOT rerun full suites covered by"));
+});
+
+void test("PATH ANTIBODIES is injected in Zone B only when matching and stays within 120 bytes", () => {
+  const zoneA = (text: string) => {
+    const start = text.indexOf("\nIF BLOCKED:");
+    assert.ok(start > 0);
+    const end = text.indexOf("\n\n", start);
+    return text.slice(0, end === -1 ? text.length : end);
+  };
+  const baseReq = { ...fixture, paths: ["engine/src/brief.ts"] };
+  const omitted = compileBrief(baseReq).brief;
+  const empty = compileBrief({ ...baseReq, antibodies: [] }).brief;
+  const nonMatching = compileBrief({
+    ...baseReq,
+    nowMs: 1_000,
+    antibodies: [
+      {
+        path: "other/module.ts",
+        invariant: "Must not match unrelated paths",
+        weight: 5,
+        recordedAtMs: 1_000,
+      },
+    ],
+  }).brief;
+
+  assert.ok(!omitted.includes("PATH ANTIBODIES:"));
+  assert.equal(empty, omitted);
+  assert.equal(nonMatching, omitted);
+
+  const populated = compileBrief({
+    ...baseReq,
+    nowMs: 1_000,
+    antibodies: [
+      {
+        path: "engine/src",
+        invariant: "Preserve Zone A byte identity",
+        weight: 4,
+        recordedAtMs: 1_000,
+      },
+      {
+        path: "other/module.ts",
+        invariant: "Unrelated invariant",
+        weight: 100,
+        recordedAtMs: 1_000,
+      },
+    ],
+  }).brief;
+
+  assert.equal(zoneA(populated), zoneA(omitted));
+  assert.ok(populated.includes("PATH ANTIBODIES: Preserve Zone A byte identity"));
+  assert.ok(!populated.includes("Unrelated invariant"));
+  assert.ok(populated.indexOf("PATHS:") < populated.indexOf("PATH ANTIBODIES:"));
+  assert.ok(populated.indexOf("PATH ANTIBODIES:") < populated.indexOf("GOAL:"));
+  assert.ok(populated.indexOf("PATH ANTIBODIES:") < populated.indexOf("SELECTION:"));
+
+  assert.deepEqual(checkBrief(populated, "implementer"), []);
+  assert.throws(
+    () =>
+      compileBrief({
+        ...baseReq,
+        text: inputs + "\nPATH ANTIBODIES: injected manually",
+      }),
+    pythonRegex("indent or quote a literal PATH ANTIBODIES"),
+  );
+
+  const capped = compileBrief({
+    ...baseReq,
+    nowMs: 1_000,
+    antibodies: [
+      { path: "engine/src", invariant: "A".repeat(80), weight: 10, recordedAtMs: 1_000 },
+      { path: "engine/src", invariant: "B".repeat(80), weight: 9, recordedAtMs: 1_000 },
+      { path: "engine/src", invariant: "C".repeat(80), weight: 8, recordedAtMs: 1_000 },
+      { path: "engine/src", invariant: "D".repeat(80), weight: 7, recordedAtMs: 1_000 },
+    ],
+  }).brief;
+  const line = capped.split("\n").find((entry) => entry.startsWith("PATH ANTIBODIES: "));
+  assert.ok(line !== undefined);
+  assert.ok(Buffer.byteLength(line.slice("PATH ANTIBODIES: ".length), "utf8") <= 120);
+  assert.deepEqual(checkBrief(capped, "implementer"), []);
 });
