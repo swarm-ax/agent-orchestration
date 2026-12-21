@@ -55,7 +55,7 @@ def _review_patch_id(core, root, base, head, *, files=None, verified=False, evid
     return out[0], hashlib.sha256(normalized).digest()
 
 def _rebase_review_command(core, a, repo_dir, repo, ref, old, base, head, author, *, merge=False, delta=None):
-    args = ["--repo-dir", repo_dir, "--repo", repo, "--ref", ref,
+    args = ["--repo-dir", repo_dir, "--repo", repo, "--ref", core._sibling_module("orch_scope")._input_ref(core, ref),
             "--base", base, "--head", head, "--merge-from" if merge else "--rebase-from", "..".join(old)]
     result = '--result "$REVIEW_RESULT"'
     if delta:
@@ -269,7 +269,8 @@ def _inherited_delta_findings(core, bound, groups, rebase_errors, matches_range,
 
 def _review_fix_command(core, a, repo_dir, repo, ref, base=None, head=None, *, delta=None, rebase=None,
                         resolves=(), amend=None):
-    args = ["--repo-dir", repo_dir, *(("--repo", repo) if repo else ()), "--ref", ref]
+    args = ["--repo-dir", repo_dir, *(("--repo", repo) if repo else ()),
+            "--ref", core._sibling_module("orch_scope")._input_ref(core, ref)]
     if amend:
         args.extend(("--run-id", amend))
     else:
