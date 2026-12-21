@@ -146,6 +146,56 @@ void test("wakeup routes complete groups, cancel expectations, and poll expired 
   });
 });
 
+void test("wakeup routes isolate state by targetThreadId", async (t) => {
+  const { start, call } = await fixture(t);
+  await ready(start());
+  const event = { id: "a", atMs: 1, kind: "completion", source: "test", summary: "Finished" };
+  const urgent = { ...event, id: "u", kind: "owner" };
+  await call("daemon.wakeup.expect", { group: "g", ids: ["x"], targetThreadId: "t-a" });
+  await call("daemon.wakeup.expect", { group: "g", ids: ["x"], targetThreadId: "t-b" });
+  await call("daemon.wakeup.record", { event, targetThreadId: "t-b" });
+  await call("daemon.wakeup.record", { event });
+  assert.deepEqual(await call("daemon.wakeup.record", { event: urgent, targetThreadId: "t-a" }), {
+    flushed: true,
+    batch: { reason: "urgent", events: [urgent] },
+  });
+  assert.deepEqual(await call("daemon.wakeup.cancel", { group: "g", targetThreadId: "t-a" }), {
+    removed: true,
+  });
+  assert.deepEqual(await call("daemon.wakeup.cancel", { group: "g" }), { removed: false });
+  assert.deepEqual(await call("daemon.wakeup.poll", { nowMs: 20_001, targetThreadId: "t-a" }), {
+    batch: null,
+  });
+  assert.deepEqual(await call("daemon.wakeup.poll", { nowMs: 20_001, targetThreadId: "t-b" }), {
+    batch: { reason: "expired", events: [event] },
+  });
+  assert.deepEqual(await call("daemon.wakeup.poll", { nowMs: 20_001 }), {
+    batch: { reason: "expired", events: [event] },
+  });
+  assert.deepEqual(await call("daemon.wakeup.cancel", { group: "g", targetThreadId: "t-b" }), {
+    removed: true,
+  });
+});
+
+void test("wakeup routes reject invalid targetThreadId", async (t) => {
+  const { start, rpc } = await fixture(t);
+  await ready(start());
+  const event = { id: "a", atMs: 1, kind: "completion", source: "test", summary: "Finished" };
+  const base = {
+    "daemon.wakeup.expect": { group: "g", ids: ["a"] },
+    "daemon.wakeup.cancel": { group: "g" },
+    "daemon.wakeup.record": { event },
+    "daemon.wakeup.poll": { nowMs: 1 },
+  } as const;
+  for (const [method, params] of Object.entries(base)) {
+    for (const targetThreadId of ["", "  ", 7, null, "a\0b", "\ud800"]) {
+      const { error, result } = await rpc(method, { ...params, targetThreadId });
+      assert.equal(result, undefined);
+      assert.partialDeepStrictEqual(error, { code: -32602 });
+    }
+  }
+});
+
 void test("probe routes report successes, exhaustion, and failure backoff", async (t) => {
   const { start, call } = await fixture(t);
   await ready(start());

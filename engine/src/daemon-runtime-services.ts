@@ -42,6 +42,15 @@ import {
 } from "./wakeup/entry.ts";
 
 const capacity = 256;
+// Wakeup state is isolated per targetThreadId. Omitted ids share this key; a symbol cannot
+// collide with any thread id string.
+const defaultWakeupThread = Symbol("default-wakeup-thread");
+
+interface WakeupBucket {
+  readonly coalescer: WakeupCoalescer;
+  readonly pending: Set<string>;
+  readonly groups: Set<string>;
+}
 // The local adapter stores the full persistence record, including its original validator.
 const memoryEtag = { etag: '"entry"' };
 
@@ -56,10 +65,8 @@ export class DaemonRuntimeServices {
   // capacity >= 134 or maxRate >= 25 on the observer shaper.
   readonly #observerShaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16 });
   readonly #singleflight = new Singleflight<unknown>();
-  readonly #wakeup = new WakeupCoalescer({ maxGroups: capacity });
+  readonly #wakeups = new Map<string | symbol, WakeupBucket>();
   readonly #probe = new AmbientProbeScheduler<unknown>({ maxEntries: capacity });
-  readonly #pendingWakeups = new Set<string>();
-  readonly #groups = new Set<string>();
   readonly #probeKeys = new Map<string, number>();
   readonly #etags = new EtagCache<PutEtagEntryInput | undefined>({ maxEntries: capacity });
   readonly #ceilings = new Map<string, EffortCeiling>();
@@ -118,32 +125,76 @@ export class DaemonRuntimeServices {
     });
   }
 
-  recordWakeupEvent(event: WakeupEvent): WakeupBatch | undefined {
-    const batch = this.#wakeup.push(event);
-    if (batch === undefined) this.#pendingWakeups.add(event.id);
-    else this.#pendingWakeups.clear();
-    if (batch?.reason === "group-complete" && event.expectedGroup !== undefined)
-      this.#groups.delete(event.expectedGroup);
-    return batch;
-  }
-
-  pollWakeups(nowMs: number): WakeupBatch | undefined {
-    const batch = this.#wakeup.poll(nowMs);
-    if (batch !== undefined) this.#pendingWakeups.clear();
-    return batch;
-  }
-
-  expectWakeupGroup(group: string, ids: Iterable<string>): void {
-    this.#wakeup.expectGroup(group, ids);
-    this.#groups.add(group);
-    if (this.#groups.size > capacity) {
-      const oldest = this.#groups.values().next();
-      if (oldest.done !== true) this.#groups.delete(oldest.value);
+  // Buckets are created on demand and dropped once idle (nothing pending, no expected group),
+  // so the map holds only threads with live state and never exceeds `capacity`. When a new
+  // thread would exceed it, the least recently recorded/expected bucket is evicted.
+  #withWakeup<T>(thread: string | undefined, use: (bucket: WakeupBucket) => T): T {
+    const key = thread ?? defaultWakeupThread;
+    let bucket = this.#wakeups.get(key);
+    this.#wakeups.delete(key);
+    if (bucket === undefined) {
+      if (this.#wakeups.size >= capacity) {
+        const oldest = this.#wakeups.keys().next();
+        if (oldest.done !== true) this.#wakeups.delete(oldest.value);
+      }
+      bucket = {
+        coalescer: new WakeupCoalescer({ maxGroups: capacity }),
+        pending: new Set(),
+        groups: new Set(),
+      };
+    }
+    this.#wakeups.set(key, bucket);
+    try {
+      return use(bucket);
+    } finally {
+      this.#dropIdleWakeup(key, bucket);
     }
   }
-  cancelWakeupGroup(group: string): boolean {
-    const cancelled = this.#wakeup.cancelGroup(group);
-    this.#groups.delete(group);
+
+  #dropIdleWakeup(key: string | symbol, bucket: WakeupBucket): void {
+    if (bucket.pending.size === 0 && bucket.groups.size === 0 && this.#wakeups.get(key) === bucket)
+      this.#wakeups.delete(key);
+  }
+
+  recordWakeupEvent(event: WakeupEvent, targetThreadId?: string): WakeupBatch | undefined {
+    return this.#withWakeup(targetThreadId, ({ coalescer, pending, groups }) => {
+      const batch = coalescer.push(event);
+      if (batch === undefined) pending.add(event.id);
+      else pending.clear();
+      if (batch?.reason === "group-complete" && event.expectedGroup !== undefined)
+        groups.delete(event.expectedGroup);
+      return batch;
+    });
+  }
+
+  pollWakeups(nowMs: number, targetThreadId?: string): WakeupBatch | undefined {
+    const key = targetThreadId ?? defaultWakeupThread;
+    const bucket = this.#wakeups.get(key);
+    if (bucket === undefined) return undefined;
+    const batch = bucket.coalescer.poll(nowMs);
+    if (batch !== undefined) bucket.pending.clear();
+    this.#dropIdleWakeup(key, bucket);
+    return batch;
+  }
+
+  expectWakeupGroup(group: string, ids: Iterable<string>, targetThreadId?: string): void {
+    this.#withWakeup(targetThreadId, ({ coalescer, groups }) => {
+      coalescer.expectGroup(group, ids);
+      groups.add(group);
+      if (groups.size > capacity) {
+        const oldest = groups.values().next();
+        if (oldest.done !== true) groups.delete(oldest.value);
+      }
+    });
+  }
+
+  cancelWakeupGroup(group: string, targetThreadId?: string): boolean {
+    const key = targetThreadId ?? defaultWakeupThread;
+    const bucket = this.#wakeups.get(key);
+    if (bucket === undefined) return false;
+    const cancelled = bucket.coalescer.cancelGroup(group);
+    bucket.groups.delete(group);
+    this.#dropIdleWakeup(key, bucket);
     return cancelled;
   }
 
@@ -303,7 +354,7 @@ export class DaemonRuntimeServices {
     return {
       singleflight: { requests: this.#requests, loads: this.#loads, inFlight: this.#inFlight },
       burstShaper: { pending: this.burstShaper.stats().pending },
-      wakeup: { pending: this.#pendingWakeups.size, groups: this.#groups.size },
+      wakeup: this.#wakeupCounts(),
       ambientProbe,
       effortCeilings: this.#activeCeilingCount(nowMs),
       observer: {
@@ -315,6 +366,14 @@ export class DaemonRuntimeServices {
         cursor: telemetry.cursor,
       },
     };
+  }
+  #wakeupCounts(): { pending: number; groups: number } {
+    const counts = { pending: 0, groups: 0 };
+    for (const { pending, groups } of this.#wakeups.values()) {
+      counts.pending += pending.size;
+      counts.groups += groups.size;
+    }
+    return counts;
   }
   #activeCeilingCount(nowMs: number): number | undefined {
     try {

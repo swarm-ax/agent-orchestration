@@ -40,6 +40,8 @@ const textList: Validator<string[]> = (value): value is string[] =>
 const object: Validator<Record<string, unknown>> = record;
 const payload: Validator<unknown> = (_value): _value is unknown => true;
 const clock = { nowMs: optional(timestamp) };
+// Optional wakeup isolation key; omitted keeps the shared default bucket.
+const wakeupThread = { targetThreadId: optional(text) };
 const timedKey = { key: text, ...clock };
 const entryParam = { entry: object };
 const ok = { ok: true };
@@ -147,20 +149,35 @@ function route<T>(
 
 const routes = {
   "daemon.services.status": route({}, (services) => services.status()),
-  "daemon.wakeup.expect": route({ group: text, ids: textList }, (services, { group, ids }) => {
-    services.expectWakeupGroup(group, ids);
-    return ok;
-  }),
-  "daemon.wakeup.cancel": route({ group: text }, (services, { group }) => ({
-    removed: services.cancelWakeupGroup(group),
-  })),
-  "daemon.wakeup.record": route({ event: object }, (services, { event }) => {
-    const batch = services.recordWakeupEvent(parse(event, wakeupEvent, "params.event"));
-    return { flushed: batch !== undefined, batch: batch ?? null };
-  }),
-  "daemon.wakeup.poll": route(clock, (services, { nowMs = Date.now() }) => ({
-    batch: services.pollWakeups(nowMs) ?? null,
-  })),
+  "daemon.wakeup.expect": route(
+    { group: text, ids: textList, ...wakeupThread },
+    (services, { group, ids, targetThreadId }) => {
+      services.expectWakeupGroup(group, ids, targetThreadId);
+      return ok;
+    },
+  ),
+  "daemon.wakeup.cancel": route(
+    { group: text, ...wakeupThread },
+    (services, { group, targetThreadId }) => ({
+      removed: services.cancelWakeupGroup(group, targetThreadId),
+    }),
+  ),
+  "daemon.wakeup.record": route(
+    { event: object, ...wakeupThread },
+    (services, { event, targetThreadId }) => {
+      const batch = services.recordWakeupEvent(
+        parse(event, wakeupEvent, "params.event"),
+        targetThreadId,
+      );
+      return { flushed: batch !== undefined, batch: batch ?? null };
+    },
+  ),
+  "daemon.wakeup.poll": route(
+    { ...clock, ...wakeupThread },
+    (services, { nowMs = Date.now(), targetThreadId }) => ({
+      batch: services.pollWakeups(nowMs, targetThreadId) ?? null,
+    }),
+  ),
   "daemon.probe.state": route(timedKey, (services, { key, nowMs = Date.now() }) =>
     services.getProbeState(key, nowMs),
   ),
