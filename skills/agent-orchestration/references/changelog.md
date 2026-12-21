@@ -1,5 +1,13 @@
 # Orchestrator changelog
 
+## 0.138.0
+
+- `plan close` now prints non-blocking `advisory:` lines for what the close just settled: non-done rows it marked done (not when `--outcome dropped`), pending dispatch receipts it retired, and done rows whose cached forge refs are still open (local cache only, no forge call). Each names the exact next command (part of `#1260`).
+- Wire `orch_review_carb` hot-path helpers (`annotate_round`, `delta_blocks_cap_landing`, `check_divergence`) into `orch_review_cap`, skip round-count increments for verified `hygiene_delta` rounds, preserve `hygiene_delta`/`lineage_depth` in `orch_selection_history`, and join `select.paths` onto `review-round` rows in `orch_brief_bridge.recent_path_antibodies` (single-pass O(N)). Part of #1329.
+- `retro-check` prints one advisory line per signature that recurs in the ledger, with its count, repo spread and `skill_version` rate trend (`#608`). It is read-only: nothing is filed and clean ledgers print nothing new.
+- Fix CRA Slice 3c-1 P2/P3 defects: enforce `High risk: source:` and safe `--no-replace-objects` refs in `orch_review_carb.is_hygiene_delta`, register opt-in `hygiene_paths` with empty default, include subtree OIDs and align Python/TypeScript `compute_deps_fingerprint` parity, keep pure Python CARB/lineage/ratchet rules active under `AO_NO_DAEMON`/`AO_ENGINE=python`, batch `collapse_certified_blobs` Git lookups, update `carb_state` on adjudicated `cap_decision` flips, and allow `final_pending` with zero hard blockers to land. Part of #1329.
+- Print the pasted forge URL, not its ledger key (`https:-github...`), in the `orch.py scope` and `review-round` commands that `review-round --rebase-from` suggests. Running the old hint recorded an `unverified` ref identity that the rebase check rejected, so the same hint came back every time (`#1390`).
+
 ## 0.137.0
 
 - The daemon wakeup services now isolate state per `targetThreadId`: `daemon.wakeup.expect`, `.cancel`, `.record` and `.poll` accept an optional `targetThreadId`, so an urgent flush, a completed or cancelled group, or an expiry on one thread never drops or mixes another thread's pending wakeups or expected groups. Omitting it keeps the previous shared behaviour, `daemon.services.status` still reports `wakeup.pending` and `wakeup.groups` summed across threads, and idle threads are dropped with at most 256 live (oldest evicted) (part of `#1260`).
