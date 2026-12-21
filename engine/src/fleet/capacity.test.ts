@@ -250,3 +250,19 @@ void test("overflowed repos share the lowest limit until their answers restore i
   assert.equal(capacity.limit("org/untracked"), 4, "back to the default");
   assert.equal(capacity.limit("org/f0"), 2, "table entries keep their own limit");
 });
+
+// A2 r3 R3-1 (cases.md L9): GitHub repo names are case-insensitive, so every spelling is one repo.
+void test("case variants of a repo share its limit, holders and queue", () => {
+  const capacity = ledger();
+  capacity.observe("Org/Repo", true);
+  assert.equal(capacity.observe("ORG/repo", true), 1);
+  assert.equal(capacity.limit("org/REPO"), 1);
+  const held = capacity.claim("a", "Org/Repo", 0).claimId;
+  assert.equal(capacity.claim("b", "org/repo", 0).reason, "repo-full", "no second slot by case");
+  assert.equal(capacity.claim("c", "ORG/REPO", 1).position, 2);
+  assert.equal(capacity.claim("b", "oRg/RePo", 2).position, 1, "b keeps its place across case");
+  assert.deepEqual(capacity.status(3), [{ repo: "org/repo", limit: 1, used: 1, waiting: 2 }]);
+  assert.equal(capacity.release(held ?? ""), true);
+  assert.equal(capacity.claim("c", "org/repo", 4).reason, "queued-behind", "b is still first");
+  assert.equal(capacity.claim("b", "Org/repo", 4).granted, true);
+});

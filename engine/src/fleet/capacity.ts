@@ -16,6 +16,8 @@ export type ClaimDecision = {
 };
 
 const maxEntries = 4096;
+/** GitHub owner/name is case-insensitive: every ledger path keys on this one spelling (A2 r3). */
+export const repoKey = (repo: string): string => repo.toLowerCase();
 const total = (counts: Iterable<number>): number => [...counts].reduce((a, b) => a + b, 0);
 
 /**
@@ -42,11 +44,12 @@ export class CapacityLedger {
   }
 
   limit(repo: string): number {
-    return this.#limits.get(repo) ?? this.#overflow ?? this.#config.perRepo;
+    return this.#limits.get(repoKey(repo)) ?? this.#overflow ?? this.#config.perRepo;
   }
 
   /** One forge answer for `repo`: a 429 halves its slots, any other answer adds one back. */
-  observe(repo: string, contended: boolean): number {
+  observe(spelled: string, contended: boolean): number {
+    const repo = repoKey(spelled);
     const current = this.limit(repo);
     const next = contended
       ? Math.max(1, Math.floor(current / 2))
@@ -60,7 +63,8 @@ export class CapacityLedger {
     return next;
   }
 
-  claim(agent: string, repo: string, nowMs: number): ClaimDecision {
+  claim(agent: string, spelled: string, nowMs: number): ClaimDecision {
+    const repo = repoKey(spelled);
     const limit = this.limit(repo);
     if (!this.#config.enabled)
       return { granted: true, reason: "unmanaged", claimId: null, limit, held: 0, position: 0 };

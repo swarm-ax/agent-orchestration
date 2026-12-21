@@ -207,6 +207,7 @@ void test("over-long agent, repo and claim ids are rejected before they are kept
     { agent: big, repo: "o/r" },
     { agent: "a", repo: `o/${big}` },
     { agent: "a".repeat(201), repo: "o/r" },
+    { agent: "a", repo: `o/${"İ".repeat(100)}` }, // 102 characters, 202 once lower-cased
   ])
     assert.partialDeepStrictEqual(
       (await call(instance, "daemon.fleet.capacity.claim", params))?.error,
