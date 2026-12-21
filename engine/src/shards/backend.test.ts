@@ -1,5 +1,15 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -166,6 +176,26 @@ void test("a watermark fails closed when its shard log is replaced", () =>
     renameSync(`${path}.new`, path);
     assert.throws(() => store.read(shard, mark), ShardRewrittenError);
     assert.throws(() => store.read({ host: "h1", repo: "other" }, mark), hint("another shard"));
+  }));
+
+void test("a symlinked shard lock is refused without touching its target", () =>
+  withRoot((root) => {
+    const shard = { host: "h1", repo: "r" };
+    const lock = `${shardDir(root, shard)}/${LOCK_FILE}`;
+    const store = backend(root);
+    mkdirSync(shardDir(root, shard), { recursive: true });
+    const dangling = join(root, "dangling-target");
+    symlinkSync(dangling, lock);
+    assert.throws(() => store.append(shard, [{ n: 1 }]), hint("Unsafe shard lock"));
+    assert.equal(existsSync(dangling), false);
+    rmSync(lock);
+    const target = join(root, "existing-target");
+    writeFileSync(target, "keep", { mode: 0o600 });
+    symlinkSync(target, lock);
+    assert.throws(() => store.append(shard, [{ n: 1 }]), hint("Unsafe shard lock"));
+    assert.equal(readFileSync(target, "utf8"), "keep");
+    rmSync(lock);
+    assert.equal(store.append(shard, [{ n: 1 }]).stamps.length, 1);
   }));
 
 void test("a held shard lock blocks only that shard", () =>

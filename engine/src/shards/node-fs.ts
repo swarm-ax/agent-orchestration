@@ -7,7 +7,7 @@ import { deadline, retry } from "../index-store/locks.ts";
 import { openProjection } from "../projection/sqlite.ts";
 import type { ShardFs } from "./log.ts";
 
-function withFd<T>(path: string, flags: string, use: (fd: number) => T): T {
+function withFd<T>(path: string, flags: string | number, use: (fd: number) => T): T {
   const fd = fs.openSync(path, flags, 0o600);
   try {
     return use(fd);
@@ -17,6 +17,10 @@ function withFd<T>(path: string, flags: string, use: (fd: number) => T): T {
 }
 
 const uid = process.getuid?.();
+// Refuses a symlink atomically (ELOOP) instead of creating or opening its target.
+const PRIVATE_APPEND =
+  fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW;
+class UnsafeLock extends Error {}
 const missing = (path: string) => fs.statSync(path, { throwIfNoEntry: false }) === undefined;
 const syncDir = (path: string) => withFd(path, "r", fs.fsyncSync);
 
@@ -61,17 +65,31 @@ export const nodeShardFs: ShardFs = {
     return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   },
   lock(path, settings, critical) {
-    withFd(path, "a", (fd) => {
-      const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 || stat.uid !== uid)
-        throw new Error(`Unsafe shard lock ${path}; action: delete it so it is recreated as 0600`);
-    });
+    const unsafe = new UnsafeLock(
+      `Unsafe shard lock ${path}; action: delete it so it is recreated as 0600`,
+    );
+    let lock: fs.Stats;
+    try {
+      lock = withFd(path, PRIVATE_APPEND, (fd) => fs.fstatSync(fd));
+    } catch (error) {
+      throw (error as NodeJS.ErrnoException).code === "ELOOP" ? unsafe : error;
+    }
+    if (!lock.isFile() || lock.nlink !== 1 || (lock.mode & 0o077) !== 0 || lock.uid !== uid)
+      throw unsafe;
     const { lockTimeoutMs: timeout, lockRetryMinMs: min, lockRetryMaxMs: max } = settings;
     let db: DatabaseSync;
     try {
       db = retry(deadline({ timeout, min, max }), () => {
         const handle = openProjection(path);
         try {
+          const now = fs.lstatSync(path, { throwIfNoEntry: false });
+          if (
+            now === undefined ||
+            now.isSymbolicLink() ||
+            now.ino !== lock.ino ||
+            now.dev !== lock.dev
+          )
+            throw unsafe;
           handle.exec("BEGIN IMMEDIATE");
           return handle;
         } catch (error) {
@@ -80,6 +98,7 @@ export const nodeShardFs: ShardFs = {
         }
       });
     } catch (error) {
+      if (error instanceof UnsafeLock) throw error;
       throw new Error(
         `Cannot lock shard at ${path}; action: retry, or raise preferences.storage.lock_timeout_ms`,
         { cause: error },
