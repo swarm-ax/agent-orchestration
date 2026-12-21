@@ -13,7 +13,7 @@ const limits = {
   AO_MCP_CALL_TIMEOUT_MS: { fallback: 55_000, min: 1000, max: 600_000 },
 };
 
-function setting(env: NodeJS.ProcessEnv, name: keyof typeof limits): number {
+export function setting(env: NodeJS.ProcessEnv, name: keyof typeof limits): number {
   const { fallback, min, max } = limits[name];
   const raw = env[name] ?? "";
   const value = raw === "" ? fallback : Number(raw);
@@ -22,7 +22,7 @@ function setting(env: NodeJS.ProcessEnv, name: keyof typeof limits): number {
   return value;
 }
 
-function outputDirectory(env: NodeJS.ProcessEnv): string {
+export function outputDirectory(env: NodeJS.ProcessEnv): string {
   const state = env.XDG_STATE_HOME ?? join(homedir(), ".local/state");
   return env.AO_MCP_OUTPUT_DIR ?? join(state, "agent-orchestration/mcp-output");
 }

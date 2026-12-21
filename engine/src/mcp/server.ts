@@ -7,7 +7,7 @@ import { ToolInputError } from "./ops.ts";
 import { callTool, disabled, listTools, type Send } from "./tools.ts";
 
 const legacyVersions = ["2025-11-25", "2025-06-18"];
-const modernVersions = ["2026-07-28"];
+export const modernVersions = ["2026-07-28"];
 const versionKey = "io.modelcontextprotocol/protocolVersion";
 const serverKey = "io.modelcontextprotocol/serverInfo";
 const cacheable = new Set([
@@ -53,7 +53,7 @@ function readResource(uri: unknown): object {
   }
 }
 
-function envelopeVersion(params: unknown): string | undefined {
+export function envelopeVersion(params: unknown): string | undefined {
   const meta = record(params) ? params._meta : undefined;
   const version = record(meta) ? meta[versionKey] : undefined;
   return typeof version === "string" ? version : undefined;

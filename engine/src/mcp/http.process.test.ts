@@ -1,0 +1,104 @@
+import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { once } from "node:events";
+import { readFileSync } from "node:fs";
+import { request } from "node:http";
+import test from "node:test";
+
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+
+import { isolate } from "../../tooling/daemon-fixture.ts";
+import { record } from "../contracts.ts";
+import { runtimePath, socketPath } from "../daemon-checkout.ts";
+
+interface Runtime {
+  http_url: string;
+  token: string;
+}
+
+async function runtime(child: ReturnType<ReturnType<typeof isolate>["start"]>): Promise<Runtime> {
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
+  return JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
+}
+
+function post(
+  data: Runtime,
+  headers: Record<string, string>,
+  body: unknown,
+  raw?: Buffer,
+): Promise<{ status: number | undefined }> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      data.http_url,
+      { method: "POST", headers: { "Content-Type": "application/json", ...headers }, agent: false },
+      (res) => {
+        res.resume();
+        res.once("end", () => resolve({ status: res.statusCode }));
+      },
+    );
+    req.once("error", reject);
+    req.end(raw ?? JSON.stringify(body));
+  });
+}
+
+const version = "2026-07-28";
+const listing = {
+  jsonrpc: "2.0",
+  id: 1,
+  method: "tools/list",
+  params: { _meta: { "io.modelcontextprotocol/protocolVersion": version } },
+};
+
+await test("the SDK client lists and calls the four tools over stateless HTTP", async (t) => {
+  const { start } = isolate(t);
+  const data = await runtime(start("60", "0"));
+  const client = new Client(
+    { name: "conformance", version: "1" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  const transport = new StreamableHTTPClientTransport(new URL(data.http_url), {
+    requestInit: { headers: { Authorization: "Bearer " + data.token } },
+  });
+  await client.connect(transport);
+  const listed = await client.listTools();
+  assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), [
+    "orch_batch",
+    "orch_mutate",
+    "orch_query",
+    "orch_step",
+  ]);
+  assert.ok(JSON.stringify(listed.tools).length / 4 <= 1500);
+  const called = await client.callTool({
+    name: "orch_query",
+    arguments: { op: "history", limit: 1 },
+  });
+  assert.ok(record(called.structuredContent));
+  assert.equal(called.structuredContent.status, 0);
+  await client.close();
+});
+
+await test("mismatched headers, missing bearer and foreign hosts are refused", async (t) => {
+  const { start } = isolate(t);
+  const data = await runtime(start("60", "0"));
+  const auth = {
+    Authorization: "Bearer " + data.token,
+    "Mcp-Method": "tools/list",
+    "MCP-Protocol-Version": version,
+  };
+  assert.equal((await post(data, auth, listing)).status, 200);
+  assert.equal((await post(data, { ...auth, "Mcp-Method": "tools/call" }, listing)).status, 400);
+  assert.equal((await post(data, { "Mcp-Method": "tools/list" }, listing)).status, 401);
+  assert.equal((await post(data, { ...auth, Authorization: "Bearer nope" }, listing)).status, 401);
+  assert.equal((await post(data, { ...auth, Origin: "http://evil.test" }, listing)).status, 403);
+  assert.equal((await post(data, { ...auth, Host: "evil.test" }, listing)).status, 403);
+  const bytes = Buffer.concat([
+    Buffer.from('{"jsonrpc":"2.0","id":"'),
+    Buffer.from([0xff]),
+    Buffer.from(
+      '","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"' +
+        version +
+        '"}}}',
+    ),
+  ]);
+  assert.equal((await post(data, auth, listing, bytes)).status, 400);
+});
