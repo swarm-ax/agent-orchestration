@@ -117,7 +117,7 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
     def is_qualified(row):
         key = id(row)
         if key not in qualified_cache:
-            qualified_cache[key] = bool(qualify_fix(row, [row], verified_fixes={key}))
+            qualified_cache[key] = bool(qualify_fix(row, [row], verified_fixes={key}, optional=True))
         return qualified_cache[key]
 
     relevant = {}
@@ -212,7 +212,7 @@ def _merge_fix_coverage(core, repo_dir, qualifying, earlier, qualify_fix, option
                         resolved_ranges.add(examined)
                         verified_fixes.add(id(row))
                 covered_ranges.add(examined)
-        elif contributes(examined, n) and qualify_fix(row, [row]):
+        elif contributes(examined, n) and qualify_fix(row, [row], optional=True):
             covered_ranges.add(examined)
         if rounds._resolution_target(core, row):
             targets[row["run_id"]] = (n, row)

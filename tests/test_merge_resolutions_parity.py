@@ -682,3 +682,67 @@ class MergeResolutionsParity(MergeFixture, unittest.TestCase):
             held = self.land(risk="high", rc=3)
             self.assertIn("hold landing", held)
             self.assertIn("--resolves first-review", held)
+
+    def test_land_check_author_change_chain_with_optional_unscoped_head(self):
+        def build_chain(policy_text):
+            self.configure_target(policy_text)
+            h1 = self.head
+            (self.checkout / "feature.txt").write_text("fix regression\n", encoding="utf-8")
+            self.git("add", "feature.txt")
+            self.git("commit", "-qm", "fix regression")
+            h2 = self.git("rev-parse", "HEAD")
+            (self.checkout / "feature.txt").write_text("follow-up change\n", encoding="utf-8")
+            self.git("commit", "-qam", "follow-up change")
+            h3 = self.git("rev-parse", "HEAD")
+            self.range = ["--base", self.base, "--head", h3]
+            return h1, h2, h3
+
+        def seed(h1, h2, h3, *, scope_h1=True, scope_h3=False, conflict_h2=False):
+            self.ledger.write_text("", encoding="utf-8")
+            if scope_h1:
+                self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--head", h1,
+                         "--ref", self.ref, "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+            self.record("first-review", h1, "--finding-class", "regression-vs-base", result="findings")
+            self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--head", h2,
+                     "--ref", self.ref, "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+            if conflict_h2:
+                rows = [json.loads(line) for line in self.ledger.read_text(encoding="utf-8").splitlines()]
+                h2_scope = next(row for row in reversed(rows)
+                                if row.get("event") == "implementation" and row.get("head") == h2)
+                conflict = {**h2_scope, "repo": "former-example", "provider": "pool-a",
+                            "model": "engine-a", "family": "a"}
+                with self.ledger.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(conflict) + "\n")
+            self.record("fix-review", h2, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h1, "--resolves", "first-review", result="clean", reviewer=None)
+            if scope_h3:
+                self.cli("scope", "--repo", str(self.checkout), "--base", self.base, "--head", h3,
+                         "--ref", self.ref, "--author", "pool-b:engine-b@high", "--author-role", "implementer")
+            self.record("current-review", h3, "--implementer", "engine-b", "--reviewer", "pool-a:engine-a@high",
+                        "--delta-from", h2, result="clean", reviewer=None)
+
+        h1, h2, h3 = build_chain("- Repo-name: example\n")
+        with self.subTest(case="low-risk-h3-no-scope"):
+            seed(h1, h2, h3)
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+        with self.subTest(case="low-risk-h3-with-scope"):
+            seed(h1, h2, h3, scope_h3=True)
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+        with self.subTest(case="low-risk-h1-and-h3-no-scope"):
+            seed(h1, h2, h3, scope_h1=False)
+            self.assertEqual("action: land now", self.land(risk="low").splitlines()[-1])
+
+        with self.subTest(case="low-risk-conflicting-h2-scope-holds"):
+            assets = self.root / "pools.yaml"
+            assets.write_text("preferences: {review: {max_rounds: 12}, ledger: {repo_aliases: {former-example: example}}}\n",
+                              encoding="utf-8")
+            seed(h1, h2, h3, conflict_h2=True)
+            held = self.land(risk="low", rc=3)
+            self.assertIn("reconcile conflicting scope author receipts for the current range", held)
+
+        h1, h2, h3 = build_chain('- Repo-name: example\n- Review-options: {"cross_family_high_risk": true}\n')
+        with self.subTest(case="high-risk-h3-no-scope"):
+            seed(h1, h2, h3)
+            self.assertIn("hold landing", self.land(risk="high", rc=3))
