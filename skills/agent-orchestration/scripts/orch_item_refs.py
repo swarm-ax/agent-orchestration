@@ -161,11 +161,12 @@ def _observer_cache_states(core, wanted, cache, options, now, daemon=False):
     received = now
     if path:
         snapshot = _read_regular_json(core, path)
-    elif daemon and ttl > 0:  # Ask only for refs the local cache cannot answer; answers are not persisted.
+    # Ask only for refs the local cache cannot answer; answers are not persisted. Without the anchor
+    # get_now() took for `now` (evicted, or `now` from elsewhere), answer ages are unknown: use gh.
+    elif daemon and ttl > 0 and (elapsed := core._now_elapsed(now)) is not None:
         stale = {repo: [n for n in numbers if not _fresh_forge_state(
             core, core._map(core._map(cache.get(repo)).get(str(n))), now, ttl)] for repo, numbers in wanted.items()}
-        # Receipt is measured from when get_now() took `now` (board preparation included), else from the RPC.
-        started = time.monotonic() - (core._now_elapsed(now) or 0)
+        started = time.monotonic() - elapsed  # receipt counts from get_now(), board preparation included
         snapshot = _daemon_reconcile(core, {repo: numbers for repo, numbers in stale.items() if numbers})
         received = now + timedelta(seconds=time.monotonic() - started)
     else:

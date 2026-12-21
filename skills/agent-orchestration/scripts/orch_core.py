@@ -295,9 +295,10 @@ _NOW_ANCHORS = {}  # get_now() value -> time.monotonic() when first returned, so
 
 
 def get_now(iso_arg=None):
+    anchor = time.monotonic()  # before the civil clock: a pause between them makes ages err old
     base = datetime.now(timezone.utc).astimezone()
     now = (parse_time(iso_arg, base) if iso_arg else None) or base
-    _NOW_ANCHORS.setdefault(now, time.monotonic())
+    _NOW_ANCHORS.setdefault(now, anchor)
     if len(_NOW_ANCHORS) > 64:  # long-lived callers keep only recent clocks
         del _NOW_ANCHORS[next(iter(_NOW_ANCHORS))]
     return now
