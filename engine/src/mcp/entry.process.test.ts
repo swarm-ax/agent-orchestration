@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { record } from "../contracts.ts";
+
+const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
+const repository = fileURLToPath(new URL("../../..", import.meta.url));
+
+type Json = Record<string, unknown>;
+
+const json = (value: unknown): Json => {
+  assert.ok(record(value), "expected an object");
+  return value;
+};
+
+function session(messages: unknown[], env: NodeJS.ProcessEnv = {}) {
+  const input = messages.map((message) => JSON.stringify(message)).join("\n") + "\n";
+  const run = spawnSync(process.execPath, [entry], {
+    input,
+    encoding: "utf8",
+    cwd: repository,
+    env: { ...process.env, ...env },
+  });
+  const results = new Map<unknown, Json>();
+  for (const line of run.stdout.split("\n").filter((row) => row !== "")) {
+    const reply = json(JSON.parse(line));
+    results.set(reply.id, json(reply.result));
+  }
+  return { results, status: run.status, stderr: run.stderr, stdout: run.stdout };
+}
+
+const call = (id: number, name: string, args: unknown) => ({
+  jsonrpc: "2.0",
+  id,
+  method: "tools/call",
+  params: { name, arguments: args },
+});
+const textOf = (result: Json | undefined): string =>
+  String(json((json(result).content as unknown[])[0]).text);
+
+await test("a stdio session lists the tools and answers real reads through Python", () => {
+  const { results, status, stderr } = session([
+    { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    { jsonrpc: "2.0", id: 2, method: "tools/list" },
+    call(3, "orch_query", { op: "plan_check", plan: "missing-plan.md" }),
+    call(4, "orch_query", { op: "policy", repo: repository }),
+  ]);
+  assert.equal(status, 0, stderr);
+  assert.deepEqual(
+    [...results.keys()].toSorted((a, b) => Number(a) - Number(b)),
+    [1, 2, 3, 4],
+  );
+  assert.equal((json(results.get(2)).tools as unknown[]).length, 4);
+  const policy = json(results.get(4)?.structuredContent);
+  assert.equal(policy.status, 0);
+  assert.ok(String(policy.stdout).startsWith("policy: "));
+  assert.notEqual(json(results.get(3)?.structuredContent).status, 0);
+});
+
+await test("AO_MCP=0 keeps the server up with an empty tool list", () => {
+  const { results, status, stderr } = session(
+    [{ jsonrpc: "2.0", id: 1, method: "tools/list" }, call(2, "orch_query", { op: "board" })],
+    { AO_MCP: "0" },
+  );
+  assert.equal(status, 0);
+  assert.ok(stderr.startsWith("action: AO_MCP=0 serves no tools"));
+  assert.deepEqual(results.get(1)?.tools, []);
+  assert.equal(results.get(2)?.isError, true);
+});
+
+await test("an invalid setting stops startup with the next action", () => {
+  const cases = [
+    [
+      { AO_MCP_BYTE_BUDGET: "12" },
+      "action: set AO_MCP_BYTE_BUDGET to an integer from 1024 to 1048576",
+    ],
+    [
+      { AO_MCP_CALL_TIMEOUT_MS: "soon" },
+      "action: set AO_MCP_CALL_TIMEOUT_MS to an integer from 1000 to 600000",
+    ],
+  ] as const;
+  for (const [env, expected] of cases) {
+    const { status, stderr, stdout } = session([], env);
+    assert.deepEqual([status, stdout], [2, ""]);
+    assert.ok(stderr.startsWith(expected), stderr);
+  }
+});
+
+await test("a call past the timeout fails with the next action and the server keeps answering", () => {
+  const fake = mkdtempSync(join(tmpdir(), "mcp-slow-"));
+  const started = Date.now();
+  try {
+    writeFileSync(join(fake, "python3"), "#!/bin/sh\nsleep 30\n", { mode: 0o755 });
+    const { results, status } = session(
+      [call(1, "orch_query", { op: "policy" }), { jsonrpc: "2.0", id: 2, method: "ping" }],
+      { AO_MCP_CALL_TIMEOUT_MS: "1000", PATH: `${fake}:${process.env.PATH ?? ""}` },
+    );
+    assert.equal(status, 0);
+    assert.equal(results.get(1)?.isError, true);
+    assert.ok(
+      textOf(results.get(1)).startsWith(
+        "action: the call did not finish; check history with orch_query",
+      ),
+    );
+    assert.deepEqual(results.get(2), {});
+    assert.ok(Date.now() - started < 10_000);
+  } finally {
+    rmSync(fake, { recursive: true, force: true });
+  }
+});
