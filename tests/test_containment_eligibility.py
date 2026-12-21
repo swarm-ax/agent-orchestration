@@ -230,6 +230,7 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
 
         self.cli("scope", "--repo", str(self.checkout), "--base", u2, "--ref", self.ref,
                  "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        ledger_before_merge = self.ledger.read_text(encoding="utf-8")
         self.record("resolution", m2, "--merge-from", f"{base}..{fixed}", base=u2)
         self.finding(finding_head, base=base)
         self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
@@ -237,7 +238,39 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
         self.range = ["--base", u2, "--head", m2]
         self.assertIn("action: land now", self.land(risk="low"))
 
-    def _reviewed_merge_restoring_flagged(self, *, evil=False):
+        self.ledger.write_text(ledger_before_merge, encoding="utf-8")
+        self.git("checkout", "-q", "--detach", u1)
+        (self.checkout / "u1b.txt").write_text("upstream 1b\n", encoding="utf-8")
+        self.git("add", "u1b.txt")
+        self.git("commit", "-qm", "Upstream 1b")
+        u1b = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", m1)
+        self.git("merge", "--no-ff", "-qm", "Auto-merge u1b", u1b)
+        m1b = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "--detach", u1b)
+        (self.checkout / "conflict.txt").write_text("upstream conflict 2\n", encoding="utf-8")
+        self.git("add", "conflict.txt")
+        self.git("commit", "-qm", "Upstream 3")
+        u3 = self.git("rev-parse", "HEAD")
+        self.git("update-ref", "refs/remotes/origin/main", u3)
+        self.git("checkout", "-q", "--detach", m1b)
+        merge2 = subprocess.run(["git", "-C", str(self.checkout), "merge", "--no-ff", "--no-commit", u3],
+                                env=self.env, capture_output=True, text=True)
+        self.assertEqual(merge2.returncode, 1, merge2.stdout + merge2.stderr)
+        (self.checkout / "conflict.txt").write_text("resolved conflict 2\n", encoding="utf-8")
+        self.git("add", "conflict.txt")
+        self.git("commit", "-qm", "Resolve unrelated conflict after two auto-merges")
+        m3 = self.git("rev-parse", "HEAD")
+        self.cli("scope", "--repo", str(self.checkout), "--base", u3, "--ref", self.ref,
+                 "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
+        self.record("resolution2", m3, "--merge-from", f"{base}..{fixed}", base=u3)
+        self.finding(finding_head, base=base)
+        self.record("fix2", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+        self.head = m3
+        self.range = ["--base", u3, "--head", m3]
+        self.assertIn("action: land now", self.land(risk="low"))
+
+    def _reviewed_merge_restoring_flagged(self, *, evil=False, resolution_after=False, full_fix=False):
         base = self.base
         self.git("checkout", "-q", "--detach", base)
         (self.checkout / "index.txt").write_text("flagged\n", encoding="utf-8")
@@ -274,9 +307,17 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
 
         self.cli("scope", "--repo", str(self.checkout), "--base", u, "--ref", self.ref,
                  "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")
-        self.record("resolution", merged, "--merge-from", f"{base}..{fixed}", base=u)
-        self.finding(finding_head, base=base)
-        self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+        if resolution_after:
+            self.finding(finding_head, base=base)
+            if full_fix:
+                self.record("fix", fixed, base=base)
+            else:
+                self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
+            self.record("resolution", merged, "--merge-from", f"{base}..{fixed}", base=u)
+        else:
+            self.record("resolution", merged, "--merge-from", f"{base}..{fixed}", base=u)
+            self.finding(finding_head, base=base)
+            self.record("fix", fixed, "--delta-from", finding_head, "--resolves", "late", base=base)
         self.head = merged
         self.range = ["--base", u, "--head", merged]
         held = self.land(risk="low", rc=3)
@@ -291,7 +332,17 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
                 self.base = base
                 self._reviewed_merge_restoring_flagged(evil=evil)
 
-    def test_reviewed_conflict_merge_after_renamed_fix_file_holds(self):
+    def test_post_fix_merge_resolution_restoring_flagged_holds(self):
+        base = self.base
+        ledger_backup = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else ""
+        for evil in (False, True):
+            for full_fix in (False, True):
+                with self.subTest(evil=evil, full_fix=full_fix):
+                    self.ledger.write_text(ledger_backup, encoding="utf-8")
+                    self.base = base
+                    self._reviewed_merge_restoring_flagged(evil=evil, resolution_after=True, full_fix=full_fix)
+
+    def _renamed_fix_conflict_merge(self, *, reuse_name=False):
         base = self.base
         self.git("checkout", "-q", "--detach", base)
         (self.checkout / "fix.txt").write_text("base\n", encoding="utf-8")
@@ -325,7 +376,11 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
         self.git("checkout", "-q", "--detach", u1)
         (self.checkout / "conflict.txt").write_text("upstream\n", encoding="utf-8")
         (self.checkout / "renamed.txt").write_text("upstream-renamed\n", encoding="utf-8")
-        self.git("add", "conflict.txt", "renamed.txt")
+        files = ["conflict.txt", "renamed.txt"]
+        if reuse_name:
+            (self.checkout / "fix.txt").write_text("unrelated new file\n", encoding="utf-8")
+            files.append("fix.txt")
+        self.git("add", *files)
         self.git("commit", "-qm", "Conflict on renamed file")
         u2 = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/main", u2)
@@ -348,3 +403,12 @@ class ContainedReviewEligibility(ReceiptFixture, unittest.TestCase):
         self.range = ["--base", u2, "--head", m2]
         held = self.land(risk="low", rc=3)
         self.assertIn("review findings: late on", held)
+
+    def test_reviewed_conflict_merge_after_renamed_fix_file_holds(self):
+        base = self.base
+        ledger_backup = self.ledger.read_text(encoding="utf-8") if self.ledger.exists() else ""
+        for reuse_name in (False, True):
+            with self.subTest(reuse_name=reuse_name):
+                self.ledger.write_text(ledger_backup, encoding="utf-8")
+                self.base = base
+                self._renamed_fix_conflict_merge(reuse_name=reuse_name)

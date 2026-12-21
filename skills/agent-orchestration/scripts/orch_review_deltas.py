@@ -158,26 +158,63 @@ def _fix_range_paths(core, repo_dir, fix_ranges, path_cache=None):
     return frozenset(paths)
 
 
-def _merge_touched_paths(core, repo_dir, sha, start, merge_details=None):
-    key = sha, start
-    if merge_details is not None and key in merge_details:
-        return merge_details[key]
-    touched = _compute_merge_touched_paths(core, repo_dir, sha, start)
+def _edge_dropped_paths(repo_dir, parent, commit, edge_cache=None):
+    key = parent, commit
+    if edge_cache is not None and key in edge_cache:
+        return edge_cache[key]
+    try:
+        res = subprocess.run(
+            ["git", "--no-replace-objects", "diff-tree", "-r", "--no-commit-id", "--name-only",
+             "-z", "--no-renames", "--diff-filter=DT", "--ignore-submodules=none", parent, commit],
+            cwd=repo_dir, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        dropped = None
+    else:
+        dropped = frozenset(p for p in res.stdout.split(b"\x00") if p) if res.returncode == 0 else None
+    if edge_cache is not None:
+        edge_cache[key] = dropped
+    return dropped
+
+
+def _prefix_dropped_paths(repo_dir, start, target_parent, parents_of, lineage, edge_cache=None):
+    dropped = set()
+    stack = [target_parent]
+    seen = {start}
+    while stack:
+        commit = stack.pop()
+        if commit in seen:
+            continue
+        seen.add(commit)
+        for parent in parents_of.get(commit, ()):
+            if parent in lineage:
+                edge = _edge_dropped_paths(repo_dir, parent, commit, edge_cache)
+                if edge is None:
+                    return None
+                dropped.update(edge)
+                stack.append(parent)
+    return frozenset(dropped)
+
+
+def _merge_touched_paths(core, repo_dir, sha, merge_details=None):
+    if merge_details is not None and sha in merge_details:
+        return merge_details[sha]
+    touched = _compute_merge_touched_paths(core, repo_dir, sha)
     if merge_details is not None:
-        merge_details[key] = touched
+        merge_details[sha] = touched
     return touched
 
 
-def _compute_merge_touched_paths(core, repo_dir, sha, start):
+def _compute_merge_touched_paths(core, repo_dir, sha):
     rc, output = core._git(repo_dir, "--no-replace-objects", "rev-parse",
-                           f"{sha}^1", f"{sha}^2", f"{sha}^{{tree}}", f"{start}^{{tree}}")
+                           f"{sha}^1", f"{sha}^2", f"{sha}^{{tree}}", f"{sha}^1^{{tree}}")
     objects_rc, objects = core._git(repo_dir, "rev-parse", "--path-format=absolute", "--git-path", "objects")
     ids = output.split()
     objects = objects.rstrip("\n")
     if (rc or len(ids) != 4 or not all(core.COMMIT_SHA.fullmatch(value) for value in ids)
             or objects_rc or not os.path.isabs(objects) or "\n" in objects):
         return None
-    first, second, recorded, start_tree = ids
+    first, second, recorded, first_tree = ids
     object_format = "sha256" if len(recorded) == 64 else "sha1"
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1")
@@ -215,7 +252,7 @@ def _compute_merge_touched_paths(core, repo_dir, sha, start):
             )
             del_res = subprocess.run(
                 ["git", "--no-replace-objects", "diff-tree", "-r", "--no-commit-id", "--name-only",
-                 "-z", "--no-renames", "--diff-filter=D", "--ignore-submodules=none", start_tree, merged_tree],
+                 "-z", "--no-renames", "--diff-filter=DT", "--ignore-submodules=none", first_tree, merged_tree],
                 cwd=directory, env=env, capture_output=True,
             )
             if diff_res.returncode != 0 or del_res.returncode != 0:
@@ -228,7 +265,7 @@ def _compute_merge_touched_paths(core, repo_dir, sha, start):
 
 
 def _commits_preserved(core, repo_dir, start, end, merge_checks=None, reviewed_merges=None, *,
-                       fix_ranges=(), merge_details=None, path_cache=None, direct_merges=()):
+                       fix_ranges=(), merge_details=None, path_cache=None, edge_drops=None):
     if not repo_dir or not all(isinstance(sha, str) and core.COMMIT_SHA.fullmatch(sha) for sha in (start, end)):
         return False
     if start == end:
@@ -238,7 +275,8 @@ def _commits_preserved(core, repo_dir, start, end, merge_checks=None, reviewed_m
     if rc or not output:
         return False
     rows = [line.split() for line in output.splitlines()]
-    lineage = {start, *(row[0] for row in rows)}
+    parents_of = {row[0]: row[1:] for row in rows}
+    lineage = {start, *parents_of}
     fix_paths = None
     for sha, *parents in rows:
         if len(parents) == 1:
@@ -249,21 +287,22 @@ def _commits_preserved(core, repo_dir, start, end, merge_checks=None, reviewed_m
             continue
         if not (reviewed_merges and parents[0] in lineage and parents[1] not in lineage):
             return False
-        matched = [
-            res_n for res_n, res_base, old_head in reviewed_merges.get(sha, ())
-            if res_base == parents[1]
+        matched = any(
+            res_base == parents[1]
             and _reaches_via_auto_merges(core, repo_dir, old_head, parents[0], merge_checks)
-        ]
+            for res_base, old_head in reviewed_merges.get(sha, ())
+        )
         if not matched:
             return False
-        if direct_merges and any(res_n in direct_merges for res_n in matched):
-            continue
         if fix_paths is None:
             fix_paths = _fix_range_paths(core, repo_dir, fix_ranges, path_cache)
         if not fix_paths:
             return False
-        touched = _merge_touched_paths(core, repo_dir, sha, start, merge_details)
+        touched = _merge_touched_paths(core, repo_dir, sha, merge_details)
         if touched is None or fix_paths & touched:
+            return False
+        dropped = _prefix_dropped_paths(repo_dir, start, parents[0], parents_of, lineage, edge_drops)
+        if dropped is None or fix_paths & dropped:
             return False
     return True
 
@@ -306,6 +345,7 @@ class _DeltaEvidence:
         self.qualification = {}
         self.merge_checks = {}
         self.merge_details = {}
+        self.edge_drops = {}
         self.path_cache = {}
         self.reviewed_merges = {}
         self.preserved_spans = {}
@@ -328,7 +368,7 @@ class _DeltaEvidence:
         if (verified and row.get("scope") == "merge-resolution" and row.get("result") == "clean"
                 and row.get("dirty") is False and not row.get("_implementer_run")
                 and row.get("old_head") and head):
-            self.reviewed_merges.setdefault(head, set()).add((n, base, row["old_head"]))
+            self.reviewed_merges.setdefault(head, set()).add((base, row["old_head"]))
 
     def _commits(self, start, end):
         key = start, end
@@ -356,13 +396,13 @@ class _DeltaEvidence:
             )
         return self.qualification[key]
 
-    def preserved(self, start, end, *, fix_ranges=(), direct_merges=()):
-        key = start, end, fix_ranges, direct_merges
+    def preserved(self, start, end, *, fix_ranges=()):
+        key = start, end, fix_ranges
         if key not in self.preserved_spans:
             self.preserved_spans[key] = _commits_preserved(
                 self.core, self.repo_dir, start, end, self.merge_checks, self.reviewed_merges,
                 fix_ranges=fix_ranges, merge_details=self.merge_details,
-                path_cache=self.path_cache, direct_merges=direct_merges,
+                path_cache=self.path_cache, edge_drops=self.edge_drops,
             )
         return self.preserved_spans[key]
 
