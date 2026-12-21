@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Persist cross-PR review lineage in the v4 state store under `engine/src/state-store/` (part of `#617`, Slice B3). `recordInferredLineage` infers a closing PR's lineage from other PR numbers and records it in one write transaction, so concurrent writers serialize. `resolveLineageStart` starts a follow-up PR at `v(depth+1) r1` with the Scope Ratchet, and `applyScopeRatchet` projects `other` findings as `follow-up` except for `merge-resolution` rounds or `block_other_in_delta`. `collapseCertifiedBlobs` carries a certified blob from another PR only into a PR that inherited its lineage, only for an exact full-length blob and deps-fingerprint match, and only if it was verified at the head the donor closed at, so a reused PR number cannot donate. Under `AO_NO_DAEMON=1`, `AO_ENGINE=python`, without a store, or with an unmigrated v3 or a newer store, it returns no lineage and no carry-over with a reason. Not yet wired into `cli.ts`; the Python commands stay authoritative.
