@@ -109,6 +109,7 @@ void test("100-repo cold board batches per repo with bounded concurrency and emi
       env.key,
       formatObserverCursorKey({
         repo: env.repo,
+        number: env.number,
         head: env.headRefOid,
         run: env.runId,
         attempt: env.attempt,
@@ -173,6 +174,8 @@ void test("board mode serves aged cache as stale when busy or rate-limited; land
   );
   assert.deepEqual(observer.detectOverlaps("org/app"), {
     overlaps: [{ repo: "org/app", file: "src/shared.ts", pullRequests: [1, 2] }],
+    incomplete: false,
+    truncatedPullRequests: [],
     apiCalls: 0,
   });
 
@@ -235,7 +238,7 @@ void test("cursor advances monotonically on real transitions and deduplicates un
   assert.equal(first.cursor, 1);
   assert.deepEqual(first.envelope, {
     cursor: 1,
-    key: "org/repo/abc/r1/1",
+    key: JSON.stringify(["org/repo", 42, "abc", "r1", 1]),
     repo: "org/repo",
     number: 42,
     state: "open",
@@ -273,4 +276,126 @@ void test("cursor advances monotonically on real transitions and deduplicates un
   assert.equal(merged.envelope?.previousState, "open");
   assert.equal(observer.telemetry().dedupedPolls, 1);
   assert.equal(observer.telemetry().emittedEnvelopes, 2);
+});
+
+void test("issues without head or run stay distinct and stale 429 fallback never advances cursor", async () => {
+  let now = 1_000;
+  let rateLimit = false;
+  const fetchImpl: typeof fetch = (_url, init) => {
+    if (rateLimit) {
+      return Promise.resolve(
+        new Response("limited", { status: 429, headers: { "retry-after": "5" } }),
+      );
+    }
+    const { numbers } = parseQueryNumbers(bodyText(init));
+    const repository: Record<string, unknown> = {};
+    for (const num of numbers) repository[`r${num}`] = { issueState: "OPEN" };
+    return Promise.resolve(jsonResponse({ data: { repository } }));
+  };
+  const shaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16, nowMs: () => now });
+  const observer = new BatchObserver({
+    client: new ForgeClient({ fetchImpl, shaper, nowMs: () => now }),
+    shaper,
+    nowMs: () => now,
+    freshTtlMs: 1_000,
+    staleTtlMs: 60_000,
+  });
+  const issues = [
+    { repo: "org/repo", number: 1 },
+    { repo: "org/repo", number: 2 },
+  ];
+  const poll1 = await observer.observe(issues, { mode: "board" });
+  assert.equal(poll1.envelopes.length, 2);
+  assert.equal(poll1.cursor, 2);
+
+  now += 2_000;
+  const poll2 = await observer.observe(issues, { mode: "board" });
+  assert.equal(poll2.envelopes.length, 0);
+  assert.equal(poll2.cursor, 2);
+
+  // Pre-seeded item hitting 429 fallback returns stale: true and MUST NOT emit or advance cursor.
+  observer.seedCache([
+    {
+      repo: "org/repo",
+      number: 9,
+      kind: "issue",
+      state: "open",
+      stale: false,
+      fetchedAtMs: now - 5_000,
+    },
+  ]);
+  rateLimit = true;
+  const fallback = await observer.observe([{ repo: "org/repo", number: 9 }], { mode: "board" });
+  assert.equal(fallback.items[0]?.stale, true);
+  assert.equal(fallback.envelopes.length, 0);
+  assert.equal(fallback.cursor, 2);
+});
+
+void test("land-check rejects empty GraphQL payload and marks truncated file lists incomplete", async () => {
+  let mode: "empty" | "truncated" = "empty";
+  const fetchImpl: typeof fetch = () => {
+    if (mode === "empty") return Promise.resolve(jsonResponse({}));
+    return Promise.resolve(
+      jsonResponse({
+        data: {
+          repository: {
+            r7: {
+              pullState: "OPEN",
+              headRefOid: "sha-7",
+              baseRefName: "main",
+              files: { pageInfo: { hasNextPage: true }, nodes: [{ path: "src/a.ts" }] },
+            },
+          },
+        },
+      }),
+    );
+  };
+  const observer = new BatchObserver({
+    client: new ForgeClient({ fetchImpl }),
+    freshTtlMs: 30_000,
+  });
+  await assert.rejects(() =>
+    observer.observe([{ repo: "org/repo", number: 7 }], { mode: "land-check" }),
+  );
+  assert.equal(observer.getCursor().cursor, 0);
+
+  mode = "truncated";
+  const res = await observer.observe([{ repo: "org/repo", number: 7 }], { mode: "land-check" });
+  assert.equal(res.items[0]?.filesTruncated, true);
+  assert.deepEqual(observer.detectOverlaps("org/repo"), {
+    overlaps: [],
+    incomplete: true,
+    truncatedPullRequests: [{ repo: "org/repo", number: 7 }],
+    apiCalls: 0,
+  });
+});
+
+void test("maxConcurrency is shared across concurrent observe calls on the same instance", async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const resolvers: (() => void)[] = [];
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise<void>((resolve) => {
+      resolvers.push(resolve);
+      if (resolvers.length === 1) queueMicrotask(() => resolvers.shift()?.());
+    });
+    const { numbers } = parseQueryNumbers(bodyText(init));
+    inFlight--;
+    const next = resolvers.shift();
+    if (next !== undefined) queueMicrotask(next);
+    return jsonResponse(repoBatchPayload(numbers, "OPEN"));
+  };
+  const shaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16 });
+  const observer = new BatchObserver({
+    client: new ForgeClient({ fetchImpl, shaper }),
+    shaper,
+    maxConcurrency: 1,
+  });
+  await Promise.all([
+    observer.observe([{ repo: "org/one", number: 1 }], { mode: "board" }),
+    observer.observe([{ repo: "org/two", number: 2 }], { mode: "board" }),
+  ]);
+  assert.equal(maxInFlight, 1);
 });

@@ -53,6 +53,8 @@ export class BatchObserver {
   readonly #shaper: BurstShaper<() => void> | undefined;
   readonly #cache = new Map<string, ObservedItem>();
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
+  readonly #waiters: (() => void)[] = [];
+  #active = 0;
   #cursor = 0;
   #requests = 0;
   #cacheHits = 0;
@@ -106,7 +108,8 @@ export class BatchObserver {
     const fetched = await this.#runBounded(batches, mode, priority);
     for (const item of fetched) {
       items.push(item);
-      if (!item.stale) this.#cache.set(itemKey(item.repo, item.number), { ...item });
+      if (item.stale) continue;
+      this.#cache.set(itemKey(item.repo, item.number), { ...item });
       const res = this.#advanceFromItem(item);
       if (res.envelope !== null) envelopes.push(res.envelope);
     }
@@ -178,6 +181,25 @@ export class BatchObserver {
     return undefined;
   }
 
+  async #acquireSlot(): Promise<void> {
+    if (this.#active < this.#maxConcurrency) {
+      this.#active++;
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      this.#waiters.push(resolve);
+    });
+  }
+
+  #releaseSlot(): void {
+    const next = this.#waiters.shift();
+    if (next !== undefined) {
+      next();
+      return;
+    }
+    this.#active--;
+  }
+
   async #runBounded(
     batches: readonly BatchWork[],
     mode: ObserveMode,
@@ -190,8 +212,19 @@ export class BatchObserver {
       while (nextIndex < batches.length) {
         const batch = batches[nextIndex++];
         if (batch === undefined) continue;
-        const chunk = await this.#fetchBatch(batch.repo, batch.numbers, batch.meta, mode, priority);
-        for (const item of chunk) results.push(item);
+        await this.#acquireSlot();
+        try {
+          const chunk = await this.#fetchBatch(
+            batch.repo,
+            batch.numbers,
+            batch.meta,
+            mode,
+            priority,
+          );
+          for (const item of chunk) results.push(item);
+        } finally {
+          this.#releaseSlot();
+        }
       }
     };
     const count = Math.min(this.#maxConcurrency, batches.length);
@@ -244,6 +277,7 @@ export class BatchObserver {
   advanceCursor(input: CursorAdvanceInput): ObserverCursorResult {
     const key = formatObserverCursorKey({
       repo: input.repo,
+      number: input.number,
       ...(input.headRefOid === undefined ? {} : { head: input.headRefOid }),
       ...(input.runId === undefined ? {} : { run: input.runId }),
       ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
@@ -299,6 +333,7 @@ export class BatchObserver {
         ...(item.headRefOid === undefined ? {} : { headRefOid: item.headRefOid }),
         ...(item.baseRefName === undefined ? {} : { baseRefName: item.baseRefName }),
         files: item.files ?? [],
+        ...(item.filesTruncated === true ? { filesTruncated: true } : {}),
       });
     }
     return out;

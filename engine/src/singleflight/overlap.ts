@@ -12,6 +12,8 @@ export type CachedPrEntry = {
   readonly headRefOid?: string;
   readonly baseRefName?: string;
   readonly files: readonly PrFileEntry[];
+  /** True when the forge file list hit pagination limits (coverage is partial). */
+  readonly filesTruncated?: boolean;
 };
 
 export type PrOverlap = {
@@ -20,8 +22,15 @@ export type PrOverlap = {
   readonly pullRequests: readonly [number, number];
 };
 
+export type TruncatedPrRef = {
+  readonly repo: string;
+  readonly number: number;
+};
+
 export type PrOverlapReport = {
   readonly overlaps: readonly PrOverlap[];
+  readonly incomplete: boolean;
+  readonly truncatedPullRequests: readonly TruncatedPrRef[];
   readonly apiCalls: 0;
 };
 
@@ -57,14 +66,28 @@ function collectFiles(files: readonly PrFileEntry[]): Set<string> {
 /**
  * Detect overlapping modified files across open pull requests strictly from
  * cached observer metadata with zero API calls.
+ *
+ * Note: GitHub GraphQL `PullRequestChangedFile` exposes only `path` (not
+ * `previousPath` from REST). Callers may still supply `{ path, previousPath }`
+ * objects when available, and any open PR with `filesTruncated: true` sets
+ * `incomplete: true` so partial coverage is never mistaken for zero conflicts.
  */
 export function detectPrOverlaps(entries: readonly CachedPrEntry[]): PrOverlapReport {
   const byRepoFile = new Map<string, Map<string, Set<number>>>();
+  const truncated: TruncatedPrRef[] = [];
+  const seenTruncated = new Set<string>();
 
   for (const entry of entries) {
     if (entry.state !== "open") continue;
     const repo = entry.repo.trim();
     if (repo === "" || !Number.isSafeInteger(entry.number) || entry.number < 1) continue;
+    if (entry.filesTruncated === true) {
+      const refKey = JSON.stringify([repo, entry.number]);
+      if (!seenTruncated.has(refKey)) {
+        seenTruncated.add(refKey);
+        truncated.push({ repo, number: entry.number });
+      }
+    }
     const files = collectFiles(entry.files);
     if (files.size === 0) continue;
 
@@ -101,5 +124,11 @@ export function detectPrOverlaps(entries: readonly CachedPrEntry[]): PrOverlapRe
     }
   }
 
-  return { overlaps, apiCalls: 0 };
+  truncated.sort((a, b) => compareText(a.repo, b.repo) || a.number - b.number);
+  return {
+    overlaps,
+    incomplete: truncated.length > 0,
+    truncatedPullRequests: truncated,
+    apiCalls: 0,
+  };
 }

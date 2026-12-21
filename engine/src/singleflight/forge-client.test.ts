@@ -481,3 +481,39 @@ void test("write safety taxonomy never retries once-only writes on ambiguous fai
   );
   assert.equal(clientErrCalls, 1);
 });
+
+void test("graphql rejects mutations, subscriptions, hidden ops, and missing data before dispatch", async () => {
+  let calls = 0;
+  const client = new ForgeClient({
+    fetchImpl: () => {
+      calls++;
+      return Promise.resolve(Response.json({}));
+    },
+  });
+  const badDocs = [
+    "mutation { createIssue(input: {}) { issue { id } } }",
+    "subscription { issueCreated { id } }",
+    "query A { viewer { login } } mutation B { deleteRef(input: {}) { clientMutationId } }",
+    "# query { viewer { login } }\nmutation { createIssue(input: {}) { issue { id } } }",
+    'query A { node(id: "query") { id } } mutation { x }',
+    'query { viewer { login } } # comment\n"""query { ok }"""\nsubscription { y }',
+    "   # only comment\n",
+  ];
+  for (const query of badDocs) {
+    await assert.rejects(() => client.graphql({ repo: "acme/widgets", priority: "P1", query }));
+  }
+  assert.equal(calls, 0);
+
+  // Valid query with mutation word inside comment/string passes the guard,
+  // then fails because the server returned `{}` with no `data` object.
+  await assert.rejects(
+    () =>
+      client.graphql({
+        repo: "acme/widgets",
+        priority: "P1",
+        query: '# mutation decoy\nquery { node(id: "mutation") { id } }',
+      }),
+    { message: "Invalid forge GraphQL response: missing data" },
+  );
+  assert.equal(calls, 1);
+});

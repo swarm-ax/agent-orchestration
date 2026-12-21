@@ -100,3 +100,114 @@ export function hasGraphqlErrors(envelope: Record<string, unknown> | undefined):
   const errors = envelope?.errors;
   return errors !== undefined && (!Array.isArray(errors) || errors.length > 0);
 }
+
+function skipGraphqlString(source: string, start: number): number {
+  const triple = source.slice(start, start + 3) === '"""';
+  let i = start + (triple ? 3 : 1);
+  while (i < source.length) {
+    if (source[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (triple) {
+      if (source.slice(i, i + 3) === '"""') return i + 3;
+      i++;
+      continue;
+    }
+    if (source[i] === '"') return i + 1;
+    i++;
+  }
+  throw new Error("Unterminated string in GraphQL document");
+}
+
+function isIdentStart(ch: string): boolean {
+  return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z") || ch === "_";
+}
+
+function isIdentChar(ch: string): boolean {
+  return isIdentStart(ch) || (ch >= "0" && ch <= "9");
+}
+
+function validateTopLevelKeyword(
+  word: string,
+  state: { ops: number; sawShorthand: boolean },
+): void {
+  if (word === "mutation" || word === "subscription") {
+    throw new Error(`Forge GraphQL only allows read-only query operations, got "${word}"`);
+  }
+  if (word === "query") {
+    state.ops++;
+    return;
+  }
+  if (word === "fragment") return;
+  if (state.ops === 0 && !state.sawShorthand) {
+    throw new Error(`Forge GraphQL rejected unsupported top-level token "${word}"`);
+  }
+}
+
+function skipGraphqlTrivia(source: string, i: number): number {
+  const ch = source[i] ?? "";
+  if (ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === ",") return i + 1;
+  if (ch === "#") {
+    const nl = source.indexOf("\n", i);
+    return nl === -1 ? source.length : nl + 1;
+  }
+  if (ch === '"') return skipGraphqlString(source, i);
+  return -1;
+}
+
+function readIdentEnd(source: string, start: number): number {
+  let end = start + 1;
+  while (end < source.length && isIdentChar(source[end] ?? "")) end++;
+  return end;
+}
+
+/**
+ * Verify that a GraphQL document contains only read-only `query` operations
+ * (and optional `fragment` definitions), rejecting mutations, subscriptions,
+ * comments/string decoys, and empty documents before any HTTP request is sent.
+ */
+export function assertReadOnlyGraphqlQuery(source: string): void {
+  const state = { ops: 0, sawShorthand: false };
+  let depth = 0;
+  let i = 0;
+  let afterKeyword = false;
+  while (i < source.length) {
+    const skipped = skipGraphqlTrivia(source, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    const ch = source[i] ?? "";
+    if (ch === "{") {
+      if (depth === 0 && !afterKeyword) {
+        state.sawShorthand = true;
+        state.ops++;
+      }
+      if (depth === 0) afterKeyword = false;
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      if (--depth < 0) throw new Error("Unbalanced braces in GraphQL document");
+      i++;
+      continue;
+    }
+    if (depth === 0 && isIdentStart(ch)) {
+      const end = readIdentEnd(source, i);
+      const word = source.slice(i, end);
+      if (!afterKeyword) {
+        validateTopLevelKeyword(word, state);
+        afterKeyword = word === "query" || word === "fragment";
+      }
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  if (depth !== 0) throw new Error("Unbalanced braces in GraphQL document");
+  if (state.ops === 0 || (state.sawShorthand && state.ops > 1)) {
+    throw new Error("Forge GraphQL requires at least one valid read-only query operation");
+  }
+}

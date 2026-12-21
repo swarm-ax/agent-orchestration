@@ -105,6 +105,7 @@ const cachedPrEntry: Shape<CachedPrEntry> = {
   headRefOid: optional(text),
   baseRefName: optional(text),
   files: prFileList,
+  filesTruncated: optional(boolean),
 };
 const cachedPrList: Validator<CachedPrEntry[] | undefined> = (
   value,
@@ -205,6 +206,13 @@ const routes = {
   ),
   "daemon.forge.cursor.advance": route(cursorAdvance, (services, input) =>
     services.advanceObserverCursor(input),
+  ),
+  "daemon.forge.seed": route(
+    { entries: cachedPrList, fetchedAtMs: optional(timestamp) },
+    (services, { entries, fetchedAtMs }) => {
+      if (entries === undefined) throw new InvalidParams("Invalid params.entries");
+      return { seeded: services.seedObserverPrs(entries, fetchedAtMs) };
+    },
   ),
   "daemon.forge.overlap": route(
     { repo: optional(text), entries: cachedPrList },

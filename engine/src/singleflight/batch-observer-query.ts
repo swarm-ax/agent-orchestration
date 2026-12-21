@@ -25,6 +25,7 @@ export type ObservedItem = {
   readonly runId?: string;
   readonly attempt?: number;
   readonly files?: readonly PrFileEntry[];
+  readonly filesTruncated?: boolean;
   readonly stale: boolean;
   readonly fetchedAtMs: number;
 };
@@ -128,14 +129,18 @@ export function splitRepo(full: string): [string, string] {
 
 export function formatObserverCursorKey(parts: {
   readonly repo: string;
+  readonly number?: number | undefined;
   readonly head?: string | undefined;
   readonly run?: string | undefined;
   readonly attempt?: number | undefined;
 }): string {
-  const head = parts.head ?? "-";
-  const run = parts.run ?? "-";
-  const attempt = parts.attempt === undefined ? "-" : String(parts.attempt);
-  return `${parts.repo}/${head}/${run}/${attempt}`;
+  return JSON.stringify([
+    parts.repo,
+    parts.number ?? null,
+    parts.head ?? null,
+    parts.run ?? null,
+    parts.attempt ?? null,
+  ]);
 }
 
 export function buildBatchedRepoQuery(
@@ -151,7 +156,7 @@ export function buildBatchedRepoQuery(
       throw new RangeError("Invalid issue or pull request number");
     }
     fields.push(
-      `r${num}: issueOrPullRequest(number: ${num}) { ... on Issue { issueState: state } ... on PullRequest { pullState: state headRefOid baseRefName files(first: 100) { nodes { path } } } }`,
+      `r${num}: issueOrPullRequest(number: ${num}) { ... on Issue { issueState: state } ... on PullRequest { pullState: state headRefOid baseRefName files(first: 100) { pageInfo { hasNextPage } nodes { path } } } }`,
     );
   }
   return `query BatchObserve { repository(owner: "${owner}", name: "${repo}") { ${fields.join(" ")} } }`;
@@ -164,16 +169,51 @@ function parseState(value: unknown): ObservedState | undefined {
   return undefined;
 }
 
-function parseFiles(node: Record<string, unknown>): string[] | undefined {
-  const files = isRecord(node.files) ? node.files.nodes : undefined;
-  if (!Array.isArray(files)) return undefined;
+function parseFiles(node: Record<string, unknown>): {
+  files: string[] | undefined;
+  filesTruncated: boolean;
+} {
+  const container = isRecord(node.files) ? node.files : undefined;
+  const pageInfo = isRecord(container?.pageInfo) ? container.pageInfo : undefined;
+  const filesTruncated = pageInfo?.hasNextPage === true;
+  const nodes = container?.nodes;
+  if (!Array.isArray(nodes)) return { files: undefined, filesTruncated };
   const out: string[] = [];
-  for (const item of files) {
+  for (const item of nodes) {
     if (isRecord(item) && typeof item.path === "string" && item.path.trim() !== "") {
       out.push(item.path);
     }
   }
-  return out;
+  return { files: out, filesTruncated };
+}
+
+function parseBatchNode(
+  repo: string,
+  num: number,
+  node: Record<string, unknown>,
+  nowMs: number,
+  target: ObserveTarget | undefined,
+): ObservedItem | undefined {
+  const isPr = node.pullState !== undefined;
+  const state = parseState(isPr ? node.pullState : node.issueState);
+  if (state === undefined) return undefined;
+  const parsedFiles = isPr ? parseFiles(node) : { files: undefined, filesTruncated: false };
+  const headRefOid = typeof node.headRefOid === "string" ? node.headRefOid : undefined;
+  const baseRefName = typeof node.baseRefName === "string" ? node.baseRefName : undefined;
+  return {
+    repo,
+    number: num,
+    kind: isPr ? "pull_request" : "issue",
+    state,
+    ...(headRefOid === undefined ? {} : { headRefOid }),
+    ...(baseRefName === undefined ? {} : { baseRefName }),
+    ...(target?.runId === undefined ? {} : { runId: target.runId }),
+    ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
+    ...(parsedFiles.files === undefined ? {} : { files: parsedFiles.files }),
+    ...(parsedFiles.filesTruncated ? { filesTruncated: true } : {}),
+    stale: false,
+    fetchedAtMs: nowMs,
+  };
 }
 
 export function parseBatchNodes(
@@ -184,31 +224,19 @@ export function parseBatchNodes(
   meta: ReadonlyMap<number, ObserveTarget>,
 ): ObservedItem[] {
   const repository = isRecord(data) && isRecord(data.repository) ? data.repository : undefined;
-  if (repository === undefined) return [];
+  if (repository === undefined) {
+    throw new Error(`Invalid forge GraphQL batch response for ${repo}: missing repository`);
+  }
   const items: ObservedItem[] = [];
   for (const num of numbers) {
-    const node = repository[`r${num}`];
+    const alias = `r${num}`;
+    if (!Object.hasOwn(repository, alias)) {
+      throw new Error(`Invalid forge GraphQL batch response for ${repo}: missing alias ${alias}`);
+    }
+    const node = repository[alias];
     if (!isRecord(node)) continue;
-    const isPr = node.pullState !== undefined;
-    const state = parseState(isPr ? node.pullState : node.issueState);
-    if (state === undefined) continue;
-    const target = meta.get(num);
-    const files = isPr ? parseFiles(node) : undefined;
-    const headRefOid = typeof node.headRefOid === "string" ? node.headRefOid : undefined;
-    const baseRefName = typeof node.baseRefName === "string" ? node.baseRefName : undefined;
-    items.push({
-      repo,
-      number: num,
-      kind: isPr ? "pull_request" : "issue",
-      state,
-      ...(headRefOid === undefined ? {} : { headRefOid }),
-      ...(baseRefName === undefined ? {} : { baseRefName }),
-      ...(target?.runId === undefined ? {} : { runId: target.runId }),
-      ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
-      ...(files === undefined ? {} : { files }),
-      stale: false,
-      fetchedAtMs: nowMs,
-    });
+    const item = parseBatchNode(repo, num, node, nowMs, meta.get(num));
+    if (item !== undefined) items.push(item);
   }
   return items;
 }

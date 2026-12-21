@@ -45,6 +45,7 @@ export {
   type PrFileEntry,
   type PrOverlap,
   type PrOverlapReport,
+  type TruncatedPrRef,
 } from "./overlap.ts";
 export {
   BatchObserver,

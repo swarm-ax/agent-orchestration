@@ -1,6 +1,7 @@
 import { BurstShaper, type Priority } from "./burst-shaper.ts";
 import { buildPreflightGraphqlQuery, EtagCache } from "./etag-cache.ts";
 import {
+  assertReadOnlyGraphqlQuery,
   ForgeRateLimitError,
   graphqlEndpoint,
   hasGraphqlErrors,
@@ -193,6 +194,7 @@ export class ForgeClient {
   }
   async graphql<T>(request: ForgeGraphqlRequest): Promise<ForgeGraphqlResponse<T>> {
     const { repo, priority, query, variables, cacheKey } = request;
+    assertReadOnlyGraphqlQuery(query);
     const payload = JSON.stringify(variables === undefined ? { query } : { query, variables });
     const key = JSON.stringify([this.#clientId, "GQL", repo, cacheKey ?? "", payload]);
     return this.#singleflight.run(key, async () => {
@@ -227,7 +229,9 @@ export class ForgeClient {
         throw new ForgeRateLimitError(delay, "Forge GraphQL returned errors");
       }
       if (hasGraphqlErrors(envelope)) throw new Error("Forge GraphQL returned errors");
-      const data = envelope?.data as T;
+      const dataObj = record(envelope?.data);
+      if (dataObj === undefined) throw new Error("Invalid forge GraphQL response: missing data");
+      const data = dataObj as T;
       if (cacheKey !== undefined)
         this.#etagCache.applyResponse(cacheKey, 200, response.headers, data);
       this.#shaper.recordSuccess();

@@ -297,7 +297,7 @@ void test("forge observer cursor and overlap routes enforce W2-23 envelopes with
     cursor: 1,
     envelope: {
       cursor: 1,
-      key: "org/app/sha1/run1/1",
+      key: JSON.stringify(["org/app", 12, "sha1", "run1", 1]),
       state: "open",
       requiresResponse: false,
       requestsWork: false,
@@ -314,7 +314,9 @@ void test("forge observer cursor and overlap routes enforce W2-23 envelopes with
   });
   assert.deepEqual(duplicate, { changed: false, cursor: 1, envelope: null });
   assert.partialDeepStrictEqual(
-    await call("daemon.forge.cursor.get", { key: "org/app/sha1/run1/1" }),
+    await call("daemon.forge.cursor.get", {
+      key: JSON.stringify(["org/app", 12, "sha1", "run1", 1]),
+    }),
     {
       cursor: 1,
       entry: {
@@ -327,15 +329,22 @@ void test("forge observer cursor and overlap routes enforce W2-23 envelopes with
     },
   );
   assert.deepEqual(
-    await call("daemon.forge.overlap", {
+    await call("daemon.forge.seed", {
       entries: [
         { repo: "org/app", number: 1, state: "open", files: ["src/a.ts"] },
-        { repo: "org/app", number: 2, state: "open", files: ["./src/a.ts"] },
+        { repo: "org/app", number: 2, state: "open", files: ["./src/a.ts"], filesTruncated: true },
         { repo: "org/app", number: 3, state: "merged", files: ["src/a.ts"] },
       ],
+      fetchedAtMs: 500,
     }),
-    { overlaps: [{ repo: "org/app", file: "src/a.ts", pullRequests: [1, 2] }], apiCalls: 0 },
+    { seeded: 3 },
   );
+  assert.deepEqual(await call("daemon.forge.overlap", { repo: "org/app" }), {
+    overlaps: [{ repo: "org/app", file: "src/a.ts", pullRequests: [1, 2] }],
+    incomplete: true,
+    truncatedPullRequests: [{ repo: "org/app", number: 2 }],
+    apiCalls: 0,
+  });
   assert.deepEqual(await call("daemon.services.status"), {
     ...counters,
     observer: { ...counters.observer, cursor: 1 },

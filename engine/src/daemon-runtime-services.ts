@@ -50,6 +50,9 @@ export class DaemonRuntimeServices {
   readonly observer: BatchObserver;
   readonly evaluateCleanLand = evaluateCleanLand;
   readonly evaluatePreBriefReview = evaluatePreBriefReview;
+  // Default daemon budget (16 burst, 16 req/s): 100 cold repos spend 16 immediately and
+  // refill 84 at 16 req/s (~5.25s floor). For <=5s cold board with headroom, configure
+  // capacity >= 100 or maxRate >= 25 on the observer shaper.
   readonly #observerShaper = new BurstShaper<() => void>({ capacity: 16, maxRate: 16 });
   readonly #singleflight = new Singleflight<unknown>();
   readonly #wakeup = new WakeupCoalescer({ maxGroups: capacity });
@@ -245,6 +248,24 @@ export class DaemonRuntimeServices {
 
   advanceObserverCursor(input: CursorAdvanceInput): ObserverCursorResult {
     return this.observer.advanceCursor(input);
+  }
+
+  seedObserverPrs(entries: readonly CachedPrEntry[], fetchedAtMs = Date.now()): number {
+    this.observer.seedCache(
+      entries.map((entry) => ({
+        repo: entry.repo,
+        number: entry.number,
+        kind: "pull_request" as const,
+        state: entry.state,
+        ...(entry.headRefOid === undefined ? {} : { headRefOid: entry.headRefOid }),
+        ...(entry.baseRefName === undefined ? {} : { baseRefName: entry.baseRefName }),
+        files: entry.files,
+        ...(entry.filesTruncated === true ? { filesTruncated: true } : {}),
+        stale: false,
+        fetchedAtMs,
+      })),
+    );
+    return entries.length;
   }
 
   detectPrOverlaps(repo?: string, entries?: readonly CachedPrEntry[]): PrOverlapReport {

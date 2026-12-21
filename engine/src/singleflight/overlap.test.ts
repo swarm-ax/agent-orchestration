@@ -16,11 +16,23 @@ void test("detectPrOverlaps returns deterministic sorted overlaps across open PR
 
   const report = detectPrOverlaps(entries);
   assert.equal(report.apiCalls, 0);
+  assert.equal(report.incomplete, false);
+  assert.deepEqual(report.truncatedPullRequests, []);
   assert.deepEqual(report.overlaps, [
     { repo: "org/alpha", file: "README.md", pullRequests: [1, 3] },
     { repo: "org/beta", file: "src/a.ts", pullRequests: [5, 12] },
     { repo: "org/beta", file: "src/z.ts", pullRequests: [5, 12] },
   ]);
+});
+
+void test("detectPrOverlaps reports incomplete coverage when any open PR is truncated", () => {
+  const report = detectPrOverlaps([
+    { repo: "org/repo", number: 9, state: "open", files: ["a.ts"], filesTruncated: true },
+    { repo: "org/repo", number: 2, state: "closed", files: ["a.ts"], filesTruncated: true },
+  ]);
+  assert.equal(report.apiCalls, 0);
+  assert.equal(report.incomplete, true);
+  assert.deepEqual(report.truncatedPullRequests, [{ repo: "org/repo", number: 9 }]);
 });
 
 void test("detectPrOverlaps handles renamed files and deduplicates within a PR", () => {
@@ -47,6 +59,7 @@ void test("detectPrOverlaps handles renamed files and deduplicates within a PR",
 
   const report = detectPrOverlaps(entries);
   assert.equal(report.apiCalls, 0);
+  assert.equal(report.incomplete, false);
   assert.deepEqual(report.overlaps, [
     { repo: "org/repo", file: "src/new.ts", pullRequests: [7, 11] },
     { repo: "org/repo", file: "src/old.ts", pullRequests: [7, 8] },
@@ -54,12 +67,17 @@ void test("detectPrOverlaps handles renamed files and deduplicates within a PR",
 });
 
 void test("detectPrOverlaps returns empty overlaps for disjoint or empty input", () => {
-  assert.deepEqual(detectPrOverlaps([]), { overlaps: [], apiCalls: 0 });
+  assert.deepEqual(detectPrOverlaps([]), {
+    overlaps: [],
+    incomplete: false,
+    truncatedPullRequests: [],
+    apiCalls: 0,
+  });
   assert.deepEqual(
     detectPrOverlaps([
       { repo: "org/repo", number: 1, state: "open", files: ["a.ts"] },
       { repo: "org/repo", number: 2, state: "open", files: ["b.ts"] },
     ]),
-    { overlaps: [], apiCalls: 0 },
+    { overlaps: [], incomplete: false, truncatedPullRequests: [], apiCalls: 0 },
   );
 });
