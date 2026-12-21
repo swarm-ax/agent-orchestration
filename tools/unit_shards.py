@@ -300,8 +300,9 @@ ENGINE_STANDALONE = {
     ".oxfmtrc.json", ".oxlintrc.json", "README.md", "knip.json",
     "tooling/guard/", "tooling/parity/",
     *{f"src/{name}/" for name in (
-        "decision-projection", "pipe", "plan-catalog", "replay", "review-pack", "routing",
-        "rule-cards", "selection", "session-ctx",
+        "circuit", "commands", "decision-projection", "escrow", "fleet", "forge-auth", "leases", "mcp", "pipe",
+        "plan-catalog", "replay", "review-pack", "routing", "rule-cards", "schedule", "selection", "session-ctx",
+        "shards", "webhooks",
     )},
     *{f"src/{name}.ts" for name in (
         "ctx-cli", "ctx-cli-plan", "lifecycle-events", "lifecycle-hook-cli", "lifecycle-projection", "lifecycle-sanitize",
