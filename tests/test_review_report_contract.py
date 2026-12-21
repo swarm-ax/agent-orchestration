@@ -49,7 +49,8 @@ class ReviewReportContract(ReceiptFixture, unittest.TestCase):
             "REVIEWER ONLY: Start the report with these headers, using one verdict and actual counts.",
             "VERDICT: " + "|".join(policy.REVIEW_RESULTS),
             "FINDINGS: CLASS=COUNT ... (required for findings; clean permits positive counts only for "
-            + " or ".join(policy.REVIEW_NONBLOCKING_CLASSES) + ")",
+            + " or ".join(policy.REVIEW_NONBLOCKING_CLASSES)
+            + "); when VERDICT is not clean, also include a separate line starting with ITEMS: <id>:<class>:<real|ci|contrived> ... (e.g. ITEMS: F1:security:real F2:accepted-risk:contrived)",
             "Finding classes: " + ", ".join(policy.REVIEW_FINDING_CLASSES),
         ]
         selected = self.cli("select", "--role", "reviewer", "--implementer", "engine-a",
