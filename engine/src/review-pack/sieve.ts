@@ -26,6 +26,10 @@ export interface SieveInput extends ReviewDiff {
   mergeTreeConflicts?: readonly string[];
   receiptPresent?: boolean;
   receiptError?: string;
+  ciFailures?: readonly string[];
+  lintFailures?: readonly string[];
+  workflowFailures?: readonly string[];
+  sizeBudgetLoc?: number;
   extraChecks?: readonly SieveCheck[];
 }
 
@@ -56,6 +60,21 @@ const cliPath = pythonRegex(
 const markerStart = pythonRegex("^<{7,} [^ ]");
 const markerEnd = pythonRegex("^>{7,} [^ ]");
 const markerMiddle = pythonRegex("^={7,}$");
+const DEFAULT_SIZE_BUDGET_LOC = 800;
+const concurrencyLayers = [
+  { name: "cache", pattern: pythonRegex("(?:cache|stale|\\bttl\\b|\\bswr\\b|\\betag\\b)", "i") },
+  {
+    name: "coordination",
+    pattern: pythonRegex(
+      "(?:semaphore|singleflight|coalesc|mutex|\\block\\b|barrier|inflight)",
+      "i",
+    ),
+  },
+  {
+    name: "cancellation",
+    pattern: pythonRegex("(?:abortcontroller|abortsignal|promise\\.race|cancel)", "i"),
+  },
+] as const;
 
 export function reviewPathKind(path: string): "production" | "tests" | "docs" {
   if (docPath.test(path)) return "docs";
@@ -64,6 +83,87 @@ export function reviewPathKind(path: string): "production" | "tests" | "docs" {
 
 function blocker(rule: string, message: string): SieveFinding {
   return { rule, message, severity: "blocker" };
+}
+
+function warning(rule: string, message: string): SieveFinding {
+  return { rule, message, severity: "warning" };
+}
+
+function failureBlockers(
+  rule: string,
+  label: string,
+  items: readonly string[] | undefined,
+): SieveFinding[] {
+  const findings: SieveFinding[] = [];
+  for (const raw of items ?? []) {
+    const detail = raw.trim();
+    if (detail !== "") findings.push(blocker(rule, `${label}: ${detail}`));
+  }
+  return findings;
+}
+
+function isPythonPath(path: string): boolean {
+  return path.endsWith(".py") || path.endsWith(".pyi");
+}
+
+function isTsJsPath(path: string): boolean {
+  return (
+    path.endsWith(".ts") || path.endsWith(".tsx") || path.endsWith(".js") || path.endsWith(".mjs")
+  );
+}
+
+function isVectorFixture(path: string): boolean {
+  const lower = path.toLowerCase();
+  return lower.includes("vector") && lower.endsWith(".json");
+}
+
+function heuristicWarnings(input: SieveInput): SieveFinding[] {
+  const warnings: SieveFinding[] = [];
+  const budget = input.sizeBudgetLoc ?? DEFAULT_SIZE_BUDGET_LOC;
+  let prodLoc = 0;
+  let touchesPython = false;
+  let touchesTsJs = false;
+  const matchedLayers = new Set<string>();
+  for (const file of input.files) {
+    if (reviewPathKind(file.path) !== "production") continue;
+    if (isPythonPath(file.path)) touchesPython = true;
+    if (isTsJsPath(file.path)) touchesTsJs = true;
+    for (const hunk of file.hunks ?? []) {
+      for (const line of hunk.lines) {
+        if (line.kind === "context") continue;
+        prodLoc++;
+        if (line.kind !== "add") continue;
+        for (const layer of concurrencyLayers) {
+          if (layer.pattern.test(line.text)) matchedLayers.add(layer.name);
+        }
+      }
+    }
+  }
+  if (prodLoc > budget) {
+    warnings.push(
+      warning(
+        "size-budget",
+        `Production diff has ${prodLoc} added/deleted lines (budget: ${budget}).`,
+      ),
+    );
+  }
+  if (touchesPython && touchesTsJs && !input.files.some((file) => isVectorFixture(file.path))) {
+    warnings.push(
+      warning(
+        "dual-engine-smell",
+        "Production diff touches both Python and TypeScript/JavaScript without a shared vector fixture.",
+      ),
+    );
+  }
+  if (matchedLayers.size >= 2) {
+    warnings.push(
+      warning(
+        "multi-layer-concurrency-smell",
+        `Added production lines combine concurrency/caching layers (${[...matchedLayers].join(", ")}).`,
+      ),
+    );
+  }
+  return warnings;
 }
 
 const regexLiteral = pythonRegex(String.raw`^/(?:\\.|\[(?:\\.|[^\\\]])*\]|[^/\\\[])+/[a-z]*`);
@@ -242,6 +342,10 @@ export function runReviewSieve(input: SieveInput): SieveResult {
   if (input.receiptPresent === false || receiptError !== "") {
     findings.push(blocker("receipt", receiptError || "Provide the required review receipt."));
   }
+  findings.push(...failureBlockers("ci-failure", "CI failure", input.ciFailures));
+  findings.push(...failureBlockers("lint-failure", "Lint failure", input.lintFailures));
+  findings.push(...failureBlockers("workflow-failure", "Workflow failure", input.workflowFailures));
+  findings.push(...heuristicWarnings(input));
   for (const check of input.extraChecks ?? []) findings.push(...check(input));
   const blockers = findings.filter(({ severity }) => severity === "blocker");
   const warnings = findings.filter(({ severity }) => severity === "warning");
