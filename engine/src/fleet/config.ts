@@ -14,8 +14,7 @@ export type FleetConfig = {
 
 // 100 cold repos at P2 need 100 tokens: 75% of a 136-token bucket is 102, so a cold board
 // needs no refill wait. The previous 16/16 budget left 12 tokens and took ~5.5 s.
-// At 420 ms per request (42 s / 100 repos sequentially), 16 in flight take 7 waves (~3 s);
-// 8 take 13 waves (~5.5 s). The reconcile deadline answers the rest as missing.
+// 420 ms per request (42 s / 100 repos): 16 in flight take 7 waves (~3 s), 8 take 13 (~5.5 s).
 export const fleetDefaults: FleetConfig = {
   observer: {
     enabled: true,
@@ -66,10 +65,8 @@ export function resolveFleetConfig(env: Env, base: FleetConfig = fleetDefaults):
   };
 }
 
-/**
- * The daemon's forge credential, read once at start: GH_TOKEN, then GITHUB_TOKEN (gh's own
- * order). Without one daemon.fleet.reconcile answers fallback and callers keep their path.
- */
+// The daemon's forge credential, read once: GH_TOKEN, then GITHUB_TOKEN (gh's order). Without
+// one daemon.fleet.reconcile answers fallback and callers keep their path.
 export function forgeToken(env: Env): string | undefined {
   for (const value of [env.GH_TOKEN, env.GITHUB_TOKEN])
     if (value !== undefined && value.trim() !== "") return value.trim();

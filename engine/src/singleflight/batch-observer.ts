@@ -123,7 +123,7 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const fetched = await this.#runBounded(batches, mode, priority, options.signal);
+    const fetched = await this.#runBounded(batches, mode, priority, options);
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
       const item: ObservedItem = {
@@ -186,17 +186,22 @@ export class BatchObserver {
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
-    signal: AbortSignal | undefined,
+    { signal, deadline }: ObserveOptions,
   ): Promise<BatchEntry[]> {
     if (signal?.aborted === true) throw abortReason(signal);
     if (batches.length === 0) return [];
-    const ctx: ObservationContext = {
-      mode,
-      abort: new AbortController(),
-      flights: new Set(),
+    const ctx: ObservationContext = { mode, abort: new AbortController(), flights: new Set() };
+    const off = new AbortController(); // removes both listeners when the call settles
+    for (const source of [signal, deadline]) {
+      const stop = () => abortObservation(ctx, abortReason(source));
+      if (source?.aborted === true) stop();
+      source?.addEventListener("abort", stop, { once: true, signal: off.signal });
+    }
+    // Board keeps what it has past a failed batch or its deadline; the caller's own abort rejects.
+    const keep = (error: unknown): BatchEntry[] => {
+      if (mode === "board" && signal?.aborted !== true) return [];
+      throw signal?.aborted === true ? abortReason(signal) : error;
     };
-    const stop = () => abortObservation(ctx, abortReason(signal));
-    signal?.addEventListener("abort", stop, { once: true });
     const jobs = batches.map((batch) =>
       this.#fetchBatch(
         batch.repo,
@@ -204,17 +209,9 @@ export class BatchObserver {
         ctx,
         priority,
         batchKey(batch.repo, batch.numbers),
-      ),
+      ).catch(keep),
     );
-    // A board call keeps what its other batches answered: a failed batch only leaves its refs out.
-    const settled = mode === "board" ? jobs.map((job) => job.catch(() => [])) : jobs;
-    const results: BatchEntry[] = [];
-    try {
-      for (const chunk of await Promise.all(settled)) results.push(...chunk);
-    } finally {
-      signal?.removeEventListener("abort", stop);
-    }
-    return results;
+    return (await Promise.all(jobs).finally(() => off.abort())).flat();
   }
 
   async #fetchLiveBatch(

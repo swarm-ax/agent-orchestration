@@ -34,12 +34,8 @@ export type ReconcileDeps = {
   readonly nowMs?: () => number;
 };
 
-/**
- * Board reconcile via the shared observer (never land-check, whose `live:` reads stay as they
- * are): one batched read per repo, bounded concurrency, aged cache on BUSY (stale: true). Each
- * repo fails alone; at the deadline unstarted repos are skipped, queued reads dropped and
- * unanswered refs missing.
- */
+// Board reconcile (never land-check): one batched read per repo, bounded concurrency, aged cache
+// on BUSY (stale: true). Each repo fails alone; at the deadline unanswered refs are missing.
 export async function reconcileFleet(
   deps: ReconcileDeps,
   wanted: ReconcileWanted,
@@ -57,7 +53,7 @@ export async function reconcileFleet(
     try {
       const { items } = await deps.observer.observe(
         numbers.map((number): ObserveTarget => ({ repo, number })),
-        { mode: "board", signal: stop.signal },
+        { mode: "board", deadline: stop.signal },
       );
       const entries: Record<string, ReconcileEntry> = {};
       for (const item of items) {

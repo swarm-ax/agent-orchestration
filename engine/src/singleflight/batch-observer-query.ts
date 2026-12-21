@@ -83,8 +83,10 @@ export type ObserveOptions = {
   readonly mode?: ObserveMode;
   readonly priority?: Priority;
   readonly busy?: boolean;
-  /** One per call: it rejects at once with the signal's reason; reads no other call awaits end. */
+  /** One per call: it rejects at once with the signal's reason (every mode); reads no other call awaits end. */
   readonly signal?: AbortSignal;
+  /** Stops waiting like `signal`, but a board call then answers with what it has (cache, done batches). */
+  readonly deadline?: AbortSignal;
 };
 
 export type ObserveResult = {
