@@ -382,3 +382,141 @@ void test("high-risk hunks precede coverage and skeleton when optional rows exce
   assert.ok(!result.markdown.includes("export const ready"));
   assert.ok(result.markdown.includes("Omitted "));
 });
+
+void test("sieve emits blockers for mechanical CI, lint, and workflow failures", () => {
+  const result = runReviewSieve({
+    ...scope,
+    files: [changed("src/worker.ts", added(1, "export const ok = true;"))],
+    ciFailures: ["unit tests failed", "  "],
+    lintFailures: ["oxlint error in worker.ts"],
+    workflowFailures: ["check workflow timed out"],
+  });
+  assert.equal(result.pass, false);
+  assert.deepEqual(
+    result.blockers.map(({ rule, severity }) => [rule, severity]),
+    [
+      ["ci-failure", "blocker"],
+      ["lint-failure", "blocker"],
+      ["workflow-failure", "blocker"],
+    ],
+  );
+  assert.equal(result.warnings.length, 0);
+});
+
+void test("sieve warns when production added+deleted lines exceed sizeBudgetLoc", () => {
+  const prodLines = Array.from({ length: 4 }, (_, index) =>
+    added(index + 1, `const x${index} = ${index};`),
+  );
+  const deletedLine: ReviewLine = { kind: "delete", line: 10, text: "const old = 1;" };
+  const testLines = Array.from({ length: 10 }, (_, index) =>
+    added(index + 1, `const t${index} = ${index};`),
+  );
+
+  const over = runReviewSieve({
+    ...scope,
+    sizeBudgetLoc: 4,
+    files: [
+      changed("src/worker.ts", ...prodLines, deletedLine, {
+        kind: "context",
+        line: 11,
+        text: "// ctx",
+      }),
+      changed("src/worker.test.ts", ...testLines),
+    ],
+  });
+  assert.equal(over.pass, true);
+  assert.deepEqual(
+    over.warnings.map(({ rule }) => rule),
+    ["size-budget"],
+  );
+
+  const within = runReviewSieve({
+    ...scope,
+    sizeBudgetLoc: 5,
+    files: [
+      changed("src/worker.ts", ...prodLines, deletedLine),
+      changed("src/worker.test.ts", ...testLines),
+    ],
+  });
+  assert.deepEqual(within.warnings, []);
+});
+
+void test("sieve warns on dual-engine smell unless a shared vector fixture is included", () => {
+  const smelled = runReviewSieve({
+    ...scope,
+    files: [
+      changed("src/engine.py", added(1, "def run(): return 1")),
+      changed("src/engine.ts", added(1, "export const run = () => 1;")),
+    ],
+  });
+  assert.equal(smelled.pass, true);
+  assert.deepEqual(
+    smelled.warnings.map(({ rule }) => rule),
+    ["dual-engine-smell"],
+  );
+
+  const withFixture = runReviewSieve({
+    ...scope,
+    files: [
+      changed("src/engine.py", added(1, "def run(): return 1")),
+      changed("src/engine.ts", added(1, "export const run = () => 1;")),
+      { path: "tests/fixtures/engine-vectors.json" },
+    ],
+  });
+  assert.deepEqual(withFixture.warnings, []);
+});
+
+void test("sieve warns on dual-engine smell for JS/TS variants and ignores doc vector JSON (F4)", () => {
+  for (const ext of [".jsx", ".cjs", ".cts", ".mts"]) {
+    const smelled = runReviewSieve({
+      ...scope,
+      files: [
+        changed("src/engine.py", added(1, "def run(): return 1")),
+        changed(`src/ui${ext}`, added(1, "export const run = () => 1;")),
+        { path: "docs/vector-diagram.json" },
+      ],
+    });
+    assert.equal(smelled.pass, true);
+    assert.deepEqual(
+      smelled.warnings.map(({ rule }) => rule),
+      ["dual-engine-smell"],
+    );
+  }
+});
+
+void test("sieve warns when added production lines combine multiple concurrency layers", () => {
+  const singleLayer = runReviewSieve({
+    ...scope,
+    files: [changed("src/cache.ts", added(1, "const entry = cache.get(key);"))],
+  });
+  assert.deepEqual(singleLayer.warnings, []);
+
+  const stringsAndComments = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/labels.ts",
+        added(1, 'export const labels = { left: "Cancel", right: "Clear cache" };'),
+        added(2, "// singleflight cache AbortController"),
+      ),
+    ],
+  });
+  assert.deepEqual(stringsAndComments.warnings, []);
+
+  const multiLayer = runReviewSieve({
+    ...scope,
+    files: [
+      changed(
+        "src/coordinator.ts",
+        added(1, "const cached = cache.get(key);"),
+        added(2, "const controller = new AbortController();"),
+        { kind: "delete", line: 3, text: "const sf = singleflight(key);" },
+      ),
+    ],
+  });
+  assert.equal(multiLayer.pass, true);
+  assert.deepEqual(
+    multiLayer.warnings.map(({ rule }) => rule),
+    ["multi-layer-concurrency-smell"],
+  );
+});
