@@ -2,7 +2,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import type { PlanState } from "./plan-catalog/entry.ts";
-import type { PlanPauses } from "./plan-catalog/queries.ts";
+import type { PlanPauses } from "./plan-catalog/pauses.ts";
 import {
   assertNonEmptyText,
   assertWellFormedNoNul,

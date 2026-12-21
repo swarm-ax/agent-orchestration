@@ -10,28 +10,35 @@ export type PlanPauses = {
 
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const currentHeading = pythonRegex(
-  String.raw`^ {0,3}##[ \t]+Current state(?:\s*\([^)]*\))?:?(?:[ \t]+#+)?[ \t]*$`,
+  String.raw`^##[ \t]+Current state(?:\s*\([^)]*\))?:?(?:[ \t]+#+)?[ \t]*$`,
   "i",
 );
-const sectionHeading = pythonRegex(String.raw`^ {0,3}#{1,2}[ \t]`);
+const sectionHeading = pythonRegex(String.raw`^#{1,2}[ \t]`);
 const planHeading = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*$`);
 const planField = pythonRegex(
   String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?([a-z][a-z /_-]*?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)$`,
   "i",
 );
 const listBullet = pythonRegex(String.raw`^\s*[-*]\s+(.+)$`);
-const forgeRepoPattern = pythonRegex(String.raw`^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$`);
+const forgeRepoPattern = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+$`, "i");
 const githubUrlRepo = pythonRegex(
-  String.raw`https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(?![\w.-])`,
+  String.raw`https://github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)(?![\w.-])`,
   "i",
 );
 const githubShorthandPrefix = pythonRegex(
-  String.raw`(?<![\w./:@-])github\.com/(?=[A-Za-z0-9._-]+/[A-Za-z0-9._-]+#[0-9])`,
+  String.raw`(?<![\w./:@-])github\.com/(?=[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\s*#[0-9])`,
   "i",
 );
 const qualifiedNumberInText = pythonRegex(
-  String.raw`(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#[0-9]+`,
+  String.raw`(?<![\w./-])([a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)\s*#[0-9]+`,
+  "i",
 );
+
+function validForgeRepo(value: string): string | undefined {
+  if (!forgeRepoPattern.test(value)) return undefined;
+  const repoName = value.split("/")[1];
+  return repoName !== "." && repoName !== ".." ? value.toLowerCase() : undefined;
+}
 
 const repoAliases = new Set(["repo", "forge repo", "repository"]);
 const pauseMarkerPrefix = "<!-- orch:paused ";
@@ -90,7 +97,8 @@ function collectMatches(text: string, pattern: RegExp, repos: Set<string>): void
     match !== null && match[1] !== undefined;
     match = pattern.exec(remainder)
   ) {
-    repos.add(match[1].toLowerCase());
+    const repo = validForgeRepo(match[1]);
+    if (repo !== undefined) repos.add(repo);
     remainder = remainder.slice(match.index + match[0].length);
   }
 }
@@ -144,7 +152,7 @@ export function extractPlanRepo(text: string): string | undefined {
   const values = scanRepoValues(span ? visible.slice(0, span[1]) : visible);
   if (values.length === 0) return undefined;
   const last = trimBackticks(values[values.length - 1] ?? "");
-  return forgeRepoPattern.test(last) ? last.toLowerCase() : undefined;
+  return validForgeRepo(last);
 }
 
 export function inferPauseRepo(text: string, explicitRepo?: string): string | undefined {
@@ -211,9 +219,12 @@ export function isItemPaused(
   return pauses.refs.some((pauseRef) => {
     const normalized = normalizeRef(normalizePauseRefText(pauseRef));
     if (normalized === undefined) return false;
-    return (
-      (normalized.kind === "literal" && normalized.value === id.toLowerCase()) ||
-      itemRefs.some((candidate) => refsMatch(normalized, candidate, pauseRepo))
-    );
+    if (normalized.kind === "literal" && normalized.value === id.toLowerCase()) return true;
+    if (pauseRepo === undefined && normalized.kind === "number") {
+      return itemRefs.some(
+        (candidate) => candidate.kind === "number" && candidate.number === normalized.number,
+      );
+    }
+    return itemRefs.some((candidate) => refsMatch(normalized, candidate, pauseRepo));
   });
 }

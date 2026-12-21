@@ -5,9 +5,6 @@ import { computeGraphDepth } from "./graph.ts";
 import { isItemPaused } from "./pauses.ts";
 import type { PlanPauses } from "./pauses.ts";
 
-export { extractPlanPauses, extractPlanRepo, inferPauseRepo } from "./pauses.ts";
-export type { PlanPauses } from "./pauses.ts";
-
 export type OverlapMode = "off" | "advisory" | "hold";
 
 export type NormalizedRef =

@@ -3,7 +3,8 @@ import { test } from "node:test";
 
 import { computeReadyPlan, emptyItem, findOverlaps, lookupByRef, nextClock } from "./entry.ts";
 import type { Clock, PlanItem, PlanState } from "./entry.ts";
-import { extractPlanPauses, extractPlanRepo, inferPauseRepo, normalizeRef } from "./queries.ts";
+import { extractPlanPauses, extractPlanRepo, inferPauseRepo } from "./pauses.ts";
+import { normalizeRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
 
@@ -224,6 +225,30 @@ void test("extractPlanRepo matches Python _plan_fields and ignores fenced exampl
     extractPlanRepo("## Current state\nRepo: acme/alpha\nRepo: placeholder\n"),
     undefined,
   );
+  assert.equal(
+    extractPlanRepo("## Current state\nRepo: acme/alpha\nRepo: _other/beta\n"),
+    undefined,
+  );
+  assert.equal(extractPlanRepo("## Current state\nRepo: acme/alpha\nRepo: acme/..\n"), undefined);
+  assert.deepEqual(
+    lookupByRef(
+      { "local-row": item({ state: "pending", item: "Local", prIssue: "#42" }) },
+      "acme/alpha#42",
+      ["local-row"],
+      extractPlanRepo("## Current state\nRepo: acme/alpha\nRepo: _other/beta\n"),
+    ).matches,
+    [],
+  );
+  const indentedText = [
+    "## Current state",
+    "Repo: acme/alpha",
+    "  ## Later",
+    "Repo: other/beta",
+    '<!-- orch:paused {"item paused-row": "indented heading does not end section"} -->',
+    "",
+  ].join("\n");
+  assert.equal(extractPlanRepo(indentedText), "other/beta");
+  assert.deepEqual(extractPlanPauses(indentedText).items, ["paused-row"]);
 });
 
 void test("extractPlanPauses uses fence-aware suffixed Current state bounds and inferPauseRepo", () => {
@@ -292,4 +317,48 @@ void test("extractPlanPauses uses fence-aware suffixed Current state bounds and 
     ["open-row"],
   );
   assert.deepEqual(shorthandReady.paused, ["paused-row"]);
+
+  const spacedText = [
+    "## Current state",
+    "| ID | Item | State | PR / issue | Needs owner |",
+    "| --- | --- | --- | --- | --- |",
+    "| paused-row | Paused | pending | #42 | no |",
+    "| open-row | Open | pending | acme/alpha #43 | no |",
+    '<!-- orch:paused {"ref acme/alpha#42": "Owner pause"} -->',
+    "",
+  ].join("\n");
+  const spacedRepo = inferPauseRepo(spacedText, extractPlanRepo(spacedText));
+  assert.equal(spacedRepo, "acme/alpha");
+  const spacedReady = computeReadyPlan(
+    {
+      "paused-row": item({ state: "pending", item: "Paused", prIssue: "#42" }),
+      "open-row": item({ state: "pending", item: "Open", prIssue: "acme/alpha #43" }),
+    },
+    ["paused-row", "open-row"],
+    "off",
+    extractPlanPauses(spacedText),
+    spacedRepo,
+  );
+  assert.deepEqual(
+    spacedReady.ready.map((entry) => entry.id),
+    ["open-row"],
+  );
+  assert.deepEqual(spacedReady.paused, ["paused-row"]);
+
+  const multiRepoReady = computeReadyPlan(
+    {
+      "paused-row": item({ state: "pending", item: "Paused", prIssue: "#42" }),
+      "open-row": item({ state: "pending", item: "Open", prIssue: "acme/alpha#42" }),
+      "other-row": item({ state: "pending", item: "Other", prIssue: "other/beta#42" }),
+    },
+    ["paused-row", "open-row", "other-row"],
+    "off",
+    { planPaused: false, items: [], refs: ["#42"] },
+    undefined,
+  );
+  assert.deepEqual(
+    multiRepoReady.ready.map((entry) => entry.id),
+    ["open-row", "other-row"],
+  );
+  assert.deepEqual(multiRepoReady.paused, ["paused-row"]);
 });
