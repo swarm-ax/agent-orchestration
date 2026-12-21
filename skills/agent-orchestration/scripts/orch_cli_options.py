@@ -398,7 +398,7 @@ def _failure_and_item_options(core, n, p):
         p.add_argument("--owner-thread", metavar="ID", help=argparse.SUPPRESS)
         p.add_argument("--thread-harness", metavar="ID", help="harness for supplied --thread IDs (e.g. t3 or codex)")
         p.add_argument("--replace-thread", metavar="OLD-ID", help="replace only OLD-ID with the single --thread value")
-        p.add_argument("--json", action="store_true", help="output the item as JSON")
+        p.add_argument("--json", action="store_true", help="output the item or ready queue as JSON")
         p.add_argument("--apply", action="store_true", help="apply verified corrections from item sync")
         p.add_argument("--receipt", action="store_true", help=argparse.SUPPRESS)
         lifecycle = p.add_mutually_exclusive_group()

@@ -50,7 +50,7 @@ def _item_update_fields(core, a, mode, options):
         raise ValueError("pass --worker-run with --dispatch, --thread and --thread-harness")
     if a.abandon_dispatch and (a.dispatch is None or changes):
         raise ValueError("pass --dispatch STEP --abandon-dispatch after confirming no child was created")
-    if mode and (changes or a.new or a.json or a.dispatch is not None or a.complete_event is not None):
+    if mode and (changes or a.new or (a.json and mode != "ready") or a.dispatch is not None or a.complete_event is not None):
         raise ValueError("pass item fields and --json to item <plan> <id-or-title>")
     return changes, retired, report
 
@@ -130,7 +130,7 @@ def _run_item_mode(core, a, mode, *, path, options, assets, policy, ap, now):
     if mode == "sync":
         core._sync_items(a, plan, options, ap, now)
     elif mode == "ready":
-        core._advance_items(plan, options, core._dispatch_receipts(path), a.skip)
+        (core._ready_json if a.json else core._advance_items)(plan, options, core._dispatch_receipts(path), a.skip)
     else:
         pending = core._pending_dispatch(core._dispatch_receipts(path), plan, options, a.only)
         if pending:
