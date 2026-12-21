@@ -18,6 +18,8 @@ export class MemoryFs implements ShardFs {
   readonly synced: string[] = [];
   readonly held = new Set<string>();
   opens = 0;
+  locks = 0;
+  onMissing: (path: string) => void = () => undefined;
   beforeLock: (path: string) => void = () => undefined;
   private counter = 2;
 
@@ -50,6 +52,7 @@ export class MemoryFs implements ShardFs {
 
   lstat(path: string): FileInfo | undefined {
     const node = this.nodes.get(path);
+    if (node === undefined) this.onMissing(path);
     return node === undefined ? undefined : info(node);
   }
 
@@ -107,6 +110,7 @@ export class MemoryFs implements ShardFs {
   }
 
   lock<T>(path: string, expected: FileInfo, _: unknown, critical: () => T): T {
+    this.locks++;
     this.beforeLock(path);
     const now = this.lstat(path);
     if (now?.kind !== "file" || now.inode !== expected.inode || now.dev !== expected.dev)

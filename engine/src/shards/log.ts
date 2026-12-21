@@ -82,18 +82,16 @@ function since(fs: ShardFs, handle: number, info: FileInfo, mark: Watermark): Re
   return { entries: found.entries, torn: found.torn, watermark: { ...watermark, anchor, hlc } };
 }
 
+/** The result for a missing log: empty from origin, rewritten under any later mark. */
+export function missingLog(mark: Watermark): ReadResult {
+  if (mark.offset > 0) throw rewritten(mark);
+  return { entries: [], torn: [], watermark: mark };
+}
+
 /** Read complete records after `mark`, in append order, through the safe file layer. */
 export function readLog(fs: ShardFs, path: string, mark: Watermark): ReadResult {
-  return withPrivate(
-    fs,
-    path,
-    "read",
-    (handle, info) => since(fs, handle, info, mark),
-    () => {
-      if (mark.offset > 0) throw rewritten(mark);
-      return { entries: [], torn: [], watermark: mark };
-    },
-  );
+  const read = (handle: number, info: FileInfo) => since(fs, handle, info, mark);
+  return withPrivate(fs, path, "read", read, () => missingLog(mark));
 }
 
 /** The last valid stamp, and whether the log ends with "\n" (false after a torn write). */

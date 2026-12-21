@@ -2,6 +2,11 @@
 // redirect or corrupt shard files; processes of the same uid are trusted. Every shard directory is
 // verified private (0700, owned by the uid, never a symlink) and every shard file is opened without
 // following symlinks or blocking, then checked on its descriptor, never by pathname.
+// - `<root>` itself is trusted: it must not be a symlink, nor a group/world-writable directory
+//   without the sticky bit, or another user could swap `<root>/shards`.
+// - Adapter notes (PR 1b): syncDir() opens with O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC.
+//   A real POSIX open may also fail with EACCES, which fails closed; a FIFO opened O_NONBLOCK for
+//   reading returns a descriptor, which the fstat() check then refuses.
 import type { ShardSettings } from "./settings.ts";
 
 export type FileInfo = {
@@ -83,6 +88,7 @@ export function privateDir(
       .split("/")
       .filter(Boolean),
   ]) {
+    if (part === "." || part === "..") throw unsafe(dir, "dot segment", "use shardDir()");
     const parent = current;
     current = `${parent}/${part}`;
     if (!create && fs.lstat(current) === undefined) return false;
@@ -115,4 +121,26 @@ export function withPrivate<T>(
   } finally {
     fs.close(opened.handle);
   }
+}
+
+/** privateDir() without creating: false when missing or unsafe, so callers can skip it. */
+export function verifiedDir(fs: ShardFs, root: string, dir: string): boolean {
+  try {
+    return privateDir(fs, root, dir, false, false);
+  } catch (error) {
+    if (error instanceof UnsafeShardPath) return false;
+    throw error;
+  }
+}
+
+/** Refuse unsafe SQLite sidecars of a lock DB; missing ones are fine (one open each, no lstat). */
+export function checkSidecars(fs: ShardFs, lock: string): void {
+  for (const suffix of ["-journal", "-shm", "-wal"])
+    withPrivate(
+      fs,
+      `${lock}${suffix}`,
+      "read",
+      () => undefined,
+      () => undefined,
+    );
 }

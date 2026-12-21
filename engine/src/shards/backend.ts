@@ -1,7 +1,7 @@
 import { decode, encode, receive, send, validNode, zero, type Hlc } from "./hlc.ts";
 import { LOCK_FILE, LOG_FILE, shardDir, shardKey, validRepo, type ShardId } from "./layout.ts";
-import { origin, readLog, tail, type ReadResult, type Watermark } from "./log.ts";
-import { privateDir, withPrivate, type ShardFs } from "./safe-fs.ts";
+import { missingLog, origin, readLog, tail, type ReadResult, type Watermark } from "./log.ts";
+import { checkSidecars, privateDir, verifiedDir, withPrivate, type ShardFs } from "./safe-fs.ts";
 import type { ShardSettings } from "./settings.ts";
 
 export type Body = Readonly<Record<string, unknown>>;
@@ -60,6 +60,7 @@ export class LocalShardBackend implements StorageBackend {
     privateDir(fs, this.options.root, dir, settings.durable);
     const lock = `${dir}/${LOCK_FILE}`;
     const expected = withPrivate(fs, lock, "append", (_, info) => info);
+    checkSidecars(fs, lock);
     return fs.lock(lock, expected, settings, () =>
       withPrivate(fs, `${dir}/${LOG_FILE}`, "append", (handle, info) => {
         const end = tail(fs, handle, info.size);
@@ -87,17 +88,24 @@ export class LocalShardBackend implements StorageBackend {
       throw new RangeError("Watermark belongs to another shard; action: pass that shard's mark");
     const { fs, root } = this.options;
     const dir = shardDir(root, shard);
-    privateDir(fs, root, dir, false, false);
-    return readLog(fs, `${dir}/${LOG_FILE}`, from ?? origin(key));
+    const mark = from ?? origin(key);
+    if (!privateDir(fs, root, dir, false, false)) return missingLog(mark);
+    return readLog(fs, `${dir}/${LOG_FILE}`, mark);
   }
 
   discover(): ShardId[] {
     const { fs, root } = this.options;
+    const base = `${root}/shards`;
     const shards: ShardId[] = [];
-    for (const host of fs.directories(`${root}/shards`).filter(validNode).sort())
-      for (const repo of fs.directories(`${root}/shards/${host}`).filter(validRepo).sort())
-        if (fs.lstat(`${root}/shards/${host}/${repo}/${LOG_FILE}`)?.kind === "file")
+    if (!verifiedDir(fs, root, base)) return shards;
+    for (const host of fs.directories(base).filter(validNode).sort()) {
+      if (!verifiedDir(fs, root, `${base}/${host}`)) continue;
+      for (const repo of fs.directories(`${base}/${host}`).filter(validRepo).sort()) {
+        const dir = `${base}/${host}/${repo}`;
+        if (verifiedDir(fs, root, dir) && fs.lstat(`${dir}/${LOG_FILE}`)?.kind === "file")
           shards.push({ host, repo });
+      }
+    }
     return shards;
   }
 
