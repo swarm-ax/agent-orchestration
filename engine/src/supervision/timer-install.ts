@@ -25,12 +25,7 @@ import {
   type UnitTarget,
 } from "./timer-units.ts";
 
-interface RunResult {
-  status: number;
-  stdout: string;
-  stderr: string;
-}
-
+type RunResult = { status: number; stdout: string; stderr: string };
 export type Runner = (argv: readonly string[], input?: string) => RunResult;
 
 /** Runs a scheduler command with a 10 s limit; a spawn error or timeout is status 1. */

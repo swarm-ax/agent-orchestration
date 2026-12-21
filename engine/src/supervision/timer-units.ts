@@ -48,11 +48,7 @@ function tickArgv(target: UnitTarget): string[] {
 }
 
 function control(value: string): boolean {
-  for (const char of value) {
-    const code = char.charCodeAt(0);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
+  return Array.from(value).some((char) => char < " " || char === "\x7f");
 }
 
 /** The first value no unit format can carry, named by the setting it came from. */

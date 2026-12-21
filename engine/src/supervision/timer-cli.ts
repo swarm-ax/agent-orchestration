@@ -48,11 +48,7 @@ function parse(argv: readonly string[]): TimerArgs | undefined {
 }
 
 function real(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
+  return existsSync(path) ? realpathSync(path) : path;
 }
 
 function linkedWorktree(path: string): string | null {
