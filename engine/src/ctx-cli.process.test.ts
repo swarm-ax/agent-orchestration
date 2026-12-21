@@ -186,3 +186,326 @@ void test("Markdown projection restores exact mode under a restrictive umask", (
   assert.equal(result.status, 0, result.stderr);
   assert.equal(statSync(path).mode & 0o7777, 0o2775);
 });
+
+void test("plan lookup preserves U+FEFF, malformed markers, second tables, and strict UTF-8", (t) => {
+  const root = temporary(t);
+  const bomPlan = join(root, "bom.md");
+  writeFileSync(
+    bomPlan,
+    [
+      "# Plan",
+      "## Current state",
+      "Repo: acme/alpha",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | Row | pending | acme/alpha#42\ufeff | no |",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  for (const ref of ["acme/alpha#42", "#42"]) {
+    const parsed = JSON.parse(
+      output("plan", "lookup", "--file", bomPlan, "--ref", ref, "--json"),
+    ) as { matches: unknown[] };
+    assert.deepEqual(parsed.matches, [], ref);
+  }
+
+  const brokenPlan = join(root, "broken.md");
+  writeFileSync(
+    brokenPlan,
+    [
+      "# Plan",
+      "## Current state",
+      "Repo: acme/alpha",
+      "  ## Later <!-- orch:items:broken -->",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | Row | pending | #42 | no |",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  assert.notEqual(run("plan", "lookup", "--file", brokenPlan, "--ref", "acme/alpha#42").status, 0);
+
+  const twoTablePlan = join(root, "two.md");
+  writeFileSync(
+    twoTablePlan,
+    [
+      "# Plan",
+      "## Current state",
+      "Repo: acme/alpha",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | Row | pending | #42 | no |",
+      "",
+      "  ## Later",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| b | Other | pending | #43 | no |",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const twoParsed = JSON.parse(
+    output("plan", "lookup", "--file", twoTablePlan, "--ref", "acme/alpha#42", "--json"),
+  ) as { matches: Array<{ id: string }> };
+  assert.deepEqual(
+    twoParsed.matches.map((m) => m.id),
+    ["a"],
+  );
+
+  const badUtf8 = join(root, "bad.md");
+  writeFileSync(
+    badUtf8,
+    Buffer.concat([
+      Buffer.from(
+        "# Plan\n## Current state\nRepo: acme/alpha\n| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n| a | Row | pending | acme/alpha#42",
+        "utf8",
+      ),
+      Buffer.from([0xff]),
+      Buffer.from(" | no |\n", "utf8"),
+    ]),
+  );
+  assert.equal(run("plan", "lookup", "--file", badUtf8, "--ref", "acme/alpha#42").status, 1);
+
+  const otherHostPlan = join(root, "other-host.md");
+  writeFileSync(
+    otherHostPlan,
+    [
+      "# Plan",
+      "## Current state",
+      "Repo: other/beta",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | Row | pending | https://gitlab.example/acme/alpha #42 | no |",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const otherHostParsed = JSON.parse(
+    output("plan", "lookup", "--file", otherHostPlan, "--ref", "other/beta#42", "--json"),
+  ) as { matches: unknown[] };
+  assert.deepEqual(otherHostParsed.matches, []);
+
+  const repoBomPlan = join(root, "repo-bom.md");
+  writeFileSync(
+    repoBomPlan,
+    [
+      "# Plan",
+      "## Current state",
+      "Repo: acme/alpha\ufeff",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | Row | pending | #42 | no |",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const repoBomParsed = JSON.parse(
+    output("plan", "lookup", "--file", repoBomPlan, "--ref", "acme/alpha#42", "--json"),
+  ) as { matches: unknown[] };
+  assert.deepEqual(repoBomParsed.matches, []);
+
+  const markerBomPlan = join(root, "marker-bom.md");
+  writeFileSync(
+    markerBomPlan,
+    [
+      "# Plan",
+      "## Current state",
+      "Repo: acme/alpha",
+      "<!-- orch:items:start -->\ufeff",
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| a | Row | pending | #42 | no |",
+      "<!-- orch:items:end -->",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  assert.equal(run("plan", "lookup", "--file", markerBomPlan, "--ref", "acme/alpha#42").status, 1);
+
+  const checkLookup = (name: string, body: string, ref: string, expected: string[]) => {
+    const file = join(root, name);
+    writeFileSync(file, body, "utf8");
+    const parsed = JSON.parse(output("plan", "lookup", "--file", file, "--ref", ref, "--json")) as {
+      matches: Array<{ id: string }>;
+    };
+    assert.deepEqual(
+      parsed.matches.map((m) => m.id),
+      expected,
+      `${name} ${ref}`,
+    );
+  };
+  const planDoc = (repo: string, cell: string, pre = "", post = "") =>
+    [
+      "# Plan",
+      "## Current state",
+      `Repo: ${repo}`,
+      pre,
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      `| a | Row | pending | ${cell} | no |`,
+      post,
+      "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  checkLookup("nbsp-out.md", planDoc("other/beta\u00a0", "acme/alpha#42"), "#42", []);
+  checkLookup("nbsp-in.md", planDoc("acme/alpha\u00a0", "#42"), "acme/alpha#42", ["a"]);
+  checkLookup("zwsp.md", planDoc("acme/alpha\u200b", "#42"), "acme/alpha#42", []);
+  checkLookup(
+    "nbsp-markers.md",
+    planDoc(
+      "acme/alpha",
+      "#42",
+      "<!-- orch:items:start -->\u00a0",
+      "<!-- orch:items:end -->\u00a0",
+    ),
+    "acme/alpha#42",
+    ["a"],
+  );
+
+  for (const [name, cell, ref, expected] of [
+    ["gitlab-url.md", "https://gitlab.example/acme/alpha/issues/42", "acme/alpha#42", []],
+    ["gitlab-port.md", "https://gitlab.example:8443/acme/alpha #42", "other/beta#42", []],
+    ["gitlab-short.md", "https://gitlab/acme/alpha #42", "other/beta#42", []],
+    ["keep-99.md", "https://gitlab.example/acme/alpha (see #99)", "other/beta#99", ["a"]],
+    ["keep-99-comma.md", "https://gitlab.example/acme/alpha, #99", "other/beta#99", ["a"]],
+    [
+      "gitlab-q-brackets.md",
+      "https://gitlab.example/acme/alpha?labels[]=bug #42",
+      "other/beta#42",
+      [],
+    ],
+    [
+      "gitlab-q-comma.md",
+      "https://gitlab.example/acme/alpha?labels=bug,urgent #42",
+      "other/beta#42",
+      [],
+    ],
+    [
+      "gitlab-q-project.md",
+      "https://gitlab.example/acme/alpha?project=acme/alpha#42",
+      "acme/alpha#42",
+      [],
+    ],
+    [
+      "gitlab-q-next.md",
+      "https://gitlab.example/acme/alpha?next=https://github.com/acme/alpha/issues/42",
+      "acme/alpha#42",
+      [],
+    ],
+    [
+      "r3a-title-external.md",
+      '[acme/alpha#42](https://gitlab/team/app "Bug")',
+      "acme/alpha#42",
+      [],
+    ],
+    [
+      "r3b-title-gh.md",
+      '[issue](https://github.com/acme/alpha/issues/42 "Title")',
+      "acme/alpha#42",
+      ["a"],
+    ],
+    ["r3b-unclosed.md", "[issue](https://github.com/acme/alpha/issues/42", "acme/alpha#42", []],
+    [
+      "r3b-space-query.md",
+      "[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)",
+      "other/beta#42",
+      [],
+    ],
+    ["r1-a-empty.md", "[acme/alpha#42]()", "acme/alpha#42", []],
+    ["r1-a-angle.md", '[acme/alpha#42](<> "Bug")', "acme/alpha#42", []],
+    ["r1-a-ref.md", "[acme/alpha#42][external]", "acme/alpha#42", []],
+    ["r1-a-wip.md", "[WIP] acme/alpha#42", "acme/alpha#42", ["a"]],
+    ["r1-b-comma.md", "[link](https://github.com/acme/alpha/issues/42,)", "acme/alpha#42", []],
+    ["r1-b-dotdot.md", "[link](https://github.com/acme/alpha/issues/42/..)", "acme/alpha#42", []],
+    ["r1-b-bare-comma.md", "https://github.com/acme/alpha/issues/42,", "acme/alpha#42", ["a"]],
+    ["r1-c-enc42.md", "https://github.com/acme/alpha/issues/42/%2e%2e/43", "acme/alpha#42", []],
+    ["r1-c-enc43.md", "https://github.com/acme/alpha/issues/42/%2e%2e/43", "acme/alpha#43", []],
+    ["r1-c-bare-dd.md", "https://github.com/acme/alpha/issues/42/..", "acme/alpha#42", []],
+    ["r1-g-host.md", "https://%67ithub.com/acme/alpha/issues/42", "acme/alpha#42", []],
+    [
+      "r2-d2-title.md",
+      '[issue](https://github.com/acme/alpha/issues/42 "a)b")',
+      "acme/alpha#42",
+      ["a"],
+    ],
+    ["a3-bare-bracket.md", "[acme/alpha#42]", "acme/alpha#42", []],
+    ["a3-escaped-bracket.md", "[bug\\] acme/alpha#42]", "acme/alpha#42", []],
+    ["f1-code-single.md", "[fix `]` acme/alpha#42](https://gitlab/team/app)", "acme/alpha#42", []],
+    [
+      "f1-code-double.md",
+      "[fix ``]` `` acme/alpha#42](https://gitlab/team/app)",
+      "acme/alpha#42",
+      [],
+    ],
+    ["f1-code-unclosed.md", "[fix ` acme/alpha#42](https://gitlab/team/app)", "acme/alpha#42", []],
+    [
+      "f1-code-pos.md",
+      "[fix `]` issue](https://github.com/acme/alpha/issues/42)",
+      "acme/alpha#42",
+      ["a"],
+    ],
+    ["f3-no-bridge-acme.md", "acme/alpha other/beta#15 #42", "acme/alpha#42", []],
+    ["f3-no-bridge-other.md", "acme/alpha other/beta#15 #42", "other/beta#42", ["a"]],
+    [
+      "f5-title-tick.md",
+      '[docs](https://example.org "use `") [fix `X` acme/alpha#42](https://gitlab/team/app)',
+      "acme/alpha#42",
+      [],
+    ],
+    [
+      "f5-title-tick-pos.md",
+      '[docs](https://example.org "use `") [fix `]` issue](https://github.com/acme/alpha/issues/42)',
+      "acme/alpha#42",
+      ["a"],
+    ],
+    ["f5-code-outside.md", "`[a` acme/alpha#42", "acme/alpha#42", ["a"]],
+  ] as const) {
+    checkLookup(name, planDoc("other/beta", cell), ref, [...expected]);
+  }
+  for (const [name, cell, tail] of [
+    ["a3-list.md", "[acme/alpha#42]", "- [acme/alpha#42]: https://gitlab/team/app"],
+    ["a3-quote.md", "[acme/alpha#42]", "> [acme/alpha#42]: https://gitlab/team/app"],
+    [
+      "a3-para.md",
+      "[issue]",
+      "Example reference\n[issue]: https://github.com/acme/alpha/issues/42",
+    ],
+    ["d3-repeat.md", "[x] ".repeat(4000), "[x]: https://gitlab/team/" + "a".repeat(4000)],
+  ] as const) {
+    checkLookup(name, planDoc("other/beta", cell, "", tail), "acme/alpha#42", []);
+  }
+  for (const [idx, secondHeading] of [
+    "## Current state (release (v2))",
+    "## Current state (2026-12-21) (UTC)",
+    "## Current state\u00a0",
+    "### Current state",
+  ].entries()) {
+    const dupFile = join(root, `dup-f3-${idx}.md`);
+    writeFileSync(
+      dupFile,
+      [
+        "# Plan",
+        "## Current state",
+        "Repo: other/beta",
+        "| ID | Item | State | PR / issue | Needs owner |",
+        "| --- | --- | --- | --- | --- |",
+        "| a | First | pending | #42 | no |",
+        "",
+        secondHeading,
+        "| ID | Item | State | PR / issue | Needs owner |",
+        "| --- | --- | --- | --- | --- |",
+        "| b | Second | pending | #42 | no |",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    assert.notEqual(
+      run("plan", "lookup", "--file", dupFile, "--ref", "other/beta#42", "--json").status,
+      0,
+      secondHeading,
+    );
+  }
+});
