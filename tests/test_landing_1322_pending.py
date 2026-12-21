@@ -1,0 +1,186 @@
+"""Red-to-green regressions for #1322 / #1353 enqueue_rc=0 duplicate-key and line-separator checks."""
+
+import json
+import subprocess
+import unittest
+
+from tests._isolation import isolate_module
+from tests._landing_adapter_fixture import LandingAdapterFixture
+from tests._orch_test_support import orch
+from tests.test_landing_adapter_github import GitHubDoubleMixin
+
+setUpModule = isolate_module
+
+_SEPARATORS = ("\x1c", "\x1d", "\x1e", "\x0b", "\x0c", "\x85", "\u2028", "\u2029", "\r", "\n")
+
+
+def _status_payload(head):
+    return {
+        "headRefOid": head,
+        "baseRefName": "main",
+        "merged": False,
+        "closed": False,
+        "mergeQueueEntry": None,
+        "timelineItems": {"nodes": []},
+        "closingIssuesReferences": {
+            "nodes": [],
+            "pageInfo": {"hasNextPage": False, "endCursor": None},
+        },
+    }
+
+
+class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unittest.TestCase):
+    def _clear_attempt_markers(self):
+        self.github_calls.unlink(missing_ok=True)
+        for path in self.ledger.parent.glob("land-attempt.*.json"):
+            path.unlink()
+
+    def _marker_states(self):
+        return [json.loads(p.read_text()).get("state") for p in self.ledger.parent.glob("land-attempt.*.json")]
+
+    def _run_wait_checks(self, *, rc=3, **forge_kwargs):
+        prev_env = self.env
+        self._clear_attempt_markers()
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head), **forge_kwargs)
+        self.env = {
+            **prev_env,
+            "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+            "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
+            "AO_WAIT_CHECKS_BUDGET_SECONDS": "4",
+        }
+        try:
+            return self.github_gate("--operation", "merge", "--wait-checks", rc=rc)
+        finally:
+            self.env = prev_env
+
+    def test_case1_dup_data_pending_error_keeps_pending_and_one_mutation(self):
+        body = '{"data":{"enqueuePullRequest":{"id":"Q"}},"data":null,"errors":[{"message":"Required checks are pending"}]}'
+        self.install_github_double()
+
+        self._clear_attempt_markers()
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+                       enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0)
+        out1 = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out1)
+        self.assertEqual(self._marker_states(), ["pending"])
+        out2 = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out2)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+        out_wait = self._run_wait_checks(enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0, rc=3)
+        self.assertIn("queue outcome unknown", out_wait)
+        self.assertEqual(self._marker_states(), ["pending"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_case2_dup_data_null_then_entry_does_not_admit(self):
+        body = '{"data":null,"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}}}'
+        self.install_github_double()
+        self._clear_attempt_markers()
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+                       enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0)
+        out = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out)
+        self.assertNotIn("queued", out)
+        self.assertNotIn("admitted", out)
+        self.assertEqual(self._marker_states(), ["pending"])
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_case3_dup_nested_keys_return_unknown_and_one_mutation(self):
+        cases = (
+            ("dup_enqueue_pull_request", '{"data":{"enqueuePullRequest":{"id":"Q"},"enqueuePullRequest":null},"errors":[{"message":"Required checks are pending"}]}'),
+            ("dup_errors", '{"data":null,"errors":[{"message":"Forbidden"}],"errors":[{"message":"Required checks are pending"}]}'),
+            ("dup_message", '{"data":null,"errors":[{"message":"Forbidden","message":"Required checks are pending"}]}'),
+            ("dup_extensions", '{"data":null,"errors":[{"message":"Required checks are pending","extensions":{"a":1,"a":2}}]}'),
+        )
+        self.install_github_double()
+        for label, body in cases:
+            with self.subTest(label=label):
+                out = self._run_wait_checks(enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0, rc=3)
+                self.assertIn("queue outcome unknown", out)
+                self.assertEqual(self._marker_states(), ["pending"])
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_case4_all_line_separators_in_graphql_error_do_not_retry(self):
+        self.install_github_double()
+        for sep in _SEPARATORS:
+            body = json.dumps({"data": None, "errors": [{"message": f"Required checks{sep}are pending"}]})
+            with self.subTest(sep=repr(sep)):
+                out = self._run_wait_checks(enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0, rc=3)
+                self.assertIn("queue outcome unknown", out)
+                self.assertEqual(self._marker_states(), ["pending"])
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_case5_control_clean_single_line_pending_retries(self):
+        body = json.dumps({"data": None, "errors": [{"message": "Required checks are pending"}]})
+        self.install_github_double()
+        out = self._run_wait_checks(enqueue_stdout=body, enqueue_stderr="", enqueue_rc=0, rc=0)
+        self.assertIn("queued", out)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 2)
+
+    def test_unit_dup_key_and_malformed_graphql_errors_fail_closed(self):
+        landing = orch._sibling_module("orch_landing")
+        dup_out = '{"data":{"enqueuePullRequest":{"id":"Q"}},"data":null}'
+        orig_run = landing.subprocess.run
+
+        def fake_gh(*args, **kwargs):
+            return subprocess.CompletedProcess(args[0], 0, stdout=dup_out, stderr="")
+
+        def fake_check_dup(*args, **kwargs):
+            return subprocess.CompletedProcess(args[0], 0, stdout='{"headRefOid":"' + "a" * 40 + '","headRefOid":"' + "b" * 40 + '","statusCheckRollup":[]}', stderr="")
+
+        try:
+            landing.subprocess.run = fake_gh
+            with self.assertRaises(landing._DupKeyError):
+                landing._gh("forge.example", "graphql", "-f", "query=x")
+            # Directly verify malformed GraphQL error entries raise QueueOutcomeUnknown.
+            for payload in (
+                {"data": None, "errors": ["not-a-dict"]},
+                {"data": None, "errors": [{"message": "Required checks are pending"}, "not-a-dict"]},
+                {"data": None, "errors": [{"message": 123}]},
+                {"data": None, "errors": [{"message": ""}]},
+                {"data": None, "errors": [{"message": "   "}]},
+                {"data": None, "errors": [{"message": "\x1b[31m\x1b[0m"}]},
+                {"data": None, "errors": "not-a-list"},
+            ):
+                landing.subprocess.run = lambda *a, _p=payload, **k: subprocess.CompletedProcess(
+                    a[0], 0, stdout=json.dumps(_p), stderr=""
+                )
+                with self.subTest(payload=payload):
+                    with self.assertRaises(landing.QueueOutcomeUnknown):
+                        landing._graphql("forge.example", "mutation { x }", expose_errors=True)
+            landing.subprocess.run = fake_check_dup
+            item = type("Item", (), {"item_id": "7", "repo": "team/example"})()
+            checks, err = landing.github_check_evidence(item, "b" * 40)
+            self.assertEqual((checks, err), ([], "invalid gh check response"))
+        finally:
+            landing.subprocess.run = orig_run
+
+    def test_unit_enqueue_dup_key_raises_unknown_even_without_one_call(self):
+        landing = orch._sibling_module("orch_landing")
+        orig_status = landing._github_status
+        orig_run = landing.subprocess.run
+        try:
+            landing._github_status = lambda *a, **k: {
+                "status": "not admitted",
+                "base_tip_oid": self.base,
+                "policy_blob_present": True,
+                "policy_blob_oid": "1" * 64,
+                "pending_checks": [],
+                "failed_checks": [],
+            }
+            landing.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(
+                a[0], 0, stdout='{"data":null,"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"Q"}}}}', stderr=""
+            )
+            with self.assertRaises(landing.QueueOutcomeUnknown):
+                landing._enqueue(
+                    "forge.example", "team/example", "7",
+                    {"expected_base": self.base, "expected_head": self.head, "expected_base_ref": "main", "one_call": False},
+                    "PR_7",
+                )
+        finally:
+            landing._github_status = orig_status
+            landing.subprocess.run = orig_run
+
+
+if __name__ == "__main__":
+    unittest.main()
