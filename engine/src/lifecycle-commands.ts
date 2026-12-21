@@ -1,4 +1,5 @@
-import { applyHookInstall, planHookInstall } from "./lifecycle-install.ts";
+import { GUARD_EVENT } from "./lifecycle-install-command.ts";
+import { applyHookInstall, defaultHookEvents, planHookInstall } from "./lifecycle-install.ts";
 import type { HookInstallOptions } from "./lifecycle-install.ts";
 import { exitStatus, superviseCommand } from "./lifecycle-supervisor.ts";
 import type { SuperviseOptions } from "./lifecycle-supervisor.ts";
@@ -12,17 +13,23 @@ function flagValue(argv: readonly string[], flag: string, end = argv.length): st
   return index === -1 || index + 1 >= end ? undefined : argv[index + 1];
 }
 
-// `install --harness claude|codex [--root DIR] [--config PATH] [--apply]`. Without --apply it is
-// a dry run: prints the exact diff to stdout and writes nothing. Exit 1 on conflict, 2 on usage.
+const INSTALL_USAGE =
+  "usage: install --harness claude|codex [--root DIR] [--config PATH] [--route legacy|native] [--guard] [--apply]\n";
+
+// `install`: without --apply it is a dry run that prints the exact diff and writes nothing.
+// `--route` (else AO_HOOK_ROUTE, default legacy) picks the hook command; `--guard` also manages
+// the PreToolUse command guard. Exit 1 on conflict, 2 on usage.
 export function runInstallCli(argv: readonly string[], env: NodeJS.ProcessEnv): number {
   const harness = flagValue(argv, "--harness");
-  if (harness !== "claude" && harness !== "codex") {
-    process.stderr.write(
-      "usage: install --harness claude|codex [--root DIR] [--config PATH] [--apply]\n",
-    );
+  const route = flagValue(argv, "--route");
+  const badRoute = argv.includes("--route") && route !== "legacy" && route !== "native";
+  if ((harness !== "claude" && harness !== "codex") || badRoute) {
+    process.stderr.write(INSTALL_USAGE);
     return 2;
   }
   const options: HookInstallOptions = { harness, env };
+  if (route === "legacy" || route === "native") options.route = route;
+  if (argv.includes("--guard")) options.events = [...defaultHookEvents(harness), GUARD_EVENT];
   const root = flagValue(argv, "--root");
   const configPath = flagValue(argv, "--config");
   if (root !== undefined) options.root = root;
