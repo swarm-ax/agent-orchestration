@@ -262,7 +262,13 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertIn("report", empty.stdout)
 
     def test_non_github_urls_ports_and_spoofed_hosts_never_coerce_or_fallback(self) -> None:
-        for idx, cell in enumerate((
+        spec = importlib.util.spec_from_file_location("orch_plan_queries_test", ROOT / "skills" / "agent-orchestration" / "scripts" / "orch_plan_queries.py")
+        assert spec and spec.loader
+        qmod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(qmod)
+
+        # Full URL/host/spoof/link matrix in-process (fast, exhaustive).
+        for cell in (
             "https://gitlab.example/acme/alpha/issues/42",
             "[#42](https://gitlab.example/acme/alpha/issues/42)",
             "https://github.com.evil.example/acme/alpha/issues/42",
@@ -282,6 +288,7 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             "[#42](https://gitlab.example/acme/alpha?q=(1)&next=https://github.com/acme/alpha/issues/42)",
             '[acme/alpha#42](https://gitlab/team/app "Bug")',
             "[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)",
+            "[issue](https://github.com/acme/alpha/issues/42",
             "[acme/alpha#42]()",
             '[acme/alpha#42](<> "Bug")',
             "[acme/alpha#42][external]",
@@ -293,25 +300,12 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             "https://github.com/x/%2e%2e/acme/alpha/issues/42",
             "https://%67ithub.com/acme/alpha/issues/42",
             "[link](https://github.com/acme/alpha/issues/42/%2e%2e/43)",
-        )):
-            with self.subTest(cell=cell):
-                plan = self.plans / f"non_gh_{idx}.md"
-                _write_plan(plan, [f"| a | Work | pending | {cell} | no | | | |"], repo="other/beta")
-                disp = _run_orch(self.assets, "item", str(plan), "a", "--dispatch", "step-1", "--assets", str(self.assets))
-                self.assertEqual(disp.returncode, 0, disp.stdout + disp.stderr)
-                receipts = Path(f"{plan}.dispatch.json")
-                r_before, p_before = receipts.read_text(encoding="utf-8"), plan.read_text(encoding="utf-8")
-                for q in ("acme/alpha#42", "other/beta#42"):
-                    look = _run_orch(self.assets, "item", str(plan), "--by-ref", q, "--json", "--assets", str(self.assets))
-                    self.assertEqual(look.returncode, 0, look.stdout + look.stderr)
-                    self.assertEqual(json.loads(look.stdout)["data"]["matches"], [], (cell, q))
-                    upd = _run_orch(self.assets, "item", str(plan), "--by-ref", q, "--state", "done", "--json", "--assets", str(self.assets))
-                    self.assertNotEqual(upd.returncode, 0, (cell, q))
-                self.assertEqual(plan.read_text(encoding="utf-8"), p_before)
-                self.assertEqual(receipts.read_text(encoding="utf-8"), r_before)
+        ):
+            for q in ("acme/alpha#42", "other/beta#42"):
+                self.assertEqual(qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], q, default_repo="other/beta"), [], (cell, q))
+        self.assertEqual(qmod.lookup_items_by_ref([{"id": "a", "ref": "https://github.com/acme/alpha/issues/42/%2e%2e/43"}], "acme/alpha#43", default_repo="other/beta"), [])
 
-        gh_row = self.plans / "gh_row.md"
-        _write_plan(gh_row, ["| a | Work | pending | [#42](https://github.com/acme/alpha/issues/42) | no | | | |"], repo="other/beta")
+        gh_rows = [{"id": "a", "ref": "[#42](https://github.com/acme/alpha/issues/42)"}]
         for bad_q in (
             "https://gitlab.example/acme/alpha/issues/42",
             "[link](https://github.com/acme/alpha/issues/42,)",
@@ -320,46 +314,41 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             "https://github.com/acme/alpha/issues/42/%2e%2e/43",
             "https://%67ithub.com/acme/alpha/issues/42",
         ):
-            rev = _run_orch(self.assets, "item", str(gh_row), "--by-ref", bad_q, "--json", "--assets", str(self.assets))
-            self.assertEqual(rev.returncode, 0, rev.stdout + rev.stderr)
-            self.assertEqual(json.loads(rev.stdout)["data"]["matches"], [], bad_q)
-        ref_def = self.plans / "ref_def.md"
-        _write_plan(ref_def, ["| a | Work | pending | [acme/alpha#42][external] | no | | | |"], repo="other/beta")
-        ref_def.write_text(ref_def.read_text(encoding="utf-8") + "\n[external]: https://gitlab/team/app\n", encoding="utf-8")
-        rd_hit = _run_orch(self.assets, "item", str(ref_def), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
-        self.assertEqual(rd_hit.returncode, 0, rd_hit.stdout + rd_hit.stderr)
-        self.assertEqual(json.loads(rd_hit.stdout)["data"]["matches"], [])
-        dotdot43 = self.plans / "dotdot43.md"
-        _write_plan(dotdot43, ["| a | Work | pending | https://github.com/acme/alpha/issues/42/%2e%2e/43 | no | | | |"], repo="other/beta")
-        dd_hit = _run_orch(self.assets, "item", str(dotdot43), "--by-ref", "acme/alpha#43", "--json", "--assets", str(self.assets))
-        self.assertEqual(dd_hit.returncode, 0, dd_hit.stdout + dd_hit.stderr)
-        self.assertEqual(json.loads(dd_hit.stdout)["data"]["matches"], [])
+            self.assertEqual(qmod.lookup_items_by_ref(gh_rows, bad_q, default_repo="other/beta"), [], bad_q)
+
         for cell in (
             "https://github.com/acme/alpha/issues/42",
             "https://github.com/acme/alpha/issues/42,",
             "[#42](https://www.github.com/acme/alpha/pull/42)",
             '[issue](https://github.com/acme/alpha/issues/42 "Title")',
+            '[issue](https://github.com/acme/alpha/issues/42 "a)b")',
             "github.com/acme/alpha/issues/42?q=1#issuecomment-1",
             "[WIP] acme/alpha#42",
+            "[acme/alpha#42]",
         ):
-            pos = self.plans / f"pos_{abs(hash(cell))}.md"
-            _write_plan(pos, [f"| a | Work | pending | {cell} | no | | | |"], repo="other/beta")
-            hit = _run_orch(self.assets, "item", str(pos), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
-            self.assertEqual(hit.returncode, 0, hit.stdout + hit.stderr)
-            self.assertEqual([m["id"] for m in json.loads(hit.stdout)["data"]["matches"]], ["a"], cell)
+            self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], "acme/alpha#42", default_repo="other/beta")], ["a"], cell)
 
-        unclosed = self.plans / "unclosed_md.md"
-        _write_plan(unclosed, ["| a | Work | pending | [issue](https://github.com/acme/alpha/issues/42 | no | | | |"], repo="other/beta")
-        u_hit = _run_orch(self.assets, "item", str(unclosed), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
-        self.assertEqual(u_hit.returncode, 0, u_hit.stdout + u_hit.stderr)
-        self.assertEqual(json.loads(u_hit.stdout)["data"]["matches"], [])
+        for cell in (
+            "https://github.com/acme/alpha #42 #99",
+            "https://github.com/acme/alpha/issues/42 #99",
+            "https://gitlab.example/acme/alpha (see #99)",
+            "https://gitlab.example/acme/alpha, #99",
+        ):
+            self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], "other/beta#99", default_repo="other/beta")], ["a"], cell)
 
-        spec = importlib.util.spec_from_file_location("orch_plan_queries_test", ROOT / "skills" / "agent-orchestration" / "scripts" / "orch_plan_queries.py")
-        assert spec and spec.loader
-        qmod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(qmod)
+        # Shortcut reference-style link definitions (A2) in-process.
+        ext_defs = qmod.extract_link_defs(["[acme/alpha#42]: https://gitlab/team/app"])
+        self.assertEqual(qmod.lookup_items_by_ref([{"id": "a", "ref": "[acme/alpha#42]"}], "acme/alpha#42", default_repo="other/beta", link_defs=ext_defs), [])
+        self.assertEqual(qmod.lookup_items_by_ref([{"id": "a", "ref": "[ACME/ALPHA#42]"}], "acme/alpha#42", default_repo="other/beta", link_defs=ext_defs), [])
+        self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": "[WIP] acme/alpha#42"}], "acme/alpha#42", default_repo="other/beta", link_defs=ext_defs)], ["a"])
+        gh_defs = qmod.extract_link_defs(["[acme/alpha#42]: https://github.com/other/repo/issues/99"])
+        self.assertEqual(qmod.lookup_items_by_ref([{"id": "a", "ref": "[acme/alpha#42]"}], "acme/alpha#42", default_repo="other/beta", link_defs=gh_defs), [])
+        self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": "[acme/alpha#42]"}], "other/repo#99", default_repo="other/beta", link_defs=gh_defs)], ["a"])
+
+        # Timed O(n) stress checks (R3B, D, D2, E).
         for sample, expected_ids in (
             ('[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]),
+            ('[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]),
             ("[issue](https://github.com/acme/alpha/issues/42", []),
             ("[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []),
             ("[" * 5000, []),
@@ -368,26 +357,51 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             ("[x](<" * 8000, []),
             ("[x](<" * 8000 + ">", []),
             ("[x](a" * 8000, []),
+            ("[x](a" * 8000 + ")", []),
+            ("[x](a()" * 8000, []),
+            ("[x](a (" * 4000 + ")", []),
             ("https://example.com/" + ")" * 40000, []),
             ("https://example.com/" + "]" * 40000, []),
         ):
             t0 = time.monotonic()
-            got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
+            got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta", link_defs=ext_defs)]
             elapsed = time.monotonic() - t0
             self.assertLess(elapsed, 0.5, f"slow scan ({elapsed:.3f}s) on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
 
-        for idx, cell in enumerate((
-            "https://github.com/acme/alpha #42 #99",
-            "https://github.com/acme/alpha/issues/42 #99",
-            "https://gitlab.example/acme/alpha (see #99)",
-            "https://gitlab.example/acme/alpha, #99",
+        # Focused real CLI subprocess checks with dispatch reservations (A2, C, R3A, fenced def).
+        for idx, (cell, extra_tail) in enumerate((
+            ('[acme/alpha#42](https://gitlab/team/app "Bug")', ""),
+            ("[acme/alpha#42]", "\n[acme/alpha#42]: https://gitlab/team/app\n"),
+            ("https://github.com/acme/alpha/issues/42/%2e%2e/43", ""),
         )):
-            keep = self.plans / f"keep99_{idx}.md"
-            _write_plan(keep, [f"| a | Work | pending | {cell} | no | | | |"], repo="other/beta")
-            hit = _run_orch(self.assets, "item", str(keep), "--by-ref", "other/beta#99", "--json", "--assets", str(self.assets))
-            self.assertEqual(hit.returncode, 0, hit.stdout + hit.stderr)
-            self.assertEqual([m["id"] for m in json.loads(hit.stdout)["data"]["matches"]], ["a"], cell)
+            plan = self.plans / f"cli_reject_{idx}.md"
+            _write_plan(plan, [f"| a | Work | pending | {cell} | no | | | |"], repo="other/beta")
+            if extra_tail:
+                plan.write_text(plan.read_text(encoding="utf-8") + extra_tail, encoding="utf-8")
+            disp = _run_orch(self.assets, "item", str(plan), "a", "--dispatch", "step-1", "--assets", str(self.assets))
+            self.assertEqual(disp.returncode, 0, disp.stdout + disp.stderr)
+            receipts = Path(f"{plan}.dispatch.json")
+            r_before, p_before = receipts.read_text(encoding="utf-8"), plan.read_text(encoding="utf-8")
+            upd = _run_orch(self.assets, "item", str(plan), "--by-ref", "acme/alpha#42", "--state", "done", "--json", "--assets", str(self.assets))
+            self.assertNotEqual(upd.returncode, 0, cell)
+            self.assertEqual(plan.read_text(encoding="utf-8"), p_before)
+            self.assertEqual(receipts.read_text(encoding="utf-8"), r_before)
+
+        fenced_def = self.plans / "fenced_def.md"
+        _write_plan(fenced_def, ["| a | Work | pending | [acme/alpha#42] | no | | | |"], repo="other/beta")
+        fenced_def.write_text(fenced_def.read_text(encoding="utf-8") + "\n~~~md\n[acme/alpha#42]: https://gitlab/team/app\n~~~\n", encoding="utf-8")
+        f_hit = _run_orch(self.assets, "item", str(fenced_def), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
+        self.assertEqual(f_hit.returncode, 0, f_hit.stdout + f_hit.stderr)
+        self.assertEqual([m["id"] for m in json.loads(f_hit.stdout)["data"]["matches"]], ["a"])
+
+        gh_shortcut = self.plans / "gh_shortcut.md"
+        _write_plan(gh_shortcut, ["| a | Work | pending | [acme/alpha#42] | no | | | |"], repo="other/beta")
+        gh_shortcut.write_text(gh_shortcut.read_text(encoding="utf-8") + "\n[acme/alpha#42]: https://github.com/other/repo/issues/99\n", encoding="utf-8")
+        s_bad = _run_orch(self.assets, "item", str(gh_shortcut), "--by-ref", "acme/alpha#42", "--json", "--assets", str(self.assets))
+        self.assertEqual(json.loads(s_bad.stdout)["data"]["matches"], [])
+        s_ok = _run_orch(self.assets, "item", str(gh_shortcut), "--by-ref", "other/repo#99", "--json", "--assets", str(self.assets))
+        self.assertEqual([m["id"] for m in json.loads(s_ok.stdout)["data"]["matches"]], ["a"])
 
     def test_legacy_second_table_duplicate_current_state_and_nbsp_parity(self) -> None:
         leg = self.plans / "legacy_two.md"

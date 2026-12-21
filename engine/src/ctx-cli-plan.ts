@@ -53,6 +53,7 @@ export async function planLookupCommand(options: Options): Promise<string> {
   const {
     blankIndentedHeadings,
     decodeCellNoBom,
+    extractLinkDefs,
     extractPlanRepo,
     lookupByRef,
     validateItemMarkersNoBom,
@@ -81,7 +82,7 @@ export async function planLookupCommand(options: Options): Promise<string> {
       }
     }
   }
-  const res = lookupByRef(state, ref, order, extractPlanRepo(text));
+  const res = lookupByRef(state, ref, order, extractPlanRepo(text), extractLinkDefs(text));
   const matches = res.matches.map(({ id, state: s, title, prIssue, matchedRef }) => ({
     id,
     state: s,

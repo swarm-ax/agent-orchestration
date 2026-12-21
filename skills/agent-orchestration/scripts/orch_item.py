@@ -64,7 +64,8 @@ def _print_by_ref_lookup(core, a, path, ref):
     queries.validate_item_markers(plan)
     queries.validate_single_current_state(plan["plain"], plans=plans)
     queries.validate_single_items_table(plan, plans=plans)
-    matches = queries.lookup_items_by_ref(core._item_rows(plan), ref, default_repo=core._plan_repo(plan, {"default_repo": None}))
+    link_defs = queries.extract_link_defs(plan["plain"])
+    matches = queries.lookup_items_by_ref(core._item_rows(plan), ref, default_repo=core._plan_repo(plan, {"default_repo": None}), link_defs=link_defs)
     if a.json:
         norm = queries.normalize_plan_ref(ref)
         print(json.dumps({"plan": path, "ref": ref, "normalized": norm[3] if norm else None, "matches": [
@@ -106,7 +107,8 @@ def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy
         queries.validate_item_markers(plan)
         queries.validate_single_current_state(plan["plain"], plans=plans)
         queries.validate_single_items_table(plan, plans=plans)
-        matches = queries.lookup_items_by_ref(core._item_rows(plan), by_ref, default_repo=core._plan_repo(plan, {"default_repo": None}))
+        link_defs = queries.extract_link_defs(plan["plain"])
+        matches = queries.lookup_items_by_ref(core._item_rows(plan), by_ref, default_repo=core._plan_repo(plan, {"default_repo": None}), link_defs=link_defs)
         if len(matches) != 1:
             detail = f"matches multiple items ({', '.join(m['id'] for m in matches)}); qualify owner/repo#N or use an explicit item ID" if matches else "no item matching ref"
             raise ValueError(f"ref {core._shown(by_ref, 60)} {detail}")

@@ -467,9 +467,61 @@ void test("plan lookup preserves U+FEFF, malformed markers, second tables, and s
     ["r1-c-enc43.md", "https://github.com/acme/alpha/issues/42/%2e%2e/43", "acme/alpha#43", []],
     ["r1-c-bare-dd.md", "https://github.com/acme/alpha/issues/42/..", "acme/alpha#42", []],
     ["r1-g-host.md", "https://%67ithub.com/acme/alpha/issues/42", "acme/alpha#42", []],
+    [
+      "r2-d2-title.md",
+      '[issue](https://github.com/acme/alpha/issues/42 "a)b")',
+      "acme/alpha#42",
+      ["a"],
+    ],
+    ["r2-a2-undef.md", "[acme/alpha#42]", "acme/alpha#42", ["a"]],
   ] as const) {
     checkLookup(name, planDoc("other/beta", cell), ref, [...expected]);
   }
+  checkLookup(
+    "r2-a2-ext.md",
+    planDoc("other/beta", "[acme/alpha#42]", "", "[acme/alpha#42]: https://gitlab/team/app"),
+    "acme/alpha#42",
+    [],
+  );
+  checkLookup(
+    "r2-a2-case.md",
+    planDoc("other/beta", "[ACME/ALPHA#42]", "", "[acme/alpha#42]: https://gitlab/team/app"),
+    "acme/alpha#42",
+    [],
+  );
+  checkLookup(
+    "r2-a2-fenced.md",
+    planDoc(
+      "other/beta",
+      "[acme/alpha#42]",
+      "",
+      "~~~md\n[acme/alpha#42]: https://gitlab/team/app\n~~~",
+    ),
+    "acme/alpha#42",
+    ["a"],
+  );
+  checkLookup(
+    "r2-a2-gh99-bad.md",
+    planDoc(
+      "other/beta",
+      "[acme/alpha#42]",
+      "",
+      "[acme/alpha#42]: https://github.com/other/repo/issues/99",
+    ),
+    "acme/alpha#42",
+    [],
+  );
+  checkLookup(
+    "r2-a2-gh99-ok.md",
+    planDoc(
+      "other/beta",
+      "[acme/alpha#42]",
+      "",
+      "[acme/alpha#42]: https://github.com/other/repo/issues/99",
+    ),
+    "other/repo#99",
+    ["a"],
+  );
   for (const [idx, secondHeading] of [
     "## Current state (release (v2))",
     "## Current state (2026-12-21) (UTC)",

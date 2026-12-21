@@ -5,7 +5,7 @@ import { parseTable } from "./boundary.ts";
 import { emptyItem, nextClock } from "./entry.ts";
 import type { PlanItem, PlanState } from "./entry.ts";
 import { importTable } from "./projection.ts";
-import { blankIndentedHeadings, extractPlanRepo, lookupByRef } from "./queries.ts";
+import { blankIndentedHeadings, extractLinkDefs, extractPlanRepo, lookupByRef } from "./queries.ts";
 
 const clock = nextClock("test", 10);
 
@@ -282,6 +282,7 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
   );
   for (const [sample, expected] of [
     ['[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]],
+    ['[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]],
     ["[issue](https://github.com/acme/alpha/issues/42", []],
     ["[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []],
     ["[".repeat(5000), []],
@@ -290,6 +291,9 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     ["[x](<".repeat(8000), []],
     ["[x](<".repeat(8000) + ">", []],
     ["[x](a".repeat(8000), []],
+    ["[x](a".repeat(8000) + ")", []],
+    ["[x](a()".repeat(8000), []],
+    ["[x](a (".repeat(4000) + ")", []],
     ["https://example.com/" + ")".repeat(40000), []],
     ["https://example.com/" + "]".repeat(40000), []],
   ] as const) {
@@ -304,4 +308,56 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
     assert.ok(elapsedMs < 500, `slow scan (${elapsedMs.toFixed(1)}ms) on ${sample.slice(0, 40)}`);
     assert.deepEqual(got, [...expected], sample.slice(0, 40));
   }
+  const extDefs = extractLinkDefs("[acme/alpha#42]: https://gitlab/team/app\n");
+  assert.deepEqual(
+    lookupByRef(
+      { a: item({ state: "pending", item: "Work", prIssue: "[acme/alpha#42]" }) },
+      "acme/alpha#42",
+      ["a"],
+      "other/beta",
+      extDefs,
+    ).matches,
+    [],
+  );
+  assert.deepEqual(
+    lookupByRef(
+      { a: item({ state: "pending", item: "Work", prIssue: "[ACME/ALPHA#42]" }) },
+      "acme/alpha#42",
+      ["a"],
+      "other/beta",
+      extDefs,
+    ).matches,
+    [],
+  );
+  assert.deepEqual(
+    lookupByRef(
+      { a: item({ state: "pending", item: "Work", prIssue: "[acme/alpha#42]" }) },
+      "acme/alpha#42",
+      ["a"],
+      "other/beta",
+      extractLinkDefs("~~~md\n[acme/alpha#42]: https://gitlab/team/app\n~~~\n"),
+    ).matches.map((m) => m.id),
+    ["a"],
+  );
+  const ghDefs = extractLinkDefs("[acme/alpha#42]: https://github.com/other/repo/issues/99\n");
+  assert.deepEqual(
+    lookupByRef(
+      { a: item({ state: "pending", item: "Work", prIssue: "[acme/alpha#42]" }) },
+      "acme/alpha#42",
+      ["a"],
+      "other/beta",
+      ghDefs,
+    ).matches,
+    [],
+  );
+  assert.deepEqual(
+    lookupByRef(
+      { a: item({ state: "pending", item: "Work", prIssue: "[acme/alpha#42]" }) },
+      "other/repo#99",
+      ["a"],
+      "other/beta",
+      ghDefs,
+    ).matches.map((m) => m.id),
+    ["a"],
+  );
 });

@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 
 _FALLBACK_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _CURRENT_STATE_TITLE_RE = re.compile(r"current state(?:\s*\(.*\))?:?")
+_LINK_DEF_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*(?:<([^>]*)>|(\S+))")
+_LINK_DEF_HEAD_RE = re.compile(r"^\s{0,3}\[([^\]]+)\]:\s*$")
+_LINK_DEF_DEST_RE = re.compile(r"^\s*(?:<([^>]*)>|(\S+))")
 _REF_RANGE_RE = re.compile(r"[-–—]#?[0-9]")
 _TRAILING_NUM_RE = re.compile(r"\s+#([0-9]+)")
 _REF_REPO_SPACED_RE = re.compile(r"(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)")
@@ -75,6 +78,32 @@ def validate_single_items_table(plan, plans=None):
             found += 1
             if found > 1:
                 raise ValueError("multiple Items tables inside Current state")
+
+
+def _normalize_link_label(label):
+    return " ".join(label.split()).lower()
+
+
+def extract_link_defs(plain):
+    lines = list(plain or ())
+    defs = {}
+    i, n = 0, len(lines)
+    while i < n:
+        line = lines[i]
+        if m := _LINK_DEF_RE.match(line):
+            norm = _normalize_link_label(m.group(1))
+            dest = m.group(2) if m.group(2) is not None else m.group(3)
+            if norm and norm not in defs:
+                defs[norm] = dest
+        elif (mh := _LINK_DEF_HEAD_RE.match(line)) and i + 1 < n:
+            if md := _LINK_DEF_DEST_RE.match(lines[i + 1]):
+                norm = _normalize_link_label(mh.group(1))
+                dest = md.group(1) if md.group(1) is not None else md.group(2)
+                if norm and norm not in defs:
+                    defs[norm] = dest
+                i += 1
+        i += 1
+    return defs
 
 
 def _valid_ref_end(text, end):
@@ -201,34 +230,68 @@ def _looks_like_url_at(text, i, limit):
 
 
 def _match_brackets(text):
-    brackets, stack, j, n = {}, [], 0, len(text)
+    brackets, leaf_opens, stack, j, n = {}, set(), [], 0, len(text)
     while j < n:
         ch = text[j]
         if ch == "\\":
             j += 2
             continue
         if ch == "[":
-            stack.append(j)
+            if stack:
+                stack[-1] = (stack[-1][0], False)
+            stack.append((j, True))
         elif ch == "]" and stack:
-            brackets[stack.pop()] = j
+            open_idx, is_leaf = stack.pop()
+            brackets[open_idx] = j
+            if is_leaf:
+                leaf_opens.add(open_idx)
         j += 1
-    return brackets
+    return brackets, leaf_opens
+
+
+def _precompute_bare_dests(text):
+    n = len(text)
+    paren_dest, run_dest = {}, {}
+    j = 0
+    while j < n:
+        if text[j].isspace():
+            j += 1
+            continue
+        run_start = j
+        pstack = []
+        run_stop = None
+        while j < n and not text[j].isspace():
+            ch = text[j]
+            if ch == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if ch == "(":
+                pstack.append(j)
+            elif ch == ")":
+                if pstack:
+                    paren_dest[pstack.pop()] = (j, 0)
+                elif run_stop is None:
+                    run_stop = (j, 0)
+            j += 1
+        for m, open_idx in enumerate(pstack):
+            paren_dest[open_idx] = (j, len(pstack) - 1 - m)
+        run_dest[run_start] = run_stop if run_stop is not None else (j, len(pstack))
+    return paren_dest, run_dest
 
 
 def _init_scan_memo(text):
     n = len(text)
+    paren_dest, run_dest = _precompute_bare_dests(text)
     return {
         "rangle": (n, n, False),
-        "bare": (n, n),
-        "no_end": {
-            ")": text.rfind(")") + 1,
-            '"': text.rfind('"') + 1,
-            "'": text.rfind("'") + 1,
-        },
+        "paren_dest": paren_dest,
+        "run_dest": run_dest,
+        "title_cache": {")": (n, n, False), '"': (n, n, False), "'": (n, n, False)},
+        "no_rparen_from": text.rfind(")") + 1,
     }
 
 
-def _read_link_dest(text, start, memo):
+def _read_link_dest(text, open_p, start, memo):
     n = len(text)
     if start < n and text[start] == "<":
         d0 = start + 1
@@ -241,27 +304,10 @@ def _read_link_dest(text, start, memo):
         found = p < n and text[p] == ">"
         memo["rangle"] = (d0, p, found)
         return d0, p, (p + 1 if found else p), 0, found, True
-    d0 = start
-    lo, hi = memo["bare"]
-    if lo <= d0 < hi:
-        return d0, hi, hi, 0, True, False
-    p, depth, saw_rparen = d0, 0, False
-    while p < n and not text[p].isspace():
-        ch = text[p]
-        if ch == "\\" and p + 1 < n:
-            p += 2
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            saw_rparen = True
-            if depth == 0:
-                break
-            depth -= 1
-        p += 1
-    if not saw_rparen:
-        memo["bare"] = (d0, p)
-    return d0, p, p, depth, True, False
+    if start >= n:
+        return start, start, start, 0, True, False
+    end, depth = memo["paren_dest"][open_p] if start == open_p + 1 else memo["run_dest"][start]
+    return start, end, end, depth, True, False
 
 
 def _skip_link_title(text, start, memo):
@@ -269,26 +315,29 @@ def _skip_link_title(text, start, memo):
     if start >= n or text[start] not in ('"', "'", "("):
         return start
     end_ch = ")" if text[start] == "(" else text[start]
-    if start + 1 >= memo["no_end"][end_ch]:
-        return n
-    p = start + 1
-    while p < n and text[p] != end_ch:
-        p += 2 if text[p] == "\\" and p + 1 < n else 1
-    if p < n and text[p] == end_ch:
+    lo, hi, found = memo["title_cache"][end_ch]
+    if lo <= start + 1 < hi:
+        p = hi
+    else:
+        p = start + 1
+        while p < n and text[p] != end_ch:
+            p += 2 if text[p] == "\\" and p + 1 < n else 1
+        found = p < n and text[p] == end_ch
+        memo["title_cache"][end_ch] = (start + 1, p, found)
+    if found:
         p += 1
         while p < n and text[p].isspace():
             p += 1
-        return p
-    memo["no_end"][end_ch] = min(memo["no_end"][end_ch], start + 1)
     return p
 
 
 def _scan_md_link(text, start, close_b, memo):
     n = len(text)
-    p = close_b + 2
+    open_p = close_b + 1
+    p = open_p + 1
     while p < n and text[p].isspace():
         p += 1
-    d0, d1, after_dest, depth, angle_ok, had_angle = _read_link_dest(text, p, memo)
+    d0, d1, after_dest, depth, angle_ok, had_angle = _read_link_dest(text, open_p, p, memo)
     p = after_dest
     while p < n and text[p].isspace():
         p += 1
@@ -299,7 +348,7 @@ def _scan_md_link(text, start, close_b, memo):
     is_url, _ = _looks_like_url_at(text, d0, d1)
     if not is_url:
         return start, None, False
-    if p >= memo["no_end"][")"]:
+    if p >= memo["no_rparen_from"]:
         return n, None, True
     q = p
     while q < n:
@@ -314,32 +363,48 @@ def _scan_md_link(text, start, close_b, memo):
                 return q + 1, None, True
             depth -= 1
         q += 1
-    memo["no_end"][")"] = min(memo["no_end"][")"], p)
+    memo["no_rparen_from"] = min(memo["no_rparen_from"], p)
     return n, None, True
 
 
-def _scan_links_and_urls(text, refs):
+def _emit_dest_ref(dest, refs):
+    if not dest:
+        return
+    parsed = _parse_github_url(dest, allow_schemeless=False)
+    if parsed is not None and parsed[0] in ("issue", "repo_num"):
+        refs.append((("repo_number", parsed[1], parsed[2], f"{parsed[1]}#{parsed[2]}"), dest))
+
+
+def _scan_links_and_urls(text, refs, link_defs=None):
     n = len(text)
-    brackets = _match_brackets(text)
+    brackets, leaf_opens = _match_brackets(text)
     memo = _init_scan_memo(text)
+    defs = link_defs or {}
     free, i, cur_tok_end, url_skip_until = [], 0, 0, 0
     while i < n:
-        if text[i] == "[" and (close_b := brackets.get(i)) is not None and close_b + 1 < n:
-            nxt = text[close_b + 1]
+        if text[i] == "[" and (close_b := brackets.get(i)) is not None:
+            nxt = text[close_b + 1] if close_b + 1 < n else ""
             if nxt == "(":
                 end_i, dest, consumed = _scan_md_link(text, i, close_b, memo)
                 if consumed:
-                    if dest:
-                        parsed = _parse_github_url(dest, allow_schemeless=False)
-                        if parsed is not None and parsed[0] in ("issue", "repo_num"):
-                            refs.append((("repo_number", parsed[1], parsed[2], f"{parsed[1]}#{parsed[2]}"), dest))
+                    _emit_dest_ref(dest, refs)
                     free.append(" ")
                     i = end_i
                     continue
             elif nxt == "[" and (close_b2 := brackets.get(close_b + 1)) is not None:
+                if defs:
+                    raw_key = text[close_b + 2:close_b2] if close_b2 > close_b + 2 else text[i + 1:close_b]
+                    _emit_dest_ref(defs.get(_normalize_link_label(raw_key)), refs)
                 free.append(" ")
                 i = close_b2 + 1
                 continue
+            elif defs and i in leaf_opens and close_b - i - 1 <= 999:
+                norm = _normalize_link_label(text[i + 1:close_b])
+                if norm in defs:
+                    _emit_dest_ref(defs[norm], refs)
+                    free.append(" ")
+                    i = close_b + 1
+                    continue
         if i >= url_skip_until and (i == 0 or not _is_word_pre(text[i - 1])) and text[i].isascii() and text[i].isalnum():
             if cur_tok_end <= i:
                 cur_tok_end = i
@@ -374,7 +439,7 @@ def _scan_links_and_urls(text, refs):
 def normalize_plan_ref(raw):
     trimmed = raw.strip()
     if trimmed.startswith("["):
-        brackets = _match_brackets(trimmed)
+        brackets, _ = _match_brackets(trimmed)
         if (close_b := brackets.get(0)) is not None and close_b + 1 < len(trimmed) and trimmed[close_b + 1] == "(":
             end_i, dest, consumed = _scan_md_link(trimmed, 0, close_b, _init_scan_memo(trimmed))
             if consumed and dest is not None and not trimmed[end_i:].rstrip(".,;:)]}>"):
@@ -407,9 +472,9 @@ def _consume_repo_spans(text, pattern, refs):
     return "".join((*parts, text[pos:]))
 
 
-def extract_plan_refs(ref_text):
+def extract_plan_refs(ref_text, link_defs=None):
     refs = []
-    rem = _scan_links_and_urls(ref_text or "", refs)
+    rem = _scan_links_and_urls(ref_text or "", refs, link_defs=link_defs)
     rem = _consume_repo_spans(rem, _REF_REPO_SPACED_RE, refs)
     for part in _REF_SPLIT_RE.split(rem):
         if (n := normalize_plan_ref(part)) is not None:
@@ -428,12 +493,12 @@ def plan_refs_match(query, candidate, default_repo=None):
     return c_kind == "literal" and q_val == c_val
 
 
-def lookup_items_by_ref(rows, ref, default_repo=None):
+def lookup_items_by_ref(rows, ref, default_repo=None, link_defs=None):
     if (query := normalize_plan_ref(ref)) is None:
         return []
     matches = []
     for row in rows:
-        hit = next((raw for cand, raw in extract_plan_refs(row.get("ref", "")) if plan_refs_match(query, cand, default_repo=default_repo)), None)
+        hit = next((raw for cand, raw in extract_plan_refs(row.get("ref", ""), link_defs=link_defs) if plan_refs_match(query, cand, default_repo=default_repo)), None)
         if hit is None and query[0] == "literal" and row.get("id", "").lower() == query[2]:
             hit = row["id"]
         if hit is not None:

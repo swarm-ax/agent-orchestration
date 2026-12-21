@@ -4,6 +4,7 @@ import {
   initScanMemo,
   looksLikeUrlAt,
   matchBrackets,
+  normalizeLinkLabel,
   parseGitHubUrl,
   scanLinksAndUrls,
   scanMdLink,
@@ -54,6 +55,9 @@ const repoSpacedRe = pythonRegex(
   "u",
 );
 const markerPrefixRe = pythonRegex(String.raw`<!--\s*orch:items\b`);
+const linkDefRe = pythonRegex(String.raw`^\s{0,3}\[([^\]]+)\]:\s*(?:<([^>]*)>|(\S+))`, "u");
+const linkDefHeadRe = pythonRegex(String.raw`^\s{0,3}\[([^\]]+)\]:\s*$`, "u");
+const linkDefDestRe = pythonRegex(String.raw`^\s*(?:<([^>]*)>|(\S+))`, "u");
 const indentedHeadingRe = pythonRegex(String.raw`^( +)(#{1,6})([ \t]+)`);
 const cellEscapeRe = pythonRegex(String.raw`\\([\\|])`);
 const trimStartNoBomRe = pythonRegex(String.raw`^(?:(?!\ufeff)\s)+`, "u");
@@ -210,9 +214,34 @@ export function validateSingleCurrentState(text: string): void {
   }
 }
 
+export function extractLinkDefs(text: string): Map<string, string> {
+  const lines = visibleLines(text);
+  const defs = new Map<string, string>();
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const m = linkDefRe.exec(line);
+    if (m?.[1] !== undefined) {
+      const norm = normalizeLinkLabel(m[1]);
+      const dest = m[2] ?? m[3];
+      if (norm && dest !== undefined && !defs.has(norm)) defs.set(norm, dest);
+      continue;
+    }
+    const mh = linkDefHeadRe.exec(line);
+    const nextLine = lines[i + 1];
+    if (mh?.[1] !== undefined && nextLine !== undefined) {
+      const md = linkDefDestRe.exec(nextLine);
+      const dest = md?.[1] ?? md?.[2];
+      const norm = normalizeLinkLabel(mh[1]);
+      if (norm && dest !== undefined && !defs.has(norm)) defs.set(norm, dest);
+      if (md !== null) i += 1;
+    }
+  }
+  return defs;
+}
+
 function normalizeMdLinkQuery(trimmed: string): NormalizedRef | undefined | false {
   if (!trimmed.startsWith("[")) return false;
-  const closeB = matchBrackets(trimmed).get(0);
+  const closeB = matchBrackets(trimmed).pairs.get(0);
   if (closeB === undefined || closeB + 1 >= trimmed.length || trimmed[closeB + 1] !== "(") {
     return false;
   }
@@ -273,9 +302,9 @@ function consume(
   return rem;
 }
 
-function extractRefs(prIssue: string): NormalizedRef[] {
+function extractRefs(prIssue: string, linkDefs?: ReadonlyMap<string, string>): NormalizedRef[] {
   const scanned: ScannedLinkRef[] = [];
-  const afterUrls = scanLinksAndUrls(prIssue, scanned);
+  const afterUrls = scanLinksAndUrls(prIssue, scanned, linkDefs);
   const out: NormalizedRef[] = scanned.map((s) => repoRef(s.repo, s.number, s.raw));
   const rem = consume(
     afterUrls,
@@ -313,6 +342,7 @@ export function lookupByRef(
   ref: string,
   order: readonly string[] = Object.keys(state),
   defaultRepo?: string,
+  linkDefs?: ReadonlyMap<string, string>,
 ): { ref: string; normalized: NormalizedRef | undefined; matches: LookupMatch[] } {
   const normalized = normalizeRef(ref);
   if (normalized === undefined) return { ref, normalized: undefined, matches: [] };
@@ -324,7 +354,9 @@ export function lookupByRef(
     const item = state[id];
     if (!item) continue;
     const prIssue = trimNoBom(item.fields.prIssue?.value ?? "");
-    let hit = extractRefs(prIssue).find((c) => refsMatch(normalized, c, defaultRepo))?.raw;
+    let hit = extractRefs(prIssue, linkDefs).find((c) =>
+      refsMatch(normalized, c, defaultRepo),
+    )?.raw;
     if (hit === undefined && normalized.kind === "literal" && id.toLowerCase() === normalized.value)
       hit = id;
     if (hit !== undefined) {
