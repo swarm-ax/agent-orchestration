@@ -156,3 +156,21 @@ void test("privateDir rejects dot segments", () => {
   for (const path of ["/root/shards/../x", "/root/shards/h1/./r", "/root/shards/h1/.."])
     assert.throws(() => privateDir(fs, "/root", path, false), refused);
 });
+
+void test("a sidecar unlinked between open and fstat is accepted; lock and log stay strict", () => {
+  const { fs, store } = setup();
+  fs.add(`${dir}/${LOCK_FILE}-wal`, "file", 0o600, { nlink: 0 });
+  assert.equal(store.append(shard, [{ n: 1 }]).stamps.length, 1);
+  for (const name of [LOCK_FILE, LOG_FILE]) {
+    const strict = setup();
+    strict.fs.add(`${dir}/${name}`, "file", 0o600, { nlink: 0 });
+    assert.throws(() => strict.store.append(shard, [{ n: 1 }]), refused);
+  }
+});
+
+void test("dot segments are rejected before any directory is created or checked", () => {
+  const fs = new MemoryFs();
+  assert.throws(() => privateDir(fs, "/root", "/root/shards/h1/../x", false), refused);
+  assert.equal(fs.lstat("/root/shards"), undefined);
+  assert.throws(() => privateDir(fs, "/root", "/root/shards/h9/..", false, false), refused);
+});

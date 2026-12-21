@@ -80,15 +80,17 @@ export function privateDir(
   const base = `${root}/shards`;
   if (dir !== base && !dir.startsWith(`${base}/`))
     throw new RangeError("Shard directory outside the shards root; action: use shardDir()");
-  let current = root;
-  for (const part of [
+  const parts = [
     "shards",
     ...dir
       .slice(base.length + 1)
       .split("/")
       .filter(Boolean),
-  ]) {
-    if (part === "." || part === "..") throw unsafe(dir, "dot segment", "use shardDir()");
+  ];
+  if (parts.some((part) => part === "." || part === ".."))
+    throw unsafe(dir, "dot segment", "use shardDir()");
+  let current = root;
+  for (const part of parts) {
     const parent = current;
     current = `${parent}/${part}`;
     if (!create && fs.lstat(current) === undefined) return false;
@@ -107,13 +109,14 @@ export function withPrivate<T>(
   missing: () => T = () => {
     throw unsafe(path, "missing after create", `check ${path}`);
   },
+  allowUnlinked = false,
 ): T {
   const opened = fs.open(path, intent);
   if (opened === "missing") return missing();
   if (opened === "refused") throw unsafe(path, "symlink, FIFO, socket or directory", `rm ${path}`);
   try {
     const info = fs.fstat(opened.handle);
-    if (info.kind !== "file" || info.nlink !== 1)
+    if (info.kind !== "file" || (allowUnlinked ? info.nlink > 1 : info.nlink !== 1))
       throw unsafe(path, "not a single-link regular file", `rm ${path}`);
     if (info.uid !== fs.uid) throw unsafe(path, "owned by another user", `rm ${path}`);
     if ((info.mode & 0o077) !== 0) throw unsafe(path, "group or other access", `chmod 600 ${path}`);
@@ -133,7 +136,10 @@ export function verifiedDir(fs: ShardFs, root: string, dir: string): boolean {
   }
 }
 
-/** Refuse unsafe SQLite sidecars of a lock DB; missing ones are fine (one open each, no lstat). */
+/**
+ * Refuse unsafe SQLite sidecars of a lock DB; missing ones are fine (one open each, no lstat).
+ * nlink 0 is accepted: another writer's SQLite unlinked the sidecar between open and fstat.
+ */
 export function checkSidecars(fs: ShardFs, lock: string): void {
   for (const suffix of ["-journal", "-shm", "-wal"])
     withPrivate(
@@ -142,5 +148,6 @@ export function checkSidecars(fs: ShardFs, lock: string): void {
       "read",
       () => undefined,
       () => undefined,
+      true,
     );
 }
