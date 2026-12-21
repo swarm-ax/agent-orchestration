@@ -305,7 +305,8 @@ class OrchContract(unittest.TestCase):
                                 + Path(item_plan).read_text().split("\n", 1)[1], "decisions.md")
         close_plan = w.write(Path(decision_plan).read_text(), "close.md")
         cases["plan"] = [Case(["plan", "close", close_plan, "--note", "Batch finished", *w.common()],
-                              1, ORCH_FINAL, env=env, cwd=w.dir, shows=("action: none; plan closed",))]
+                              2, ORCH_FINAL, env=env, cwd=w.dir,
+                              shows=("advisory: plan close marked", "action: none; plan closed"))]
         cases.update(pause_cases(w, item_plan))
         cases["decide"] = [
             Case(["decide", decision_plan, "i-9ab8da42", "Use the current scope", "--source", "another-thread", *w.common()],
