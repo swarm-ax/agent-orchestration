@@ -291,23 +291,23 @@ def _atomic_text(path, text, *, mode=None, expected=None, transient=False):
 
 
 # ---------- model data ----------
-_NOW_ANCHORS = {}  # get_now() value -> time.monotonic() when first returned, so ages err old
+class _Now(datetime):
+    """A get_now() reading; `_mono` is time.monotonic() taken just before it. Copies have none."""
 
 
 def get_now(iso_arg=None):
-    anchor = time.monotonic()  # before the civil clock: a pause between them makes ages err old
+    mono = time.monotonic()  # before the civil clock: a pause between them makes ages err old
     base = datetime.now(timezone.utc).astimezone()
-    now = (parse_time(iso_arg, base) if iso_arg else None) or base
-    _NOW_ANCHORS.setdefault(now, anchor)
-    if len(_NOW_ANCHORS) > 64:  # long-lived callers keep only recent clocks
-        del _NOW_ANCHORS[next(iter(_NOW_ANCHORS))]
+    when = (parse_time(iso_arg, base) if iso_arg else None) or base
+    now = _Now.combine(when.date(), when.timetz())
+    now._mono = mono
     return now
 
 
 def _now_elapsed(now):
-    """Seconds since get_now() returned `now`; None when it did not."""
-    anchor = _NOW_ANCHORS.get(now)
-    return None if anchor is None else time.monotonic() - anchor
+    """Seconds since get_now() returned this very `now`; None for any other datetime."""
+    mono = getattr(now, "_mono", None)
+    return None if mono is None else time.monotonic() - mono
 
 
 def parse_time(s, now):

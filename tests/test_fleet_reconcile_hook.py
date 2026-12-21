@@ -1,8 +1,11 @@
 """The board's daemon.fleet.reconcile hook falls back to the gh path on every failure (#607)."""
 
+import copy
 import os
+import pickle
 import re
 import sys
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -31,7 +34,7 @@ def _answer(states):
 
 
 class ReconcileHook(unittest.TestCase):
-    def lookup(self, reply, *, cache=None, daemon=True, env=None, options=OPTIONS, on_call=None, anchor=True):
+    def lookup(self, reply, *, cache=None, daemon=True, env=None, options=OPTIONS, on_call=None, now=None):
         """Run the real lookup with the daemon reply and a fake gh; return states, cache, gh refs, calls."""
         gh_refs, calls = [], []
 
@@ -47,13 +50,13 @@ class ReconcileHook(unittest.TestCase):
             return reply
 
         environ = {"AO_FLEET_OBSERVER": "", "AO_FORGE_OBSERVER_CACHE": "", "AO_NO_DAEMON": "0", **(env or {})}
-        with (mock.patch.dict(os.environ, environ, clear=False), mock.patch.dict(orch._NOW_ANCHORS),
+        with (mock.patch.dict(os.environ, environ, clear=False),
               mock.patch.object(orch_item_refs, "_github_graphql", side_effect=graphql),
               mock.patch.object(orch, "_sibling_module", side_effect=lambda name: (
                   mock.Mock(_daemon_call=call) if name == "orch_projection" else SIBLING(name)))):
-            if anchor:  # the board takes `now` from get_now(); a test that already did keeps its reading
-                orch.get_now(NOW.isoformat())
-            states, updated = orch_item_refs._forge_lookup(orch, WANTED, options, cache or {}, NOW, daemon=daemon)
+            # The board takes `now` from get_now(); a test that already did passes its reading.
+            now = orch.get_now(NOW.isoformat()) if now is None else now
+            states, updated = orch_item_refs._forge_lookup(orch, WANTED, options, cache or {}, now, daemon=daemon)
         return states, updated, sorted(gh_refs), calls
 
     def gh_only(self):
@@ -102,11 +105,11 @@ class ReconcileHook(unittest.TestCase):
         def rpc():
             clock[0] += 1
 
-        with (mock.patch.dict(orch._NOW_ANCHORS, clear=True),
-              mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0])):
-            self.assertEqual(orch.get_now(NOW.isoformat()), NOW)
+        with mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0]):
+            now = orch.get_now(NOW.isoformat())
+            self.assertEqual(now, NOW)
             clock[0] += 3
-            states, _, gh_refs, _ = self.lookup(reply, options=ttl, on_call=rpc)
+            states, _, gh_refs, _ = self.lookup(reply, options=ttl, on_call=rpc, now=now)
         self.assertEqual(states[("org/a", 1)], "open", "9 s old at receipt is fresh")
         self.assertEqual(gh_refs, [("org/a", 2), ("org/b", 7)], "12 s and exactly 10 s go to gh")
 
@@ -123,25 +126,74 @@ class ReconcileHook(unittest.TestCase):
         ttl = {**OPTIONS, "forge_cache_ttl_seconds": 10}
         reply = _answer({"org/a": {"1": {"state": "open", "ts": (NOW - timedelta(seconds=9)).isoformat(),
                                          "stale": False}}})
-        with (mock.patch.dict(orch._NOW_ANCHORS, clear=True),
-              mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0])):
+        with mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0]):
             with mock.patch.object(orch, "datetime", PausedClock):
-                self.assertEqual(orch.get_now(), NOW)
+                now = orch.get_now()
+            self.assertEqual(now, NOW)
+            states, _, gh_refs, _ = self.lookup(reply, options=ttl, now=now)
+        self.assertEqual(states[("org/a", 1)], "merged", "10.1 s old at receipt")
+        self.assertIn(("org/a", 1), gh_refs)
+
+    def test_a_pause_while_filtering_the_cache_counts_toward_the_answer_age(self):
+        # F9: receipt is measured at receipt, so time spent after get_now() in the hook counts too.
+        clock = [100.0]
+        ttl = {**OPTIONS, "forge_cache_ttl_seconds": 10}
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": (NOW - timedelta(seconds=9)).isoformat(),
+                                         "stale": False}}})
+        real = orch_item_refs._fresh_forge_state
+
+        def slow_filter(*args):
+            clock[0] += 1.1 if clock[0] == 100.0 else 0
+            return real(*args)
+
+        with (mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(orch_item_refs, "_fresh_forge_state", side_effect=slow_filter)):
             states, _, gh_refs, _ = self.lookup(reply, options=ttl)
         self.assertEqual(states[("org/a", 1)], "merged", "10.1 s old at receipt")
         self.assertIn(("org/a", 1), gh_refs)
 
-    def test_a_now_whose_anchor_was_evicted_is_read_from_gh(self):
+    def test_another_thread_reading_the_same_instant_keeps_the_board_anchor(self):
+        # F10: each reading carries its own anchor; a later reading of the same instant cannot refresh it.
+        clock = [100.0]
+        ttl = {**OPTIONS, "forge_cache_ttl_seconds": 10}
         reply = _answer({"org/a": {"1": {"state": "open", "ts": FRESH, "stale": False}}})
-        with mock.patch.dict(orch._NOW_ANCHORS, clear=True):
-            orch.get_now(NOW.isoformat())
-            for i in range(1, 65):
+
+        def other_caller():
+            for i in range(1, 67):
                 orch.get_now((NOW + timedelta(seconds=i)).isoformat())
-            self.assertIsNone(orch._now_elapsed(NOW))
-            states, _, gh_refs, calls = self.lookup(reply, anchor=False)
-        self.assertEqual(calls, [], "no age can be trusted, so the daemon is not asked")
-        self.assertEqual(gh_refs, [("org/a", 1), ("org/a", 2), ("org/b", 7)])
-        self.assertEqual(states[("org/a", 1)], "merged")
+            self.assertEqual(orch.get_now(NOW.isoformat()), NOW)
+
+        with mock.patch.object(orch_item_refs.time, "monotonic", side_effect=lambda: clock[0]):
+            now = orch.get_now(NOW.isoformat())
+            clock[0] += 20
+            thread = threading.Thread(target=other_caller)
+            thread.start()
+            thread.join()
+            states, _, gh_refs, _ = self.lookup(reply, options=ttl, now=now)
+        self.assertEqual(states[("org/a", 1)], "merged", "25 s old at receipt")
+        self.assertIn(("org/a", 1), gh_refs)
+
+    def test_a_now_without_its_own_reading_is_read_from_gh(self):
+        # Fail closed: a plain datetime, a copy or arithmetic on `now` carries no anchor, so no age is known.
+        reply = _answer({"org/a": {"1": {"state": "open", "ts": FRESH, "stale": False}}})
+        now = orch.get_now(NOW.isoformat())
+        derived = {"plain": NOW, "copy": copy.copy(now), "pickle": pickle.loads(pickle.dumps(now)),
+                   "plus zero": now + timedelta(0), "replace": now.replace(microsecond=0),
+                   "astimezone": now.astimezone(timezone(timedelta(hours=-5))), "iso": datetime.fromisoformat(now.isoformat())}
+        for name, value in derived.items():
+            with self.subTest(name):
+                self.assertEqual(value, now)
+                states, _, gh_refs, calls = self.lookup(reply, now=value)
+                self.assertEqual(calls, [], "no age can be trusted, so the daemon is not asked")
+                self.assertEqual(gh_refs, [("org/a", 1), ("org/a", 2), ("org/b", 7)])
+                self.assertEqual(states[("org/a", 1)], "merged")
+
+    def test_get_now_values_stay_ordinary_datetimes(self):
+        now = orch.get_now(NOW.isoformat())
+        self.assertIsInstance(now, datetime)
+        self.assertEqual((now.isoformat(), hash(now), now - NOW), (NOW.isoformat(), hash(NOW), timedelta(0)))
+        self.assertLess(now, NOW + timedelta(seconds=1))
+        self.assertEqual(orch.get_now(now.isoformat()), now)
 
     def test_missing_stale_and_expired_refs_go_to_gh(self):
         old = (NOW - timedelta(seconds=OPTIONS["forge_cache_ttl_seconds"] + 1)).isoformat()
