@@ -89,6 +89,8 @@ def _landing_inputs(core, a, *, gate_factory=None) -> _LandingInputs | int:
             core._landing_preflight._report_landing_forge_ci(core, prepared.state, gate.path)
         reader = core._sibling_module("orch_gate_target")
         target = reader.gather(core, a, repo_dir, view, state=prepared.state if prepared else None)
+        if target.timed_out:
+            raise TimeoutError("wait-checks budget expired")
         a._missing_pr_head = not core._opt_str(a, "head") and not prepared
         a._review_target = target
         policy_reader = core._sibling_module("orch_policy")
@@ -163,6 +165,14 @@ def _observe_landing_repo(core, preflight: _LandingInputs, name, source):
 
 
 def _landing_policy(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
+    gate = preflight.gate
+    try:
+        return _landing_policy_body(core, a, preflight)
+    except TimeoutError:
+        return gate.hold("checks-pending", "hold landing; wait-checks budget expired")
+
+
+def _landing_policy_body(core, a, preflight: _LandingInputs) -> _LandingPolicy | int:
     gate, item, loaded = preflight.gate, preflight.item, preflight.loaded
     policy = loaded["parsed"]
     raw_assets = preflight.raw_assets

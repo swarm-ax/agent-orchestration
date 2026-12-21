@@ -109,24 +109,31 @@ _NEGATED_PENDING_RE = re.compile(
     r"without\s+pending\b)",
     re.I,
 )
-_GAP_TOKEN = (
-    r"(?!(?:are|is|were|was|be|been|being|has|have|had|do|does|did|"
-    r"and|or|but|while|yet|still|then|also|sign|signoff|"
-    r"passed|passing|pass|passes|succeeded|success|green|satisfied|"
-    r"completed|complete|finished|approval|approvals|approved|review|reviews|"
-    r"deployment|deploy|merge|merged|policy|protection|skipped|neutral)\b)"
-    r"[A-Za-z0-9_./]+"
+_PENDING_STATE = r"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|pending|queued)"
+_CHECK_NAME = (
+    r"(?!(?:is|are|was|were|not|and|or|but|yet|ok|good|passed|passing|green)\b)"
+    r"[A-Za-z0-9_./]+(?:-[A-Za-z0-9_./]+)*"
 )
 _PENDING_REJECT_RE = re.compile(
-    rf"(?:\brequired\s+(?:status\s+)?checks?\b"
-    rf"(?:(?:\s+{_GAP_TOKEN}){{0,6}}\s+"
-    rf"(?:(?:is|are|remains?|still)\s+(?:currently\s+|still\s+)?"
-    rf"(?:pending|expected|in\s+progress|waiting(?:\s+for\s+status)?|queued)|"
-    rf"(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))|"
-    rf"(?:\s+{_GAP_TOKEN}){{0,4}}\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))"
-    rf"\b|\bwaiting\s+for\s+required\s+(?:status\s+)?checks?\b)",
+    rf"(?:\brequired\s+(?:status\s+)?checks?\s+"
+    rf"(?:{_PENDING_STATE}|(?:(?:is|are|has|have)\s+)?not\s+(?:yet\s+)?(?:complete|completed|finished|passed|satisfied))"
+    rf"|\brequired\s+(?:status\s+)?checks?\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)"
+    rf"|\brequired\s+(?:status\s+)?check\s+{_CHECK_NAME}\s+{_PENDING_STATE}"
+    rf"|\bwaiting\s+for\s+(?:required\s+(?:status\s+)?|status\s+)checks?"
+    rf"|\bstatus\s+checks?\s+(?:(?:is|are)\s+)?pending)\b",
     re.I,
 )
+
+
+def _matches_known_pending(clause, known_pending):
+    for name in known_pending:
+        if not isinstance(name, str) or not (cleaned := name.strip()):
+            continue
+        pat = (rf"(?<![A-Za-z0-9_./-]){re.escape(cleaned)}(?![A-Za-z0-9_./-])"
+               rf"(?:\s+{_PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued))\b")
+        if re.search(pat, clause, re.I):
+            return True
+    return False
 
 
 def _has_partial_graphql_data(*streams):
@@ -176,7 +183,8 @@ def is_pending_checks_rejection(exc, *, known_pending=()):
     clauses = re.split(r"(?<=[.!?;])\s+|\n+", text)
     if any(_NEGATED_PENDING_RE.search(clause) for clause in clauses):
         return False
-    return any(_PENDING_REJECT_RE.search(clause) for clause in clauses)
+    return any(_PENDING_REJECT_RE.search(clause) or _matches_known_pending(clause, known_pending)
+               for clause in clauses)
 
 
 def _forge_message(message, *, redact=None):

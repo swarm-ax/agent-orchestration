@@ -349,6 +349,151 @@ os.execv({real_git!r}, [{real_git!r}, *args])
         self.assertLess(elapsed, 1.3, f"cat-file blob exceeded deadline: {elapsed:.2f}s")
         self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
 
+    def _ledger_gate_reasons(self):
+        if not self.ledger.exists():
+            return []
+        rows = [json.loads(line) for line in self.ledger.read_text().splitlines() if line.strip()]
+        return [row.get("reason") for row in rows if row.get("event") == "gate"]
+
+    def test_r3_1_landing_policy_timeout_returns_checks_pending_hold(self):
+        from unittest.mock import patch
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+
+        policy_mod = orch._sibling_module("orch_landing_policy")
+        orig_load = orch._load_repo_policy
+        assets_path = self.env["AGENT_ORCHESTRATION_ASSETS"]
+        before = len(self._ledger_gate_reasons())
+        args = argparse.Namespace(
+            cmd="land-check", repo=str(self.checkout), ref=self.ref, risk="low",
+            assets=assets_path, catalog=None, ledger=str(self.ledger),
+            base=self.base, head=self.head, target=None, operation=None,
+            adapter=None, forge_state=None, receipt=None, write_receipt=None,
+            clear_followup=None, entry=None, repo_name=None, now=None,
+            attestation=None, plan=False, status=False, text_only=False,
+            wait_checks=True, merge_method=None, retry_removed=None,
+            queue_confirmation=None,
+        )
+        preflight = policy_mod._landing_inputs(orch, args)
+        self.assertNotIsInstance(preflight, int)
+
+        def fail_on_head(repo_dir, *pargs, base_tip=None, **kwargs):
+            if base_tip == "HEAD":
+                raise TimeoutError("wait-checks budget expired")
+            return orig_load(repo_dir, *pargs, base_tip=base_tip, **kwargs)
+
+        buf = io.StringIO()
+        with patch.object(orch, "_load_repo_policy", side_effect=fail_on_head), redirect_stdout(buf):
+            rc = policy_mod._landing_policy(orch, args, preflight)
+        self.assertEqual(rc, 3)
+        self.assertEqual(preflight.gate.last_reason, "checks-pending")
+        self.assertIn("wait-checks budget expired", buf.getvalue())
+        self.assertIn("checks-pending", self._ledger_gate_reasons()[before:])
+
+    def test_r3_2_wait_checks_deadline_records_checks_pending_for_cat_file_and_ls_tree(self):
+        self.install_github_double()
+        tip = self.set_base_policy(self.base_policy() + '- Merged-result check: ["true"]\n')
+        real_git = subprocess.check_output(["which", "git"], text=True).strip()
+        prev_env = self.env
+        orig_ledger = self.ledger.read_bytes()
+        for label, match_expr in (
+            ("cat-file-blob", '"cat-file" in args and "blob" in args'),
+            ("ls-tree-z", '"ls-tree" in args and "-z" in args'),
+        ):
+            with self.subTest(git_cmd=label):
+                self.ledger.write_bytes(orig_ledger)
+                self.ledger.with_name(self.ledger.name + ".gates.json").unlink(missing_ok=True)
+                before = len(self._ledger_gate_reasons())
+                self.github_calls.unlink(missing_ok=True)
+                self.set_forge(base=tip, pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
+                marker = self.root / f"{label}-hit.txt"
+                slow_git_dir = self.root / f"slow-{label}-git"
+                slow_git_dir.mkdir(exist_ok=True)
+                slow_git = slow_git_dir / "git"
+                slow_git.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+if {match_expr}:
+    Path({str(marker)!r}).write_text("hit\\n")
+    time.sleep(2.0)
+os.execv({real_git!r}, [{real_git!r}, *args])
+""")
+                slow_git.chmod(0o700)
+                self.env = {
+                    **prev_env,
+                    "PATH": str(slow_git_dir) + os.pathsep + prev_env["PATH"],
+                    "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
+                    "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+                }
+                try:
+                    t0 = time.monotonic()
+                    out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+                    elapsed = time.monotonic() - t0
+                finally:
+                    self.env = prev_env
+                self.assertTrue(marker.exists(), f"expected {label} to be invoked")
+                self.assertIn("held:", out)
+                self.assertLess(elapsed, 1.3, f"{label} exceeded deadline: {elapsed:.2f}s")
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+                reasons = self._ledger_gate_reasons()[before:]
+                self.assertEqual(reasons, ["checks-pending"], f"{label} recorded wrong gate reasons: {reasons}")
+
+    def test_r3_3_is_pending_checks_rejection_rejects_prose_gaps_and_allows_hyphenated_names(self):
+        landing = orch._sibling_module("orch_landing")
+        negatives = (
+            "HTTP 422 Required checks OK / authorization is pending",
+            "HTTP 422 Required checks OK / release is pending",
+            "HTTP 422 Required checks look good however authorization is pending",
+        )
+        for msg in negatives:
+            with self.subTest(negative=msg):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertFalse(landing.is_pending_checks_rejection(exc))
+                self.assertFalse(landing.is_pending_checks_rejection(ValueError(msg)))
+        self.assertFalse(landing.is_pending_checks_rejection(
+            ValueError("HTTP 422 CI passed and authorization is pending"), known_pending={"CI"},
+        ))
+        self.assertFalse(landing.is_pending_checks_rejection(
+            ValueError("HTTP 422 Required checks OK / authorization is pending"), known_pending={"CI"},
+        ))
+        positives = (
+            "HTTP 422 Required check build-and-deploy is pending",
+            "HTTP 422 Required check ci-gate is pending",
+        )
+        for msg in positives:
+            with self.subTest(positive=msg):
+                exc = subprocess.CalledProcessError(1, "gh", "", msg)
+                self.assertTrue(landing.is_pending_checks_rejection(exc))
+                self.assertTrue(landing.is_pending_checks_rejection(ValueError(msg)))
+        self.assertTrue(landing.is_pending_checks_rejection(
+            subprocess.CalledProcessError(1, "gh", "", "HTTP 422 build-and-deploy is pending"),
+            known_pending={"build-and-deploy"},
+        ))
+        self.assertTrue(landing.is_pending_checks_rejection(
+            subprocess.CalledProcessError(1, "gh", "", "HTTP 422 Required check build-and-deploy is pending"),
+            known_pending={"build-and-deploy"},
+        ))
+        self.install_github_double()
+        prev_env = self.env
+        for msg in negatives:
+            with self.subTest(cli_negative=msg):
+                self.github_calls.unlink(missing_ok=True)
+                self.set_forge(
+                    pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head),
+                    enqueue_stderr=msg, enqueue_rc=1,
+                )
+                self.env = {**prev_env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05",
+                            "AO_WAIT_CHECKS_MAX_SECONDS": "0.05", "AO_WAIT_CHECKS_BUDGET_SECONDS": "4"}
+                try:
+                    out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+                finally:
+                    self.env = prev_env
+                self.assertIn("held:", out)
+                self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
