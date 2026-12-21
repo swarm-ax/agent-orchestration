@@ -1,0 +1,49 @@
+/** Inputs the caller resolves once; nothing here reads the process environment. */
+export type RoutingEnv = {
+  cwd: string;
+  /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
+  assetsPath: string;
+};
+
+/** `defer` means: run the Python oracle (fail closed, never a guess). */
+export type RoutingResult =
+  | { kind: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { kind: "defer"; reason: string };
+
+class Deferral extends Error {}
+
+class Finished extends Error {
+  result: RoutingResult;
+  constructor(result: RoutingResult) {
+    super("finished");
+    this.result = result;
+  }
+}
+
+export function deferNow(reason: string): never {
+  throw new Deferral(reason);
+}
+
+/** Ends the command with a decided result from anywhere below `guarded`. */
+export function finish(result: RoutingResult): never {
+  throw new Finished(result);
+}
+
+export function guarded(run: () => RoutingResult): RoutingResult {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof Deferral) return { kind: "defer", reason: error.message };
+    if (error instanceof Finished) return error.result;
+    throw error;
+  }
+}
+
+export const handled = (exitCode: number, lines: string[], stderr = ""): RoutingResult => ({
+  kind: "handled",
+  exitCode,
+  stdout: lines.map((line) => line + "\n").join(""),
+  stderr,
+});
+
+export const action = (text: string): string => "action: " + text;
