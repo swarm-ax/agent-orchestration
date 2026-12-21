@@ -1,0 +1,234 @@
+"""Tests for #492 by-ref lookup/update, iterative critical-path ready ordering and overlap modes."""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ORCH = ROOT / "skills" / "agent-orchestration" / "scripts" / "orch.py"
+ASSETS_EXAMPLE = ROOT / "skills" / "agent-orchestration" / "assets" / "assets.example.yaml"
+
+
+def _write_assets(path: Path, *, overlap: str = "advisory") -> None:
+    text = ASSETS_EXAMPLE.read_text(encoding="utf-8")
+    text = text.replace("    overlap: advisory", f"    overlap: {overlap}", 1)
+    path.write_text(text, encoding="utf-8")
+
+
+def _write_plan(path: Path, rows: list[str]) -> None:
+    content = "\n".join([
+        "# Sample plan",
+        "",
+        "## Current state",
+        "| ID | Item | State | PR / issue | Needs owner | After | Note | Updated |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        *rows,
+        "",
+    ])
+    path.write_text(content, encoding="utf-8")
+
+
+def _run_orch(assets: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env["AGENT_ORCHESTRATION_ASSETS"] = str(assets)
+    env["AO_ENGINE"] = "python"
+    return subprocess.run(
+        [sys.executable, str(ORCH), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+class PlansQueriesAndByRefTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="orch-plans-state-")
+        self.dir = Path(self.tmp.name)
+        self.assets = self.dir / "assets.yaml"
+        self.plans = self.dir / "plans"
+        self.plans.mkdir()
+        self.plan = self.plans / "sample.md"
+        _write_assets(self.assets)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_by_ref_lookup_matches_variants_without_grep(self) -> None:
+        _write_plan(self.plan, [
+            "| item-a | First item | pending | #492 | no | | | |",
+            "| item-b | Second item | in progress | org/repo#492 | no | | | |",
+            "| item-c | URL item | pending | https://github.com/other/repo/pull/492 | no | | | |",
+            "| item-d | PR style | done | PR-606, #700 | no | | | |",
+        ])
+
+        for ref, expected in [
+            ("#492", ["item-a", "item-b", "item-c"]),
+            ("PR-492", ["item-a", "item-b", "item-c"]),
+            ("org/repo#492", ["item-a", "item-b"]),
+            ("https://github.com/other/repo/issues/492", ["item-a", "item-c"]),
+            ("#606", ["item-d"]),
+            ("ITEM-B", ["item-b"]),
+            ("#999", []),
+        ]:
+            with self.subTest(ref=ref):
+                res = _run_orch(
+                    self.assets,
+                    "item",
+                    str(self.plan),
+                    "--by-ref",
+                    ref,
+                    "--json",
+                    "--assets",
+                    str(self.assets),
+                )
+                self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+                payload = json.loads(res.stdout)
+                data = payload.get("data", payload)
+                self.assertEqual([m["id"] for m in data["matches"]], expected)
+
+    def test_ready_orders_by_critical_path_and_respects_overlap_modes(self) -> None:
+        _write_plan(self.plan, [
+            "| leaf | Standalone task | pending | org/repo#42 | no | | | |",
+            "| head | Chain head task | pending | #42 | no | | | |",
+            "| mid | Chain mid task | pending | #88 | no | head | | |",
+            "| tail | Chain tail task | pending | #89 | no | mid | | |",
+            "| other | Other repo task | pending | other/repo#42 | no | | | |",
+            "| done-item | Finished task | done | org/repo#42 | no | | | |",
+        ])
+
+        res_adv = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(res_adv.returncode, 0, res_adv.stdout + res_adv.stderr)
+        ready_ids = [
+            line.split()[1]
+            for line in res_adv.stdout.splitlines()
+            if line.startswith("ready: ")
+        ]
+        self.assertEqual(ready_ids, ["head", "leaf", "other"])
+        self.assertIn("overlap (advisory): org/repo#42 shared by leaf, head", res_adv.stdout)
+        self.assertIn("overlap (advisory): other/repo#42 shared by head, other", res_adv.stdout)
+
+        _write_assets(self.assets, overlap="off")
+        res_off = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(res_off.returncode, 0, res_off.stdout + res_off.stderr)
+        self.assertNotIn("overlap (", res_off.stdout)
+
+        _write_assets(self.assets, overlap="hold")
+        res_hold = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(res_hold.returncode, 1, res_hold.stdout + res_hold.stderr)
+        self.assertIn("overlap (hold): org/repo#42 shared by leaf, head", res_hold.stdout)
+        self.assertIn("preferences.plans.overlap", res_hold.stdout)
+
+    def test_assets_check_validates_plans_overlap(self) -> None:
+        _write_assets(self.assets, overlap="invalid-overlap")
+        check = _run_orch(self.assets, "check", "--assets", str(self.assets))
+        self.assertNotEqual(check.returncode, 0)
+        self.assertIn("preferences.plans.overlap", check.stdout + check.stderr)
+
+    def test_malformed_markers_fail_closed(self) -> None:
+        self.plan.write_text(
+            "\n".join([
+                "# Sample plan",
+                "",
+                "## Current state",
+                "<!-- orch:items:start -->",
+                "| ID | Item | State | PR / issue | Needs owner | After | Note | Updated |",
+                "| --- | --- | --- | --- | --- | --- | --- | --- |",
+                "| a | First | pending | #10 | no | | | |",
+                "<!-- orch:items:broken -->",
+                "",
+            ]),
+            encoding="utf-8",
+        )
+        res_ready = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertNotEqual(res_ready.returncode, 0)
+        self.assertIn("malformed orch:items marker", res_ready.stdout + res_ready.stderr)
+
+        res_lookup = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "#10", "--json", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(res_lookup.returncode, 0)
+        self.assertIn("malformed orch:items marker", res_lookup.stdout + res_lookup.stderr)
+
+        res_dispatch = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(res_dispatch.returncode, 0)
+        self.assertIn("malformed orch:items marker", res_dispatch.stdout + res_dispatch.stderr)
+
+    def test_overlap_hold_blocks_dispatch_reservation(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+            "| b | Second | pending | #42 | no | | | |",
+        ])
+        _write_assets(self.assets, overlap="hold")
+        blocked = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("overlap (hold)", blocked.stdout + blocked.stderr)
+
+        _write_assets(self.assets, overlap="advisory")
+        allowed = _run_orch(
+            self.assets, "item", str(self.plan), "a", "--dispatch", "step-1", "--assets", str(self.assets),
+        )
+        self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+
+    def test_atomic_by_ref_update_single_multi_and_missing(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | org/repo#42 | no | | | |",
+            "| b | Second | pending | other/repo#42 | no | | | |",
+            "| c | Third | pending | #99 | no | | | |",
+        ])
+        multi = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "#42", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(multi.returncode, 0)
+        self.assertIn("a, b", multi.stdout + multi.stderr)
+
+        missing = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "#999", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertNotEqual(missing.returncode, 0)
+
+        single = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "org/repo#42", "--state", "done", "--assets", str(self.assets),
+        )
+        self.assertEqual(single.returncode, 0, single.stdout + single.stderr)
+        self.assertIn("| a | First | done |", self.plan.read_text(encoding="utf-8"))
+
+    def test_markdown_links_extract_url_for_lookup_and_overlap(self) -> None:
+        _write_plan(self.plan, [
+            "| linked | Linked PR | pending | [#42](https://github.com/org/repo/pull/42) | no | | | |",
+            "| plain | Plain ref | pending | org/repo#42 | no | | | |",
+            "| other | Other repo | pending | [#42](https://github.com/other/repo/issues/42) | no | | | |",
+        ])
+        res = _run_orch(
+            self.assets, "item", str(self.plan), "--by-ref", "org/repo#42", "--json", "--assets", str(self.assets),
+        )
+        self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
+        data = json.loads(res.stdout).get("data", {})
+        self.assertEqual([m["id"] for m in data["matches"]], ["linked", "plain"])
+
+        ready = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(ready.returncode, 0, ready.stderr + ready.stdout)
+        self.assertIn("overlap (advisory): org/repo#42 shared by linked, plain", ready.stdout)
+        self.assertNotIn("other/repo#42", ready.stdout)
+
+    def test_critical_path_handles_1100_item_chain_iteratively(self) -> None:
+        rows = [
+            f"| n{i} | Item {i} | pending | | no | {'n' + str(i - 1) if i > 0 else ''} | | |"
+            for i in range(1100)
+        ]
+        _write_plan(self.plan, rows)
+        res = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("ready: n0 Item 0", res.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

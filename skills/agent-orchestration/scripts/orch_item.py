@@ -55,6 +55,111 @@ def _item_update_fields(core, a, mode, options):
     return changes, retired, report
 
 
+def _print_by_ref_lookup(core, a, path, ref, options):
+    queries = core._sibling_module("orch_plan_queries")
+    plan = core._read_plan(path)
+    if not plan["span"]:
+        raise ValueError("use a plan with a Current state section")
+    queries.validate_item_markers(plan)
+    rows = core._item_rows(plan)
+    matches = queries.lookup_items_by_ref(rows, ref)
+    if a.json:
+        normalized = queries.normalize_plan_ref(ref)
+        print(json.dumps({
+            "plan": path,
+            "ref": ref,
+            "normalized": normalized[3] if normalized else None,
+            "matches": [
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "state": row["state"],
+                    "ref": row.get("ref", ""),
+                    "matched_ref": row["matched_ref"],
+                    "after": row.get("after", []),
+                    "threads": row.get("threads", []),
+                }
+                for row in matches
+            ],
+        }, ensure_ascii=False))
+        return 0
+    if not matches:
+        print(f"lookup: 0 matches for {core._shown(ref, 60)}")
+        core._action("none")
+        return 0
+    for row in core._capped(matches):
+        print(f"match: {core._shown(row['id'], 60)} [{core._shown(row['state'], 30)}] "
+              f"{core._handoff_text(row['title'])} ({core._shown(row.get('ref', ''), 60)})")
+    core._action("none")
+    return 0
+
+
+def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now):
+    queries = core._sibling_module("orch_plan_queries")
+    os.stat(path)
+    with core._file_lock(path + ".items.lock"):
+        plan = core._read_plan(path, strict=True)
+        if not plan["span"] or plan["closed"]:
+            raise ValueError("use an open plan with a Current state section")
+        queries.validate_item_markers(plan)
+        rows = core._item_rows(plan)
+        matches = queries.lookup_items_by_ref(rows, by_ref)
+        if not matches:
+            raise ValueError(f"no item matching ref {core._shown(by_ref, 60)}")
+        if len(matches) > 1:
+            ids = ", ".join(m["id"] for m in matches)
+            raise ValueError(
+                f"ref {core._shown(by_ref, 60)} matches multiple items ({ids}); "
+                "qualify owner/repo#N or use an explicit item ID"
+            )
+        target_id = matches[0]["id"]
+        row = core._apply_item(
+            plan, target_id, changes, options, new=False,
+            replace_thread=a.replace_thread, thread_harness=a.thread_harness,
+        )
+        advisory = _blocked_item_advisory(core, a, plan, row, options, assets, ap, now)
+        decisions = core._item_decisions(row) if a.json else []
+        _record_question_revision(core, a, row, changes, options, now)
+        core._write_items(plan, rows, now, options=options)
+        retired = (core._retire_item_dispatches(path, {row["id"]})
+                   if "state" in changes and core._state_kind(changes["state"], options) == "done"
+                   else 0)
+    advisory = _item_retro_advisory(core, a, changes, options, row, assets, plan, policy, ap, now, advisory)
+    return _print_item_update(core, a, path, row=row, changes=changes, options=options, plan=plan, ap=ap,
+                              report=None, decisions=decisions, retired=retired, advisory=advisory)
+
+
+def _run_ready_mode(core, a, plan, options, assets):
+    queries = core._sibling_module("orch_plan_queries")
+    queries.validate_item_markers(plan)
+    dispatch = core._sibling_module("orch_item_dispatch")
+    receipts = core._dispatch_receipts(plan["path"])
+    pending = [(key, record) for key, record in dispatch._pending_dispatch(core, receipts, plan, options)
+               if record["item"] not in a.skip]
+    ready = dispatch._ready_items(core, plan, options, receipts, a.skip)
+    rows = core._item_rows(plan)
+    ready = queries.critical_path_order(rows, ready, options, core._state_kind)
+    overlap_mode = queries.plans_overlap_mode(core, assets)
+    overlaps = () if overlap_mode == "off" else queries.open_item_overlaps(rows, options, core._state_kind)
+    lines = [f"reconcile: {core._shown(record['item'], 60)} --dispatch {core._shown(record['step'], 80)} request {key}"
+             for key, record in pending]
+    lines.extend(f"ready: {core._shown(row['id'], 60)} {core._handoff_text(row['title'])}" for row in ready)
+    for ref_key, item_ids in overlaps:
+        lines.append(f"overlap ({overlap_mode}): {core._shown(ref_key, 60)} shared by {', '.join(item_ids)}")
+    for line in core._capped(lines):
+        print(line)
+    if overlaps and overlap_mode == "hold":
+        decisions = ["resolve overlapping refs or set preferences.plans.overlap to advisory"]
+    else:
+        decisions = (["reconcile the listed dispatch requests"] if pending else []) + (
+            ["select and prepare the next step for each listed ready item"] if ready else [])
+    if len(lines) > core.CAP and not core._FULL:
+        decisions.append("rerun with --full for remaining items")
+    decision = "; then ".join([*core.plan_holds(plan), *decisions]) or "none"
+    core._action(_item_owner_action(core, a, plan, options, decision))
+    return 1 if (overlaps and overlap_mode == "hold") else 0
+
+
 def _run_item_mode(core, a, mode, *, path, options, assets, policy, ap, now):
     if mode == "lifecycle":
         return core._apply_lifecycle(a, path, options, assets, policy, now)
@@ -66,7 +171,7 @@ def _run_item_mode(core, a, mode, *, path, options, assets, policy, ap, now):
     if mode == "sync":
         core._sync_items(a, plan, options, ap, now)
     elif mode == "ready":
-        core._advance_items(plan, options, core._dispatch_receipts(path), a.skip)
+        return _run_ready_mode(core, a, plan, options, assets)
     else:
         pending = core._pending_dispatch(core._dispatch_receipts(path), plan, options, a.only)
         if pending:
@@ -108,10 +213,19 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
         plan = core._read_plan(path, strict=True)
         if plan["closed"]:
             raise ValueError("use an open plan to dispatch an item")
+        queries = core._sibling_module("orch_plan_queries")
+        queries.validate_item_markers(plan)
         row = core._item_target(plan, a.item.strip())
         if (row is None or row["id"] != a.item or not core._ITEM_ID.fullmatch(row["id"])
                 or not row["wide"] or "id" not in plan["layout"]["columns"]):
             raise ValueError("dispatch using an existing explicit item ID")
+        if queries.plans_overlap_mode(core, assets) == "hold":
+            for ref_key, item_ids in queries.open_item_overlaps(core._item_rows(plan), options, core._state_kind):
+                if row["id"] in item_ids:
+                    raise ValueError(
+                        f"overlap (hold): {core._shown(ref_key, 60)} shared by {', '.join(item_ids)}; "
+                        "resolve overlapping refs or set preferences.plans.overlap to advisory"
+                    )
         gate = core._plan_gate(a, "item-dispatch", path, row["id"], assets=assets,
                           repo=core._plan_repo(plan, options), now=now)
         decision = core._item_dispatch(a, plan, row, changes, options, now, gate, assets, ap,
@@ -244,7 +358,8 @@ def _record_question_revision(core, a, row, changes, options, now):
 def item_cmd(core, a):
     core._begin(a)
     mode = a.plan if a.plan in ("sync", "handoff", "ready", "lifecycle") else None
-    if (not a.item or ((a.apply or a.receipt) and mode != "sync") or (a.only is not None and mode != "handoff")
+    by_ref = getattr(a, "by_ref", None)
+    if by_ref is None and (not a.item or ((a.apply or a.receipt) and mode != "sync") or (a.only is not None and mode != "handoff")
             or (bool(a.event_file or a.snapshot) != (mode == "lifecycle"))
             or ((a.multi_item or a.check_plan) and mode != "handoff") or (a.skip and mode != "ready")):
         core._action("pass a plan and item, or use item lifecycle <plan> with --event-file or --snapshot; see item --help")
@@ -257,6 +372,12 @@ def item_cmd(core, a):
     advisory = None
     try:
         changes, retired, report = _item_update_fields(core, a, mode, options)
+        if by_ref is not None:
+            if mode or a.item or a.new or a.dispatch is not None or a.complete_event is not None:
+                raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID")
+            if changes:
+                return _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now)
+            return _print_by_ref_lookup(core, a, path, by_ref, options)
         if mode:
             return _run_item_mode(core, a, mode, path=path, options=options, assets=assets, policy=policy,
                                   ap=ap, now=now)

@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { computeReadyPlan, emptyItem, findOverlaps, lookupByRef, nextClock } from "./entry.ts";
+import type { Clock, PlanItem, PlanState } from "./entry.ts";
+import { normalizeRef } from "./queries.ts";
+
+const clock = nextClock("test", 10);
+
+function item(values: Record<string, string>, stamp: Clock = clock): PlanItem {
+  return {
+    ...emptyItem(),
+    fields: Object.fromEntries(
+      Object.entries(values).map(([key, value]) => [key, { value, clock: stamp }]),
+    ),
+  };
+}
+
+void test("normalizeRef and lookupByRef match #N, PR-N, owner/repo#N, URLs and case-insensitively", () => {
+  assert.equal(normalizeRef("#492")?.key, "#492");
+  assert.equal(normalizeRef("pr-492")?.key, "#492");
+  assert.equal(normalizeRef("PR#492")?.key, "#492");
+  assert.equal(
+    normalizeRef("Swarm-AX/Agent-Orchestration#492")?.key,
+    "swarm-ax/agent-orchestration#492",
+  );
+  assert.equal(
+    normalizeRef("https://github.com/Swarm-AX/agent-orchestration/pull/492?diff=split")?.key,
+    "swarm-ax/agent-orchestration#492",
+  );
+  assert.equal(
+    normalizeRef("https://github.com/org/repo/issues/606#issuecomment-1")?.key,
+    "org/repo#606",
+  );
+  assert.equal(normalizeRef("—"), undefined);
+
+  const state: PlanState = {
+    "item-a": item({ state: "pending", item: "Lookup", prIssue: "#492" }),
+    "item-b": item({ state: "in progress", item: "Qualified", prIssue: "org/repo#492" }),
+    "item-c": item({
+      state: "pending",
+      item: "Other repo",
+      prIssue: "https://github.com/other/repo/pull/492",
+    }),
+    "item-d": item({ state: "done", item: "PR style", prIssue: "PR-606, #700" }),
+  };
+
+  assert.deepEqual(
+    lookupByRef(state, "#492").matches.map((match) => match.id),
+    ["item-a", "item-b", "item-c"],
+  );
+  assert.deepEqual(
+    lookupByRef(state, "PR-492").matches.map((match) => match.id),
+    ["item-a", "item-b", "item-c"],
+  );
+  assert.deepEqual(
+    lookupByRef(state, "org/repo#492").matches.map((match) => match.id),
+    ["item-a", "item-b"],
+  );
+  assert.deepEqual(
+    lookupByRef(state, "https://github.com/other/repo/issues/492").matches.map((match) => match.id),
+    ["item-a", "item-c"],
+  );
+  assert.deepEqual(
+    lookupByRef(state, "#606").matches.map((match) => match.id),
+    ["item-d"],
+  );
+  assert.deepEqual(
+    lookupByRef(state, "ITEM-B").matches.map((match) => match.id),
+    ["item-b"],
+  );
+  assert.deepEqual(lookupByRef(state, "#999").matches, []);
+});
+
+void test("computeReadyPlan orders ready items by critical path length and surfaces overlaps", () => {
+  const state: PlanState = {
+    leaf: item({ state: "pending", item: "Standalone", prIssue: "org/repo#10" }),
+    root: item({ state: "pending", item: "Start of chain", prIssue: "#10" }),
+    mid: item({ state: "pending", item: "Middle", after: "root" }),
+    end: item({ state: "pending", item: "End", after: "mid" }),
+    other: item({ state: "pending", item: "Other repo", prIssue: "other/repo#10" }),
+    finished: item({ state: "done", item: "Done", prIssue: "org/repo#10" }),
+  };
+
+  const advisory = computeReadyPlan(
+    state,
+    ["leaf", "root", "mid", "end", "other", "finished"],
+    "advisory",
+  );
+  assert.deepEqual(
+    advisory.ready.map((entry) => entry.id),
+    ["root", "leaf", "other"],
+  );
+  assert.equal(advisory.ready[0]?.criticalPath, 2);
+  assert.equal(advisory.hasCycle, false);
+  assert.equal(advisory.blockedByOverlap, false);
+  assert.deepEqual(advisory.overlaps, [
+    { key: "org/repo#10", items: ["leaf", "root"] },
+    { key: "other/repo#10", items: ["root", "other"] },
+  ]);
+
+  assert.deepEqual(findOverlaps(state, undefined, "off"), []);
+
+  const hold = computeReadyPlan(state, undefined, "hold");
+  assert.equal(hold.blockedByOverlap, true);
+  assert.deepEqual(hold.overlaps, [
+    { key: "org/repo#10", items: ["leaf", "root"] },
+    { key: "other/repo#10", items: ["root", "other"] },
+  ]);
+});
+
+void test("Markdown links extract destination URLs for lookup and overlap detection", () => {
+  const state: PlanState = {
+    linked: item({
+      state: "pending",
+      item: "Linked PR",
+      prIssue: "[#42](https://github.com/org/repo/pull/42)",
+    }),
+    plain: item({ state: "pending", item: "Plain ref", prIssue: "org/repo#42" }),
+    other: item({
+      state: "pending",
+      item: "Other repo",
+      prIssue: "[#42](https://github.com/other/repo/issues/42)",
+    }),
+  };
+
+  assert.deepEqual(
+    lookupByRef(state, "org/repo#42").matches.map((match) => match.id),
+    ["linked", "plain"],
+  );
+  assert.deepEqual(findOverlaps(state, ["linked", "plain", "other"], "advisory"), [
+    { key: "org/repo#42", items: ["linked", "plain"] },
+  ]);
+});
+
+void test("computeReadyPlan handles 1,500-item chain iteratively without stack overflow", () => {
+  const count = 1500;
+  const order: string[] = [];
+  const state: PlanState = {};
+  for (let i = 0; i < count; i += 1) {
+    const id = `n${i}`;
+    order.push(id);
+    state[id] = item({
+      state: "pending",
+      item: `Step ${i}`,
+      ...(i > 0 ? { after: `n${i - 1}` } : {}),
+    });
+  }
+  const result = computeReadyPlan(state, order, "off");
+  assert.deepEqual(
+    result.ready.map((entry) => entry.id),
+    ["n0"],
+  );
+  assert.equal(result.ready[0]?.criticalPath, count - 1);
+  assert.equal(result.hasCycle, false);
+});
