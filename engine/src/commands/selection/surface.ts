@@ -1,0 +1,90 @@
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { preference, readPreferences, type Preferences } from "./assets.ts";
+import { checkoutRoot, loadPolicy, parseSurface } from "./policy-parse.ts";
+import {
+  action,
+  deferNow,
+  flagText,
+  guarded,
+  handled,
+  readFlags,
+  wholeNumber,
+  type SelectionEnv,
+  type SelectionResult,
+} from "./types.ts";
+
+const RULES = ["owner-steers", "other-repo", "stacked", "phases", "children", "hours"];
+const DEFAULTS = {
+  on_owner_steers: true,
+  on_stacked: true,
+  min_phases: 3,
+  min_children: 4,
+  min_hours: 4,
+};
+const hours = pythonRegex(String.raw`^[0-9]+(\.[0-9]+)?$`);
+
+/** Policy `Surface` wins over a valid assets value, which wins over the default. */
+function option(
+  prefs: Preferences,
+  project: Map<string, number | boolean>,
+  key: keyof typeof DEFAULTS,
+): number | boolean {
+  const fallback = DEFAULTS[key];
+  const value = preference(prefs, "surface.orchestrator_" + key);
+  const valid =
+    typeof fallback === "boolean"
+      ? typeof value === "boolean"
+      : typeof value === "number" && value > 0 && value <= 2 ** 31 - 1;
+  return project.get("orchestrator_" + key) ?? (valid ? (value as number | boolean) : fallback);
+}
+
+/** `orch.py surface`. Holding records a ledger row, so that outcome (and `--repo`) defers. */
+export function runSurface(argv: readonly string[], env: SelectionEnv): SelectionResult {
+  return guarded(() => {
+    const flags = readFlags(
+      argv,
+      ["--phases", "--children", "--expected-hours", "--assets"],
+      ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
+    );
+    const phases = wholeNumber(flagText(flags, "--phases", "0"));
+    const children = wholeNumber(flagText(flags, "--children", "0"));
+    const expected = flagText(flags, "--expected-hours", "0");
+    if (phases < 0 || children < 0 || expected.startsWith("-"))
+      return handled(1, [action("pass non-negative counts and finite expected hours")]);
+    if (!hours.test(expected)) deferNow("expected hours need Python float parsing");
+    const assets = resolve(env.cwd, flagText(flags, "--assets", env.assetsPath));
+    const prefs = readPreferences(assets);
+    const policy = loadPolicy(checkoutRoot(env.cwd), true);
+    const project =
+      parseSurface(policy.fields.get("Surface") ?? "{}") ?? deferNow("invalid Surface");
+    const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
+    const fires = [
+      flags.has("--owner-steers") && at("on_owner_steers") === true,
+      false,
+      flags.has("--stacked") && at("on_stacked") === true,
+      phases >= Number(at("min_phases")),
+      children >= Number(at("min_children")),
+      Number(expected) >= Number(at("min_hours")),
+    ];
+    const rule = flags.has("--no-conversations")
+      ? "harness"
+      : (RULES[fires.indexOf(true)] ?? "bounded-work");
+    const conversation = RULES.includes(rule);
+    const [mode, role] = conversation ? ["conversation", "orchestrator"] : ["subagent", "worker"];
+    const head = [`surface: ${mode}`, `role: ${role}`, `rule: ${rule}`];
+    if (existsSync(join(dirname(assets), "ledger.jsonl.gates.json")))
+      deferNow("a gate index exists; recording it needs the ledger writer");
+    if (!conversation) return handled(0, [...head, action("delegate as subagent")]);
+    const allowed =
+      preference(prefs, "new_conversations") === "allow" &&
+      (policy.fields.get("Conversations") ?? "allow") === "allow";
+    if (!flags.has("--approved") && !allowed) return deferNow("holding records a ledger row");
+    return handled(0, [
+      ...head,
+      action("launch orchestrator conversation via orch.py launch <spec>"),
+    ]);
+  });
+}
