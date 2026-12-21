@@ -2,6 +2,7 @@
 
 import fnmatch
 import os
+import re
 
 
 MANIFEST_GLOBS = (
@@ -52,9 +53,15 @@ def _scope_route(core, a, root):
     return 0
 
 
+def _input_ref(core, ref):
+    """Return the command's own URL `--ref` for a ledger key such as `https:-github...`, which records no verified identity."""
+    change = core._refs.current_change()
+    return change.raw.strip() if change and change.raw and "://" in change.raw and re.match(r"https?:-", ref, re.I) else ref
+
+
 def _committed_scope_command(core, a, repo_dir, ref, base, head, *, author="AUTHOR"):
     command = core._orch_command(a, "scope", "--repo", repo_dir, "--base", base, "--head", head,
-                                 "--ref", ref, preserve=("assets", "catalog", "ledger"))
+                                 "--ref", _input_ref(core, ref), preserve=("assets", "catalog", "ledger"))
     return command + f' --author "${author}" --author-role "${author}_ROLE"'
 
 
