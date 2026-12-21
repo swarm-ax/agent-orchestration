@@ -10,11 +10,14 @@ import {
   isAmbiguousStatus,
   isRateLimitedStatus,
   isReadOnlyGraphqlQuery,
+  isRecord,
   isRetryableStatus,
   isSecondaryRateLimit,
+  isThenable,
   parseBaseUrl,
   resolveRestPath,
   retryDelay,
+  sanitized,
   shouldRetryForgeFailure,
   validateSafetyClass,
   type ForgeGraphqlRequest,
@@ -77,18 +80,7 @@ export type ForgeJsonResponse<T> = {
 export type ForgePreflightRequest = { owner: string; number: number } & PriorityScope;
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-async function sanitized<T>(message: string, action: () => T | Promise<T>): Promise<T> {
-  try {
-    return await action();
-  } catch {
-    throw new Error(message);
-  }
-}
+const record = (value: unknown) => (isRecord(value) ? value : undefined);
 async function readSafeBody(
   response: Response,
   method: ForgeHttpMethod,
@@ -156,31 +148,38 @@ export class ForgeClient {
     );
     const keyTag = cacheKey === undefined ? "none" : "k:" + cacheKey;
     const key = JSON.stringify([this.#clientId, "GQL", repo, keyTag, payload]);
-    // Key validation group by the exact Singleflight Promise identity so no caller
-    // can ever share the same HTTP response in a separate validation group.
-    const promise = this.#singleflight.run(key, () =>
-      this.#fetchGraphqlRaw(repo, priority, payload, cacheKey),
+    let tracked: GqlFlight | undefined;
+    const shared = this.#singleflight.run(key, () =>
+      this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight),
     );
-    let flight = this.#gqlFlights.get(promise);
-    if (flight === undefined) {
-      flight = { remaining: 0, rejected: false };
-      this.#gqlFlights.set(promise, flight);
+    tracked = this.#gqlFlights.get(shared);
+    if (tracked === undefined) {
+      tracked = { remaining: 0, rejected: false };
+      this.#gqlFlights.set(shared, tracked);
     }
-    flight.remaining++;
+    tracked.remaining++;
+    let flight = tracked;
     let raw: GqlRaw;
     try {
-      raw = (await promise) as GqlRaw;
+      raw = (await shared) as GqlRaw;
     } catch (error) {
       flight.remaining--;
       throw error;
     }
+    // On a Singleflight TTL hit, `shared` is a new resolved Promise wrapping the original `GqlRaw`.
+    // Rebind to `raw.flight` so pending validators and permanent rejections stay shared.
+    if (raw.flight !== flight) {
+      flight.remaining--;
+      flight = raw.flight;
+      flight.remaining++;
+    }
     try {
-      return {
-        data: validate === undefined ? (raw.rawData as T) : validate(raw.rawData),
-        status: raw.status,
-        fromCache: raw.fromCache,
-        revalidated: raw.revalidated,
-      };
+      const data = validate === undefined ? (raw.rawData as T) : validate(raw.rawData);
+      if (isThenable(data)) {
+        void Promise.resolve(data).catch(() => {});
+        throw new TypeError("GraphQL validator must be synchronous");
+      }
+      return { data, status: raw.status, fromCache: raw.fromCache, revalidated: raw.revalidated };
     } catch (error) {
       flight.rejected = true;
       throw error;
@@ -199,7 +198,8 @@ export class ForgeClient {
     repo: string,
     priority: Priority,
     payload: string,
-    cacheKey?: string,
+    cacheKey: string | undefined,
+    flight: GqlFlight,
   ): Promise<GqlRaw> {
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const headers = { "Content-Type": "application/json", ...etagHeaders };
@@ -211,11 +211,12 @@ export class ForgeClient {
       if (rawData === undefined) throw new Error("Forge returned 304 without a cached body");
       return {
         rawData,
-        status: 304 as const,
+        status: 304,
         fromCache: true,
         revalidated: true,
         headers: response.headers,
         applied: false,
+        flight,
       };
     }
     const envelope = record(await readJson(response));
@@ -229,11 +230,12 @@ export class ForgeClient {
     if (dataObj === undefined) throw new Error("Invalid forge GraphQL response: missing data");
     return {
       rawData: dataObj,
-      status: 200 as const,
+      status: 200,
       fromCache: false,
       revalidated: false,
       headers: response.headers,
       applied: false,
+      flight,
     };
   }
   async preflightPullRequest(request: ForgePreflightRequest): Promise<ForgePreflightData> {

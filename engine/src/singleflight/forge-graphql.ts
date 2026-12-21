@@ -130,6 +130,14 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export async function sanitized<T>(message: string, action: () => T | Promise<T>): Promise<T> {
+  try {
+    return await action();
+  } catch {
+    throw new Error(message);
+  }
+}
+
 export function parseBaseUrl(baseUrl: string): string {
   const url = URL.parse(baseUrl);
   if (url === null || url.username || url.password || url.search || url.hash) {
@@ -217,6 +225,8 @@ export async function isSecondaryRateLimit(
   return text.includes("secondary rate limit") || text.includes("abuse detection");
 }
 
+export type GqlFlight = { remaining: number; rejected: boolean };
+
 export type GqlRaw = {
   rawData: unknown;
   status: 200 | 304;
@@ -224,9 +234,16 @@ export type GqlRaw = {
   revalidated: boolean;
   headers: Headers;
   applied: boolean;
+  flight: GqlFlight;
 };
 
-export type GqlFlight = { remaining: number; rejected: boolean };
+export function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
 
 export type ForgeSafetyClass = "read" | "idempotent" | "once";
 export type ForgeHttpMethod = "GET" | "HEAD" | "OPTIONS" | "POST" | "PUT" | "PATCH" | "DELETE";

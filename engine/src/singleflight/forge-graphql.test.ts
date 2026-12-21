@@ -363,10 +363,8 @@ void test('empty cacheKey "" stays distinct from omitted cacheKey undefined', as
 
 void test("late caller joining settled fetch before singleflight cleanup shares validation group", async () => {
   let calls = 0;
-  let resolveBody!: () => void;
-  const bodyReady = new Promise<void>((resolve) => {
-    resolveBody = resolve;
-  });
+  const enteredJson = Promise.withResolvers<void>();
+  const bodyReady = Promise.withResolvers<void>();
   const etagCache = new EtagCache({ nowMs: () => 10 });
   const client = new ForgeClient({
     etagCache,
@@ -375,7 +373,8 @@ void test("late caller joining settled fetch before singleflight cleanup shares 
       calls++;
       const response = new Response(null, { status: 200, headers: { etag: '"race"' } });
       response.json = async () => {
-        await bodyReady;
+        enteredJson.resolve();
+        await bodyReady.promise;
         return { data: { repository: {} } };
       };
       return Promise.resolve(response);
@@ -391,8 +390,8 @@ void test("late caller joining settled fetch before singleflight cleanup shares 
       throw new Error("rejected");
     },
   });
-  await Promise.resolve();
-  resolveBody();
+  await enteredJson.promise;
+  bodyReady.resolve();
   // Yield between fetch settlement and Singleflight.#inflight cleanup.
   await Promise.resolve();
   await Promise.resolve();
@@ -411,4 +410,107 @@ void test("late caller joining settled fetch before singleflight cleanup shares 
   assert.equal(res2.status, "fulfilled");
   assert.equal(etagCache.metadata("gql:race"), undefined);
   assert.equal(etagCache.stats().misses200, 0);
+});
+
+void test("TTL cache hit preserves pending validation group and permanent rejection", async () => {
+  let calls = 0;
+  const enteredJson = Promise.withResolvers<void>();
+  const bodyReady = Promise.withResolvers<void>();
+  const etagCache = new EtagCache({ nowMs: () => 10 });
+  const client = new ForgeClient({
+    etagCache,
+    nowMs: () => 10,
+    singleflight: new Singleflight({ freshTtlMs: 100, nowMs: () => 10 }),
+    fetchImpl: () => {
+      calls++;
+      const response = new Response(null, { status: 200, headers: { etag: '"ttl-race"' } });
+      response.json = async () => {
+        enteredJson.resolve();
+        await bodyReady.promise;
+        return { data: { repository: {} } };
+      };
+      return Promise.resolve(response);
+    },
+  });
+  const doc = buildBatchGraphqlDocument("acme", "widgets", [1]);
+  const first = client.graphql({
+    repo: "acme/widgets",
+    priority: "P0",
+    query: doc,
+    cacheKey: "gql:ttl-race",
+    validate: () => {
+      throw new Error("rejected");
+    },
+  });
+  await enteredJson.promise;
+  bodyReady.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  const second = client.graphql({
+    repo: "acme/widgets",
+    priority: "P0",
+    query: doc,
+    cacheKey: "gql:ttl-race",
+    validate: (payload) => payload,
+  });
+  const [res1, res2] = await Promise.allSettled([first, second]);
+  assert.equal(calls, 1);
+  assert.equal(res1.status, "rejected");
+  assert.equal(res2.status, "fulfilled");
+  assert.equal(etagCache.metadata("gql:ttl-race"), undefined);
+  assert.equal(etagCache.stats().misses200, 0);
+
+  // Subsequent TTL hit after rejection still must NOT persist the rejected ETag.
+  const third = await client.graphql({
+    repo: "acme/widgets",
+    priority: "P0",
+    query: doc,
+    cacheKey: "gql:ttl-race",
+    validate: (payload) => payload,
+  });
+  assert.equal(calls, 1);
+  assert.equal(third.status, 200);
+  assert.equal(etagCache.metadata("gql:ttl-race"), undefined);
+  assert.equal(etagCache.stats().misses200, 0);
+});
+
+void test("async thenable validator is rejected without persisting ETag", async () => {
+  for (const freshTtlMs of [0, 100]) {
+    let calls = 0;
+    const gate = Promise.withResolvers<void>();
+    const etagCache = new EtagCache({ nowMs: () => 10 });
+    const client = new ForgeClient({
+      etagCache,
+      nowMs: () => 10,
+      singleflight: new Singleflight({ freshTtlMs, nowMs: () => 10 }),
+      fetchImpl: () => {
+        calls++;
+        return Promise.resolve(
+          Response.json({ data: { repository: { r1: null } } }, { headers: { etag: '"first"' } }),
+        );
+      },
+    });
+    const doc = buildBatchGraphqlDocument("acme", "widgets", [1]);
+    await assert.rejects(
+      () =>
+        client.graphql({
+          repo: "acme/widgets",
+          priority: "P0",
+          query: doc,
+          cacheKey: "gql:async",
+          validate: async () => {
+            await gate.promise;
+            throw new Error("async boom");
+          },
+        }),
+      TypeError,
+    );
+    gate.reject(new Error("async boom"));
+    assert.equal(calls, 1);
+    assert.equal(etagCache.metadata("gql:async"), undefined);
+    assert.equal(etagCache.stats().misses200, 0);
+  }
 });
