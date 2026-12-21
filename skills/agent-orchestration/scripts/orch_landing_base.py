@@ -18,6 +18,24 @@ _HEX_OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 
 
+class LedgerRecheckHold(Exception):
+    """Stop before a remote mutation when a post-read ledger recheck holds landing."""
+
+    def __init__(self, rc):
+        super().__init__(f"ledger recheck held ({rc})")
+        self.rc = rc
+
+
+def remaining_deadline(deadline, *, cap=None):
+    """Return remaining seconds until monotonic `deadline`, raising TimeoutError once expired."""
+    if deadline is None:
+        return cap
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("wait-checks budget expired")
+    return min(left, cap) if cap is not None else left
+
+
 def valid_policy_blob_oid(value) -> bool:
     """Return True iff `value` is a canonical 64-hex-char SHA-256 policy blob digest."""
     return isinstance(value, str) and bool(_SHA256_HEX.fullmatch(value))
@@ -55,8 +73,7 @@ def policy_blob_oid_from_graphql(repo_data):
             continue
         if not isinstance(entry, dict):
             return True, None
-        typename = entry.get("__typename")
-        if typename is not None and typename != "Blob":
+        if entry.get("__typename") != "Blob":
             return True, None
         oid = entry.get("oid")
         if not isinstance(oid, str) or not _HEX_OID.fullmatch(oid.lower()):
@@ -140,7 +157,7 @@ def _clear_git_cache(core):
         cache.clear()
 
 
-def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=None, timeout=None):
+def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=None, timeout=None, deadline=None):
     """Fetch missing commit SHAs read-only without mutating any local ref."""
     missing = []
     for raw in shas:
@@ -153,7 +170,7 @@ def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=No
     remote = next(core._checkout_forge_remotes(repo_dir, item.repo), None) if item else None
     if not remote:
         return set()
-    per_fetch = AUTO_FETCH_TIMEOUT if timeout is None else max(0.05, min(float(AUTO_FETCH_TIMEOUT), float(timeout)))
+    cap = AUTO_FETCH_TIMEOUT if timeout is None else max(0.05, min(float(AUTO_FETCH_TIMEOUT), float(timeout)))
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
     base_cmd = [
         "git", "-C", repo_dir, "fetch",
@@ -163,6 +180,10 @@ def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=No
     ]
     fetched = set()
     for sha in missing:
+        try:
+            per_fetch = remaining_deadline(deadline, cap=cap)
+        except TimeoutError:
+            break
         try:
             subprocess.run(
                 [*base_cmd, sha], env=env, stdin=subprocess.DEVNULL,
@@ -176,6 +197,10 @@ def ensure_commits_local(core, repo_dir, item, shas, *, pr_head=None, adapter=No
             continue
         if (pr_head and sha == pr_head.lower() and item and item.item_id.isdecimal()
                 and (adapter == "github" or item.repo.startswith("github.com/"))):
+            try:
+                per_fetch = remaining_deadline(deadline, cap=cap)
+            except TimeoutError:
+                break
             try:
                 subprocess.run(
                     [*base_cmd, f"refs/pull/{item.item_id}/head"], env=env, stdin=subprocess.DEVNULL,
@@ -203,6 +228,7 @@ def is_base_invariant(
     adapter=None,
     require_expected_policy_blob=False,
     timeout=None,
+    deadline=None,
 ):
     """Verify M1 -> M2 base invariance and committed policy file modes under Merge Queue."""
     if not (old_tip and new_tip and head and reviewed_base):
@@ -217,7 +243,8 @@ def is_base_invariant(
     if expected_policy_blob and live_policy_blob is not None and live_policy_blob != expected_policy_blob:
         return False, "target policy changed on base branch"
     ensure_commits_local(
-        core, repo_dir, item, (old_tip, new_tip, head), pr_head=head, adapter=adapter, timeout=timeout,
+        core, repo_dir, item, (old_tip, new_tip, head), pr_head=head, adapter=adapter,
+        timeout=timeout, deadline=deadline,
     )
     if not (core._review_commit(repo_dir, old_tip) and core._review_commit(repo_dir, new_tip)
             and core._review_commit(repo_dir, head)):
@@ -264,6 +291,7 @@ def verify_live_range(
     retry_exc=ValueError,
     drift_message="forge range changed before execution",
     timeout=None,
+    deadline=None,
 ):
     """Validate `live` against `current`, allowing policy-blob-invariant M1 -> M2 only under Merge Queue."""
     if not _strict_non_base_equal(live, current):
@@ -287,6 +315,7 @@ def verify_live_range(
         item=item,
         adapter=adapter,
         timeout=timeout,
+        deadline=deadline,
     )
     if not ok:
         raise retry_exc(f"{reason} before execution")
@@ -351,31 +380,75 @@ def ledger_revision(store):
     return store.revision(paths)
 
 
-def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None):
-    """Verify under a brief .reviews.lock that ledger evidence has not changed; re-evaluate if it has."""
-    expected_rev = vars(a).get("_landing_evidence_revision")
-    revalidate = vars(a).get("_revalidate_ledger_decision")
-    if expected_rev is None or revalidate is None:
+def recheck_ledger_before_execution(core, a, ledger_path, *, deadline=None, on_stable=None):
+    """Verify under a brief .reviews.lock that ledger evidence has not changed; loop on concurrent writes."""
+    if vars(a).get("_landing_evidence_revision") is None or vars(a).get("_revalidate_ledger_decision") is None:
+        if on_stable is not None:
+            on_stable()
         return None
     store = core._ledger.backend(ledger_path)
     lock_path = os.path.realpath(ledger_path) + ".reviews.lock"
-    with bounded_file_lock(core, lock_path, deadline=deadline):
-        current_rev = ledger_revision(store)
-        if current_rev == expected_rev:
-            return None
-        snap_mod = core._sibling_module("orch_ledger_snapshot")
-        snap_mod.invalidate_active(ledger_path)
-        core._sibling_module("orch_review_cap").refresh_locked_scope(core)
-        router = core._sibling_module("orch_identity_shadow_router")
-        if state := router._active_state(core):
-            state.context.pop("shadow_rows", None)
-            if change := core._refs.current_change():
-                change.source_requests.clear()
-            router.configure_context(core, force_refresh=True)
-        if snap := snap_mod.active_for(ledger_path):
-            snap.ensure_loaded(store)
-        a._landing_evidence_revision = current_rev
-    return revalidate()
+    for _ in range(8):
+        with bounded_file_lock(core, lock_path, deadline=deadline):
+            current_rev = ledger_revision(store)
+            if current_rev == vars(a).get("_landing_evidence_revision"):
+                if on_stable is not None:
+                    on_stable()
+                return None
+            snap_mod = core._sibling_module("orch_ledger_snapshot")
+            snap_mod.invalidate_active(ledger_path)
+            core._sibling_module("orch_review_cap").refresh_locked_scope(core)
+            router = core._sibling_module("orch_identity_shadow_router")
+            if state := router._active_state(core):
+                state.context.pop("shadow_rows", None)
+                if change := core._refs.current_change():
+                    change.source_requests.clear()
+                router.configure_context(core, force_refresh=True)
+            if snap := snap_mod.active_for(ledger_path):
+                snap.ensure_loaded(store)
+            a._landing_evidence_revision = current_rev
+        hold_rc = a._revalidate_ledger_decision()
+        if hold_rc:
+            return hold_rc
+    core._action("hold landing; review ledger changed continuously during verification; rerun land-check")
+    return 3
+
+
+def append_merge_chain_checked(core, a, policy, gate, decision, evidence):
+    """Append merge-review-chain only while .reviews.lock confirms revision stability."""
+    store = core._ledger.backend(policy.ledger_path)
+    lock_path = os.path.realpath(policy.ledger_path) + ".reviews.lock"
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    appended_chain = [evidence.chain]
+
+    def do_append():
+        state = vars(a).get("_revalidated_chain_state")
+        chain = state[0] if state is not None else evidence.chain
+        head = state[1] if state is not None else evidence.head
+        attempt = state[2] if state is not None else decision.attempt
+        appended_chain[0] = chain
+        if not chain:
+            return
+        entry = {"event": "merge-review-chain", "repo": policy.repo, "ref": policy.ref, "head": head, **chain}
+        if "review_run" in entry and attempt:
+            entry["review_run"] = attempt
+        core._append_ledger(policy.ledger_path, {**entry, "ts": policy.now.isoformat(timespec="seconds")}, tuple(entry))
+        a._landing_evidence_revision = ledger_revision(store)
+
+    try:
+        if vars(a).get("_landing_evidence_revision") is None:
+            with core._file_lock(lock_path):
+                do_append()
+        elif hold_rc := recheck_ledger_before_execution(
+            core, a, policy.ledger_path, deadline=vars(a).get("_wait_checks_deadline"), on_stable=do_append,
+        ):
+            return hold_rc
+    except (OSError, UnicodeError, ValueError):
+        return gate.hold("merge-chain-ledger", f"hold landing; restore write access to {policy.ledger_path}, "
+                         "then rerun land-check with the same range")
+    for sha in (appended_chain[0] or {}).get("merges", ()):
+        gate.defer_reminder(lambda _, sha=sha: f"chained merge {sha}")
+    return None
 
 
 def merge_queue_checks_regime(policy):
@@ -463,23 +536,66 @@ def execute_queue_or_merge(
         if use_queue:
             queue_receipt = core._sibling_module("orch_landing_queue_receipt")
             print("status: " + status_command)
-            if a.adapter == "github":
-                queue_receipt.queue_with_github(
-                    core, a, live, live, decision, adapter_attestation, inputs["land"],
+
+            def before_mutate():
+                if hold_rc := recheck_ledger_before_execution(core, a, ledger_path):
+                    raise LedgerRecheckHold(hold_rc)
+
+            try:
+                if a.adapter == "github":
+                    queue_receipt.queue_with_github(
+                        core, a, live, live, decision, adapter_attestation, inputs["land"],
+                        regime=regime, merged_result_check=merged_check, reviewed_base=a.base,
+                        repo_dir=repo_dir, expected_policy_blob=policy_blob, before_mutate=before_mutate,
+                    )
+                    return "queued; run the status command above" + suffix
+                return queue_receipt.queue_with_executable(
+                    core, a, current, live, raw_saved, decision, adapter_attestation,
                     regime=regime, merged_result_check=merged_check, reviewed_base=a.base,
-                    repo_dir=repo_dir, expected_policy_blob=policy_blob,
-                )
-                return "queued; run the status command above" + suffix
-            return queue_receipt.queue_with_executable(
-                core, a, current, live, raw_saved, decision, adapter_attestation,
-                regime=regime, merged_result_check=merged_check, reviewed_base=a.base,
-                repo_dir=repo_dir, expected_policy_blob=policy_blob,
-            ) + suffix
+                    repo_dir=repo_dir, expected_policy_blob=policy_blob, before_mutate=before_mutate,
+                ) + suffix
+            except LedgerRecheckHold as hold:
+                return ("recheck-hold", hold.rc)
         core._landing_preflight._landing_forge_call(core, a, operation, live, attestation=adapter_attestation)
         final_action = ("queued" if operation == "queue" else "merged") + suffix
         if operation == "merge":
             final_action += core._sibling_module("orch_worktrees").landing_advice(core, a, current["head"])
         return final_action
+
+
+def run_executable_adapter(core, a, operation, request, current, *, recover_queue=False, pending_checks=(),
+                           timeout=None, deadline=None):
+    """Run an executable forge adapter with absolute deadline enforcement and rejection classification."""
+    eff_timeout = timeout
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            if operation in ("queue", "merge"):
+                module = core._sibling_module("orch_landing")
+                raise module.PendingRequiredChecks(current["head"], list(pending_checks) or ["required checks"])
+            raise ValueError(f"forge adapter {operation} timed out")
+        eff_timeout = min(left, timeout) if timeout is not None else left
+    try:
+        result = subprocess.run(
+            [os.path.abspath(os.path.expanduser(a.adapter))], input=json.dumps(request),
+            capture_output=True, encoding="utf-8", check=True, timeout=eff_timeout,
+        )
+        return json.loads(result.stdout) if operation in ("read", "status") else None
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if operation in ("queue", "merge"):
+            module = core._sibling_module("orch_landing")
+            if operation == "queue" and module.is_pending_checks_rejection(exc, known_pending=pending_checks):
+                raise module.PendingRequiredChecks(
+                    current["head"], list(pending_checks) or ["required checks"],
+                ) from None
+            error = module.LandingRetry
+            if (recover_queue or isinstance(exc, subprocess.TimeoutExpired)) and not module.adapter_queue_rejected(exc):
+                error = module.QueueOutcomeUnknown
+            detail = module._command_error(exc, "adapter", redact=core._ledger.redact_secret_values)
+            raise error(f"forge adapter {operation} failed: {detail}") from None
+        if isinstance(exc, subprocess.TimeoutExpired):
+            raise ValueError(f"forge adapter {operation} timed out") from None
+        raise ValueError(f"check the forge adapter's {operation} operation before retrying") from None
 
 
 def check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved, fresh_receipt):

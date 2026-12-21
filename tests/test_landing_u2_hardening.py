@@ -1,5 +1,6 @@
 """Regression tests for U2 r1 review blockers (B1-B7)."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -500,6 +501,219 @@ elif req["operation"] == "status":
             self.env = prev_env
         self.assertIn("held:", out)
         self.assertLess(elapsed, 1.5, f"lock wait exceeded --wait-checks budget: {elapsed:.2f}s")
+
+    def test_r2_1_finding_during_github_blob_query_holds_one_call_and_receipt(self):
+        self.install_github_double()
+        existing_review = next(
+            row for row in map(json.loads, self.ledger.read_text().splitlines())
+            if row.get("event") == "review-round"
+        )
+        finding_row = {
+            **existing_review,
+            "run_id": "later-blob-finding",
+            "result": "findings",
+            "finding_classes": {"other": 1},
+        }
+        finding_row.pop("idempotency_key", None)
+        ledger_backup = self.ledger.read_bytes()
+
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            blob_query_append_ledger={"path": str(self.ledger), "row": finding_row},
+        )
+        out_once = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("held:", out_once)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+        self.ledger.write_bytes(ledger_backup)
+        self.github_calls.unlink(missing_ok=True)
+        self.set_forge(pr_base=self.base, queue={"id": "Q"}, status=_status_payload(self.head))
+        self.github_gate("--write-receipt", str(self.receipt))
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            blob_query_append_ledger={"path": str(self.ledger), "row": finding_row},
+        )
+        out_receipt = self.github_gate("--receipt", str(self.receipt), "--operation", "merge", rc=3)
+        self.assertIn("hold landing", out_receipt)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+    def test_r2_1_recheck_loops_when_writer_appends_during_revalidation(self):
+        landing_base = orch._sibling_module("orch_landing_base")
+        store = orch._ledger.backend(str(self.ledger))
+        initial_rev = landing_base.ledger_revision(store)
+        with self.ledger.open("a") as fh:
+            fh.write(json.dumps({"event": "note", "seq": 1}) + "\n")
+        calls = []
+
+        def revalidate():
+            calls.append(len(calls) + 1)
+            if len(calls) == 1:
+                with self.ledger.open("a") as fh:
+                    fh.write(json.dumps({"event": "note", "seq": 2}) + "\n")
+                return None
+            return 3
+
+        ns = argparse.Namespace(
+            _landing_evidence_revision=initial_rev,
+            _revalidate_ledger_decision=revalidate,
+        )
+        rc = landing_base.recheck_ledger_before_execution(orch, ns, str(self.ledger))
+        self.assertEqual(rc, 3)
+        self.assertEqual(calls, [1, 2])
+
+        appended = []
+        calls2 = []
+        rev2 = landing_base.ledger_revision(store)
+        with self.ledger.open("a") as fh:
+            fh.write(json.dumps({"event": "note", "seq": 3}) + "\n")
+
+        def revalidate2():
+            calls2.append(len(calls2) + 1)
+            if len(calls2) == 1:
+                with self.ledger.open("a") as fh:
+                    fh.write(json.dumps({"event": "note", "seq": 4}) + "\n")
+                return None
+            return None
+
+        ns2 = argparse.Namespace(
+            _landing_evidence_revision=rev2,
+            _revalidate_ledger_decision=revalidate2,
+        )
+        rc2 = landing_base.recheck_ledger_before_execution(
+            orch, ns2, str(self.ledger), on_stable=lambda: appended.append(landing_base.ledger_revision(store)),
+        )
+        self.assertIsNone(rc2)
+        self.assertEqual(calls2, [1, 2])
+        self.assertEqual(appended, [landing_base.ledger_revision(store)])
+
+    def test_r2_2_incomplete_graphql_responses_fail_closed(self):
+        landing_base = orch._sibling_module("orch_landing_base")
+        for bad_blob in ({"oid": "a" * 40}, {"__typename": "Tree", "oid": "a" * 40}):
+            with self.subTest(bad_blob=bad_blob):
+                complete, digest = landing_base.policy_blob_oid_from_graphql(
+                    {"orchestrationBlob": bad_blob, "agentsBlob": None}
+                )
+                self.assertTrue(complete)
+                self.assertIsNone(digest)
+
+        self.install_github_double()
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            omit_closing_page_info=True,
+        )
+        out_page = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("held:", out_page)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            policy_blobs_override={"orchestrationBlob": {"oid": "a" * 40}, "agentsBlob": None},
+        )
+        out_typename = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("held:", out_typename)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+        self.set_base_policy(self.base_policy() + '- Merged-result check: ["true"]\n')
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            omit_base_ref=True,
+        )
+        out_non_verify = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("held:", out_non_verify)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 0)
+
+    def test_r2_3_lost_502_with_lagging_not_admitted_never_duplicates_enqueue(self):
+        self._enable_status()
+        lag_lost = self.root / "lag-lost-adapter"
+        lag_lost.write_text(f"#!{sys.executable}\n" + """
+import json, sys
+from pathlib import Path
+req = json.load(sys.stdin)
+state = json.loads(Path("forge.json").read_text())
+if req["operation"] == "read":
+    print(json.dumps(state))
+elif req["operation"] == "status":
+    print(json.dumps({"status": "not admitted"}))
+elif req["operation"] == "queue":
+    with Path("lag-lost-queues.txt").open("a") as fh:
+        fh.write("attempt\\n")
+    print("HTTP/1.1 502 Bad Gateway", file=sys.stderr)
+    sys.exit(1)
+""")
+        lag_lost.chmod(0o700)
+        self.set_forge(merge_queue=True)
+        args = (
+            "land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+            "--adapter", str(lag_lost), "--target", self.ref, "--operation", "merge",
+        )
+        self.cli(*args, rc=3)
+        out2 = self.cli(*args, rc=3)
+        self.assertIn("queue outcome unknown", out2)
+        self.assertEqual(len((self.root / "lag-lost-queues.txt").read_text().splitlines()), 1)
+
+        self.install_github_double()
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            lost_response="not admitted",
+        )
+        self.github_gate("--operation", "merge", rc=3)
+        out_gh2 = self.github_gate("--operation", "merge", rc=3)
+        self.assertIn("queue outcome unknown", out_gh2)
+        self.assertEqual(self.github_calls.read_text().count("enqueuePullRequest("), 1)
+
+    def test_r2_4_is_pending_checks_rejection_cross_channel_negatives(self):
+        landing = orch._sibling_module("orch_landing")
+        negatives = (
+            ValueError("HTTP 403 Required status check CI pending"),
+            ValueError("optional status check is pending"),
+            subprocess.CalledProcessError(
+                1, "gh",
+                json.dumps({"data": {"enqueuePullRequest": {"id": "E"}},
+                            "errors": [{"message": "Required status check is pending"}]}),
+                "HTTP 422 Required status check is pending",
+            ),
+        )
+        for exc in negatives:
+            with self.subTest(negative=repr(exc)):
+                self.assertFalse(landing.is_pending_checks_rejection(exc, known_pending=("CI",)))
+
+    def test_r2_5_global_deadline_bounds_github_blob_query_and_mutation(self):
+        self.install_github_double()
+        self.set_forge(
+            pr_base=self.base,
+            queue={"id": "Q"},
+            status=_status_payload(self.head),
+            blob_query_delay=0.28,
+            enqueue_delay=0.32,
+        )
+        prev_env = self.env
+        self.env = {
+            **prev_env,
+            "AO_WAIT_CHECKS_BASE_SECONDS": "0.10",
+            "AO_WAIT_CHECKS_MAX_SECONDS": "0.10",
+            "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.45",
+        }
+        try:
+            t0 = time.monotonic()
+            out = self.github_gate("--operation", "merge", "--wait-checks", rc=3)
+            elapsed = time.monotonic() - t0
+        finally:
+            self.env = prev_env
+        self.assertIn("held:", out)
+        self.assertNotIn("queued", out.splitlines()[-1])
+        self.assertLess(elapsed, 0.9, f"global --wait-checks budget exceeded: {elapsed:.2f}s")
 
 
 if __name__ == "__main__":

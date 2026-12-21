@@ -86,7 +86,7 @@ Add `--land --adapter ADAPTER` to an independent `review-round` call (with `--ta
 
 Exit `0` is reserved strictly for confirmed `queued` or `merged`. Otherwise the terminal line reports `waiting_checks: …; action: …` when required checks are pending (exit `3`) or `held:<reason>: …; action: …` for findings or gate holds (exit `3`). Non-blocking clean follow-ups print as an advisory line while the full landing gate runs.
 
-*Done when*: the round is recorded and either confirmed `queued`/`merged` (exit `0`), parked in `waiting_checks`, or held with its exact next `action:` command.
+*Done when*: missing `--adapter` holds before recording (`held:adapter-required`), or the round is recorded and confirmed `queued`/`merged` (exit `0`), parked in `waiting_checks`, or held with its exact next `action:` command.
 
 ## Review-chain planner
 

@@ -226,7 +226,8 @@ def resolve_review_base(core, root, head, *, supplied=None, target_tip=None, dis
 
 
 def _landing_forge_call(core, a, operation, current=None, *, attestation=None, recover_queue=False,
-                        verify_base=None, merge_queue_checks=None, pending_checks=(), timeout=None):
+                        verify_base=None, merge_queue_checks=None, pending_checks=(),
+                        timeout=None, deadline=None, before_mutate=None):
     request = {"operation": operation, "target": a.target}
     if attestation is not None:
         request["attestation"] = attestation
@@ -255,30 +256,14 @@ def _landing_forge_call(core, a, operation, current=None, *, attestation=None, r
             request["admitted"] = current["decision"] == "queued"
             request["enqueued_at"] = current.get("enqueued_at")
         current = module.github_landing(
-            request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD, verify_base=verify_base, timeout=timeout,
+            request, a.merge_method or DEFAULT_GITHUB_MERGE_METHOD, verify_base=verify_base,
+            timeout=timeout, deadline=deadline, before_mutate=before_mutate,
         )
     else:
-        try:
-            result = subprocess.run(
-                [os.path.abspath(os.path.expanduser(a.adapter))], input=json.dumps(request),
-                capture_output=True, encoding="utf-8", check=True, timeout=timeout,
-            )
-            current = json.loads(result.stdout) if operation in ("read", "status") else None
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            if operation in ("queue", "merge"):
-                module = core._sibling_module("orch_landing")
-                if operation == "queue" and module.is_pending_checks_rejection(exc, known_pending=pending_checks):
-                    raise module.PendingRequiredChecks(
-                        current["head"], list(pending_checks) or ["required checks"],
-                    ) from None
-                error = module.LandingRetry
-                if (recover_queue or isinstance(exc, subprocess.TimeoutExpired)) and not module.adapter_queue_rejected(exc):
-                    error = module.QueueOutcomeUnknown
-                detail = module._command_error(exc, "adapter", redact=core._ledger.redact_secret_values)
-                raise error(f"forge adapter {operation} failed: {detail}") from None
-            if isinstance(exc, subprocess.TimeoutExpired):
-                raise ValueError(f"forge adapter {operation} timed out") from None
-            raise ValueError(f"check the forge adapter's {operation} operation before retrying") from None
+        current = core._sibling_module("orch_landing_base").run_executable_adapter(
+            core, a, operation, request, current, recover_queue=recover_queue,
+            pending_checks=pending_checks, timeout=timeout, deadline=deadline,
+        )
     if operation != "read":
         return current
     if attestation is not None:
@@ -319,6 +304,7 @@ def _one_call(a):
 
 
 def _read_landing_range(core, a, repo_dir, one_call):
+    deadline = vars(a).get("_wait_checks_deadline")
     if one_call:
         once = core._sibling_module("orch_landing_once")
         target = core.ForgeItem.parse(a.target)
@@ -326,14 +312,14 @@ def _read_landing_range(core, a, repo_dir, one_call):
             raise ValueError("pass a canonical --target HOST/REPO-PATH#ITEM")
         _landing_checkout(core, repo_dir, target.repo)
         if a.adapter == "github":
-            live_head, live_branch, a._linked_issues = once._github_landing_state(core, a)
+            live_head, live_branch, a._linked_issues = once._github_landing_state(core, a, deadline=deadline)
     try:
-        current: ForgeRange = _landing_forge_call(core, a, "read")
+        current: ForgeRange = _landing_forge_call(core, a, "read", deadline=deadline)
     except ValueError as exc:
         retry = _landing_retry(core, a, exc)
         if one_call and a.adapter == "github":
             a._landing_recovery = retry
-            once._github_landing_state(core, a)
+            once._github_landing_state(core, a, deadline=deadline)
         elif retry:
             raise ValueError(f"{exc}; retry with {retry}") from None
         raise
@@ -347,7 +333,7 @@ def _read_landing_range(core, a, repo_dir, one_call):
                 raise ValueError("PR head or target changed while reading the live range")
             current["linked_issues"] = list(a._linked_issues)
         else:
-            once._adapter_admission(core, a, current)
+            once._adapter_admission(core, a, current, deadline=deadline)
             a._linked_issues = tuple(current.get("linked_issues", ()))
         key = core._sibling_module("orch_forge").landing_ref_key(core, item.ref, issues=a._linked_issues)
         if key(a.ref) != key(item.ref):
@@ -355,7 +341,7 @@ def _read_landing_range(core, a, repo_dir, one_call):
     else:
         if a.adapter == "github" and not a.forge_state:
             current["linked_issues"] = list(core._sibling_module("orch_landing").github_closing_issues(
-                item.ref, expected_head=current["head"], expected_base_ref=current["base_ref"],
+                item.ref, expected_head=current["head"], expected_base_ref=current["base_ref"], deadline=deadline,
             ))
         if a.ref != item.ref:
             pf = core._sibling_module("orch_gate_identity_preflight")
@@ -414,7 +400,8 @@ def _prepare_landing(core, a, repo_dir):
                        base_ref=current["base_ref"], head=current["head"], ref=item.ref, risk=a.risk)
     landing_base = core._sibling_module("orch_landing_base")
     a._auto_fetched_commits = landing_base.ensure_commits_local(
-        core, repo_dir, item, (current["base"], current["head"]), pr_head=current["head"], adapter=a.adapter,
+        core, repo_dir, item, (current["base"], current["head"]), pr_head=current["head"],
+        adapter=a.adapter, deadline=vars(a).get("_wait_checks_deadline"),
     )
     if saved is not None:
         landing_base.check_preflight_receipt(core, a, repo_dir, item, current, coordinates, saved, _fresh_receipt(core, a))
@@ -759,7 +746,9 @@ def _detected_queue(core, a, preflight):
     cache = getattr(preflight.replay, "_branch_queues", {})
     key = (preflight.item.repo, branch)
     if key not in cache:
-        cache[key] = core._sibling_module("orch_landing").github_queue(preflight.item, branch)
+        cache[key] = core._sibling_module("orch_landing").github_queue(
+            preflight.item, branch, deadline=vars(a).get("_wait_checks_deadline"),
+        )
         preflight.replay._branch_queues = cache
         if cache[key] is None:
             if _one_call(a):

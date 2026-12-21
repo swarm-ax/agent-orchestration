@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from functools import partial
 import io
 import os
+import time
 from typing import NamedTuple, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -82,6 +83,8 @@ def _check_landing(core, a):
     ap = core._opt_str(a, "assets") or core.def_assets()
     ledger_path = core._opt_str(a, "ledger") or core.def_ledger(ap)
     snapshot_mod = core._sibling_module("orch_ledger_snapshot")
+    if core._opt_bool(a, "wait_checks") and core._landing_preflight._one_call(a) and vars(a).get("_wait_checks_deadline") is None:
+        a._wait_checks_deadline = time.monotonic() + core._sibling_module("orch_landing_base").wait_checks_config()[2]
     with snapshot_mod.ledger_snapshot(ledger_path) as snap:
         preflight = _landing_inputs(core, a)
         if isinstance(preflight, int):
@@ -97,10 +100,11 @@ def _check_landing(core, a):
             rc = _checked_reviews(core, a, preflight, policy)
             a._last_hold_reason = preflight.gate.last_reason
             return rc
+        landing_base = core._sibling_module("orch_landing_base")
         try:
             path = os.path.realpath(policy.ledger_path)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with core._file_lock(path + ".reviews.lock"):
+            with landing_base.bounded_file_lock(core, path + ".reviews.lock", deadline=vars(a).get("_wait_checks_deadline")):
                 store = core._ledger.backend(policy.ledger_path)
                 refreshed = core._sibling_module("orch_review_cap").refresh_locked_scope(core)
                 if refreshed or snap.refresh_if_changed(store):
@@ -109,7 +113,10 @@ def _check_landing(core, a):
                         a._last_hold_reason = "review-identity"
                         return core._sibling_module("orch_projection_reporting").stop(core, hold)
                 snap.ensure_loaded(store)
-                a._landing_evidence_revision = core._sibling_module("orch_landing_base").ledger_revision(store)
+                a._landing_evidence_revision = landing_base.ledger_revision(store)
+        except TimeoutError:
+            a._last_hold_reason = "checks-pending"
+            return preflight.gate.hold("checks-pending", "hold landing; wait-checks budget expired")
         except OSError:
             a._last_hold_reason = "review-ledger"
             return preflight.gate.hold("review-ledger", "hold landing; restore access to the review ledger")
@@ -177,6 +184,8 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
         if (result := _check_landing_target(core, a, preflight, policy, evidence.head, cap_recovery, cap_final)) is not None:
             return result
         if vars(a).get("_revalidate_only"):
+            run = ((qualifying or {}).get("review") or {}).get("run_id")
+            a._revalidated_chain_state = (evidence.chain, evidence.head, run)
             return 0
         projection = core._sibling_module("orch_gate_projection")
         run = ((qualifying or {}).get("review") or {}).get("run_id")
@@ -185,35 +194,10 @@ def _approved_landing(core, a, preflight, policy, evidence, approval, cap_recove
         if not decision.permission or decision.typed_next_action != projection.Action.LAND:
             return gate.hold("review", "hold landing; rerun land-check --plan")
         if evidence.chain:
-            entry = {"event": "merge-review-chain", "repo": policy.repo, "ref": policy.ref,
-                     "head": evidence.head, **evidence.chain}
-            if "review_run" in entry and decision.attempt:
-                entry["review_run"] = decision.attempt
-            try:
-                lock_path = os.path.realpath(policy.ledger_path) + ".reviews.lock"
-                os.makedirs(os.path.dirname(lock_path), exist_ok=True)
-                landing_base = core._sibling_module("orch_landing_base")
-                store = core._ledger.backend(policy.ledger_path)
-                recheck_needed = False
-                with core._file_lock(lock_path):
-                    if vars(a).get("_landing_evidence_revision") is not None and landing_base.ledger_revision(store) != a._landing_evidence_revision:
-                        recheck_needed = True
-                    else:
-                        core._append_ledger(policy.ledger_path, {**entry, "ts": policy.now.isoformat(timespec="seconds")},
-                                            tuple(entry))
-                        a._landing_evidence_revision = landing_base.ledger_revision(store)
-                if recheck_needed:
-                    if hold_rc := landing_base.recheck_ledger_before_execution(core, a, policy.ledger_path):
-                        return hold_rc
-                    with core._file_lock(lock_path):
-                        core._append_ledger(policy.ledger_path, {**entry, "ts": policy.now.isoformat(timespec="seconds")},
-                                            tuple(entry))
-                        a._landing_evidence_revision = landing_base.ledger_revision(store)
-            except (OSError, UnicodeError, ValueError):
-                return gate.hold("merge-chain-ledger", f"hold landing; restore write access to {policy.ledger_path}, "
-                                 "then rerun land-check with the same range")
-            for sha in evidence.chain["merges"]:
-                gate.defer_reminder(lambda _, sha=sha: f"chained merge {sha}")
+            if hold_rc := core._sibling_module("orch_landing_base").append_merge_chain_checked(
+                core, a, policy, gate, decision, evidence,
+            ):
+                return hold_rc
         gate_for_landing = core._sibling_module("orch_landing_report").LandingReport(gate, core, a, policy, decision)
         if prepared is None:
             a._manual_land = policy.target_policy.get("Land")

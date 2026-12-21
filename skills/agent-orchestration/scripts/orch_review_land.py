@@ -14,10 +14,8 @@ def validate_land_args(core, a):
         core._action("--land requires an independent review round; remove --land or record the review round first")
         return 1
     if not core._opt_str(a, "adapter"):
-        cmd = ["orch.py", "review-round", "--ref", a.ref, "--land", "--adapter", "ADAPTER"]
-        if core._opt_str(a, "target"):
-            cmd.extend(["--target", a.target])
-        print(f"held:adapter-required: --land requires --adapter ADAPTER; action: {core.shlex.join(cmd)}")
+        print("held:adapter-required: --land requires --adapter ADAPTER; "
+              "action: rerun the original review-round command with --adapter ADAPTER (or omit --land to record only)")
         return 3
     return None
 

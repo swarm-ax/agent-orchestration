@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 from urllib.parse import quote
 
 args = sys.argv[1:]
@@ -59,6 +60,8 @@ elif args == ["repos/team/example/git/ref/" + quote("heads/" + state["base_ref"]
 elif args[0] == "graphql":
     if "enqueuePullRequest" in args[2]:
         assert "id=PR_7" in args and "head=" + state["head"] in args
+        if state.get("enqueue_delay"):
+            time.sleep(float(state["enqueue_delay"]))
         if state.get("rejected"):
             print("gh: Queue temporarily locked\\nTry again", file=sys.stderr)
             sys.exit(1)
@@ -106,6 +109,14 @@ elif args[0] == "graphql":
             ][-1:]}
         repo_data = dict(pullRequest=status)
         if "orchestrationBlob" in args[2]:
+            if state.get("blob_query_delay"):
+                time.sleep(float(state["blob_query_delay"]))
+            if inject := state.pop("blob_query_append_ledger", None):
+                path.write_text(json.dumps(state))
+                with Path(inject["path"]).open("a") as fh:
+                    fh.write(json.dumps(inject["row"]) + "\\n")
+            if state.get("omit_closing_page_info"):
+                status["closingIssuesReferences"] = {"nodes": status["closingIssuesReferences"].get("nodes", [])}
             base_oid = state.get("graphql_base_override", state["base"])
             if not state.get("omit_base_ref"):
                 repo_data["baseRef"] = {"target": {"oid": base_oid}}

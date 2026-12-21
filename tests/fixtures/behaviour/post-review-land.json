@@ -9,7 +9,7 @@
     "risk": "high"
   },
   "passages": [
-    ["references/review.md", "Add `--land --adapter ADAPTER` to an independent `review-round` call", "f88b7d3a79166a640600e02cdd4c548b7d9fc84a7f4eee2ab1e49d43f096b1d8"],
+    ["references/review.md", "Add `--land --adapter ADAPTER` to an independent `review-round` call", "58e97251a049688c2a36c6dae79bc25a5395d88c28c492a7d92b2034f45431ef"],
     ["references/repo-policy.md", "committed regular-file policy", "d29d606dbb6d6daddda26fd0a5617cbdfb0da6266b7819f66dfeceff4fe530de"]
   ],
   "replay": [

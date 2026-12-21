@@ -35,7 +35,7 @@ def save_queued_receipt(core, a, decision, enqueued_at=None):
 
 def queue_with_github(core, a, current, live, decision, attestation, land, *,
                       regime="auto", merged_result_check=None, reviewed_base=None,
-                      repo_dir=None, expected_policy_blob=None):
+                      repo_dir=None, expected_policy_blob=None, before_mutate=None):
     core._sibling_module("orch_identity_shadow_router").observe_landing_execution(
         core, a, reader="queue_receipt", current=current, recheck_live=live, active_allow=True,
     )
@@ -59,6 +59,7 @@ def queue_with_github(core, a, current, live, decision, attestation, land, *,
         enqueued_at = core._landing_forge_call(
             a, "queue", live, attestation=attestation,
             verify_base=verify_base, merge_queue_checks=regime, pending_checks=pending,
+            before_mutate=before_mutate,
         )
     except module.UnknownRequiredChecks:
         core._landing_preflight.manual_queue(core, a.ref, current["head"], {"Land": land})
@@ -99,7 +100,7 @@ def _recover_queue_status(core, a, current, confirmation):
 
 def queue_with_executable(core, a, current, live, saved, decision, attestation, *,
                           regime="auto", merged_result_check=None, reviewed_base=None,
-                          repo_dir=None, expected_policy_blob=None):
+                          repo_dir=None, expected_policy_blob=None, before_mutate=None):
     module = core._sibling_module("orch_landing")
     landing_base = core._sibling_module("orch_landing_base")
     receipt = os.path.realpath(os.path.expanduser(a.receipt))
@@ -138,6 +139,8 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation, 
         )
         core._sibling_module("orch_identity_admission").validate_effect(core, live=live)
         pending = module.check_adapter_pending(live, regime=regime)
+        if before_mutate is not None:
+            before_mutate()
         # Record the attempt before calling an adapter that can write and then lose its response.
         core._atomic_text(attempt, "queue\n", mode=0o600, transient=True)
         try:
