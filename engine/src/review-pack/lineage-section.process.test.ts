@@ -503,6 +503,14 @@ void test("review-pack lineage opens the real --state-db path only when it is a 
     linkedIssues: ["617"],
   });
   other.close();
+  // A file is not a directory, so `db-link.sqlite/..` and `state.sqlite/` fail as stat does.
+  symlinkSync(join(root, "other", "state.sqlite"), join(root, "db-link.sqlite"));
+  const notDirectory = [
+    "../db-link.sqlite/../state.sqlite",
+    `${root}/db-link.sqlite/../state.sqlite`,
+    "../state.sqlite/",
+    `${stateDb}/`,
+  ];
   const flags = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "8"];
   const lineage = (path: string, ...extra: string[]) => {
     const result = pack(cwd, {}, ...flags, ...extra, "--state-db", path, "--sieve-only", "--json");
@@ -519,7 +527,12 @@ void test("review-pack lineage opens the real --state-db path only when it is a 
   }
   // SQLite would treat `file:` URIs and `:memory:` specially; here they are plain relative paths.
   const missing = [`file:${fifo}`, `FILE:${fifo}`, `file:${stateDb}`, ":memory:", "missing.sqlite"];
-  for (const path of [...missing, "../missing/../state.sqlite", "../loop.sqlite"]) {
+  for (const path of [
+    ...missing,
+    ...notDirectory,
+    "../missing/../state.sqlite",
+    "../loop.sqlite",
+  ]) {
     const section = lineage(path);
     assert.equal(section.status, "unavailable", path);
     assert.match(section.reason ?? "", pythonRegex(String.raw`^state store unreadable`), path);
