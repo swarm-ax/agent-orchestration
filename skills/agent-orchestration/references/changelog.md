@@ -1,5 +1,19 @@
 # Orchestrator changelog
 
+## 0.134.0
+
+- Gate `dual-engine-smell` behind opt-in `parityPairs` (default `[]`), exclude standard lockfiles/generated files and optional `generatedGlobs` from sieve heuristics, support `#`/`--`/`//`/`/* */` comment stripping without breaking Rust lifetimes, and allow custom `concurrencyLayers` keywords in `engine/src/review-pack/sieve.ts`.
+- Emit `post_land_ci_delta` (transitioning to `final_pending`) when `state === "landed_review" && ciHygieneOnly`, and parameterize surgical and divergence thresholds on `ConvergenceInput`.
+- Add threshold overrides and `allFiles` fallback to `engine/src/state-store/lineage.ts`, plus pure `computeDepsFingerprint` and `suggestSplitGroups` helpers in `engine/src/state-store/lineage-pack.ts`. Part of #1329.
+- Request structured `ITEMS: <id>:<class>:<real|ci|contrived>` lines for non-clean reviewer verdicts and sharpen `REVIEW VERIFICATION:` to trust exact-SHA green CI when `rerun` is `false` in `engine/src/brief.ts`, and update `skills/agent-orchestration/references/review.md` to reflect existing `ITEMS:` parsing and `--adjudicate` support (Part of #1329).
+- Extend Pre-Review Sieve v2 (`engine/src/review-pack/sieve.ts`) with optional mechanical failure blocker fields (`ciFailures`, `lintFailures`, `workflowFailures`) and pure heuristic warnings (`size-budget`, `dual-engine-smell`, `multi-layer-concurrency-smell`).
+- Add pure `scriptc`-compatible convergent review budget state machine (`engine/src/review-budget/convergence.ts`) with exhaustive transition table, 0-cost hygiene deltas, verified clean `r3` delta handling, 2-round divergence circuit-breaker, and bounded surgical fix slot rules. Part of #1329.
+- Wire `selectPathAntibodies` into `engine/src/brief.ts` via optional `antibodies` and `nowMs` fields on `BriefRequest`, emitting `PATH ANTIBODIES:` in Zone B (right after `PATHS:`) only when matching antibodies exist and registering it in `generatedFields` (Part of #1329).
+- Add state-store v4 schema (`pr_lineage` and `certified_blobs` tables) with atomic `v1/v2/v3 -> v4` migration, deterministic Jaccard + linked-issue PR lineage inference with simplification reset, `v3+` unsplit monolith guard (`lineage-split-required`), and exact blob/deps carry-over certification (Part of #1329).
+- Require contained fix reviews and intermediate reviews retiring pending findings to remain preserved across every merge on every ancestry path to the landing head, validating empty-interval SHAs and verifying non-automatic merge resolutions against fix paths and chained automatic-merge prefixes (#558, #1328).
+- Fail closed on unreviewed or fix-touching non-automatic merges—including `-s ours`, `-X ours`, evil merges, renamed fix paths, octopus merges, and conflict merges that touch files modified by the fix—while keeping fast-forwards, automatic conflict-free two-parent merges, and reviewed conflict merges in unrelated files eligible (#558, #1328).
+- Add multi-repo batched GraphQL observer (`BatchObserver`) with freshness-critical (`land-check` conditional 304 revalidation) vs aged-cache (`board`) modes, W2-23 #17 monotonic transition cursor and `{ requiresResponse: false, requestsWork: false }` informational envelopes, zero-API-call open-PR file overlap detector (`detectPrOverlaps`), additive daemon RPC routes (`daemon.forge.cursor.get`, `daemon.forge.cursor.advance`, `daemon.forge.overlap`), and optional observer-cache read hook in `orch_item_refs.py` (#607, #610).
+
 ## 0.133.0
 
 - Resolve reviewer and implementer models by canonical catalog IDs, explicit aliases, and declared namespaces so mis-familied aliases, underscore variants, and namespace duplicates cannot satisfy independent review.
