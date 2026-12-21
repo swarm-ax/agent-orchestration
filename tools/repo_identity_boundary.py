@@ -41,7 +41,7 @@ _CHECKS = {
         "state.get('target') != ref", "current['repo'].lower() == a.target.split('#')[0]",
         "item.repo != current['repo']", "a.ref != item.ref",
     },
-    "orch_landing_queue_receipt": {"a.target != item.ref", "saved.get('target') != item.ref", "saved.get('repo') != item.repo"},
+    "orch_landing_queue_receipt": {"a.target != item.ref", "saved.get('target') != item.ref", "saved.get('repo') != item.repo", "saved.get('ref') != item.ref"},
     "orch_landing_policy": {"legacy_item['repo'] != repo", "attestation.get('target') != item.ref"},
     "orch_landing": {"ref['ref'] != 'refs/heads/' + branch"},
     "orch_landing_check": {"evidence.get('target') != ref", "row['ref'] != ref", "core._alias_repo(row['repo'], aliases) == repo"},
