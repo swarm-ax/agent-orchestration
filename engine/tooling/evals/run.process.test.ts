@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -88,4 +88,18 @@ await test("records with a wrong field type are rejected instead of graded", asy
       processAgent(script(`console.log(JSON.stringify(${body}))`), 5000)(request),
       action,
     );
+});
+
+await test("an interrupt stops the agent command instead of leaving it running", async () => {
+  const marker = join(mkdtempSync(join(tmpdir(), "evals-marker-")), "pid");
+  const command = script(
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => undefined, 1000)`,
+  );
+  const running = processAgent(command, 20000)(request);
+  while (!existsSync(marker)) await new Promise((resolve) => setTimeout(resolve, 20));
+  process.emit("SIGINT");
+  await assert.rejects(running, action);
+  const pid = Number(readFileSync(marker, "utf8"));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.throws(() => process.kill(pid, 0));
 });
