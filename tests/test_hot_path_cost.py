@@ -212,6 +212,7 @@ class HotPathCost(unittest.TestCase):
                 {**pinned, "event": "review-round", "run_id": "fix", "result": "clean",
                  "items": [], "adjudication_ids": [],
                  "charge_v1": 0, "hygiene_delta": False, "lineage_depth": 0,
+                 "carb_decision": "continue", "carb_state": "ordinary",
                  "version_target": ["main", "a" * 40, "origin"],
                  "version_diff": "nonempty", "budget_key": "range:fixture",
                  "patch_id": "c" * 40 + ":" + "d" * 64, "preserved_from": "a" * 40 + ":" + "b" * 64,
