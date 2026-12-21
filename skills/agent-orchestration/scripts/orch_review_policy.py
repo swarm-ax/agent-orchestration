@@ -9,6 +9,10 @@ _models = module_from_spec(_spec)
 _spec.loader.exec_module(_models)
 review_family = _models.review_family
 
+_rm_spec = spec_from_file_location("orch_review_models", Path(__file__).with_name("orch_review_models.py"))
+_review_models = module_from_spec(_rm_spec)
+_rm_spec.loader.exec_module(_review_models)
+
 DEFAULT_REVIEW_RESULT = "findings"
 REVIEW_RESULTS = ("clean", "findings", "regression", "design-gap")
 REVIEW_BLOCKING_CLASSES = ("regression-vs-base", "security", "data-loss")
@@ -212,6 +216,8 @@ def independent(author, reviewer):
     family, other = review_family(author), review_family(reviewer)
     if not family or not other:
         return False
+    if _review_models.same_model(author, reviewer):
+        return False
     left, right = _identity_keys(author), _identity_keys(reviewer)
     if not left or not right or not left.isdisjoint(right):
         return False
@@ -254,8 +260,8 @@ def disqualified_runs(core, rows, catalog):
         if not isinstance(row.get("implementer"), str) or not isinstance(row.get("model"), str):
             continue
         models = catalog()
-        author = core.resolve_implementer(models, row["implementer"])
-        reviewer = core.resolve_implementer(models, row["model"])
+        author = _review_models.resolve_review_model(models, row["implementer"], accept_norm=True)
+        reviewer = _review_models.resolve_review_model(models, row["model"], accept_norm=True)
         if (not fresh_context_eligible(author, reviewer)
                 or (same_model(author, reviewer) and row["model"] != reviewer["id"])
                 or (review_family(author) == review_family(reviewer) and row.get("relation") != "same-family")):

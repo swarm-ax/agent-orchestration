@@ -565,7 +565,7 @@ def _load_selection(core, a):
                                            "--evidence", selection, preserve=("repo_dir", "implementer", "assets", "catalog", "ledger"))
                 raise ValueError(f"run {dispatch}, then run {retry}")
             a.run_id = bound["worker_run"]
-            a.reviewer = bound.get("effective") or bound["rung"]
+            a.reviewer = core._sibling_module("orch_review_models").bound_reviewer(core, a, ap, bound)
         except (OSError, ValueError) as exc:
             core._action(str(exc))
             return 1
@@ -681,7 +681,7 @@ def _review_round(core, a):
             result, counts, unexecuted = core._sibling_module("orch_review_report").review_result(core, a, items)
             if items:
                 row["items"] = items
-            identity, review_catalog = _review_identity(core, a, ap)
+            identity, review_catalog = _review_identity(core, a, ap, repo_dir, repo, ref)
             row.update(event="review-round", role="reviewer", **identity)
             row.update(core._review_range(a, repo_dir, result, counts))
             if reader.promote(core, a, repo_dir, target, row.get("base"), row.get("head")):

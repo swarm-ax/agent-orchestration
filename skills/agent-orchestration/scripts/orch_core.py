@@ -411,11 +411,19 @@ def _canon_pme(val, catalog, key=False, allow_unknown=False):
     resolve = _catalog_model_resolver(catalog)
     model, _ = resolve(mid, allow_prefixes=False)
     if model:
-        canon_mid = norm(model["id"])
+        aliases = model.get("aliases")
+        declared_alias = (isinstance(aliases, list)
+                          and any(isinstance(alias, str) and mid.lower() == alias.lower() for alias in aliases))
+        if key:
+            canon_mid = norm(model["id"])
+        elif ("/" in mid or ":" in mid) and declared_alias and mid.casefold() != model["id"].casefold():
+            canon_mid = mid
+        else:
+            canon_mid = model["id"]
     elif resolve(mid)[0]:
         canon_mid = mid  # Preserve the vendor route in dispatch and attestation records.
     else:
-        canon_mid = norm(mid)
+        canon_mid = norm(mid) if key else (mid if ("/" in mid or ":" in mid) else norm(mid))
     return f"{norm(prov) if key else prov}:{canon_mid}@{eff}"
 
 

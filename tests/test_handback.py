@@ -520,3 +520,22 @@ class HandbackTests(RetroWorkspace):
         action = self.action(out)
         self.assertIn(f"--ref task --run-id first --effective {self.rung}", action)
         self.assertEqual(len(self.rows()), 2)
+
+    def test_dispatch_check_binds_case_variants_of_tagged_model_ids(self):
+        for sel_mid, obs_mid in (
+            ("vendor/Model:Latest", "vendor/model:latest"),
+            ("custom:Tag", "custom:tag"),
+        ):
+            with self.subTest(sel_mid=sel_mid, obs_mid=obs_mid):
+                self.ledger.unlink(missing_ok=True)
+                rows = [
+                    {"ts": "2026-11-20T20:00:00+00:00", "event": "select", "repo": self.root.name, "ref": "task",
+                     "role": "implementer", "provider": "pool-a", "model": sel_mid, "effort": "high",
+                     "effective": f"pool-a:{sel_mid}@high", "complexity": "standard", "risk": "low"},
+                    {"ts": "2026-11-20T20:05:00+00:00", "event": "dispatch-check", "repo": self.root.name, "ref": "task",
+                     "result": "ok", "run_id": "turn-case", "effective": f"pool-a:{obs_mid}@high"},
+                ]
+                self.ledger.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                _, action = self.handback("STATUS: INCOMPLETE")
+                self.assertTrue(action.startswith("continue (1 of 2)"), action)
+                self.assertEqual(self.rows()[-1]["run_id"], "turn-case")

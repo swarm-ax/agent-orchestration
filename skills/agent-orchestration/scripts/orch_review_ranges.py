@@ -70,10 +70,10 @@ class _RangeDiffScopeNeeded(ValueError):
 
 def _range_diff_author(core, author_for, catalog, base, head):
     author = author_for(base, head)
-    family = core._receipt_family(catalog, author)
+    model = core._sibling_module("orch_review_models").receipt_model(core, catalog, author)
+    family = core.review_family(model) if model else None
     if not family or author.get("role") not in ("implementer", "orchestrator"):
         raise _RangeDiffScopeNeeded(base, head)
-    model = core.resolve_implementer(catalog, author["model"])
     return {**author, "model": model["id"]}, family
 
 

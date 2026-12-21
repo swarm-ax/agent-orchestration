@@ -62,7 +62,7 @@ Use this at `stop-and-redesign` and when a cap review parks the PR. The parked P
 
 ## Review receipts
 
-Record the actual author with `scope --base REF --ref ITEM --author P:M@E --author-role ROLE` and reviewer with `review-round --reviewer P:M@E --implementer MODEL`. Pass discovery to the [landing adapter](repo-policy.md#landing-adapter).
+Record the actual author with `scope --base REF --ref ITEM --author P:M@E --author-role ROLE` and reviewer with `review-round --reviewer P:M@E --implementer MODEL`. Use catalog model IDs for `--reviewer` and `--implementer` (copy `catalog_id=` from the `select` dispatch line when the offer spelling differs). Pass discovery to the [landing adapter](repo-policy.md#landing-adapter).
 
 Classify judgment-based risk with repo policy. Apply the [harness requirement](harness-settings.md#review-requirement) and follow the landing decision.
 
@@ -72,7 +72,7 @@ When `allow_authorized_exception` is enabled, only the owner records an entry in
 
 ## Review attestation
 
-When a review signal is configured, add `--reviewer <P:M@E> --implementer <model> --report <link>` to the round. Remove credentials and query strings from new report links; fragments are allowed. Log both attempts with their verified `--effective` selections. For signals with publication enabled, the reviewer run posts the signal. `Review-attest: orchestrator-with-run-id` allows the orchestrator to relay that run and report if the reviewer cannot post.
+When a review signal is configured, add `--reviewer <P:M@E> --implementer <model> --report <link>` to the round. Remove credentials and query strings from new report links; fragments are allowed. Log both attempts with their verified `--effective` selections. When a vendor route refers to a catalog entry with a different ID, declare the full route in that entry’s `aliases`. For signals with publication enabled, the reviewer run posts the signal. `Review-attest: orchestrator-with-run-id` allows the orchestrator to relay that run and report if the reviewer cannot post.
 
 **Optional cross-family status**. Upgrade every installation before enabling `status:review/cross-family/<PR>` in `preferences.review.signal` or `Review-signal` (default `none`). Keep publication disabled pending #604. The trusted process supplies `statuses` newest first in the attestation. Each entry carries `context`, full commit `head`, `state`, verified `producer` (the posting role), reviewer `run_id` and `description`. Use the literal `<PR>` placeholder. The verifier expands it from the trusted target. Use `v2 review=` followed by the digest from `orch_landing_policy.status_digest` for the review row and its validated correction, if any. Keep the original identity in the row. Refresh older pointers through the trusted process. The pointer grants no landing authority.
 
