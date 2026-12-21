@@ -225,6 +225,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_repo_identity.py' \
             'skills/agent-orchestration/scripts/orch_reset.py' \
             'skills/agent-orchestration/scripts/orch_retro.py' \
+            'skills/agent-orchestration/scripts/orch_retro_clusters.py' \
             'skills/agent-orchestration/scripts/orch_retro_paths.py' \
             'skills/agent-orchestration/scripts/orch_retro_report.py' \
             'skills/agent-orchestration/scripts/orch_retro_reservations.py' \
