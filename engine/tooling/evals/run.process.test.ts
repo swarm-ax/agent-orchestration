@@ -96,7 +96,9 @@ await test("an interrupt stops the agent command instead of leaving it running",
     `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => undefined, 1000)`,
   );
   const running = processAgent(command, 20000)(request);
-  while (!existsSync(marker)) await new Promise((resolve) => setTimeout(resolve, 20));
+  for (let wait = 0; wait < 250 && !existsSync(marker); wait += 1)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(existsSync(marker), "the adapter never started");
   process.emit("SIGINT");
   await assert.rejects(running, action);
   const pid = Number(readFileSync(marker, "utf8"));
@@ -112,4 +114,7 @@ await test("a descendant that keeps stdout open after the adapter exits cannot h
   const answer = await processAgent(command, 20_000)(request);
   assert.deepEqual(answer.calls, []);
   assert.ok(Date.now() - started < 2500);
+  // The adapter finished well inside its limit, so a pipe held open afterwards is not a timeout.
+  const short = await processAgent(command, 500)(request);
+  assert.deepEqual(short.calls, []);
 });

@@ -100,6 +100,8 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
         process.off("SIGINT", interrupt);
         process.off("SIGTERM", interrupt);
       });
+      // The adapter's own time limit ends with its exit; the wait for the pipe below is separate.
+      clearTimeout(timer);
       // A descendant in another session can keep stdout open after the adapter exits: give the
       // pipe a moment to drain, then close it so the trial cannot hang on it.
       let grace: NodeJS.Timeout | undefined;
@@ -111,7 +113,6 @@ export function processAgent(command: string[], timeoutMs: number): Agent {
       ]);
       clearTimeout(grace);
       child.stdout?.destroy();
-      clearTimeout(timer);
       if (state.interrupted)
         throw new Error("action: the run was interrupted and its agent command stopped; rerun it");
       if (state.timedOut)

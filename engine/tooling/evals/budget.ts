@@ -98,10 +98,14 @@ export function reserve(
   path: string,
   trials: number,
   cap: number,
-  now = new Date(),
+  now: Date | (() => Date) = () => new Date(),
   patienceMs = 5000,
 ): number {
-  return locked(path, patienceMs, () => commit(path, trials, cap, now));
+  // The month is read once the lock is held: a reservation that waited across midnight UTC must
+  // count against the new month, not overwrite its counter with the old one.
+  return locked(path, patienceMs, () =>
+    commit(path, trials, cap, typeof now === "function" ? now() : now),
+  );
 }
 
 function commit(path: string, trials: number, cap: number, now: Date): number {

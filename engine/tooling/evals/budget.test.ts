@@ -93,3 +93,13 @@ await test("a held lock makes a reservation wait and then fail with the next act
   assert.equal(reserve(path, 1, 10, new Date("2026-06-15T00:00:00Z"), 100), 1);
   assert.equal(existsSync(`${path}.lock`), false);
 });
+
+await test("the month is read after the lock is held", () => {
+  const path = scratch();
+  let seen = false;
+  reserve(path, 1, 10, () => {
+    seen = existsSync(`${path}.lock`);
+    return new Date("2026-12-05T00:00:00Z");
+  });
+  assert.ok(seen);
+});
