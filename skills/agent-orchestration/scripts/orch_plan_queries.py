@@ -4,6 +4,7 @@ import re
 from collections import deque
 
 _REF_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((https?://[^)\s]+)\)")
+_REF_FULL_MD_LINK_RE = re.compile(r"^\[[^\]]*\]\((https?://[^)\s]+)\)[.,;:]*$")
 _REF_URL_RE = re.compile(r"^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$", re.I)
 _REF_REPO_NUM_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")
 _REF_PR_NUM_RE = re.compile(r"^pr[-#\s]?([0-9]+)$", re.I)
@@ -43,7 +44,9 @@ def validate_item_markers(plan):
 
 
 def normalize_plan_ref(raw):
-    token = raw.strip().rstrip(".,;:)]}>")
+    trimmed = raw.strip()
+    link_match = _REF_FULL_MD_LINK_RE.match(trimmed)
+    token = (link_match.group(1) if link_match else trimmed).rstrip(".,;:)]}>")
     if not token or token in ("-", "—"):
         return None
     if match := _REF_URL_RE.match(token):

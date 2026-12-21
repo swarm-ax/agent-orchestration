@@ -177,6 +177,54 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
             self.assets, "item", str(self.plan), "a", "--dispatch", "step-1", "--assets", str(self.assets),
         )
         self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+        self.assertIn("overlap (advisory): #42 shared by a, b", allowed.stdout)
+
+        _write_assets(self.assets, overlap="off")
+        silent = _run_orch(
+            self.assets, "item", str(self.plan), "b", "--dispatch", "step-2", "--assets", str(self.assets),
+        )
+        self.assertEqual(silent.returncode, 0, silent.stdout + silent.stderr)
+        self.assertNotIn("overlap (", silent.stdout)
+
+        _write_assets(self.assets, overlap="hold")
+        abandoned = _run_orch(
+            self.assets,
+            "item",
+            str(self.plan),
+            "a",
+            "--dispatch",
+            "step-1",
+            "--abandon-dispatch",
+            "--assets",
+            str(self.assets),
+        )
+        self.assertEqual(abandoned.returncode, 0, abandoned.stdout + abandoned.stderr)
+        self.assertIn("dispatch retired", abandoned.stdout)
+
+    def test_by_ref_rejects_incompatible_mode_flags(self) -> None:
+        _write_plan(self.plan, [
+            "| a | First | pending | #42 | no | | | |",
+        ])
+        for extra, expected_msg in (
+            (["--apply"], "mode flags"),
+            (["--skip", "a"], "mode flags"),
+            (["--only", "a"], "mode flags"),
+            (["--abandon-dispatch"], "--abandon-dispatch"),
+            (["--receipt", "r1"], "mode flags"),
+        ):
+            with self.subTest(extra=extra):
+                res = _run_orch(
+                    self.assets,
+                    "item",
+                    str(self.plan),
+                    "--by-ref",
+                    "#42",
+                    *extra,
+                    "--assets",
+                    str(self.assets),
+                )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(expected_msg, res.stdout + res.stderr)
 
     def test_atomic_by_ref_update_single_multi_and_missing(self) -> None:
         _write_plan(self.plan, [
@@ -213,6 +261,21 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         data = json.loads(res.stdout).get("data", {})
         self.assertEqual([m["id"] for m in data["matches"]], ["linked", "plain"])
+
+        res_md = _run_orch(
+            self.assets,
+            "item",
+            str(self.plan),
+            "--by-ref",
+            "[#42](https://github.com/org/repo/pull/42)",
+            "--json",
+            "--assets",
+            str(self.assets),
+        )
+        self.assertEqual(res_md.returncode, 0, res_md.stderr + res_md.stdout)
+        data_md = json.loads(res_md.stdout).get("data", {})
+        self.assertEqual(data_md["normalized"], "org/repo#42")
+        self.assertEqual([m["id"] for m in data_md["matches"]], ["linked", "plain"])
 
         ready = _run_orch(self.assets, "item", "ready", str(self.plan), "--assets", str(self.assets))
         self.assertEqual(ready.returncode, 0, ready.stderr + ready.stdout)

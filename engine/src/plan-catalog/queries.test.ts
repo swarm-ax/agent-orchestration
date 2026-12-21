@@ -33,6 +33,8 @@ void test("normalizeRef and lookupByRef match #N, PR-N, owner/repo#N, URLs and c
     "org/repo#606",
   );
   assert.equal(normalizeRef("—"), undefined);
+  assert.equal(normalizeRef("[#42](https://github.com/org/repo/pull/42)")?.key, "org/repo#42");
+  assert.equal(normalizeRef("[#42](https://github.com/org/repo/pull/42).")?.key, "org/repo#42");
 
   const state: PlanState = {
     "item-a": item({ state: "pending", item: "Lookup", prIssue: "#492" }),

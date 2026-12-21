@@ -216,6 +216,23 @@ void test("plan lookup and ready expose by-ref queries, critical-path order and 
     ["leaf", "head"],
   );
 
+  const mdLookup = JSON.parse(
+    output(
+      "plan",
+      "lookup",
+      "--file",
+      path,
+      "--ref",
+      "[#42](https://github.com/org/repo/pull/42)",
+      "--json",
+    ),
+  ) as { normalized: string; matches: Array<{ id: string }> };
+  assert.equal(mdLookup.normalized, "org/repo#42");
+  assert.deepEqual(
+    mdLookup.matches.map((match) => match.id),
+    ["leaf", "head"],
+  );
+
   const ready = JSON.parse(
     output("plan", "ready", "--file", path, "--overlap", "advisory", "--json"),
   ) as {

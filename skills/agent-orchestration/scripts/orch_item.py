@@ -219,13 +219,19 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
         if (row is None or row["id"] != a.item or not core._ITEM_ID.fullmatch(row["id"])
                 or not row["wide"] or "id" not in plan["layout"]["columns"]):
             raise ValueError("dispatch using an existing explicit item ID")
-        if queries.plans_overlap_mode(core, assets) == "hold":
+        overlap_mode = queries.plans_overlap_mode(core, assets)
+        receipts = core._dispatch_receipts(path)
+        key = core._dispatch_key(plan, row, a.dispatch)
+        is_new_reservation = not a.abandon_dispatch and a.thread is None and key not in receipts
+        if overlap_mode != "off" and is_new_reservation:
             for ref_key, item_ids in queries.open_item_overlaps(core._item_rows(plan), options, core._state_kind):
                 if row["id"] in item_ids:
-                    raise ValueError(
-                        f"overlap (hold): {core._shown(ref_key, 60)} shared by {', '.join(item_ids)}; "
-                        "resolve overlapping refs or set preferences.plans.overlap to advisory"
-                    )
+                    if overlap_mode == "hold":
+                        raise ValueError(
+                            f"overlap (hold): {core._shown(ref_key, 60)} shared by {', '.join(item_ids)}; "
+                            "resolve overlapping refs or set preferences.plans.overlap to advisory"
+                        )
+                    print(f"overlap (advisory): {core._shown(ref_key, 60)} shared by {', '.join(item_ids)}")
         gate = core._plan_gate(a, "item-dispatch", path, row["id"], assets=assets,
                           repo=core._plan_repo(plan, options), now=now)
         decision = core._item_dispatch(a, plan, row, changes, options, now, gate, assets, ap,
@@ -373,8 +379,10 @@ def item_cmd(core, a):
     try:
         changes, retired, report = _item_update_fields(core, a, mode, options)
         if by_ref is not None:
-            if mode or a.item or a.new or a.dispatch is not None or a.complete_event is not None:
-                raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID")
+            if (mode or a.item or a.new or a.dispatch is not None or a.complete_event is not None
+                    or a.apply or a.receipt or a.only is not None or a.event_file or a.snapshot
+                    or a.multi_item or a.check_plan or a.skip or a.abandon_dispatch):
+                raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID or mode flags")
             if changes:
                 return _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now)
             return _print_by_ref_lookup(core, a, path, by_ref, options)

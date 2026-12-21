@@ -43,6 +43,7 @@ const prNumberRef = pythonRegex(String.raw`^pr[-#\s]?([0-9]+)$`, "i");
 const hashNumberRef = pythonRegex(String.raw`^#([0-9]+)$`);
 const refSeparator = pythonRegex(String.raw`[,;\s]+`);
 const markdownLink = pythonRegex(String.raw`\[[^\]]*\]\((https?://[^)\s]+)\)`);
+const fullMarkdownLink = pythonRegex(String.raw`^\[[^\]]*\]\((https?://[^)\s]+)\)[.,;:]*$`);
 
 function stripTrailingPunctuation(raw: string): string {
   let end = raw.length;
@@ -51,7 +52,9 @@ function stripTrailingPunctuation(raw: string): string {
 }
 
 export function normalizeRef(input: string): NormalizedRef | undefined {
-  const raw = stripTrailingPunctuation(input.trim());
+  const trimmed = input.trim();
+  const linked = fullMarkdownLink.exec(trimmed)?.[1];
+  const raw = stripTrailingPunctuation(linked ?? trimmed);
   if (!raw || raw === "-" || raw === "—") return undefined;
   const fromUrl = urlRef.exec(raw);
   if (fromUrl?.[1] !== undefined && fromUrl[2] !== undefined) {
