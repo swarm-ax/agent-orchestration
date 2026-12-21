@@ -274,11 +274,12 @@ def accept_verdict(core, cycle, row, options):
     carb = core._sibling_module("orch_review_carb")
     if cycle.facts.fix_origin and not carb.is_degraded():
         hard_blocking = 0 if nonblocking else 1
+        effective_clean = nonblocking and row.get("cap_decision") != "close-and-redesign"
         decision = carb.evaluate_carb_decision({
             "state": "surgical_bound",
             "round": options.get("max_rounds", 3),
             "maxRounds": options.get("max_rounds", 3),
-            "verdict": "clean" if row.get("result") == "clean" else "findings",
+            "verdict": "clean" if effective_clean else "findings",
             "isDelta": False,
             "hardBlocking": hard_blocking,
             "resolvedBlocking": 0,

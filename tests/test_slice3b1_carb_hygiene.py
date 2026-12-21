@@ -111,6 +111,25 @@ class HygieneDeltaTests(unittest.TestCase):
                 self.assertTrue(CARB.is_degraded())
                 self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, {}))
 
+    def test_rejects_rename_from_high_risk_path(self):
+        base = self._commit(".github/workflows/ci.yml", "name: ci\n")
+        (self.root / "changes").mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(self.root), "mv", ".github/workflows/ci.yml", "changes/ci.yml"], check=True)
+        subprocess.run(["git", "-C", str(self.root), "commit", "-m", "rename ci"], check=True, capture_output=True)
+        head = _git(self.root, "rev-parse", "HEAD")
+        policy = {"High risk": ".github/workflows/**", "Review-options": {"hygiene_paths": ["changes/"]}}
+        self.assertFalse(CARB.is_hygiene_delta(orch, self.root, base, head, policy))
+
+    def test_handles_non_ascii_paths_without_git_quoting(self):
+        head = self._commit("changes/á.yml", "x: 1\n")
+        policy = {"High risk": "changes/*.yml", "Review-options": {"hygiene_paths": ["**"]}}
+        self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, policy))
+
+    def test_string_high_risk_enforces_class_auto_activating(self):
+        head = self._commit(".github/workflows/ci.yml", "name: ci\n")
+        policy = {"High risk": "class:auto-activating", "Review-options": {"hygiene_paths": [".github/workflows/"]}}
+        self.assertFalse(CARB.is_hygiene_delta(orch, self.root, self.base, head, policy))
+
 
 class CarbDecisionTests(unittest.TestCase):
     def test_single_call_surgical_clean_chains_to_landed_review(self):
@@ -179,6 +198,14 @@ class CarbDecisionTests(unittest.TestCase):
             with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=False):
                 self.assertIsNone(CARB.evaluate_carb_decision(_base_input()))
 
+    def test_threshold_validation_matches_typescript(self):
+        with self.assertRaises(ValueError):
+            CARB.evaluate_carb_decision(_base_input(surgicalMaxProdLoc=None))
+        decision = CARB.evaluate_carb_decision(_base_input(surgicalMaxProdLoc=150.0, round=3, maxRounds=3, patchProdLoc=150))
+        self.assertEqual(decision["action"], "reserve-surgical")
+        huge = CARB.evaluate_carb_decision(_base_input(round=3, maxRounds=3, patchProdLoc=10**400))
+        self.assertEqual(huge["nextState"], "redesign_required")
+
 
 class AcceptVerdictCarbIntegrationTests(unittest.TestCase):
     def _cycle_and_options(self):
@@ -210,6 +237,14 @@ class AcceptVerdictCarbIntegrationTests(unittest.TestCase):
     def test_blocking_corrected_verdict_closes_and_redesigns(self):
         cycle, options = self._cycle_and_options()
         row = {"run_id": "w-1", "result": "findings", "finding_classes": {"security": 1}, "cap_decision": "land"}
+        CORRECTION.accept_verdict(orch, cycle, row, options)
+        self.assertEqual(row["cap_decision"], "close-and-redesign")
+        self.assertEqual(row["carb_state"], "redesign_required")
+
+    def test_clean_with_disallowed_accepted_risk_matches_carb_state(self):
+        cycle, options = self._cycle_and_options()
+        options["after_cap_nonblocking"] = ["follow-up"]
+        row = {"run_id": "w-1", "result": "clean", "finding_classes": {"accepted-risk": 1}, "cap_decision": "land"}
         CORRECTION.accept_verdict(orch, cycle, row, options)
         self.assertEqual(row["cap_decision"], "close-and-redesign")
         self.assertEqual(row["carb_state"], "redesign_required")

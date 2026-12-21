@@ -9,6 +9,7 @@ DEFAULT_HYGIENE_PATHS = ("changes/", "tests/fixtures/perf/")
 SURGICAL_MAX_HARD_BLOCKING = 2
 SURGICAL_MAX_PROD_LOC = 150
 DIVERGENCE_ROUND_LIMIT = 2
+_MISSING = object()
 
 REVIEW_BUDGET_TRANSITIONS = {
     "ordinary": {
@@ -110,20 +111,44 @@ def _matches_pattern(core, path, pattern):
     return fnmatch.fnmatchcase(norm_path, norm_pat)
 
 
+def _normalize_policy_for_matcher(policy):
+    raw = (policy or {}).get("High risk")
+    if not isinstance(raw, str):
+        return policy
+    rules = []
+    for item in raw.split(";"):
+        entry = item.strip()
+        if not entry:
+            continue
+        if entry.startswith("class:"):
+            rules.append({"kind": "class", "value": entry.removeprefix("class:").strip()})
+        elif entry.startswith("source:"):
+            rules.append({"kind": "source", "value": entry.removeprefix("source:").strip()})
+        else:
+            rules.append({"kind": "glob", "value": entry})
+    normalized = dict(policy)
+    normalized["High risk"] = rules
+    return normalized
+
+
 def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None):
     """Return True iff every changed file is in hygiene_paths and none is High risk."""
     if is_degraded() or not root or not base or not head:
         return False
     try:
         proc = subprocess.run(
-            ["git", "-C", str(root), "diff", "--name-only", f"{base}..{head}"],
-            capture_output=True, text=True, timeout=5, check=False,
+            ["git", "-C", str(root), "diff", "--name-only", "--no-renames", "-z", f"{base}..{head}"],
+            capture_output=True, text=False, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return False
     if proc.returncode != 0:
         return False
-    files = [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    try:
+        decoded = proc.stdout.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    files = [part for part in decoded.split("\0") if part]
     if not files:
         return False
 
@@ -136,9 +161,13 @@ def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None)
 
     risk_patterns = _extract_high_risk_patterns(policy, high_risk_patterns)
     risk_matcher = None
-    if high_risk_patterns is None and core is not None and isinstance(policy.get("High risk"), (list, tuple)):
-        if any(isinstance(item, dict) and item.get("kind") == "class" for item in policy["High risk"]):
-            risk_matcher = core._sibling_module("orch_risk_paths").risk_path_matcher(core, policy)
+    if high_risk_patterns is None and core is not None:
+        matcher_policy = _normalize_policy_for_matcher(policy)
+        raw_rules = matcher_policy.get("High risk")
+        if isinstance(raw_rules, (list, tuple)) and any(
+            isinstance(item, dict) and item.get("kind") == "class" for item in raw_rules
+        ):
+            risk_matcher = core._sibling_module("orch_risk_paths").risk_path_matcher(core, matcher_policy)
 
     for path in files:
         if any(_matches_pattern(core, path, pat) for pat in risk_patterns):
@@ -150,17 +179,24 @@ def is_hygiene_delta(core, root, base, head, policy, *, high_risk_patterns=None)
     return True
 
 
-def _assert_int_min(value, fallback, minimum, name):
-    if value is None:
+def _assert_finite_min(value, fallback, minimum, name):
+    if value is _MISSING:
         return fallback
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ValueError(f"{name} must be an integer >= {minimum}")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a finite number >= {minimum}")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number >= {minimum}")
+    if value < minimum:
+        raise ValueError(f"{name} must be a finite number >= {minimum}")
     return value
 
 
 def _has_valid_patch_prod_loc(patch_prod_loc):
-    return (not isinstance(patch_prod_loc, bool) and isinstance(patch_prod_loc, (int, float))
-            and math.isfinite(patch_prod_loc) and patch_prod_loc >= 0)
+    if isinstance(patch_prod_loc, bool) or not isinstance(patch_prod_loc, (int, float)):
+        return False
+    if isinstance(patch_prod_loc, float) and not math.isfinite(patch_prod_loc):
+        return False
+    return patch_prod_loc >= 0
 
 
 def _decide(state, event, action, charge, allow_surgical_slot, reason):
@@ -201,9 +237,15 @@ def _evaluate_surgical_bound_findings(inp):
 
 
 def _evaluate_step(inp):
-    max_hard = _assert_int_min(inp.get("surgicalMaxHardBlocking"), SURGICAL_MAX_HARD_BLOCKING, 0, "surgicalMaxHardBlocking")
-    max_loc = _assert_int_min(inp.get("surgicalMaxProdLoc"), SURGICAL_MAX_PROD_LOC, 0, "surgicalMaxProdLoc")
-    div_limit = _assert_int_min(inp.get("divergenceRoundLimit"), DIVERGENCE_ROUND_LIMIT, 1, "divergenceRoundLimit")
+    max_hard = _assert_finite_min(
+        inp.get("surgicalMaxHardBlocking", _MISSING), SURGICAL_MAX_HARD_BLOCKING, 0, "surgicalMaxHardBlocking"
+    )
+    max_loc = _assert_finite_min(
+        inp.get("surgicalMaxProdLoc", _MISSING), SURGICAL_MAX_PROD_LOC, 0, "surgicalMaxProdLoc"
+    )
+    div_limit = _assert_finite_min(
+        inp.get("divergenceRoundLimit", _MISSING), DIVERGENCE_ROUND_LIMIT, 1, "divergenceRoundLimit"
+    )
     state = inp["state"]
     if state == "landed_review" and inp.get("ciHygieneOnly") is True:
         return _decide(state, "post_land_ci_delta", "final-pending", 0, False,
