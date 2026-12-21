@@ -35,8 +35,9 @@ type RunOptions = {
 const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const spaceOrControl = pythonRegex(String.raw`[\s\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const suffixSeparator = pythonRegex("[,|]");
-// No "\" or ":" (not repository-relative); only the "*", "**", "?" the sieve matcher implements.
-const globReject = pythonRegex(String.raw`[\\:\[\]{}()!|+@]`);
+// No "\" or ":" (not repository-relative), and no syntax another glob dialect reads differently
+// (classes, braces, a leading "!", extglobs): the matcher implements only "*", "**" and "?".
+const globReject = pythonRegex(String.raw`[\\:\[\]{}]|^!|[?*+@!]\(`);
 // Suffixes match literally (endsWith), so path, escape and glob characters could never match.
 const suffixMeta = pythonRegex(String.raw`[/\\*?\[\]]`);
 // `\Z`, not `$`: Python `$` also matches before a trailing newline.
@@ -51,7 +52,7 @@ function generatedGlob(value: string): string {
     value.split("/").some((segment) => segment === "" || segment === "." || segment === "..")
   )
     throw new Error(
-      `--generated-globs expects a repository-relative glob whose only wildcards are "*", "**" and "?", without empty, "." or ".." segments, "\\", ":", "[]{}()!|+@", surrounding spaces, or control characters${shown(value)}`,
+      `--generated-globs expects a repository-relative glob whose only wildcards are "*", "**" and "?", without empty, "." or ".." segments, "\\", ":", "[", "]", "{", "}", a leading "!", extglobs such as "@(", surrounding spaces, or control characters${shown(value)}`,
     );
   return value;
 }
