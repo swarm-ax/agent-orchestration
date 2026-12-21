@@ -180,6 +180,7 @@ preferences:
   plans:
     warn_blocked_without_friction: true  # advise when a blocked item has no friction or failure in its current window
     overlap: advisory  # off | advisory | hold: another active item or unsettled dispatch holds the same repo-scoped issue/PR ref
+    state: markdown  # markdown | structured: structured commits plan writes through <plan>.catalog.sqlite (needs the TypeScript engine)
   board:
     close_after_days: 2  # days after completion before suggesting plan close
     stale_hours: 24  # age marking an active plan stale

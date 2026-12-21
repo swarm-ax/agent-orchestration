@@ -82,6 +82,9 @@ def def_ledger(core, assets_path=None):
     return os.path.join(os.path.dirname(os.path.abspath(ap)), "ledger.jsonl")
 
 
+_held_locks = {}
+
+
 @contextmanager
 def _file_lock(path, *, blocking=True):
     # A process exit releases the OS lock, including when an atomic replace fails.
@@ -109,7 +112,12 @@ def _file_lock(path, *, blocking=True):
                         continue
                 except FileNotFoundError:
                     continue
-            yield None if blocking else True
+            key = os.path.abspath(path)
+            _held_locks[key] = lock.fileno()
+            try:
+                yield None if blocking else True
+            finally:
+                _held_locks.pop(key, None)
             return
 
 

@@ -3,16 +3,18 @@ import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { parseTable } from "./boundary.ts";
-import { mergePlanState, nextClock, normalizeRelativePath } from "./crdt.ts";
-import type { PlanState } from "./crdt.ts";
+import type { Table } from "./boundary.ts";
+import { liveThreads, mergePlanState, nextClock, normalizeRelativePath } from "./crdt.ts";
+import type { PlanItem, PlanState } from "./crdt.ts";
 import { openCatalog, transaction } from "./database.ts";
 import { readStable, replaceChecked, scanDirectory } from "./files.ts";
 import type { IndexedEntry, ReadBytes } from "./files.ts";
 import { computeGraphDepth } from "./graph.ts";
+import { withPlanLock } from "./lock.ts";
 import { digest, importTable, renderTable, tableDigest } from "./projection.ts";
 import type { ProjectionStatus } from "./projection.ts";
 
-type Pending = { base: string; target: string; digest: string };
+type Pending = { base: string; target: string; digest: string; adopt?: true };
 type Snapshot = {
   order: string[];
   state: PlanState;
@@ -49,6 +51,58 @@ function prepare(snapshot: Snapshot, table: ReturnType<typeof readTable>, base: 
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+const conflict = "Markdown changed before commit; retry";
+
+function tableKey(table: Table | undefined): string {
+  return table ? tableDigest(table) : "";
+}
+
+function keep<R extends { value: string }>(next: Record<string, R>, previous: Record<string, R>) {
+  return Object.fromEntries(
+    Object.entries(next).map(([key, register]) => {
+      const old = Object.hasOwn(previous, key) ? previous[key] : undefined;
+      return [key, old?.value === register.value ? old : register];
+    }),
+  );
+}
+
+// Keep the clock of each value a commit leaves unchanged, so a delta made before it still wins.
+function rebase(next: PlanItem, previous: PlanItem | undefined): PlanItem {
+  if (!previous) return next;
+  const threads = (item: PlanItem) => JSON.stringify([...liveThreads(item)]);
+  const same = threads(next) === threads(previous);
+  return {
+    ...next,
+    fields: keep(next.fields as Record<string, { value: string }>, previous.fields),
+    customColumns: keep(next.customColumns, previous.customColumns),
+    threadAdds: same ? previous.threadAdds : next.threadAdds,
+    threadRemoves: same ? previous.threadRemoves : next.threadRemoves,
+  };
+}
+
+function adopt(snapshot: Snapshot, table: Table | undefined): void {
+  const imported = table ? importTable(table, nextClock("markdown-commit", Date.now())) : {};
+  snapshot.state = Object.fromEntries(
+    Object.entries(imported).map(([id, item]) => [
+      id,
+      rebase(item, Object.hasOwn(snapshot.state, id) ? snapshot.state[id] : undefined),
+    ]),
+  );
+  snapshot.order = table ? [...table.rows.keys()] : [];
+  snapshot.digest = tableKey(table);
+}
+
+// Finish a projection whose Markdown replace landed. A commit's table becomes the state only
+// here, so a writer killed before its replace leaves no state behind.
+function settle(snapshot: Snapshot, table: Table | undefined): boolean {
+  const { pending } = snapshot;
+  if (pending?.digest !== tableKey(table)) return false;
+  if (pending.adopt) adopt(snapshot, table);
+  snapshot.digest = pending.digest;
+  delete snapshot.pending;
+  return true;
 }
 
 export class PlanCatalog {
@@ -123,12 +177,8 @@ export class PlanCatalog {
         digest: current,
       };
 
-      if (snapshot.pending?.digest === current) {
-        snapshot.digest = snapshot.pending.digest;
-        delete snapshot.pending;
-      } else if (current !== snapshot.digest) {
+      if (!settle(snapshot, table) && current !== snapshot.digest)
         return deferred(known, "Markdown Items table diverged; reconcile before syncing");
-      }
 
       if (delta !== undefined) snapshot.state = mergePlanState(snapshot.state, delta);
       snapshot.order = [...new Set([...table.rows.keys(), ...Object.keys(snapshot.state).sort()])];
@@ -172,18 +222,20 @@ export class PlanCatalog {
 
   #apply(name: string, delta?: PlanState, resume = false): ProjectionStatus {
     try {
-      const staged = transaction(this.#db, () => this.#stage(name, delta, resume));
-      if (staged) return staged;
-      return transaction(this.#db, () => {
-        const snapshot = this.#get(name);
-        if (!snapshot) return deferred("", "Projection state missing; retry sync");
-        if (snapshot.rollback !== undefined)
-          return deferred(snapshot.digest, "Markdown rollback is active");
-        if (!snapshot.pending)
-          return (
-            this.#stage(name) ?? deferred(snapshot.digest, "Projection staged again; retry sync")
-          );
-        return this.#publish(name, snapshot);
+      return withPlanLock(join(this.root, name), () => {
+        const staged = transaction(this.#db, () => this.#stage(name, delta, resume));
+        if (staged) return staged;
+        return transaction(this.#db, () => {
+          const snapshot = this.#get(name);
+          if (!snapshot) return deferred("", "Projection state missing; retry sync");
+          if (snapshot.rollback !== undefined)
+            return deferred(snapshot.digest, "Markdown rollback is active");
+          if (!snapshot.pending)
+            return (
+              this.#stage(name) ?? deferred(snapshot.digest, "Projection staged again; retry sync")
+            );
+          return this.#publish(name, snapshot);
+        });
       });
     } catch (error) {
       return deferred(this.#get(name)?.digest ?? "", reasonOf(error));
@@ -200,23 +252,27 @@ export class PlanCatalog {
 
   enterMarkdownRollback(input: string): ProjectionStatus {
     const name = fileName(input);
+    const path = join(this.root, name);
     try {
-      return transaction(this.#db, () => {
-        const snapshot = this.#get(name);
-        if (!snapshot)
-          return deferred("", "Synchronize the plan before entering Markdown rollback");
-        if (snapshot.rollback !== undefined)
+      return withPlanLock(path, () =>
+        transaction(this.#db, () => {
+          const snapshot = this.#get(name);
+          if (!snapshot)
+            return deferred("", "Synchronize the plan before entering Markdown rollback");
+          const { bytes } = readStable(path, this.#readBytes);
+          const table = readTable(bytes);
+          if (snapshot.rollback !== undefined)
+            return deferred(snapshot.digest, "Markdown rollback is active");
+          if (snapshot.pending || tableDigest(table) !== snapshot.digest)
+            return deferred(
+              snapshot.digest,
+              "Synchronize the plan before entering Markdown rollback",
+            );
+          snapshot.rollback = digest(bytes);
+          this.#write(name, snapshot);
           return deferred(snapshot.digest, "Markdown rollback is active");
-        const { bytes } = readStable(join(this.root, name), this.#readBytes);
-        if (snapshot.pending || tableDigest(readTable(bytes)) !== snapshot.digest)
-          return deferred(
-            snapshot.digest,
-            "Synchronize the plan before entering Markdown rollback",
-          );
-        snapshot.rollback = digest(bytes);
-        this.#write(name, snapshot);
-        return deferred(snapshot.digest, "Markdown rollback is active");
-      });
+        }),
+      );
     } catch (error) {
       return deferred(this.#get(name)?.digest ?? "", reasonOf(error));
     }
@@ -224,5 +280,55 @@ export class PlanCatalog {
 
   resumeStructured(input: string): ProjectionStatus {
     return this.#apply(fileName(input), undefined, true);
+  }
+
+  commit(input: string, base: string, text: string): ProjectionStatus & { adopted?: true } {
+    const name = fileName(input);
+    const path = join(this.root, name);
+    try {
+      return withPlanLock(path, () => {
+        const bytes = Buffer.from(text, "utf8");
+        const pending: Pending = {
+          base,
+          target: digest(bytes),
+          digest: tableKey(parseTable(bytes)),
+          adopt: true,
+        };
+        let adopted = false;
+        const file = transaction(this.#db, () => {
+          const existing = this.#get(name);
+          if (existing?.rollback !== undefined)
+            return deferred(existing.digest, "Markdown rollback is active");
+          const current = readStable(path, this.#readBytes);
+          if (digest(current.bytes) !== base) return deferred(existing?.digest ?? "", conflict);
+          const before = parseTable(current.bytes);
+          const snapshot = existing ?? { state: {}, order: [], digest: "" };
+          if (!existing) adopt(snapshot, before);
+          if (snapshot.pending && !settle(snapshot, before) && !snapshot.pending.adopt)
+            return deferred(snapshot.digest, "Projection pending; run plan sync and retry");
+          adopted = existing !== undefined && snapshot.digest !== tableKey(before);
+          this.#write(name, { ...snapshot, pending });
+          return current;
+        });
+        if ("status" in file) return file;
+        try {
+          replaceChecked(path, file, bytes, this.#readBytes);
+        } catch (error) {
+          if (reasonOf(error) !== "Markdown changed before projection replace") throw error;
+          return deferred(this.#get(name)?.digest ?? "", conflict);
+        }
+        this.#afterReplace?.();
+        return transaction(this.#db, () => {
+          const snapshot = this.#get(name);
+          const current = parseTable(readStable(path, this.#readBytes).bytes);
+          if (!snapshot || !settle(snapshot, current))
+            return deferred(snapshot?.digest ?? "", "Markdown changed after commit; retry sync");
+          this.#write(name, snapshot);
+          return adopted ? { ...synced(snapshot.digest), adopted: true } : synced(snapshot.digest);
+        });
+      });
+    } catch (error) {
+      return deferred(this.#get(name)?.digest ?? "", reasonOf(error));
+    }
   }
 }

@@ -409,7 +409,8 @@ def pause_cmd(core, a):
                 if lines[position - 1] and not lines[position - 1].endswith(("\n", "\r")):
                     lines[position - 1] += eol
                 lines[position:position + int(index is not None)] = [f"{_MARKER}{data}{_END}{eol}"] if records else []
-                core._atomic_text(path, "".join(lines), mode=plan["mode"])
+                state = core._preference(core._assets_at(ap), "plans.state", "markdown")
+                core._sibling_module("orch_plan_state").write(core, path, "".join(lines), mode=plan["mode"], state=state)
     except FileNotFoundError:
         print(f"error: plan {a.plan!r} could not be found at {path!r}")
         core._action(core._orch_command(a, "board", "--full", preserve=("assets", "plans_dir")))

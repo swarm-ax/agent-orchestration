@@ -33,6 +33,7 @@ def _board_options(core, assets, policy):
                for key, (default, valid, _) in core._BOARD_OPTIONS.items()}
     options["warn_blocked_without_friction"] = core._preference(assets, "plans.warn_blocked_without_friction", True) is not False
     options["state_prefixes"] = {**core._BOARD_PREFIXES, **options["state_prefixes"]}
+    options["plans_state"] = core._preference(assets, "plans.state", "markdown")
     return options
 
 

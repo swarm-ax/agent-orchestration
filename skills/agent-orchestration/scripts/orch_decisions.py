@@ -271,7 +271,7 @@ def _reject_advice(core, a, ap, plan, row, options):
     if keys:
         keys.update(_rejected_decisions(row))
         row["changes"] = {"rejected_decisions": json.dumps(sorted(keys))}
-        core._write_items(plan, core._item_rows(plan), core.get_now(a.now))
+        core._write_items(plan, core._item_rows(plan), core.get_now(a.now), options=options)
     core._action("continue with the open owner question")
     return 0
 

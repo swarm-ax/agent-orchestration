@@ -435,11 +435,11 @@ def _record_unblocks(core, plan, rows, options, result, stamp, eol):
 
 
 def _write_items(core, plan, rows, now, *, options=None, close_note=None):
-    current = plan
+    current, state, writer = plan, (options or {}).get("plans_state"), core._sibling_module("orch_plan_state")
     for attempt in range(2):
         text = _render_items(core, current, rows, now, options, close_note)
         expected = "".join(current["lines"]).encode("utf-8")
-        if core._atomic_text(current["path"], text, mode=current["mode"], expected=expected):
+        if writer.write(core, current["path"], text, mode=current["mode"], expected=expected, state=state):
             plan["items_written"] = True
             return text
         if attempt:
@@ -587,8 +587,8 @@ def plan_cmd(core, a):
                     raise ValueError("use a plan with a Current state section")
                 if plan["closed"]:
                     markers = set(plan["closure_markers"])
-                    core._atomic_text(path, "".join(line for index, line in enumerate(plan["lines"]) if index not in markers),
-                                 mode=plan["mode"])
+                    core._sibling_module("orch_plan_state").write(core, path, "".join(
+                        line for index, line in enumerate(plan["lines"]) if index not in markers), mode=plan["mode"], state=options["plans_state"])
                 core._action("none; plan open")
                 return 0
             rows = _item_rows(plan)

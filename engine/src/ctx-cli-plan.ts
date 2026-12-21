@@ -1,7 +1,7 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import type { PlanState } from "./plan-catalog/entry.ts";
+import type { PlanCatalog, PlanState } from "./plan-catalog/entry.ts";
 import {
   assertNonEmptyText,
   assertWellFormedNoNul,
@@ -120,4 +120,58 @@ export async function planReadyCommand(options: Options): Promise<string> {
     ...ready.map((r) => `${r.id} (height ${r.height}) ${r.title}`),
   ];
   return lines.length === 0 ? "ready: 0 items\n" : lines.join("\n") + "\n";
+}
+
+async function withCatalog<T>(
+  file: string,
+  create: boolean,
+  work: (catalog: PlanCatalog, name: string) => T,
+): Promise<T> {
+  assertWellFormedNoNul(file, "--file");
+  if (!file.endsWith(".md")) throw new SessionContextError("Pass a Markdown plan file");
+  const path = join(realpathSync(dirname(file)), basename(file));
+  const database = path.slice(0, -3) + ".catalog.sqlite";
+  if (!create && !existsSync(database))
+    throw new SessionContextError(`No structured state for ${path}; run plan sync --file first`);
+  const { PlanCatalog } = await import("./plan-catalog/catalog.ts");
+  const catalog = new PlanCatalog(dirname(path), database);
+  try {
+    return work(catalog, basename(path));
+  } finally {
+    catalog.close();
+  }
+}
+
+export async function planSyncCommand(options: Options): Promise<string> {
+  const file = assertNonEmptyText(
+    typeof options.file === "string" ? options.file : undefined,
+    "--file (required)",
+  );
+  const rollback = options.rollback === true;
+  const resume = options["resume-structured"] === true;
+  if (rollback && resume)
+    throw new SessionContextError("Pass --rollback or --resume-structured, not both");
+  const status = await withCatalog(file, !rollback && !resume, (catalog, name) =>
+    rollback
+      ? catalog.enterMarkdownRollback(name)
+      : resume
+        ? catalog.resumeStructured(name)
+        : catalog.sync(name),
+  );
+  const active = status.status === "deferred" && status.reason === "Markdown rollback is active";
+  if (status.status !== "synced" && !(rollback && active))
+    throw new SessionContextError(status.reason);
+  if (options.json === true) return canonicalJson(status) + "\n";
+  return rollback ? "sync: Markdown rollback is active\n" : `sync: synced ${status.digest}\n`;
+}
+
+export async function planCatalogStream(): Promise<string> {
+  const request = JSON.parse(readFileSync(0, "utf8")) as Record<string, unknown>;
+  const { op, file, base, text } = request;
+  if (op !== "commit" || typeof file !== "string" || typeof base !== "string")
+    throw new Error("Invalid plan-catalog request");
+  if (typeof text !== "string") throw new Error("Invalid plan-catalog request");
+  return JSON.stringify(
+    await withCatalog(file, true, (catalog, name) => catalog.commit(name, base, text)),
+  );
 }

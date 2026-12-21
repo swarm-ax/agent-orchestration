@@ -3,17 +3,15 @@ import { parseArgs } from "node:util";
 
 import { main } from "./main.ts";
 
+const planCommands = new Set(["capsule", "compact", "lookup", "ready", "sync"]);
+
 async function nodeMain(): Promise<number | undefined> {
   if (process.platform === "win32") return main();
   const [command, ...args] = process.argv.slice(2);
   if (
     command === "ctx" ||
     command === "schema" ||
-    (command === "plan" &&
-      (args[0] === "capsule" ||
-        args[0] === "compact" ||
-        args[0] === "lookup" ||
-        args[0] === "ready"))
+    (command === "plan" && planCommands.has(args[0] ?? ""))
   ) {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
@@ -55,6 +53,11 @@ async function nodeMain(): Promise<number | undefined> {
       );
       return 1;
     }
+  }
+  if (process.argv.length === 2 && process.env.AO_INTERNAL_STREAM === "plan-catalog") {
+    const { planCatalogStream } = await import("./ctx-cli-plan.ts");
+    console.log(await planCatalogStream());
+    return 0;
   }
   return main();
 }

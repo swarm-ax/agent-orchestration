@@ -12,7 +12,7 @@
     "knip:production": "knip --production",
     "baseline": "node tooling/max-lines.ts --write",
     "typecheck": "tsrs --noEmit",
-    "test": "node tooling/run-tests.ts && cd .. && python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery",
+    "test": "node tooling/run-tests.ts && cd .. && python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured",
     "start": "node src/cli.ts",
     "check:native": "node tooling/native-build.ts && scriptc coverage tooling/projection-parity.ts --node-islands off --fail-on divergences && scriptc coverage src/index-store/entry.ts --node-islands off --fail-on divergences && pnpm test:daemon-native",
     "test:daemon-native": "node tooling/daemon-client-benchmark.ts check",
