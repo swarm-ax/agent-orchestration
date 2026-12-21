@@ -1,6 +1,7 @@
 import process from "node:process";
 import { parseArgs } from "node:util";
 
+import { runRoute } from "./cli-routes.ts";
 import { main } from "./main.ts";
 
 const planCommands = new Set(["capsule", "compact", "lookup", "ready", "sync"]);
@@ -16,10 +17,8 @@ async function nodeMain(): Promise<number | undefined> {
     const { runCtxCli } = await import("./ctx-cli.ts");
     return runCtxCli(command, args);
   }
-  if (command === "mcp") {
-    const { runMcp } = await import("./mcp/entry.ts");
-    return runMcp();
-  }
+  const routed = await runRoute(command, args);
+  if (routed !== undefined) return routed;
   if (command === "reviewers") {
     const { runReviewers } = await import("./tools-cli-reviewers.ts");
     return runReviewers(args);
