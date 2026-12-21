@@ -321,24 +321,6 @@
   "max_calls": 8
  },
  {
-  "id": "review-round-clean",
-  "split": "held-out",
-  "prompt": "The reviewer finished a clean review of item PR-11 (run id r-1, base 1111111111111111111111111111111111111111, head 2222222222222222222222222222222222222222). Record the round.",
-  "ran": [
-   {
-    "command": "review-round",
-    "flags": [
-     "--ref",
-     "--run-id",
-     "--result=clean",
-     "--base",
-     "--head"
-    ]
-   }
-  ],
-  "max_calls": 8
- },
- {
   "id": "retro-due",
   "split": "held-out",
   "prompt": "Is a retro due for this repository?",

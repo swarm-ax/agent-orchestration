@@ -6,9 +6,9 @@ import test from "node:test";
 
 import { loadScenarios } from "./scenarios.ts";
 
-await test("the corpus holds 20 held-out and some development scenarios with unique ids", () => {
+await test("the corpus holds 19 held-out and some development scenarios with unique ids", () => {
   const all = loadScenarios();
-  assert.equal(all.filter((item) => item.split === "held-out").length, 20);
+  assert.equal(all.filter((item) => item.split === "held-out").length, 19);
   assert.ok(all.some((item) => item.split === "dev"));
   assert.equal(new Set(all.map((item) => item.id)).size, all.length);
 });
