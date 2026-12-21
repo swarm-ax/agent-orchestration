@@ -7,9 +7,17 @@ import test from "node:test";
 import { record } from "../../src/contracts.ts";
 import { main, type Io } from "./cli.ts";
 import type { Agent } from "./run.ts";
-import { loadScenarios } from "./scenarios.ts";
+import { loadScenarios, type Matcher } from "./scenarios.ts";
 
 const scenarios = loadScenarios();
+
+// The positionals a correct run would pass: the required ones, one of the alternatives and padding
+// up to `min_args`.
+function positionals(step: Matcher): string[] {
+  const given = [...(step.args ?? []), ...(step.args_any?.slice(0, 1) ?? [])];
+  while (given.length < (step.min_args ?? 0)) given.push("x");
+  return given;
+}
 
 function solving(broken: string[] = []): Agent {
   return (request) => {
@@ -33,7 +41,7 @@ function solving(broken: string[] = []): Agent {
         argv: [
           "orch",
           step.command,
-          ...(step.args ?? []),
+          ...positionals(step),
           ...(step.flags ?? []).map((flag) => (flag.includes("=") ? flag : `${flag}=1`)),
         ],
       })),
@@ -62,7 +70,7 @@ await test("a run reports pass^k per mode, the CLI-vs-MCP comparison and writes 
   assert.ok(text.includes("cli-vs-mcp: difference=0.9"));
   const report: unknown = JSON.parse(readFileSync(file, "utf8"));
   assert.ok(record(report));
-  assert.equal(report.trials, 120);
+  assert.equal(report.trials, scenarios.filter((item) => item.split === "held-out").length * 6);
 });
 
 await test("a baseline run names flips and whether the difference is within one standard error", async () => {
@@ -76,7 +84,7 @@ await test("a baseline run names flips and whether the difference is within one 
   const line = text.split("\n").find((item) => item.startsWith("advisory: cli vs baseline"));
   assert.equal(
     line,
-    "advisory: cli vs baseline: flips=select-standard difference=0.050 within-one-se=false",
+    `advisory: cli vs baseline: flips=select-standard difference=${(1 / scenarios.filter((item) => item.split === "held-out").length).toFixed(3)} within-one-se=false`,
   );
 });
 
