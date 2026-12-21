@@ -31,15 +31,7 @@ export type PrLineageEntry = {
   readonly updatedAtMs: number;
 };
 
-export type RecordPrLineageInput = {
-  readonly repo: string;
-  readonly prRef: string;
-  readonly lineageId: string;
-  readonly depth: number;
-  readonly closedHeadSha: string;
-  readonly prodFiles: readonly string[];
-  readonly prodLoc: number;
-  readonly linkedIssues: readonly string[];
+export type RecordPrLineageInput = Omit<PrLineageEntry, "createdAtMs" | "updatedAtMs"> & {
   readonly nowMs: number;
 };
 
@@ -90,13 +82,7 @@ export type CertifiedBlob = {
 
 export type RecordCertifiedBlobInput = CertifiedBlob;
 
-export type FindCertifiedBlobInput = {
-  readonly repo: string;
-  readonly prRef: string;
-  readonly path: string;
-  readonly blobSha: string;
-  readonly depsFingerprint: string;
-};
+export type FindCertifiedBlobInput = Omit<CertifiedBlob, "verifiedHeadSha" | "createdAtMs">;
 
 function normalizeStringSet(values: readonly string[]): Set<string> {
   const result = new Set<string>();
@@ -219,24 +205,28 @@ export function listRecentPrLineage(
   repo: string,
   sinceMs: number,
   limit?: number,
+  excludePrRef?: string,
 ): PrLineageEntry[] {
   assertNonEmptyText(repo, "repo");
   assertNonNegativeInt(sinceMs, "sinceMs");
   if (limit !== undefined) assertPositiveInt(limit, "limit");
+  if (excludePrRef !== undefined) assertNonEmptyText(excludePrRef, "excludePrRef");
+  const args: (string | number)[] = [repo, sinceMs];
+  let sql = "SELECT * FROM pr_lineage WHERE repo = ? AND updated_at_ms >= ?";
+  if (excludePrRef !== undefined) {
+    sql += " AND pr_ref <> ?";
+    args.push(excludePrRef);
+  }
+  sql += " ORDER BY updated_at_ms DESC, depth DESC, pr_ref ASC";
+  if (limit !== undefined) {
+    sql += " LIMIT ?";
+    args.push(limit);
+  }
   return store.read((db) =>
-    limit === undefined
-      ? db
-          .prepare(
-            "SELECT * FROM pr_lineage WHERE repo = ? AND updated_at_ms >= ? ORDER BY updated_at_ms DESC, depth DESC, pr_ref ASC",
-          )
-          .all(repo, sinceMs)
-          .map(toPrLineageEntry)
-      : db
-          .prepare(
-            "SELECT * FROM pr_lineage WHERE repo = ? AND updated_at_ms >= ? ORDER BY updated_at_ms DESC, depth DESC, pr_ref ASC LIMIT ?",
-          )
-          .all(repo, sinceMs, limit)
-          .map(toPrLineageEntry),
+    db
+      .prepare(sql)
+      .all(...args)
+      .map(toPrLineageEntry),
   );
 }
 
@@ -259,9 +249,7 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   const sinceMs = assertNonNegativeInt(input.sinceMs ?? 0, "sinceMs");
   const limit = assertPositiveInt(input.limit ?? DEFAULT_LINEAGE_CANDIDATE_LIMIT, "limit");
 
-  const candidates = listRecentPrLineage(store, repo, sinceMs, limit).filter(
-    (entry) => entry.prRef !== prRef,
-  );
+  const candidates = listRecentPrLineage(store, repo, sinceMs, limit, prRef);
   type Match = {
     readonly entry: PrLineageEntry;
     readonly similarity: number;
@@ -294,9 +282,19 @@ export function inferLineage(store: StateReader, input: InferLineageInput): Line
   }
 
   const winningId = best.entry.lineageId;
-  let parentMatch = best;
-  for (const match of matches) {
-    if (match.entry.lineageId !== winningId) continue;
+  const lineageMatches = matches.filter((m) => m.entry.lineageId === winningId);
+  const latestReset = lineageMatches.find((m) => m.entry.depth === 0)?.entry;
+  const epochMatches =
+    latestReset === undefined
+      ? lineageMatches
+      : lineageMatches.filter(
+          (m) =>
+            m.entry.updatedAtMs > latestReset.updatedAtMs ||
+            (m.entry.updatedAtMs === latestReset.updatedAtMs &&
+              m.entry.createdAtMs >= latestReset.createdAtMs),
+        );
+  let parentMatch = epochMatches[0] ?? best;
+  for (const match of epochMatches) {
     if (
       match.entry.depth > parentMatch.entry.depth ||
       (match.entry.depth === parentMatch.entry.depth &&
