@@ -410,7 +410,7 @@ def item_cmd(core, a):
                     or a.event_file is not None or a.snapshot is not None
                     or a.multi_item or a.check_plan or a.skip or a.abandon_dispatch):
                 raise ValueError("use --by-ref with optional item update flags or --json, without positional item ID or mode flags")
-            if changes:
+            if changes or a.relayed_from is not None:
                 return _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now, report)
             return _print_by_ref_lookup(core, a, path, by_ref, options)
         if mode:

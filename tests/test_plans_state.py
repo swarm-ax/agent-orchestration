@@ -298,6 +298,8 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
             "child-thread-123",
             "--state",
             "in progress",
+            "--now",
+            "2026-12-20T12:00:00+00:00",
             "--assets",
             str(self.assets),
         )
@@ -309,6 +311,7 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         self.assertTrue(action_ref and action_ref[-1].endswith("then report"), action_ref)
 
         before_bytes = plan_by_ref.read_bytes()
+        before_ino = os.stat(plan_by_ref).st_ino
         noop_ref = _run_orch(
             self.assets,
             "item",
@@ -319,12 +322,61 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
             "child-thread-123",
             "--state",
             "in progress",
+            "--now",
+            "2026-12-20T12:05:00+00:00",
             "--assets",
             str(self.assets),
         )
         self.assertEqual(noop_ref.returncode, 0, noop_ref.stdout + noop_ref.stderr)
+        self.assertEqual(os.stat(plan_by_ref).st_ino, before_ino)
         self.assertEqual(plan_by_ref.read_bytes(), before_bytes)
+        self.assertNotIn("2026-12-20T12:05:00", plan_by_ref.read_text(encoding="utf-8"))
         self.assertNotIn("then report", noop_ref.stdout)
+
+    def test_by_ref_relayed_from_without_changes_reports_same_as_id(self) -> None:
+        self.assets.write_text(
+            self.assets.read_text(encoding="utf-8").replace(
+                "    report_progress: on-state-change",
+                "    report_progress: always",
+                1,
+            ),
+            encoding="utf-8",
+        )
+        plan_by_id = self.plans / "by_id_empty.md"
+        plan_by_ref = self.plans / "by_ref_empty.md"
+        rows = [
+            "| a | First | pending | #42 | no | | | |",
+        ]
+        _write_plan(plan_by_id, rows)
+        _write_plan(plan_by_ref, rows)
+
+        res_id = _run_orch(
+            self.assets,
+            "item",
+            str(plan_by_id),
+            "a",
+            "--from",
+            "child-thread-123",
+            "--assets",
+            str(self.assets),
+        )
+        res_ref = _run_orch(
+            self.assets,
+            "item",
+            str(plan_by_ref),
+            "--by-ref",
+            "#42",
+            "--from",
+            "child-thread-123",
+            "--assets",
+            str(self.assets),
+        )
+        self.assertEqual(res_id.returncode, 0, res_id.stdout + res_id.stderr)
+        self.assertEqual(res_ref.returncode, 0, res_ref.stdout + res_ref.stderr)
+        action_id = [line.replace("by_id_empty.md", "PLAN.md") for line in res_id.stdout.splitlines() if line.startswith("action:")]
+        action_ref = [line.replace("by_ref_empty.md", "PLAN.md") for line in res_ref.stdout.splitlines() if line.startswith("action:")]
+        self.assertEqual(action_ref, action_id)
+        self.assertTrue(action_ref and "report" in action_ref[-1], action_ref)
 
     def test_markdown_links_extract_url_for_lookup_and_overlap(self) -> None:
         _write_plan(self.plan, [
