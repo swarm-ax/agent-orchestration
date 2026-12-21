@@ -1,5 +1,14 @@
 # Orchestrator changelog
 
+## 0.134.1
+
+- Mirror the structured `ITEMS:` line in the Python reviewer report contract (`review_report_contract`) and wire read-only `path_antibodies` projection into `orch_brief_bridge.compile_payload` with graceful degradation under `AO_NO_DAEMON=1` and `AO_ENGINE=python` (Part of #1329).
+- Align `--merge-from` fix verification with `--resolves` by reusing `_delta_coverage` and `VersionObservation.preserves` in `_verified_merge_fixes` so clean deltas resolving `regression` or `design-gap` targets and verified delta chains (`H1 -> H2 -> H3`, clean or follow-up) carry across target merges while still failing closed on unverified roots, unqualified intermediate deltas, unresolved findings, and non-equivalent targets, skip qualifying reviews outside `relevant` (or recorded after the delta link that consumes their range) so conflicting `scope` author receipts on discarded branches or late patch-equivalent reviews do not block `land-check`, and preserve optional unscoped intermediate delta resolution qualification under low-risk policies (#862, #1337, #1351).
+- Treat non-blocking merge-resolution reviews (`follow-up` and `accepted-risk` under landing policy) as merge evidence across merge-chain checks, resolution range validation, and landing recovery while rejecting blocking, policy-blocked, unvalidated, missing-scope, and malformed merge-resolution rows (#876, #1342, #1347).
+- Emit missing merge-resolution review steps in `land-check` recovery actions and `--plan` output using the same helper as `review-round`, so following printed actions reaches `action: land now` without looping (#876).
+- Allow `post_cap_fix_review: once` corrected final reviews to land when all projected findings are in `after_cap_nonblocking` (`follow-up`, `accepted-risk`), while still aborting to `close-and-redesign` for blocking classes, mixed findings, `regression` / `design-gap`, unclassified findings, or `unexecuted` checks (Part of #1329).
+- Fix `final_pending` blocking findings returning `illegal-transition` by emitting `surgical_hard_fail`, skip generated/lockfile paths and handle multi-language comments in `debugFindings`, avoid endless `depth` resets for zero-LOC parents in `inferLineage`, and allow `sizeBudgetLoc: 0` to disable `size-budget` (Part of #1329).
+
 ## 0.134.0
 
 - Gate `dual-engine-smell` behind opt-in `parityPairs` (default `[]`), exclude standard lockfiles/generated files and optional `generatedGlobs` from sieve heuristics, support `#`/`--`/`//`/`/* */` comment stripping without breaking Rust lifetimes, and allow custom `concurrencyLayers` keywords in `engine/src/review-pack/sieve.ts`.
