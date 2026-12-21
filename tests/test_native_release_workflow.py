@@ -51,7 +51,7 @@ class NativeReleaseWorkflow(unittest.TestCase):
 
     def test_actions_are_sha_pinned(self):
         uses = USES_RE.findall(self.text)
-        self.assertEqual(len(uses), 15)
+        self.assertEqual(len(uses), 11)
         for ref in uses:
             self.assertRegex(ref, SHA_PIN_RE)
 
@@ -65,3 +65,41 @@ class NativeReleaseWorkflow(unittest.TestCase):
         for target in targets:
             self.assertIn(target, non_comment)
         self.assertNotIn("darwin-x64", non_comment)
+
+    def job(self, name):
+        block = self.text.split(f"\n  {name}:\n", 1)[1]
+        return re.split(r"\n  [a-z][a-z-]*:\n", block, maxsplit=1)[0]
+
+    def test_all_targets_build_on_linux(self):
+        build = self.job("build-linux")
+        self.assertIn("runs-on: ubuntu-22.04", build)
+        self.assertIn("linux-arm64-musl darwin-arm64; do", build)
+        self.assertIn("release-assets/agent-orchestration-darwin-arm64\n", build)
+        self.assertNotIn("\n  build-macos:\n", self.text)
+        self.assertIn("    needs: [build-linux]\n", self.job("package"))
+
+    def test_macos_smoke_never_blocks_upload(self):
+        smoke = self.job("smoke-macos")
+        self.assertIn("    runs-on: macos-15\n", smoke)
+        self.assertIn("    continue-on-error: true\n", smoke)
+        self.assertIn("    timeout-minutes: 10\n", smoke)
+        self.assertIn("if: ${{ !success() }}", smoke)
+        self.assertIn("GITHUB_STEP_SUMMARY", smoke)
+        needs = re.findall(r"^    needs: \[([^]]*)\]", self.text, re.MULTILINE)
+        self.assertTrue(needs)
+        self.assertFalse(any("smoke-macos" in entry for entry in needs))
+
+    def test_sha256sums_uploads_last_and_only_upload_is_serialized(self):
+        self.assertNotIn("\nconcurrency:\n", self.text)
+        upload = self.job("upload")
+        self.assertIn("    concurrency:\n      group: native-release-upload-${{ github.ref }}\n"
+                      "      cancel-in-progress: false\n", upload)
+        self.assertNotIn("concurrency:", self.job("smoke-macos"))
+        calls = [line.strip() for line in upload.splitlines() if "gh release upload" in line]
+        self.assertEqual(calls, [
+            'gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --clobber',
+            'gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GH_REPO" --clobber'])
+        self.assertLess(upload.index("gh release delete-asset"), upload.index("gh release upload"))
+        # Own-line assignment so set -e aborts when gh release view fails.
+        self.assertIn('\n          sums_count=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets '
+                      '--jq "$query")\n          if [ "$sums_count" != 0 ]; then\n', upload)
