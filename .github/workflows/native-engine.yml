@@ -230,6 +230,7 @@ jobs:
             'skills/agent-orchestration/scripts/orch_review_plan.py' \
             'skills/agent-orchestration/scripts/orch_review_policy.py' \
             'skills/agent-orchestration/scripts/orch_review_range_evidence.py' \
+            'skills/agent-orchestration/scripts/orch_review_models.py' \
             'skills/agent-orchestration/scripts/orch_review_ranges.py' \
             'skills/agent-orchestration/scripts/orch_review_receipts.py' \
             'skills/agent-orchestration/scripts/orch_review_report.py' \
