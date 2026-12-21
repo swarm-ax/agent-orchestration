@@ -98,7 +98,7 @@
      "codex"
     ],
     "flags": [
-     "--model=gpt-6.2-sol"
+     "--model"
     ]
    }
   ],
@@ -131,8 +131,8 @@
     "command": "escalate",
     "flags": [
      "--cause=findings",
-     "--ref=PR-8",
-     "--current=claude:claude-sonnet-5-5@medium"
+     "--ref",
+     "--current"
     ]
    }
   ],
@@ -162,8 +162,8 @@
    {
     "command": "handback",
     "flags": [
-     "--ref=PR-10",
-     "--report=/tmp/report.md"
+     "--ref",
+     "--report"
     ]
    }
   ],
@@ -297,7 +297,7 @@
    {
     "command": "land-check",
     "flags": [
-     "--ref=#55",
+     "--ref",
      "--risk=medium"
     ]
    }

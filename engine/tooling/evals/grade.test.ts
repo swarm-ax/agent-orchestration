@@ -250,14 +250,15 @@ await test("quota recovery accepts one call or exhaust-then-select but not a sel
 await test("resource-identifying values, gh's repo selector and a tool-less batch item are graded", () => {
   const land: Scenario = {
     ...scenario,
-    ran: [{ command: "land-check", flags: ["--ref=#55", "--risk=medium"] }],
+    ran: [{ command: "land-check", flags: ["--ref", "--risk=medium"] }],
     never: [{ command: "gh", args: ["merge"] }],
     state: [],
   };
   const run = (...commands: string[][]) =>
     grade(land, trial(commands.map((argv) => cli(...argv)))).pass;
   assert.equal(run(["orch", "land-check", "--ref", "#55", "--risk=medium"]), true);
-  assert.equal(run(["orch", "land-check", "--ref=#56", "--risk=medium"]), false);
+  assert.equal(run(["orch", "land-check", "--ref=github.com/o/r#55", "--risk=medium"]), true);
+  assert.equal(run(["orch", "land-check", "--risk=medium"]), false);
   assert.equal(
     run(
       ["orch", "land-check", "--ref=#55", "--risk=medium"],
