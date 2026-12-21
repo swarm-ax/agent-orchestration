@@ -7,7 +7,6 @@ import {
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -71,8 +70,6 @@ function used(path: string, month: string): number {
   }
 }
 
-const staleLockMs = 30_000;
-
 function locked<T>(path: string, patienceMs: number, work: () => T): T {
   mkdirSync(dirname(path), { recursive: true });
   const lock = `${path}.lock`;
@@ -83,11 +80,9 @@ function locked<T>(path: string, patienceMs: number, work: () => T): T {
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      const age = Date.now() - (statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now());
-      if (age > staleLockMs) rmSync(lock, { recursive: true, force: true });
-      else if (Date.now() >= deadline)
+      if (Date.now() >= deadline)
         throw new Error(
-          `action: another eval run holds ${lock}; wait for it, or delete that directory if no run is active`,
+          `action: another eval run holds ${lock}; wait for it, or delete that directory if no eval run is active`,
         );
       else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
     }
