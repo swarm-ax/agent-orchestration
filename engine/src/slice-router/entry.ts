@@ -9,3 +9,5 @@ export type {
   Runtime,
   RuntimeSettings,
 } from "./router.ts";
+export { SLICE_A_COMMANDS, dispatchSliceA } from "./slice-a.ts";
+export type { SliceACommand, SliceAContext, SliceAResult } from "./slice-a.ts";
