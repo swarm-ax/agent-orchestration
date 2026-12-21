@@ -1,7 +1,6 @@
 // Read-only, fail-open PR lineage for review-pack: Git metrics, inference, guard and budget event.
 import { Buffer } from "node:buffer";
-import { statSync } from "node:fs";
-import { resolve } from "node:path";
+import { realpathSync, statSync } from "node:fs";
 import process from "node:process";
 
 import { runGit, spawnExec } from "../core/entry.ts";
@@ -137,9 +136,9 @@ function collectMetrics(base: string, head: string): LineageMetrics | undefined 
   };
 }
 
-// `stateDb` is absolute (never a `file:` URI or `:memory:`) and is stat-ed before it is opened.
+// `stateDb` is a real path: absolute (never a `file:` URI), symlinks resolved before "..".
 function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics): LineageSection {
-  if (statSync(stateDb, { throwIfNoEntry: false })?.isFile() === false)
+  if (!statSync(stateDb).isFile())
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
   const reader = openStateReader(stateDb);
   try {
@@ -208,7 +207,7 @@ export function readLineage(
       "rename the path to valid UTF-8 or review without lineage",
     );
   try {
-    return infer(request, resolve(request.stateDb), metrics);
+    return infer(request, realpathSync(request.stateDb), metrics);
   } catch (error) {
     return unavailable(
       `state store unreadable: ${message(error)}`,
