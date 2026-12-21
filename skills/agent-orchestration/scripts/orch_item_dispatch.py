@@ -182,8 +182,10 @@ def _item_dispatch_decision(core, a, plan, row, changes, options, now, gate, ass
                    "harness": a.thread_harness, "state": row["state"], "owners": row["threads"],
                    "receipts": [entry for entry in receipts.values() if entry["item"] == item]}
     if a.abandon_dispatch:
-        if not record or "thread" in record:
-            raise ValueError("abandon a prepared dispatch without a recorded child")
+        if not record:
+            raise ValueError(f"abandon an existing request: no dispatch {a.dispatch} is prepared for {item}")
+        if "thread" in record:
+            raise ValueError("keep this dispatch: its child is already recorded")
         if "retired" not in record:
             record["retired"] = "no child found"
             _write_dispatch_receipts(core, path, receipts)
@@ -256,6 +258,7 @@ def _prepare_item_dispatch(core, a, plan, *, row, options, gate, assets, ap, pat
     core._project_items(core._item_rows(plan), options)
     if row["readiness"] not in ("ready", "active"):
         raise ValueError("resolve the item's recorded blockers before dispatch")
+    core._sibling_module("orch_plan_overlap").check_new_reservation(core, a, plan, row, options, assets, ap)
     repo = _dispatch_repo(core, row, plan, options)
     workspace = _dispatch_workspace(core, repo, item, assets, ap)
     receipts[key] = {"item": item, "step": a.dispatch, "state": row["state"]}
