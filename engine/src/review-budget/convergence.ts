@@ -123,7 +123,7 @@ export const REVIEW_BUDGET_TRANSITIONS = {
     cap_convergent: null,
     cap_divergent: "redesign_required",
     bind_surgical: null,
-    surgical_clean: null,
+    surgical_clean: "landed_review",
     surgical_hard_fail: "redesign_required",
     post_land_ci_delta: null,
     lineage_v3_monolith: "redesign_required",
@@ -266,10 +266,11 @@ function evaluateClean(input: ConvergenceInput): ConvergenceDecision {
 
 function evaluateSurgicalBoundFindings(input: ConvergenceInput): ConvergenceDecision {
   if (input.hardBlocking === 0 && !input.designGap && input.structuralRegression !== true) {
+    const action = input.state === "final_pending" ? "land" : "final-pending";
     return decide(
       input.state,
       "surgical_clean",
-      "final-pending",
+      action,
       1,
       false,
       "Surgical fix has zero hard blockers (follow-up/accepted-risk tolerated).",
@@ -335,11 +336,7 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
     );
   }
   if (input.verdict === "clean") return evaluateClean(input);
-  if (
-    input.state === "surgical_bound" ||
-    (input.state === "final_pending" &&
-      (input.hardBlocking > 0 || input.designGap || input.structuralRegression === true))
-  ) {
+  if (input.state === "surgical_bound" || input.state === "final_pending") {
     return evaluateSurgicalBoundFindings(input);
   }
 

@@ -4,7 +4,6 @@ from collections import Counter
 import hashlib
 from io import BytesIO
 import json
-import os
 import re
 import subprocess
 
@@ -39,9 +38,7 @@ def parse_items(value, counts, allowed):
 
 def _is_lineage_ratchet(row):
     depth = row.get("lineage_depth")
-    if not (isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1):
-        return False
-    return os.environ.get("AO_NO_DAEMON") != "1" and os.environ.get("AO_ENGINE") != "python"
+    return isinstance(depth, int) and not isinstance(depth, bool) and depth >= 1
 
 
 def projected(row, options):

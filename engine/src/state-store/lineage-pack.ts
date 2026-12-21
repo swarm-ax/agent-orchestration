@@ -94,11 +94,14 @@ export function effectiveTrackedFiles(
 export function computeDepsFingerprint(
   filePath: string,
   siblingBlobs: Readonly<Record<string, string>>,
+  baseTreeOid?: string,
 ): string {
-  const entries = Object.entries(siblingBlobs).sort(([a], [b]) => compareText(a, b));
-  return createHash("sha256")
-    .update(JSON.stringify([filePath, entries]))
-    .digest("hex");
+  const entries = Object.entries(siblingBlobs).sort(([a, shaA], [b, shaB]) =>
+    compareText(a, b) || compareText(shaA, shaB),
+  );
+  const payload: unknown[] = [filePath, entries];
+  if (baseTreeOid !== undefined) payload.push(baseTreeOid);
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 function isSafeRelativePath(filePath: string): boolean {

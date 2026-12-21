@@ -144,6 +144,26 @@ void test("computeDepsFingerprint is deterministic and sensitive to sibling chan
   assert.equal(u1, u2);
 });
 
+void test("computeDepsFingerprint matches shared Python/TS golden vectors and base tree OID", () => {
+  const siblings = {
+    sub: "2222222222222222222222222222222222222222",
+    "sibling_a.py": "1111111111111111111111111111111111111111",
+  };
+  assert.equal(
+    computeDepsFingerprint("pkg/target.py", siblings),
+    "cb8847c49bd96efc50ee30b0f93aea04e45b18d141c7e1f6c96b2dbeee55915e",
+  );
+  assert.equal(
+    computeDepsFingerprint("pkg/target.py", siblings, "3333333333333333333333333333333333333333"),
+    "d35526ec8bf0d167975cbc17f5f340e811761a78628dae108277903f3fd8178d",
+  );
+  const changedSubdir = { ...siblings, sub: "4444444444444444444444444444444444444444" };
+  assert.notEqual(
+    computeDepsFingerprint("pkg/target.py", siblings),
+    computeDepsFingerprint("pkg/target.py", changedSubdir),
+  );
+});
+
 void test("suggestSplitGroups orders canonically and skips unsafe traversal paths (F5, F6)", () => {
   const nfc = "caf\u00e9.ts";
   const nfd = "cafe\u0301.ts";

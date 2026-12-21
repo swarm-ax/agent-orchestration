@@ -305,6 +305,7 @@ def policy_bindings(core):
                            "chain_automatic_merges": _bool,
                            "changelog_fragment_dir": _review_text_path,
                            "auto_activating_exclude": partial(_auto_activating_exclusions, core),
+                           "hygiene_paths": partial(_auto_activating_exclusions, core),
                            "text_only_paths": lambda v: isinstance(v, list) and all(map(_review_text_path, v)),
                            "after_cap_blocking": core._review_blocking_classes,
                            "after_cap_nonblocking": core._review_nonblocking_classes, "max_self_passes": _RETRY_COUNT,
