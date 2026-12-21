@@ -12,63 +12,6 @@ import {
 } from "./session-ctx/entry.ts";
 
 const dispatchReceiptKey = pythonRegex(String.raw`^(?:launch|complete|milestone)-[0-9a-f]{32}\Z`);
-const unicodeAlnum = pythonRegex(String.raw`[\p{L}\p{N}]`, "u");
-const whitespaceRun = pythonRegex(String.raw`\s+`);
-const statePrefixes: Array<[string, string[]]> = [
-  ["needs-owner", ["needs owner", "needs-owner", "owner decision"]],
-  ["in-progress", ["in progress", "in-progress", "running", "review", "implementing", "queued"]],
-  [
-    "pending",
-    [
-      "pending",
-      "open",
-      "opened",
-      "backlog",
-      "not started",
-      "scheduled",
-      "observing",
-      "waiting",
-      "ready",
-    ],
-  ],
-  [
-    "done",
-    [
-      "done",
-      "closed",
-      "complete",
-      "completed",
-      "landed",
-      "merged",
-      "cancelled",
-      "canceled",
-      "aborted",
-    ],
-  ],
-  ["blocked", ["blocked", "failed", "held", "quota"]],
-];
-
-function isClosedState(raw: string): boolean {
-  const state = raw.trim().toLowerCase().split(whitespaceRun).filter(Boolean).join(" ");
-  if (state === "dropped") return true;
-  let bestLen = 0;
-  let bestKind: string | undefined;
-  for (const [kind, prefixes] of statePrefixes) {
-    for (const prefix of prefixes) {
-      const normalized = prefix.toLowerCase().split(whitespaceRun).filter(Boolean).join(" ");
-      if (
-        state.startsWith(normalized) &&
-        (state.length === normalized.length ||
-          !unicodeAlnum.test(state[normalized.length] ?? "")) &&
-        normalized.length > bestLen
-      ) {
-        bestLen = normalized.length;
-        bestKind = kind;
-      }
-    }
-  }
-  return bestKind === "done";
-}
 
 type PendingReservation = { key: string; item: string; step: string };
 
@@ -216,6 +159,7 @@ export async function planReadyCommand(
   const { nextClock } = await import("./plan-catalog/crdt.ts");
   const { blankIndentedHeadings, extractPlanPauses, extractPlanRepo, inferPauseRepo } =
     await import("./plan-catalog/pauses.ts");
+  const { isClosedState, readProfileStatePrefixes } = await import("./plan-catalog/states.ts");
   const text = readStable(path, readFileSync).bytes.toString("utf8");
   let pauses: PlanPauses;
   try {
@@ -230,11 +174,20 @@ export async function planReadyCommand(
   const repo = extractPlanRepo(text);
   const { computeReadyPlan, findPausedItemIds } = await import("./plan-catalog/queries.ts");
   const pauseRepo = inferPauseRepo(text, repo);
-  const baseResult = computeReadyPlan(state, order, rawMode, pauses, pauseRepo, repo);
+  const statePrefixes = readProfileStatePrefixes();
+  const baseResult = computeReadyPlan(
+    state,
+    order,
+    rawMode,
+    pauses,
+    pauseRepo,
+    repo,
+    statePrefixes,
+  );
   const allPending = readPendingReservations(path);
   const closedIds = new Set(
     Object.entries(state)
-      .filter(([, item]) => isClosedState(item.fields.state?.value ?? ""))
+      .filter(([, item]) => isClosedState(item.fields.state?.value ?? "", statePrefixes))
       .map(([id]) => id),
   );
   const pausedIds = findPausedItemIds(state, pauses, pauseRepo);

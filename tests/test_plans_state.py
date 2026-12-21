@@ -453,6 +453,8 @@ class PlansQueriesAndByRefTests(unittest.TestCase):
         for idx, literal in enumerate((
             "acme/alpha#42draft",
             "acme/alpha#42único",
+            "acme/alpha#42\u1ab0",
+            "acme/alpha#42\u093e",
             "acme/alpha#42-foo",
             "acme/alpha#42-#45",
             "acme/alpha#42–#45",

@@ -1,9 +1,11 @@
 import { pythonRegex } from "../parity/regex.ts";
-import { isTerminal, splitIds } from "./crdt.ts";
+import { splitIds } from "./crdt.ts";
 import type { PlanItem, PlanState } from "./crdt.ts";
 import { computeGraphDepth } from "./graph.ts";
 import { isItemPaused } from "./pauses.ts";
 import type { PlanPauses } from "./pauses.ts";
+import { isClosedState } from "./states.ts";
+import type { StatePrefixes } from "./states.ts";
 
 export type OverlapMode = "off" | "advisory" | "hold";
 
@@ -203,11 +205,16 @@ export function lookupByRef(
   return { ref, normalized, matches };
 }
 
-function computeCriticalHeights(state: PlanState, ids: readonly string[]): Map<string, number> {
+function computeCriticalHeights(
+  state: PlanState,
+  ids: readonly string[],
+  statePrefixes?: StatePrefixes,
+): Map<string, number> {
   const idSet = new Set(ids);
   const openChildren = new Map<string, number>(ids.map((id) => [id, 0]));
   const parents = new Map<string, string[]>(ids.map((id) => [id, []]));
-  const isOpen = (id: string): boolean => !isTerminal(state[id]?.fields.state?.value.trim() ?? "");
+  const isOpen = (id: string): boolean =>
+    !isClosedState(state[id]?.fields.state?.value.trim() ?? "", statePrefixes);
 
   for (const id of ids) {
     const item = state[id];
@@ -247,6 +254,7 @@ function collectOpenRefs(
   state: PlanState,
   ids: readonly string[],
   defaultRepo?: string,
+  statePrefixes?: StatePrefixes,
 ): { byKey: Map<string, Set<string>>; repoKeysByNumber: Map<string, Set<string>> } {
   const normalizedRepo = defaultRepo?.trim().toLowerCase();
   const repo =
@@ -255,7 +263,7 @@ function collectOpenRefs(
   const repoKeysByNumber = new Map<string, Set<string>>();
   for (const id of ids) {
     const item = state[id];
-    if (!item || isTerminal(item.fields.state?.value.trim() ?? "")) continue;
+    if (!item || isClosedState(item.fields.state?.value.trim() ?? "", statePrefixes)) continue;
     for (const ref of extractRefs(item.fields.prIssue?.value ?? "")) {
       if (ref.kind === "number" && repo !== undefined) {
         const key = `${repo}#${ref.number}`;
@@ -291,12 +299,13 @@ export function findOverlaps(
   order: readonly string[] = Object.keys(state),
   mode: OverlapMode = "advisory",
   defaultRepo?: string,
+  statePrefixes?: StatePrefixes,
 ): OverlapGroup[] {
   if (mode === "off") return [];
   const ids = [...new Set([...order, ...Object.keys(state)])].filter((id) =>
     Object.hasOwn(state, id),
   );
-  const { byKey, repoKeysByNumber } = collectOpenRefs(state, ids, defaultRepo);
+  const { byKey, repoKeysByNumber } = collectOpenRefs(state, ids, defaultRepo, statePrefixes);
   const merged = mergeQualifiedRefs(byKey, repoKeysByNumber);
   const rank = new Map(ids.map((id, index) => [id, index]));
   return [...merged.entries()]
@@ -329,6 +338,7 @@ export function computeReadyPlan(
   pauses?: PlanPauses,
   pauseRepo?: string,
   overlapRepo?: string,
+  statePrefixes?: StatePrefixes,
 ): {
   ready: ReadyItem[];
   paused: string[];
@@ -341,8 +351,8 @@ export function computeReadyPlan(
   const ids = [...new Set([...order, ...Object.keys(state)])].filter((id) =>
     Object.hasOwn(state, id),
   );
-  const graph = computeGraphDepth(state, ids);
-  const heights = computeCriticalHeights(state, ids);
+  const graph = computeGraphDepth(state, ids, statePrefixes);
+  const heights = computeCriticalHeights(state, ids, statePrefixes);
   const originalRank = new Map(graph.ready.map((id, index) => [id, index]));
   const paused: string[] = [];
   const ready = [...graph.ready]
@@ -372,7 +382,7 @@ export function computeReadyPlan(
         },
       ];
     });
-  const overlaps = findOverlaps(state, ids, overlapMode, overlapRepo);
+  const overlaps = findOverlaps(state, ids, overlapMode, overlapRepo, statePrefixes);
   return {
     ready,
     paused,

@@ -1,6 +1,7 @@
 """Plan ref lookup, marker validation, iterative critical-path ordering and overlap checks."""
 
 import re
+import unicodedata
 from collections import deque
 
 _REF_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((https?://[^)\s]+)\)")
@@ -9,18 +10,18 @@ _REF_URL_SPAN_RE = re.compile(
     r"https?://[^/\s]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:pull|issues)/[0-9]+[^\s,;)>\]]*",
     re.I,
 )
-_REF_TRAILING_BOUNDARY = r"(?![\w\u0300-\u036f-]|[-–—]#?[0-9])"
+_REF_TRAILING_RANGE_RE = re.compile(r"[-–—]#?[0-9]")
 _REF_GH_ADJ_SPAN_RE = re.compile(
-    rf"(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+){_REF_TRAILING_BOUNDARY}",
+    r"(?<![\w./:@-])github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)",
     re.I,
 )
 _REF_REPO_SPACED_SPAN_RE = re.compile(
-    rf"(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+){_REF_TRAILING_BOUNDARY}",
+    r"(?<![\w./:@-])([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\s*#([0-9]+)",
 )
 _REF_URL_RE = re.compile(r"^https?://[^/]+/([^/\s]+/[^/\s]+)/(?:pull|issues)/([0-9]+)(?:[/?#].*)?$", re.I)
-_REF_REPO_NUM_RE = re.compile(rf"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+){_REF_TRAILING_BOUNDARY}$")
-_REF_PR_NUM_RE = re.compile(rf"^pr[-#\s]?([0-9]+){_REF_TRAILING_BOUNDARY}$", re.I)
-_REF_HASH_NUM_RE = re.compile(rf"^#([0-9]+){_REF_TRAILING_BOUNDARY}$")
+_REF_REPO_NUM_RE = re.compile(r"^([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)#([0-9]+)$")
+_REF_PR_NUM_RE = re.compile(r"^pr[-#\s]?([0-9]+)$", re.I)
+_REF_HASH_NUM_RE = re.compile(r"^#([0-9]+)$")
 _REF_SPLIT_RE = re.compile(r"[,;\s]+")
 
 _MARKER_PREFIX_RE = re.compile(r"<!--\s*orch:items\b")
@@ -77,6 +78,29 @@ def normalize_plan_ref(raw):
     return ("literal", "", low, low)
 
 
+def _valid_ref_end(text, end):
+    if end >= len(text):
+        return True
+    ch = text[end]
+    if ch in "_-" or unicodedata.category(ch)[0] in ("L", "M", "N"):
+        return False
+    return _REF_TRAILING_RANGE_RE.match(text, end) is None
+
+
+def _consume_valid_repo_spans(text, pattern, refs):
+    parts, pos = [], 0
+    for match in pattern.finditer(text):
+        if not _valid_ref_end(text, match.end()):
+            continue
+        parts.append(text[pos:match.start()])
+        parts.append(" ")
+        repo, num = match.group(1).lower(), match.group(2)
+        refs.append((("repo_number", repo, num, f"{repo}#{num}"), match.group(0)))
+        pos = match.end()
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def extract_plan_refs(ref_text):
     refs = []
     text = ref_text or ""
@@ -95,15 +119,10 @@ def extract_plan_refs(ref_text):
             refs.append((normalized, raw))
         return " "
 
-    def _collect_repo(match):
-        repo, num = match.group(1).lower(), match.group(2)
-        refs.append((("repo_number", repo, num, f"{repo}#{num}"), match.group(0)))
-        return " "
-
     remainder = _REF_MD_LINK_RE.sub(_collect_link, text)
     remainder = _REF_URL_SPAN_RE.sub(_collect_url, remainder)
-    remainder = _REF_GH_ADJ_SPAN_RE.sub(_collect_repo, remainder)
-    remainder = _REF_REPO_SPACED_SPAN_RE.sub(_collect_repo, remainder)
+    remainder = _consume_valid_repo_spans(remainder, _REF_GH_ADJ_SPAN_RE, refs)
+    remainder = _consume_valid_repo_spans(remainder, _REF_REPO_SPACED_SPAN_RE, refs)
     for part in _REF_SPLIT_RE.split(remainder):
         normalized = normalize_plan_ref(part)
         if normalized is not None:
