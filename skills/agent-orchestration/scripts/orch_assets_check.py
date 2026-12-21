@@ -290,8 +290,8 @@ def _phase_and_escalation_errors(core, loaded_assets, errs):
     warn = core._preference(loaded_assets, "plans.warn_blocked_without_friction")
     if warn is not None and not isinstance(warn, bool):
         errs.append(f"assets preferences.plans.warn_blocked_without_friction: bad value {warn} (expected true|false)")
-    overlap = core._preference(loaded_assets, "plans.overlap")
-    if overlap is not None and overlap not in ("off", "advisory", "hold"):
+    overlap = core._preference(loaded_assets, "plans.overlap", "advisory")
+    if overlap not in ("off", "advisory", "hold"):
         errs.append(f"assets preferences.plans.overlap: bad value {overlap} (expected off|advisory|hold)")
     ouf, ope = core._preference(loaded_assets, "orchestrator.unflagged_findings"), core._preference(loaded_assets, "orchestrator.phase_effort")
     if ouf is not None and not (core._is_int(ouf) and ouf >= 1):

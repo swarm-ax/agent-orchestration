@@ -41,7 +41,6 @@ class PlanOverlap(PlanItemsFixture, unittest.TestCase):
                 receipts.unlink(missing_ok=True)
                 self.prefs(mode)
                 if mode == "hold":
-                  
                     proc = self.cli("item", "beta", "b1", "--dispatch", "build", "--assets", str(self.assets),
                                     "--now", "2026-11-20T21:00:00Z")
                     self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
@@ -112,7 +111,6 @@ class PlanOverlap(PlanItemsFixture, unittest.TestCase):
         self.assertEqual(after[settled], before[settled])
         self.assertEqual(sorted(record.get("retired") for record in after.values() if "thread" not in record), ["no child found"])
         self.assertIn("request: launch-", self.dispatch("beta", "b1"))
-      
         self.assertIn("no dispatch missing is prepared for a1", self.dispatch("alpha", "a1", "--abandon-dispatch", step="missing", want=1))
         self.assertIn("child is already recorded", self.dispatch("alpha", "a2", "--abandon-dispatch", step="keep", want=1))
         for extra in (("--state", "done"), ("--thread", "w"), ("--ref", "#9")):
@@ -120,6 +118,50 @@ class PlanOverlap(PlanItemsFixture, unittest.TestCase):
         self.assertIn("--dispatch STEP --abandon-dispatch", self.run_orch("item", "alpha", "a1", "--abandon-dispatch", want=1))
         self.assertEqual(self.receipts("alpha")[settled], before[settled])
         self.assertTrue(alpha.exists())
+
+    def test_malformed_siblings_never_crash_advisory_and_fail_closed_under_hold(self):
+        cases = {
+            "paused": lambda alpha: alpha.write_text(alpha.read_text().replace("## Current state\n", "## Current state\n<!-- orch:paused {broken -->\n", 1)),
+            "receipt": lambda alpha: alpha.with_name("alpha.md.dispatch.json").write_text("{broken"),
+            "heading": lambda alpha: alpha.write_text(alpha.read_text() + "\n## Current state\n\n" + TABLE
+                                                       + "| a9 | Work a9 | in progress | #42 | no |  |  | 2026-11-20T20:00:00+00:00 |\n"),
+            "table": lambda alpha: alpha.write_text(alpha.read_text() + "\n" + TABLE
+                                                     + "| a9 | Work a9 | in progress | #42 | no |  |  | 2026-11-20T20:00:00+00:00 |\n"),
+        }
+        for name, damage in cases.items():
+            with self.subTest(case=name):
+                alpha = self.write_plan("alpha", [("a1", "in progress", "#42")], repo="acme/x")
+                alpha.with_name("alpha.md.dispatch.json").unlink(missing_ok=True)
+                damage(alpha)
+                beta = self.write_plan("beta", [("b1", "pending", "#42"), ("b2", "pending", "#99")], repo="acme/x")
+                receipts = beta.with_name("beta.md.dispatch.json")
+                receipts.unlink(missing_ok=True)
+                self.prefs("hold")
+                refused = self.dispatch("beta", "b1", want=1)
+                self.assertIn("overlap (hold): plan alpha.md", refused)
+                self.assertIn("preferences.plans.overlap", refused)
+                self.assertFalse(receipts.exists())
+                self.assertIn("overlap (hold): plan alpha.md", self.dispatch("beta", "b2", want=1))
+                self.prefs("advisory")
+                out = self.dispatch("beta", "b2")
+                self.assertIn("note: overlap check is incomplete because plan alpha.md", out)
+                self.assertIn("request: launch-", out)
+                receipts.unlink()
+                self.prefs("off")
+                self.assertNotIn("note:", self.dispatch("beta", "b2"))
+        alpha = self.write_plan("alpha", [("a1", "in progress", "#42")], repo="acme/x")
+        alpha.with_name("alpha.md.dispatch.json").write_text("{broken")
+        beta = self.write_plan("beta", [("b1", "pending", "#42")], repo="acme/x")
+        beta.with_name("beta.md.dispatch.json").unlink(missing_ok=True)
+        self.prefs("advisory")
+        out = self.dispatch("beta", "b1")
+        self.assertIn("note: overlap check is incomplete because plan alpha.md has unreadable dispatch receipts", out)
+        self.assertIn("overlap (advisory): acme/x#42 is also active in plan alpha item a1", out)
+
+    def test_null_overlap_is_rejected_by_check(self):
+        self.assets.write_text("preferences:\n  plans:\n    overlap:\n")
+        self.assertIn("preferences.plans.overlap: bad value None (expected off|advisory|hold)",
+                      self.cli("check", "--assets", str(self.assets)).stdout)
 
     def test_item_help_stays_within_the_output_budget(self):
         self.assertLessEqual(len(self.cli("item", "--help").stdout.splitlines()), 25)

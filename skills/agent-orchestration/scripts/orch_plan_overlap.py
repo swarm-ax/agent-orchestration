@@ -1,5 +1,6 @@
 """Plan item overlap policy: one active owner per issue or PR ref (#492)."""
 
+import itertools
 import os
 
 MODES = ("off", "advisory", "hold")
@@ -34,22 +35,36 @@ def _active_claims(core, queries, plan, options, receipts):
                 yield key, row["id"], reserved.get(row["id"])
 
 
-def _other_plans(core, a, ap, path):
+def _other_plans(core, queries, a, ap, path, problem):
     pdir = core._plans_dir(a, ap)
     try:
         names = os.listdir(pdir)
     except FileNotFoundError:
         return
+    plans = core._sibling_module("orch_plans")
     for name, plan_file, _ in core._board_paths(pdir, names):
-        if plan_file and os.path.realpath(plan_file) != os.path.realpath(path):
-            try:
-                other = core._read_plan(plan_file)
-                receipts = core._dispatch_receipts(plan_file)
-            except (OSError, ValueError):
-                print(f"note: overlap skipped unreadable plan {core._shown(name, 60)}")
-                continue
-            if other["span"] and not other["closed"]:
-                yield name, other, receipts
+        if not plan_file or os.path.realpath(plan_file) == os.path.realpath(path):
+            continue
+        try:
+            other = core._read_plan(plan_file)
+        except (OSError, ValueError):
+            problem(name, "cannot be read; fix its access")
+            continue
+        if not other["span"] or other["closed"]:
+            continue
+        try:
+            queries.validate_item_markers(other)
+            queries.validate_single_current_state(other["plain"], plans=plans)
+            queries.validate_single_items_table(other, plans=plans)
+        except ValueError as exc:
+            problem(name, f"is ambiguous ({exc}); fix the plan")
+            continue
+        try:
+            receipts = core._dispatch_receipts(plan_file)
+        except (OSError, ValueError):
+            problem(name, "has unreadable dispatch receipts; restore its .dispatch.json")
+            receipts = {}
+        yield name, other, receipts
 
 
 def check_new_reservation(core, a, plan, row, options, assets, ap):
@@ -59,10 +74,25 @@ def check_new_reservation(core, a, plan, row, options, assets, ap):
     mine = _ref_keys(queries, row.get("ref", ""), core._plan_repo(plan, {"default_repo": None}))
     if mode == "off" or not mine:
         return
+
+    def problem(name, reason):
+        text = f"plan {core._shown(name, 60)}.md {reason}"
+        if mode == "hold":
+            raise ValueError(f"overlap (hold): {text}, or set preferences.plans.overlap to advisory or off")
+        print(f"note: overlap check is incomplete because {text}")
+
     own = os.path.splitext(os.path.basename(plan["path"]))[0]
-    sources = [(own, plan, core._dispatch_receipts(plan["path"])), *_other_plans(core, a, ap, plan["path"])]
+    sources = itertools.chain([(own, plan, core._dispatch_receipts(plan["path"]))],
+                              _other_plans(core, queries, a, ap, plan["path"], problem))
     for name, source, receipts in sources:
-        for key, item, step in _active_claims(core, queries, source, options, receipts):
+        try:
+            claims = list(_active_claims(core, queries, source, options, receipts))
+        except core.PauseStateError:
+            if source is plan:
+                raise
+            problem(name, "has a malformed orch:paused marker; fix it")
+            continue
+        for key, item, step in claims:
             if key not in mine or (source is plan and item == row["id"]):
                 continue
             where = f"plan {core._shown(name, 60)} item {core._shown(item, 60)}"
