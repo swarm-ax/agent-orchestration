@@ -204,3 +204,53 @@ void test("sieve treats an isolated closing docstring delimiter in context as cl
     ["multi-layer-concurrency-smell"],
   );
 });
+
+void test("debugFindings skips generated files and uses multi-language comments (P2-2)", () => {
+  const result = runReviewSieve({
+    ...scope,
+    generatedGlobs: ["dist/**"],
+    files: [
+      changed("dist/bundle.js", added(1, "debugger; console.log(1);")),
+      changed("src/app.min.js", added(1, "debugger;")),
+      changed("scripts/deploy.sh", added(1, "# console.log(x); debugger;")),
+      changed("db/query.sql", added(1, "-- console.log(x); debugger;")),
+      changed("src/lib.rs", added(1, "fn f<'a>(x: &'a str) { /* debugger; */ }")),
+      changed("scripts/keep.sh", added(1, "console.log(1); # review-sieve: allow-debug")),
+    ],
+  });
+  assert.deepEqual(result.blockers, []);
+
+  const boundaryPreserved = runReviewSieve({
+    ...scope,
+    files: [
+      changed("db/query.sql", added(1, "select/* explanation */breakpoint();")),
+      changed("src/lib.rs", added(1, "return/* explanation */breakpoint();")),
+    ],
+  });
+  assert.deepEqual(
+    boundaryPreserved.blockers.map(({ file, rule }) => ({ file, rule })),
+    [
+      { file: "db/query.sql", rule: "debug-leftover" },
+      { file: "src/lib.rs", rule: "debug-leftover" },
+    ],
+  );
+});
+
+void test("sizeBudgetLoc: 0 disables size-budget and rejects invalid values (P3-1)", () => {
+  const disabled = runReviewSieve({
+    ...scope,
+    sizeBudgetLoc: 0,
+    files: [changed("src/big.ts", added(1, "const a = 1;"), added(2, "const b = 2;"))],
+  });
+  assert.deepEqual(disabled.warnings, []);
+  assert.throws(
+    () =>
+      runReviewSieve({ ...scope, sizeBudgetLoc: -1, files: [changed("src/a.ts", added(1, "x"))] }),
+    RangeError,
+  );
+  assert.throws(
+    () =>
+      runReviewSieve({ ...scope, sizeBudgetLoc: 1.5, files: [changed("src/a.ts", added(1, "x"))] }),
+    RangeError,
+  );
+});

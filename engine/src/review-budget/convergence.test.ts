@@ -379,9 +379,9 @@ void test("bounded surgical fix slot reserves, binds, tolerates follow-ups, and 
 });
 
 void test("evaluateConvergence fails closed on illegal transitions (F1)", () => {
-  const finalPendingCap = evaluateConvergence(
+  const landedFindings = evaluateConvergence(
     baseInput({
-      state: "final_pending",
+      state: "landed_review",
       round: 3,
       maxRounds: 3,
       hardBlocking: 1,
@@ -389,11 +389,11 @@ void test("evaluateConvergence fails closed on illegal transitions (F1)", () => 
       surgicalSlotsRemaining: 1,
     }),
   );
-  assert.equal(finalPendingCap.action, "illegal-transition");
-  assert.equal(finalPendingCap.transitionError, "illegal-transition");
-  assert.equal(finalPendingCap.allowSurgicalSlot, false);
-  assert.equal(finalPendingCap.charge, 0);
-  assert.equal(finalPendingCap.nextState, "final_pending");
+  assert.equal(landedFindings.action, "illegal-transition");
+  assert.equal(landedFindings.transitionError, "illegal-transition");
+  assert.equal(landedFindings.allowSurgicalSlot, false);
+  assert.equal(landedFindings.charge, 0);
+  assert.equal(landedFindings.nextState, "landed_review");
 
   const redesignClean = evaluateConvergence(
     baseInput({
@@ -449,5 +449,23 @@ void test("missing or invalid patchProdLoc fails closed and does not bind surgic
     assert.notEqual(decision.nextState, "surgical_bound");
     assert.equal(decision.allowSurgicalSlot, false);
     assert.equal(decision.nextState, "redesign_required");
+  }
+});
+
+void test("final_pending with blocking findings emits surgical_hard_fail (P2-1)", () => {
+  for (const round of [2, 3]) {
+    const decision = evaluateConvergence(
+      baseInput({
+        state: "final_pending",
+        round,
+        maxRounds: 3,
+        verdict: "findings",
+        hardBlocking: 1,
+      }),
+    );
+    assert.equal(decision.event, "surgical_hard_fail");
+    assert.equal(decision.action, "redesign-required");
+    assert.equal(decision.nextState, "redesign_required");
+    assert.equal(decision.transitionError, undefined);
   }
 });

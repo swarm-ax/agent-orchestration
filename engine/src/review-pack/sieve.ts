@@ -1,5 +1,10 @@
 import { pythonRegex } from "../parity/regex.ts";
-import { collectHeuristicWarnings } from "./sieve-heuristics.ts";
+import {
+  collectHeuristicWarnings,
+  isGeneratedOrLockfile,
+  isNonJsCommentFile,
+  stripHeuristicCommentsWithSuppression,
+} from "./sieve-heuristics.ts";
 
 export type ReviewLine =
   | { kind: "add" | "context"; text: string; line: number }
@@ -199,15 +204,20 @@ function stripNonCode(
 function debugFindings(file: string, lines: readonly ReviewLine[]): SieveFinding[] {
   const findings: SieveFinding[] = [];
   const frames: LexFrame[] = [];
+  const delimiter: { active: string | undefined } = { active: undefined };
   const python = file.endsWith(".py") || file.endsWith(".pyi");
+  const multiLang = isNonJsCommentFile(file);
   const cli = cliPath.test(file);
   for (const line of lines) {
     if (line.kind === "delete") continue;
+    const active = multiLang ? delimiter.active !== undefined : frames.length > 0;
     // An isolated delimiter can close a string that began before the hunk.
-    if (line.kind === "context" && frames.length === 0 && contextDelimiter.test(line.text.trim())) {
+    if (line.kind === "context" && !active && contextDelimiter.test(line.text.trim())) {
       continue;
     }
-    const { code, allowed } = stripNonCode(line.text, python, frames);
+    const { code, allowed } = multiLang
+      ? stripHeuristicCommentsWithSuppression(line.text, file, delimiter)
+      : stripNonCode(line.text, python, frames);
     if (line.kind !== "add" || allowed) continue;
     for (const { name, pattern } of debugPatterns) {
       if ((name !== "console.log(" || !cli) && pattern.test(code)) {
@@ -251,7 +261,10 @@ export function runReviewSieve(input: SieveInput): SieveResult {
   for (const file of input.files) {
     for (const hunk of file.hunks ?? []) {
       findings.push(...conflictFindings(file.path, hunk.lines));
-      if (reviewPathKind(file.path) === "production") {
+      if (
+        reviewPathKind(file.path) === "production" &&
+        !isGeneratedOrLockfile(file.path, input.generatedGlobs)
+      ) {
         findings.push(...debugFindings(file.path, hunk.lines));
       }
     }
