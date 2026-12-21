@@ -215,3 +215,103 @@ void test("the next slot is on the key's own grid and strictly in the future", (
   assert.notEqual(nextScheduleMs("org/a", 0, interval), nextScheduleMs("org/b", 0, interval));
   assert.equal(nextScheduleMs("org/a", 0, interval, 1), interval);
 });
+
+void test("a clock stepping backwards never reopens the daily cap", () => {
+  const digest = digestOf(5);
+  clock = 10 * day;
+  assert.equal(digest.collect({ envelopes: eight }).items.length, 5);
+  clock = 10 * day - 1;
+  const back = digest.collect({ envelopes: eight });
+  assert.deepEqual([back.items.length, back.suppressed, back.day], [0, 3, 10]);
+  clock = 10 * day;
+  assert.equal(digest.collect({ envelopes: eight }).items.length, 0);
+  clock = 11 * day;
+  assert.equal(digest.collect({ envelopes: eight }).items.length, 3);
+});
+
+void test("a breaking release repeated in one call notifies once", () => {
+  clock = 10 * day;
+  const rel = { repo: "org/repo", version: "v2.0.0", breaking: true, atMs: 1 };
+  const result = digestOf(5).collect({ releases: [rel, rel, { ...rel, atMs: 2 }] });
+  assert.equal(result.items.length, 1);
+  assert.deepEqual(
+    result.pushNotices.map((n) => n.id),
+    ["r:org/repo:v2.0.0"],
+  );
+});
+
+void test("policy reuses are listed once across calls, stay uncapped, and memory is bounded", () => {
+  clock = 10 * day;
+  const reuse = (id: string, atMs: number) => ({ id, policy: "reuse", atMs });
+  const digest = digestOf(0, 2);
+  assert.deepEqual(
+    digest.collect({ policyReuses: [reuse("a", 1), reuse("b", 2)] }).policyReuses.length,
+    2,
+  );
+  assert.equal(
+    digest.collect({ policyReuses: [reuse("a", 1), reuse("b", 2)] }).policyReuses.length,
+    0,
+  );
+  assert.deepEqual(
+    digest.collect({ policyReuses: [reuse("c", 3), reuse("c", 3)] }).policyReuses.map((p) => p.id),
+    ["c"],
+  );
+  // "a" was evicted by the bound, so it is listed again; "b" and "c" are still remembered.
+  assert.deepEqual(
+    digest
+      .collect({ policyReuses: [reuse("a", 1), reuse("b", 2), reuse("c", 3)] })
+      .policyReuses.map((p) => p.id),
+    ["a"],
+  );
+});
+
+void test("novelty is decided before remembering, even with duplicates in the batch", () => {
+  clock = 10 * day;
+  const digest = digestOf(100, 2);
+  digest.collect({ envelopes: eight.slice(0, 3) }); // remembers e2 and e3, forgets e1
+  const [e1, e2, e3] = eight;
+  assert.ok(e1 !== undefined && e2 !== undefined && e3 !== undefined);
+  assert.deepEqual(
+    digest.collect({ envelopes: [e1, e2, e3, e1] }).items.map((i) => i.atMs),
+    [1],
+  );
+});
+
+void test("equal timestamps order by id, whatever the input order", () => {
+  clock = 10 * day;
+  const same = [3, 1, 2].map((n) => envelope(n, { atMs: 7 }));
+  const ids = digestOf(5)
+    .collect({ envelopes: same })
+    .items.map((i) => i.id);
+  assert.deepEqual(ids, ids.toSorted());
+  assert.deepEqual(
+    ids,
+    digestOf(5)
+      .collect({ envelopes: same.toReversed() })
+      .items.map((i) => i.id),
+  );
+  const reuse = ["b", "a"].map((id) => ({ id, policy: "p", atMs: 1 }));
+  assert.deepEqual(
+    digestOf(5)
+      .collect({ policyReuses: reuse })
+      .policyReuses.map((p) => p.id),
+    ["a", "b"],
+  );
+});
+
+void test("a spread larger than the interval is clamped to the interval", () => {
+  const interval = 1_000;
+  for (let i = 0; i < 50; i++) {
+    // 1500 is not a multiple of the interval, so an unclamped spread would skew the offsets.
+    for (const spread of [interval * 100, 1_500]) {
+      const slot = nextScheduleMs(`org/repo-${i}`, 0, interval, spread);
+      assert.ok(slot > 0 && slot <= interval);
+      assert.equal(slot, nextScheduleMs(`org/repo-${i}`, 0, interval, interval));
+    }
+  }
+});
+
+void test("invalid maxSeen is rejected", () => {
+  for (const maxSeen of [0, -1, 1.5, Number.NaN, Infinity])
+    assert.throws(() => digestOf(5, maxSeen), RangeError);
+});

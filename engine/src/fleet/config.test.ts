@@ -65,6 +65,9 @@ void test("invalid values name the variable and the action", () => {
     ["AO_FLEET_OWNER_DIGEST_DAILY_CAP", "-1"],
     ["AO_FLEET_OWNER_DIGEST_DAILY_CAP", "1001"],
     ["AO_FLEET_OBSERVER_CAPACITY", "0"],
+    ["AO_FLEET_OBSERVER_CAPACITY", "4097"],
+    ["AO_FLEET_OBSERVER_MAX_RATE", "0"],
+    ["AO_FLEET_OBSERVER_MAX_RATE", "1001"],
     ["AO_FLEET_OBSERVER_MAX_RATE", "2.5"],
     ["AO_FLEET_OBSERVER_MAX_RATE", "1e2"],
   ] as const)
@@ -72,6 +75,11 @@ void test("invalid values name the variable and the action", () => {
       () => resolveFleetConfig({ [name]: value }),
       (error: Error) => error.message.includes(name) && error.message.includes("action: set"),
     );
+  const top = resolveFleetConfig({
+    AO_FLEET_OBSERVER_CAPACITY: "4096",
+    AO_FLEET_OBSERVER_MAX_RATE: "1000",
+  });
+  assert.deepEqual([top.observer.capacity, top.observer.maxRate], [4096, 1000]);
   // Zero is a valid cap: the digest then lists only policy reuses.
   assert.equal(resolveFleetConfig({ AO_FLEET_OWNER_DIGEST_DAILY_CAP: "0" }).digest.dailyCap, 0);
 });

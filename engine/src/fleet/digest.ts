@@ -80,7 +80,7 @@ export function nextScheduleMs(
 }
 
 function candidates(input: DigestInput, inScope: (repo: string) => boolean) {
-  const found: { rank: number; item: DigestItem }[] = [];
+  const found: { rank: number; item: DigestItem; release?: ReleaseInfo }[] = [];
   for (const e of input.envelopes ?? []) {
     // Transition-only: an envelope that restates its previous state is not an event.
     if (e.previousState === e.state || !inScope(e.repo)) continue;
@@ -107,7 +107,7 @@ function candidates(input: DigestInput, inScope: (repo: string) => boolean) {
       atMs: r.atMs,
       ...informational,
     };
-    found.push({ rank: r.breaking ? 0 : 2, item });
+    found.push({ rank: r.breaking ? 0 : 2, item, release: r });
   }
   return found.toSorted(
     (a, b) => a.rank - b.rank || a.item.atMs - b.item.atMs || compare(a.item.id, b.item.id),
@@ -119,22 +119,26 @@ export class OwnerDigest {
   readonly #nowMs: () => number;
   readonly #maxSeen: number;
   readonly #seen = new Set<string>();
+  readonly #seenPolicy = new Set<string>();
   #day = -1;
   #sentToday = 0;
 
   constructor(options: OwnerDigestOptions) {
+    const maxSeen = options.maxSeen ?? 4096;
     if (!Number.isSafeInteger(options.cap) || options.cap < 0)
       throw new RangeError("cap must be a nonnegative safe integer");
+    if (!Number.isSafeInteger(maxSeen) || maxSeen < 1)
+      throw new RangeError("maxSeen must be a positive safe integer");
     this.#cap = options.cap;
     this.#nowMs = options.nowMs;
-    this.#maxSeen = options.maxSeen ?? 4096;
+    this.#maxSeen = maxSeen;
   }
 
-  #remember(id: string): void {
-    this.#seen.add(id);
-    if (this.#seen.size > this.#maxSeen) {
-      const oldest = this.#seen.values().next();
-      if (oldest.done !== true) this.#seen.delete(oldest.value);
+  #remember(seen: Set<string>, id: string): void {
+    seen.add(id);
+    if (seen.size > this.#maxSeen) {
+      const oldest = seen.values().next();
+      if (oldest.done !== true) seen.delete(oldest.value);
     }
   }
 
@@ -144,8 +148,9 @@ export class OwnerDigest {
    * item stays eligible the next day.
    */
   collect(input: DigestInput, nowMs: number = this.#nowMs()): DigestResult {
-    const day = Math.floor(nowMs / dayMs);
-    if (day !== this.#day) {
+    // A clock that steps back never reopens the day's cap.
+    const day = Math.max(this.#day, Math.floor(nowMs / dayMs));
+    if (day > this.#day) {
       this.#day = day;
       this.#sentToday = 0;
     }
@@ -161,24 +166,29 @@ export class OwnerDigest {
       ids.add(item.id);
       return true;
     });
-    for (const { item } of fresh) {
+    for (const { item, release } of fresh) {
       if (this.#sentToday >= this.#cap) {
         suppressed++;
         continue;
       }
       this.#sentToday++;
-      this.#remember(item.id);
+      this.#remember(this.#seen, item.id);
       items.push(item);
+      // Notices come from emitted, deduplicated items, so a repeated release notifies once.
+      if (release?.breaking === true)
+        notices.push({ id: item.id, repo: item.repo, version: release.version, ...informational });
     }
-    for (const r of input.releases ?? []) {
-      const id = `r:${r.repo}:${r.version}`;
-      if (r.breaking && inScope(r.repo) && items.some((item) => item.id === id))
-        notices.push({ id, repo: r.repo, version: r.version, ...informational });
-    }
+    // Policy reuses are listed once (bounded memory) and never count against the cap.
+    const policyIds = new Set<string>();
     const policyReuses = (input.policyReuses ?? [])
-      .filter((p, i, all) => all.findIndex((q) => q.id === p.id) === i)
+      .filter((p) => {
+        if (this.#seenPolicy.has(p.id) || policyIds.has(p.id)) return false;
+        policyIds.add(p.id);
+        return true;
+      })
       .toSorted((a, b) => a.atMs - b.atMs || compare(a.id, b.id))
       .map((p) => ({ ...p, ...informational }));
+    for (const id of policyIds) this.#remember(this.#seenPolicy, id);
     return { day, cap: this.#cap, items, policyReuses, suppressed, pushNotices: notices };
   }
 }
