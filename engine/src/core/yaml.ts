@@ -7,9 +7,10 @@ export type YamlValue = null | boolean | number | string | YamlValue[] | YamlMap
 export type YamlMap = Map<string, YamlValue>;
 type Line = [indent: number, content: string];
 
-const space = pythonRegex(String.raw`\s`);
-const leading = pythonRegex(String.raw`^\s+`);
-const trailing = pythonRegex(String.raw`\s+\Z`);
+// Python str.isspace() code points, the set str.strip() removes; all are single UTF-16 units.
+const WHITESPACE =
+  "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005" +
+  "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
 const lineBreak = pythonRegex("\r\n|[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]");
 const integer = pythonRegex(String.raw`^-?[0-9]+\Z`);
 const decimal = pythonRegex(String.raw`^-?[0-9]+\.[0-9]+\Z`);
@@ -20,11 +21,22 @@ const nestedItem = pythonRegex(String.raw`^[^\s"'{\[][^:]*:(\s|$)`);
 const indentSpaces = pythonRegex("^ +");
 const closing: Record<string, string> = { "]": "[", "}": "{" };
 
-const isSpace = (char: string | undefined): boolean => char !== undefined && space.test(char);
-export const strip = (text: string): string => text.replace(leading, "").replace(trailing, "");
+const isSpace = (char: string | undefined): boolean =>
+  char !== undefined && char !== "" && WHITESPACE.includes(char);
+
+/** Python str.strip() / lstrip() / rstrip() as one index scan (no regex, linear time). */
+function stripSides(text: string, left: boolean, right: boolean): string {
+  let start = 0;
+  let end = text.length;
+  while (left && start < end && isSpace(text[start])) start++;
+  while (right && end > start && isSpace(text[end - 1])) end--;
+  return text.slice(start, end);
+}
+
+export const strip = (text: string): string => stripSides(text, true, true);
 
 /** Python str.splitlines(): the same separators, no trailing empty line. */
-function splitLines(text: string): string[] {
+export function splitLines(text: string): string[] {
   const lines = text.split(lineBreak);
   if (lines.at(-1) === "") lines.pop();
   return lines;
@@ -61,7 +73,7 @@ function unquoted(text: string): number[] {
 
 function stripComment(line: string): string {
   const hash = unquoted(line).find((i) => line[i] === "#" && (i === 0 || isSpace(line[i - 1])));
-  return (hash === undefined ? line : line.slice(0, hash)).replace(trailing, "");
+  return stripSides(hash === undefined ? line : line.slice(0, hash), false, true);
 }
 
 function scalar(raw: string): YamlValue {
@@ -139,7 +151,7 @@ function flowValue(content: string): string {
 }
 
 function ownLineFlow(content: string, opening: string): boolean {
-  const head = content.replace(leading, "");
+  const head = stripSides(content, true, false);
   return (
     (head.startsWith(opening) || head.startsWith("&") || head.startsWith("!")) &&
     flowValue(content).startsWith(opening)

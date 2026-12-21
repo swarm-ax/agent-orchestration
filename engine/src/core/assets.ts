@@ -1,6 +1,5 @@
 // Assets lookup and tolerant loading, matching def_assets and _read_assets (without
 // validation) in skills/agent-orchestration/scripts/orch_assets.py. I/O is injected.
-import { pythonRegex } from "../parity/regex.ts";
 import { parseYaml, strip } from "./yaml.ts";
 import type { YamlMap, YamlValue } from "./yaml.ts";
 
@@ -15,7 +14,6 @@ export type AssetsLoad =
   | { ok: true; assets: YamlMap }
   | { ok: false; reason: "unreadable" | "not-a-mapping"; message: string };
 
-const trailingSeparators = pythonRegex("/+\\Z");
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function assetsPath(
@@ -24,7 +22,9 @@ export function assetsPath(
 ): string {
   const override = env[ASSETS_ENV];
   if (override !== undefined && override !== "") return override;
-  return `${home.replace(trailingSeparators, "")}/${DEFAULT_ASSETS}`;
+  let end = home.length;
+  while (end > 0 && home[end - 1] === "/") end--;
+  return `${home.slice(0, end)}/${DEFAULT_ASSETS}`;
 }
 
 /** A missing file or an empty document yields an empty mapping; other top-level values fail. */
