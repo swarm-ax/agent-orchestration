@@ -12,6 +12,11 @@ const invalidRequest = JSON.stringify({
   id: null,
   error: { code: -32600, message: "Invalid Request: requests carry an id" },
 });
+const malformed = JSON.stringify({
+  jsonrpc: "2.0",
+  id: null,
+  error: { code: -32600, message: "Invalid Request" },
+});
 const statusByCode: Record<number, number> = {
   [-32700]: 400,
   [-32600]: 400,
@@ -97,7 +102,7 @@ export async function serveMcp(
   )
     return { status: 400, body: invalidRequest };
   if (listen !== undefined && record(message) && message.method === "subscriptions/listen")
-    return listen(message);
+    return message.jsonrpc === "2.0" ? listen(message) : { status: 400, body: malformed };
   const handle = createHandler({
     send,
     version,

@@ -7,6 +7,8 @@ import { envelopeVersion, modernVersions } from "./server.ts";
 
 const maxUris = 64;
 const keepAliveMs = 15_000;
+// A graceful end gives a reader this long to take the final bytes before the socket goes.
+const drainMs = 5000;
 const subscriptionKey = "io.modelcontextprotocol/subscriptionId";
 const seqKey = "orch/seq";
 const scheme = "orch://";
@@ -30,13 +32,35 @@ function refuse(status: number, id: Id | null, code: number, message: string, da
   return { status, body: JSON.stringify({ jsonrpc: "2.0", id, error }) + "\n" };
 }
 
+const hex = (code: number | undefined) =>
+  code !== undefined &&
+  ((code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102));
+
+// True when `part` holds only RFC 3986 unreserved characters and %XX escapes.
+function encodedSegment(part: string): boolean {
+  for (let i = 0; i < part.length; i++) {
+    const code = part.charCodeAt(i);
+    if (code === 37) {
+      if (!hex(part.charCodeAt(i + 1)) || !hex(part.charCodeAt(i + 2))) return false;
+      i += 2;
+    } else if (
+      !(code >= 48 && code <= 57) &&
+      !(code >= 65 && code <= 90) &&
+      !(code >= 97 && code <= 122) &&
+      !"-._~".includes(part[i] ?? "")
+    )
+      return false;
+  }
+  return part !== "";
+}
+
 // The repo whose events invalidate the URI, null for the fleet view (every event), or
 // undefined for an unsupported URI.
 function scope(uri: string): string | null | undefined {
   if (uri === scheme + "fleet/exceptions") return null;
-  if (!uri.startsWith(scheme) || uri.includes("?") || uri.includes("#")) return undefined;
+  if (!uri.startsWith(scheme)) return undefined;
   const [kind = "", ...rest] = uri.slice(scheme.length).split("/");
-  if (templates.get(kind) !== rest.length) return undefined;
+  if (templates.get(kind) !== rest.length || !rest.every(encodedSegment)) return undefined;
   let parts: string[];
   try {
     parts = rest.map((part) => decodeURIComponent(part));
@@ -49,7 +73,8 @@ function scope(uri: string): string | null | undefined {
 function targets(params: unknown): Map<string, string | null> | string {
   const notifications = record(params) ? params.notifications : undefined;
   if (!record(notifications)) return "Invalid params: pass a notifications filter";
-  const uris = notifications.resourceSubscriptions ?? [];
+  const raw = notifications.resourceSubscriptions;
+  const uris = raw === undefined ? [] : raw;
   if (!Array.isArray(uris) || !uris.every((uri: unknown) => typeof uri === "string"))
     return "Invalid params: resourceSubscriptions must be an array of URI strings";
   if (uris.length > maxUris)
@@ -111,7 +136,12 @@ function stream(
   };
   const finish = () => {
     stop();
-    if (!res.writableEnded) res.end(frame({ id, result: { resultType: "complete", _meta: meta } }));
+    if (res.writableEnded) return;
+    res.end(frame({ id, result: { resultType: "complete", _meta: meta } }));
+    const linger = setTimeout(() => res.destroy(), drainMs).unref();
+    const settle = () => clearTimeout(linger);
+    res.once("finish", settle);
+    res.once("close", settle);
   };
   const unsubscribe = bus.subscribe((event) => {
     if (event === undefined) {
@@ -158,6 +188,8 @@ export function openListen(
   bus: EventBus,
   env: NodeJS.ProcessEnv,
 ): Reply | undefined {
+  // A client gone during the route's awaits gets nothing and takes no listener slot.
+  if (res.destroyed) return undefined;
   const { id, params } = request;
   if (typeof id !== "string" && typeof id !== "number")
     return refuse(400, null, -32600, "Invalid Request: subscriptions/listen needs an id");

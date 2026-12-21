@@ -136,6 +136,7 @@ async function mcp(
     return;
   }
   const { openListen } = await import("./mcp/listen.ts");
+  if (res.destroyed) return;
   const listen = (request: Record<string, unknown>) => openListen(res, request, bus, process.env);
   const reply = await serveMcp(req.headers, text, send, process.env, engineVersion, listen);
   if (reply === undefined) {
@@ -222,9 +223,7 @@ export async function startHttp(
   const server = createServer(
     { headersTimeout: deadlineMs, requestTimeout: deadlineMs, connectionsCheckingInterval: 250 },
     (req, res) => {
-      const deadline = setTimeout(() => {
-        if (!streams.has(res)) res.destroy();
-      }, deadlineMs);
+      const deadline = setTimeout(() => streams.has(res) || res.destroy(), deadlineMs);
       res.once("close", () => clearTimeout(deadline));
       void answer(req, res, expected, current, respond, () => closing, bus).catch(() => {
         if (!res.destroyed) res.writeHead(502, { Connection: "close" }).end();

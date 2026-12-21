@@ -20,11 +20,12 @@ type Message = Record<string, unknown>;
 // Records what the listen stream writes; `full` makes every write report backpressure.
 class Sink {
   readonly chunks: string[] = [];
-  readonly handlers = new Map<string, () => void>();
+  readonly handlers = new Map<string, (() => void)[]>();
   readonly socket = null;
   status = 0;
   head: Record<string, string> = {};
   writableEnded = false;
+  destroyed = false;
   full = false;
   writeHead(status: number, head: Record<string, string>) {
     this.status = status;
@@ -41,14 +42,19 @@ class Sink {
     return this;
   }
   on(name: string, handler: () => void) {
-    this.handlers.set(name, handler);
+    this.handlers.set(name, [...(this.handlers.get(name) ?? []), handler]);
     return this;
   }
   once(name: string, handler: () => void) {
     return this.on(name, handler);
   }
   emit(name: string) {
-    this.handlers.get(name)?.();
+    for (const handler of this.handlers.get(name) ?? []) handler();
+  }
+  destroy() {
+    this.destroyed = true;
+    this.emit("close");
+    return this;
   }
   messages(): Message[] {
     const frames = this.chunks.join("").split("\n\n");
@@ -181,7 +187,15 @@ await test("unsupported URIs and more than 64 URIs are refused before streaming"
     ["orch://plans//slug"],
     ["orch://guides/review"],
     ["orch://constructor/a"],
+    ["orch://leases/team repo"],
+    ["orch://leases/o/r"],
+    ["orch://plans/a/p%2"],
+    ["orch://plans/a/p%zz"],
+    ["orch://leases/a@b"],
+    ["orch://leases/%FF"],
     [1],
+    null,
+    { 0: "orch://leases/a" },
     "orch://leases/a",
     Array.from({ length: 65 }, (_, i) => `orch://leases/r${i}`),
   ]) {
@@ -280,4 +294,42 @@ await test("a listen without resource URIs acknowledges an empty filter", async 
   const ack = sink.messages()[0];
   assert.ok(record(ack) && record(ack.params));
   assert.deepEqual(ack.params.notifications, {});
+});
+
+await test("a response that closed before listen opened registers nothing", () => {
+  const bus = new EventBus(8);
+  const sink = new Sink();
+  sink.destroyed = true;
+  const request = JSON.parse(body([fleet])) as Message;
+  assert.equal(openListen(sink as unknown as ServerResponse, request, bus, {}), undefined);
+  assert.equal(bus.listenerCount, 0);
+  assert.equal(sink.chunks.length, 0);
+});
+
+await test("a graceful close destroys a response that never drains", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.after(() => mock.timers.reset());
+  const bus = new EventBus(8);
+  const stalled = await listen(bus, [fleet]);
+  const drained = await listen(bus, [fleet]);
+  bus.close();
+  drained.sink.emit("finish");
+  mock.timers.tick(4999);
+  assert.equal(stalled.sink.destroyed, false);
+  mock.timers.tick(1);
+  assert.equal(stalled.sink.destroyed, true);
+  assert.equal(drained.sink.destroyed, false);
+});
+
+await test("a listen without jsonrpc 2.0 is an invalid request", async () => {
+  const bus = new EventBus(8);
+  const request = JSON.parse(body([fleet])) as Message;
+  delete request.jsonrpc;
+  const res = new Sink() as unknown as ServerResponse;
+  const reply = await serveMcp(headers, JSON.stringify(request), send, {}, "9.9.9", (m) =>
+    openListen(res, m, bus, {}),
+  );
+  assert.equal(reply?.status, 400);
+  assert.equal(code(reply), -32600);
+  assert.equal(bus.listenerCount, 0);
 });
