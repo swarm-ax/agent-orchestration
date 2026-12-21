@@ -30,6 +30,13 @@ export {
   suggestSplitGroups,
 } from "./lineage-pack.ts";
 export type { SplitGroup } from "./lineage-pack.ts";
+export { collapseCertifiedBlobs } from "./lineage-carry.ts";
+export type {
+  CarriedBlob,
+  CollapseCertifiedBlobsInput,
+  CollapseCertifiedBlobsResult,
+  ObservedBlob,
+} from "./lineage-carry.ts";
 export {
   applyScopeRatchet,
   lineageAccess,

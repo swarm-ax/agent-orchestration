@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Carry certified blobs between PRs of one lineage in the v4 state store (part of `#617`, Slice B3b). `recordInferredLineage` seals each certification recorded since the PR's previous closing, in the closing's transaction, to the head it was verified at plus the closing's incarnation key. `collapseCertifiedBlobs` carries another PR's certification only when that seal equals the donor's current closed head and key, the recipient inherited that key from a donor recorded before it, and the blob and deps fingerprint match exactly at full length. A re-close, a force-push back to an old head, or a reused PR number therefore never revives an earlier incarnation's certification. A PR that never closed reuses its own certifications. A certification recorded after its PR's latest closing does not carry. Degraded access, any store read failure, malformed observations and unsafe paths certify nothing, and each comes with a reason. Not yet wired into `cli.ts`; the Python commands stay authoritative.

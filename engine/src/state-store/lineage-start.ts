@@ -1,7 +1,8 @@
 // Cross-PR lineage on the v4 state store: atomic infer + record for a closing PR, and the
 // v2+ r1 Scope Ratchet start for a follow-up PR with another number. Degrades to "no lineage"
 // with a reason under AO_NO_DAEMON=1, AO_ENGINE=python, or without a readable v4 store.
-// Incarnation design and case table: the B3a pull request description (#1481).
+// Incarnation design and case table: the B3a pull request description (#1481). A closing also
+// seals its PR's certifications to its key, so carry-over binds them (lineage-carry.ts, B3b).
 import crypto from "node:crypto";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 
@@ -23,16 +24,24 @@ import {
 } from "./store.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
-type Row = Record<string, SQLOutputValue>;
+export type Row = Record<string, SQLOutputValue>;
 
 const FULL_OID_RE = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
+const KEY_RE = pythonRegex("^~[0-9a-f]{32}\\Z");
 const SEQ = "SELECT rowid AS seq, closed_head_sha FROM pr_lineage WHERE repo = ? AND pr_ref = ?";
+const SEAL = `UPDATE certified_blobs SET verified_head_sha = verified_head_sha || ?
+  WHERE repo = ? AND pr_ref = ? AND instr(verified_head_sha, '~') = 0`;
 const V1_R1 = { depth: 0, version: 1, round: 1, scopeRatchet: false } as const;
 const ADMITTED = "CREATE TEMP TABLE pr_lineage AS SELECT * FROM main.pr_lineage WHERE rowid < ?";
 
 /** True for a full lowercase hex SHA-1 or SHA-256 object id (never an abbreviation). */
-function isFullOid(value: unknown): value is string {
+export function isFullOid(value: unknown): value is string {
   return typeof value === "string" && FULL_OID_RE.test(value);
+}
+
+/** True for an incarnation key allocated by recordInferredLineage (never a derived id). */
+export function isIncarnationKey(value: string): boolean {
+  return KEY_RE.test(value);
 }
 
 const DETAILS = {
@@ -49,7 +58,7 @@ const DETAILS = {
 export type NoLineageReason = keyof typeof DETAILS;
 
 /** Why cross-PR lineage is off, with the next action in `detail`. */
-type Refusal = {
+export type Refusal = {
   readonly ok: false;
   readonly reason: NoLineageReason;
   readonly detail: string;
@@ -87,7 +96,7 @@ export type ScopeRatchetOptions = {
 };
 
 /** Turns any store read failure into a visible fail-closed refusal. */
-function storeError(error: unknown): Refusal {
+export function storeError(error: unknown): Refusal {
   return refuse("state-store-error", error);
 }
 
@@ -136,8 +145,16 @@ function inTransaction(db: DatabaseSync, path: string): StateStore {
 }
 
 /** A PR's row (`seq` = its rowid, set at its first close), or undefined before it first closes. */
-function rowOf(db: DatabaseSync, repo: string, prRef: string): Row | undefined {
+export function rowOf(db: DatabaseSync, repo: string, prRef: string): Row | undefined {
   return db.prepare(SEQ).get(repo, prRef);
+}
+
+/**
+ * The admission rule for donors, as inferAdmitted applies it to parents: a PR that already has
+ * a row takes only from PRs first recorded before it (lower rowid).
+ */
+export function precedes(candidate: SQLOutputValue | undefined, own: Row | undefined): boolean {
+  return own === undefined || readCount(candidate, "rowid") < readCount(own.seq, "rowid");
 }
 
 /**
@@ -169,6 +186,8 @@ function allocateKey(db: DatabaseSync): string {
  * transaction, so concurrent writers serialize. Replaying a stored closing (same repo, PR and
  * head) writes nothing and returns the record without `inference`. A root gets a fresh random
  * incarnation key, so a reused number never joins old work; a follow-up adopts its parent's key.
+ * The same transaction seals the PR's certifications recorded since its previous closing to
+ * this closing's key (a sealed one is never resealed), which binds them to this incarnation.
  */
 export function recordInferredLineage(
   store: StateStore,
@@ -188,7 +207,9 @@ export function recordInferredLineage(
     const lineageId = inferred.parent === undefined ? allocateKey(db) : inferred.lineageId;
     const inference = { ...inferred, lineageId };
     const { depth, epoch } = inference;
-    return { entry: recordPrLineage(view, { ...input, lineageId, depth, epoch }), inference };
+    const entry = recordPrLineage(view, { ...input, lineageId, depth, epoch });
+    db.prepare(SEAL).run(lineageId, input.repo, input.prRef);
+    return { entry, inference };
   });
 }
 
