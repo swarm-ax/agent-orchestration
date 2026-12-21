@@ -44,7 +44,9 @@ jobs:
       # The owner requires npm@latest for trusted publishing (#622).
       - run: npm install --global npm@latest --ignore-scripts # zizmor: ignore[adhoc-packages]
       # Release mode only: native-release.yml uploads the assets for the same
-      # release event, so wait for its SHA256SUMS before downloading.
+      # release event, binaries first and SHA256SUMS last. Retry download and
+      # verification until they agree, so a --clobber rerun in flight cannot
+      # fail the job early; it still fails closed at the deadline.
       - name: Download and verify GitHub Release assets
         if: github.event_name == 'release'
         shell: bash
@@ -53,31 +55,40 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          targets=$(jq -r '.platforms[].name | split("/")[1]' engine/npm/packages.json | sort)
+          patterns=(--pattern SHA256SUMS)
+          while IFS= read -r asset; do
+            patterns+=(--pattern "$asset")
+          done <<< "$targets"
+          download="$RUNNER_TEMP/release-download"
+          fetch_verified() {
+            local uploaded name missing=""
+            uploaded=$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets \
+              --jq '.assets[] | select(.state == "uploaded") | .name') || return 1
+            while IFS= read -r name; do
+              grep -Fqx -- "$name" <<< "$uploaded" || missing+=" $name"
+            done <<< "$targets"$'\n'SHA256SUMS
+            [ -z "$missing" ] || { echo "waiting for:$missing"; return 1; }
+            rm -rf "$download"
+            mkdir "$download" || return 1
+            gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir "$download" "${patterns[@]}" || return 1
+            (cd "$download" && sha256sum --strict -c SHA256SUMS) || return 1
+            [ "$(sed 's/^[0-9a-f]\{64\}  //' "$download/SHA256SUMS" | sort)" = "$targets" ] || {
+              echo "SHA256SUMS does not list exactly the engine/npm/packages.json targets"; return 1; }
+          }
           deadline=$((SECONDS + 1800))
-          query='[.assets[] | select(.name == "SHA256SUMS" and .state == "uploaded")] | length'
-          until [ "$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq "$query")" = 1 ]; do
+          until fetch_verified; do
             if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::Release $RELEASE_TAG has no SHA256SUMS after 30 minutes; rerun native-release.yml for this tag, then rerun this job"
+              echo "::error::Release $RELEASE_TAG has no verified SHA256SUMS and target assets after 30 minutes; rerun native-release.yml for this tag, then rerun this job"
               exit 1
             fi
             sleep 30
           done
-          download="$RUNNER_TEMP/release-download"
-          mkdir "$download"
-          gh release download "$RELEASE_TAG" --repo "$GH_REPO" --dir "$download"
-          (cd "$download" && sha256sum --strict -c SHA256SUMS)
-          listed=$(sed 's/^[0-9a-f]\{64\}  //' "$download/SHA256SUMS" | sort)
-          present=$(find "$download" -mindepth 1 -maxdepth 1 ! -name SHA256SUMS -printf '%f\n' | sort)
-          if [ "$listed" != "$present" ]; then
-            echo "::error::Release $RELEASE_TAG assets do not match its SHA256SUMS"
-            printf 'Listed:\n%s\nPresent:\n%s\n' "$listed" "$present"
-            exit 1
-          fi
           assets="$GITHUB_WORKSPACE/engine/npm/assets"
           mkdir "$assets"
           while IFS= read -r asset; do
             install -m 0755 "$download/$asset" "$assets/$asset"
-          done <<< "$listed"
+          done <<< "$targets"
           payload="$RUNNER_TEMP/npm-payload"
           python3 -m tools.npm_stage --assets "$assets" --out "$payload"
           cp engine/npm/packages.json "$payload/packages.json"

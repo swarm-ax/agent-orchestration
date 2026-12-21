@@ -88,3 +88,15 @@ class NativeReleaseWorkflow(unittest.TestCase):
         needs = re.findall(r"^    needs: \[([^]]*)\]", self.text, re.MULTILINE)
         self.assertTrue(needs)
         self.assertFalse(any("smoke-macos" in entry for entry in needs))
+
+    def test_sha256sums_uploads_last_and_only_upload_is_serialized(self):
+        self.assertNotIn("\nconcurrency:\n", self.text)
+        upload = self.job("upload")
+        self.assertIn("    concurrency:\n      group: native-release-upload-${{ github.ref }}\n"
+                      "      cancel-in-progress: false\n", upload)
+        self.assertNotIn("concurrency:", self.job("smoke-macos"))
+        calls = [line.strip() for line in upload.splitlines() if "gh release upload" in line]
+        self.assertEqual(calls, [
+            'gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GH_REPO" --clobber',
+            'gh release upload "$RELEASE_TAG" SHA256SUMS --repo "$GH_REPO" --clobber'])
+        self.assertLess(upload.index("gh release delete-asset"), upload.index("gh release upload"))

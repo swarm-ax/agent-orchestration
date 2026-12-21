@@ -506,6 +506,11 @@ class PublishTests(PackCases, unittest.TestCase):
         self.assertEqual(job["steps"][4]["if"], "github.event_name == 'release'")
         (_, assets), (_, final) = steps[4:]
         self.assertLess(assets.index("sha256sum --strict -c SHA256SUMS"), assets.index("python3 -m tools.npm_stage"))
+        self.assertIn("jq -r '.platforms[].name | split(\"/\")[1]' engine/npm/packages.json", assets)
+        loop = assets.split("until fetch_verified; do", 1)
+        self.assertEqual(len(loop), 2)
+        self.assertIn("sha256sum --strict -c SHA256SUMS", loop[0].split("fetch_verified() {", 1)[1])
+        self.assertIn("exit 1", loop[1].split("done", 1)[0])
         self.assertIn('--release-assets "$NPM_RELEASE_ASSETS"', final)
         for _, body in steps:
             self.assertNotIn("${{", body)

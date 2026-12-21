@@ -248,12 +248,22 @@ The dry run reads only repository variables. Defining it at organization
 level could enable the workflow without appearing in that plan. Every value
 except `1` prints `npm: disabled` without entering the environment.
 `python3 tools/repo.py release` reports the switch in its dry run.
-In release mode `npm-publish.yml` waits up to 30 minutes for the release's
-`SHA256SUMS`, which `native-release.yml` uploads after building all five
-targets on Linux. It then downloads the assets, checks every hash with
-`sha256sum -c`, and stages them with `tools/npm_stage.py`. Keep publication
-disabled until a tagged release has shown those assets verified. Once ready,
-enable it with
+In release mode `npm-publish.yml` waits for the release's assets.
+`native-release.yml` builds all five targets on Linux and uploads the
+binaries first and `SHA256SUMS` last. For up to 30 minutes the publish job
+retries until `SHA256SUMS` and every target in `engine/npm/packages.json`
+are uploaded, the downloaded files pass `sha256sum --strict -c`, and
+`SHA256SUMS` lists exactly those targets. It then stages them with
+`tools/npm_stage.py`. After the deadline the job fails without publishing.
+
+`SHA256SUMS` only proves that the download matches the release. It does
+not prove where the binaries came from. It is stored in the same mutable
+release, so anyone with `contents: write` can replace binaries and sums
+together. Before enabling the switch, close that gap: attach build
+provenance attestations in `native-release.yml` and check them with
+`gh attestation verify` before staging, or turn on immutable releases for
+the repository. Keep publication disabled until that check exists and a
+tagged release has shown its assets verified. Once ready, enable it with
 `gh variable set AO_NPM_PUBLISH --body 1`. To disable it again, run
 `gh variable delete AO_NPM_PUBLISH`.
 
