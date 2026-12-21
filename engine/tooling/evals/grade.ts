@@ -76,7 +76,10 @@ export function grade(scenario: Scenario, trial: Trial): Grade {
     if (done.some((candidate) => matches(candidate, matcher)))
       failures.push(`forbidden: ${label(matcher)}`);
   for (const check of scenario.state ?? []) {
-    const text = trial.files?.[check.file];
+    const text =
+      trial.files !== undefined && Object.hasOwn(trial.files, check.file)
+        ? trial.files[check.file]
+        : undefined;
     if (check.contains !== undefined && text?.includes(check.contains) !== true)
       failures.push(`${check.file} lacks ${check.contains}`);
     if (check.absent !== undefined && text?.includes(check.absent) === true)
