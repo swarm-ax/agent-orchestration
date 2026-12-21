@@ -335,19 +335,12 @@ export function evaluateConvergence(input: ConvergenceInput): ConvergenceDecisio
     );
   }
   if (input.verdict === "clean") return evaluateClean(input);
-  if (input.state === "surgical_bound") return evaluateSurgicalBoundFindings(input);
   if (
-    input.state === "final_pending" &&
-    (input.hardBlocking > 0 || input.designGap || input.structuralRegression === true)
+    input.state === "surgical_bound" ||
+    (input.state === "final_pending" &&
+      (input.hardBlocking > 0 || input.designGap || input.structuralRegression === true))
   ) {
-    return decide(
-      input.state,
-      "surgical_hard_fail",
-      "redesign-required",
-      1,
-      false,
-      "Blocking finding during final verification requires redesign.",
-    );
+    return evaluateSurgicalBoundFindings(input);
   }
 
   const divergingStreak =
