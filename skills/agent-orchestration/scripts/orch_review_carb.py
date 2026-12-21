@@ -397,8 +397,15 @@ def check_divergence(core, row, earlier, options):
     cur_b = _blocking_count(row)
     if cur_b is None or cur_b == 0:
         return None
+    run_id = row.get("run_id")
+    prior_rows = list(earlier or ())
+    if run_id is not None:
+        for idx, candidate in enumerate(prior_rows):
+            if isinstance(candidate, dict) and candidate.get("run_id") == run_id:
+                prior_rows = prior_rows[:idx]
+                break
     prior_counts = []
-    for r in (earlier or ()):
+    for r in prior_rows:
         if not isinstance(r, dict) or r.get("cap_decision"):
             continue
         if r.get("result") == "clean":
