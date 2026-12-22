@@ -57,6 +57,27 @@ async function preToolUseHook(): Promise<number> {
   }
 }
 
+function selfCheck(): number {
+  const engineVersion = process.env.AO_BUILD_ENGINE_VERSION ?? "";
+  const sourceTree = process.env.AO_BUILD_SOURCE_TREE ?? "";
+  if (engineVersion === "" || sourceTree === "") {
+    console.error(
+      "self-check unavailable: binary was not built with AO_BUILD_ENGINE_VERSION and AO_BUILD_SOURCE_TREE",
+    );
+    return 1;
+  }
+  console.log(
+    JSON.stringify({
+      schema: 1,
+      engine_version: engineVersion,
+      source_tree: sourceTree,
+      platform: process.platform,
+      arch: process.arch,
+    }),
+  );
+  return 0;
+}
+
 function useDaemonClient(): boolean {
   return (
     process.argv.length === 3 && process.argv[2] === "--rpc" && process.env.AO_NO_DAEMON !== "1"
@@ -71,6 +92,7 @@ export async function main(
     console.error("Windows is not supported; supported platforms are Linux and macOS");
     return 2;
   }
+  if (process.argv.length === 3 && process.argv[2] === "--self-check") return selfCheck();
   if (process.argv.length === 2 && process.env.AO_INTERNAL_STREAM === "contracts") {
     try {
       process.stdout.write(contractStream());
