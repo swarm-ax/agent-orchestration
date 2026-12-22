@@ -27,6 +27,7 @@ import type {
   Target,
 } from "./entry.ts";
 import { root } from "./policy-oracle.process.test.ts";
+import { cellFile } from "./read-json-fake.test.ts";
 
 const reference = String.raw`
 import argparse, contextlib, io, json, os, sys, types
@@ -81,13 +82,20 @@ def parse(argv):
 def plain(ns):
     return {k: v for k, v in vars(ns).items() if v is None or isinstance(v, (str, bool, int, list))}
 
+def file_value(raw):
+    """A cell file: {"$json": text} or {"$bytes": hex} is read as open(encoding="utf-8") and json.load do."""
+    if isinstance(raw, dict) and isinstance(raw.get("$json"), str):
+        return json.loads(raw["$json"])
+    if isinstance(raw, dict) and isinstance(raw.get("$bytes"), str):
+        return json.loads(bytes.fromhex(raw["$bytes"]).decode("utf-8"))
+    return raw
+
 def read_file(files, path):
     if path not in files:
         raise OSError(path)
     if files[path] == "<invalid>":
         raise ValueError(path)
-    raw = files[path]
-    return json.loads(raw["$json"]) if isinstance(raw, dict) and isinstance(raw.get("$json"), str) else raw
+    return file_value(files[path])
 
 def fakes(c, calls):
     def reconcile(core, a, repo_dir, gate):
@@ -194,7 +202,17 @@ def run(op):
     except Exception as exc:
         return ["crash", type(exc).__name__]
 
-print(json.dumps([run(op) for op in json.load(sys.stdin)]))
+def finite(value):
+    """NaN and the infinities as their repr, so JSON.parse can read the answer."""
+    if isinstance(value, float) and (value != value or abs(value) == float("inf")):
+        return repr(value)
+    if isinstance(value, (list, tuple)):
+        return [finite(item) for item in value]
+    if isinstance(value, dict):
+        return {key: finite(item) for key, item in value.items()}
+    return value
+
+print(json.dumps(finite([run(op) for op in json.load(sys.stdin)])))
 `;
 
 export function python(ops: readonly unknown[]): unknown[] {
@@ -333,42 +351,13 @@ const targetOf = (t: TargetCell): Target => ({
   timedOut: t.timed_out,
 });
 
-/**
- * The part of the `readJson` contract these cells reach: an integral number written with a fraction
- * or an exponent is a float to Python's `json.loads` but not to `JSON.parse`, so the reader defers.
- */
-function readText(text: string): Json {
-  let quoted = false;
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at] ?? "";
-    if (quoted) {
-      if (char === "\\") at++;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') quoted = true;
-    else if (char === "-" || (char >= "0" && char <= "9")) {
-      let end = at;
-      while (end < text.length && "+-.eE0123456789".includes(text[end] ?? "")) end++;
-      const literal = text.slice(at, end);
-      const float = literal.includes(".") || literal.toLowerCase().includes("e");
-      if (float && Number.isInteger(Number(literal)))
-        throw new Defer(`${literal} is a float in Python`);
-      at = end - 1;
-    }
-  }
-  return JSON.parse(text) as Json;
-}
-
-/** A cell file: a parsed value, `<invalid>`, `<bug>`, or `{"$json": text}` that each side parses. */
+/** A cell file: a parsed value, `<invalid>`, `<bug>`, or text that each side parses (`cellFile`). */
 function readFile(files: Record<string, Json>, path: string): Json {
   if (!(path in files)) throw new Error(`no such file: ${path}`);
   const value = files[path] ?? null;
   if (value === "<invalid>") throw new SyntaxError(path);
   if (value === "<bug>") throw new TypeError(path);
-  const raw =
-    typeof value === "object" && !Array.isArray(value)
-      ? (value as JsonObject | null)?.["$json"]
-      : undefined;
-  return typeof raw === "string" ? readText(raw) : value;
+  return cellFile(value);
 }
 
 /** P10 as the fake range reader answers it, with Python's live-range check after the read. */

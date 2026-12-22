@@ -83,6 +83,12 @@ const raise = (name: string, message = "boom") => ({ policy: { [T]: { raise: nam
 const STATE = { repo: "o/r", target: "o/r#7", base: F, base_ref: "main", head: H };
 const forged = (data: Json, a: Record<string, Json> = {}) =>
   gather({ forge_state: data }, { forge_state: "/state.json", ...a });
+/** The flips built to reach a defer: inputs Python cannot type-check and remote bytes it cannot decode. */
+const NON_ASCII_FIELD = gather(policy({ errors: ["e"], invalid_fields: ["é"] }));
+const NUMBER_TARGET = gather({ state: { ...STATE, target: 5 } });
+const NUMBER_BASE_REF = gather({ state: { ...STATE, base_ref: 5 } });
+const UNDECODABLE_REMOTE = gather({ git: { remote: "<undecodable>" } });
+const NUMBER_PROD_REMOTE = gather({ assets: { preferences: { prod_remote: 5 } } });
 const advertised = (out: string | undefined) =>
   gather({
     git: { [`symbolic-ref --quiet ${ORIGIN}HEAD`]: undefined },
@@ -205,7 +211,7 @@ const POLICY_FLIPS: Op[] = [
   }),
   gather(policy({ warnings: ["w1", "w2"], skill_hold: "update the skill" })),
   gather(policy({ parsed: { a: 1, X: 2, "Prod-remote": "origin" }, invalid_fields: ["X"] })),
-  gather(policy({ errors: ["e"], invalid_fields: ["é"] })),
+  NON_ASCII_FIELD,
   gather(raise("TimeoutError", "wait-checks budget expired")),
   gather(raise("TimeoutError", "t".repeat(130))),
   gather(raise("RuntimeError")),
@@ -252,8 +258,8 @@ const STATE_FLIPS: Op[] = [
     git: { [`merge-base --is-ancestor ${H} ${T}`]: [0, ""] },
   }),
   gather({ state: { ...STATE, target: "" } }, { ref: "x/y#2" }),
-  gather({ state: { ...STATE, target: 5 } }),
-  gather({ state: { ...STATE, base_ref: 5 } }),
+  NUMBER_TARGET,
+  NUMBER_BASE_REF,
   gather({ state: {} }, { forge_state: "/state.json" }),
   gather({ state: STATE, forge_remotes: ["origin"] }),
   gather({ state: STATE, forge_remotes: ["up", "origin"], git: TWO }),
@@ -273,14 +279,14 @@ const REMOTE_FLIPS: Op[] = [
   gather({ git: { remote: [127, "No such file"] } }),
   gather({ git: { remote: [124, "git timed out"] } }),
   gather({ git: { remote: [1, ""] }, assets: { preferences: { prod_remote: "up" } } }),
-  gather({ git: { remote: "<undecodable>" } }),
+  UNDECODABLE_REMOTE,
   gather({ git: { remote: [0, "origin\r\nup\r\n"], ...UP } }),
   gather({ git: { remote: [0, "origin\rup\r"], ...UP } }),
   gather({ git: { remote: [0, "\ufefforigin\n"] } }),
   gather({ git: { ...TWO, ...UP }, assets: { preferences: { prod_remote: "up" } } }),
   gather({ assets: { preferences: { prod_remote: "gone" } } }),
   gather({ assets: { preferences: { prod_remote: null } } }),
-  gather({ assets: { preferences: { prod_remote: 5 } } }),
+  NUMBER_PROD_REMOTE,
   gather({ assets: { preferences: { prod_remote: "" } } }),
   gather({ git: { ...TWO, ...UP }, ...policy({ parsed: { "Prod-remote": "up" } }) }),
   gather({
@@ -377,19 +383,15 @@ const cellArb = fc
     ),
   );
 
-/** Defers the port takes on purpose: undecodable remote names and inputs Python cannot type-check. */
-const tolerated = (op: Op, expected: unknown) => {
-  const text = JSON.stringify(op);
-  const crashed = canon(expected).startsWith('["crash"');
-  return (
-    crashed ||
-    text.includes("<undecodable>") ||
-    text.includes('"prod_remote":5') ||
-    text.includes('"target":5') ||
-    text.includes('"base_ref":5') ||
-    text.includes("é")
-  );
-};
+const DEFERS = new Set(
+  [NON_ASCII_FIELD, NUMBER_TARGET, NUMBER_BASE_REF, UNDECODABLE_REMOTE, NUMBER_PROD_REMOTE].map(
+    (op) => JSON.stringify(op),
+  ),
+);
+
+/** Defers the port takes on purpose, in the flips built for them; a value elsewhere decides nothing. */
+const tolerated = (op: Op, expected: unknown) =>
+  canon(expected).startsWith('["crash"') || DEFERS.has(JSON.stringify(op));
 
 /** A failed or timed-out `git remote` must defer: Python reads it as no remotes, with no deadline. */
 const remoteFails = ([, cell]: Op) => {
@@ -465,4 +467,48 @@ void test("the gate target fact reader matches the Python oracle", () => {
     "preferences.prod_remote gone is absent, skipping it",
   ])
     assert.ok(oracle.includes(text), text);
+});
+
+void test("--forge-state text JSON.parse reads unlike Python defers; text Python cannot read is no state", () => {
+  const body = `{"head":"${H}","target":"","base_ref":"main","base":"${F}"`;
+  const state = (file: Json, path = "/state.json") =>
+    forged(file, { forge_state: path, _coordinates: true });
+  const text = (tail: string, lead = "") => state({ $json: `${lead}${body}${tail}}` });
+  const deep = (depth: number) => `,"n":${"[".repeat(depth)}${"]".repeat(depth)}`;
+  const differ: Op[] = [
+    text(',"n":NaN'),
+    text(',"n":-Infinity'),
+    text(',"base_ref":"main"'),
+    text(',"n":1.0'),
+    text(',"n":1e0'),
+    text(',"n":123456789012345678901'),
+    text(deep(300)),
+    state({ $json: `${body}}` }, "~automation/state.json"),
+    text(deep(100_000)),
+  ];
+  const same: Op[] = [
+    text(""),
+    state({ $json: `${body}}` }, "~/state.json"),
+    text("", "\ufeff"),
+    state({ $bytes: Buffer.from(`${body},"n":"\xff"}`, "latin1").toString("hex") }),
+    state({ raise: "OSError", message: "gone" }),
+    state({ raise: "TypeError", message: "boom" }),
+  ];
+  const expected = python([...differ, ...same]).map((want) => JSON.stringify(want));
+  const used = `"${F}",[`;
+  for (const [at, op] of differ.entries()) {
+    const want = expected[at] ?? "";
+    // Python reads every state but the deepest, whose RecursionError is no state.
+    assert.equal(want.includes(used), at < differ.length - 1, want);
+    assert.deepEqual(local(op), ["defer"], want);
+  }
+  for (const [at, op] of same.entries()) {
+    const want = expected[differ.length + at] ?? "";
+    assert.equal(canon(local(op)), canon(JSON.parse(want)), want);
+  }
+  const [read, home, bom, bytes, gone, bug] = expected.slice(differ.length);
+  assert.ok([read, home].every((want) => (want ?? "").includes(used)));
+  assert.ok((home ?? "").includes('["read","/home/oracle/state.json"]'));
+  assert.ok([bom, bytes, gone].every((want) => !(want ?? "").includes(used)));
+  assert.ok((bug ?? "").includes("target facts are unreadable (TypeError: boom)"));
 });

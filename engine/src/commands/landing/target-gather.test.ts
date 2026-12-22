@@ -34,7 +34,7 @@ const LOADED: TipPolicy = {
 const PORTS: TargetPorts = {
   lsRemote: () => null,
   tipPolicy: () => LOADED,
-  readState: () => undefined,
+  readState: () => null,
   forgeRemotes: () => [],
 };
 const GIT: GitAnswers = {
@@ -218,6 +218,43 @@ void test("T-G3: --forge-state names the live base; with coordinates it is the s
   assert.deepEqual([target.tip, tips], [F, [F]]);
   const stale = gatherTarget({ ...forge, a: { head: B, forge_state: "/state.json" } });
   assert.equal(stale.tip, null);
+});
+
+void test("T-G3: a --forge-state the reader cannot read is no state; its Defer and TypeError go through", () => {
+  const failing = (error: Error): GatherInput => ({
+    ...input(
+      {},
+      {
+        readState: () => {
+          throw error;
+        },
+      },
+    ),
+    a: { head: H, forge_state: "/state.json" },
+  });
+  const none = gatherTarget({ ...input(), a: { head: H, forge_state: "/state.json" } });
+  const gone = Object.assign(new Error("gone"), { name: "OSError" });
+  for (const error of [new SyntaxError("Expecting value"), gone])
+    assert.deepEqual(gatherTarget(failing(error)), none, error.name);
+  const bug = gatherTarget(failing(new TypeError("boom")));
+  assert.deepEqual(
+    [bug.kind, bug.reason],
+    ["unreadable", "target facts are unreadable (TypeError: boom)"],
+  );
+  assert.throws(() => gatherTarget(failing(new Defer("1.0 is a float in Python"))), Defer);
+});
+
+void test("T-G13: a Defer from any port propagates, never an unknown target", () => {
+  const defer = () => {
+    throw new Defer("the reader cannot answer as Python would");
+  };
+  const forged = { a: { head: H, ref: "o/r#7", forge_state: "/state.json" } };
+  for (const ports of [{ tipPolicy: defer }, { readState: defer }, { forgeRemotes: defer }])
+    assert.throws(
+      () => gatherTarget({ ...input({}, ports), ...forged }),
+      Defer,
+      Object.keys(ports)[0],
+    );
 });
 
 void test("targetReader binds the fact reader and the admission over one checkout", () => {

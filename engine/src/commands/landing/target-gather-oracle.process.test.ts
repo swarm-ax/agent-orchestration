@@ -5,11 +5,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
 import type { YamlMap } from "../../core/yaml.ts";
-import { Defer } from "../review/report-text.ts";
+import { Defer, expandUser } from "../review/report-text.ts";
 import { gatherTarget, LandingTimeout } from "./entry.ts";
 import type { Json, JsonObject, TargetPorts, TipPolicy } from "./entry.ts";
 import { root } from "./policy-oracle.process.test.ts";
 import { toYaml } from "./preflight-oracle.process.test.ts";
+import { cellFile } from "./read-json-fake.test.ts";
 import { fakeGit } from "./target-check-oracle.process.test.ts";
 import type { GitAnswers } from "./target-check-oracle.process.test.ts";
 import { cellOf } from "./target-project-oracle.process.test.ts";
@@ -37,6 +38,20 @@ def answer_key(args):
     if args[0] == "rev-parse":
         return "rev-parse " + args[-1]
     return " ".join(args)
+
+def expand(path):
+    if path == "~" or path.startswith("~/"):
+        return "/home/oracle" + path[1:]
+    slash = path.find("/")
+    return "/home/" + path[1:slash] + path[slash:] if path.startswith("~") and slash > 1 else path
+
+def file_value(raw):
+    """A cell file: {"$json": text} or {"$bytes": hex} is read as open(encoding="utf-8") and json.load do."""
+    if isinstance(raw, dict) and isinstance(raw.get("$json"), str):
+        return json.loads(raw["$json"])
+    if isinstance(raw, dict) and isinstance(raw.get("$bytes"), str):
+        return json.loads(bytes.fromhex(raw["$bytes"]).decode("utf-8"))
+    return raw
 
 def fail(spec):
     raise getattr(builtins, spec["raise"])(spec["message"])
@@ -76,9 +91,12 @@ def gather_op(c):
         return tuple(loaded["_diagnostics"]["warnings"]), loaded["_diagnostics"]["skill_hold"]
     def read_json(path):
         calls.append(["read", path])
-        if c["forge_state"] == "<invalid>":
+        spec = c["forge_state"]
+        if spec == "<invalid>":
             raise ValueError("Expecting value")
-        return c["forge_state"]
+        if isinstance(spec, dict) and "raise" in spec:
+            fail(spec)
+        return file_value(spec)
     def forge_remotes(root, repo, names=None):
         calls.append(["forge", repo, names])
         if isinstance(c["forge_remotes"], dict):
@@ -88,7 +106,7 @@ def gather_op(c):
     a = argparse.Namespace(**c["a"])
     with patched(orch, _git=git, _load_repo_policy=load, _read_json=read_json,
                  _checkout_forge_remotes=forge_remotes), patched(gt, subprocess=fake), \
-            patched(version, diagnostics=diagnostics):
+            patched(version, diagnostics=diagnostics), patched(gt.os.path, expanduser=expand):
         target = gt.gather(core, a, c["root"], c["assets"], state=c["state"])
     shown = {**target._asdict(), "effective": json.loads(target.effective),
              "cap_policy": json.loads(target.cap_policy), "warnings": list(target.warnings)}
@@ -141,8 +159,12 @@ export type GatherCell = {
 };
 export type Op = readonly ["gather", GatherCell];
 
+const isRaise = (spec: Json): spec is Raise =>
+  typeof spec === "object" && spec !== null && !Array.isArray(spec) && "raise" in spec;
+
 function raised(spec: Raise): Error {
   if (spec.raise === "TimeoutError") return new LandingTimeout(spec.message);
+  if (spec.raise === "TypeError") return new TypeError(spec.message);
   const error = new Error(spec.message);
   error.name = spec.raise;
   return error;
@@ -173,8 +195,12 @@ function ports(c: GatherCell, calls: unknown[]): TargetPorts {
       return tipPolicy(c, tip);
     },
     readState: (path) => {
-      calls.push(["read", path]);
-      return c.forge_state === "<invalid>" ? undefined : c.forge_state;
+      const expanded = expandUser(path, "/home/oracle");
+      calls.push(["read", expanded]);
+      const spec = c.forge_state;
+      if (spec === "<invalid>") throw new SyntaxError("Expecting value");
+      if (isRaise(spec)) throw raised(spec);
+      return cellFile(spec);
     },
     forgeRemotes: (repo, names) => {
       calls.push(["forge", repo, names.join("\n")]);
