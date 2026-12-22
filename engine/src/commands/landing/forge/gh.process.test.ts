@@ -38,7 +38,7 @@ const ARGS = [
   ["repos/o/r/pulls/7", "-f", "a\0b"],
   ["repos/o/r/pulls/\u00e9\u2014"],
 ];
-const TIMEOUTS = [null, null, 15, 30, 0, f(0.5), f(2.25)];
+const TIMEOUTS = [null, null, 15, 30, f(0.001), f(0.5), f(2.25)];
 // [deadline, clock]: none, 1 s left, none left, past, 15.0 s left (equal to the default), 30 s.
 const DEADLINES = [
   [],
