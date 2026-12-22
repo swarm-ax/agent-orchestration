@@ -7,6 +7,7 @@ from multiprocessing.connection import wait
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import tempfile
 from time import monotonic
 import unittest
@@ -118,7 +119,21 @@ def competing_writer(fixture, resource, contention, lock_name):
             return flock(fd, operation)
         contention.send("acquired")
 
-    with patch.object(fcntl, "flock", observe_attempt):
+    open_lock_db, tried = orch._ledger._open_lock_db, []
+
+    def observe_open(connect, path):
+        try:
+            db = open_lock_db(connect, path)
+        except sqlite3.OperationalError:
+            if not tried:
+                contention.send("blocked")
+            tried.append(path)
+            raise
+        if not tried:
+            contention.send("acquired")
+        return db
+
+    with patch.object(fcntl, "flock", observe_attempt), patch.object(orch._ledger, "_open_lock_db", observe_open):
         return write_resource(fixture, resource, "second")
 
 
@@ -228,7 +243,7 @@ class TestConcurrencyRecovery(unittest.TestCase):
     def test_competing_writers_wait_at_each_storage_boundary(self):
         files = {"ledger": ("ledger.jsonl.lock", self.fixture.root),
                  "usage": ("ledger.jsonl.usage.jsonl.lock", self.fixture.root),
-                 "plan": ("fixture-0.md.items.lock", self.fixture.plans),
+                 "plan": ("fixture-0.md.items.lock.sqlite", self.fixture.plans),
                  "assets": ("assets.yaml.lock", self.fixture.root)}
         for resource, (name, directory) in files.items():
             with self.subTest(resource=resource):

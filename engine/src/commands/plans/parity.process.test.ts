@@ -3,7 +3,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,12 +12,12 @@ import {
   rmSync,
   symlinkSync,
   truncateSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
 
 // Differential parity for the mutating plan commands: every case lays the same files into two
@@ -156,7 +155,9 @@ const cases: Case[] = [
   pause("a read-only plan keeps its mode", withReason("--reason", "r"), {
     setup: (work) => chmodSync(join(work, "p.md"), 0o640),
   }),
-  pause("an existing lock file", withReason("--reason", "r"), { files: { "p.md.items.lock": "" } }),
+  pause("an existing lock file", withReason("--reason", "r"), {
+    files: { "p.md.items.lock.sqlite": "" },
+  }),
 
   resume("a plan", P),
   resume("with = form", ["--plan=p.md"]),
@@ -331,25 +332,25 @@ const special: Array<[string, Partial<Case>, string]> = [
   ["a plan below a file (ENOTDIR)", {}, "p.md/x"],
   [
     "a lock that is a directory",
-    { setup: (work) => mkdirSync(join(work, "p.md.items.lock")) },
+    { setup: (work) => mkdirSync(join(work, "p.md.items.lock.sqlite")) },
     "p.md",
   ],
   [
     "a lock that is a FIFO",
-    { setup: (work) => execFileSync("mkfifo", [join(work, "p.md.items.lock")]) },
+    { setup: (work) => execFileSync("mkfifo", [join(work, "p.md.items.lock.sqlite")]) },
     "p.md",
   ],
   [
     "a lock that is a symlink",
     {
       files: { "p.md": plain, "outside.txt": "keep\n" },
-      setup: (work) => symlinkSync("outside.txt", join(work, "p.md.items.lock")),
+      setup: (work) => symlinkSync("outside.txt", join(work, "p.md.items.lock.sqlite")),
     },
     "p.md",
   ],
   [
     "a lock that is a symlink to a missing file",
-    { setup: (work) => symlinkSync("gone.lock", join(work, "p.md.items.lock")) },
+    { setup: (work) => symlinkSync("gone.lock", join(work, "p.md.items.lock.sqlite")) },
     "p.md",
   ],
   [
@@ -415,7 +416,7 @@ cases.push(
 );
 // The plan could be edited but the directory cannot take the staged copy: nothing may be written.
 const readOnly = (text: string): Partial<Case> => ({
-  files: { "p.md": text, "p.md.items.lock": "" },
+  files: { "p.md": text, "p.md.items.lock.sqlite": "" },
   setup: (work) => chmodSync(work, 0o555),
   defers: true,
 });
@@ -441,7 +442,7 @@ type Tree = Record<string, string>;
 
 function content(path: string): string {
   try {
-    return readFileSync(path).toString("latin1");
+    return comparable(path, readFileSync(path).toString("latin1"));
   } catch {
     return "<unreadable>";
   }
@@ -473,7 +474,7 @@ function build(spec: Case): { dir: string; home: string; work: string } {
   ] as const)
     for (const [name, body] of Object.entries(files)) {
       mkdirSync(dirname(join(base, name)), { recursive: true });
-      writeFileSync(join(base, name), body);
+      putFile(join(base, name), body);
     }
   for (const [path, target] of Object.entries(spec.links ?? {}))
     symlinkSync(target, join(work, path));
@@ -569,53 +570,22 @@ await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, ()
   }
 });
 
-// The flock helper needs a python3 on an absolute entry of the caller's PATH (not this process's):
-// anything else must defer before the lock file is created, and a stub in cwd must never run.
-await test(
-  "a caller PATH without an absolute python3 defers without creating the lock file",
-  {
-    timeout: 10000,
-  },
-  () => {
-    const box = build({ name: "path", command: "pause", args: [], files: { "p.md": plain } });
-    try {
-      const stub = join(box.work, "python3");
-      writeFileSync(stub, `#!/bin/sh\ntouch ${join(box.dir, "ran")}\n`, { mode: 0o755 });
-      mkdirSync(join(box.work, "bin"));
-      mkdirSync(join(box.dir, "dir", "python3"), { recursive: true });
-      const paths = [
-        undefined,
-        "",
-        ":",
-        ".",
-        "bin",
-        `${box.work}x:.`,
-        "/nonexistent",
-        join(box.dir, "dir"),
-      ];
-      for (const PATH of paths) {
-        const env: PlansEnv = {
-          cwd: box.work,
-          assetsPath: join(box.home, "assets.yaml"),
-          home: box.home,
-          repoRoot: box.work,
-          env: { PATH },
-        };
-        const before = [tree(box.home), tree(box.work)];
-        const fds = openFds();
-        const results = [
-          runPlansPause(["--plan", "p.md", "--reason", "r"], env),
-          runPlansResume(["--plan", "p.md"], env),
-          runPlansReopen(["reopen", "p.md"], env),
-        ];
-        for (const result of results)
-          assert.equal(result.status, "defer", `${String(PATH)}: ${JSON.stringify(result)}`);
-        assert.deepEqual([tree(box.home), tree(box.work)], before, String(PATH));
-        assert.equal(openFds(), fds);
-        assert.ok(!existsSync(join(box.dir, "ran")), "the stub in cwd never ran");
-      }
-    } finally {
-      release(box.dir);
+// The lock is SQLite in this process: no helper runs, whatever PATH the caller has.
+await test("pause, resume and plan reopen lock without python3", { timeout: 10000 }, () => {
+  const { dir, home, work } = build({ ...pause("path", []), files: { "p.md": plain } });
+  try {
+    const assetsPath = join(home, "assets.yaml");
+    for (const PATH of [undefined, "", "/nonexistent"]) {
+      const env = { cwd: work, assetsPath, home, repoRoot: work, env: { PATH } };
+      const fds = openFds();
+      const held = runPlansPause(["--plan", "p.md", "--reason", "r"], env);
+      const resumed = runPlansResume(["--plan", "p.md"], env);
+      const reopened = runPlansReopen(["reopen", "p.md"], env);
+      for (const result of [held, resumed, reopened])
+        assert.equal(result.status, "handled", `${String(PATH)}: ${JSON.stringify(result)}`);
+      assert.equal(openFds(), fds);
     }
-  },
-);
+  } finally {
+    release(dir);
+  }
+});

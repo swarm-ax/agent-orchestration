@@ -12,13 +12,13 @@ import {
   rmSync,
   symlinkSync,
   truncateSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runPlansReopen, type PlansEnv } from "./entry.ts";
 
 // Differential parity for `plan close`: each case lays the same files into two sandboxes, runs the
@@ -290,7 +290,7 @@ const cases: Case[] = [
   close("a read-only plan keeps its mode", [], {
     setup: (work) => chmodSync(join(work, "p.md"), 0o640),
   }),
-  close("an existing lock file", [], { files: { "p.md": base, "p.md.items.lock": "" } }),
+  close("an existing lock file", [], { files: { "p.md": base, "p.md.items.lock.sqlite": "" } }),
   close("a missing plan", [], { args: ["close", "q", "--note", "x"], files: {} }),
   close("a missing plan path", [], { args: ["close", "q.md", "--note", "x"], files: {} }),
   close("an empty note", [], { args: ["close", "p.md", "--note=", ...NOW] }),
@@ -376,13 +376,16 @@ const unusable: Array<[string, Partial<Case>]> = [
   [
     "a lock without read access",
     {
-      files: { "p.md": base, "p.md.items.lock": "" },
-      setup: (work) => chmodSync(join(work, "p.md.items.lock"), 0o200),
+      files: { "p.md": base, "p.md.items.lock.sqlite": "" },
+      setup: (work) => chmodSync(join(work, "p.md.items.lock.sqlite"), 0o200),
     },
   ],
   [
     "a read-only directory",
-    { files: { "p.md": base, "p.md.items.lock": "" }, setup: (work) => chmodSync(work, 0o555) },
+    {
+      files: { "p.md": base, "p.md.items.lock.sqlite": "" },
+      setup: (work) => chmodSync(work, 0o555),
+    },
   ],
 ];
 for (const [what, extra] of unusable) cases.push(close(what, [], { ...extra, defers: true }));
@@ -401,15 +404,19 @@ const special: Array<[string, Partial<Case>, string]> = [
   ["a directory", { files: {}, setup: (work) => mkdirSync(join(work, "p.md")) }, "p.md"],
   ["a FIFO", { files: {}, setup: (work) => execFileSync("mkfifo", [join(work, "p.md")]) }, "p.md"],
   ["ENOTDIR", {}, "p.md/x"],
-  ["a lock directory", { setup: (work) => mkdirSync(join(work, "p.md.items.lock")) }, "p.md"],
+  [
+    "a lock directory",
+    { setup: (work) => mkdirSync(join(work, "p.md.items.lock.sqlite")) },
+    "p.md",
+  ],
   [
     "a lock FIFO",
-    { setup: (work) => execFileSync("mkfifo", [join(work, "p.md.items.lock")]) },
+    { setup: (work) => execFileSync("mkfifo", [join(work, "p.md.items.lock.sqlite")]) },
     "p.md",
   ],
   [
     "a lock symlink",
-    { setup: (work) => symlinkSync("o.txt", join(work, "p.md.items.lock")) },
+    { setup: (work) => symlinkSync("o.txt", join(work, "p.md.items.lock.sqlite")) },
     "p.md",
   ],
   [
@@ -448,7 +455,7 @@ cases.push(
 type Tree = Record<string, string>;
 const content = (path: string): string => {
   try {
-    return readFileSync(path).toString("latin1");
+    return comparable(path, readFileSync(path).toString("latin1"));
   } catch {
     return "<unreadable>";
   }
@@ -481,7 +488,7 @@ function build(spec: Pick<Case, "files" | "home" | "setup">): {
   ] as const)
     for (const [name, body] of Object.entries(files)) {
       mkdirSync(dirname(join(parent, name)), { recursive: true });
-      writeFileSync(join(parent, name), body);
+      putFile(join(parent, name), body);
     }
   spec.setup?.(work, home);
   return { dir, home, work };

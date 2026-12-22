@@ -381,7 +381,7 @@ def pause_cmd(core, a):
     command = core._orch_command(a, a.cmd, *a._retry_args)
     try:
         os.stat(path)
-        with core._file_lock(path + ".items.lock"):
+        with core._sqlite_lock(path + ".items.lock.sqlite"):
             plan = core._read_plan(path, strict=True)
             if not plan["span"]:
                 raise ValueError(f"plan {a.plan!r} requires a Current state section")

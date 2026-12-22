@@ -150,7 +150,7 @@ class TestConcurrencyContract(unittest.TestCase):
                     self.assertEqual(scans, {})
                     for lock, wait, hold in locks:
                         samples[lock].append((wait, hold))
-                self.assertTrue({"ledger.jsonl.lock", "assets.yaml.lock", "fixture-0.md.items.lock"} <= samples.keys())
+                self.assertTrue({"ledger.jsonl.lock", "assets.yaml.lock", "fixture-0.md.items.lock.sqlite"} <= samples.keys())
                 report_metrics(tier, arrival, writers, scale, probe, timeout, samples)
                 wall = perf_counter() - start
                 print(f"concurrency {tier} {arrival}: {wall:.2f}s wall", flush=True)

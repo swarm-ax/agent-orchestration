@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 
 import { holdLockDb } from "./lock-db.ts";
@@ -22,6 +24,9 @@ import { holdLockDb } from "./lock-db.ts";
 const RETRO = "ledger.jsonl.retro.lock.sqlite";
 const CLAIM = ".conversations.tick.json.lock.sqlite";
 const PLAN_TICK = "work.tick.json.lock.sqlite";
+const TURN = `${createHash("sha256").update("ci").digest("hex").slice(0, 32)}.json.lock.sqlite`;
+const ITEMS = "work.md.items.lock.sqlite";
+const ALL = [RETRO, CLAIM, PLAN_TICK, TURN, ITEMS];
 const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
   .pathname;
 const module = new URL("./lock-db.ts", import.meta.url).href;
@@ -47,7 +52,7 @@ const exited = (child: ChildProcess): Promise<number | null> =>
 
 await test("under umask 022 Python creates the lock and its journal 0600, and the engine takes it", (t) => {
   const dir = sandbox(t);
-  for (const name of [RETRO, CLAIM, PLAN_TICK]) {
+  for (const name of ALL) {
     const path = join(dir, name);
     const seen = python(
       `os.umask(0o022)
@@ -118,7 +123,7 @@ for (let i = 0; i < Number(rounds); i++) {
 }`,
 };
 
-for (const name of [RETRO, CLAIM, PLAN_TICK])
+for (const name of ALL)
   await test(`Python and engine writers together lose no update under ${name}`, async (t) => {
     const dir = sandbox(t);
     const args = [join(dir, name), join(dir, "counter"), "25"];
@@ -137,6 +142,15 @@ for (const name of [RETRO, CLAIM, PLAN_TICK])
   });
 
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
+const PLAN = `# Plan
+
+## Current state
+Owner thread: t-1
+
+| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a | First | pending |  | no |  |  |  |  |
+`;
 const callers: [lock: string, args: string[]][] = [
   [CLAIM, ["tick", "--plans-dir", "plans", "--snapshot", "s.json", ...NOW]],
   [PLAN_TICK, ["tick", "plans/work.threads.json", ...NOW]],
@@ -148,10 +162,15 @@ const callers: [lock: string, args: string[]][] = [
       NOW,
     ),
   ],
+  [TURN, ["operator-turn", "acquire", "--resource", "ci", "--owner", "o", "--operation", "x"]],
+  [ITEMS, ["item", "plans/work.md", "a", "--note", "n", ...NOW]],
+  [ITEMS, ["pause", "--plan", "plans/work.md", "--reason", "r", ...NOW]],
+  [ITEMS, ["plan", "close", "plans/work.md", "--note", "n", ...NOW]],
 ];
+const folders: Record<string, string> = { [RETRO]: ".", [TURN]: "operator-turns" };
 
 for (const [name, args] of callers)
-  await test(`orch.py ${args[0]} waits while the engine holds ${name}`, async (t) => {
+  await test(`orch.py ${args.slice(0, 2).join(" ")} waits while the engine holds ${name}`, async (t) => {
     const dir = sandbox(t);
     mkdirSync(join(dir, "plans"));
     writeFileSync(join(dir, "s.json"), '{"threads": []}\n');
@@ -159,7 +178,10 @@ for (const [name, args] of callers)
       join(dir, "plans/work.threads.json"),
       '{"schema_version": 1, "repo": "demo-app", "threads": []}\n',
     );
-    const lock = join(dir, name === RETRO ? "." : "plans", name);
+    if (name === ITEMS) writeFileSync(join(dir, "plans/work.md"), PLAN);
+    const folder = join(dir, folders[name] ?? "plans");
+    mkdirSync(folder, { recursive: true });
+    const lock = join(folder, name);
     const held = holdLockDb(lock);
     const child = spawn("python3", ["-B", join(scripts, "orch.py"), ...args], {
       cwd: dir,
@@ -182,12 +204,20 @@ for (const [name, args] of callers)
     } finally {
       held.release();
     }
-    await done;
+    const code = await done;
+    if (name === TURN || name === ITEMS) assert.equal(code, 0, out);
     assert.ok(!out.includes("restore access"), out);
     assert.ok(existsSync(lock), "the permanent lock database stays");
   });
 
-await test("both runtimes refuse a link, a FIFO, a shared mode and a read-only lock file", (t) => {
+function rewrite(path: string, sql: string): void {
+  if (!existsSync(path)) writeFileSync(path, "", { mode: 0o600 });
+  const db = new DatabaseSync(path);
+  db.exec(sql);
+  db.close();
+}
+
+await test("both runtimes refuse a link, a FIFO, a shared mode, a read-only file and a foreign schema", (t) => {
   const dir = sandbox(t);
   const target = join(dir, "target");
   writeFileSync(target, "", { mode: 0o600 });
@@ -208,6 +238,14 @@ await test("both runtimes refuse a link, a FIFO, a shared mode and a read-only l
       holdLockDb(path).release();
       chmodSync(path, 0o400);
     },
+    "other schema": (path) => rewrite(path, "CREATE TABLE other(x)"),
+    "other version": (path) => rewrite(path, "PRAGMA user_version=2"),
+    "empty guard": (path) => {
+      holdLockDb(path).release();
+      rewrite(path, "DELETE FROM guard");
+    },
+    "read-only journal": (path) => writeFileSync(path + "-journal", "", { mode: 0o400 }),
+    "write-only wal": (path) => writeFileSync(path + "-wal", "", { mode: 0o200 }),
     garbage: (path) => writeFileSync(path, "x".repeat(4096), { mode: 0o600 }),
     "journal link": (path) => symlinkSync(target, path + "-journal"),
     "journal mode": (path) => {
@@ -225,4 +263,33 @@ except OSError: print("refused")`;
     assert.equal(python(refused, path), "refused\n", name);
   }
   assert.equal(existsSync(join(dir, "gone")), false);
+});
+
+// Python holds the Items lock, lends it to an engine child, and keeps it after the child exits. A
+// third process sees it busy throughout, so neither child nor parent dropped the POSIX lock.
+await test("an engine child writes under the Items lock its Python parent holds", (t) => {
+  const dir = sandbox(t);
+  const plan = join(dir, "work.md");
+  const planLock = new URL("../../plan-catalog/lock.ts", import.meta.url).href;
+  const child = `import { withPlanLock } from ${JSON.stringify(planLock)};
+withPlanLock(process.argv[1], () => withPlanLock(process.argv[1], () => console.log("inside")));`;
+  const probe = `import { tryLockDb } from ${JSON.stringify(module)};
+console.log(tryLockDb(process.argv[1]) === undefined ? "busy" : "free");`;
+  const code = `import subprocess
+node, child, probe, plan = sys.argv[1:]
+path = plan + ".items.lock.sqlite"
+run = lambda code, arg, **kw: subprocess.run([node, "--input-type=module", "-e", code, arg], capture_output=True, text=True, timeout=20, **kw)
+fds = lambda: len(os.listdir("/dev/fd"))
+before = fds()
+assert orch_ledger._shared_lock_fd(path) is None
+with orch_ledger._sqlite_lock(path):
+    for _ in range(2):
+        fd = orch_ledger._shared_lock_fd(path)
+        done = run(child, plan, pass_fds=(fd,), env={**os.environ, "AO_PLAN_LOCK_FD": str(fd)})
+        print(done.stdout.strip() or done.stderr, run(probe, path).stdout.strip())
+print(run(probe, path).stdout.strip(), fds() - before, orch_ledger._shared_lock_fd(path))`;
+  assert.equal(
+    python(code, process.execPath, child, probe, plan),
+    "inside busy\ninside busy\nfree 0 None\n",
+  );
 });

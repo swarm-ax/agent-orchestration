@@ -98,7 +98,7 @@ def _write_item_update(core, a, path, plan, row, changes, options, assets, polic
 def _apply_by_ref_update(core, a, path, by_ref, changes, options, assets, policy, ap, now, report=None):
     queries = core._sibling_module("orch_plan_queries")
     os.stat(path)
-    with core._file_lock(path + ".items.lock"):
+    with core._sqlite_lock(path + ".items.lock.sqlite"):
         plan = core._read_plan(path, strict=True)
         if not plan["span"] or plan["closed"]:
             raise ValueError("use an open plan with a Current state section")
@@ -168,7 +168,7 @@ def _dispatch_item_update(core, a, path, *, changes, options, now, assets, ap):
     elif a.expected is not None:
         check = core._check_dispatch(a=a, ap=ap, assets=assets, now=now, harness=harness, worker=a.thread[0], run=a.worker_run)
     os.stat(path)
-    with core._file_lock(path + ".items.lock"):
+    with core._sqlite_lock(path + ".items.lock.sqlite"):
         plan = core._read_plan(path, strict=True)
         if plan["closed"]:
             raise ValueError("use an open plan to dispatch an item")
@@ -346,7 +346,7 @@ def item_cmd(core, a):
                     or len(a.thread) != 1 or not changes["threads"] or not core._state_kind(changes["state"], options)):
                 raise ValueError("use --complete-event RUN with one assigned --thread and a valid --state")
             os.stat(path)
-            with core._file_lock(path + ".items.lock"):
+            with core._sqlite_lock(path + ".items.lock.sqlite"):
                 plan = core._read_plan(path, strict=True)
                 if plan["closed"]:
                     core._action("none; plan closed")
@@ -375,7 +375,7 @@ def item_cmd(core, a):
             decisions = core._item_decisions(row)
         else:
             os.stat(path)
-            with core._file_lock(path + ".items.lock"):
+            with core._sqlite_lock(path + ".items.lock.sqlite"):
                 plan = core._read_plan(path, strict=True)
                 if not plan["span"] or plan["closed"]:
                     raise ValueError("use an open plan with a Current state section")

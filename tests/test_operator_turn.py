@@ -6,6 +6,7 @@ import os
 import threading
 import time
 from argparse import Namespace
+from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_cli
 from tests._orch_test_support import ORCH, _OrchCliFixture, orch
@@ -55,7 +56,7 @@ class OperatorTurn(_OrchCliFixture):
         self.assertIn("state: free", self.turn("release", *self.holder("--fingerprint", "sha:1"), now=T1))
         self.assertIn("state: free", self.turn("status", now=T1))
         for path in (self.root / "operator-turns").iterdir():
-            self.assertNotIn(token, path.read_text(encoding="utf-8"))
+            self.assertNotIn(token.encode(), path.read_bytes())
         self.assertEqual([row["event"] for row in self.audit()], ["acquire", "renew", "release"])
         self.assertNotIn(token, json.dumps(self.audit()))
 
@@ -257,12 +258,23 @@ class OperatorTurn(_OrchCliFixture):
             started = time.perf_counter()
             self.assertEqual(self.run_op(module, "acquire", args), 0)
             lock = self.root / "state"
-            with orch._file_lock(str(next(lock.glob("*.json.lock"))), blocking=False) as free:
-                self.assertTrue(free, "acquire must not hold the OS lock after returning")
+            with patch.object(orch._ledger, "_LOCK_DB_TIMEOUT_SECONDS", 0):
+                with orch._sqlite_lock(str(next(lock.glob("*.json.lock.sqlite")))):
+                    pass
             self.assertEqual(self.run_op(module, "verify", args), 0)
             self.assertEqual(self.run_op(module, "release", args), 0)
             samples.append((time.perf_counter() - started) / 3)
         self.assertLess(sorted(samples)[len(samples) // 2], 0.05, samples)
+
+    def test_an_unusable_turn_lock_is_refused_and_changes_nothing(self):
+        self.acquire()
+        turns = self.root / "operator-turns"
+        lock, state = next(turns.glob("*.json.lock.sqlite")), next(turns.glob("*.json"))
+        before = state.read_bytes()
+        lock.chmod(0o400)
+        out = self.turn("renew", *self.holder(), want=3)
+        self.assertIn("refused: turn lock is busy or not a private file\naction: retry the command", out)
+        self.assertEqual((state.read_bytes(), len(self.audit())), (before, 1))
 
     def run_op(self, module, verb, args):
         out = io.StringIO()

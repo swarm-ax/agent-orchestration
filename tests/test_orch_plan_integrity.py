@@ -214,13 +214,13 @@ class PlanIntegrity(unittest.TestCase):
 
     def assert_mutates_under_items_lock(self, *args, operation):
         lock_held = False
-        lock = orch._file_lock
+        lock = orch._sqlite_lock
 
         @contextmanager
         def track_lock(path):
             nonlocal lock_held
             with lock(path):
-                if path != f"{self.plan}.items.lock":
+                if path != f"{self.plan}.items.lock.sqlite":
                     yield
                     return
                 lock_held = True
@@ -240,7 +240,7 @@ class PlanIntegrity(unittest.TestCase):
 
         argv = ["orch.py", "item", str(self.plan), "a", *args, "--assets", str(self.assets), "--now", NOW]
         with (
-            patch.object(orch, "_file_lock", track_lock),
+            patch.object(orch, "_sqlite_lock", track_lock),
             patch.object(orch, "_read_plan", side_effect=under_lock("_read_plan")) as read,
             patch.object(orch, operation, side_effect=under_lock(operation)) as mutate,
             patch.object(orch, "_CURRENT_HARNESS", None),

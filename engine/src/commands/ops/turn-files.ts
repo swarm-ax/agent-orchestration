@@ -3,15 +3,12 @@ import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 
 import { action, deferNow } from "../selection/types.ts";
+import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { textOf } from "./files.ts";
 import { finish } from "./result.ts";
-import { findPython, runPython, type Python } from "./turn-python.ts";
 
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-const { O_RDONLY, O_RDWR, O_WRONLY } = fs.constants;
-// Python writers take flock(2) on the same lock file (orch_ledger._file_lock). The lock belongs to
-// the open file description, so it outlives the helper and ends when this process closes the fd.
-const FLOCK = "import fcntl; fcntl.flock(0, fcntl.LOCK_EX)";
+const { O_RDONLY, O_WRONLY } = fs.constants;
 
 export type Env = Readonly<Record<string, string | undefined>>;
 /** What one mutation changes: the new lease text, the audit rows, and whether the lease goes away. */
@@ -73,24 +70,29 @@ export function readState(path: string, max: number): string | undefined {
   }
 }
 
-function sameFile(left: number, right: number): boolean {
-  const [one, two] = [fs.fstatSync(left), fs.fstatSync(right)];
-  return one.dev === two.dev && one.ino === two.ino;
+/** Waits like Python; `busy` answers for a lock that is still held, so Python does not wait again. */
+function take(lock: string, busy: () => never): ReturnType<typeof holdLockDb> {
+  try {
+    return holdLockDb(lock);
+  } catch {
+    // The last attempt below tells a lock that is still held from one that cannot be used.
+  }
+  let last: ReturnType<typeof tryLockDb>;
+  try {
+    last = tryLockDb(lock);
+  } catch {
+    return deferNow("lock is a link, a special file or not private");
+  }
+  return last ?? busy();
 }
 
-/** Python's `_file_lock`: take flock, and start over when the lock file was retired while waiting. */
-function locked<T>(lock: string, python: Python, work: () => T): T {
-  for (;;) {
-    const fd = openPlain(lock, O_RDWR | O_APPEND | O_CREAT, 0o666) ?? deferNow("lock vanished");
-    try {
-      if (!runPython(python, FLOCK, fd)) deferNow("flock failed");
-      const now = openPlain(lock, O_RDONLY, 0);
-      const same = now !== undefined && sameFile(fd, now);
-      if (now !== undefined) fs.closeSync(now);
-      if (same) return work();
-    } finally {
-      closeQuietly(fd);
-    }
+/** Python's `_turn_locked`: the same permanent SQLite lock file, held for one read and replace. */
+function locked<T>(lock: string, busy: () => never, work: () => T): T {
+  const held = take(lock, busy);
+  try {
+    return work();
+  } finally {
+    held.release();
   }
 }
 
@@ -136,14 +138,16 @@ function replaceFile(dirFd: number, path: string, text: string): void {
 }
 
 /**
- * Everything that may defer happens first and writes nothing: python3 on PATH (so no lock file is
- * left behind without it), the directory, the lock and, in `commit`, the audit log. From the first
- * write on nothing defers: Python would repeat a write that already happened, so a failure is final.
+ * Everything that may defer happens first and changes no lease: the directory, the lock and, in
+ * `commit`, the audit log. From the first write on nothing defers: Python would repeat a write that
+ * already happened, so a failure is final.
  */
-export function withTurn<T>(state: string, env: Env, resource: string, work: (turn: Turn) => T): T {
-  const python = findPython(env);
-  if (python === undefined || !runPython(python, "import fcntl", "ignore"))
-    deferNow("python3 with flock is not available");
+export function withTurn<T>(
+  state: string,
+  resource: string,
+  busy: () => never,
+  work: (turn: Turn) => T,
+): T {
   const dir = dirname(state);
   makeDirs(dir, 0o700);
   let dirFd: number;
@@ -176,7 +180,7 @@ export function withTurn<T>(state: string, env: Env, resource: string, work: (tu
     }
   };
   try {
-    return locked(`${state}.lock`, python, () => work({ commit }));
+    return locked(`${state}.lock.sqlite`, busy, () => work({ commit }));
   } finally {
     closeQuietly(dirFd);
   }

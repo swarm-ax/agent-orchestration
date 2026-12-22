@@ -245,10 +245,23 @@ const snapshot = (lease: Lease, now: number): JsonField[] => [
   ["expired", lease.expiry <= now],
 ];
 
+/** `_turn_locked` after its wait. Python prints the path as given, so any other spelling defers. */
+function lockBusy(call: Call): never {
+  const path = `${call.state}.lock.sqlite`;
+  const given = call.flags.get("--state-dir");
+  if ((given !== undefined && !call.state.startsWith(`${given}/`)) || !PRINTABLE.test(path))
+    deferNow("lock path needs Python");
+  const name = path.length <= 160 ? path : path.slice(0, 159) + "…";
+  return refuse(
+    "turn lock is busy or not a private file",
+    `retry the command; if it repeats, keep ${name} a regular file with mode 0600`,
+  );
+}
+
 /** A mutation checks the zone first, so a mismatch defers before any directory or lock file exists. */
 function turned<T>(call: Call, work: (turn: Turn) => T): T {
   call.offset();
-  return withTurn(call.state, call.ctx.env, call.resource, work);
+  return withTurn(call.state, call.resource, () => lockBusy(call), work);
 }
 
 function acquire(call: Call): SelectionResult {

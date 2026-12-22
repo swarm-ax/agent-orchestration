@@ -54,7 +54,7 @@ class EngineEntry(unittest.TestCase):
             plan.write_text(TABLE, encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "Items lock"):
                 STATE.write(orch, str(plan), TABLE + "x\n", mode=None, state="structured")
-            with orch._file_lock(str(plan) + ".items.lock"):
+            with orch._sqlite_lock(str(plan) + ".items.lock.sqlite"):
                 with self.assertRaisesRegex(ValueError, "markdown or structured"):
                     STATE.write(orch, str(plan), TABLE + "x\n", mode=None, state="Structured")
             self.assertEqual(plan.read_text(encoding="utf-8"), TABLE)
@@ -158,7 +158,7 @@ class StructuredPlans(PlanItemsFixture, unittest.TestCase):
                                         check=False)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertFalse(plan.with_suffix(".catalog.sqlite").exists())
-                self.assertFalse(Path(f"{plan}.items.lock").exists())
+                self.assertFalse(Path(f"{plan}.items.lock.sqlite").exists())
 
     def test_hand_edits_are_kept_and_markdown_mode_leaves_the_catalog(self):
         self.run_orch("item", self.plan, "a", "--note", "first")
