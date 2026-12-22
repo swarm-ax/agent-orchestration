@@ -60,11 +60,7 @@ export class Singleflight<T> {
   }
 
   /** A cached answer is never a reader: it does not join, hold or end the read in flight. */
-  run(
-    key: string,
-    load: (flight: Flight) => T | PromiseLike<T>,
-    options: RunOptions = {},
-  ): Promise<T> {
+  run(key: string, load: (flight: Flight) => T | Promise<T>, options: RunOptions = {}): Promise<T> {
     const { signal } = options;
     if (signal?.aborted === true) return rejectWith<T>(signal);
     if (options.bypassTtl !== true) {
@@ -128,7 +124,7 @@ export class Singleflight<T> {
     if (oldest.done !== true) this.#cache.delete(oldest.value);
   }
 
-  #start(key: string, load: (flight: Flight) => T | PromiseLike<T>): Entry<T> {
+  #start(key: string, load: (flight: Flight) => T | Promise<T>): Entry<T> {
     const controller = new AbortController();
     const readers = new Set<Reader<T>>();
     const flight: Flight = {
