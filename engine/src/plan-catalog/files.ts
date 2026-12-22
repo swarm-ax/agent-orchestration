@@ -24,7 +24,7 @@ function stat(path: string) {
 }
 
 function fingerprint(info: FileStat): string {
-  return [info.dev, info.ino, info.size, info.mtimeNs, info.mode].join(":");
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.mode}`;
 }
 
 export function readStable(
