@@ -5,8 +5,8 @@ import { Agent, request, type ClientRequest } from "node:http";
 import process from "node:process";
 import test from "node:test";
 
-import { isolate } from "../../tooling/daemon-fixture.ts";
-import { runtimePath, socketPath } from "../daemon-checkout.ts";
+import { isolate, mutation } from "../../tooling/daemon-fixture.ts";
+import { remote, runtimePath, socketPath } from "../daemon-checkout.ts";
 
 // #624 load profile for the daemon's MCP HTTP route, as redefined for PR 2c:
 // - Latency: with 1,000 listen streams open, 300 tools/call requests run through a window of 8
@@ -15,6 +15,9 @@ import { runtimePath, socketPath } from "../daemon-checkout.ts";
 //   suite measured a best-of-5 p95 of 3.88 ms while the others stayed at 1.7 to 1.9 ms, so CI
 //   asserts 10 ms instead. A burst of 300 simultaneous calls is printed, not asserted: one event
 //   loop serves them in turn, so its latency percentiles are queueing delay, not per-call cost.
+// - Liveness: outside the timed rounds, once before the first and once after the last, one real
+//   ledger write must reach all 1,000 streams as a notification, so open sockets with no live
+//   subscription behind them cannot pass.
 // - Memory: the daemon's RssAnon increase from 1,000 listeners plus the measured calls, over the
 //   warmed-up baseline, must stay at or under 64 MB (every measured run, CI included, stayed at or
 //   under 46 MiB). The absolute 64 MB in #624 cannot be met by a Node daemon: Node, type
@@ -54,6 +57,8 @@ interface Spread {
 interface Stream {
   req: ClientRequest;
   ended: boolean;
+  // notifications/resources/updated frames received after the acknowledgement.
+  updates: number;
 }
 
 function headers(data: Runtime, method: string, name?: string): Record<string, string> {
@@ -67,11 +72,10 @@ function headers(data: Runtime, method: string, name?: string): Record<string, s
   return fields;
 }
 
-const acknowledged = (frames: string): boolean =>
-  frames
-    .split("\n\n")
-    .slice(0, -1)
-    .some((frame) => frame.includes('"method":"notifications/subscriptions/acknowledged"'));
+const ackMethod = '"method":"notifications/subscriptions/acknowledged"';
+const updateMethod = '"method":"notifications/resources/updated"';
+// A control event must reach every stream within this, or the test names how many it missed.
+const controlDeadlineMs = 5000;
 
 // Opens one listen stream and resolves once a complete acknowledgement frame arrives. The stream
 // is registered first, so cleanup reaches it, and it is marked ended on any end, close or error.
@@ -101,19 +105,22 @@ function listen(data: Runtime, agent: Agent, index: number, open: Stream[]): Pro
         let text = "";
         res.setEncoding("utf8");
         res.on("data", (chunk: string) => {
-          if (settled) return;
-          text += chunk;
-          if (!acknowledged(text)) return;
-          settled = true;
-          clearTimeout(deadline);
-          resolve();
+          const frames = (text + chunk).split("\n\n");
+          text = frames.pop() ?? "";
+          for (const frame of frames) {
+            if (frame.includes(updateMethod)) stream.updates++;
+            if (settled || !frame.includes(ackMethod)) continue;
+            settled = true;
+            clearTimeout(deadline);
+            resolve();
+          }
         });
         res.once("end", () => fail("the stream ended"));
         res.once("close", () => fail("the stream closed"));
         res.once("error", (error) => fail(error.message));
       },
     );
-    const stream: Stream = { req, ended: false };
+    const stream: Stream = { req, ended: false, updates: 0 };
     open.push(stream);
     const deadline = setTimeout(
       () => fail(`no acknowledgement within ${requestDeadlineMs} ms`),
@@ -229,6 +236,28 @@ function assertOpen(open: Stream[], when: string): void {
   assert.equal(closed, 0, `${when}: ${closed} of ${listeners} listen streams closed`);
 }
 
+// Commits one real ledger write through the daemon socket and waits until every stream has an
+// invalidation for it: orch://fleet/exceptions, which each stream follows, matches every write.
+async function control(dir: string, open: Stream[], when: string): Promise<void> {
+  const before = open.map((stream) => stream.updates);
+  const write = JSON.parse(mutation(dir + "/ledger")) as { params: { argv: string[] } };
+  write.params.argv = write.params.argv.map((arg) =>
+    arg === "test-write" ? `load-control-${when.replaceAll(" ", "-")}` : arg,
+  );
+  const reply = await remote(JSON.stringify(write));
+  assert.ok(reply?.includes('"status":0') === true, `${when}: control write failed: ${reply}`);
+  const missing = () => open.filter((stream, index) => stream.updates <= (before[index] ?? 0));
+  const deadline = performance.now() + controlDeadlineMs;
+  while (missing().length > 0 && performance.now() < deadline)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  const count = missing().length;
+  assert.equal(
+    count,
+    0,
+    `${when}: ${count} of ${listeners} streams did not receive the control event within ${controlDeadlineMs} ms`,
+  );
+}
+
 async function openStreams(data: Runtime, agent: Agent, open: Stream[]): Promise<void> {
   for (let first = 0; first < listeners; first += openBatch)
     await Promise.all(
@@ -245,7 +274,7 @@ await test("1,000 listen streams plus 300 calls stay within the p95 and RssAnon 
     return;
   }
   // The checkout itself, not a copy: the copy leaves out references/, which the guide op reads.
-  const { start } = isolate(t, false);
+  const { dir, start } = isolate(t, false);
   const streams = new Agent({ keepAlive: true, maxSockets: listeners });
   const callers = new Agent({ keepAlive: true, maxSockets: calls });
   const open: Stream[] = [];
@@ -261,6 +290,7 @@ await test("1,000 listen streams plus 300 calls stay within the p95 and RssAnon 
   const baseline = rssAnonMb(data.pid);
   await openStreams(data, streams, open);
   assertOpen(open, "before the first round");
+  await control(dir, open, "before the first round");
   const measured: Spread[] = [];
   const bursts: Spread[] = [];
   for (let round = 0; round < rounds; round++) {
@@ -269,6 +299,7 @@ await test("1,000 listen streams plus 300 calls stay within the p95 and RssAnon 
   }
   const loaded = rssAnonMb(data.pid);
   assertOpen(open, "after the last round");
+  await control(dir, open, "after the last round");
   const increase = loaded === undefined || baseline === undefined ? undefined : loaded - baseline;
   const top = best(measured);
   console.log(
