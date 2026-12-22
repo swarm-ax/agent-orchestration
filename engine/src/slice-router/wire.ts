@@ -4,7 +4,7 @@
  * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
  * nothing past the assets file is read, no handler module is loaded and nothing is written.
  */
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 import process from "node:process";
 
 import {
@@ -49,9 +49,11 @@ const ported = new Set<string>(PORTED_COMMANDS);
 function readFile(path: string): Uint8Array | undefined {
   let fd = -1;
   try {
-    // Opened without blocking, then checked on the descriptor itself: only a regular file is read
-    // here. A pipe or device (`/dev/stdin`, a FIFO) is the bridge's to consume, and reading it first
-    // would leave Python an empty stream or wait for a writer; checking by path would leave a gap.
+    // Only a regular file is read here: a pipe or device (`/dev/stdin`, a FIFO) is the bridge's to
+    // consume. The descriptor is checked again after a non-blocking open, in case the path changed.
+    // The path is checked first and never opened when it is not a regular file: opening a FIFO, even
+    // without blocking, would release a waiting writer before the bridge could read it.
+    if (!statSync(path).isFile()) throw new Error("the assets path is not a regular file");
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     const info = fstatSync(fd);
     if (!info.isFile()) throw new Error("the assets path is not a regular file");

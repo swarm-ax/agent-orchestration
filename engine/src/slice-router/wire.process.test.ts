@@ -193,3 +193,35 @@ await test("a FIFO without a writer as the assets path does not block the defaul
     dir.done();
   }
 });
+
+await test("a FIFO with a writer waiting is left for Python, which still reads it", () => {
+  const tiers = 'preferences:\n  orchestrator:\n    tiers:\n      "2": T4\n';
+  const dir = sandbox();
+  try {
+    const fifo = join(dir.cwd, "assets.fifo");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    // The writer starts first and waits for a reader; the command must be the reader it gets.
+    const script = 'printf "%s" "$TIERS" > "$FIFO" & sleep 0.2; "$@"; code=$?; wait; exit $code';
+    const piped = (file: string, args: string[]) =>
+      spawnSync("sh", ["-c", script, "sh", file, ...args], {
+        cwd: dir.cwd,
+        encoding: "utf8",
+        timeout: 20_000,
+        env: {
+          HOME: dir.home,
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+          PATH: process.env.PATH ?? "",
+          AGENT_ORCHESTRATION_ASSETS: fifo,
+          FIFO: fifo,
+          TIERS: tiers,
+        },
+      });
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const actual = piped(process.execPath, [cli, "classify", ...rubric]);
+    assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
+    assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
+  } finally {
+    dir.done();
+  }
+});
