@@ -1,8 +1,6 @@
-// Certified-blob carry-over between PRs of one lineage on the v4 state store: the persistence
-// half of collapse_certified_blobs in skills/agent-orchestration/scripts/orch_review_lineage.py.
-// The caller observes blobs and deps fingerprints from git at the pinned head under review.
-// A certification is pending until its PR's next closing (recordInferredLineage), which seals
-// it at the verified head and voids it elsewhere. State and case tables: the B3b description.
+// Certified-blob carry-over between PRs of one lineage (v4 store): the persistence half of
+// collapse_certified_blobs in orch_review_lineage.py, over blobs the caller observes in git.
+// A certification stays pending until its PR's next closing seals or voids it (B3b tables).
 import { record } from "../contracts.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -11,6 +9,7 @@ import {
   PENDING,
   precedes,
   rowOf,
+  stateOf,
   storeError,
   type LineageAccess,
   type LineageStart,
@@ -27,7 +26,6 @@ import {
 import { assertNonEmptyText, readText, type StateReader, type StateStore } from "./store.ts";
 
 const FINGERPRINT_RE = pythonRegex("^[0-9a-f]{64}\\Z");
-const STATE_RE = pythonRegex("^([0-9a-f]{40}|[0-9a-f]{64})(?:[?!]|~[0-9a-f]{32})\\Z");
 const DRIVE_PREFIX_RE = pythonRegex("^[A-Za-z]:");
 
 /** A blob observed by the caller at the pinned head under review, with its deps fingerprint. */
@@ -73,7 +71,7 @@ export function recordCertifiedBlob(store: StateStore, input: CertifiedBlob): Ce
 }
 
 /** The head OID of a pending (`?`), void (`!`) or sealed (`~key`) value; legacy as stored. */
-const headOf = (verified: string): string => STATE_RE.exec(verified)?.[1] ?? verified;
+const headOf = (verified: string): string => stateOf(verified)?.head ?? verified;
 
 /** A recorded certification with its clean head OID. */
 export function findCertifiedBlob(
@@ -131,26 +129,23 @@ type DonorQuery = {
 };
 
 /**
- * A PR that never closed reuses its own pending certifications. Another PR's certification
- * carries only if the closing at the head it was verified at sealed it with its key, and both
- * equal the donor's current closed head and key, which the recipient inherited (with a parent)
+ * A PR that never closed reuses its own pending certifications. Another PR's carries only if
+ * sealed at the donor's current closed head with its current key, which the recipient inherited
  * from a donor recorded before it. Keys are never reused, so a certification never outlives its
- * incarnation: not past a re-close, a force-push back to an old head, or a reused PR number.
- * Void and legacy rows never carry.
+ * incarnation (re-close, force-push back, reused number). Void and legacy rows never carry.
  */
 function admits(row: Row, query: DonorQuery, own: Row | undefined): boolean {
-  const donor = readText(row.pr_ref, "pr_ref");
-  const verified = readText(row.verified_head_sha, "verified_head_sha");
-  if (donor === query.prRef) return own === undefined && verified === headOf(verified) + PENDING;
+  const state = stateOf(readText(row.verified_head_sha, "verified_head_sha"));
+  if (readText(row.pr_ref, "pr_ref") === query.prRef)
+    return own === undefined && state?.mark === PENDING;
   const { start } = query;
-  const closed = row.closed_head_sha;
   return (
     start.status === "lineage" &&
     start.parent !== undefined &&
     isIncarnationKey(start.lineageId) &&
     row.lineage_id === start.lineageId &&
-    isFullOid(closed) &&
-    verified === closed + start.lineageId &&
+    state?.mark === start.lineageId &&
+    state.head === row.closed_head_sha &&
     precedes(row.seq, own)
   );
 }
