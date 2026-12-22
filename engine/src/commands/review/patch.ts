@@ -4,7 +4,7 @@ import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { shown } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
-import { need, pyEquals } from "./values.ts";
+import { asPython, need, pyEquals } from "./values.ts";
 
 /** `orch_gate_version.Unavailable`: the objects a version read is missing and how to fetch them. */
 export interface Unavailable {
@@ -46,7 +46,7 @@ const unavailable = (read: Unavailable, row: Row, retry: Retry): Patched => ({
  * `record_patch`: a clean-tree range records its patch id; an ordinary round charges one round unless
  * its patch is unchanged from the last earlier round (a pure rebase), which it then preserves.
  */
-export function recordPatch(
+function patchFields(
   row: Row,
   earlier: readonly Row[],
   ordinary: boolean,
@@ -82,3 +82,4 @@ export function recordPatch(
     Object.assign(fields, { charge_v1: 0, preserved_from: key });
   return patched();
 }
+export const recordPatch = asPython(patchFields, (row, earlier) => [[row], earlier]);

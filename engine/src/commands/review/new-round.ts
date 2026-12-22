@@ -4,8 +4,9 @@
 import { evaluateConvergence } from "../../review-budget/entry.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
+import { Defer } from "./report-text.ts";
 import { sameRun } from "./resolutions.ts";
-import { hashKey } from "./values.ts";
+import { PythonRaises, asPython, hashKey } from "./values.ts";
 
 /** `is_hygiene_delta(root, base, head, policy)`: every changed path is a hygiene path. */
 export type HygieneDelta = (base: unknown, head: unknown) => boolean;
@@ -52,7 +53,7 @@ function lineageDepth(row: Row, earlier: readonly unknown[]): number {
  * clean-tree delta of hygiene paths (per the resolved policy's `Review-options.hygiene_paths`) charges
  * no round.
  */
-export function annotateRound(
+function annotate(
   row: unknown,
   earlier: readonly unknown[],
   policy: unknown,
@@ -66,7 +67,7 @@ export function annotateRound(
     const depth = lineageDepth(row, earlier);
     if (depth >= 1) fields.lineage_depth = depth;
   }
-  if (!isMap(policy)) throw new TypeError("the round policy is not a map");
+  if (!isMap(policy)) throw new PythonRaises("the round policy is not a map");
   const options = isMap(policy["Review-options"]) ? policy["Review-options"] : {};
   const base = truthy(row.delta_from) ? row.delta_from : row.base;
   if (
@@ -80,6 +81,7 @@ export function annotateRound(
     Object.assign(fields, { hygiene_delta: true, charge_v1: 0 });
   return fields;
 }
+export const annotateRound = asPython(annotate, (row, earlier) => [[row], earlier]);
 
 /** `_blocking_count`: the positive integer counts of hard-blocking classes, or none without counts. */
 function blockingCount(row: Row): number | undefined {
@@ -87,7 +89,10 @@ function blockingCount(row: Row): number | undefined {
   if (!isMap(classes) || Object.keys(classes).length === 0) return undefined;
   let total = 0;
   for (const [kind, count] of Object.entries(classes))
-    if (DIVERGENCE_BLOCKING.has(kind) && isInt(count) && count > 0) total += count;
+    if (DIVERGENCE_BLOCKING.has(kind) && isInt(count) && count > 0) {
+      total += count;
+      if (!Number.isSafeInteger(total)) throw new Defer("a blocking count past 2**53");
+    }
   return total;
 }
 
@@ -116,7 +121,7 @@ function priorCounts(prior: readonly unknown[]): number[] {
 function maxRounds(options: Row, floor: number): number {
   const value = Object.hasOwn(options, "max_rounds") ? options.max_rounds : 3;
   if (typeof value !== "number" && typeof value !== "boolean")
-    throw new TypeError("max_rounds is not a number");
+    throw new PythonRaises("max_rounds is not a number");
   return Math.max(Number(value), floor);
 }
 
@@ -124,7 +129,7 @@ function maxRounds(options: Row, floor: number): number {
  * `check_divergence`: a findings round whose hard-blocking count does not fall for the second round in
  * a row, or a design gap, records the CARB redesign decision.
  */
-export function checkDivergence(row: unknown, earlier: readonly unknown[], options: Row): Row {
+function divergence(row: unknown, earlier: readonly unknown[], options: Row): Row {
   if (!isMap(row) || truthy(row.cap_decision) || row.result === "clean") return {};
   const current = blockingCount(row);
   if (current === undefined || current === 0) return {};
@@ -160,3 +165,4 @@ export function checkDivergence(row: unknown, earlier: readonly unknown[], optio
     ? { carb_decision: "redesign-required", carb_state: decision.nextState }
     : {};
 }
+export const checkDivergence = asPython(divergence, (row, earlier) => [[row], earlier]);

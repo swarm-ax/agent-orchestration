@@ -7,7 +7,7 @@ import { Defer } from "./report-text.ts";
 import { REVIEW_CAP_BLOCKING_CLASSES } from "./report.ts";
 import { runKey, sameRun } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
-import { need, pyEquals } from "./values.ts";
+import { PythonRaises, asPython, need, pyEquals } from "./values.ts";
 
 /** `cap_command(ref, repo)`: the `review-round --cap` command, rendered by the command entry. */
 export type CapCommand = (ref: unknown, repo: unknown) => string;
@@ -31,14 +31,14 @@ function holds(classes: unknown, kind: string): boolean {
   if (isMap(classes)) return Object.hasOwn(classes, kind);
   if (Array.isArray(classes)) return classes.some((value) => pyEquals(value, kind));
   if (typeof classes === "string") return classes.includes(kind);
-  throw new TypeError("finding classes are not iterable");
+  throw new PythonRaises("finding classes are not iterable");
 }
 
 /**
  * `check_result`: the final review of the range the cap decision pinned, run by its worker. Returns
  * the cap decision the row records, or the action that repairs the row.
  */
-export function checkFinalReview(
+function finalReview(
   row: Row,
   decision: Row,
   final: unknown,
@@ -75,3 +75,6 @@ export function checkFinalReview(
     );
   return { kind: "decided", cap_decision: blocking ? "close-and-redesign" : "land" };
 }
+export const checkFinalReview = asPython(finalReview, (row, decision, final) => [
+  [row, decision, final],
+]);
