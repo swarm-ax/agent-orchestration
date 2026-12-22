@@ -23,6 +23,13 @@ preferences:
   # reuses are always listed), AO_FLEET_OBSERVER_CAPACITY=136 (1-4096) and AO_FLEET_OBSERVER_MAX_RATE=16
   # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER=on|off and AO_FLEET_DIGEST=on|off
   # are independent kill switches. AO_NO_DAEMON=1 disables the daemon and so both.
+  # The fleet supervisor runs the local tick over several plans dirs; read by the engine.
+  # Kill switches: AO_FLEET_SUPERVISOR=off|on overrides supervisor; AO_SUPERVISION=0 stops all supervision.
+  fleet:
+    supervisor: off  # off | on; the other fleet keys take effect only while it is on
+    supervisor_plans_dirs: null  # null is [<assets dir>/plans]; else a list of absolute or ~/ paths (at most 64)
+    exception_digest_top_k: 20  # items in the pulled exception digest, an integer from 1 to 50
+    exception_digest_max_tokens: 4000  # digest token budget, 500 to 4000 (it can only be lowered)
   severity_scale: null  # null uses the default; override with all P0–P4 definitions
   models:
     avoid: []  # Catalog IDs or aliases to exclude across all providers and harnesses

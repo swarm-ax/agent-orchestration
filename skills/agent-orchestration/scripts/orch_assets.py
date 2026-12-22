@@ -44,6 +44,7 @@ PREFERENCE_KEYS = (
     "board.language", "board.stale_hours", "board.owner_question_reminder_hours", "board.default_repo", "board.reconcile",
     "board.forge_cache_ttl_seconds", "board.forge_batch_size", "board.forge_timeout_seconds", "board.nudge_timezone", "board.thread_id_max_chars", "review.max_rounds", "tick.interval_minutes",
     "tick.max_quiet_ticks", "tick.pr_hold_hours", "tick.signal_timeout_seconds", "tick.sources", "tick.stall_minutes", "tick.timer_minutes", "tick.outbox_max_bytes",
+    "fleet.supervisor", "fleet.supervisor_plans_dirs", "fleet.exception_digest_top_k", "fleet.exception_digest_max_tokens",
     "ledger.daily_min_baseline_rows", "ledger.daily_min_ratio", "ledger.daily_timezone", "tick.jitter_seconds",
     "ledger.friction_default_category", "ledger.friction_default_severity", "ledger.rotate_bytes",
     "ledger.retention_enabled", "ledger.retention_days", "ledger.layout", "ledger.usage_rotate_bytes", "ledger.optimistic_attempts",

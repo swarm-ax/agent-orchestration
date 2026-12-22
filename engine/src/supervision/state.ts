@@ -145,7 +145,11 @@ export function deliver(plansDir: string, lines: readonly string[], maxBytes: nu
 
 /** Replace the claim state atomically; the temp file is removed when anything fails. */
 export function writeState(plansDir: string, state: Record<string, unknown>): void {
-  const path = join(plansDir, STATE);
+  writeAtomic(join(plansDir, STATE), JSON.stringify(state) + "\n");
+}
+
+/** Replace a regular file (mode 0600) through an O_EXCL temp file with a random suffix. */
+export function writeAtomic(path: string, text: string): void {
   const current = lstatSync(path, { throwIfNoEntry: false });
   if (current !== undefined && !current.isFile()) throw new Error(`${path} is not a regular file`);
   const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
@@ -153,7 +157,7 @@ export function writeState(plansDir: string, state: Record<string, unknown>): vo
   const fd = openSync(temp, flags, 0o600);
   try {
     try {
-      writeSync(fd, JSON.stringify(state) + "\n");
+      writeSync(fd, text);
     } finally {
       closeSync(fd);
     }

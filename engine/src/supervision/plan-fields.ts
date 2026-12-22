@@ -11,12 +11,30 @@ import { threadId } from "./snapshot.ts";
 const NEEDS = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const HARNESS = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 const OWNER = new Set(["owner thread"]);
+const FORGE_REPO = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
+const REPO_URL = pythonRegex(
+  String.raw`^[a-z][a-z0-9+.-]*://[^/\s]+/([^/\s]+)/([^/\s]+?)(?:\.git)?/?(?:[/?#]\S*)?\Z`,
+  "i",
+);
 /** `_owning_thread` without a snapshot: the single valid `Owner thread:` of Current state. */
 export function owner(plain: readonly string[], end: number, maxChars: number): string | null {
   const values = scanFieldValues(plain.slice(0, end), OWNER).map(trimTicks);
   const [only] = values;
   const placeholder = only === "<owning-thread-id>";
   return values.length === 1 && !placeholder && threadId(only, maxChars) ? only : null;
+}
+
+/**
+ * The last `Repo:` / `Repository:` / `Forge repo:` value of the Current state `span` as lowercase
+ * owner/name, from plain text, backticks or a forge URL (credentials and paths dropped); else null.
+ */
+export function repo(plain: readonly string[], span: readonly [number, number]): string | null {
+  const last = scanFieldValues(plain.slice(span[0], span[1])).map(trimTicks).at(-1);
+  if (last === undefined) return null;
+  const url = REPO_URL.exec(last);
+  const name = url === null ? last : `${url[1]}/${url[2]}`;
+  const tail = name.split("/")[1];
+  return FORGE_REPO.test(name) && tail !== "." && tail !== ".." ? name.toLowerCase() : null;
 }
 
 /** `_hold`: the text of one plan pause record. */
