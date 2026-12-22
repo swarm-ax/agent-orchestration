@@ -19,7 +19,7 @@ export function runPlansReopen(argv: readonly string[], env: PlansEnv): CommandR
     requireSandbox(env, true);
     const path = locate(env, name);
     if (path === undefined) return runPlan(argv, env);
-    return editPlan(path, (plan) => {
+    return editPlan(env, path, (plan) => {
       if (plan.span === undefined)
         return { result: handled(1, ["action: use a plan with a Current state section"]) };
       const [start, end] = plan.span;

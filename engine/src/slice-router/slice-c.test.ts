@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -225,7 +233,7 @@ void test("a handled exit code passes through intact and runs exactly one handle
   withSandbox((dir, ctx) => {
     const env = ctx().route.env;
     const assetsPath = `${dir}/a.yaml`;
-    const plans = { cwd: dir, assetsPath, home: dir, repoRoot: dir };
+    const plans = { cwd: dir, assetsPath, home: dir, repoRoot: dir, env };
     const direct = {
       plan: runPlansReopen(ARGV.plan, plans),
       resume: runPlansResume(ARGV.resume, plans),
@@ -291,5 +299,51 @@ void test("ledger rows carry the given skill version, else the checkout's SKILL.
       const written = readFileSync(join(dir, "ledger.jsonl"), "utf8");
       assert.ok(written.includes(`"skill_version":"${version}"`), written);
     }
+  });
+});
+
+void test("an explicit assets path reaches the ops handlers; a --assets flag still wins", () => {
+  withSandbox((dir, ctx) => {
+    const on = join(dir, "on.yaml");
+    writeFileSync(on, "preferences:\n  ledger:\n    usage_enabled: true\n");
+    writeFileSync(join(dir, "a.yaml"), "preferences:\n  ledger:\n    usage_enabled: false\n");
+    const usage = (argv: string[], over: Partial<SliceCContext>) =>
+      dispatchSliceC("usage", ["--from", "manual", ...argv], ctx(over));
+    // route.env points at a.yaml (telemetry off); the explicit path says on, so the command defers.
+    assert.deepEqual(usage([], { assetsPath: on }), {
+      status: "defer",
+      reason: "usage capture writes the ledger",
+    });
+    assert.equal(usage([], {}).status, "handled");
+    assert.equal(usage(["--assets", join(dir, "a.yaml")], { assetsPath: on }).status, "handled");
+    // The caller's other variables survive, `TZ` unset stays unset.
+    const env = {
+      HOME: dir,
+      PATH: process.env.PATH,
+      TZ: undefined,
+      AGENT_ORCHESTRATION_ASSETS: "",
+    };
+    const kept = dispatchSliceC("usage", ["--from", "manual"], {
+      route: route({ env }),
+      cwd: dir,
+      assetsPath: on,
+    });
+    assert.equal(kept.status, "defer");
+  });
+});
+
+void test("operator-turn keeps its lease beside the explicit assets path", () => {
+  withSandbox((dir, ctx) => {
+    const other = join(dir, "other");
+    mkdirSync(other);
+    const argv = ["acquire", "--resource", "ci", "--owner", "o", "--operation", "x"];
+    const result = dispatchSliceC(
+      "operator-turn",
+      argv,
+      ctx({ assetsPath: join(other, "x.yaml") }),
+    );
+    assert.equal(result.status === "handled" ? result.exitCode : result, 0);
+    assert.ok(readdirSync(join(other, "operator-turns")).some((name) => name.endsWith(".json")));
+    assert.equal(existsSync(join(dir, "operator-turns")), false);
   });
 });

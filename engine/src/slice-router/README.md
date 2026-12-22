@@ -73,7 +73,11 @@ exitCode, stdout, stderr }` or `{ status: "defer", reason }`, and `defer` means 
 - `ctx` is the Slice A context plus `skillVersion`, the `metadata.version` stamped on ledger rows
   (default: the checkout's `SKILL.md`). `home` reaches only the plan and board commands (as given,
   empty when unknown: they defer wherever they would print a path relative to it); ops reads `HOME`
-  and the assets variable from `route.env` itself.
+  from `route.env` itself, and an explicit `assetsPath` reaches it as `AGENT_ORCHESTRATION_ASSETS`
+  (an `--assets` flag still wins). A `log` row without `--now` defers unless `route.env.TZ` equals
+  this process's `TZ` (unset and empty differ). `pause`, `resume` and `plan reopen` look for
+  `python3` on the absolute entries of `route.env.PATH` and the board asks git with `route.env`;
+  the plan lock helper in `plan-catalog/lock.ts` still resolves `python3` from this process's PATH.
 
 ### Slice C coverage
 
