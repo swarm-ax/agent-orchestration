@@ -343,6 +343,23 @@ const EDGES = {
     [["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-name", " a.b\t"], DEFAULTS, temp],
     [["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-dir", "~root"], DEFAULTS, temp],
     [["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-name", "\u0151"], DEFAULTS, temp],
+    // #1625 r1 F1: Python reaches the text review before the self-review rules.
+    [
+      ["review-round", "--ref", "PR-12", "--text-only", "--self", "--resolves", "r"],
+      DEFAULTS,
+      temp,
+    ],
+    // #1625 r1 F3: a printed value with a line break is one write in both, not two lines.
+    [
+      ["review-round", "--ref", "PR\n1", "--self", "--resolves", "r0", "--repo-dir", "/x\ny"],
+      DEFAULTS,
+      temp,
+    ],
+    [
+      ["review-round", "--ref", "PR-1", "--run-id", "r1"],
+      { ...DEFAULTS, admission: "held: identity\nsecond line" },
+      temp,
+    ],
   ],
 } as const;
 
