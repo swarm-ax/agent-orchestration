@@ -301,6 +301,41 @@ void test("a live turn held elsewhere skips the dir with a holder note; an expir
   }
 });
 
+void test("a run that outlasts its turn's TTL leaves the lease to the next run, with a note", () => {
+  const f = fleet(1);
+  try {
+    const [a = ""] = f.dirs;
+    writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
+    f.snapshot(a, [done("worker-1")]);
+    const id = createHash("sha256").update(realpathSync(a)).digest("hex").slice(0, 16);
+    const stem = createHash("sha256").update(`fleet-supervisor:${id}`).digest("hex").slice(0, 32);
+    const lease = join(f.root, "operator-turns", `${stem}.json`);
+    let reads = 0;
+    // The run itself takes 16 minutes of wall time, past its turn's TTL, though --now is fixed.
+    const clock = (): number => (reads++ === 0 ? 0 : 16 * 60_000);
+    const slow = fleetOk(runFleetTick(f.options(T0, { clock }), "tick"));
+    assert.equal(slow.envelopes.length, 1, "the run's work still counts");
+    assert.deepEqual(slow.errors, []);
+    const expired = slow.notes.filter((note) =>
+      note.includes("before it was released; the next run takes it over"),
+    );
+    assert.equal(expired.length, 1, slow.notes.join("\n"));
+    assert.ok(existsSync(lease), "the expired lease stays for the next run");
+    const next = fleetOk(runFleetTick(f.options(at(17)), "tick"));
+    assert.deepEqual(next.errors, []);
+    const rows = readFileSync(join(f.root, "operator-turns", `${stem}.audit.jsonl`), "utf8");
+    assert.deepEqual(
+      rows
+        .trimEnd()
+        .split("\n")
+        .map((row) => (JSON.parse(row) as { event: string }).event),
+      ["expired-recovered"],
+    );
+  } finally {
+    f.done();
+  }
+});
+
 void test("--rebuild-index parses every plan again", () => {
   const f = fleet(1);
   try {

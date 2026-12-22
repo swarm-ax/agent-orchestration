@@ -209,11 +209,14 @@ void test("tick delegates to the fleet supervisor while it is on; supervise exit
       dirs[0] ?? "",
     ]);
     assert.deepEqual([quiet.status, quiet.stdout, quiet.stderr], [0, "", ""]);
-    const bogus = run(root, ["supervise"], { AO_FLEET_SUPERVISOR: "bogus" });
-    assert.deepEqual(
-      [bogus.status, bogus.stdout, bogus.stderr],
-      [1, "", "error: 1 problem(s); action: set AO_FLEET_SUPERVISOR to on or off\n"],
-    );
+    for (const verb of ["supervise", "tick"]) {
+      const bogus = run(root, [verb], { AO_FLEET_SUPERVISOR: "bogus" });
+      assert.deepEqual(
+        [bogus.status, bogus.stdout, bogus.stderr],
+        [1, "", "error: 1 problem(s); action: set AO_FLEET_SUPERVISOR to on or off\n"],
+        verb,
+      );
+    }
     const off = run(root, ["supervise"], { AO_FLEET_SUPERVISOR: "off" });
     assert.deepEqual(
       [off.status, off.stderr],
