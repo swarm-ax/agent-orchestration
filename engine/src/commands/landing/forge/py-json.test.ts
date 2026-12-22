@@ -344,6 +344,9 @@ void test("the exception classes carry Python's texts", () => {
     "14.999870300292969",
   );
   assert.equal(String(new TimeoutExpired(15).timeout), "15");
+  // The message spells a float as Python's repr and an int as its digits.
+  assert.equal(new TimeoutExpired(new PyFloat(15)).message, "Command timed out after 15.0 seconds");
+  assert.equal(new TimeoutExpired(15).message, "Command timed out after 15 seconds");
   assert.equal(new PyOSError(null).strerror, null);
 });
 

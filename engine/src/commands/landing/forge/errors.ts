@@ -86,7 +86,9 @@ export class CalledProcessError extends SubprocessError {
 export class TimeoutExpired extends SubprocessError {
   readonly timeout: number | PyFloat;
   constructor(timeout: number | PyFloat) {
-    super(`Command timed out after ${String(timeout)} seconds`);
+    // Narrowed first: scriptc cannot lower String() of a union with an object arm (SC1090).
+    const shown = typeof timeout === "number" ? String(timeout) : timeout.toString();
+    super(`Command timed out after ${shown} seconds`);
     this.timeout = timeout;
   }
 }
