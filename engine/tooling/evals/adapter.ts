@@ -143,13 +143,20 @@ async function trial(request: Request, env: NodeJS.ProcessEnv): Promise<string> 
   const tokensFromStdout = (env.AO_EVALS_TOKENS_FROM ?? "") === "stdout";
   if (!tokensFromStdout && (env.AO_EVALS_TOKENS_FROM ?? "") !== "")
     throw new Error("action: set AO_EVALS_TOKENS_FROM to stdout or unset it");
-  const sandbox = makeSandbox(request.mode, request.prompt, env);
+  // Cleanup and the signal exit are in place before the sandbox exists, so a signal or an error
+  // while it is being built still removes what was created.
+  let root: string | undefined;
   const cleanup = () => {
     killDescendants();
-    removeSandbox(sandbox.root);
+    if (root !== undefined) removeSandbox(root);
   };
   process.once("exit", cleanup);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
+    process.once(signal, () => process.exit(1));
   try {
+    const sandbox = makeSandbox(request.mode, request.prompt, env, (made) => {
+      root = made;
+    });
     const values = {
       ...sandbox.values,
       ...(request.model === undefined ? {} : { model: request.model }),
