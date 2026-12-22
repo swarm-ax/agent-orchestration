@@ -19,7 +19,10 @@ import {
   PendingRequiredChecks,
   PyFloat,
   pyJsonLoads,
+  PyKeyError,
   PyOSError,
+  PyTypeError,
+  PyUnicodeError,
   PyValueError,
   QueueOutcomeUnknown,
   SubprocessError,
@@ -40,11 +43,20 @@ function dict(value: PyJson | undefined): PyObject {
   return value;
 }
 
+/** Dicts as plain objects, for content checks on keys whose order JS keeps. */
+function plain(value: PyJson | undefined): unknown {
+  if (isList(value)) return value.map(plain);
+  if (!isDict(value)) return value;
+  return Object.fromEntries([...value.entries()].map(([key, item]) => [key, plain(item)]));
+}
+
+const entries = (value: PyJson | undefined) => [...dict(value).entries()];
+
 const decodeError = (text: string, unique = false) =>
   assert.throws(() => pyJsonLoads(text, unique), JsonDecodeError, JSON.stringify(text));
 
 void test("json.loads keeps ints apart from floats and reads Python's literals", () => {
-  assert.deepEqual(pyJsonLoads(' {"a": [1, -7, 2.5, true, false, null, "x"]}\r\n'), {
+  assert.deepEqual(plain(pyJsonLoads(' {"a": [1, -7, 2.5, true, false, null, "x"]}\r\n')), {
     a: [1, -7, new PyFloat(2.5), true, false, null, "x"],
   });
   assert.ok(Object.is(pyJsonLoads("-0"), 0));
@@ -71,8 +83,7 @@ void test("json.loads keeps ints apart from floats and reads Python's literals",
 });
 
 void test("a repeated key keeps its first place and last value, or raises when unique", () => {
-  const value = dict(pyJsonLoads('{"a": 1, "b": 2, "a": 3}'));
-  assert.deepEqual(Object.entries(value), [
+  assert.deepEqual(entries(pyJsonLoads('{"a": 1, "b": 2, "a": 3}')), [
     ["a", 3],
     ["b", 2],
   ]);
@@ -83,11 +94,86 @@ void test("a repeated key keeps its first place and last value, or raises when u
   // The hook runs when an object closes: an inner repeat wins over later syntax errors.
   assert.throws(() => pyJsonLoads('[{"a": 1, "a": 2}, oops', true), DupKeyError);
   decodeError('{"a": 1, "a": 2', true);
-  assert.deepEqual(pyJsonLoads('{"a": 1, "b": 2}', true), { a: 1, b: 2 });
-  const proto = dict(pyJsonLoads('{"__proto__": 1}', true));
-  assert.ok(Object.hasOwn(proto, "__proto__"));
-  assert.equal(Object.getPrototypeOf(proto), Object.prototype);
-  assert.equal(get(proto, "__proto__"), 1);
+  assert.deepEqual(plain(pyJsonLoads('{"a": 1, "b": 2}', true)), { a: 1, b: 2 });
+});
+
+void test("object keys follow Python dict rules, whatever JS objects do with the key", () => {
+  // [text, entries in Python's order, has a repeat]: integer-like keys (JS lists array indices
+  // first, up to 2**32 - 2), keys a plain object inherits or treats specially, and repeats keep
+  // first appearance order, the last value and Python's key count.
+  const rows: [string, [string, PyJson][], boolean][] = [
+    [
+      '{"z": 1, "2": 2, "z": 3}',
+      [
+        ["z", 3],
+        ["2", 2],
+      ],
+      true,
+    ],
+    [
+      '{"z": 1, "2": 2}',
+      [
+        ["z", 1],
+        ["2", 2],
+      ],
+      false,
+    ],
+    [
+      '{"b": 1, "4294967294": 2, "4294967295": 3, "a": 4}',
+      [
+        ["b", 1],
+        ["4294967294", 2],
+        ["4294967295", 3],
+        ["a", 4],
+      ],
+      false,
+    ],
+    [
+      '{"-0": 1, "01": 2, "1.0": 3, "0": 4, "": 5}',
+      [
+        ["-0", 1],
+        ["01", 2],
+        ["1.0", 3],
+        ["0", 4],
+        ["", 5],
+      ],
+      false,
+    ],
+    [
+      '{"constructor": 1, "toString": 2, "hasOwnProperty": 3, "valueOf": 4}',
+      [
+        ["constructor", 1],
+        ["toString", 2],
+        ["hasOwnProperty", 3],
+        ["valueOf", 4],
+      ],
+      false,
+    ],
+    [
+      '{"x": 0, "__proto__": 7, "x": 1, "9": 2}',
+      [
+        ["x", 1],
+        ["__proto__", 7],
+        ["9", 2],
+      ],
+      true,
+    ],
+  ];
+  for (const [text, want, repeats] of rows) {
+    const value = dict(pyJsonLoads(text));
+    assert.deepEqual([...value.entries()], want, text);
+    assert.equal(value.size, want.length, text);
+    for (const [key, item] of want) assert.equal(get(value, key), item, `${text} ${key}`);
+    if (repeats) assert.throws(() => pyJsonLoads(text, true), DupKeyError, text);
+    else assert.deepEqual(entries(pyJsonLoads(text, true)), want, text);
+  }
+  const proto = dict(pyJsonLoads('{"__proto__": {"polluted": 1}}', true));
+  assert.equal(Object.getPrototypeOf(proto), Map.prototype);
+  assert.deepEqual(entries(get(proto, "__proto__")), [["polluted", 1]]);
+  assert.ok(!("polluted" in {}));
+  const empty = dict(pyJsonLoads("{}"));
+  for (const key of ["constructor", "toString", "__proto__", "0", "size"])
+    assert.equal(get(empty, key), undefined, key);
 });
 
 void test("text Python rejects raises JsonDecodeError, a ValueError", () => {
@@ -162,7 +248,7 @@ void test("recorded gh output decodes to the fields the adapter reads", () => {
     return call;
   };
   const stacked = dict(pyJsonLoads(by("gh api pulls/1525").stdout, true));
-  assert.deepEqual(get(stacked, "stack"), {
+  assert.deepEqual(plain(get(stacked, "stack")), {
     base: { ref: "main", sha: "7879e2186279fac0f0a3c7a56ba4733231fa11c3" },
     id: 5591194,
     number: 1526,
@@ -178,7 +264,7 @@ void test("recorded gh output decodes to the fields the adapter reads", () => {
   const missing = dict(pyJsonLoads(by("gh api pulls/999999").stdout, true));
   assert.equal(get(missing, "status"), "404");
   const graphql = dict(pyJsonLoads(by("gh api graphql (missing").stdout, true));
-  assert.deepEqual(get(graphql, "data"), { repository: { pullRequest: null } });
+  assert.deepEqual(plain(get(graphql, "data")), { repository: { pullRequest: null } });
   // gh 2.108 prints a hint on stderr even when the call succeeds; it is not JSON.
   decodeError(by("gh api pulls/1525").stderr);
   for (const call of recorded)
@@ -189,7 +275,7 @@ void test("recorded gh output decodes to the fields the adapter reads", () => {
       );
 });
 
-void test("the exception classes carry Python's texts and hierarchy", () => {
+void test("the exception classes carry Python's texts", () => {
   const pending = new PendingRequiredChecks("abc", ["CI", "build"]);
   assert.equal(
     pending.message,
@@ -198,23 +284,43 @@ void test("the exception classes carry Python's texts and hierarchy", () => {
   assert.deepEqual(pending.names, ["CI", "build"]);
   const failed = new FailedRequiredChecks("abc", ["CI"]);
   assert.equal(failed.message, "required checks failed on abc (failed: CI)");
-  for (const retry of [pending, failed]) assert.ok(retry instanceof LandingRetry);
-  assert.ok(new LandingRetry("x") instanceof PyValueError);
-  assert.ok(!(new QueueOutcomeUnknown("x") instanceof LandingRetry));
-  assert.ok(new QueueOutcomeUnknown("x") instanceof PyValueError);
+  assert.equal(new DupKeyError().message, "duplicate key");
   assert.equal(new GraphQLRejection("x").single, true);
   assert.equal(new GraphQLRejection("x", false).single, false);
   assert.equal(new UnknownRequiredChecks("x").command, null);
   assert.equal(new UnknownRequiredChecks("x", "gh pr checks 7").command, "gh pr checks 7");
-  assert.ok(new DupKeyError() instanceof PyValueError);
   const called = new CalledProcessError(1, "out", null);
   assert.deepEqual([called.returncode, called.stdout, called.stderr], [1, "out", null]);
-  assert.ok(called instanceof SubprocessError && !(called instanceof PyValueError));
   assert.equal(
     String(new TimeoutExpired(new PyFloat(14.999870300292969)).timeout),
     "14.999870300292969",
   );
   assert.equal(String(new TimeoutExpired(15).timeout), "15");
   assert.equal(new PyOSError(null).strerror, null);
-  assert.ok(!(new PyOSError("x") instanceof PyValueError));
+});
+
+void test("each exception class extends the class its Python counterpart extends", () => {
+  // The process test checks every pair against issubclass in Python; this pins the direct bases.
+  const bases: [
+    abstract new (...args: never[]) => Error,
+    abstract new (...args: never[]) => Error,
+  ][] = [
+    [PyValueError, Error],
+    [JsonDecodeError, PyValueError],
+    [PyUnicodeError, PyValueError],
+    [DupKeyError, PyValueError],
+    [LandingRetry, PyValueError],
+    [QueueOutcomeUnknown, PyValueError],
+    [GraphQLRejection, PyValueError],
+    [UnknownRequiredChecks, PyValueError],
+    [PendingRequiredChecks, LandingRetry],
+    [FailedRequiredChecks, LandingRetry],
+    [SubprocessError, Error],
+    [CalledProcessError, SubprocessError],
+    [TimeoutExpired, SubprocessError],
+    [PyOSError, Error],
+    [PyKeyError, Error],
+    [PyTypeError, Error],
+  ];
+  for (const [child, base] of bases) assert.equal(Object.getPrototypeOf(child), base, child.name);
 });

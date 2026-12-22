@@ -1,6 +1,8 @@
-// Differential test of the JSON reader and float repr against the Python oracle: `json.loads`,
-// with and without orch_landing's `_no_dup_pairs` hook, and `repr(float)`. The corpus is the
-// recorded gh output plus generated JSON text, mutated so most cases fail somewhere.
+// Differential test of the JSON reader, float repr and exception hierarchy against the Python
+// oracle: `json.loads`, with and without orch_landing's `_no_dup_pairs` hook, `repr(float)` and
+// `issubclass`. The corpus is the recorded gh output, a table of object keys JS objects treat
+// specially, and generated JSON text, mutated so most cases fail somewhere. Dict entries compare
+// in order: Python keeps first appearance order and so must the port.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -12,12 +14,33 @@ import fc from "fast-check";
 
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
-import { DupKeyError, floatRepr, JsonDecodeError, PyFloat, pyJsonLoads } from "./entry.ts";
+import {
+  CalledProcessError,
+  DupKeyError,
+  FailedRequiredChecks,
+  floatRepr,
+  GraphQLRejection,
+  isDict,
+  JsonDecodeError,
+  LandingRetry,
+  PendingRequiredChecks,
+  PyFloat,
+  pyJsonLoads,
+  PyKeyError,
+  PyOSError,
+  PyTypeError,
+  PyUnicodeError,
+  PyValueError,
+  QueueOutcomeUnknown,
+  SubprocessError,
+  TimeoutExpired,
+  UnknownRequiredChecks,
+} from "./entry.ts";
 import type { PyJson } from "./entry.ts";
 
 const root = resolve(fileURLToPath(new URL("../../../../../", import.meta.url)));
 const reference = String.raw`
-import json, sys
+import json, subprocess, sys
 sys.path.insert(0, "skills/agent-orchestration/scripts")
 import orch
 landing = orch._sibling_module("orch_landing")
@@ -32,8 +55,25 @@ def enc(v):
     if isinstance(v, dict): return ["d", [[k, enc(x)] for k, x in v.items()]]
     return ["?", type(v).__name__]
 
+CLASSES = {
+    "Error": Exception, "PyValueError": ValueError, "JsonDecodeError": json.JSONDecodeError,
+    "PyUnicodeError": UnicodeError, "DupKeyError": landing._DupKeyError,
+    "LandingRetry": landing.LandingRetry, "QueueOutcomeUnknown": landing.QueueOutcomeUnknown,
+    "GraphQLRejection": landing._GraphQLRejection,
+    "UnknownRequiredChecks": landing.UnknownRequiredChecks,
+    "PendingRequiredChecks": landing.PendingRequiredChecks,
+    "FailedRequiredChecks": landing.FailedRequiredChecks,
+    "SubprocessError": subprocess.SubprocessError,
+    "CalledProcessError": subprocess.CalledProcessError,
+    "TimeoutExpired": subprocess.TimeoutExpired, "PyOSError": OSError, "PyKeyError": KeyError,
+    "PyTypeError": TypeError,
+}
+
 def run(op):
     try:
+        if op[0] == "classes":
+            return ["ok", [[a, b] for a in CLASSES for b in CLASSES
+                           if issubclass(CLASSES[a], CLASSES[b])]]
         if op[0] == "loads":
             hook = landing._no_dup_pairs if op[2] else None
             return ["ok", enc(json.loads(op[1], object_pairs_hook=hook))]
@@ -44,7 +84,38 @@ def run(op):
 print(json.dumps([run(op) for op in json.load(sys.stdin)]))
 `;
 
-type Op = readonly ["loads", string, boolean] | readonly ["repr", string];
+type Op = readonly ["loads", string, boolean] | readonly ["repr", string] | readonly ["classes"];
+
+type ErrorClass = abstract new (...args: never[]) => Error;
+/** The port's classes, named like the oracle's CLASSES table; `Error` stands for `Exception`. */
+const CLASSES: [string, ErrorClass][] = Object.entries({
+  Error,
+  PyValueError,
+  JsonDecodeError,
+  PyUnicodeError,
+  DupKeyError,
+  LandingRetry,
+  QueueOutcomeUnknown,
+  GraphQLRejection,
+  UnknownRequiredChecks,
+  PendingRequiredChecks,
+  FailedRequiredChecks,
+  SubprocessError,
+  CalledProcessError,
+  TimeoutExpired,
+  PyOSError,
+  PyKeyError,
+  PyTypeError,
+});
+
+/** Every `[child, base]` pair `issubclass` accepts, in the oracle's order. */
+const subclassPairs = () =>
+  CLASSES.flatMap(([child, low]) =>
+    CLASSES.filter(([, high]) => low === high || low.prototype instanceof high).map(([base]) => [
+      child,
+      base,
+    ]),
+  );
 
 function python(ops: readonly Op[]): unknown[] {
   const result = spawnSync("python3", ["-c", reference], {
@@ -65,11 +136,13 @@ function encode(value: PyJson): unknown {
   if (typeof value === "string") return ["s", value];
   if (value instanceof PyFloat) return ["f", String(value)];
   if (Array.isArray(value)) return ["l", value.map(encode)];
-  return ["d", Object.entries(value).map(([key, item]) => [key, encode(item)])];
+  if (!isDict(value)) return ["?", typeof value];
+  return ["d", [...value.entries()].map(([key, item]) => [key, encode(item)])];
 }
 
 function local(op: Op): unknown {
   try {
+    if (op[0] === "classes") return ["ok", subclassPairs()];
     if (op[0] === "repr") return ["ok", floatRepr(Number(op[1]))];
     return ["ok", encode(pyJsonLoads(op[1], op[2]))];
   } catch (error) {
@@ -80,19 +153,19 @@ function local(op: Op): unknown {
   }
 }
 
-const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]{0,8})\Z`);
-/** Dict entries sorted only when a key is an array index, the one order JS objects change. */
-function canon(value: unknown): string {
-  if (!Array.isArray(value)) return JSON.stringify(value);
+/** Whether an oracle result holds a dict whose key order a plain JS object would change. */
+function reordered(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
   if (value[0] === "d" && Array.isArray(value[1])) {
-    const entries = (value[1] as [string, unknown][]).map(
-      ([key, item]) => [key, canon(item)] as const,
+    const pairs = value[1] as [string, unknown][];
+    const keys = pairs.map(([key]) => key);
+    const object = Object.fromEntries(keys.map((key) => [key, 0]));
+    return (
+      Object.keys(object).join("\0") !== keys.join("\0") ||
+      pairs.some(([, item]) => reordered(item))
     );
-    if (entries.some(([key]) => INDEX_KEY.test(key)))
-      entries.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-    return `["d",[${entries.map(([key, item]) => `[${JSON.stringify(key)},${item}]`).join(",")}]]`;
   }
-  return `[${value.map(canon).join(",")}]`;
+  return value.some(reordered);
 }
 
 /** A small seeded generator for JSON text; fast-check supplies the seeds. */
@@ -146,7 +219,36 @@ const NUMBERS = [
 // Integers past 2**53 defer; keep them rare so the deferral share stays low.
 const BIG = ["9007199254740993", "123456789012345678901234567890"];
 const WORDS = ["true", "false", "null", "NaN", "Infinity", "-Infinity"];
-const KEYS = ["a", "b", "data", "errors", "message", "head", "__proto__", "0", "12", "é", ""];
+const KEYS = [
+  "a",
+  "b",
+  "data",
+  "errors",
+  "message",
+  "head",
+  "__proto__",
+  "constructor",
+  "toString",
+  "0",
+  "9",
+  "12",
+  "4294967294",
+  "4294967295",
+  "-0",
+  "01",
+  "é",
+  "",
+];
+/** Keys JS objects order, inherit or treat specially; Python's dict keeps them all as data. */
+const KEY_TEXTS = [
+  '{"z": 1, "2": 2, "z": 3}',
+  '{"z": 1, "2": 2}',
+  '{"b": 1, "4294967294": 2, "4294967295": 3, "a": 4}',
+  '{"4294967295": 1, "4294967294": 2, "1": 3, "0": 4}',
+  '{"-0": 1, "01": 2, "1.0": 3, "0": 4, "": 5}',
+  '{"constructor": 1, "toString": 2, "hasOwnProperty": 3, "valueOf": 4, "__proto__": {"x": 1}}',
+  '{"x": 0, "__proto__": 7, "x": 1, "9": 2}',
+];
 const JUNK = [",", "]", "}", "'", "x", "\x00", "\n", ":", '"', "\\", "\ufeff", "\f", "\v", "-"];
 
 type Gen = ReturnType<typeof generator>;
@@ -252,7 +354,13 @@ void test("the JSON reader and float repr match the Python oracle", () => {
     ),
     { numRuns: 1000, seed: 617_62 },
   );
+  const keyed = KEY_TEXTS.flatMap((text): Op[] => [
+    ["loads", text, true],
+    ["loads", text, false],
+  ]);
   const ops: Op[] = [
+    ["classes"],
+    ...keyed,
     ...recorded,
     ...[195, 200, 201, 205].flatMap(nested),
     ...generated,
@@ -262,8 +370,8 @@ void test("the JSON reader and float repr match the Python oracle", () => {
   let deferred = 0;
   for (const [index, op] of ops.entries()) {
     const want = expected[index];
-    const actual = local(op);
-    if (canon(actual) === '["defer"]') {
+    const actual = JSON.stringify(local(op));
+    if (actual === '["defer"]') {
       deferred++;
       assert.ok(
         op[0] === "loads" && (BIG_INT.test(op[1]) || nesting(op[1]) > 200),
@@ -271,10 +379,9 @@ void test("the JSON reader and float repr match the Python oracle", () => {
       );
       continue;
     }
-    assert.equal(canon(actual), canon(want), JSON.stringify(op));
+    assert.equal(actual, JSON.stringify(want), JSON.stringify(op));
   }
-  for (const [index] of recorded.entries())
-    assert.notEqual(canon(local(recorded[index] as Op)), '["defer"]');
+  for (const op of [...keyed, ...recorded]) assert.notDeepEqual(local(op), ["defer"]);
   assert.ok(deferred < ops.length * 0.05, `${deferred} of ${ops.length} deferred`);
   const oracle = JSON.stringify(expected);
   for (const text of [
@@ -285,5 +392,10 @@ void test("the JSON reader and float repr match the Python oracle", () => {
     '"\\ud800"',
   ])
     assert.ok(oracle.includes(text), text);
-  assert.ok(generated.filter((op) => canon(local(op)).startsWith('["ok"')).length > 1000);
+  assert.ok(generated.filter((op) => JSON.stringify(local(op)).startsWith('["ok"')).length > 1000);
+  // The corpus reaches the order a plain object would change, so the comparison above covers it.
+  const fromGenerator = new Set<Op>(generated);
+  const moved = ops.filter((op, index) => fromGenerator.has(op) && reordered(expected[index]));
+  assert.ok(moved.length > 50, `${moved.length} generated dicts a plain object would reorder`);
+  assert.ok((expected[0] as [string, unknown[]])[1].length > 30);
 });
