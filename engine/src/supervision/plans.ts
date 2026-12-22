@@ -1,9 +1,10 @@
 // Plan reading for the local tick: the inputs `_conversation_observations` reads in
 // skills/agent-orchestration/scripts/orch_snapshot.py, built on the plan-catalog kernels.
 // Fail visible: a plan the catalog parser cannot read in full (no Items table inside a Current
-// state section, a rejected layout such as a second Current state or Items table, or rows skipped
-// for their width) is a note and an `unparsed` slug, and the tick defers to the LLM; this
-// covers the layouts where the parser and Python's `_items_layout` differ. Plans are read only
+// state section, a rejected layout such as a second Current state or Items table, rows skipped
+// for their width, or a header Python's `_items_layout` maps to other columns) is a note and an
+// `unparsed` slug, and the tick defers to the LLM; this covers the layouts where the parser and
+// Python's `_items_layout` differ. Plans are read only
 // from regular files up to 8 MiB, never through a symlink or from a FIFO or device. The owner
 // comes only from `Owner thread:`, not from a legacy `<slug>.threads.json`.
 import { Buffer } from "node:buffer";
@@ -13,7 +14,7 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readFileSync,
+  readSync,
   readdirSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -21,6 +22,7 @@ import { join } from "node:path";
 import { parseTable, type Table } from "../plan-catalog/boundary.ts";
 import { heldItems, pauseView } from "../plan-catalog/pauses.ts";
 import { blankIndentedHeadings } from "../plan-catalog/queries.ts";
+import { headerDrift } from "./columns.ts";
 import type { PlanInput } from "./model.ts";
 import { hold, items, owner, refState } from "./plan-fields.ts";
 import { shown } from "./text.ts";
@@ -42,16 +44,36 @@ const MAX_PLAN_BYTES = 8 * 1024 * 1024;
 const NOT_REGULAR =
   "not a regular file; keep the plan itself in the plans dir, not a link, FIFO or device";
 
+/**
+ * At most `max` bytes from `fd`, or undefined past them: the cap holds even when the file grows
+ * after it was opened. `read` is the `readSync` call, replaceable in tests.
+ */
+export function readBounded(
+  fd: number,
+  max: number,
+  read: (fd: number, buffer: Buffer) => number = (file, buffer) => readSync(file, buffer),
+): Buffer | undefined {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for (;;) {
+    const chunk = Buffer.alloc(Math.min(64 * 1024, max + 1 - size));
+    const count = read(fd, chunk);
+    if (count === 0) return Buffer.concat(chunks, size);
+    chunks.push(chunk.subarray(0, count));
+    size += count;
+    if (size > max) return undefined;
+  }
+}
+
 /** Regular files only, opened without following a symlink or blocking on a FIFO or device. */
 function readRegular(path: string): { text: string } | { skip: string } {
   if (!lstatSync(path).isFile()) return { skip: NOT_REGULAR };
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const info = fstatSync(fd);
-    if (!info.isFile()) return { skip: NOT_REGULAR };
-    if (info.size > MAX_PLAN_BYTES)
-      return { skip: `larger than ${MAX_PLAN_BYTES} bytes; split the plan` };
-    return { text: utf8.decode(readFileSync(fd)) };
+    if (!fstatSync(fd).isFile()) return { skip: NOT_REGULAR };
+    const bytes = readBounded(fd, MAX_PLAN_BYTES);
+    if (bytes === undefined) return { skip: `larger than ${MAX_PLAN_BYTES} bytes; split the plan` };
+    return { text: utf8.decode(bytes) };
   } finally {
     closeSync(fd);
   }
@@ -66,6 +88,8 @@ function itemsTable(text: string): { table?: Table; problem?: string } {
     const reason = error instanceof Error ? error.message : String(error);
     return { problem: reason.replace("Invalid Items table: ", "") };
   }
+  const drift = table === undefined ? undefined : headerDrift(table);
+  if (drift !== undefined) return { problem: drift };
   if (table === undefined)
     return text.split("\n").some((line) => line.trimStart().startsWith("|"))
       ? { problem: "no Items table inside a Current state section" }

@@ -1,6 +1,7 @@
 // Assets settings the local tick reads, with Python's defaults: `tick.sources` (llm),
 // `tick.stall_minutes` (60), `tick.stall_minutes_by_work_type` ({}), `board.nudge_timezone`
-// (UTC; local or an IANA zone), `board.thread_id_max_chars` (200), `board.state_prefixes`.
+// (UTC; local or an IANA zone), `board.thread_id_max_chars` (200), `board.state_prefixes`, and
+// `tick.outbox_max_bytes` (1 MiB; an integer of at least 4096, else a note and the default).
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { parseStatePrefixes, type StatePrefixes } from "../plan-catalog/states.ts";
@@ -9,6 +10,8 @@ import { consultsLocal, tickSources, type TickSources } from "./sources.ts";
 
 export interface TickSettings {
   sources: TickSources;
+  /** Setting problems to show, each with the value used instead. */
+  notes: string[];
   /** The sources include `local`, so the local tick runs. */
   local: boolean;
   stall: StallLimits;
@@ -50,17 +53,31 @@ function prefixes(assets: YamlMap): StatePrefixes {
   }
 }
 
+const OUTBOX_BYTES = 1024 * 1024;
+
+function outboxBytes(assets: YamlMap): number | undefined {
+  const value = preference(assets, "tick.outbox_max_bytes") ?? OUTBOX_BYTES;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 4096
+    ? value
+    : undefined;
+}
+
 export function tickSettings(assets: YamlMap): TickSettings {
   const zone = preference(assets, "board.nudge_timezone");
   const sources = tickSources(assets);
+  const outbox = outboxBytes(assets);
+  const notes = sources.note === undefined ? [] : [sources.note];
+  if (outbox === undefined)
+    notes.push(`tick.outbox_max_bytes must be an integer of at least 4096; using ${OUTBOX_BYTES}`);
   return {
     sources,
+    notes,
     local: consultsLocal(sources),
     stall: stall(assets),
     zone: typeof zone === "string" ? zone : "UTC",
     maxChars: preferenceNumber(assets, "board.thread_id_max_chars", 200),
     statePrefixes: prefixes(assets),
-    outboxBytes: preferenceNumber(assets, "tick.outbox_max_bytes", 1024 * 1024),
+    outboxBytes: outbox ?? OUTBOX_BYTES,
   };
 }
 

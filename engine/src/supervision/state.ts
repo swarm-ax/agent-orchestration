@@ -3,12 +3,15 @@
 //   .conversations.local.json     its claim state, replaced atomically; a quiet tick leaves it alone
 //   .conversations.tick.json      Python's claim state: read (the later day per key wins), never written
 //   .supervision.envelopes.jsonl  one appended line per envelope, rotated to `.1` once it holds
-//                                 `tick.outbox_max_bytes` (default 1 MiB)
+//                                 `tick.outbox_max_bytes` (default 1 MiB) unless `.1` still holds
+//                                 lines: the consumer removes or empties `.1` once it has read it,
+//                                 and until then the outbox grows past the limit, losing nothing
 //   .supervision.tick.lock        held for the whole tick (session-ctx pid lock, stale ones reclaimed)
 // Delivery is effectively once: the claims and the envelope lines still to deliver (`pending`) are
 // written atomically first, then appended to the outbox, skipping lines it already holds, and every
-// tick first re-delivers the previous `pending`. A crash or a failed append never loses an
-// envelope, and a retry never appends one twice. No write follows a symlink: the outbox opens
+// tick first re-delivers the previous `pending`, then clears it. A crash or a failed append never
+// loses an envelope, and a retry never appends one twice. A torn last line (a crash mid-append)
+// is ended with a newline before the next append. No write follows a symlink: the outbox opens
 // with O_NOFOLLOW, the state goes through an O_EXCL temp file with a random suffix, and a state
 // path that is not a regular file is refused.
 import { Buffer } from "node:buffer";
@@ -34,10 +37,22 @@ const STATE = ".conversations.local.json";
 const PYTHON_STATE = ".conversations.tick.json";
 const OUTBOX = ".supervision.envelopes.jsonl";
 
-/** Run `critical` under the tick lock: "missing" without the plans dir, "busy" while it is held. */
-export function underLock<T>(plansDir: string, critical: () => T): T | "missing" | "busy" {
+/**
+ * Run `critical` under the tick lock: "missing" without the plans dir, "busy" while it is held,
+ * "unwritable" when the lock cannot be created there (not a directory, no write access).
+ */
+export function underLock<T>(
+  plansDir: string,
+  critical: () => T,
+): T | "missing" | "busy" | "unwritable" {
   if (!existsSync(plansDir)) return "missing";
-  const lock = tryAcquireLock(join(plansDir, ".supervision.tick"));
+  let lock: ReturnType<typeof tryAcquireLock>;
+  try {
+    lock = tryAcquireLock(join(plansDir, ".supervision.tick"));
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code === "string") return "unwritable";
+    throw error;
+  }
   if (lock === null) return "busy";
   try {
     return critical();
@@ -110,13 +125,16 @@ export function deliver(plansDir: string, lines: readonly string[], maxBytes: nu
   let text: string;
   try {
     text = readFileSync(reader, "utf8");
+    if (text !== "" && !text.endsWith("\n")) writeSync(reader, "\n");
   } finally {
     closeSync(reader);
   }
   const held = new Set(text.split("\n"));
   const fresh = lines.filter((line) => !held.has(line));
   if (fresh.length === 0) return;
-  if (Buffer.byteLength(text) >= maxBytes) renameSync(path, `${path}.1`);
+  const rotated = `${path}.1`;
+  const unread = lstatSync(rotated, { throwIfNoEntry: false })?.size ?? 0;
+  if (Buffer.byteLength(text) >= maxBytes && unread === 0) renameSync(path, rotated);
   const fd = openOutbox(path);
   try {
     writeSync(fd, fresh.map((line) => line + "\n").join(""));
