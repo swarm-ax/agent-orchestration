@@ -3,9 +3,13 @@
 import ast
 from fnmatch import fnmatchcase
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import subprocess
+import textwrap
 import unittest
 
 from tools import unit_shards, validation_key
@@ -217,12 +221,12 @@ class SuitePaths(unittest.TestCase):
                 tree = ast.parse(f'{loader}("orch_" + "slice_resolver")')
                 list(python_imports(SCRIPTS / "orch_core.py", tree))
 
-    def check_suite(self, workflow, roots, required, *, extra_commands=(), narrow_scripts=False):
+    def check_suite(self, workflow, roots, required, *, narrow_scripts=False):
         commands = (ROOT / workflow).read_text().replace("\\\n", " ")
         diff = commands.split("HEAD --", 1)[1].splitlines()[0]
         patterns = shlex.split(diff)
         pending = set()
-        for line in [*commands.splitlines(), *extra_commands]:
+        for line in commands.splitlines():
             if "python3 " not in line:
                 continue
             args = shlex.split(line.split("python3 ", 1)[1])
@@ -274,11 +278,12 @@ class SuitePaths(unittest.TestCase):
 
     def test_typescript_dependencies(self):
         package = json.loads((ROOT / "engine/package.json").read_text())
+        workflow = Path(".github/workflows/typescript.yml")
+        self.assertIn(package["scripts"]["test"].split(" && ")[-1], (ROOT / workflow).read_text())
         self.check_suite(
-            Path(".github/workflows/typescript.yml"),
-            {"tests/test_projection_vectors.py", "tests/test_projection_recovery.py"},
+            workflow,
+            {"tests/test_projection_vectors.py", "tests/test_projection_recovery.py", "tests/test_plan_structured.py"},
             {"engine/", "tests/fixtures/"},
-            extra_commands=package["scripts"]["test"].split("&&"),
             narrow_scripts=True,
         )
 
@@ -316,7 +321,9 @@ class ValidationReuseWiring(unittest.TestCase):
                 self.assertIn("'tools/validation_key.py'", workflow)
                 self.assertIn("retention-days: 1", workflow)
                 self.assertIn("steps.validation-key.outputs.marker != ''", workflow)
-                self.assertIn("steps.changes.outputs.run_suite != 'false'", workflow.split("id: validation-key")[1])
+                selection = ("needs.ts-selection.outputs.run_suite == 'true'" if name == "typescript"
+                             else "steps.changes.outputs.run_suite != 'false'")
+                self.assertIn(selection, workflow.split("id: validation-key")[1])
         native = self.workflow("native-engine")
         self.assertNotIn("macos-15", native)
         self.assertNotIn("schedule:", native)
@@ -369,6 +376,62 @@ class ValidationReuseWiring(unittest.TestCase):
                 for verified, checkout in (("", True), ("false", True), ("true", False)):
                     with self.subTest(workflow=name, event=event, verified=verified):
                         self.assertEqual(verified.casefold() != predicate[1].casefold(), checkout)
+
+    def test_typescript_shards_and_marker_contract(self):
+        workflow = self.workflow("typescript")
+        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
+        shards = [f"ts-process-{index}" for index in range(1, 5)]
+        for index, name in enumerate(shards, 1):
+            self.assertIn(f"AO_PROCESS_SHARD: {index}/4", jobs[name])
+            self.assertIn("if: needs.ts-selection.outputs.run_suite != 'false'", jobs[name])
+        self.assertIn('run: node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', jobs[shards[0]])
+        for name in shards[1:]:
+            self.assertIn("steps: *process-steps", jobs[name])
+        self.assertIn("--group exclusive", jobs["ts-bridge"])
+        self.assertIn("--group unit", jobs["ts-unit-and-gates"])
+        self.assertNotIn("--group native", workflow)
+        native_smoke = self.workflow("native-engine").split("- name: Build and smoke native executable", 1)[1]
+        self.assertIn("command -v clang\n", native_smoke.split("- name:", 1)[0])
+        self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
+        self.assertIn("if: always()", jobs["typescript"])
+        deps = re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", ")
+        self.assertCountEqual(deps, ["ts-selection", "ts-unit-and-gates", "ts-bridge", *shards])
+        for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
+                     "Run fast gates", "Check production dependencies", "Check added comments"):
+            self.assertIn(f"- name: {step}\n", jobs["typescript"])
+            self.assertIn(f"- name: {step}\n", jobs["ts-unit-and-gates"])
+        self.assertIn("steps.tests.outcome == 'success'", jobs["typescript"].split("- name: Upload validation marker")[1])
+
+    @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
+    def test_typescript_required_check_rejects_incomplete_results(self):
+        workflow = self.workflow("typescript").split("\n  typescript:\n", 1)[1]
+        command = workflow.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
+        script = textwrap.dedent(command)
+        suite_jobs = ("ts-unit-and-gates", "ts-bridge", *(f"ts-process-{index}" for index in range(1, 5)))
+        for selection, result in (("true", "success"), ("false", "skipped")):
+            complete = {"ts-selection": {"result": "success"}, **{name: {"result": result} for name in suite_jobs}}
+            cases = [(selection, complete, True), ("", complete, False)]
+            for name in complete:
+                cases.append((selection, {key: value for key, value in complete.items() if key != name}, False))
+                for bad in {"success", "skipped", "failure", "cancelled"} - {complete[name]["result"]}:
+                    cases.append((selection, {**complete, name: {"result": bad}}, False))
+            for decision, results, expected in cases:
+                with self.subTest(decision=decision, results=results):
+                    env = {**os.environ, "RUN_SUITE": decision, "RESULTS": json.dumps(results)}
+                    checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
+                    self.assertEqual(checked.returncode == 0, expected, checked.stderr)
+
+    def test_typescript_cache_keeps_store_and_metadata_in_sync(self):
+        workflow = self.workflow("typescript")
+        self.assertIn("pnpm config get cache-dir", workflow)
+        self.assertIn("$HOME/.cache}/pnpm", workflow)
+        cache = workflow.split("with: &pnpm-cache", 1)[1].split("      - ", 1)[0]
+        for item in ("outputs.store", "outputs.metadata", "runner.os", "engine/pnpm-lock.yaml"):
+            self.assertIn(item, cache)
+        self.assertEqual(workflow.count("uses: actions/cache/save@"), 1)
+        save = workflow.split("uses: actions/cache/save@", 1)[1].split("      - ", 1)[0]
+        self.assertIn("with: *pnpm-cache", save)
+        self.assertNotIn("pull_request", save)
 
     def test_workflow_shell_does_not_interpolate_github_expressions(self):
         for name in ("validate", "typescript", "native-engine"):

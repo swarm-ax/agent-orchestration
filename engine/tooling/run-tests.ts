@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
+import { parseArgs } from "node:util";
 
 import { scratchRoot } from "./scratch-root.ts";
 
@@ -44,22 +45,76 @@ function testConcurrency(override: string | undefined): number {
   return count;
 }
 
+const NATIVE_CLASSIFY_TEST = "src/supervision/classify-native.process.test.ts";
+const EXCLUSIVE_TEST = "src/daemon.process.test.ts";
+
+// Slow files from CI's test report, in seconds. Give new files the same default weight.
+const processWeights = new Map([
+  ["src/review-pack/hermetic-git-exec.process.test.ts", 47],
+  ["src/cli.process.test.ts", 41],
+  ["src/supervision/fleet-parity.process.test.ts", 38],
+  ["src/supervision/supervisor-parity.process.test.ts", 18],
+  ["src/commands/ledger/burst-128.process.test.ts", 17],
+  ["src/review-pack/hermetic-git.process.test.ts", 17],
+  ["src/ctx-cli.process.test.ts", 14],
+  ["src/brief.process.test.ts", 8],
+  ["src/supervision/parity.process.test.ts", 8],
+]);
+
+function processShard(paths: string[], shard: string | undefined): string[] {
+  const format = /^([1-9]\d*)\/([1-9]\d*)$/u.exec(shard ?? "");
+  const index = Number(format?.[1]);
+  const count = Number(format?.[2]);
+  if (!format || index > count || count > paths.length) {
+    throw new Error("--shard must be a 1-based index/count with at least one file per shard");
+  }
+  const buckets = Array.from({ length: count }, () => ({ paths: [] as string[], weight: 0 }));
+  const weighted = paths.map((path) => ({ path, weight: processWeights.get(path) ?? 4 }));
+  // The input is sorted by path. A stable sort and first-bucket tie break keep the split repeatable.
+  weighted.sort((a, b) => b.weight - a.weight);
+  for (const { path, weight } of weighted) {
+    const bucket = buckets.reduce((best, next) => (next.weight < best.weight ? next : best));
+    bucket.paths.push(path);
+    bucket.weight += weight;
+  }
+  return buckets[index - 1]?.paths ?? [];
+}
+
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
-const exclusiveTests: string[] = processTests.filter(
-  (file) => file === "src/daemon.process.test.ts",
-);
-const parallelProcessTests = processTests.filter((file) => !exclusiveTests.includes(file));
+const exclusiveTests = processTests.filter((file) => file === EXCLUSIVE_TEST);
+const nativeTests = processTests.filter((file) => file === NATIVE_CLASSIFY_TEST);
+const parallelProcessTests = processTests.filter((file) => file !== EXCLUSIVE_TEST);
 const unitTests = files.filter((file) => !file.endsWith(".process.test.ts"));
+const { values } = parseArgs({ options: { group: { type: "string" }, shard: { type: "string" } } });
+const group = values.group;
+if (group !== "process" && values.shard !== undefined) {
+  throw new Error("--shard requires --group process");
+}
 const override = process.env.AO_ENGINE_TEST_CONCURRENCY;
 const concurrency = testConcurrency(override);
 const processConcurrency =
   override !== undefined && override !== "" ? concurrency : Math.min(concurrency, 4);
 const groups: [string, string[], number][] = [
   ["unit", unitTests, concurrency],
-  ["process", parallelProcessTests, processConcurrency],
-  ["exclusive process", exclusiveTests, 1],
+  [
+    "process",
+    group === "process"
+      ? processShard(
+          parallelProcessTests.filter((file) => file !== NATIVE_CLASSIFY_TEST),
+          values.shard,
+        )
+      : parallelProcessTests,
+    processConcurrency,
+  ],
+  ["exclusive", exclusiveTests, 1],
+  ["native", nativeTests, 1],
 ];
+const selected =
+  group === undefined ? groups.slice(0, 3) : groups.filter(([label]) => label === group);
+if (selected.length === 0 || (group !== undefined && selected[0]?.[1].length === 0)) {
+  throw new Error(`No tests selected for --group ${group}`);
+}
 const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
 const env = {
   ...process.env,
@@ -77,7 +132,7 @@ function interrupt(signal: NodeJS.Signals) {
 process.on("SIGINT", interrupt);
 process.on("SIGTERM", interrupt);
 try {
-  for (const [label, paths, limit] of groups) {
+  for (const [label, paths, limit] of selected) {
     if (controller.signal.aborted) break;
     if (paths.length === 0) continue;
     console.log(`Running ${label} tests (${paths.length} files, concurrency ${limit})`);
