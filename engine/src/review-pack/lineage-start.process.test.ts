@@ -147,13 +147,14 @@ void test("review-pack splits a docs-only monolith over the files its guard coun
   store.close();
   const args = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "3"];
   const json = JSON.parse(pack(cwd, ...args, "--state-db", stateDb, "--json")) as {
-    lineage?: Section & { splitGroups?: unknown; metrics?: { prodFiles: string[] } };
+    lineage?: Section & { split?: unknown; metrics?: { prodFiles: string[] } };
   };
   assert.equal(json.lineage?.depth, 2, JSON.stringify(json.lineage));
   assert.deepEqual(json.lineage.metrics?.prodFiles, []);
-  assert.deepEqual(json.lineage.splitGroups, [
-    { prefix: "docs", files: ["docs/api/index.md", "docs/guide.md"] },
-  ]);
+  assert.deepEqual(json.lineage.split, {
+    groups: [{ prefix: "docs", files: ["docs/api/index.md", "docs/guide.md"] }],
+    leftOut: [],
+  });
   const text = pack(cwd, ...args, "--state-db", stateDb);
   assert.match(
     text,

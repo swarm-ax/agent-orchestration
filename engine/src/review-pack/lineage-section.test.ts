@@ -24,7 +24,7 @@ const inferred = (lineageId: string, parentPrRef: string): Inferred => ({
   metrics: { prodFiles: ["src/a.ts"], allFiles: ["src/a.ts"], prodLoc: 2, effectiveLoc: 2 },
   guard: { allow: true },
   convergence: null,
-  splitGroups: null,
+  split: null,
 });
 
 void test("formatLineage prints each value on its own report line with controls escaped", () => {
@@ -76,14 +76,20 @@ void test("formatLineage lists each suggested split group on its own escaped, bo
       allowSurgicalSlot: false,
       reason: "Lineage v3 monolith requires redesign and decomposition.",
     },
-    splitGroups: [
-      { prefix: forged, files: [`${forged}/a.ts`] },
-      { prefix: "src", files: ["src/a.ts", "src/b.ts"] },
-      { prefix: "x", files: [`x/${"y".repeat(100_000)}.ts`] },
-    ],
+    split: {
+      groups: [
+        { prefix: forged, files: [`${forged}/a.ts`] },
+        { prefix: "src", files: ["src/a.ts", "src/b.ts"] },
+        { prefix: "x", files: [`x/${"y".repeat(100_000)}.ts`] },
+      ],
+      leftOut: [
+        { files: 1, reason: forged },
+        { files: 4, reason: "in 2 more groups after the first 20" },
+      ],
+    },
   };
   const lines = formatLineage(blocked);
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 7);
   assert.match(lines[1] ?? "", pythonRegex("^Lineage split required: redesign-required "));
   assert.equal(lines[2], `Split group ${escaped}: 1 file (${escaped}/a.ts)`);
   assert.equal(lines[3], "Split group src: 2 files (src/a.ts, src/b.ts)");
@@ -92,5 +98,7 @@ void test("formatLineage lists each suggested split group on its own escaped, bo
     last.startsWith("Split group x: 1 file (x/yyy") && last.endsWith("y…"),
     last.slice(-20),
   );
+  assert.equal(lines[5], `Split groups leave out 1 file: ${escaped}`);
+  assert.equal(lines[6], "Split groups leave out 4 files: in 2 more groups after the first 20");
   for (const line of lines) assert.ok(!control.test(line) && line.length <= 2001);
 });

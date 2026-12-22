@@ -56,7 +56,10 @@ type Section = {
   metrics?: Metrics;
   guard?: Record<string, unknown>;
   convergence?: Record<string, unknown> | null;
-  splitGroups?: { prefix: string; files: string[] }[] | null;
+  split?: {
+    groups: { prefix: string; files: string[] }[];
+    leftOut: { files: number; reason: string }[];
+  } | null;
 };
 type Python = {
   metrics: { prod_files: string[]; all_files: string[]; prod_loc: number; effective_loc: number };
@@ -207,7 +210,8 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
   assert.equal(section.epoch, 0);
   assert.equal(section.parentPrRef, "2");
   assert.deepEqual([section.version, section.round, section.scopeRatchet], [3, 1, true]);
-  assert.equal("similarity" in section || "sharedIssues" in section, false);
+  for (const removed of ["similarity", "sharedIssues", "resetBySimplification"])
+    assert.equal(removed in section, false, removed);
   const expected = python(cwd, base, head, 2, 900);
   assertMetricsParity(section, expected);
   assert.equal(section.metrics?.effectiveLoc, 662);
@@ -222,10 +226,13 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
   assert.deepEqual(section.convergence, expected.convergence);
   assert.equal(section.convergence.action, "redesign-required");
   const src = ["src/a.py", "src/b.py", "src/engine.py", "src/engine.ts", "src/gen/vectors.json"];
-  assert.deepEqual(section.splitGroups, [
-    { prefix: "assets", files: ["assets/logo.bin"] },
-    { prefix: "src", files: [...src, "src/old.py"] },
-  ]);
+  assert.deepEqual(section.split, {
+    groups: [
+      { prefix: "assets", files: ["assets/logo.bin"] },
+      { prefix: "src", files: [...src, "src/old.py"] },
+    ],
+    leftOut: [],
+  });
 
   const text = pack(cwd, {}, ...args, "--state-db", stateDb, "--sieve-only");
   assert.equal(text.status, 0, text.stderr);
@@ -280,7 +287,7 @@ void test("review-pack infers read-only lineage and matches the Python lineage a
   assert.equal(unmatched.parentPrRef, null);
   assert.deepEqual(unmatched.guard, { allow: true });
   assert.equal(unmatched.convergence, null);
-  assert.equal(unmatched.splitGroups, null);
+  assert.equal(unmatched.split, null);
   assert.deepEqual([unmatched.version, unmatched.round, unmatched.scopeRatchet], [1, 1, false]);
   const docsExpected = python(cwd, head, docsOnly, 0);
   assertMetricsParity(unmatched, docsExpected);
