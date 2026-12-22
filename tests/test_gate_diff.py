@@ -1,6 +1,7 @@
 """Mutation control and reporting contracts for offline gate replay."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,13 +11,30 @@ from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_cli
 from tools import gate_diff as gates, gate_fuzz, repo_checks, unit_shards
+from tools import gate_diff_worker as worker
 
 setUpModule = isolate_module
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class GateDiff(unittest.TestCase):
-    def test_process_pool_reports_story_errors_in_fixture_order(self):
+    def test_audited_changes_skip_replay(self):
+        for path in ("bin/agent-orchestration", "tools/unit_shards.py",
+                     "tools/added-comments/engine/rules.ts", f"{gates.SKILL}/references/supervision.md"):
+            with self.subTest(path=path):
+                self.assertFalse(gates.replay_path(path))
+
+    def test_replay_defaults_to_required(self):
+        for path in ("unknown", "tools/future.py", "tests/fixtures/new-input.json",
+                     "engine/../unknown", "engine//unknown",
+                     f"{gates.SKILL}/catalog.yaml", f"{gates.SKILL}/assets/new.yaml",
+                     f"{gates.SKILL}/scripts/orch.py", f"{gates.SKILL}/references/changelog.md",
+                     f"{gates.SKILL}/references/changelog-archive-1.0.0.md",
+                     "tests/fixtures/behaviour/inputs/checkout/AGENTS.md"):
+            with self.subTest(path=path):
+                self.assertTrue(gates.replay_path(path))
+
+    def test_replay_reports_story_errors_in_fixture_order(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             stories = root / gates.STORIES
@@ -41,6 +59,58 @@ class GateDiff(unittest.TestCase):
             self.assertTrue(lines[1].startswith("error: gate-diff: z-last.json: empty history"), lines)
             self.assertTrue(lines[2].startswith("error: 2 problem(s)"), lines)
 
+    @unittest.skipUnless(os.name == "posix", "batch workers use POSIX timers")
+    def test_worker_failure_and_batch_timeout_withhold_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stories = root / gates.STORIES
+            stories.mkdir(parents=True)
+            (stories / "scope.json").write_text(json.dumps({"events": [{"event": "scope"}] * 7}))
+            for failure in ("exited 70", "timed out"):
+                with self.subTest(failure=failure):
+                    lines = []
+                    proof = root / "proof"
+                    with (patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""),
+                          patch.object(worker.subprocess, "run") as run):
+                        if failure == "timed out":
+                            run.side_effect = subprocess.TimeoutExpired("worker", 100)
+                        else:
+                            run.return_value = subprocess.CompletedProcess("worker", 70, "", "worker stopped\n")
+                        self.assertEqual(gates.run(root, "HEAD", lines.append), 1)
+                        self.assertIn(f"base worker {failure}", lines[0])
+                        lines.clear()
+                        status = gates.run(root, "HEAD", lines.append, advisory=True, on_success=proof.touch)
+                        self.assertEqual(status, 0)
+                        self.assertEqual({call.kwargs.get("timeout") for call in run.call_args_list}, {100})
+                    self.assertIn(f"base worker {failure}", lines[0])
+                    self.assertFalse(proof.exists())
+
+    def test_changed_archived_entry_point_fails_closed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            inputs = gates.behaviour.FIXTURES / Path("inputs")
+            shutil.copytree(ROOT / inputs, root / inputs)
+            stories = root / gates.STORIES
+            stories.mkdir(parents=True)
+            (stories / "scope.json").write_text(json.dumps({
+                "topology": {"merge_base": "B", "head": "H", "target": "refs/remotes/origin/main"},
+                "ref": "EX-7", "events": [{"event": "scope", "expect": {"rc": 0}}],
+            }))
+            script = root / gates.SKILL / "scripts/orch.py"
+            script.parent.mkdir(parents=True)
+            script.write_text('print("action: ok")\n')
+            gates.git(root, "init", "-q")
+            gates.git(root, "add", ".")
+            gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "Base")
+            args = ["gate-diff", "--root", str(root), "--base", "HEAD"]
+            result = run_cli(ROOT / "tools/repo.py", *args, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            script.write_text('print("action: ok")\nraise SystemExit(8)\n')
+            self.assertTrue(gates.replay_needed(root, "HEAD"))
+            result = run_cli(ROOT / "tools/repo.py", *args, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("scope.json: branch prefix 1: scope exited 8", result.stdout)
+
     def test_advisory_replay_checks_committed_staged_and_untracked_paths(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -60,6 +130,9 @@ class GateDiff(unittest.TestCase):
             write("docs/design.md")
             write(".claude-plugin/plugin.json")
             write("tools/suite-weights.json")
+            write("tools/unit_shards.py")
+            gates.git(root, "add", "tools/unit_shards.py")
+            write(f"{gates.SKILL}/references/supervision.md")
             gates.git(root, "add", "engine")
             gates.git(root, "-c", "user.name=Test", "-c", "user.email=test@example.org",
                       "commit", "-qm", "Engine")
@@ -388,12 +461,9 @@ class GateDiff(unittest.TestCase):
         for name in ("first.json", "second.json"):
             (directory / name).write_text(json.dumps(story))
 
-        def replay(_root, tree, _story, **_kwargs):
-            return old_rows if tree.name == "base" else new_rows
-
         lines = []
         with (patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""),
-              patch.object(gates, "replay_story", side_effect=replay)):
+              patch.object(worker, "replay_pairs", return_value=[((old_rows, None), (new_rows, None))] * 2)):
             self.assertEqual(gates.run(root, "HEAD", lines.append, full=True), 0)
         self.assertEqual(lines, [
             "note: gate-diff: field item_kind added in 2 rows across 2 stories",
@@ -506,8 +576,13 @@ class GateDiff(unittest.TestCase):
             def evaluate(base_stories=None):
                 path.write_text(json.dumps({"topology": {"merge_base": "B", "head": "H",
                                 "target": "refs/remotes/origin/main"}, "ref": "EX-7", "events": [event, land]}))
-                return gates.evaluate_story(ROOT, root / "base", root / "branch", "rule.py", False, path,
-                                            base_stories=base_stories or {})
+                try:
+                    story, existing = worker.prepare_story(ROOT, path, base_stories or {})
+                except ValueError as exc:
+                    return [], [f"{path.name}: {exc}"], {}
+                before = worker.replay_side(ROOT, root / "base", story, existing)
+                after = worker.replay_side(ROOT, root / "branch", story, False)
+                return gates.evaluate_story(path, story, before, after, "rule.py", False)
 
             def arguments(row):
                 return ["scope", row.get("requires", "--new-option")] if row["event"] == "scope" else ["land-check"]
@@ -617,8 +692,9 @@ class GateDiff(unittest.TestCase):
                     {"event": "report", "expect": {"rc": 0}, "known_actual": {"rc": 1}}]}
                 (root / gates.STORIES / f"{issue}.json").write_text(json.dumps(story))
             lines = []
+            result = ([{"rc": 1}], None)
             with patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""), patch.object(
-                    gates, "replay_story", return_value=[{"rc": 1}]):
+                    worker, "replay_pairs", return_value=[(result, result)] * 2):
                 proof = root / "proof"
                 status = gates.run(root, "HEAD", lines.append, advisory=True, on_success=lambda: proof.write_text("passed\n"))
                 self.assertEqual(status, 0)

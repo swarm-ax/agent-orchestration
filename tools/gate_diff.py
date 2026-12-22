@@ -1,12 +1,8 @@
 """Compare observable gate decisions from two archived CLIs on shared Git histories."""
 
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from concurrent.futures.process import BrokenProcessPool
-from functools import partial
 import io
 import json
-import multiprocessing
 import os
 from pathlib import Path
 import re
@@ -16,12 +12,16 @@ import subprocess
 import tempfile
 import zipfile
 
-from . import behaviour, gate_observations
+from . import behaviour, gate_diff_worker, gate_observations
 from .repo_golden import action_parts
 
 STORIES = Path("tests/fixtures/gate-stories")
 SKILL = Path(behaviour.SKILL_PATH)
-RELEASE_METADATA = {".claude-plugin/plugin.json", "tools/suite-weights.json"}
+NON_REPLAY_FILES = {
+    ".claude-plugin/plugin.json", "README.md", "tools/suite-weights.json", "tools/unit_shards.py",
+    f"{SKILL}/references/supervision.md",
+}
+NON_REPLAY_TREES = ("bin/", "engine/", "tools/added-comments/")
 REVIEWER = "pool-b:engine-b@high"
 AVAILABLE = "pool-a:engine-a,pool-b:engine-b"
 NON_UTF8_PATH = b"bad-\xff"
@@ -29,6 +29,7 @@ NON_UTF8_REMOTE = b"other\xff"
 UNFETCHED_SHA = "f" * 40
 MISSING_REF = "nonexistent-ref"
 GENERATED_CYCLE = re.compile(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")
+STORY_ERRORS = (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, subprocess.SubprocessError)
 
 
 def git(root, *args):
@@ -37,8 +38,12 @@ def git(root, *args):
 
 
 def replay_path(path):
-    """Replay for known inputs and unknown paths. Isolated archives omit the engine."""
-    return not (path in RELEASE_METADATA or path == "README.md" or path.startswith("engine/")
+    """Skip only audited paths outside the replay's code and fixture inputs."""
+    if {"", ".", ".."}.intersection(path.split("/")):
+        return True
+    # Replay runs the archived Python skill, with a synthetic Git checkout and
+    # behaviour inputs. It never executes the engine or the repo's bin wrappers.
+    return not (path in NON_REPLAY_FILES or path.startswith(NON_REPLAY_TREES)
                 or (path.startswith(("docs/", "changes/")) and path.endswith(".md")))
 
 
@@ -568,7 +573,7 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
             try:
                 rows.append(history.run(tree / SKILL / "scripts/orch.py", event,
                                         base=baseline, existing=existing))
-            except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, subprocess.SubprocessError) as exc:
+            except STORY_ERRORS as exc:
                 detail = str(exc).replace(str(workspace), "<workspace>").replace(str(tree), "<tree>")
                 raise ReplayError(tree, len(rows) + 1, detail, rows=rows) from exc
         return rows
@@ -716,20 +721,24 @@ def evaluate(root, base, temp, advisory):
     observation_counts, observation_stories = Counter(), Counter()
     names = git(root, "ls-tree", "-rz", "--name-only", start, "--", str(STORIES))
     base_stories = {os.fsdecode(name): start for name in names.split(b"\0") if name}
-    compare = partial(evaluate_story, root, old, new, modules, advisory, base_stories=base_stories)
-    cpu_count = getattr(os, "process_cpu_count", os.cpu_count)() or 1
-    workers = min(4, cpu_count, len(stories))
-    # Fork inherits the private package loaded by repo.py in isolated mode.
-    # Platforms without fork keep the existing subprocess-based threaded replay.
-    pool = (ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("fork"))
-            if "fork" in multiprocessing.get_all_start_methods() else ThreadPoolExecutor(max_workers=workers))
-    with pool:
-        for lines, failures, observations in pool.map(compare, stories):
-            observation_counts.update(observations)
-            observation_stories.update(observations.keys())
-            for line in lines:
-                (unchanged if line.startswith("#") else warnings).append(line)
-            errors.extend(failures)
+    prepared, invalid = {}, {}
+    for path in stories:
+        try:
+            prepared[path] = gate_diff_worker.prepare_story(root, path, base_stories)
+        except STORY_ERRORS as exc:
+            invalid[path] = str(exc)
+    pairs = gate_diff_worker.replay_pairs(root, old, new, list(prepared.values()))
+    replays = dict(zip(prepared, pairs, strict=True))
+    for path in stories:
+        if path in invalid:
+            errors.append(f"{path.name}: {invalid[path]}")
+            continue
+        lines, failures, observations = evaluate_story(path, prepared[path][0], *replays[path], modules, advisory)
+        observation_counts.update(observations)
+        observation_stories.update(observations.keys())
+        for line in lines:
+            (unchanged if line.startswith("#") else warnings).append(line)
+        errors.extend(failures)
     if unchanged:
         warnings.append(f"note: gate-diff: {len(unchanged)} unchanged known failure(s) ({', '.join(unchanged)})")
     summaries = defaultdict(list)
@@ -743,21 +752,13 @@ def evaluate(root, base, temp, advisory):
     return len(stories), warnings, errors
 
 
-def evaluate_story(root, old, new, modules, advisory, path, *, base_stories):
+def evaluate_story(path, story, base_result, branch_result, modules, advisory):
+    before, base_error = base_result
+    after, branch_error = branch_result
+    if error := base_error or branch_error:
+        return [], [f"{path.name}: {error}"], Counter()
     try:
-        story = json.loads(path.read_text())
-        if not story["events"]:
-            raise ValueError("empty history")
         file = STORIES / path.name
-        revision = base_stories.get(str(file))
-        if revision and any(event.get("requires") for event in story["events"]):
-            base_events = json.loads(git(root, "show", f"{revision}:{file}"))["events"]
-            for i, event in enumerate(story["events"]):
-                flag = event.get("requires")
-                if flag and (i >= len(base_events) or flag != base_events[i].get("requires")):
-                    raise ValueError(f"prefix {i + 1}: declare {flag} in a new story and keep {file} comparable on both trees")
-        before = replay_story(root, old, story, existing=revision is not None)
-        after = replay_story(root, new, story)
         observations = Counter()
         lines, errors = compare_story(path, story, before, after, modules, advisory=advisory, observations=observations)
         for i, event in enumerate(story["events"], 1):
@@ -765,7 +766,7 @@ def evaluate_story(root, old, new, modules, advisory, path, *, base_stories):
                 lines.append(f"warning: {path.stem} prefix {i}: replayed base without {flag}; "
                              f"action: remove requires at prefix {i} in {file} once the base supports {flag}")
         return lines, errors, observations
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OSError, subprocess.SubprocessError) as exc:
+    except STORY_ERRORS as exc:
         return [], [f"{path.name}: {exc}"], Counter()
 
 
@@ -776,7 +777,7 @@ def run(root, base, out=print, *, full=False, advisory=False, on_success=None):
     try:
         with tempfile.TemporaryDirectory(prefix="gate-diff-") as folder:
             count, warnings, errors = evaluate(Path(root), base, Path(folder).resolve(), advisory)
-    except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile, BrokenProcessPool) as exc:
+    except (*STORY_ERRORS, zipfile.BadZipFile) as exc:
         count, warnings, errors = 0, [], [str(exc)]
         if isinstance(exc, subprocess.CalledProcessError) and "rev-parse" in exc.cmd:
             errors = [f"cannot resolve revision {exc.cmd[-1].removesuffix('^{commit}')!r}"]
