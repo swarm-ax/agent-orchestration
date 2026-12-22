@@ -51,6 +51,18 @@ void test("overrides: on, ~/ and absolute plans dirs once each, and lower digest
   });
 });
 
+void test("~/ paths always start under home; .. resolves like any path; ~ and ~user are notes", () => {
+  const read = settings(
+    '    supervisor_plans_dirs: [~//plans, "~///x/", ~/a/../../etc, "~", ~user/x]\n',
+  );
+  assert.ok("plansDirs" in read);
+  assert.deepEqual(read.plansDirs, [`${HOME}/plans`, `${HOME}/x`, "/home/etc"]);
+  assert.deepEqual(read.notes, [
+    "skipped preferences.fleet.supervisor_plans_dirs[3]: use an absolute or ~/ path",
+    "skipped preferences.fleet.supervisor_plans_dirs[4]: use an absolute or ~/ path",
+  ]);
+});
+
 function enabled(fleet: string, env: Record<string, string>): boolean {
   const read = settings(fleet, env);
   assert.ok("enabled" in read);

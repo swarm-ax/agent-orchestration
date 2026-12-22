@@ -172,6 +172,8 @@ class EngineSettings(TestCase):
             ("supervisor_plans_dirs", "[~/plans, /srv/plans]", True), ("supervisor_plans_dirs", "null", True),
             ("supervisor_plans_dirs", "[]", False), ("supervisor_plans_dirs", "[relative]", False),
             ("supervisor_plans_dirs", "/srv/plans", False), ("supervisor_plans_dirs", "[3]", False),
+            ("supervisor_plans_dirs", "[" + ", ".join(f"/srv/p{i}" for i in range(64)) + "]", True),
+            ("supervisor_plans_dirs", "[" + ", ".join(f"/srv/p{i}" for i in range(65)) + "]", False),
             ("exception_digest_top_k", "1", True), ("exception_digest_top_k", "50", True),
             ("exception_digest_top_k", "0", False), ("exception_digest_top_k", "51", False),
             ("exception_digest_top_k", '"20"', False), ("exception_digest_top_k", "true", False),
