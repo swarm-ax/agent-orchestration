@@ -179,18 +179,27 @@ function render(
   ].join("\n");
 }
 
-/** Runs the sieve, the optional pack and the read-only lineage section; exits 1 only on blockers. */
+/** Runs the sieve, the read-only lineage section, then the optional pack with the files the
+ * lineage carries collapsed; exits 1 only on blockers. */
 export function runReviewPack(
-  input: Omit<PackInput, "rangeDiffLines">,
+  input: Omit<PackInput, "rangeDiffLines" | "certified">,
   flags: ReviewPackFlags,
   options: RunOptions,
 ): { output: string; status: 0 | 1 } {
   const { base, head, files } = input;
   const sieve = runReviewSieve({ base, head, files, ...flags.sieve });
+  const range = options.gitRange ? { base, head } : undefined;
+  const paths = options.sieveOnly ? undefined : files.map((file) => file.path);
+  const lineage = readLineage(flags.lineage, range, paths);
+  const carry = lineage?.status === "inferred" ? lineage.carry : null;
+  const certified = carry?.status === "checked" ? { certified: carry.certified } : {};
   const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
   const pack = options.sieveOnly
     ? undefined
-    : buildReviewPack({ ...input, ...(lines === undefined ? {} : { rangeDiffLines: lines }) });
-  const lineage = readLineage(flags.lineage, options.gitRange ? { base, head } : undefined);
+    : buildReviewPack({
+        ...input,
+        ...certified,
+        ...(lines === undefined ? {} : { rangeDiffLines: lines }),
+      });
   return { output: render(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
 }

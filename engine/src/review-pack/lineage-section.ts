@@ -1,4 +1,5 @@
-// Read-only, fail-open PR lineage for review-pack: Git metrics, the r1 start, guard and budget event.
+// Read-only, fail-open PR lineage for review-pack: Git metrics, the r1 start, guard, budget event
+// and the certified blobs the PR carries.
 import { Buffer } from "node:buffer";
 import { realpathSync, statSync } from "node:fs";
 import process from "node:process";
@@ -10,17 +11,21 @@ import {
   type ConvergenceInput,
 } from "../review-budget/entry.ts";
 import {
+  collapseCertifiedBlobs,
   evaluateLineageGuard,
+  isSafeRelativePath,
   isStandardGeneratedFile,
   lineageAccess,
   resolveLineageStart,
   suggestSplitGroups,
+  type CarriedBlob,
   type LineageGuardResult,
   type LineageStart,
   type SplitGroup,
 } from "../state-store/entry.ts";
 import { openStateSnapshot } from "../state-store/snapshot.ts";
-import { hermeticRange } from "./hermetic-git.ts";
+import { hermeticRange, type HermeticRange } from "./hermetic-git.ts";
+import { observeBlobs } from "./observed-blobs.ts";
 
 export type LineageRequest = {
   readonly repo: string;
@@ -31,11 +36,15 @@ export type LineageRequest = {
 
 type LineageMetrics = NonNullable<ReturnType<typeof collectMetrics>>;
 type Started = Extract<LineageStart, { readonly status: "lineage" }>;
+type LeftOut = { readonly files: number; readonly reason: string };
 /** The first MAX_SPLIT_GROUPS groups, and a count with a reason for each file they leave out. */
-type LineageSplit = {
-  readonly groups: SplitGroup[];
-  readonly leftOut: { readonly files: number; readonly reason: string }[];
-};
+type LineageSplit = { readonly groups: SplitGroup[]; readonly leftOut: LeftOut[] };
+/** The pack's files that an admissible lineage donor certified at the same blob and deps. */
+type LineageCarry =
+  | { readonly status: "checked"; readonly certified: CarriedBlob[]; readonly leftOut: LeftOut[] }
+  | { readonly status: "unavailable"; readonly reason: string; readonly action: string };
+/** The pack's files and the range they come from, for the carry. */
+type PackFiles = { readonly range: HermeticRange; readonly paths: readonly string[] };
 
 export type LineageSection =
   | { readonly status: "unavailable"; readonly reason: string; readonly action: string }
@@ -48,6 +57,8 @@ export type LineageSection =
       readonly convergence: ConvergenceDecision | null;
       /** Split groups over the guard's files, when the guard blocks. */
       readonly split: LineageSplit | null;
+      /** Null when there is no pack (`--sieve-only`) or it has no files. */
+      readonly carry: LineageCarry | null;
     });
 
 // Mirrors orch_review_lineage._NON_PROD_PATH_RE.
@@ -113,8 +124,8 @@ function count(field: string): number {
 }
 
 /** Port of `collect_lineage_metrics` over the pack's own `base...head` range (hermetic numstat). */
-function collectMetrics(base: string, head: string) {
-  const numstat = hermeticRange(base, head).numstat();
+function collectMetrics(range: HermeticRange) {
+  const numstat = range.numstat();
   const loc = new Map<string, number>();
   const output = Buffer.from(numstat).toString("utf8");
   // A non-UTF-8 path would decode to U+FFFD and merge distinct identities.
@@ -143,15 +154,45 @@ function collectMetrics(base: string, head: string) {
   };
 }
 
+const carryRule =
+  'names a certification is never stored for (a drive-like "X:" prefix, a backslash, or an empty, "." or ".." segment)';
+
+/** The Git half (observeBlobs) and the store half (collapseCertifiedBlobs) on one snapshot. */
+function carryOf(
+  pack: PackFiles,
+  access: ReturnType<typeof lineageAccess>,
+  input: { readonly repo: string; readonly prRef: string; readonly start: LineageStart },
+): LineageCarry {
+  const { range, paths } = pack;
+  try {
+    const observed = observeBlobs(range, paths);
+    const result = collapseCertifiedBlobs(access, { ...input, paths, observed });
+    if (result.reason !== undefined)
+      return { status: "unavailable", reason: result.detail ?? result.reason, action: storeAction };
+    const skipped = new Set(paths.filter((path): boolean => !isSafeRelativePath(path))).size;
+    const leftOut = skipped > 0 ? [{ files: skipped, reason: carryRule }] : [];
+    return { status: "checked", certified: result.carried, leftOut };
+  } catch (error) {
+    const reason = `certified blobs unreadable: ${message(error)}`;
+    return { status: "unavailable", reason, action: "check that --head names a local commit" };
+  }
+}
+
 // `stateDb` comes from realpath(3): absolute (never a `file:` URI), symlinks resolved before "..".
-function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics): LineageSection {
+function infer(
+  request: LineageRequest,
+  stateDb: string,
+  metrics: LineageMetrics,
+  pack: PackFiles | undefined,
+): LineageSection {
   if (!statSync(stateDb).isFile())
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
   const reader = openStateSnapshot(stateDb);
   try {
     const prodLoc = metrics.effectiveLoc;
+    const access = lineageAccess(reader);
     // The start review-round r1 uses: a PR with a row builds only on PRs recorded before it.
-    const start = resolveLineageStart(lineageAccess(reader), { ...request, ...metrics, prodLoc });
+    const start = resolveLineageStart(access, { ...request, ...metrics, prodLoc });
     if (start.status === "no-lineage") return unavailable(start.detail, storeAction);
     const { status: _status, parent, ...lineage } = start;
     const parentProdLoc = parent?.prodLoc;
@@ -171,15 +212,21 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
       guard,
       convergence: guard.allow ? null : evaluateConvergence(monolithProbe),
       split: guard.allow ? null : splitOf(tracked),
+      carry:
+        pack === undefined || pack.paths.length === 0
+          ? null
+          : carryOf(pack, access, { ...request, start }),
     };
   } finally {
     reader.close();
   }
 }
 
+/** `paths` are the pack's files, for the certified-blob carry; undefined without a pack. */
 export function readLineage(
   request: LineageRequest | undefined,
   range: { readonly base: string; readonly head: string } | undefined,
+  paths?: readonly string[],
 ): LineageSection | undefined {
   if (request === undefined) return undefined;
   if (range === undefined)
@@ -195,8 +242,10 @@ export function readLineage(
     );
   if (request.stateDb === undefined) return unavailable("no state store", "pass --state-db PATH");
   let metrics: LineageMetrics | undefined;
+  let git: HermeticRange;
   try {
-    metrics = collectMetrics(range.base, range.head);
+    git = hermeticRange(range.base, range.head);
+    metrics = collectMetrics(git);
   } catch (error) {
     return unavailable(
       `lineage metrics unavailable: ${message(error)}`,
@@ -213,7 +262,12 @@ export function readLineage(
     // A lossy UTF-8 decode (of argv or of the real path) always yields U+FFFD and names another file.
     if (`${request.stateDb}${stateDb}`.includes("\uFFFD"))
       return unavailable("--state-db is not valid UTF-8", "move the state store to a UTF-8 path");
-    return infer(request, stateDb, metrics);
+    return infer(
+      request,
+      stateDb,
+      metrics,
+      paths === undefined ? undefined : { range: git, paths },
+    );
   } catch (error) {
     return unavailable(`state store unreadable: ${message(error)}`, storeAction);
   }
@@ -237,8 +291,9 @@ export function formatLineage(section: LineageSection): string[] {
   const { parentPrRef, parentProdLoc, metrics } = section;
   const parent = parentPrRef === null ? "" : ` (parent ${parentPrRef}, ${parentProdLoc} LOC)`;
   const ratchet = section.scopeRatchet ? " with the Scope Ratchet" : "";
+  const carry = carryLines(section.carry);
   const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${metrics.prodLoc} production LOC, ${metrics.effectiveLoc} effective LOC${parent}; first round v${section.version} r${section.round}${ratchet}.`;
-  if (section.convergence === null) return [printable(summary)];
+  if (section.convergence === null) return [summary, ...carry].map(printable);
   const { action, reason } = section.convergence;
   const split = `Lineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;
   const groups = (section.split?.groups ?? []).map(
@@ -248,5 +303,19 @@ export function formatLineage(section: LineageSection): string[] {
   const leftOut = (section.split?.leftOut ?? []).map(
     (left) => `Split groups leave out ${plural(left.files, "file")}: ${left.reason}`,
   );
-  return [summary, split, ...groups, ...leftOut].map(printable);
+  return [summary, ...carry, split, ...groups, ...leftOut].map(printable);
+}
+
+function carryLines(carry: LineageCarry | null): string[] {
+  if (carry === null) return [];
+  if (carry.status === "unavailable")
+    return [`Lineage carry unavailable: ${carry.reason}; action: ${carry.action}`];
+  const total = carry.certified.length;
+  const certified = `Lineage carry: ${plural(total, "certified file")} from earlier reviews; the pack collapses all but high-risk ones`;
+  return [
+    ...(total === 0 ? [] : [certified]),
+    ...carry.leftOut.map(
+      (left) => `Lineage carry leaves out ${plural(left.files, "file")}: ${left.reason}`,
+    ),
+  ];
 }

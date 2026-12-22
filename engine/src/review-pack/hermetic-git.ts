@@ -1,5 +1,5 @@
 // The one way review-pack runs git for a decision (#1500): the residue check, the sieve patch,
-// numstat and the calls they need all go through `command`. Repository config, attribute files,
+// numstat, the tree listings for certified blobs and the calls they need all go through `command`. Repository config, attribute files,
 // replace objects, grafts and the caller's environment cannot change what they read; the knob
 // matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
 import { Buffer } from "node:buffer";
@@ -14,7 +14,20 @@ export type GitContext = {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
 };
-type HermeticRange = { readonly patch: () => string; readonly numstat: () => Uint8Array };
+/** The pinned head, the merge base's root tree, and `ls-tree -r -t -z` of the head and the base. */
+type RangeTrees = {
+  readonly head: string;
+  readonly baseRoot: string;
+  readonly headTree: Uint8Array;
+  readonly baseTree: Uint8Array;
+};
+export type HermeticRange = {
+  readonly patch: () => string;
+  readonly numstat: () => Uint8Array;
+  readonly trees: () => RangeTrees;
+  /** The given object ids that are blobs in the local object store; nothing is fetched. */
+  readonly blobsPresent: (oids: readonly string[]) => Set<string>;
+};
 
 /** Caller variables kept: which repository and which git; the rest of the environment is dropped. */
 const KEEP = ["PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] as const;
@@ -117,5 +130,21 @@ export function hermeticRange(
       return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
     },
     numstat: () => diff(["-z", "--numstat", "--no-renames"]),
+    trees: () => {
+      // merge-base already refused a head that is not a revision.
+      const pins = ["rev-parse", `${head}^{commit}`, `${merge}^{tree}`];
+      const [pinned = "", baseRoot = ""] = git(context, pins).stdout.trim().split("\n");
+      // Whole trees from the top whatever the working directory; tree-ishes, no pathspecs.
+      const list = (tree: string) =>
+        git(context, ["ls-tree", "-r", "-t", "-z", "--full-tree", tree]).stdoutBytes;
+      return { head: pinned, baseRoot, headTree: list(pinned), baseTree: list(merge) };
+    },
+    blobsPresent: (oids) => {
+      if (oids.length === 0) return new Set();
+      const query = Buffer.from(oids.map((oid) => `${oid}\n`).join(""));
+      const lines = git(context, ["cat-file", "--batch-check"], query).stdout.split("\n");
+      const columns = lines.map((line) => line.split(" "));
+      return new Set(columns.filter((column) => column[1] === "blob").map(([oid = ""]) => oid));
+    },
   };
 }
