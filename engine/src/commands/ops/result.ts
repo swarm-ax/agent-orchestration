@@ -7,6 +7,8 @@ export type OpsContext = {
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
   now?: () => number;
+  /** Test seam for the acquire token (default: 24 random bytes). */
+  token?: () => string;
 };
 
 class Stop extends Error {
