@@ -454,6 +454,19 @@ void test("concurrent land-check calls for same item preserve per-caller runId a
   assert.equal(resB.items[0]?.runId, "run-b");
   assert.equal(resB.items[0].attempt, 2);
   assert.equal(resB.envelopes[0]?.runId, "run-b");
+  // A caller that omits a field never receives another caller's value for it (R3B-1).
+  const [resC, resD] = await Promise.all([
+    observer.observe([{ repo: "org/repo", number: 2, runId: "run-c" }], { mode: "land-check" }),
+    observer.observe([{ repo: "org/repo", number: 2, runId: "run-d", attempt: 4 }], {
+      mode: "land-check",
+    }),
+  ]);
+  assert.deepEqual(
+    [resC.items[0]?.attempt, resC.envelopes[0]?.attempt, resD.items[0]?.attempt],
+    [undefined, undefined, 4],
+  );
+  const later = await observer.observe([{ repo: "org/repo", number: 2 }]);
+  assert.deepEqual([later.items[0]?.runId, later.items[0]?.attempt], [undefined, undefined]);
 });
 
 void test("out-of-order batch result never overwrites newer state or moves cursor backwards", async () => {

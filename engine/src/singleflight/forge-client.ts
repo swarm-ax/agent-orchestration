@@ -82,6 +82,8 @@ export type ForgeJsonResponse<T> = {
 export type ForgePreflightRequest = { owner: string; number: number } & PriorityScope;
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
+/** Numbers GraphQL reads in the order they are sent, across clients: the order of observations. */
+let gqlSeq = 0;
 /** One wake timer per request queue, shared by every client that drains it (R3-4). */
 const wakes = new WeakMap<BurstShaper<() => void>, ReturnType<typeof setTimeout>>();
 const record = (value: unknown) => (isRecord(value) ? value : undefined);
@@ -94,7 +96,6 @@ export class ForgeClient {
   readonly #shaper: BurstShaper<() => void>;
   readonly #clientId = clientId++;
   readonly #gqlFlights = new WeakMap<Promise<unknown>, GqlFlight>();
-  #nextGqlSeq = 0;
 
   constructor(options: ForgeClientOptions = {}) {
     this.#options = options;
@@ -206,9 +207,13 @@ export class ForgeClient {
       body: payload,
       signal,
     };
-    const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
+    let fetchSeq = 0;
+    const sent = () => {
+      fetchSeq = ++gqlSeq;
+    };
+    const endpoint = graphqlEndpoint(this.#baseUrl);
+    const response = await this.#request(endpoint, { repo, priority }, init, sent);
     const fetchedAtMs = this.#nowMs();
-    const fetchSeq = ++this.#nextGqlSeq;
     if (response.status === 304) {
       if (cacheKey === undefined) throw new Error("Forge returned 304 without a cache key");
       const rawData = this.#etagCache.peek(cacheKey);
@@ -365,8 +370,14 @@ export class ForgeClient {
       // Refresh from the forge when the persisted validator cannot be loaded.
     }
   }
-  async #request(url: URL, scope: PriorityScope, init: RequestInit): Promise<Response> {
+  async #request(
+    url: URL,
+    scope: PriorityScope,
+    init: RequestInit,
+    sent?: () => void,
+  ): Promise<Response> {
     await this.#admit(scope, init.signal ?? undefined);
+    sent?.();
     const response = await sanitized("Forge request failed", () => this.#fetch(url, init));
     if (!response.ok && response.status !== 304) await this.#httpError(response);
     return response;

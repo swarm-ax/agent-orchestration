@@ -1,4 +1,4 @@
-// The case table in ~/.local/share/gate-architecture/607-reconcile/cases.md (rows C1-C15, O1-O9).
+// The case table in ~/.local/share/gate-architecture/607-reconcile/cases.md (rows C1-C15, O1-O11).
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test, { type TestContext } from "node:test";
@@ -362,13 +362,13 @@ void test("O4: a pre-aborted observe rejects at once and sends nothing", async (
   assert.equal(listeners(controller.signal), 0);
 });
 
-// R3-1 (cases.md O5-O9): when the last reader leaves, the key is free in that same
+// R3-1 (cases.md O5-O9, O11): when the last reader leaves, the key is free in that same
 // tick, so a retry started right after gets a new promise and a fresh request.
 type ExitRow = {
   readonly id: string;
   readonly phase: "semaphore" | "headers" | "body";
   readonly stay: boolean;
-  readonly via: "land-check" | "board";
+  readonly via: "land-check" | "board" | "board deadline";
 };
 const exits: readonly ExitRow[] = [
   { id: "O5", phase: "semaphore", stay: false, via: "land-check" },
@@ -376,6 +376,7 @@ const exits: readonly ExitRow[] = [
   { id: "O7", phase: "body", stay: false, via: "land-check" },
   { id: "O8", phase: "headers", stay: true, via: "land-check" },
   { id: "O9", phase: "headers", stay: false, via: "board" },
+  { id: "O11", phase: "headers", stay: false, via: "board deadline" },
 ];
 const key = "batch:acme/widgets:1";
 for (const row of exits) {
@@ -389,8 +390,12 @@ for (const row of exits) {
       void obs.observe([{ repo: "acme/widgets", number: 9 }]).catch(() => undefined);
     await ticks();
     const controller = new AbortController();
-    const mode = row.via;
-    void obs.observe(target, { mode, signal: controller.signal }).catch(() => undefined);
+    const mode = row.via === "land-check" ? "land-check" : "board";
+    const exit =
+      row.via === "board deadline"
+        ? { deadline: controller.signal }
+        : { signal: controller.signal };
+    void obs.observe(target, { mode, ...exit }).catch(() => undefined);
     if (row.stay) void obs.observe(target, { mode });
     await ticks();
     if (row.phase === "body") forge.requests[0]?.headers();
