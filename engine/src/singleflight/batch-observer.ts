@@ -75,11 +75,15 @@ export class BatchObserver {
   readonly #nowMs: () => number;
   readonly #singleflight: Singleflight<unknown>;
   readonly #shaper: BurstShaper<() => void> | undefined;
+  /** Per ref, the forge answer it holds: its read's send order and time (O1), present in #cache
+   * or absent (O2). Seeds stand apart: a seed never replaces or becomes a forge answer (O7). */
+  readonly #order = new Map<string, { readonly seq: number; readonly atMs: number }>();
   readonly #cache = new Map<string, ObservedItem>();
-  /** The send order of the read each ref's known state (present or absent) came from (O1). */
-  readonly #appliedSeq = new Map<string, number>();
-  /** Refs whose recorded answer no call has delivered yet: the next one to deliver it announces it. */
+  readonly #seeds = new Map<string, ObservedItem>();
+  /** Refs whose present forge answer no call has delivered yet: the next one announces it (E2). */
   readonly #unannounced = new Set<string>();
+  #floor = 0; // reads sent up to this one are ignored: some ref forgot its order (O6)
+  #sweptAtMs = -Infinity;
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
   readonly #telemetryDedup = new FlightTelemetryDedup();
   readonly #semaphore: BatchSemaphore;
@@ -112,7 +116,7 @@ export class BatchObserver {
 
   seedCache(entries: readonly ObservedItem[]): void {
     for (const entry of entries) {
-      this.#cache.set(itemKey(entry.repo, entry.number), withTarget(entry, undefined));
+      this.#seeds.set(itemKey(entry.repo, entry.number), withTarget(entry, undefined));
     }
   }
 
@@ -123,6 +127,7 @@ export class BatchObserver {
     const mode = options.mode ?? "board";
     const priority = options.priority ?? (mode === "land-check" ? "P0" : "P2");
     const now = this.#nowMs();
+    this.#sweep(now);
     const rateLimited = this.#shaper !== undefined && this.#shaper.stats().retryAtMs > now;
     const preferStale = mode === "board" && (options.busy === true || rateLimited);
     const { batches } = partitionObserveTargets(targets, this.#maxBatchSize, (target) =>
@@ -133,17 +138,23 @@ export class BatchObserver {
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
     const answered = new Set<string>(); // the refs this call's own reads answered
     // O4: each answer is recorded as it arrives, whatever then happens to this call.
-    const record = (repo: string, numbers: readonly number[], { seq, items }: BatchResult) => {
+    const record = (
+      repo: string,
+      numbers: readonly number[],
+      { seq, atMs, items }: BatchResult,
+    ) => {
       const found = new Map(items.map((item) => [item.number, item]));
       for (const number of numbers) {
         const key = itemKey(repo, number);
         answered.add(key);
-        if ((this.#appliedSeq.get(key) ?? -Infinity) > seq) continue; // a later read answered (O1)
-        this.#appliedSeq.set(key, seq);
+        if (seq <= this.#floor || (this.#order.get(key)?.seq ?? 0) >= seq) continue; // O1, O6
+        this.#order.set(key, { seq, atMs });
+        this.#seeds.delete(key); // the forge answer supersedes every earlier seed (O7)
         const item = found.get(number);
         if (item === undefined) this.#cache.delete(key); // absent: nothing older comes back (O2)
         else this.#cache.set(key, withTarget(item, undefined));
-        this.#unannounced.add(key);
+        if (item === undefined) this.#unannounced.delete(key);
+        else this.#unannounced.add(key);
       }
     };
     await this.#runBounded(batches, mode, priority, options, record);
@@ -153,14 +164,14 @@ export class BatchObserver {
     // R6, O5: each ref gets the newest observation known now, by its age now.
     const items: ObservedItem[] = [];
     for (const [key, target] of targetMeta) {
-      const unannounced = this.#unannounced.delete(key);
-      const known = this.known(target.repo, target.number);
+      const { item: current, answer } = this.#current(key);
+      const known = current && this.#aged(current);
       if (known === undefined) continue;
       const item = withTarget(known, target);
       if (item.stale) this.#staleServed++;
       items.push(item);
-      // E1: an answer becomes an event only in a call that delivers it, once per caller key (R3B-2).
-      if (!unannounced && !answered.has(key)) continue;
+      // E1, E2: only a forge answer is an event, in a call that delivers it, once per caller key.
+      if (!answer || !(this.#unannounced.delete(key) || answered.has(key))) continue;
       const { envelope } = this.#advanceFromItem(item);
       if (envelope !== null) envelopes.push(envelope);
     }
@@ -171,11 +182,41 @@ export class BatchObserver {
   /** The newest observation of `repo#number`, stale from freshTtlMs old and gone past the stale
    * window (R6); none once the forge answered it absent (O2). */
   known(repo: string, number: number): ObservedItem | undefined {
-    const cached = this.#cache.get(itemKey(repo, number));
-    if (cached === undefined) return undefined;
-    const age = Math.max(0, this.#nowMs() - cached.fetchedAtMs);
+    const { item } = this.#current(itemKey(repo, number));
+    return item && this.#aged(item);
+  }
+
+  /** How many refs the observer keeps order or announcement state for (R3C-2). */
+  retainedRefs(): number {
+    return this.#order.size + this.#unannounced.size;
+  }
+
+  #aged(item: ObservedItem): ObservedItem | undefined {
+    const age = Math.max(0, this.#nowMs() - item.fetchedAtMs);
     if (age >= this.#freshTtlMs + this.#staleTtlMs) return undefined;
-    return { ...cached, stale: age >= this.#freshTtlMs };
+    return { ...item, stale: age >= this.#freshTtlMs };
+  }
+
+  /** The forge answer while it is within the stale window (absent hides any seed), else the seed. */
+  #current(key: string): { item: ObservedItem | undefined; answer: boolean } {
+    const order = this.#order.get(key);
+    if (order !== undefined && this.#nowMs() - order.atMs < this.#freshTtlMs + this.#staleTtlMs)
+      return { item: this.#cache.get(key), answer: true };
+    return { item: this.#seeds.get(key), answer: false };
+  }
+
+  /** Forgets, at most once per fresh TTL, what no call can deliver any more: announcements of
+   * answers past the stale window, and the order of absences past it (O6, R3C-2). */
+  #sweep(now: number): void {
+    if (now - this.#sweptAtMs < this.#freshTtlMs) return;
+    this.#sweptAtMs = now;
+    for (const [key, { seq, atMs }] of this.#order) {
+      if (now - atMs < this.#freshTtlMs + this.#staleTtlMs) continue;
+      this.#unannounced.delete(key);
+      if (this.#cache.has(key)) continue; // a present answer keeps its order, as the cache its value
+      this.#order.delete(key);
+      this.#floor = Math.max(this.#floor, seq);
+    }
   }
 
   #advanceFromItem(item: ObservedItem): ObserverCursorResult {
@@ -195,7 +236,7 @@ export class BatchObserver {
     now: number,
     preferStale: boolean,
   ): ObservedItem | undefined {
-    const cached = this.#cache.get(itemKey(target.repo, target.number));
+    const cached = this.#current(itemKey(target.repo, target.number)).item;
     if (cached === undefined) return undefined;
     const age = Math.max(0, now - cached.fetchedAtMs);
     if (age < this.#freshTtlMs) {
@@ -259,7 +300,8 @@ export class BatchObserver {
       });
       if (!response.fromTtl && this.#telemetryDedup.seenSeq(response.fetchSeq)) this.#requests++;
       if (response.status === 304) this.#revalidated304++;
-      return { seq: response.fetchSeq, items: response.data, fromTtl: response.fromTtl };
+      const { fetchSeq: seq, fetchedAtMs: atMs, data: items, fromTtl } = response;
+      return { seq, atMs, items, fromTtl };
     } catch (error) {
       if (!(error instanceof BatchCancelledError) && this.#telemetryDedup.seenError(error)) {
         this.#requests++;
@@ -382,7 +424,7 @@ export class BatchObserver {
     };
   }
   cachedPullRequests(repo?: string): CachedPrEntry[] {
-    return collectCachedPullRequests(this.#cache, repo);
+    return collectCachedPullRequests(new Map([...this.#seeds, ...this.#cache]), repo);
   }
   detectOverlaps(repo?: string): PrOverlapReport {
     return detectPrOverlaps(this.cachedPullRequests(repo));

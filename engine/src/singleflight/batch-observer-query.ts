@@ -188,9 +188,10 @@ export class BatchCancelledError extends Error {
   }
 }
 
-/** One read's answer: its send order, the refs it found (a ref it asked for and lacks is absent). */
+/** One read's answer: its send order and time, the refs it found (one asked for and lacking is absent). */
 export type BatchResult = {
   readonly seq: number;
+  readonly atMs: number;
   readonly items: readonly ObservedItem[];
   readonly fromTtl: boolean;
 };
