@@ -13,7 +13,16 @@ void test("L0.1 resumes only an executable-adapter merge receipt at a full head"
   const resume = { ...base, queue_confirmation: "pending", receipt: "r.json", operation: "merge" };
   assert.equal(queueConfirmationStop({ ...resume, adapter: "./adapter", head: SHA }), undefined);
   assert.equal(queueConfirmationStop({ ...base, queue_confirmation: null }), undefined);
-  for (const flip of [{ adapter: "github" }, { adapter: null }, { head: "abc" }, { plan: true }])
+  // `a.status or a.plan` holds by truthiness, so any nonempty value refuses the confirmation.
+  const flips = [
+    { adapter: "github" },
+    { adapter: null },
+    { head: "abc" },
+    { plan: true },
+    { plan: "x" },
+    { status: "x" },
+  ];
+  for (const flip of flips)
     assert.deepEqual(
       queueConfirmationStop({ ...resume, adapter: "./adapter", head: SHA, ...flip }),
       {
