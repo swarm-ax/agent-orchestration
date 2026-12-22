@@ -13,7 +13,7 @@ import { board, emptyThreads, runCases, tick, type Case } from "./harness.proces
 // case runs the real orch.py on an identical sandbox and compares exit code, stdout, stderr and
 // the whole tree (kind, mode, bytes); defer cases must not create so much as the lock file.
 const STATE = ".conversations.tick.json";
-const LOCK = STATE + ".lock";
+const LOCK = STATE + ".lock.sqlite";
 const root = process.getuid?.() === 0;
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
 const folder: Partial<Case> = { homeDirs: ["plans"] };
@@ -185,10 +185,13 @@ const cases: Case[] = [
     ),
   }),
   tick("lock file already there", ["--snapshot", "s.json", ...NOW], {
-    ...mutating({ home: { ["plans/" + LOCK]: "" } }),
+    ...mutating({ home: { ["plans/" + LOCK]: "" }, homeChmods: { ["plans/" + LOCK]: 0o600 } }),
+  }),
+  tick("lock file of an earlier release", ["--snapshot", "s.json", ...NOW], {
+    ...mutating({ home: { ["plans/" + STATE + ".lock"]: "" } }),
   }),
   tick("lock file with an unusual mode", ["--snapshot", "s.json", ...NOW], {
-    ...mutating({ home: { ["plans/" + LOCK]: "" }, homeChmods: { ["plans/" + LOCK]: 0o640 } }),
+    ...claim({ home: { ["plans/" + LOCK]: "" }, homeChmods: { ["plans/" + LOCK]: 0o640 } }),
   }),
   tick("state file with an unusual mode", ["--snapshot", "s.json", ...NOW], {
     ...withState(stateOf({}), { mutates: true, homeChmods: { ["plans/" + STATE]: 0o444 } }),
@@ -305,18 +308,6 @@ const cases: Case[] = [
       ? wall({ vars: { TZ: undefined } })
       : defers({ vars: { TZ: undefined } })),
   }),
-  tick("a path without absolute entries", ["--snapshot", "s.json", ...NOW], {
-    ...defers({ vars: { PATH: "bin:." } }),
-  }),
-  tick("a path that is empty", ["--snapshot", "s.json", ...NOW], {
-    ...defers({ vars: { PATH: "" } }),
-  }),
-  tick("a missing path variable", ["--snapshot", "s.json", ...NOW], {
-    ...defers({ vars: { PATH: undefined } }),
-  }),
-  tick("a path without a lock helper", ["--snapshot", "s.json", ...NOW], {
-    ...defers({ vars: { PATH: "/nonexistent-directory" } }),
-  }),
   tick("a steering variable", ["--snapshot", "s.json", ...NOW], {
     ...defers({ vars: { AO_LEDGER_GROUP: "1" } }),
   }),
@@ -402,6 +393,13 @@ if (!root)
 
 await runCases(cases);
 
+const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
+  .pathname;
+/** Python takes the claim lock (argv[1]), says so, runs `body`, then releases it. */
+const holding = (body: string): string =>
+  `import sys,time\nsys.path.insert(0, ${JSON.stringify(scripts)})\nimport orch_ledger\n` +
+  `with orch_ledger._sqlite_lock(sys.argv[1]):\n    print('held',flush=True)\n    ${body}`;
+
 const sandbox = (): {
   dir: string;
   vars: Record<string, string | undefined>;
@@ -424,15 +422,9 @@ const sandbox = (): {
 await test("the claim waits for a lock another process holds, then releases its own", async () => {
   const { dir, env } = sandbox();
   const lock = join(dir, "home/plans", LOCK);
-  const holder = spawn(
-    "python3",
-    [
-      "-c",
-      "import fcntl,sys,time\nf=open(sys.argv[1],'a+b')\nfcntl.flock(f,2)\nprint('held',flush=True)\ntime.sleep(1.2)",
-      lock,
-    ],
-    { stdio: ["ignore", "pipe", "inherit"] },
-  );
+  const holder = spawn("python3", ["-B", "-c", holding("time.sleep(1.2)"), lock], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
   try {
     await new Promise((done) => holder.stdout.once("data", done));
     const started = Date.now();
@@ -440,11 +432,7 @@ await test("the claim waits for a lock another process holds, then releases its 
     assert.equal(result.status, "handled");
     assert.ok(Date.now() - started >= 1000, "the claim must wait for the held lock");
     assert.ok(existsSync(join(dir, "home/plans", STATE)));
-    const free = spawnSync("python3", [
-      "-c",
-      "import fcntl,sys\nf=open(sys.argv[1],'a+b')\nfcntl.flock(f,6)",
-      lock,
-    ]);
+    const free = spawnSync("python3", ["-B", "-c", holding("pass"), lock]);
     assert.equal(free.status, 0, "the claim must release the lock");
   } finally {
     holder.kill();
@@ -455,9 +443,9 @@ await test("the claim waits for a lock another process holds, then releases its 
 await test("a state spoiled while the claim waits for the lock is an exit 1, never a deferral", async () => {
   const { dir, env } = sandbox();
   const state = join(dir, "home/plans", STATE);
-  const script =
-    "import fcntl,sys,time\nf=open(sys.argv[1],'a+b')\nfcntl.flock(f,2)\nprint('held',flush=True)\n" +
-    "time.sleep(0.5)\nopen(sys.argv[2],'w').write('{\"days\": 5}')\ntime.sleep(0.7)";
+  const script = holding(
+    "time.sleep(0.5); open(sys.argv[2],'w').write('{\"days\": 5}'); time.sleep(0.7)",
+  );
   const holder = spawn("python3", ["-c", script, join(dir, "home/plans", LOCK), state], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -472,6 +460,17 @@ await test("a state spoiled while the claim waits for the lock is an exit 1, nev
     assert.equal(readFileSync(state, "utf8"), '{"days": 5}');
   } finally {
     holder.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("the claim needs no lock helper on PATH", () => {
+  const { dir, env } = sandbox();
+  try {
+    const bare = { ...env, env: { TZ: process.env.TZ } };
+    assert.equal(runTick(["--snapshot", "s.json", ...NOW], bare).status, "handled");
+    assert.ok(existsSync(join(dir, "home/plans", LOCK)));
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

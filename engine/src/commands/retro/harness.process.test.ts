@@ -120,6 +120,12 @@ function bytesOf(path: string): string {
   }
 }
 
+/** A lock database records the SQLite version that wrote it, so only its kind is compared. */
+function lockDb(path: string): string {
+  const bytes = bytesOf(path);
+  return bytes.startsWith("SQLite format 3") ? "lock database" : bytes;
+}
+
 export type Snapshot = Record<string, string>;
 
 /** Every entry below `dir` with its type, mode and bytes, so a stray write or a mode drift shows. */
@@ -133,7 +139,8 @@ export function snapshot(dir: string, into: Snapshot = {}, base = dir): Snapshot
     else if (info.isDirectory()) {
       into[key] = `dir ${mode}`;
       if ((info.mode & 0o500) === 0o500) snapshot(path, into, base);
-    } else if (info.isFile()) into[key] = `file ${mode} ${bytesOf(path)}`;
+    } else if (info.isFile())
+      into[key] = `file ${mode} ${name.endsWith(".lock.sqlite") ? lockDb(path) : bytesOf(path)}`;
     else into[key] = `special ${mode}`;
   }
   return into;
@@ -184,7 +191,7 @@ export const unlock = (box: Box): void => {
   for (const path of [
     box.adir,
     join(box.adir, "ledger.jsonl"),
-    join(box.adir, "ledger.jsonl.retro.lock"),
+    join(box.adir, "ledger.jsonl.retro.lock.sqlite"),
   ])
     try {
       chmodSync(path, lstatSync(path).isDirectory() ? 0o700 : 0o600);

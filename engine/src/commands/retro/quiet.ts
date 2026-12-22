@@ -9,7 +9,14 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 /** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
-const OWN_FILES = new Set(["ledger.jsonl", "ledger.jsonl.lock", "ledger.jsonl.retro.lock"]);
+/** `ledger.jsonl.retro.lock` is the lock file of earlier releases; nothing takes it any more. */
+const OWN_FILES = new Set([
+  "ledger.jsonl",
+  "ledger.jsonl.lock",
+  "ledger.jsonl.retro.lock",
+  "ledger.jsonl.retro.lock.sqlite",
+  "ledger.jsonl.retro.lock.sqlite-journal",
+]);
 
 export type Spot = { dir: string; ledger: string; lock: string };
 
@@ -50,7 +57,7 @@ export function quietSpot(env: RetroEnv): Spot {
       deferNow("plans or a split ledger present");
   }
   const ledger = join(dir, "ledger.jsonl");
-  const lock = realPathOf(ledger) + ".retro.lock";
+  const lock = realPathOf(ledger) + ".retro.lock.sqlite";
   requireRegularOrAbsent(ledger);
   requireRegularOrAbsent(lock);
   return { dir, ledger, lock };

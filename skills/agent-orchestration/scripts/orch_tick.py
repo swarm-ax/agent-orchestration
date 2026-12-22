@@ -158,8 +158,7 @@ def _managed_tick(core, snapshot, plan, options):
 
 def _run_tick(core, a, ap, now, options, snapshot_path, state_path):
     os.stat(snapshot_path)  # do not create a lock when there is no plan to supervise
-    lock_path = state_path + ".lock"
-    with core._file_lock(lock_path):
+    with core._sqlite_lock(state_path + ".lock.sqlite"):
         snapshot = core._read_snapshot(snapshot_path)
         plan_path = snapshot_path.removesuffix(core._THREAD_SNAPSHOT) + ".md"
         try:
@@ -183,18 +182,12 @@ def _run_tick(core, a, ap, now, options, snapshot_path, state_path):
                 return [], "; ".join(holds), set(), snapshot["repo"]
             with suppress(FileNotFoundError):
                 os.unlink(state_path)
-            # Windows cannot unlink an open lock. Try again after closing the handle.
-            with suppress(FileNotFoundError, PermissionError):
-                os.unlink(lock_path)
         else:
             crossings, decision = _observe_tick(core, a, ap, now, options, snapshot, threads,
                                                 plan_path, state_path, managed=managed, snapshot_path=snapshot_path)
             if holds:
                 decision = "; ".join([*holds, *([decision] if decision not in ("none", "stop supervision; quiet tick limit reached") else [])])
             return crossings, decision, {thread["id"] for thread in threads}, snapshot["repo"]
-    if os.name == "nt":
-        with suppress(FileNotFoundError, PermissionError):
-            os.unlink(lock_path)
     return [], "stop supervision; all items closed", set(), snapshot["repo"]
 
 
@@ -409,7 +402,7 @@ def _conversation_groups(alerts, claimed, day):
 
 
 def _claim_conversations(core, state_path, alerts, now, day, mine, quality_ledger=None, item_labels=None):
-    with core._file_lock(state_path + ".lock"):
+    with core._sqlite_lock(state_path + ".lock.sqlite"):
         claimed = core._read_nudge_days(state_path)
         eligible = (r for r in alerts if mine is None or r["owning_thread"] == mine)
         groups = _conversation_groups(eligible, claimed, day)

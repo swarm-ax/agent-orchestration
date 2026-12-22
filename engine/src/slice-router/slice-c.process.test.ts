@@ -541,6 +541,7 @@ function tree(dir: string): Tree {
       for (const child of readdirSync(path).sort())
         if (child !== ".git") visit(join(path, child), join(name, child));
     } else if (info.isSymbolicLink()) found[name] = `link ${readlinkSync(path)}`;
+    else if (name.endsWith(".lock.sqlite")) found[name] = `lock database ${mode}`;
     else found[name] = `file ${mode} ${readFileSync(path).toString("latin1")}`;
   };
   visit(dir, ".");

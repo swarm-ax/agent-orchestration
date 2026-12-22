@@ -119,7 +119,7 @@ class TestRetroCheckCli(_OrchCliFixture):
         target.write_text("", encoding="utf-8")
         self.ledger.symlink_to(target)
         self.check("--dispatch", "a")
-        self.assertTrue(Path(str(target) + ".retro.lock").exists())
+        self.assertTrue(Path(str(target) + ".retro.lock.sqlite").exists())
 
 
     def fill_cap(self):
