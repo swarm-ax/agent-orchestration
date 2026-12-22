@@ -14,6 +14,7 @@ void test("claimDay resolves UTC, fixed offsets, and invalid zones without Intl"
   assert.equal(claimDay(ms, "+99:00"), "2026-07-15");
   assert.equal(claimDay(ms, "../etc/passwd"), "2026-07-15");
   assert.equal(claimDay(ms, "/UTC"), "2026-07-15");
+  assert.equal(claimDay(ms, "ABC+9"), "2026-07-15");
   assert.equal(claimDay(ms, "Mars/Phobos"), "2026-07-15");
 });
 

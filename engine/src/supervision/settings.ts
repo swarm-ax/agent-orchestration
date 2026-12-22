@@ -3,6 +3,7 @@
 // (UTC; local or an IANA zone), `board.thread_id_max_chars` (200), `board.state_prefixes`, and
 // `tick.outbox_max_bytes` (1 MiB; an integer of at least 4096, else a note and the default).
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
@@ -109,7 +110,7 @@ export function claimDay(ms: number, zone: string): string {
     const shift = (offset[1] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
     return new Date(ms + shift).toISOString().slice(0, 10);
   }
-  if (!validIanaZone(zone)) return utc;
+  if (!validIanaZone(zone) || !existsSync(`/usr/share/zoneinfo/${zone}`)) return utc;
   const seconds = Math.floor(ms / 1000);
   const args =
     process.platform === "darwin"
