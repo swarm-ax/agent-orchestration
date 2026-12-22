@@ -1,0 +1,6 @@
+{
+  "path": "src/supervision/classify-native.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 45,
+  "request": "#615"
+}
