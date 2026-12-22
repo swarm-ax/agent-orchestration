@@ -20,26 +20,33 @@ const CLASS_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 const simpleClass = (inner: string): boolean =>
   inner !== "" && Array.from(inner).every((char) => CLASS_CHARS.includes(char));
 
-/** POSIX relative form: no `./` or `//`, no `..`, no backslash or NUL; `undefined` when invalid. */
+/** Longer globs are not analysed (the search is quadratic): they are treated as overlapping. */
+const MAX_GLOB_LENGTH = 1024;
+
+/**
+ * The glob as `globMatch` reads it, or `undefined` when it is not a clean repo-relative glob: empty,
+ * absolute, negated, an empty or `.`/`..` segment (`a//b`, `./a`), a backslash or NUL, or too long.
+ * Such a glob is never rewritten (that would change what it matches); callers treat it as
+ * overlapping everything.
+ */
 export function normalizeGlob(glob: string): string | undefined {
-  if (glob === "" || glob.startsWith("/") || glob.startsWith("!")) return undefined;
+  if (glob === "" || glob.length > MAX_GLOB_LENGTH || glob.startsWith("!")) return undefined;
   if (glob.includes("\\") || glob.includes("\0")) return undefined;
-  const parts = glob.split("/");
-  if (parts.includes("..")) return undefined;
-  const kept = parts.filter((part) => part !== "" && part !== ".");
-  if (kept.length === 0) return undefined;
-  return kept.join("/") + (glob.endsWith("/") ? "/" : "");
+  const parts = glob.endsWith("/") ? glob.slice(0, -1).split("/") : glob.split("/");
+  const clean = parts.every((part) => part !== "" && part !== "." && part !== "..");
+  return clean ? glob : undefined;
 }
 
 function segmentItems(segment: string): Item[] | undefined {
+  const chars = Array.from(segment);
   const items: Item[] = [];
-  for (let at = 0; at < segment.length; at++) {
-    const char = segment.charAt(at);
+  for (let at = 0; at < chars.length; at++) {
+    const char = chars[at];
+    const end = char === "[" ? chars.indexOf("]", at + 1) : -1;
     if (char === "*") items.push({ kind: "star" });
     else if (char === "?") items.push({ kind: "chars", chars: undefined });
-    else if (char === "[" && segment.indexOf("]", at + 1) > at + 1) {
-      const end = segment.indexOf("]", at + 1);
-      const inner = segment.slice(at + 1, end);
+    else if (end > at + 1) {
+      const inner = chars.slice(at + 1, end).join("");
       if (!simpleClass(inner)) return undefined;
       items.push({ kind: "chars", chars: inner });
       at = end;
@@ -78,15 +85,18 @@ function reachable<T>(
   moves: (x: T | undefined, y: T | undefined) => readonly Move[] | true,
 ): boolean {
   const seen = new Set<number>();
-  const visit = (i: number, j: number): boolean => {
+  const pending: Move[] = [[0, 0]];
+  for (let top = pending.pop(); top !== undefined; top = pending.pop()) {
+    const [i, j] = top;
     const key = i * (b.length + 1) + j;
-    if (seen.has(key)) return false;
+    if (seen.has(key)) continue;
     seen.add(key);
     if (i === a.length && j === b.length) return true;
     const next = moves(a[i], b[j]);
-    return next === true || next.some(([di, dj]) => visit(i + di, j + dj));
-  };
-  return visit(0, 0);
+    if (next === true) return true;
+    for (const [di, dj] of next) pending.push([i + di, j + dj]);
+  }
+  return false;
 }
 
 /** The steps for a wildcard `x` (star, globstar) against `y`: skip it, or let it eat one of `y`. */

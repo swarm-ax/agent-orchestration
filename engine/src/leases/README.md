@@ -7,8 +7,9 @@ whether two path globs can match the same path.
   Exact for literals, `*`, `?`, `[abc]`, whole-segment `**`, trailing `/` and bare paths, in the same
   dialect as `commands/review/glob.ts` (`_glob_re` in `orch_core.py`). A construct it does not model
   (a `**` inside a segment, a class with ranges or negation) widens to "anything from there on", and
-  an invalid glob (empty, absolute, `..`, `!`, backslash, NUL) overlaps everything, so a bad lease
-  blocks instead of admitting.
+  an invalid glob (empty, absolute, an empty or `.`/`..` segment, `!`, backslash, NUL, or longer than
+  1,024 characters) overlaps everything, so a bad lease blocks instead of admitting. Globs are never
+  rewritten, because `a//b` and `a/b` match different paths. The search is iterative.
 - `staticPrefix` / `prefixesMayOverlap` / `overlapping(glob, others)`: prune a lookup by the leading
   literal directories before the full test.
 

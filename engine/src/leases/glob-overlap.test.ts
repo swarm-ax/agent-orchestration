@@ -136,11 +136,22 @@ await test("overlapping globs are reported overlapping", () => {
 });
 
 await test("an invalid glob overlaps everything (fail closed)", () => {
-  for (const bad of ["", "/abs", "../x", "!neg", "a\\b", "a\0b"]) {
+  for (const bad of [
+    "",
+    "/abs",
+    "../x",
+    "!neg",
+    "a\\b",
+    "a\0b",
+    "./a",
+    "a//b?",
+    "a/./b?",
+    "?".repeat(2000),
+  ]) {
     assert.equal(normalizeGlob(bad), undefined, bad);
     assert.equal(globsMayOverlap(bad, "src/x"), true, bad);
   }
-  assert.equal(normalizeGlob("./a//b/"), "a/b/");
+  assert.equal(normalizeGlob("src/a/"), "src/a/");
 });
 
 await test("the static prefix prunes a lookup without losing an overlap", () => {
@@ -164,4 +175,25 @@ await test("a lookup among 1,000 leases stays cheap", () => {
   const started = performance.now();
   for (let round = 0; round < 20; round++) overlapping("pkg7/src/**/x.ts", leases);
   assert.ok((performance.now() - started) / 20 < 50);
+});
+
+await test("code points, not UTF-16 units, are the unit of `?`", () => {
+  assert.equal(globsMayOverlap("\u{1F600}", "?"), true);
+  assert.equal(globsMayOverlap("\u{1F600}x", "?x"), true);
+  assert.equal(globsMayOverlap("\u{1F600}", "??"), false);
+});
+
+await test("a glob with a segment that globMatch reads literally is not rewritten", () => {
+  assert.equal(globMatch("a//b?", "a//bc"), true);
+  assert.equal(globsMayOverlap("a//b?", "a/*/b?"), true);
+  assert.equal(globsMayOverlap("a/./b?", "a/?/b?"), true);
+});
+
+await test("a long glob neither overflows the stack nor takes long", () => {
+  const long = "?".repeat(20_000);
+  assert.equal(globsMayOverlap(long, long), true);
+  const chain = Array.from({ length: 120 }, () => "*a*a*a*").join("/");
+  const other = Array.from({ length: 120 }, () => "bb").join("/");
+  assert.equal(globsMayOverlap(chain, other), false);
+  assert.equal(globsMayOverlap("?".repeat(1000), "?".repeat(1001)), false);
 });
