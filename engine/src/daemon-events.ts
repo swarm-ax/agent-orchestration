@@ -138,6 +138,7 @@ export class EventBus {
   private readonly anyRepo = emptyKindBuckets();
   private readonly nullRepo = emptyKindBuckets();
   private readonly byRepo = new Map<string, KindBuckets>();
+  private readonly listeners = new Set<(event?: Event) => void>();
   constructor(capacity: number, maxWaiters = defaultMaxWaiters) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 65536)
       throw new Error(
@@ -153,6 +154,19 @@ export class EventBus {
 
   get waiterCount(): number {
     return this.waiters.size;
+  }
+
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+
+  // Push hook for long-lived streams: called on every publish, and once with no event on close.
+  // Listeners take no waiter slot, so AO_EVENT_MAX_WAITERS keeps bounding long polls alone.
+  subscribe(listener: (event?: Event) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
   }
 
   // Exposed for unit tests inspecting bucket hygiene after wake/cancel.
@@ -230,10 +244,12 @@ export class EventBus {
     this.ring[(event.seq - 1) % this.capacity] = event;
     this.notifyBuckets(this.anyRepo, event);
     this.notifyBuckets(event.repo === null ? this.nullRepo : this.byRepo.get(event.repo), event);
+    for (const listener of this.listeners) listener(event);
   }
 
   close(): void {
     for (const waiter of this.waiters) waiter.wake();
+    for (const listener of this.listeners) listener();
   }
 
   async read(
