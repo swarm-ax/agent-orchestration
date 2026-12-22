@@ -47,3 +47,6 @@ export class LandingError extends Error {
     this.recovery = recovery;
   }
 }
+
+/** A Python `TimeoutError`: the wait-checks deadline passed while a port read. */
+export class LandingTimeout extends Error {}
