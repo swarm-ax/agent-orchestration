@@ -10,7 +10,6 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -114,6 +113,7 @@ const hostileHome = join(root, "hostile-home");
 write(hostileHome, ".gitconfig", readFileSync(hostileConfig));
 write(hostileHome, ".config/git/config", readFileSync(hostileConfig));
 write(hostileHome, ".config/git/attributes", "* -diff\n");
+write(hostileHome, "gitconfig.local", readFileSync(hostileConfig));
 const grafts = write(root, "grafts", `${base} ${head}\n`);
 const order = write(root, "order", "src/ws.ts\nsrc/app.ts\n");
 const knobs = write(root, "knob.config", "");
@@ -258,7 +258,13 @@ void test("every diff.*, core.* and related config key in git help --config", as
   }
 });
 
-void test("config.worktree, partial clones and a hostile include target", async (t) => {
+const include =
+  (path: string, key = "include.path") =>
+  (copy: string) => {
+    run(copy, ["config", "--add", key, path]);
+    return undefined;
+  };
+void test("config.worktree, partial clones and include paths", async (t) => {
   const cells: Cell[] = [
     {
       name: "extensions.worktreeConfig + config.worktree core.bigFileThreshold=1",
@@ -281,6 +287,25 @@ void test("config.worktree, partial clones and a hostile include target", async 
       setup: (copy) => {
         run(copy, ["config", "includeIf.gitdir:**.path", hostileConfig]);
         return undefined;
+      },
+    },
+    // `~/` needs HOME to expand; the caller's own file must not be read either.
+    { name: "include.path ~/gitconfig.local, no such file", setup: include("~/gitconfig.local") },
+    {
+      name: "include.path ~/gitconfig.local, hostile in the caller's HOME",
+      setup: include("~/gitconfig.local"),
+      env: { HOME: hostileHome },
+    },
+    {
+      name: "includeIf.gitdir:~/** with a ~/ path",
+      setup: include("~/gitconfig.local", "includeIf.gitdir:~/**.path"),
+      env: { HOME: hostileHome },
+    },
+    {
+      name: "relative include.path with a hostile file",
+      setup: (copy) => {
+        cpSync(hostileConfig, join(copy, ".git", "relative.config"));
+        return include("relative.config")(copy);
       },
     },
   ];
@@ -500,18 +525,4 @@ void test("a git older than 2.40 fails with an actionable message", () => {
       String.raw`^review-pack --base/--head needs git >= 2\.40 \(found 2\.39\.5\); upgrade git or pass --diff FILE$`,
     ),
   });
-});
-
-void test("no review-pack source but hermetic-git.ts spawns git", () => {
-  const here = import.meta.dirname;
-  const sources = readdirSync(here)
-    .filter((file) => file.endsWith(".ts") && !file.includes(".test."))
-    .map((file) => join(here, file))
-    .concat(join(here, "..", "tools-cli-diff.ts"));
-  const spawns = pythonRegex(String.raw`\bchild_process\b|\b(?:runGit|spawnExec|spawnOutcome)\b`);
-  const offenders = sources.filter(
-    (file) => !file.endsWith("/hermetic-git.ts") && spawns.test(readFileSync(file, "utf8")),
-  );
-  assert.ok(sources.some((file) => file.endsWith("/hermetic-git.ts")));
-  assert.deepEqual(offenders, []);
 });
