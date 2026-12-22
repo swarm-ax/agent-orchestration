@@ -1,9 +1,7 @@
 // Cross-PR lineage on the v4 state store: atomic infer + record for a closing PR, and the
 // v2+ r1 Scope Ratchet start for a follow-up PR with another number. Degrades to "no lineage"
 // with a reason under AO_NO_DAEMON=1, AO_ENGINE=python, or without a readable v4 store.
-// Incarnation design and case table: the B3a pull request description (#1481). A closing also
-// settles its PR's pending certifications: it seals those verified at its head with its key and
-// voids the rest (state table: the B3b description; lineage-carry.ts).
+// Incarnation design and case table: the B3a pull request description (#1481).
 import crypto from "node:crypto";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 
@@ -26,22 +24,29 @@ import {
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type Row = Record<string, SQLOutputValue>;
+type State = { readonly head: string; readonly mark: string };
 
 const FULL_OID_RE = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const KEY_RE = pythonRegex("^~[0-9a-f]{32}\\Z");
 const SEQ = "SELECT rowid AS seq, closed_head_sha FROM pr_lineage WHERE repo = ? AND pr_ref = ?";
-/** verified_head_sha suffixes of a pending and a void certification (state table: B3b). */
+/** verified_head_sha marks of a pending and a void certification (state table: B3b). */
 export const PENDING = "?";
 const VOID = "!";
-const SETTLE = `UPDATE certified_blobs SET verified_head_sha = CASE verified_head_sha WHEN ? THEN ?
-    ELSE substr(verified_head_sha, 1, length(verified_head_sha) - 1) || ? END
-  WHERE repo = ? AND pr_ref = ? AND substr(verified_head_sha, -1) = ?`;
+const STATE_RE = pythonRegex("^([0-9a-f]{40}|[0-9a-f]{64})([?!]|~[0-9a-f]{32})\\Z");
+const CERTS = "SELECT rowid, verified_head_sha AS v FROM certified_blobs WHERE repo=? AND pr_ref=?";
+const SETTLE = "UPDATE certified_blobs SET verified_head_sha = ? WHERE rowid = ?";
 const V1_R1 = { depth: 0, version: 1, round: 1, scopeRatchet: false } as const;
 const ADMITTED = "CREATE TEMP TABLE pr_lineage AS SELECT * FROM main.pr_lineage WHERE rowid < ?";
 
 /** True for a full lowercase hex SHA-1 or SHA-256 object id (never an abbreviation). */
 export function isFullOid(value: unknown): value is string {
   return typeof value === "string" && FULL_OID_RE.test(value);
+}
+
+/** The one reading of a verified_head_sha (B3b): head OID and `?`, `!` or `~key`, else legacy. */
+export function stateOf(verified: unknown): State | undefined {
+  const match = typeof verified === "string" ? STATE_RE.exec(verified) : null;
+  return match === null ? undefined : { head: match[1] ?? "", mark: match[2] ?? "" };
 }
 
 /** True for an incarnation key allocated by recordInferredLineage (never a derived id). */
@@ -188,9 +193,8 @@ function allocateKey(db: DatabaseSync): string {
  * transaction, so concurrent writers serialize. Replaying a stored closing (same repo, PR and
  * head) writes nothing and returns the record without `inference`. A root gets a fresh random
  * incarnation key, so a reused number never joins old work; a follow-up adopts its parent's key.
- * The same transaction settles the PR's pending certifications: one verified at this head is
- * sealed with this closing's key (voided under a lineage without an allocated key), and every
- * other one is voided for good. A replay settles nothing.
+ * It also seals the PR's pending certifications verified at this head with its key (void
+ * without an allocated key) and voids the rest for good; a replay settles nothing.
  */
 export function recordInferredLineage(
   store: StateStore,
@@ -213,7 +217,12 @@ export function recordInferredLineage(
     const entry = recordPrLineage(view, { ...input, lineageId, depth, epoch });
     const head = input.closedHeadSha;
     const sealed = head + (isIncarnationKey(lineageId) ? lineageId : VOID);
-    db.prepare(SETTLE).run(head + PENDING, sealed, VOID, input.repo, input.prRef, PENDING);
+    const settle = db.prepare(SETTLE);
+    for (const { rowid, v } of db.prepare(CERTS).all(input.repo, input.prRef)) {
+      const state = stateOf(v);
+      if (state?.mark === PENDING)
+        settle.run(state.head === head ? sealed : state.head + VOID, readCount(rowid, "rowid"));
+    }
     return { entry, inference };
   });
 }

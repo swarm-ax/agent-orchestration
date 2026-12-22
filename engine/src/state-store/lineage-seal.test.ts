@@ -466,19 +466,91 @@ void test("S20 a voided certification stays void when its PR returns to that hea
 });
 
 void test("S21 a closing under a lineage without an allocated key voids its pending rows", (t) => {
+  const hex = "e".repeat(32);
+  const ids = [
+    "lin-raw",
+    `x~${hex}`,
+    `~${hex}x`,
+    `~${hex.slice(1)}`,
+    `~${hex.toUpperCase()}`,
+    "!",
+    "?",
+  ];
+  for (const lineageId of ids) {
+    const store = openTemp(t);
+    const ok = lineageAccess(store, {});
+    recordPrLineage(store, {
+      repo: REPO,
+      prRef: "pr:60",
+      lineageId,
+      depth: 0,
+      closedHeadSha: head(60),
+      prodFiles: A,
+      prodLoc: 100,
+      linkedIssues: [],
+      nowMs: 100,
+    });
+    cert(store, "pr:10", "a/1.ts", head(1));
+    assert.deepEqual([lineageId, keyAt(store, "pr:10", head(1))], [lineageId, lineageId]);
+    assert.deepEqual([lineageId, stored(store, "pr:10", "a/1.ts")], [lineageId, `${head(1)}!`]);
+    // A child of that lineage inherits the id, never a void row (the id may even be `!`).
+    const child = begin(ok, "pr:11");
+    const got = [keyOf(child), carried(ok, "pr:11", child, ["a/1.ts"])];
+    assert.deepEqual([lineageId, ...got], [lineageId, lineageId, []]);
+  }
+});
+
+void test("S22 a closing settles only the exact pending shape; any other value stays verbatim (B3b-04)", (t) => {
   const store = openTemp(t);
-  recordPrLineage(store, {
-    repo: REPO,
-    prRef: "pr:60",
-    lineageId: "lin-raw",
-    depth: 0,
-    closedHeadSha: head(60),
-    prodFiles: A,
-    prodLoc: 100,
-    linkedIssues: [],
-    nowMs: 100,
-  });
+  const ok = lineageAccess(store, {});
+  const fakeKey = `~${"e".repeat(32)}`;
+  const kept = [
+    "legacy?",
+    "x?",
+    "?",
+    `${"A".repeat(40)}?`,
+    `${head(1).toUpperCase().replace("1", "F")}?`,
+    `${head(1).slice(1)}?`,
+    `${head(1)}0?`,
+    `${"b".repeat(65)}?`,
+    `${head(1)}?${fakeKey}?`,
+    `${head(1)}??`,
+    `${head(1)}!?`,
+    `${head(1)}${fakeKey}?`,
+  ];
+  const paths = kept.map((_value, index) => `k/${String(index)}.ts`);
+  kept.forEach((value, index) => craft(store, "pr:10", paths[index] ?? "", value));
   cert(store, "pr:10", "a/1.ts", head(1));
-  assert.equal(keyAt(store, "pr:10", head(1)), "lin-raw");
-  assert.equal(stored(store, "pr:10", "a/1.ts"), `${head(1)}!`);
+  cert(store, "pr:10", "a/2.ts", "c".repeat(64));
+  const verbatim = (): void => {
+    assert.deepEqual(
+      paths.map((path) => stored(store, "pr:10", path)),
+      kept,
+    );
+    const found = paths.map(
+      (path) =>
+        findCertifiedBlob(store, {
+          repo: REPO,
+          prRef: "pr:10",
+          path,
+          blobSha: BLOB,
+          depsFingerprint: FP,
+        })?.verifiedHeadSha,
+    );
+    assert.deepEqual(found, kept);
+  };
+  // Before its first closing the PR reuses only its exact pending rows.
+  assert.deepEqual(carried(ok, "pr:10", begin(ok, "pr:10"), [...paths, "a/1.ts"]), ["a/1.ts"]);
+  const k1 = keyAt(store, "pr:10", head(1));
+  verbatim();
+  assert.deepEqual(
+    [stored(store, "pr:10", "a/1.ts"), stored(store, "pr:10", "a/2.ts")],
+    [head(1) + k1, `${"c".repeat(64)}!`],
+  );
+  const child = begin(ok, "pr:11");
+  assert.deepEqual(carried(ok, "pr:11", child, [...paths, "a/1.ts", "a/2.ts"]), ["a/1.ts"]);
+  verbatim();
+  keyAt(store, "pr:10", head(2));
+  verbatim();
+  assert.equal(stored(store, "pr:10", "a/1.ts"), head(1) + k1);
 });
