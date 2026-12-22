@@ -9,6 +9,7 @@ import type { Env } from "./turn-files.ts";
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 const MAX_BYTES = 1 << 20;
 const MAX_LINES = 5000;
+const PARTIAL = "the ledger ends in a partial row";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const SKILL = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
@@ -116,12 +117,13 @@ function isRecorded(line: string, key: string): boolean {
 
 /**
  * What Python's `append_usage` looks at before it decides: is this `run_key` already a usage row?
- * Only a plain, small, newline-terminated UTF-8 ledger is read the way Python reads it.
+ * Only a plain, small, newline-terminated UTF-8 ledger is read the way Python reads it; `undefined`
+ * is a ledger that ends in a partial row.
  */
-function scan(path: string, key: string): { found: boolean; fresh: boolean } {
+function scan(path: string, key: string): { found: boolean; fresh: boolean } | undefined {
   const bytes = readPlain(path);
   if (bytes === undefined || bytes.length === 0) return { found: false, fresh: true };
-  if (bytes[bytes.length - 1] !== 0x0a) return deferNow("the ledger ends in a partial row");
+  if (bytes[bytes.length - 1] !== 0x0a) return undefined;
   let text = "";
   try {
     text = utf8.decode(bytes);
@@ -134,7 +136,7 @@ function scan(path: string, key: string): { found: boolean; fresh: boolean } {
 }
 
 /** The ledger path Python's store uses (`realpath`), when the directory holds no other layout. */
-function resolveLedger(ledger: string): string {
+function resolveLedger(ledger: string): { real: string; locked: boolean } {
   const name = basename(ledger);
   if (name === "" || name === "." || name === "..") return deferNow("ledger name needs Python");
   let folder = "";
@@ -145,11 +147,15 @@ function resolveLedger(ledger: string): string {
   } catch {
     return deferNow("the ledger directory is missing or unreadable");
   }
-  // `.lock` is the lock file of earlier releases; the journal exists while a first writer makes the lock.
-  const own = [".lock", LEDGER_LOCK, `${LEDGER_LOCK}-journal`].map((suffix) => name + suffix);
+  // Python also takes the usage stream's lock on a single ledger, when its optimistic attempts run
+  // out, so that lock says nothing about the layout. `.lock` is the lock file of earlier releases;
+  // a journal exists while a first writer makes the lock.
+  const own = [name, `${name}.usage.jsonl`].flatMap((stream) =>
+    [".lock", LEDGER_LOCK, `${LEDGER_LOCK}-journal`].map((suffix) => stream + suffix),
+  );
   if (names.some((entry) => entry.startsWith(`${name}.`) && !own.includes(entry)))
     return deferNow("split, ordered or rotated ledger");
-  return join(folder, name);
+  return { real: join(folder, name), locked: names.includes(name + LEDGER_LOCK) };
 }
 
 function writeAll(fd: number, text: string): void {
@@ -194,14 +200,16 @@ export function appendUsage(
   key: string,
   makeLine: (host: string) => string,
 ): boolean {
-  const real = resolveLedger(ledger);
+  const { real } = resolveLedger(ledger);
   const host = hostId(env);
   const line = makeLine(host);
-  scan(real, key);
+  // A writer makes the lock before it appends, so a partial row beside a lock may be one in progress.
+  if (scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
   const writable = openPlain(real, O_WRONLY | O_APPEND);
   if (writable !== undefined) closeQuietly(writable);
   return withLedgerLock(real, () => {
-    const seen = scan(real, key);
+    resolveLedger(real); // the layout may have changed while this writer waited
+    const seen = scan(real, key) ?? deferNow(PARTIAL);
     if (seen.found) return false;
     appendRow(real, line, seen.fresh);
     return true;

@@ -63,6 +63,7 @@ blocks them any more: every lock they share with Python is a SQLite file (`#618`
 writers and `usage` take `<ledger>.write.lock.sqlite`. scriptc 0.5.2 reports no errors on
 `slice-c.ts`, but `scriptc coverage --fail-on divergences` still fails on two key-order warnings
 (SC6014) in the dispatcher wiring, at `slice-router/slice-a.ts:72` and `slice-router/slice-c.ts:92`.
+It also prints a performance warning (SC6101) for untyped values at `supervision/snapshot.ts:55`.
 `slice-c-native.ts` does not carry these commands yet.
 
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on

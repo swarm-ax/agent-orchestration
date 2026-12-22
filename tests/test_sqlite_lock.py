@@ -97,8 +97,10 @@ class SqliteLock(unittest.TestCase):
     def test_an_unsafe_journal_is_neither_lent_nor_left_open(self):
         with ledger._sqlite_lock(self.path):
             held = []  # SQLite opens its own journal descriptor on the first attempt
-            for _ in range(3):
-                with patch.object(ledger.stat, "S_ISREG", return_value=False):
+            for fault in (patch.object(ledger.stat, "S_ISREG", return_value=False),
+                          patch.object(ledger.os, "fstat", side_effect=PermissionError),
+                          patch.object(ledger.stat, "S_ISREG", return_value=False)):
+                with fault:
                     self.assertRaises(PermissionError, ledger._shared_lock_fd, self.path)
                 held.append(len(os.listdir("/dev/fd")))
             self.assertEqual(len(set(held)), 1)

@@ -204,9 +204,12 @@ def _shared_lock_fd(path):
         except sqlite3.Error as exc:
             raise OSError(errno.EIO, "lock database is unusable", path) from exc
         fd = os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise PermissionError(errno.EPERM, "unsafe lock journal", path + "-journal")
+        except BaseException:
             os.close(fd)
-            raise PermissionError(errno.EPERM, "unsafe lock journal", path + "-journal")
+            raise
         lent.append(fd)
     return lent[0]
 
