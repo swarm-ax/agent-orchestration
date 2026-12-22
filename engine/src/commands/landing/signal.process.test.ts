@@ -117,10 +117,20 @@ OPS = {
     "same": pre._same_forge_range,
 }
 
+def decode(value):
+    """{"$json": text} is what json.loads reads from text, so no number is rounded on the way in."""
+    if isinstance(value, list):
+        return [decode(entry) for entry in value]
+    if isinstance(value, dict):
+        if list(value) == ["$json"]:
+            return json.loads(value["$json"])
+        return {key: decode(entry) for key, entry in value.items()}
+    return value
+
 def run(op):
     try:
         with contextlib.redirect_stdout(io.StringIO()):
-            return ["ok", OPS[op[0]](*op[1:])]
+            return ["ok", OPS[op[0]](*decode(op[1:]))]
     except Exception as exc:
         return ["crash", type(exc).__name__]
 
@@ -217,10 +227,21 @@ const LOCAL: Record<string, (...args: unknown[]) => unknown> = {
   same: (left, right) => sameForgeRange(left as ForgeRange, right as ForgeRange),
 };
 
+/** `{"$json": text}` is what `JSON.parse` reads from text, as the oracle's `decode` does with `json.loads`. */
+function decode(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(decode);
+  if (typeof value !== "object" || value === null) return value;
+  const entries = Object.entries(value);
+  const [first] = entries;
+  if (entries.length === 1 && first?.[0] === "$json") return JSON.parse(String(first[1]));
+  return Object.fromEntries(entries.map(([key, entry]) => [key, decode(entry)]));
+}
+
 /** The local answer for one op, given the oracle's namespace for signal ops. */
-function local(op: Op, want: unknown): unknown {
+function local(encoded: Op, want: unknown): unknown {
   try {
     if (Array.isArray(want) && want[0] === "crash") return ["crash"];
+    const op = decode(encoded) as Op;
     if (op[0] === "signal") {
       const answer = (want as unknown[])[1] as unknown[];
       if (answer[0] !== "ns") return ["ok", answer];
@@ -382,22 +403,42 @@ type SignalCase = {
   attestation?: unknown;
 };
 
+const STATUS: SignalCase = {
+  options: {
+    attestation: "att.json",
+    source: ["--forge-state", "state.json"],
+    target: STATE.target,
+  },
+  parsed: { "Review-signal": TEMPLATE },
+  itemId: "12",
+  read: ["state", STATE],
+  attestation: ATTESTED,
+};
+const ADAPTER = { ...STATUS.options, source: ["--adapter", "./adapter"] };
+const LABEL = { ...STATUS, parsed: { "Review-signal": "label:approved" }, options: ADAPTER };
+const LABEL_ATTESTED = { ...ATTESTED, signal: "label:approved" };
+/** Nested fields the adapter must receive intact. */
+const STATUSES = [{ context: "ci", state: "success", checks: [{ name: "a", conclusion: null }] }];
+
+const caseOp = (c: SignalCase): Op => [
+  "signal",
+  argv(c.options ?? {}),
+  c.assets ?? {},
+  c.parsed ?? {},
+  typeof c.itemId === "string"
+    ? { item: { repo: STATE.repo, itemId: c.itemId }, state: c.state ?? STATE }
+    : null,
+  c.read ?? null,
+  {
+    ...FILES,
+    "att.json": (c.attestation ?? {}) as Json,
+    [`${HOME}/att.json`]: (c.attestation ?? {}) as Json,
+  },
+];
+
 /** L2's passing status and label cases, and one flip per condition. */
 function signalBoundaries(): Op[] {
-  const status: SignalCase = {
-    options: {
-      attestation: "att.json",
-      source: ["--forge-state", "state.json"],
-      target: STATE.target,
-    },
-    parsed: { "Review-signal": TEMPLATE },
-    itemId: "12",
-    read: ["state", STATE],
-    attestation: ATTESTED,
-  };
-  const adapter = { ...status.options, source: ["--adapter", "./adapter"] };
-  const label = { ...status, parsed: { "Review-signal": "label:approved" }, options: adapter };
-  const labelAttested = { ...ATTESTED, signal: "label:approved" };
+  const [status, adapter, label, labelAttested] = [STATUS, ADAPTER, LABEL, LABEL_ATTESTED];
   const cases: SignalCase[] = [
     status,
     ...[
@@ -415,6 +456,7 @@ function signalBoundaries(): Op[] {
       { parsed: {}, assets: { preferences: { review: { signal: null } } } },
     ].map((flip) => ({ ...status, ...flip })),
     { ...label, attestation: labelAttested },
+    { ...label, attestation: { ...labelAttested, statuses: STATUSES } },
     { ...label, attestation: ATTESTED },
     { ...label, attestation: labelAttested, read: ["error", "adapter read failed"] },
     { ...label, attestation: labelAttested, read: ["state", { ...STATE, draft: true }] },
@@ -439,21 +481,7 @@ function signalBoundaries(): Op[] {
     },
     { ...status, options: { ...status.options, attestation: "~/att.json" } },
   ];
-  return cases.map((c): Op => [
-    "signal",
-    argv(c.options ?? {}),
-    c.assets ?? {},
-    c.parsed ?? {},
-    typeof c.itemId === "string"
-      ? { item: { repo: STATE.repo, itemId: c.itemId }, state: c.state ?? STATE }
-      : null,
-    c.read ?? null,
-    {
-      ...FILES,
-      "att.json": (c.attestation ?? {}) as Json,
-      [`${HOME}/att.json`]: (c.attestation ?? {}) as Json,
-    },
-  ]);
+  return cases.map(caseOp);
 }
 
 const signalText = fc.oneof(
@@ -575,6 +603,7 @@ void test("the live review signal matches the Python oracle on a fresh corpus", 
     '["signal",["label:approved",{',
     '["signal",["status:review/cross-family/12",{',
     '[["read","github.com/o/r#12",{"signal":"label:approved",',
+    `"target":"github.com/o/r#12","statuses":${JSON.stringify(STATUSES)}}]]`,
   ])
     assert.ok(oracle.includes(marker), marker);
   // A `~/` attestation is read from HOME on both sides: the status case passes with it.
@@ -591,4 +620,51 @@ void test("the live review signal matches the Python oracle on a fresh corpus", 
     "hold landing; forge range changed while verifying",
   ])
     assert.ok(oracle.includes(JSON.stringify(text).slice(1, -1)), text);
+});
+
+/** `{"$json": text}`: each side parses `text` itself, so Python sees the integers JSON.parse rounds. */
+const raw = (text: string): JsonObject => ({ $json: text });
+const rangeText = (draft: string) => raw(`${JSON.stringify(STATE).slice(0, -1)},"draft":${draft}}`);
+const attestedText = (extra: string) =>
+  raw(`${JSON.stringify(LABEL_ATTESTED).slice(0, -1)},${extra}}`);
+const [BIG, BIGGER] = ["9007199254740992", "9007199254740993"];
+
+void test("numbers JSON.parse rounds and deep nesting defer, from texts both sides parse", () => {
+  const nested = (depth: number) => "[".repeat(depth) + "0" + "]".repeat(depth);
+  const forged: Read = ["state", rangeText(BIGGER) as ForgeRange];
+  // Each op with the Python answers it may get; TypeScript must defer on every one.
+  const cases: (readonly [Op, readonly string[]])[] = [
+    [["same", rangeText(BIG), rangeText(BIGGER)], ['["ok",false]']],
+    [["same", rangeText(BIGGER), rangeText(BIGGER)], ['["ok",true]']],
+    [["same", rangeText(`[{"a":${BIGGER}}]`), rangeText(`[{"a":${BIG}}]`)], ['["ok",false]']],
+    [["same", rangeText("1e400"), rangeText("1e400")], ['["ok",true]']],
+    // Python's own bound depends on its version: it answers or raises RecursionError.
+    [
+      ["same", rangeText(nested(5000)), rangeText(nested(5000))],
+      ['["ok",true]', '["crash",'],
+    ],
+    [
+      caseOp({ ...LABEL, attestation: LABEL_ATTESTED, state: rangeText(BIG), read: forged }),
+      ["hold landing; forge range changed while verifying"],
+    ],
+    [caseOp({ ...LABEL, attestation: attestedText(`"n":${BIGGER}`) }), ['["signal",["label:']],
+    [
+      caseOp({ ...LABEL, attestation: attestedText(`"statuses":[{"id":${BIGGER}}]`) }),
+      ['["signal",["label:'],
+    ],
+  ];
+  const safe: Op = ["same", rangeText("9007199254740991"), rangeText("9007199254740991")];
+  const expected = python([...cases.map(([op]) => op), safe]);
+  for (const [index, [op, answers]] of cases.entries()) {
+    const want = canon(expected[index]);
+    assert.ok(
+      answers.some((answer) => want.includes(answer)),
+      `${answers.join("|")}: ${want}`,
+    );
+    // A crash in Python still has to defer here, not crash or answer.
+    const actual = local(op, op[0] === "same" ? ["ok"] : expected[index]);
+    assert.deepEqual(actual, ["defer"], JSON.stringify(op).slice(0, 160));
+  }
+  assert.equal(canon(local(safe, ["ok"])), canon(expected[cases.length]));
+  assert.equal(canon(expected[cases.length]), '["ok",true]');
 });

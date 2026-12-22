@@ -11,7 +11,14 @@ import {
   readReviewAttestation,
   sameForgeRange,
 } from "./entry.ts";
-import type { ForgeRange, JsonObject, LandArgs, LandingAdapter, SignalInput } from "./entry.ts";
+import type {
+  ForgeRange,
+  Json,
+  JsonObject,
+  LandArgs,
+  LandingAdapter,
+  SignalInput,
+} from "./entry.ts";
 
 const SHA = "a".repeat(40);
 const base: LandArgs = { ref: "PR-1", risk: "low", repo: "/work", _repo_spelling: "." };
@@ -127,7 +134,8 @@ void test("L2.1-L2.8 verify the live review signal", () => {
 void test("L2.6 reads the attested range for --target with the whole attestation, once", () => {
   const label = { "Review-signal": "label:approved" };
   const a = { ...base, attestation: "att.json", adapter: "./adapter", target: "github.com/o/r#12" };
-  const attestation = { signal: "label:approved", head: SHA };
+  const statuses = [{ context: "ci", state: "success", checks: [{ name: "a", conclusion: null }] }];
+  const attestation = { signal: "label:approved", head: SHA, statuses };
   const calls: unknown[] = [];
   const input = signalInput({ policy: label, a, readJson: () => attestation }, STATE, calls);
   assert.deepEqual(outcome(input), ["label:approved", attestation]);
@@ -179,5 +187,56 @@ void test("_same_forge_range compares like Python: True == 1, False == 0, dicts 
   const issues = with_({ linked_issues: ["github.com/o/r#1", "github.com/o/r#2"] });
   assert.ok(
     !sameForgeRange(issues, with_({ linked_issues: ["github.com/o/r#2", "github.com/o/r#1"] })),
+  );
+});
+
+const nested = (depth: number) => "[".repeat(depth) + "0" + "]".repeat(depth);
+const nestedObject = (depth: number) => '{"a":'.repeat(depth) + "0" + "}".repeat(depth);
+
+void test("_same_forge_range defers on numbers JSON.parse may round and on nesting past its bound", () => {
+  const draft = (text: string) => ({ ...STATE, draft: JSON.parse(text) as Json }) as ForgeRange;
+  // Python's json.loads keeps every integer; JSON.parse rounds 2**53 + 1 to 2**53.
+  for (const [left, right] of [
+    ["9007199254740992", "9007199254740993"],
+    ["9007199254740993", "9007199254740993"],
+    ["-9007199254740993", "-9007199254740992"],
+    ['[{"a":9007199254740993}]', '[{"a":9007199254740992}]'],
+    ['[1,{"a":9007199254740993}]', '[1,{"a":9007199254740993}]'],
+    ["1e400", "1e400"],
+    [nested(101), nested(101)],
+    [nestedObject(101), nestedObject(101)],
+    [nested(5000), nested(5000)],
+  ] as const)
+    assert.throws(() => sameForgeRange(draft(left), draft(right)), Defer, `${left} ${right}`);
+  assert.throws(() => sameForgeRange(draft("0"), { ...STATE, draft: Number.NaN }), Defer);
+  assert.throws(() => sameForgeRange({ ...STATE, draft: Number.NaN }, draft("0")), Defer);
+  assert.ok(sameForgeRange(draft("9007199254740991"), draft("9007199254740991")));
+  assert.ok(!sameForgeRange(draft("9007199254740991"), draft("-9007199254740991")));
+  assert.ok(sameForgeRange(draft(nested(100)), draft(nested(100))));
+  assert.ok(sameForgeRange(draft(nestedObject(100)), draft(nestedObject(100))));
+});
+
+void test("an attestation with a number JSON.parse may round, or nested past the bound, defers unread", () => {
+  const label = { "Review-signal": "label:approved" };
+  const a = { ...base, attestation: "att.json", adapter: "./adapter", target: "github.com/o/r#12" };
+  for (const text of [
+    '{"signal":"label:approved","n":9007199254740993}',
+    '{"signal":"label:approved","statuses":[{"id":9007199254740993}]}',
+    '{"signal":"label:approved","n":1e400}',
+    `{"signal":"label:approved","n":${nested(101)}}`,
+  ]) {
+    const calls: unknown[] = [];
+    const input = signalInput(
+      { policy: label, a, readJson: () => JSON.parse(text) as unknown },
+      STATE,
+      calls,
+    );
+    assert.throws(() => liveSignal(input), Defer, text);
+    assert.deepEqual(calls, [], text);
+  }
+  const deep = JSON.parse(`{"signal":"label:approved","n":${nested(99)}}`) as JsonObject;
+  assert.deepEqual(
+    readReviewAttestation(a, () => deep),
+    deep,
   );
 });
