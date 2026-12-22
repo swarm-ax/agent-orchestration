@@ -283,3 +283,80 @@ void test("a search from past either end never counts negative work", () => {
     assert.ok(work(() => [list.indexOf(-1), search()]).units >= base, String(search));
   }
 });
+
+/** A proxy over `target` that counts every trap it runs. */
+function watched(target: object): { readonly proxy: object; readonly traps: () => number } {
+  let traps = 0;
+  const count = <T>(value: T): T => {
+    traps++;
+    return value;
+  };
+  const proxy = new Proxy(target, {
+    get: (inner, key, receiver) => count(Reflect.get(inner, key, receiver) as unknown),
+    has: (inner, key) => count(Reflect.has(inner, key)),
+    ownKeys: (inner) => count(Reflect.ownKeys(inner)),
+    getOwnPropertyDescriptor: (inner, key) => count(Reflect.getOwnPropertyDescriptor(inner, key)),
+  });
+  return { proxy, traps: () => traps };
+}
+
+void test("a counted call runs the traps of what it reads once, as an uncounted call does", () => {
+  // r3e F12: working out a charge must not run the receiver's code again.
+  const calls: readonly (readonly [name: string, call: (proxy: object) => unknown])[] = [
+    ["Object.keys", (proxy) => Object.keys(proxy)],
+    ["Object.entries", (proxy) => Object.entries(proxy)],
+    ["includes", (proxy) => Array.prototype.includes.call(proxy, -1)],
+    ["indexOf", (proxy) => Array.prototype.indexOf.call(proxy, -1)],
+    ["lastIndexOf", (proxy) => Array.prototype.lastIndexOf.call(proxy, -1)],
+    ["join", (proxy) => Array.prototype.join.call(proxy, ",")],
+    ["map", (proxy) => Array.prototype.map.call(proxy, (item: unknown) => item)],
+    ["some", (proxy) => Array.prototype.some.call(proxy, (item: unknown) => item === -1)],
+  ];
+  for (const [name, call] of calls) {
+    const [outside, inside] = [watched(items(8)), watched(items(8))];
+    call(outside.proxy);
+    work(() => call(inside.proxy));
+    assert.equal(inside.traps(), outside.traps(), name);
+  }
+  // The r3e reviewer's case: a key list that fails the second time it is read.
+  let listed = 0;
+  const once = new Proxy(
+    { a: 1 },
+    {
+      ownKeys(inner) {
+        listed++;
+        if (listed > 1) throw new Error("listed twice");
+        return Reflect.ownKeys(inner);
+      },
+    },
+  );
+  assert.doesNotThrow(() => work(() => Object.keys(once)));
+});
+
+void test("a call over a bounded range is charged the range it visits", () => {
+  // r3e F14: each of these visits a few items of a long array or string.
+  const m = 1 << 16;
+  const list = items(m);
+  const nan = [Number.NaN, ...list];
+  const text = "a".repeat(m);
+  const csv = "a,".repeat(m);
+  for (const [name, call] of [
+    ["a splice of one item", () => list.splice(m / 2, 1, 0)],
+    ["a lastIndexOf from the start", () => list.lastIndexOf(-1, 0)],
+    ["an includes of NaN at the start", () => nan.includes(Number.NaN)],
+    ["a split with a limit of one", () => csv.split(",", 1)],
+    ["a replace of the first character", () => text.replace("a", "b")],
+    ["a slice of a long string", () => text.slice(1)],
+  ] as const) {
+    const { units } = work(call);
+    assert.ok(units <= 16, `${name}: ${units} units`);
+  }
+});
+
+void test("work refuses to nest", () => {
+  // r3e F15: an inner call would reset the outer count.
+  assert.throws(
+    () => work(() => work(() => undefined)),
+    (error: unknown) => error instanceof Error && error.message.includes("nest"),
+  );
+});
