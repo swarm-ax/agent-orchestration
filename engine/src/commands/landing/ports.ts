@@ -150,3 +150,22 @@ export interface PreflightFacts {
   /** `_load_repo_policy(repo_dir, check_fs=False, decode_errors="strict", base_tip=tip)["parsed"]`. */
   identityPolicy(tip: string | null): JsonObject;
 }
+
+/** `gate.defer_reminder(producer, prefix)`: the gate driver prints what `produce` returns once it decides. */
+export type Reminder = {
+  readonly prefix: string;
+  readonly produce: () => string | readonly string[] | null;
+};
+
+/** `_merged_result_check` (B6 runs it); it prints its own `merged-result:` and warning lines. */
+export interface MergedResultCheck {
+  /** Whether the configured check passed on the merged tree of `tip` and `head`. */
+  run(input: {
+    readonly root: string;
+    readonly tip: string;
+    readonly head: string;
+    readonly command: readonly string[];
+    readonly env: readonly string[];
+    readonly deadline: number | null;
+  }): boolean;
+}
