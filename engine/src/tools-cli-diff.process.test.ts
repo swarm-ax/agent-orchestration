@@ -65,3 +65,12 @@ void test("every diff --git header shape names the paths Git's -z name-status do
   assert.equal(expected.length, 6);
   assert.deepEqual(sorted(parsed), sorted(expected));
 });
+
+void test("a header with two different names and nothing after it keeps the name after b/", () => {
+  // Only a hand-written --diff patch has one; the halves never match, so no split is invented.
+  const patch = "diff --git a/old.bin b/new.bin\nBinary files a/old.bin and b/new.bin differ\n";
+  assert.deepEqual(
+    parseUnifiedDiff(patch).map(({ path }) => path),
+    ["new.bin"],
+  );
+});
