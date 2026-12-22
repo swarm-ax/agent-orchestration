@@ -151,9 +151,32 @@ export const runId = fc.oneof(
     ),
   },
 );
+// Keys an object inherits, or orders apart, in JavaScript; Python reads each as an ordinary key.
+export const ODD_KEYS = [
+  "__proto__",
+  "constructor",
+  "toString",
+  "hasOwnProperty",
+  "valueOf",
+  "0",
+  "1",
+  "length",
+];
+/** `{ [key]: value }` as an own key, `__proto__` included (JSON.parse never sets a prototype). */
+export const own = (key: string, value: unknown): Row =>
+  JSON.parse(`{${JSON.stringify(key)}:${JSON.stringify(value)}}`) as Row;
+export const odd = rarely(
+  fc.tuple(fc.constantFrom(...ODD_KEYS), fc.constantFrom<unknown>("a", 1, null, ["r1"], {})),
+);
+const withOdd = (row: Row, extra: [string, unknown] | undefined): Row =>
+  extra === undefined ? row : { ...row, ...own(...extra) };
 export const classes = fc.constantFrom(
   null,
   {},
+  own("constructor", 1),
+  { ...own("__proto__", 1), "follow-up": 1 },
+  { "0": 1, "follow-up": 1 },
+  { toString: 1, security: 1 },
   { "follow-up": 1 },
   { "accepted-risk": 2 },
   { security: 1 },
@@ -177,7 +200,11 @@ const evidence = fc.record(
     result: fc.constantFrom("clean", "findings", "findings", "regression", "design-gap", ""),
     finding_classes: classes,
     unexecuted: fc.constantFrom([], ["check a"]),
-    items: fc.constantFrom([], [{ finding_id: "F1", original_class: "other" }]),
+    items: fc.constantFrom(
+      [],
+      [{ finding_id: "F1", original_class: "other" }],
+      [{ finding_id: "F1", original_class: "constructor" }],
+    ),
     risk: fc.constantFrom("high", "low"),
     charge: fc.constantFrom(1, true, 0, false),
   },
@@ -194,18 +221,24 @@ export const rowArb = fc
     optional(fc.constantFrom(true, 1, false)),
     fc.constantFrom(...Array.from({ length: 12 }, () => undefined), "land"),
     optional(fc.constantFrom(A, "")),
+    odd,
   )
-  .map(([fields, run, name, repo, resolves, exact, decided, checkout]) => ({
-    event: "review-round",
-    run_id: run,
-    ref: name,
-    repo,
-    ...fields,
-    resolves,
-    exact_run: exact,
-    cap_decision: decided,
-    checkout_head: checkout,
-  }));
+  .map(([fields, run, name, repo, resolves, exact, decided, checkout, extra]) =>
+    withOdd(
+      {
+        event: "review-round",
+        run_id: run,
+        ref: name,
+        repo,
+        ...fields,
+        resolves,
+        exact_run: exact,
+        cap_decision: decided,
+        checkout_head: checkout,
+      },
+      extra,
+    ),
+  );
 export const recordArb = fc
   .tuple(
     evidence,
@@ -213,16 +246,22 @@ export const recordArb = fc
     ref,
     optional(fc.subarray(["r1", "r2", "r%31", "bad id", "r3"], { minLength: 1 })),
     fc.constantFrom(...Array.from({ length: 16 }, () => undefined), false, 0, true),
+    odd,
   )
-  .map(([fields, run, name, resolves, candidate]) => ({
-    event: "review-round",
-    run_id: run,
-    repo: "x",
-    ref: name,
-    ...fields,
-    resolves,
-    _candidate: candidate,
-  }));
+  .map(([fields, run, name, resolves, candidate, extra]) =>
+    withOdd(
+      {
+        event: "review-round",
+        run_id: run,
+        repo: "x",
+        ref: name,
+        ...fields,
+        resolves,
+        _candidate: candidate,
+      },
+      extra,
+    ),
+  );
 // A row of the same turn: unchanged, with a field dropped, nulled or changed, or a legacy spelling.
 export const variant = (record: Row): fc.Arbitrary<Row> =>
   fc

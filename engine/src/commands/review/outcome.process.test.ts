@@ -184,7 +184,24 @@ const runId = fc.oneof(
     .tuple(fc.string({ unit: runChar, maxLength: 6 }), fc.constantFrom(...separators))
     .map(([text, separator]) => text + separator + text),
 );
-const classKey = fc.constantFrom(...REVIEW_FINDING_CLASSES, "bogus", "", "\u{1f600}", "\uffff");
+// Keys an object inherits, or orders apart, in JavaScript; Python reads each as an ordinary key.
+const ODD_KEYS = [
+  "__proto__",
+  "constructor",
+  "toString",
+  "hasOwnProperty",
+  "valueOf",
+  "0",
+  "length",
+];
+const classKey = fc.constantFrom(
+  ...REVIEW_FINDING_CLASSES,
+  ...ODD_KEYS,
+  "bogus",
+  "",
+  "\u{1f600}",
+  "\uffff",
+);
 const count = fc.constantFrom(1, 1, 2, 0, -1, 2 ** 31 - 1, 2 ** 31, true, 1.5, "1", null);
 const classes = fc.oneof(
   fc.dictionary(fc.constantFrom(...REVIEW_FINDING_CLASSES), fc.integer({ min: 1, max: 3 }), {
@@ -240,7 +257,13 @@ const rowArb = classes.chain((counts) => {
         fc.array(
           fc.record({
             finding_id: fc.constantFrom("F0", "F1", "F9"),
-            adjudicated_class: fc.constantFrom("accepted-risk", "follow-up", "security", ""),
+            adjudicated_class: fc.constantFrom(
+              "accepted-risk",
+              "follow-up",
+              "security",
+              "",
+              ...ODD_KEYS,
+            ),
           }),
           { maxLength: 2 },
         ),
@@ -352,6 +375,13 @@ function boundaries(): Op[] {
   for (const other of [true, false, 1.5, "1", null])
     for (const extra of [{ delta_from: sha("e") }, { items: contrived }])
       ops.push(["projected", { finding_classes: { other, "follow-up": true }, ...extra }, {}]);
+  // An adjudicated class JavaScript keeps apart from the rest: a new numeric-like or inherited key.
+  for (const key of ODD_KEYS) {
+    const items = [{ finding_id: "F0", original_class: "security" }];
+    const adjudicated = [{ finding_id: "F0", adjudicated_class: key }];
+    const row = { finding_classes: { security: 2 }, items, _adjudications: adjudicated };
+    ops.push(["projected", row, {}]);
+  }
   return ops;
 }
 
@@ -453,6 +483,7 @@ void test("the round rules take linear work in rows, items and --resolves values
       "a run ID of n characters",
       (n) => {
         const run = "%".repeat(n);
+        assert.equal(runKey(run), undefined, `a run ID of ${n} characters`);
         return () => runKey(run);
       },
       32 * 2 ** 20,
@@ -473,6 +504,12 @@ void test("the round rules take linear work in rows, items and --resolves values
         const many = counted(rows(n));
         const runs = counted(Array.from({ length: n / 10 }, (_, index) => `t${index}`));
         const source = { ...many[0], run_id: "s1", result: "clean", finding_classes: {} };
+        const check = checkResolutions(source, n + 1, options, runs, many, retry);
+        const found = check.kind === "resolutions" ? check.resolutions : [];
+        assert.deepEqual(
+          found.map(([, prior]) => prior.run_id),
+          Array.from({ length: n / 10 }, (_, index) => `t${index}`),
+        );
         return () => checkResolutions(source, n + 1, options, runs, many, retry);
       },
       50_000,

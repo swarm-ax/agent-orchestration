@@ -44,6 +44,16 @@ function stubborn(m: number): void {
       // Go on, as code with a broad catch would.
     }
 }
+/** A hand search, for every 10th key, of a copy of a map's keys: n^2 through a derived copy. */
+function copied(m: number): void {
+  const targets = new Map(items(m).map((item) => [item, item]));
+  const ids = Array.from(targets.keys());
+  for (let at = 0; at < m; at += 10) {
+    let j = 0;
+    while (j < ids.length && ids[j] !== at) j++;
+    targets.get(ids[j]);
+  }
+}
 /** Linear work plus a search up to the item on every k-th item: n^2/(2k) next to linear work. */
 const strided = (k: number) => (m: number) => {
   const list = items(m);
@@ -68,6 +78,7 @@ void test("the tripwire fails n^1.5, n^2 and a search on every 16th or 48th item
     shape("n^2 on every 48th item", strided(48)),
     shape("n^2 + a fixed search of a million items", quadratic, true),
     shape("n^2 that catches every error", stubborn),
+    shape("n^2 over a copy of the map keys", copied),
     shape("a loop the counters cannot see", (m) => new Uint8Array(m).forEach(() => undefined)),
   ])
     assert.throws(() => assertLinear([failing]), { name: "AssertionError" }, failing[0]);
@@ -88,5 +99,30 @@ void test("a call over its budget stops, even through code that catches every er
   for (const cost of [quadratic, stubborn]) {
     const { units, stopped } = work(() => cost(n), 10_000);
     assert.ok(stopped && units <= 10_000 + n, `${cost.name}: ${units} units`);
+  }
+});
+
+void test("only the CPU guard sees backtracking inside one regular expression call", () => {
+  // /a+b/ over m letters a backtracks m^2/2 steps inside the engine; the counters see one repeat.
+  const backtracking: Shape = ["backtracking", (m) => () => /a+b/.test("a".repeat(m)), 1 << 15];
+  assert.throws(() => assertLinear([backtracking], { capMs: 50 }), /ms of CPU/);
+});
+
+void test("a search from past either end never counts negative work", () => {
+  const list = counted(items(64));
+  const base = work(() => list.indexOf(-1)).units;
+  for (const search of [
+    () => [1].indexOf(2, 100),
+    () => [1].includes(2, 100),
+    () => [1, 2, 3].indexOf(9, -100),
+    () => [1, 2, 3].indexOf(9, Infinity),
+    () => "abc".indexOf("z", 100),
+    () => "abc".includes("z", -5),
+    () => new Uint8Array(4).indexOf(9, 100),
+    () => Buffer.from("abcd").indexOf("z", 100),
+    () => Buffer.from("abcd").includes("z", -100),
+  ]) {
+    assert.ok(work(search).units >= 0, String(search));
+    assert.ok(work(() => [list.indexOf(-1), search()]).units >= base, String(search));
   }
 });

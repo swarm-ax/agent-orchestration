@@ -20,10 +20,12 @@ import {
   B,
   C,
   D,
+  ODD_KEYS,
   assertLinear,
   compare,
   counted,
   json,
+  own,
   peerSlots,
   rarely,
   rebaseValue,
@@ -143,7 +145,14 @@ function localTurn(...args: unknown[]): unknown {
 
 const hookState = fc.record({
   checkout: fc.constantFrom(null, "", sha("e")),
-  context: fc.constantFrom({}, { implementer: "i1" }, { risk: "low" }, { result: "clean" }),
+  context: fc.constantFrom(
+    {},
+    { implementer: "i1" },
+    { risk: "low" },
+    { result: "clean" },
+    own("__proto__", "i1"),
+    own("constructor", "i1"),
+  ),
   implementers: fc.constantFrom([], ["r2"], ["r1", "r%31"]),
   coverage: fc.boolean(),
 });
@@ -240,6 +249,12 @@ function boundaries(): Op[] {
     turn({ rows: [{ ...record, cap_cycle: "c1" }] }),
     turn({ options: { post_cap_fix_review: "once" } }),
     turn({ record: { ...record, delta_from: C, base: undefined } }),
+    // An inherited key on the same turn: Python reads `previous.get(key)` as None.
+    ...ODD_KEYS.map((key) => {
+      const same = { event: "review-round", repo: "x", ref: "main", run_id: "r1" };
+      return turn({ rows: [same], record: { ...same, ...own(key, "a") } });
+    }),
+    turn({ rows: [{ ...prior, ...own("constructor", "a") }], record: { ...prior } }),
   ];
 }
 
