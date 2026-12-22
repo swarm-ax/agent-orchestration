@@ -90,6 +90,20 @@ const plan = (...state: string[]): string =>
     "\n| ID | Item | State | Needs owner |\n| --- | --- | --- | --- |",
     "| a | First | pending | no |\n\n## History\n\n- started\n",
   ].join("\n");
+const HEAD = "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |";
+const SEP = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+/** A plan with the nine standard Items columns, the only table `plan close` rewrites natively. */
+const wide = (...items: string[]): string =>
+  [
+    "# Plan\n\n## Current state\nOwner thread: t-1\n",
+    HEAD,
+    SEP,
+    ...items,
+    "\n## History\n- x\n",
+  ].join("\n");
+const OPEN = "| a | First | pending | #1 | no |  | wait |  |  |";
+const SHIPPED = "| b | Second | done | #2 | no |  | ok |  | 2026-01-01T00:00:00+00:00 |";
+const CLOSE = words("--note wrap-up --now 2026-02-03T04:05:06+02:00");
 const paused = plan('<!-- orch:paused {"plan": "waiting"} -->');
 const closed = plan("<!-- orch:closed 2026-01-02T03:04:05+00:00 -->");
 const SELECT = words(
@@ -114,6 +128,18 @@ const row = JSON.stringify({ ts: "2025-01-01T00:00:00+00:00", event: "select", r
 const TURN = words("--resource ci-runners --now 2026-12-21T10:00:00+01:00");
 const HELD = words("--token-file %T");
 const LEASE = ["--owner", "me", "--operation", "restart pool"];
+const TARGET = "maintainers/sample-skill";
+const RETRO = { repo: "demo-app", ts: "2026-12-21T10:00:00+00:00", claim: "c1" };
+const BOUND = [
+  { event: "retro", phase: "start", ...RETRO },
+  { event: "filing", ref: "group", issue: "#12", ...RETRO },
+]
+  .map((one) => `${JSON.stringify(one)}\n`)
+  .join("");
+const ROUTE = words(
+  `--repo demo-app --claim c1 --upstream https://github.com/team/demo-app/issues/12 ` +
+    `--target-repo ${TARGET} --now 2026-12-21T11:00:00+00:00`,
+);
 const P = { "p.md": plan() };
 const L = { "l.json": listing };
 const LEDGER = { "ledger.jsonl": row };
@@ -151,11 +177,32 @@ const specs: Spec[] = [
   ]),
   dfr("item lifecycle mode", "item mode", [["item", "lifecycle", "x"]]),
   dfr("decide that records a decision", "records a gate", [["decide", "gone", "a", "go"]]),
+  mut("plan close retires the open rows", [["plan", "close", "p.md", ...CLOSE]], {
+    work: { "p.md": wide(OPEN, SHIPPED) },
+    wrote: "orch:closed 2026-02-03T02:05:06+00:00",
+  }),
+  mut(
+    "plan close --outcome dropped",
+    [["plan", "close", "p.md", ...CLOSE, "--outcome", "dropped"]],
+    { work: { "p.md": wide(OPEN, SHIPPED) }, wrote: "dropped" },
+  ),
   dfr(
-    "plan close",
-    "not a bare name that is absent",
-    [["plan", "close", "p.md", "--note", "done"]],
+    "plan close of a table without the nine columns",
+    "flag needs argparse",
+    [["plan", "close", "p.md", ...CLOSE]],
     { work: P },
+  ),
+  dfr(
+    "plan close with dispatch receipts beside the plan",
+    "dispatch receipts or the forge cache present",
+    [["plan", "close", "p.md", ...CLOSE]],
+    { work: { "p.md": wide(OPEN), "p.md.dispatch.json": "{}\n" } },
+  ),
+  dfr(
+    "plan close with a --now without an offset",
+    "--now needs the oracle",
+    [["plan", "close", "p.md", "--note", "x", "--now", "2026-02-03T04:05:06"]],
+    { work: { "p.md": wide(OPEN) } },
   ),
   dfr("item on a plan", "not a bare name that is absent", [["item", "p.md", "a"]], { work: P }),
   dfr("decide on a plan", "not a bare name that is absent", [["decide", "p.md", "a", "go"]], {
@@ -257,6 +304,10 @@ const specs: Spec[] = [
     [["log", "--event", "friction", "--ref", "x", "--note", "n"]],
     { host: true, oracleWrites: true },
   ),
+  dfr("log --event revert", "invalid choice", [["log", "--event", "revert", "--ref", "x"]]),
+  dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
+    ["log", ...FRICTION.map((arg) => (arg === "x" ? "a/b" : arg))],
+  ]),
   dfr("log --event retro", "invalid choice", [["log", "--event", "retro", "--repo", "r"]], {
     host: true,
   }),
@@ -307,9 +358,36 @@ const specs: Spec[] = [
   ro("backlog of an empty sandbox", [["backlog", "--repo", "r"]]),
   ro("retro-check of an empty ledger", [["retro-check", "--repo", "r"]]),
   ro("retro-check mode refusal", [["retro-check", "--repo", "r", "--severity", "P1"]]),
-  dfr("retro-check --upstream", "flag needs argparse", [
+  // `retro-check --upstream` is decided in `commands/retro` on a quiet host: the refusals before any
+  // write, then the routing from the plain ledger (which takes the retro lock, like the oracle).
+  ro("retro-check --upstream without the active claim", [
     ["retro-check", "--repo", "r", "--upstream", "1"],
   ]),
+  mut("retro-check --upstream of an unknown retro", [["retro-check", ...ROUTE]], {
+    home: { "ledger.jsonl": "" },
+  }),
+  mut(
+    "retro-check --upstream of a live retro holds for owner approval",
+    [["retro-check", ...ROUTE]],
+    {
+      home: { "ledger.jsonl": BOUND },
+    },
+  ),
+  dfr(
+    "retro-check --upstream-issue files upstream through gh",
+    "filing upstream calls GitHub",
+    [["retro-check", ...ROUTE, "--upstream-issue", `https://github.com/${TARGET}/issues/42`]],
+    { home: { "ledger.jsonl": BOUND } },
+  ),
+  dfr(
+    "retro-check --upstream beside an assets file",
+    "assets present or unreadable",
+    [["retro-check", ...ROUTE]],
+    { home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" } },
+  ),
+  dfr("retro-check with a ledger", "not an upstream route", [["retro-check", "--repo", "r"]], {
+    home: LEDGER,
+  }),
   dfr("backlog with a ledger", "plans or ledger present", [["backlog", "--repo", "r"]], {
     home: LEDGER,
   }),
