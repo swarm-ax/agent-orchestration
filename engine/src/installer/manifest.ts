@@ -1,7 +1,8 @@
 import { pythonRegex } from "../parity/regex.ts";
+import { InstallError, SHA256, TARGETS, VERSION, matches } from "./fields.ts";
 
-const LINUX = ["linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl"];
-const TARGETS: readonly string[] = [...LINUX, "darwin-arm64"];
+export { InstallError, isSha256, isTarget, isVersion } from "./fields.ts";
+
 export type Host = { platform: string; arch: string; glibc?: string | undefined };
 export type Asset = { url: string; sha256: string; bytes: number };
 export type Manifest = {
@@ -10,43 +11,10 @@ export type Manifest = {
   provenance: string | undefined;
   assets: ReadonlyMap<string, Asset>;
 };
-const REASONS = [
-  "blocked",
-  "error",
-  "lock_busy",
-  "offline",
-  "pin_mismatch",
-  "provenance",
-  "sandbox",
-  "sha_mismatch",
-  "skew",
-  "unsupported",
-] as const;
-export type Reason = (typeof REASONS)[number];
-
-export class InstallError extends Error {
-  readonly reason: Reason;
-  constructor(reason: Reason, message: string) {
-    super(message);
-    this.reason = reason;
-  }
-}
-
-const NUMBER = "(?:0|[1-9][0-9]{0,8})";
-const PRERELEASE = "(?:-[0-9A-Za-z]{1,16}(?:\\.[0-9A-Za-z]{1,16}){0,2})?";
-const VERSION = pythonRegex(`\\A${NUMBER}\\.${NUMBER}\\.${NUMBER}${PRERELEASE}\\Z`);
-const SHA256 = pythonRegex("\\A[0-9a-f]{64}\\Z");
 const GIT_TREE = pythonRegex("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const PROVENANCE = pythonRegex("\\A[!-~]{1,512}\\Z");
 const TRAILING_SLASHES = pythonRegex("/+\\Z");
 const MAX_BYTES = 256 * 1024 * 1024;
-
-const matches = (value: unknown, pattern: RegExp): value is string =>
-  typeof value === "string" && pattern.test(value);
-export const isVersion = (value: unknown): value is string => matches(value, VERSION);
-export const isSha256 = (value: unknown): value is string => matches(value, SHA256);
-export const isTarget = (value: unknown): value is string => TARGETS.some((name) => name === value);
-export const isReason = (value: unknown): value is Reason => REASONS.some((name) => name === value);
 
 function invalid(field: string): never {
   throw new InstallError("error", `Invalid manifest field: ${field}`);

@@ -1,5 +1,6 @@
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { isThreadId, lexical, parseArgs, pathFlag } from "./args.ts";
+import { healthNote } from "./health.ts";
 import {
   legacySnapshot,
   planFile,
@@ -19,9 +20,21 @@ const CONVERSATIONS = ".conversations.tick.json";
  * `orch.py board` on a host with no assets or ledger: the argument refusals, the fixed "no plans
  * folder" report and the fixed report of a plans folder that holds no plan, snapshot or
  * conversation state. Everything that reads or writes state (plans, JSON, publish, models, the
- * owner's locks and version acknowledgement, forge or ledger reconciliation) defers.
+ * owner's locks and version acknowledgement, forge or ledger reconciliation) defers. A successful
+ * report adds one stderr note on the native engine install when a health record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
+  const result = decide(argv, env);
+  if (result.kind !== "handled" || result.exitCode !== 0) return result;
+  return {
+    kind: "handled",
+    exitCode: result.exitCode,
+    stdout: result.stdout,
+    stderr: result.stderr + healthNote(env.env ?? process.env),
+  };
+}
+
+function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);
   if (parsed.positionals.length > 0) deferNow("positional needs argparse");
   const flag = pathFlag(parsed, "--plans-dir");

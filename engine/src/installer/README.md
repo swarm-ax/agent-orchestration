@@ -99,6 +99,13 @@ gets the lock (`lock_busy`, a read-only cache, an unsupported host, an invalid m
 unchanged. After a fallback it describes the refused release; a release activated earlier can still
 be running.
 
+`orch board` (the native and Node ports, on the paths they handle themselves) reads that record
+with `readHealth` and, only when it is a valid record, adds one `stderr` line after a successful
+report: `note: native engine <status>: engine=<engine> reason=<reason|none> version=<v> target=<t>`.
+Without a record, or with an invalid one, the output is the Python oracle's byte for byte; the
+oracle never prints the note. The validators live in `fields.ts` so the native binary compiles
+`readHealth` without the host probe in `manifest.ts`.
+
 `provenance` in the manifest is only a reference. It is checked when the caller passes
 `verifyProvenance`, and a manifest without one is then refused. Otherwise the pinned SHA-256
 decides.
