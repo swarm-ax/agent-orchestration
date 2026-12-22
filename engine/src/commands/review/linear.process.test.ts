@@ -51,15 +51,24 @@ function stubborn(m: number): void {
     }
 }
 /** A hand search, for every 10th key, of a copy of a map's keys: n^2 through a derived copy. */
-function copied(m: number): void {
+const copied = (copy: (keys: MapIterator<number>) => readonly number[]) => (m: number) => {
   const targets = new Map(items(m).map((item) => [item, item]));
-  const ids = Array.from(targets.keys());
+  const ids = copy(targets.keys());
   for (let at = 0; at < m; at += 10) {
     let j = 0;
     while (j < ids.length && ids[j] !== at) j++;
     targets.get(ids[j] ?? -1);
   }
-}
+};
+/** The same hand search over a copy of the keys of a record. */
+const named = (copy: (record: object) => readonly unknown[]) => (m: number) => {
+  const ids = copy(Object.fromEntries(items(m).map((item) => [`k${item}`, item])));
+  for (let at = 0; at < m; at += 10) {
+    const id = `k${at}`;
+    let j = 0;
+    while (j < ids.length && ids[j] !== id) j++;
+  }
+};
 /** Linear work plus a search up to the item on every k-th item: n^2/(2k) next to linear work. */
 const strided = (k: number) => (m: number) => {
   const list = items(m);
@@ -84,10 +93,148 @@ void test("the tripwire fails n^1.5, n^2 and a search on every 16th or 48th item
     shape("n^2 on every 48th item", strided(48)),
     shape("n^2 + a fixed search of a million items", quadratic, true),
     shape("n^2 that catches every error", stubborn),
-    shape("n^2 over a copy of the map keys", copied),
+    shape("n^2 over a copy of the map keys", copied(Array.from)),
+    shape(
+      "n^2 over a toArray copy of the map keys",
+      copied((keys) => keys.toArray()),
+    ),
+    shape(
+      "n^2 over a mapped toArray copy",
+      copied((keys) => keys.map((key) => key).toArray()),
+    ),
+    shape(
+      "n^2 over a structured clone",
+      copied((keys) => structuredClone(Array.from(keys))),
+    ),
+    shape(
+      "n^2 over Reflect.ownKeys",
+      named((record) => Reflect.ownKeys(record)),
+    ),
+    shape(
+      "n^2 over Object.getOwnPropertyNames",
+      named((record) => Object.getOwnPropertyNames(record)),
+    ),
     shape("a loop the counters cannot see", (m) => new Uint8Array(m).forEach(() => undefined)),
   ])
     assert.throws(() => assertLinear([failing]), { name: "AssertionError" }, failing[0]);
+});
+
+/** An array of m holes. */
+function holey(m: number): unknown[] {
+  const list: unknown[] = [];
+  list.length = m;
+  return list;
+}
+/** Calls that return less than they scan: m/10 of them is n^2 work, however little they return. */
+const scans: readonly (readonly [name: string, make: (m: number) => () => unknown])[] = [
+  [
+    "a join of empty strings",
+    (m) => {
+      const parts = Array.from({ length: m }, () => "");
+      return () => parts.join("");
+    },
+  ],
+  [
+    "a flat of empty arrays",
+    (m) => {
+      const lists = Array.from({ length: m }, () => []);
+      return () => lists.flat();
+    },
+  ],
+  [
+    "a splice that empties a holey array",
+    (m) => {
+      const list = holey(0);
+      return () => {
+        list.length = m;
+        return list.splice(0);
+      };
+    },
+  ],
+  [
+    "some over holes",
+    (m) => {
+      const holes = holey(m);
+      return () => holes.some((hole) => hole !== undefined);
+    },
+  ],
+  [
+    "forEach over holes",
+    (m) => {
+      const holes = holey(m);
+      return () => {
+        holes.forEach(() => undefined);
+      };
+    },
+  ],
+  [
+    "Object.keys of a holey array",
+    (m) => {
+      const holes = holey(m);
+      return () => Object.keys(holes);
+    },
+  ],
+  [
+    "JSON of keys it skips",
+    (m) => {
+      const skipped = Object.fromEntries(
+        Array.from({ length: m }, (_, at) => [`k${at}`, undefined]),
+      );
+      return () => JSON.stringify(skipped);
+    },
+  ],
+  [
+    "a union with an empty set",
+    (m) => {
+      const [set, none] = [new Set(items(m)), new Set()];
+      return () => set.union(none);
+    },
+  ],
+  [
+    "Buffer.concat of empty buffers",
+    (m) => {
+      const parts = Array.from({ length: m }, () => Buffer.alloc(0));
+      return () => Buffer.concat(parts);
+    },
+  ],
+];
+/** A shape that builds the input of size m once and calls on it `times(m)` times. */
+const repeated = ([name, make]: (typeof scans)[number], times: (m: number) => number): Shape => [
+  name,
+  (m) => {
+    const call = make(m);
+    return () => {
+      linear(m);
+      for (let at = 0; at < times(m); at++) call();
+    };
+  },
+  n,
+];
+const byCount = (error: unknown) =>
+  error instanceof assert.AssertionError &&
+  (error.message.includes(" grew ") || error.message.includes(": over "));
+
+void test("a join of mostly empty strings on every item fails by count", () => {
+  // The r3 reviewer's shape: each join scans n items to build one character.
+  const join: Shape = [
+    "join",
+    (m) => {
+      const a = Array.from({ length: m }, () => "");
+      a[m - 1] = "x";
+      return () => {
+        for (let j = 0; j < m; j++) a.join("");
+      };
+    },
+    n,
+  ];
+  assert.throws(() => assertLinear([join]), byCount);
+});
+
+void test("each counted primitive is charged what it scans, not only what it returns", () => {
+  for (const scan of scans) {
+    assert.doesNotThrow(() => assertLinear([repeated(scan, () => 1)]), scan[0]);
+    assert.throws(() => assertLinear([repeated(scan, (m) => m / 10)]), byCount, scan[0]);
+  }
 });
 
 void test("the counted work of a call is exact and repeats on every run", () => {
