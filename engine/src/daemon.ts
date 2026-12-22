@@ -221,6 +221,15 @@ function watchFailure(path: string, error: unknown) {
 
 function watchSources(signal: AbortSignal, stop: () => void) {
   const paths = [engineRoot + "/src", scriptsRoot, engineRoot + "/bridge.py"];
+  const snapshots = new Map<string, string>();
+  function snapshot(path: string) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat === undefined) return;
+    snapshots.set(path, `${stat.ino}:${stat.size}:${stat.mtimeMs}`);
+    if (stat.isDirectory())
+      for (const name of readdirSync(path)) if (name !== "__pycache__") snapshot(path + "/" + name);
+  }
+  for (const path of paths) snapshot(path);
   function changed(path: string) {
     if (signal.aborted) return;
     console.error(`Source changed at ${JSON.stringify(path)}; action: restart daemon --foreground`);
@@ -229,8 +238,11 @@ function watchSources(signal: AbortSignal, stop: () => void) {
   for (const path of paths) {
     try {
       watch(path, { recursive: !path.endsWith("/bridge.py"), signal }, (_, file) => {
-        if (file === null || !file.split("/").includes("__pycache__"))
-          changed(file === null || path.endsWith("/bridge.py") ? path : path + "/" + file);
+        if (file !== null && file.split("/").includes("__pycache__")) return;
+        const target = file === null || path.endsWith("/bridge.py") ? path : path + "/" + file;
+        const stat = lstatSync(target, { throwIfNoEntry: false });
+        const current = stat === undefined ? undefined : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+        if (file === null || current !== snapshots.get(target)) changed(target);
       }).on("error", (error) => {
         if (signal.aborted) return;
         console.error(watchFailure(path, error).message);

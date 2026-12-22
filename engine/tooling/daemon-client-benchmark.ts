@@ -67,14 +67,19 @@ function measure(label: string, command: string[], runNumber: number, reply: str
 }
 
 async function benchmark(): Promise<void> {
+  let errors = "";
   const worker = spawn(
     "nice",
     ["-n", "19", process.execPath, "src/cli.ts", "daemon", "--foreground"],
     {
       env,
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["ignore", "pipe", "pipe"],
     },
   );
+  worker.stderr.on("data", (chunk: Buffer) => {
+    errors += chunk.toString();
+    process.stderr.write(chunk);
+  });
   const closed = once(worker, "close");
   try {
     const ready = once(worker.stdout, "data", { signal: AbortSignal.timeout(10000) });
@@ -86,6 +91,10 @@ async function benchmark(): Promise<void> {
       measure("node", [process.execPath, entry], i, reply);
       if (i % 2 !== 0) measure("compiled", [binary], i, reply);
     }
+  } catch (error) {
+    if (worker.exitCode === null && worker.signalCode === null) worker.kill();
+    await closed;
+    throw new Error(`Daemon benchmark failed; daemon stderr:\n${errors}`, { cause: error });
   } finally {
     if (worker.exitCode === null && worker.signalCode === null) worker.kill();
     await closed;
