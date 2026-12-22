@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { expand, parseRequest, readCalls, tokensFrom } from "./adapter.ts";
@@ -127,6 +127,7 @@ await test("a cli sandbox records through bin and the skill copy; an mcp sandbox
     assert.ok(String(cli.env.PATH).startsWith(`${at(cli, "bin")}:${at(cli, "inner")}:`));
     assert.equal(cli.env.HOME, at(cli, "home"));
     assert.equal(cli.env.AO_NO_DAEMON, "1");
+    assert.equal(cli.env.GIT_CEILING_DIRECTORIES, dirname(cli.root));
     assert.equal(cli.env.AO_MCP, undefined);
     assert.equal(cli.env.AGENT_ORCHESTRATION_ASSETS, undefined);
     assert.deepEqual(JSON.parse(readFileSync(at(cli, "mcp.json"), "utf8")), { mcpServers: {} });

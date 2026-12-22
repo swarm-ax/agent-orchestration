@@ -209,7 +209,7 @@ function sleeper(name: string, exitAfter: boolean): string {
     script,
     `import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
-const helper = spawn("sleep", ["60"], { stdio: "ignore" });
+const helper = spawn("sleep", ["60"], { stdio: ["ignore", "inherit", "ignore"] });
 writeFileSync(${JSON.stringify(ready)}, process.cwd() + " " + process.pid + " " + helper.pid);
 if (${String(exitAfter)}) process.exit(0);
 setInterval(() => undefined, 1000);
@@ -247,8 +247,10 @@ await test("a harness that exits leaves no descendant running", async () => {
   const child = adapterGroup();
   let err = "";
   child.stderr?.on("data", (chunk: Buffer) => (err += String(chunk)));
+  const started = Date.now();
   const [code] = (await once(child, "exit")) as [number | null];
   assert.equal(code, 0, err);
+  assert.ok(Date.now() - started < 10_000, "the adapter waited for a helper that holds stdout");
   const [cwd = "", , helper = ""] = (await waitFor(ready)).split(" ");
   assert.equal(existsSync(cwd), false);
   assert.equal(alive(helper), false);
