@@ -220,6 +220,7 @@ jobs:
           orch="$PWD/agent-orchestration-darwin-arm64"
           chmod 0755 "$orch"
           file "$orch"
+          "$orch" --self-check
           printf '{"event":"probe"}' | "$orch" hook probe
           if printf '[]' | "$orch" hook probe; then
             echo "::error::darwin-arm64 hook probe accepted an array"

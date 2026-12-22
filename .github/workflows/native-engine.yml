@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "0 3 * * *"
 
 permissions:
   contents: read
@@ -21,13 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15]
-        event: ["${{ github.event_name }}"]
-        exclude:
-          - os: macos-15
-            event: merge_group
-          - os: ubuntu-22.04
-            event: schedule
+        os: [ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -73,9 +65,6 @@ jobs:
           PRIOR: ${{ steps.prior-validation.outputs.verified }}
           CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
-            exit 0
-          fi
           if [ "$PRIOR" = true ]; then
             echo 'run_suite=false' >> "$GITHUB_OUTPUT"
             exit 0

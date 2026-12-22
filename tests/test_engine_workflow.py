@@ -309,8 +309,28 @@ class ValidationReuseWiring(unittest.TestCase):
                 self.assertIn("steps.validation-key.outputs.marker != ''", workflow)
                 self.assertIn("steps.changes.outputs.run_suite != 'false'", workflow.split("id: validation-key")[1])
         native = self.workflow("native-engine")
-        self.assertIn("- os: macos-15\n            event: merge_group", native)
-        self.assertIn("- os: ubuntu-22.04\n            event: schedule", native)
+        self.assertNotIn("macos-15", native)
+        self.assertNotIn("schedule:", native)
+        self.assertIn("os: [ubuntu-22.04]", native)
+
+    def test_macos_workflow_has_scoped_triggers_and_full_smoke(self):
+        native = self.workflow("native-engine")
+        mac = self.workflow("native-engine-macos")
+        self.assertIn("name: Native engine (${{ matrix.os }})", native)
+        self.assertNotIn("merge_group:", mac)
+        for item in ("push:", "branches: [main]", "schedule:", 'cron: "0 3 * * *"',
+                     "workflow_dispatch:", "pull_request:", "paths:",
+                     "bin/orch", "engine/" + "src/installer/**", "engine/" + "src/daemon*",
+                     "engine/" + "src/native.ts", "engine/" + "tooling/native-build.ts",
+                     ".github/workflows/native-*.yml", "name: Native engine (macos-15)",
+                     "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                     "fetch-depth: 0", "Fetch mixed-process test base", "--self-check",
+                     "AO_BUILD_ENGINE_VERSION=spoof", ".schema == 1", "test:daemon-native",
+                     "hook probe", "bridge_checks.py"):
+            self.assertIn(item, mac)
+        for action in re.findall(r"uses: ([^\s]+)", mac):
+            self.assertRegex(action, r"@[0-9a-f]{40}$")
+            self.assertIn(action, native)
 
     def test_full_suite_checkout_isolated_from_probe_on_merge_group_and_push(self):
         for name in ("typescript", "native-engine"):

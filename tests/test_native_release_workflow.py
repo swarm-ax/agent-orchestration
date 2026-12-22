@@ -80,6 +80,7 @@ class NativeReleaseWorkflow(unittest.TestCase):
 
     def test_macos_smoke_never_blocks_upload(self):
         smoke = self.job("smoke-macos")
+        self.assertIn('"$orch" --self-check', smoke)
         self.assertIn("    runs-on: macos-15\n", smoke)
         self.assertIn("    continue-on-error: true\n", smoke)
         self.assertIn("    timeout-minutes: 10\n", smoke)
