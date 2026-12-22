@@ -5,6 +5,7 @@ import { Defer } from "../review/report-text.ts";
 import { receiptPreflight } from "./args.ts";
 import { given, oneCall, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
+import { isReadError } from "./forge/errors.ts";
 import type { JsonObject, PreflightFacts, Prepared, ReadJson } from "./ports.ts";
 import { LandingError } from "./stop.ts";
 
@@ -68,9 +69,9 @@ function inside(root: string, path: string): boolean {
 }
 
 /**
- * P9: the receipt `--receipt` names, read and shape-checked. A `Defer` from the reader (a `~name`
- * path, or a `1.0` that Python reads as a float) goes through; any other failure is an unreadable
- * receipt.
+ * P9: the receipt `--receipt` names, read and shape-checked. A read error is an unreadable receipt,
+ * as Python's `except (OSError, ValueError)` makes it; anything else, a `Defer` (a `~name` path, or a
+ * `1.0` that Python reads as a float) included, goes through.
  */
 function savedReceipt(a: LandArgs, readJson: ReadJson): JsonObject | null {
   if (!given(a, "receipt")) return null;
@@ -78,7 +79,7 @@ function savedReceipt(a: LandArgs, readJson: ReadJson): JsonObject | null {
   try {
     saved = readJson(String(a["receipt"]));
   } catch (error) {
-    if (error instanceof TypeError || error instanceof Defer) throw error;
+    if (!isReadError(error)) throw error;
     throw new LandingError(
       "restore a readable landing receipt or rerun land-check --write-receipt",
     );

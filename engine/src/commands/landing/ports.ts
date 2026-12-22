@@ -16,11 +16,15 @@ export type Json =
 export type JsonObject = { readonly [key: string]: Json };
 
 /**
- * Reads the JSON file at a path as Python's `json.loads` of `os.path.expanduser(path)` does. It throws
- * when the file cannot be read or parsed. It throws `Defer` when it cannot answer as Python would: a
- * `~name` path needs the password database, and the text may hold what `JSON.parse` drops but
- * `json.loads` sees (a duplicate key, an integer literal longer than 15 digits, or an integral number
- * written with a fraction or an exponent, which Python reads as a float). Callers let `Defer` through.
+ * Reads the JSON file at a path as Python's `json.load(open(os.path.expanduser(path), encoding="utf-8"))`
+ * does. It throws `PyOSError` when the file cannot be read and `PyValueError` (or `JSON.parse`'s
+ * `SyntaxError`) when it cannot be parsed, bytes that are not UTF-8 and a BOM included; callers catch
+ * only these (`isReadError`), as Python's `except (OSError, ValueError)` does, and let any other error
+ * through. It throws `Defer` when it cannot answer as Python would: a `~name` path needs the
+ * password database, and the text may hold what `JSON.parse` reads unlike `json.loads`: `NaN` or an
+ * infinity, a repeated key, an integer past 2**53, an integral number written with a fraction or an
+ * exponent (a float to Python), or nesting deep enough for Python's RecursionError. `pyJsonLoads`
+ * (`forge/py-json.ts`) reads the text as Python does.
  */
 export type ReadJson = (path: string) => unknown;
 
@@ -116,6 +120,37 @@ export type Target = {
   readonly skillHold: string | null;
   readonly rangeError: string;
   readonly timedOut: boolean;
+};
+
+/** `_load_repo_policy(root, check_fs=False, decode_errors="strict", base_tip=tip)` and its `diagnostics`. */
+export type TipPolicy = {
+  readonly errors: readonly string[];
+  /** The `invalid_fields` set. */
+  readonly invalidFields: readonly string[];
+  /** `source_rel`; null when the key is absent. */
+  readonly sourceRel: string | null;
+  /** The raw bullet values. */
+  readonly fields: Readonly<Record<string, string>>;
+  /** JSON values; like `ReadJson`, the reader defers on a value `JSON.parse` would read otherwise. */
+  readonly parsed: JsonObject;
+  /** `diagnostics(core, root, loaded)`: the compatibility warnings and the skill hold. */
+  readonly warnings: readonly string[];
+  readonly skillHold: string | null;
+};
+
+/** What the X2 fact reader reads besides Git; each mirrors the named Python call. */
+export type TargetPorts = {
+  /**
+   * The stdout of `git ls-remote --symref -- R HEAD` (network, 5 s, no prompt); null when it fails or
+   * its output is not UTF-8 (Python's `except (OSError, SubprocessError, UnicodeError)`).
+   */
+  readonly lsRemote: (remote: string) => string | null;
+  /** The tip's policy; null for the reader's ValueError (a missing tree or file). Throws `LandingTimeout`. */
+  readonly tipPolicy: (tip: string) => TipPolicy | null;
+  /** `_read_json(os.path.expanduser(path))`, the `--forge-state` file. */
+  readonly readState: ReadJson;
+  /** `_checkout_forge_remotes(root, repo, "\n".join(names))`: the remotes whose fetch URL names `repo`. */
+  readonly forgeRemotes: (repo: string, names: readonly string[]) => readonly string[];
 };
 
 /** `orch_gate_target` as land-check uses it (X2 implements it). */

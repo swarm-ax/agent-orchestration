@@ -58,7 +58,8 @@ export const blankTarget = (
   timedOut: false,
 });
 
-const gitFix = (root: string, args: readonly string[]): string =>
+/** `_git_fix`: a `git -C ROOT ...` command line. */
+export const gitFix = (root: string, args: readonly string[]): string =>
   ["git", "-C", root, ...args].map(shellQuote).join(" ");
 
 /** `Facts.moved`: the local remote-tracking ref is missing or differs from the authoritative SHA. */

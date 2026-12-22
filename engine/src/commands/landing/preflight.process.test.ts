@@ -415,3 +415,41 @@ void test("receipts the reader cannot read as Python does defer, never hold or p
     assert.deepEqual(local(ops[at] as Op, expected[at]), ["defer"], oracle[at]);
   assert.equal(canon(local(ops[3] as Op, expected[3])), canon(expected[3]));
 });
+
+void test("receipt text JSON.parse reads unlike Python defers; text Python cannot read holds alike", () => {
+  const receipt = argv({ source: [...ADAPTER, "--receipt", "~/r.json", "--operation", "queue"] });
+  const text = (body: string): Op => ["inputs", receipt, { ...BASE, ...file({ $json: body }) }];
+  const deep = `${"[".repeat(300)}${"]".repeat(300)}`;
+  const differ: Op[] = [
+    text('{"version":1,"decision":"land","n":NaN}'),
+    text('{"version":1,"decision":"land","n":-Infinity}'),
+    text('{"version":2,"version":1,"decision":"land"}'),
+    text('{"version":1,"decision":"land","n":123456789012345678901}'),
+    text(`{"version":1,"decision":"land","n":${deep}}`),
+  ];
+  const unreadable: Op[] = [
+    text('\ufeff{"version":1,"decision":"land"}'),
+    [
+      "inputs",
+      receipt,
+      { ...BASE, ...file({ $bytes: "7b2276657273696f6e223a312c226e223a22ff227d" }) },
+    ],
+  ];
+  const expected = python([...differ, ...unreadable]);
+  for (const [at, op] of differ.entries()) {
+    const want = JSON.stringify(expected[at]);
+    assert.ok(want.includes('["inputs",'), `Python reads it and goes on: ${want}`);
+    assert.deepEqual(local(op, expected[at]), ["defer"], want);
+  }
+  for (const [at, op] of unreadable.entries()) {
+    const want = expected[differ.length + at];
+    assert.ok(
+      JSON.stringify(want).includes("restore a readable landing receipt"),
+      JSON.stringify(want),
+    );
+    assert.equal(canon(local(op, want)), canon(want));
+  }
+  // Python catches only (OSError, ValueError): any other reader error goes through.
+  const runtime: Op = ["inputs", receipt, { ...BASE, ...file("<runtime>") }];
+  assert.deepEqual(python([runtime])[0], ["crash", "RuntimeError"]);
+});

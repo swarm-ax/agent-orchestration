@@ -6,6 +6,7 @@ import { Defer, isAscii } from "../review/report-text.ts";
 import { landCheckCommand, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
+import { isReadError } from "./forge/errors.ts";
 import type { ForgeRange, Json, JsonObject, LandingAdapter, Prepared, ReadJson } from "./ports.ts";
 import { HOLD, hold, LandingError } from "./stop.ts";
 import type { LandingStop } from "./stop.ts";
@@ -46,9 +47,9 @@ const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * `_read_review_attestation`: `readJson` expands `~` and throws when the file is unreadable or not JSON,
- * which reads as no attestation. A `Defer` (a path only Python can expand, or an attestation only Python
- * reads exactly) and a `TypeError` propagate.
+ * `_read_review_attestation`: `readJson` expands `~`; a read error is no attestation, as Python's
+ * `except (ValueError, OSError)` makes it. Anything else propagates, a `Defer` (a path only Python can
+ * expand, or an attestation only Python reads exactly) included.
  */
 export function readReviewAttestation(a: LandArgs, readJson: ReadJson): JsonObject {
   const path = optStr(a, "attestation");
@@ -59,7 +60,7 @@ export function readReviewAttestation(a: LandArgs, readJson: ReadJson): JsonObje
     requireExact(value);
     return value;
   } catch (error) {
-    if (error instanceof TypeError || error instanceof Defer) throw error;
+    if (!isReadError(error)) throw error;
     return {};
   }
 }

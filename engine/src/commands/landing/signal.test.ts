@@ -19,6 +19,7 @@ import type {
   LandingAdapter,
   SignalInput,
 } from "./entry.ts";
+import { PyOSError, PyValueError } from "./forge/errors.ts";
 
 const SHA = "a".repeat(40);
 const base: LandArgs = { ref: "PR-1", risk: "low", repo: "/work", _repo_spelling: "." };
@@ -151,8 +152,11 @@ void test("L2.4 an unreadable attestation is empty; a path only Python can expan
     throw fail;
   };
   const a = { attestation: "att.json" };
-  assert.deepEqual(readReviewAttestation(a, read(new Error("no such file"))), {});
-  assert.deepEqual(readReviewAttestation(a, read(new SyntaxError("not JSON"))), {});
+  // Python's `except (ValueError, OSError)`: any other reader error goes through.
+  for (const error of [new PyOSError("no such file"), new PyValueError("x"), new SyntaxError("x")])
+    assert.deepEqual(readReviewAttestation(a, read(error)), {});
+  const runtime = Object.assign(new Error("boom"), { name: "RuntimeError" });
+  assert.throws(() => readReviewAttestation(a, read(runtime)), { name: "RuntimeError" });
   assert.deepEqual(
     readReviewAttestation(a, () => [1]),
     {},

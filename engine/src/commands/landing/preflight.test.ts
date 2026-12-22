@@ -158,6 +158,8 @@ void test("P9 reads the receipt and refuses an unapproved one", () => {
   const file = (value: unknown): Partial<Cell> => ({ files: { [RECEIPT_FILE]: value as never } });
   assert.deepEqual(shape(held(ADAPTER, file("<invalid>")).stop), preflight(unreadable));
   assert.throws(() => run(ADAPTER, file("<bug>")), TypeError);
+  // Python catches only (OSError, ValueError): any other reader error goes through.
+  assert.throws(() => run(ADAPTER, file("<runtime>")), { name: "RuntimeError" });
   for (const value of [
     { version: true, decision: "land" },
     { version: 2, decision: "land" },
@@ -272,6 +274,15 @@ void test("P9 defers on a receipt the reader cannot read as Python does (#1574 r
     assert.throws(() => run(ADAPTER, raw(text)), Defer, text);
   const exact = admitted(ADAPTER, raw('{"version":1,"decision":"queued"}'));
   assert.deepEqual(exact.inputs.saved, { version: 1, decision: "queued" });
+  for (const text of [
+    '{"version":1,"decision":"land","n":NaN}',
+    '{"version":2,"version":1,"decision":"land"}',
+    '{"version":1,"decision":"land","n":123456789012345678901}',
+  ])
+    assert.throws(() => run(ADAPTER, raw(text)), Defer, text);
+  const unreadable = "restore a readable landing receipt or rerun land-check --write-receipt";
+  const bom = held(ADAPTER, raw('\ufeff{"version":1,"decision":"land"}'));
+  assert.deepEqual(shape(bom.stop), preflight(unreadable));
 });
 
 void test("L1.12-L1.13a need an inferred base, then pass the target's admission", () => {

@@ -86,12 +86,14 @@ export class CalledProcessError extends SubprocessError {
 export class TimeoutExpired extends SubprocessError {
   readonly timeout: number | PyFloat;
   constructor(timeout: number | PyFloat) {
-    super(`Command timed out after ${String(timeout)} seconds`);
+    // Narrowed first: scriptc cannot lower String() of a union with an object arm (SC1090).
+    const shown = typeof timeout === "number" ? String(timeout) : timeout.toString();
+    super(`Command timed out after ${shown} seconds`);
     this.timeout = timeout;
   }
 }
 
-/** `OSError`: the program could not start. */
+/** `OSError`: the program could not start, or a file could not be read. */
 export class PyOSError extends Error {
   readonly strerror: string | null;
   constructor(strerror: string | null) {
@@ -108,3 +110,10 @@ export class PyTypeError extends Error {}
 
 /** `AttributeError`, such as `.get` on a JSON value that is not an object. */
 export class PyAttributeError extends Error {}
+
+/**
+ * What Python's `except (OSError, ValueError)` around `_read_json` catches from a `ReadJson`: its
+ * `PyOSError` and `PyValueError`, and `JSON.parse`'s `SyntaxError` (Python's `JSONDecodeError`).
+ */
+export const isReadError = (error: unknown): boolean =>
+  error instanceof PyOSError || error instanceof PyValueError || error instanceof SyntaxError;
