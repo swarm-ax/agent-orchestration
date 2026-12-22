@@ -287,6 +287,7 @@ function local(op: readonly PyJson[]): unknown[] {
     exec: fakeExec(runs, get(spec, "real") === true, calls),
     clock,
     probe: () => "runs",
+    plain: () => true,
     cwd: root,
     env: BASE_ENV,
   };

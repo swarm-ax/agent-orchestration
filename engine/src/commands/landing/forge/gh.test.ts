@@ -37,6 +37,7 @@ const exit = (stdout: string | Uint8Array, status = 0, stderr: string | Uint8Arr
   ({ kind: "exit", status, stdout: bytes(stdout), stderr: bytes(stderr) }) as const;
 
 const runs: GhContext["probe"] = () => "runs";
+const alike = () => true;
 
 /** A context whose `Exec` pops scripted outcomes and records each request; gh runs from PATH. */
 function context(outcomes: ExecOutcome[], ticks: number[] = [0], probe = runs) {
@@ -49,7 +50,7 @@ function context(outcomes: ExecOutcome[], ticks: number[] = [0], probe = runs) {
     return outcome;
   };
   const clock = { monotonic: () => ticks[Math.min(reads++, ticks.length - 1)] ?? 0 };
-  const ctx: GhContext = { exec, clock, probe, cwd: "/repo", env: { PATH: "/bin" } };
+  const ctx: GhContext = { exec, clock, probe, plain: alike, cwd: "/repo", env: { PATH: "/bin" } };
   return { ctx, seen, reads: () => reads };
 }
 
@@ -169,30 +170,40 @@ void test("run defers a timeout of zero or less without starting gh (F1)", () =>
   assert.equal(small.seen[0]?.timeoutMs, 1);
 });
 
-void test("run defers an argument that makes gh read the stdin Python lets it inherit (F6)", () => {
+void test("run defers stdin, or a file gh reads that node and Python could see apart (F6)", () => {
+  const asked: string[] = [];
+  const plain = (path: string, cwd: string): boolean => {
+    asked.push(`${path} in ${cwd}`);
+    return path !== "link";
+  };
+  const attempt = (args: string[]) => {
+    const { ctx, seen } = context([exit("ok")]);
+    try {
+      return [run({ ...ctx, plain }, ["api", ...args], 1), seen.length];
+    } catch (error) {
+      return [error instanceof Defer ? "defer" : error, seen.length];
+    }
+  };
+  for (const args of [["--input", "-"], ["--input=-"], ["-F", "body=@-"], ["-Fbody=@-"]])
+    assert.deepEqual(attempt(args), ["defer", 0], `stdin: ${args.join(" ")}`);
+  assert.deepEqual(asked, [], "stdin defers without asking the port");
+  // r2 R2b: `link` stands for a symlink to /dev/stdin, which `plainFile` refuses.
+  for (const args of [
+    ["--input", "link"],
+    ["--input=link"],
+    ["-F", "b=@link"],
+    ["--field=k=@link"],
+  ])
+    assert.deepEqual(attempt(args), ["defer", 0], args.join(" "));
+  assert.deepEqual(asked, ["link in /repo", "link in /repo", "link in /repo", "link in /repo"]);
   const reads = [
-    ["--input", "-"],
-    ["--input=-"],
-    ["-F", "body=@-"],
-    ["-Fbody=@-"],
-    ["--input", "/dev/stdin"],
-    ["-F", "b=@/dev/fd/0"],
-    ["--input=/proc/self/fd/0"],
-  ];
-  for (const args of reads) {
-    const none = context([]);
-    assert.throws(() => run(none.ctx, ["api", ...args], 1), Defer, args.join(" "));
-    assert.equal(none.seen.length, 0);
-  }
-  const plain = [
-    ["--"],
-    ["a-"],
-    ["x=--"],
-    ["-f", "x=a-b"],
     ["--input", "body.json"],
-    ["/dev/stdin2"],
+    ["-F", "k=@body.json"],
   ];
-  for (const args of plain) assert.equal(run(context([exit("ok")]).ctx, args, 1), "ok");
+  const other = [["--"], ["a-"], ["x=-"], ["-f", "x=a@b"], ["/dev/stdin"], ["--input"]];
+  for (const args of [...reads, ...other])
+    assert.deepEqual(attempt(args), ["ok", 1], args.join(" "));
+  assert.deepEqual(asked.slice(4), ["body.json in /repo", "body.json in /repo"]);
 });
 
 void test("run defers a gh on PATH that node would hand to /bin/sh and Python would skip (F2)", () => {
