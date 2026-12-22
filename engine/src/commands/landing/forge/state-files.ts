@@ -50,8 +50,9 @@ const STRERROR: Readonly<Record<string, string>> = {
   ENOTDIR: "Not a directory",
 };
 
-/** The `OSError` Python raises for a failed call on `path`: `[Errno N] text: 'path'`. */
-function osError(error: unknown, path: string): PyOSError {
+/** The `OSError` Python raises for a failed call on `path`: `[Errno N] text: 'path'`, and
+ * ` -> 'target'` for a call on two paths. */
+function osError(error: unknown, path: string, target?: string): PyOSError {
   const failure = error as NodeJS.ErrnoException;
   const code = failure.code ?? "";
   const text = STRERROR[code];
@@ -59,7 +60,24 @@ function osError(error: unknown, path: string): PyOSError {
     throw new Defer(`Python names ${code || "this OS error"}`);
   const Kind =
     code === "ENOENT" ? PyFileNotFoundError : code === "EEXIST" ? PyFileExistsError : PyOSError;
-  return new Kind(`[Errno ${-failure.errno}] ${text}: ${pyRepr(path)}`);
+  const to = target === undefined ? "" : ` -> ${pyRepr(target)}`;
+  return new Kind(`[Errno ${-failure.errno}] ${text}: ${pyRepr(path)}${to}`);
+}
+
+/** `work`, with a failure as the `OSError` Python raises for the same call. */
+function fsCall<T>(work: () => T, path: string, target?: string): T {
+  try {
+    return work();
+  } catch (error) {
+    throw osError(error, path, target);
+  }
+}
+
+/** A path the OS gave as bytes; Python spells bytes that are not UTF-8 with surrogateescape. */
+function utf8(bytes: Buffer): string {
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) throw new Defer("a path is not UTF-8");
+  return text;
 }
 
 /** `posixpath.split`. */
@@ -90,17 +108,21 @@ export function pyNormpath(path: string): string {
 
 /** The symlink `path` points to, or undefined for anything else, as Python's non-strict lstat. */
 function linkTarget(path: string): string | undefined {
+  let target: Buffer;
   try {
-    return fs.lstatSync(path).isSymbolicLink() ? fs.readlinkSync(path) : undefined;
+    if (!fs.lstatSync(path).isSymbolicLink()) return undefined;
+    target = fs.readlinkSync(path, { encoding: "buffer" });
   } catch {
     return undefined;
   }
+  return utf8(target);
 }
 
 /** The state files of a process whose current directory is `cwd`. */
 export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
-  // `os.getcwd()` is symlink-free, so both `abspath` and `realpath` start from the resolved directory.
-  const base = fs.realpathSync(cwd);
+  // `os.getcwd()` is the kernel's resolved directory (links followed before `..`), so both
+  // `abspath` and `realpath` start from it.
+  const base = utf8(fs.realpathSync.native(cwd, { encoding: "buffer" }));
   const at = (path: string) => (path === "" || path.startsWith("/") ? path : `${base}/${path}`);
   const abspath = (path: string) => pyNormpath(pyJoin(base, path));
   const isDir = (path: string) => {
@@ -153,43 +175,23 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
     }
   };
   return {
-    readJson: (path) => {
-      let bytes: Uint8Array;
-      try {
-        bytes = fs.readFileSync(at(path));
-      } catch (error) {
-        throw osError(error, path);
-      }
-      return pyJsonLoads(decode(bytes));
-    },
+    readJson: (path) => pyJsonLoads(decode(fsCall(() => fs.readFileSync(at(path)), path))),
     atomicText: (path, text) => {
       const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
-      let fd: number;
+      const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
       try {
-        fd = fs.openSync(temp, "wx", 0o600);
-      } catch (error) {
-        throw osError(error, temp);
-      }
-      try {
-        fs.writeFileSync(fd, text);
-        fs.closeSync(fd);
-        fd = -1;
-        fs.chmodSync(temp, 0o600);
-        fs.renameSync(temp, at(path));
-      } catch (error) {
-        throw osError(error, temp);
+        try {
+          fsCall(() => fs.writeFileSync(fd, text), temp);
+        } finally {
+          fs.closeSync(fd);
+        }
+        fsCall(() => fs.chmodSync(temp, 0o600), temp);
+        fsCall(() => fs.renameSync(temp, at(path)), temp, path);
       } finally {
-        if (fd >= 0) fs.closeSync(fd);
         fs.rmSync(temp, { force: true });
       }
     },
-    unlink: (path) => {
-      try {
-        fs.unlinkSync(at(path));
-      } catch (error) {
-        throw osError(error, path);
-      }
-    },
+    unlink: (path) => fsCall(() => fs.unlinkSync(at(path)), path),
     realpath,
     abspath,
     makedirs,
