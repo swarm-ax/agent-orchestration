@@ -142,7 +142,7 @@ await test("SIGTERM before listening waits for the worker before removing its di
       "server.listen(path);",
       `
     console.log(dispatcher.child.pid);
-    await once(process, "SIGTERM");
+    await new Promise((done) => process.once("SIGTERM", done));
     server.listen(path);
   `,
     ),

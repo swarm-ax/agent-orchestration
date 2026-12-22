@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, readdirSync, unlinkSync, watch } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { Readable } from "node:stream";
@@ -139,6 +138,22 @@ function readable(socket: Socket): Readable {
     input.destroy();
   });
   return input;
+}
+
+// scriptc 0.5.2 rejects native emitters in events.once, so subscribe on the emitter itself.
+function spawned(child: import("node:child_process").ChildProcess): Promise<void> {
+  return new Promise((resolve, reject) => {
+    function done() {
+      child.off("error", fail);
+      resolve();
+    }
+    function fail(error: Error) {
+      child.off("spawn", done);
+      reject(error);
+    }
+    child.once("spawn", done);
+    child.once("error", fail);
+  });
 }
 
 async function serve(
@@ -356,7 +371,10 @@ async function listen(args: ListenArgs): Promise<number> {
       await Promise.all([
         lanePool.close(),
         dispatcher.alive()
-          ? once(dispatcher.child, "exit").then(() => undefined)
+          ? new Promise<void>((resolve, reject) => {
+              dispatcher.child.once("exit", () => resolve());
+              dispatcher.child.once("error", reject);
+            })
           : Promise.resolve(),
       ]);
     }
@@ -429,11 +447,14 @@ async function runServer(
     });
   });
   try {
-    await once(dispatcher.child, "spawn");
+    await spawned(dispatcher.child);
     server.listen(path);
-    await once(server, "listening");
+    await df.listening(server);
     chmodSync(path, 0o600);
-    const closed = once(server, "close");
+    const closed = new Promise<void>((resolve, reject) => {
+      server.once("close", () => resolve());
+      server.once("error", reject);
+    });
     if (port !== undefined) {
       const { startHttp } = await import("./daemon-http.ts");
       if (!signal.aborted)

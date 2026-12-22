@@ -541,3 +541,67 @@ with socket.socket(socket.AF_UNIX) as s:
   assert.ok((await remote(query(2))) !== undefined);
   assert.equal(page(await remote(events())).next_seq, 1);
 });
+
+async function listenStream(data: Runtime) {
+  const version = "2026-07-28";
+  const req = request(data.http_url, {
+    method: "POST",
+    agent: false,
+    headers: {
+      Authorization: "Bearer " + data.token,
+      "Content-Type": "application/json",
+      "Mcp-Method": "subscriptions/listen",
+      "MCP-Protocol-Version": version,
+    },
+    signal: AbortSignal.timeout(10000),
+  });
+  req.end(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "subscriptions/listen",
+      params: {
+        _meta: { "io.modelcontextprotocol/protocolVersion": version },
+        notifications: {},
+      },
+    }),
+  );
+  const res = (await once(req, "response"))[0] as import("node:http").IncomingMessage;
+  assert.equal(res.statusCode, 200);
+  res.on("error", () => undefined).resume();
+  return res;
+}
+
+await test("a listen stream outlives the request deadline", async (t) => {
+  const { dir, start } = isolate(t);
+  const source = dir + "/engine/src/daemon-http.ts";
+  writeFileSync(
+    source,
+    readFileSync(source, "utf8").replace("res.destroy(), deadlineMs", "res.destroy(), 250"),
+  );
+  const child = start("60", "0");
+  const res = await listenStream(await ready(child));
+  await new Promise((done) => setTimeout(done, 750));
+  assert.equal(res.closed, false);
+  res.destroy();
+  await stop(child);
+});
+
+await test("a failure after the reply started cuts it and keeps the daemon up", async (t) => {
+  const { dir, start } = isolate(t);
+  const source = dir + "/engine/src/daemon-http.ts";
+  const patched = readFileSync(source, "utf8").replace(
+    "stream.open = true;",
+    // Let the headers reach the client before the failure.
+    'await new Promise((done) => setTimeout(done, 250)); throw new Error("late");',
+  );
+  assert.ok(patched.includes('throw new Error("late")'));
+  writeFileSync(source, patched);
+  const child = start("60", "0");
+  const data = await ready(child);
+  const res = await listenStream(data);
+  // The cut reply surfaces as "error" too, which events.once would reject on.
+  if (!res.closed) await new Promise((done) => res.once("close", done));
+  assert.equal((await send(data)).status, 200, child.errors);
+  await stop(child);
+});
