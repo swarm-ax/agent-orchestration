@@ -27,11 +27,16 @@ export function pyTruthy(value: Value): boolean {
   return value !== undefined && value !== null && value !== false && value !== 0 && value !== "";
 }
 
-/** `str(value)` (an f-string field) for a scalar; a list or dict defers to Python's repr. */
+/** `str(value)` (an f-string field) for a scalar; a list or dict defers to Python's repr. A JS
+ * number stands for a Python int, so one past the safe range (or not whole) defers. */
 export function pyStr(value: Value): string {
   if (value === undefined || value === null) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (typeof value === "string") return value;
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new Defer("Python's int keeps digits a JS number lost");
+    return String(value);
+  }
   if (value instanceof PyFloat) return floatRepr(value.value);
   throw new Defer("Python's repr decides how this JSON container prints");
 }
