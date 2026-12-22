@@ -116,6 +116,7 @@ def _file_lock(path, *, blocking=True):
 
 
 _held_locks = {}  # lock database -> connection, file and lent descriptors while this process holds it
+_local_locks = {}  # abspath -> [lock, waiters] so threads queue in-process instead of spinning on SQLite
 _LOCK_DB_TIMEOUT_SECONDS = 30
 _LOCK_DB_SCHEMA = "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1"
 _lock_db_creation = allocate_lock()
@@ -158,31 +159,54 @@ def _sqlite_lock(path, *, blocking=True):
     With `blocking=False` it yields True, or False at once while another connection holds the lock.
     """
     import random, sqlite3, time
+    key = os.path.abspath(path)
     end = time.monotonic() + _LOCK_DB_TIMEOUT_SECONDS
-    db = None
-    while db is None:
-        try:
-            db = _open_lock_db(sqlite3.connect, path)
-        except sqlite3.Error as exc:
-            if "locked" not in str(exc) or (blocking and time.monotonic() >= end):
-                raise OSError(errno.EIO, "lock database is unusable or busy", path) from exc
+    with _lock_db_creation:
+        entry = _local_locks.get(key)
+        if entry is None:
+            entry = [allocate_lock(), 0]
+            _local_locks[key] = entry
+        entry[1] += 1
+    local = entry[0]
+    acquired = False
+    try:
+        acquired = local.acquire(blocking, -1 if not blocking else max(0.0, end - time.monotonic()))
+        if not acquired:
             if not blocking:
-                break
-            time.sleep(random.uniform(0.001, 0.01))
-    if db is None:
-        yield False
-        return
-    key, lent = os.path.abspath(path), []
-    with closing(db):
-        try:
-            _held_locks[key] = db, os.lstat(path), lent
-            yield None if blocking else True
-        finally:
-            _held_locks.pop(key, None)
-            for fd in lent:
-                os.close(fd)
-            with suppress(sqlite3.Error):
-                db.execute("ROLLBACK")
+                yield False
+                return
+            raise OSError(errno.EIO, "lock database is unusable or busy", path)
+        db = None
+        while db is None:
+            try:
+                db = _open_lock_db(sqlite3.connect, path)
+            except sqlite3.Error as exc:
+                if "locked" not in str(exc) or (blocking and time.monotonic() >= end):
+                    raise OSError(errno.EIO, "lock database is unusable or busy", path) from exc
+                if not blocking:
+                    break
+                time.sleep(random.uniform(0.001, 0.01))
+        if db is None:
+            yield False
+            return
+        lent = []
+        with closing(db):
+            try:
+                _held_locks[key] = db, os.lstat(path), lent
+                yield None if blocking else True
+            finally:
+                _held_locks.pop(key, None)
+                for fd in lent:
+                    os.close(fd)
+                with suppress(sqlite3.Error):
+                    db.execute("ROLLBACK")
+    finally:
+        if acquired:
+            local.release()
+        with _lock_db_creation:
+            entry[1] -= 1
+            if entry[1] == 0:
+                _local_locks.pop(key, None)
 
 
 def _shared_lock_fd(path):

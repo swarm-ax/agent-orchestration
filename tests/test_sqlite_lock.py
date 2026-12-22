@@ -107,6 +107,42 @@ class SqliteLock(unittest.TestCase):
             self.assertIsNotNone(ledger._shared_lock_fd(self.path))
         self.assertEqual(self.other(), "free")
 
+    def test_waiting_threads_queue_without_reopening_the_database(self):
+        opened = []
+        real_open = ledger._open_lock_db
+
+        def counting_open(connect, path):
+            opened.append(1)
+            return real_open(connect, path)
+
+        key = os.path.abspath(self.path)
+        entered = threading.Event()
+        done = []
+
+        def worker():
+            entered.wait()
+            with ledger._sqlite_lock(self.path):
+                done.append(1)
+
+        with patch.object(ledger, "_open_lock_db", side_effect=counting_open):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            with ledger._sqlite_lock(self.path):
+                for thread in threads:
+                    thread.start()
+                entered.set()
+                for _ in range(5000):
+                    if ledger._local_locks[key][1] == 9:
+                        break
+                    threading.Event().wait(0.001)
+                self.assertEqual(ledger._local_locks[key][1], 9)
+                self.assertEqual(self.other(), "busy")
+                self.assertEqual(len(opened), 1)
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(len(done), 8)
+        self.assertEqual(len(opened), 9)
+        self.assertEqual(ledger._local_locks, {})
+
 
 if __name__ == "__main__":
     unittest.main()
