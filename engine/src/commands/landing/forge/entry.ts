@@ -16,6 +16,7 @@ export * from "./gh-node.ts";
 export * from "./gh.ts";
 export * from "./github-landing.ts";
 export * from "./github-status.ts";
+export * from "./landing-adapter.ts";
 export * from "./landing-state.ts";
 export * from "./py-json.ts";
 export * from "./py-value.ts";
