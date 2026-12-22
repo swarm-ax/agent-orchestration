@@ -45,6 +45,7 @@ class ReplayCLI:
             raise ValueError("run the archived CLI with captured text output")
         argv = [str(script), *args]
         saved_env, saved_cwd = dict(os.environ), os.getcwd()
+        capture_dir = saved_env.get("TMPDIR")
         saved_sys = {key: getattr(sys, key) for key in (
             "argv", "orig_argv", "path", "meta_path", "path_hooks", "path_importer_cache",
             "dont_write_bytecode", "stdin", "stdout", "stderr",
@@ -62,7 +63,6 @@ class ReplayCLI:
             if self.locale_ctype is not None:
                 os.environ.setdefault("LC_CTYPE", self.locale_ctype)
             time.tzset()
-            tempfile.tempdir = None
             # Cache only compiled archive code. Each command still executes
             # the real entry point with fresh skill modules and globals.
             for key in ("path", "meta_path", "path_hooks", "path_importer_cache"):
@@ -70,7 +70,7 @@ class ReplayCLI:
             sys.argv = argv
             sys.orig_argv = [sys.executable, "-I", *argv]
             SourceFileLoader.get_code = lambda loader, name: self.get_code(loader, name)
-            return self.run(argv, timeout)
+            return self.run(argv, timeout, capture_dir)
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(signal.SIGALRM, previous_alarm)
@@ -88,11 +88,13 @@ class ReplayCLI:
             os.environ.update(saved_env)
             time.tzset()
 
-    def run(self, argv, timeout):
+    def run(self, argv, timeout, capture_dir):
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(argv, timeout)
         sys.stdout.flush()
         sys.stderr.flush()
-        with (tempfile.TemporaryFile(mode="w+", encoding="utf-8") as output,
-              tempfile.TemporaryFile(mode="w+", encoding="utf-8") as errors):
+        with (tempfile.TemporaryFile(mode="w+", encoding="utf-8", dir=capture_dir) as output,
+              tempfile.TemporaryFile(mode="w+", encoding="utf-8", dir=capture_dir) as errors):
             saved_out, saved_err = os.dup(1), os.dup(2)
             try:
                 os.dup2(output.fileno(), 1)
@@ -101,9 +103,11 @@ class ReplayCLI:
                       open(2, "w", closefd=False, encoding="utf-8", errors="backslashreplace",
                            buffering=1) as stderr,
                       redirect_stdout(stdout), redirect_stderr(stderr)):
-                    signal.setitimer(signal.ITIMER_REAL, timeout)
                     try:
+                        signal.setitimer(signal.ITIMER_REAL, timeout)
+                        tempfile.tempdir = None
                         status = self.execute(argv[0])
+                        signal.setitimer(signal.ITIMER_REAL, 0)
                     except CommandTimeout:
                         raise subprocess.TimeoutExpired(argv, timeout) from None
                     finally:
@@ -162,6 +166,8 @@ def replay_side(root, tree, story, existing, *, invoke=None):
 
 
 def replay_batch(root, job):
+    from .behaviour import ORCH_COMMAND_TIMEOUT
+
     tree, stories = job
     if os.name != "posix":
         return [replay_side(root, tree, *story) for story in stories]
@@ -170,7 +176,13 @@ def replay_batch(root, job):
     command = [sys.executable, "-I", __file__]
     request = json.dumps([str(root), str(tree), stories])
     env = {name: os.environ[name] for name in ("PATH", "TMPDIR", "TEMP", "TMP") if name in os.environ}
-    result = subprocess.run(command, input=request, text=True, capture_output=True, env=env)
+    events = sum(len(story["events"]) for story, _ in stories)
+    batch_timeout = max(60, events * ORCH_COMMAND_TIMEOUT + 30)
+    try:
+        result = subprocess.run(command, input=request, text=True, capture_output=True, env=env,
+                                timeout=batch_timeout)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f"{tree.name} worker timed out after {batch_timeout} s") from None
     if result.returncode:
         detail = result.stderr.strip().splitlines()[-1:] or ["no diagnostic"]
         raise ValueError(f"{tree.name} worker exited {result.returncode}: {detail[0]}")

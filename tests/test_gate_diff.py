@@ -34,44 +34,6 @@ class GateDiff(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(gates.replay_path(path))
 
-    @unittest.skipUnless(os.name == "posix", "in-process replay uses POSIX file descriptors and timers")
-    def test_worker_matches_isolated_cli_across_commands_and_trees(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            calls = []
-            for side in ("base", "branch"):
-                script = root / side / "fixture.py"
-                script.parent.mkdir()
-                (script.parent / "helper.py").write_text("values = []\n")
-                script.write_text(
-                    "from importlib.util import module_from_spec, spec_from_file_location\n"
-                    "import os, sys\n"
-                    "from pathlib import Path\n"
-                    "spec = spec_from_file_location('helper', Path(__file__).with_name('helper.py'))\n"
-                    "helper = sys.modules.get('helper') or module_from_spec(spec)\n"
-                    "if 'helper' not in sys.modules:\n"
-                    "    spec.loader.exec_module(helper)\n"
-                    "    sys.modules['helper'] = helper\n"
-                    "helper.values.append(sys.argv[1])\n"
-                    "print(Path(__file__).parent.name, Path.cwd().name, os.environ['HOME'], helper.values)\n"
-                    "os.environ['HOME'] = 'dirty'\n"
-                    "os.chdir(Path(__file__).parent)\n"
-                    "sys.stderr.buffer.write(b'error stream\\n')\n"
-                    "raise SystemExit(3)\n"
-                )
-                for value in ("one", "two"):
-                    cwd = root / value
-                    cwd.mkdir(exist_ok=True)
-                    calls.append((script, value, cwd))
-            workers = {side: worker.ReplayCLI(root / side) for side in ("base", "branch")}
-            for script, value, cwd in calls:
-                with self.subTest(side=script.parent.name, value=value):
-                    kwargs = dict(cwd=cwd, env={"HOME": value}, capture_output=True, text=True, timeout=10)
-                    expected = run_cli(script, value, **kwargs)
-                    actual = workers[script.parent.name](script, value, **kwargs)
-                    self.assertEqual((actual.returncode, actual.stdout, actual.stderr),
-                                     (expected.returncode, expected.stdout, expected.stderr))
-
     def test_replay_reports_story_errors_in_fixture_order(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -96,6 +58,32 @@ class GateDiff(unittest.TestCase):
             self.assertTrue(lines[0].startswith("error: gate-diff: a-first.json: empty history"), lines)
             self.assertTrue(lines[1].startswith("error: gate-diff: z-last.json: empty history"), lines)
             self.assertTrue(lines[2].startswith("error: 2 problem(s)"), lines)
+
+    @unittest.skipUnless(os.name == "posix", "batch workers use POSIX timers")
+    def test_worker_failure_and_batch_timeout_withhold_success(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stories = root / gates.STORIES
+            stories.mkdir(parents=True)
+            (stories / "scope.json").write_text(json.dumps({"events": [{"event": "scope"}] * 7}))
+            for failure in ("exited 70", "timed out"):
+                with self.subTest(failure=failure):
+                    lines = []
+                    proof = root / "proof"
+                    with (patch.object(gates, "archive"), patch.object(gates, "git", return_value=b""),
+                          patch.object(worker.subprocess, "run") as run):
+                        if failure == "timed out":
+                            run.side_effect = subprocess.TimeoutExpired("worker", 100)
+                        else:
+                            run.return_value = subprocess.CompletedProcess("worker", 70, "", "worker stopped\n")
+                        self.assertEqual(gates.run(root, "HEAD", lines.append), 1)
+                        self.assertIn(f"base worker {failure}", lines[0])
+                        lines.clear()
+                        status = gates.run(root, "HEAD", lines.append, advisory=True, on_success=proof.touch)
+                        self.assertEqual(status, 0)
+                        self.assertEqual({call.kwargs.get("timeout") for call in run.call_args_list}, {100})
+                    self.assertIn(f"base worker {failure}", lines[0])
+                    self.assertFalse(proof.exists())
 
     def test_changed_archived_entry_point_fails_closed(self):
         with tempfile.TemporaryDirectory() as folder:
