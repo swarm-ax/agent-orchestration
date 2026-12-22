@@ -75,6 +75,7 @@ export class BatchObserver {
   readonly #nowMs: () => number;
   readonly #singleflight: Singleflight<unknown>;
   readonly #shaper: BurstShaper<() => void> | undefined;
+  readonly #onForge: (repo: string, rateLimited: boolean) => void;
   /** Per ref, the forge answer it holds: its read's send order and time (O1), present in #cache
    * or absent (O2). Seeds stand apart: a seed never replaces or becomes a forge answer (O7). */
   readonly #order = new Map<string, { readonly seq: number; readonly atMs: number }>();
@@ -105,6 +106,7 @@ export class BatchObserver {
     this.#nowMs = options.nowMs ?? Date.now;
     this.#singleflight = options.singleflight ?? new Singleflight();
     this.#shaper = options.shaper;
+    this.#onForge = options.onForge ?? (() => {});
     validateObserverConfig(
       this.#maxBatchSize,
       this.#maxConcurrency,
@@ -304,7 +306,11 @@ export class BatchObserver {
         signal,
         validate: (data, fetchedAtMs) => parseBatchNodes(repo, numbers, data, fetchedAtMs),
       });
-      if (!response.fromTtl && this.#telemetryDedup.seenSeq(response.fetchSeq)) this.#requests++;
+      // fetchSeq names one HTTP request: count it once, also when batch: and live: share it.
+      if (!response.fromTtl && this.#telemetryDedup.seenSeq(response.fetchSeq)) {
+        this.#requests++;
+        this.#onForge(repo, false);
+      }
       if (response.status === 304) this.#revalidated304++;
       const { fetchSeq: seq, fetchedAtMs: atMs, data: items, fromTtl } = response;
       return { seq, atMs, items, fromTtl };
@@ -312,6 +318,7 @@ export class BatchObserver {
       if (!(error instanceof BatchCancelledError) && this.#telemetryDedup.seenError(error)) {
         this.#requests++;
         if (error instanceof ForgeRateLimitError) this.#rateLimitWaitMs += error.retryAfterMs;
+        if (error instanceof ForgeRateLimitError) this.#onForge(repo, true);
       }
       throw error;
     }

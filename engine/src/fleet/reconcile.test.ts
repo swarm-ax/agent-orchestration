@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { FakeForge } from "../../tooling/tests/fake-forge.ts";
-import { fleetDefaults, forgeToken } from "./config.ts";
+import { fleetDefaults, forgeToken, resolveFleetConfig } from "./config.ts";
 import { reconcileFleet } from "./reconcile.ts";
 import { FleetRuntime } from "./runtime.ts";
 
@@ -41,6 +41,12 @@ void test("kill switch AO_FLEET_OBSERVER=off answers fallback without forge traf
     reason: "observer-off",
   });
   assert.equal(forge.calls, 0);
+  // The capacity switch is independent of the observer switch.
+  const off = resolveFleetConfig({ AO_FLEET_OBSERVER: "off" });
+  assert.equal(
+    new FleetRuntime(off, { token: "t" }).capacity.claim("a", "o/r", 0).reason,
+    "granted",
+  );
 });
 
 void test("without a forge credential the caller keeps its own path", async () => {
@@ -51,10 +57,15 @@ void test("without a forge credential the caller keeps its own path", async () =
 });
 
 void test("a failing repository is reported missing without failing the others", async () => {
-  const { forge, deps } = setup((repo, number) =>
+  const { forge, deps, runtime } = setup((repo, number) =>
     repo === "org/b" && number === 9 ? null : "OPEN",
   );
   forge.erroring.add("org/bad");
+  // Throttle every repo to 1 slot: errors must not hand slots back.
+  for (const repo of ["org/a", "org/bad", "not a repo/x/y"]) {
+    runtime.capacity.observe(repo, true);
+    runtime.capacity.observe(repo, true);
+  }
   const result = await reconcileFleet(
     deps,
     { "org/a": [1], "org/bad": [3, 1], "org/b": [9, 8], "not a repo/x/y": [1] },
@@ -64,6 +75,11 @@ void test("a failing repository is reported missing without failing the others",
   assert.deepEqual(Object.keys(result.states).sort(), ["org/a", "org/b"]);
   assert.deepEqual(result.missing, { "org/bad": [1, 3], "org/b": [9], "not a repo/x/y": [1] });
   assert.equal(result.timedOut, false);
+  // GraphQL and invalid-repo errors are neither contention nor a clean answer.
+  assert.equal(runtime.capacity.limit("org/bad"), 1);
+  assert.equal(runtime.capacity.limit("not a repo/x/y"), 1);
+  // Counterexample: the live answer for org/a gives one slot back.
+  assert.equal(runtime.capacity.limit("org/a"), 2);
 });
 
 void test("the forge credential is GH_TOKEN, then GITHUB_TOKEN, else none", () => {
