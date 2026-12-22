@@ -2,11 +2,14 @@
 // `policy_blob_oid_from_graphql`, `base_tip_oid_from_graphql`); a field GitHub omitted fails closed.
 import { createHash } from "node:crypto";
 
+import { isAscii } from "../../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
+import { Defer } from "../../review/report-text.ts";
 import { isDict } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
 
-const HEX_OID = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
+export const HEX_OID = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
+const SHA256_HEX = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
 
 /** `oid.lower()` when that is a 40 or 64 digit hex id (no non-ASCII letter lowercases to hex). */
 function lowerOid(oid: PyJson | undefined): string | null {
@@ -14,9 +17,16 @@ function lowerOid(oid: PyJson | undefined): string | null {
   return HEX_OID.test(lower) ? lower : null;
 }
 
-/** `policy_blob_digest`: sha256 of the two policy blob ids, `""` for a missing file. */
-export const policyBlobDigest = (orchOid: string, agentsOid: string): string =>
-  createHash("sha256").update(`${orchOid}\0${agentsOid}`).digest("hex");
+/** `policy_blob_digest`: sha256 of the two policy blob ids, `""` for a missing file; Python's
+ * ASCII encoding raises on any other text, so that defers. */
+export function policyBlobDigest(orchOid: string, agentsOid: string): string {
+  if (!isAscii(orchOid + agentsOid)) throw new Defer("Python's ASCII encoding rejects this id");
+  return createHash("sha256").update(`${orchOid}\0${agentsOid}`).digest("hex");
+}
+
+/** `valid_policy_blob_oid`: a 64 digit lowercase hex digest. */
+export const validPolicyBlobOid = (value: PyJson | undefined): boolean =>
+  typeof value === "string" && SHA256_HEX.test(value);
 
 /**
  * `policy_blob_oid_from_graphql`: `[false, null]` when GitHub omitted a blob field, `[true, null]`

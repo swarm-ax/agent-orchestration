@@ -142,13 +142,14 @@ def run(op):
         result = ["raise", "OSError" if isinstance(exc, OSError) else type(exc).__name__, str(exc), attrs(exc)]
     return [*result, fake.calls, clock.calls, len(fake.runs)]
 
+exec(sys.argv[2])  # the caller's own FNS
 print(json.dumps([run(op) for op in json.loads(sys.stdin.read())]))
 `;
 
 const BASE_ENV = { PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" };
 
-function python(text: string): unknown[] {
-  const result = spawnSync("python3", ["-c", reference, CHILD], {
+function python(text: string, extra: string): unknown[] {
+  const result = spawnSync("python3", ["-c", reference, CHILD, extra], {
     cwd: root,
     encoding: "utf8",
     env: BASE_ENV,
@@ -159,25 +160,30 @@ function python(text: string): unknown[] {
   return JSON.parse(result.stdout) as unknown[];
 }
 
-const str = (value: PyJson | undefined): string => {
+export const str = (value: PyJson | undefined): string => {
   assert.equal(typeof value, "string", JSON.stringify(value));
   return value as string;
 };
-const list = (value: PyJson | undefined): readonly PyJson[] => (isList(value) ? value : []);
+export const list = (value: PyJson | undefined): readonly PyJson[] => (isList(value) ? value : []);
 const seconds = (value: PyJson | undefined): Seconds | undefined =>
   typeof value === "number" || value instanceof PyFloat ? value : undefined;
-const instant = (value: PyJson | undefined): number | undefined => {
+export const instant = (value: PyJson | undefined): number | undefined => {
   const given = seconds(value);
   return given instanceof PyFloat ? given.value : given;
 };
 const bytes = (value: PyJson | undefined): Uint8Array => Buffer.from(str(value), "base64");
-const timing = (s: PyObject) => ({
+export const timing = (
+  s: PyObject,
+): { timeout: Seconds | undefined; deadline: number | undefined } => ({
   timeout: seconds(get(s, "timeout")),
   deadline: instant(get(s, "deadline")),
 });
-const loaded = (s: PyObject, key: string): PyJson => pyJsonLoads(str(get(s, key)));
+export const loaded = (s: PyObject, key: string): PyJson => pyJsonLoads(str(get(s, key)));
 const unrunnable = join(mkdtempSync(join(realpathSync.native(tmpdir()), "gh-process-")), "gh");
 writeFileSync(unrunnable, "", { mode: 0o644 });
+
+/** What Python's fakes raise when they run out of scripted outcomes: `IndexError`. */
+export class Exhausted extends Error {}
 
 /** The fake `Exec`: each run pops the next scripted outcome; a real op runs a real process. */
 function fakeExec(runs: PyJson[], real: boolean, calls: unknown[]): Exec {
@@ -189,6 +195,7 @@ function fakeExec(runs: PyJson[], real: boolean, calls: unknown[]): Exec {
     assert.equal(request.file, "gh");
     assert.equal(request.input.length, 0);
     const out = runs.shift();
+    if (out === undefined) throw new Exhausted("pop from empty list");
     assert.ok(isDict(out), "unexpected gh run");
     if (out.has("timeout")) return { kind: "timeout" };
     const code = get(out, "oserror");
@@ -209,7 +216,9 @@ function fakeExec(runs: PyJson[], real: boolean, calls: unknown[]): Exec {
   };
 }
 
-const FNS = new Map<string, (spec: PyObject, ctx: GhContext) => unknown>([
+/** One function the oracle runs: the spec of an op and the faked gh context. */
+export type Fn = (spec: PyObject, ctx: GhContext) => unknown;
+const FNS = new Map<string, Fn>([
   [
     "_gh",
     (s, ctx) =>
@@ -303,6 +312,7 @@ export function raised(error: unknown): unknown[] {
     return ["_GraphQLRejection", error.message, encode(error.single)];
   if (error instanceof UnknownRequiredChecks)
     return ["UnknownRequiredChecks", error.message, encode(error.command)];
+  if (error instanceof Exhausted) return ["IndexError", error.message, ["n"]];
   const names: [new (...args: never[]) => Error, string][] = [
     [LandingRetry, "LandingRetry"],
     [QueueOutcomeUnknown, "QueueOutcomeUnknown"],
@@ -320,7 +330,7 @@ export function raised(error: unknown): unknown[] {
     : [name, (error as Error).message, ["n"]];
 }
 
-function local(op: readonly PyJson[]): unknown[] {
+function local(op: readonly PyJson[], extra: ReadonlyMap<string, Fn>): unknown[] {
   const [fn, raw] = op;
   const spec = isDict(raw) ? raw : new Map<string, PyJson>();
   const ticks = list(get(spec, "clock")).map((tick) => instant(tick) ?? 0);
@@ -343,7 +353,7 @@ function local(op: readonly PyJson[]): unknown[] {
   };
   let result: unknown[];
   try {
-    const call = FNS.get(str(fn));
+    const call = FNS.get(str(fn)) ?? extra.get(str(fn));
     assert.ok(call);
     result = ["ok", encode(call(spec, ctx))];
   } catch (error) {
@@ -379,6 +389,8 @@ function comparable(outcome: unknown[]): string {
 
 /** `json.dumps` of an op: a PyFloat keeps its float spelling, so both sides read the same value. */
 export function dumps(value: unknown): string {
+  if (value instanceof PyFloat && !Number.isFinite(value.value))
+    return Number.isNaN(value.value) ? "NaN" : value.value > 0 ? "Infinity" : "-Infinity";
   if (value instanceof PyFloat) return String(value);
   if (Array.isArray(value)) return `[${value.map(dumps).join(",")}]`;
   if (value instanceof Map) return dumps(Object.fromEntries(value as PyObject));
@@ -478,19 +490,26 @@ export const live = fixture("gh-recorded.json")
   });
 export const teed = fixture("gh-test-calls.json").filter(isDict);
 
+/** More functions for both sides: Python source that adds to `FNS`, and the TS ones. */
+export interface Extra {
+  python: string;
+  fns: ReadonlyMap<string, Fn>;
+}
+
 /** Runs every op on both sides; returns each TS outcome label with its count and the defers. */
 export function differential(
   recorded: readonly unknown[],
   generated: readonly unknown[],
+  extra: Extra = { python: "", fns: new Map() },
 ): { deferred: number; reached: (prefix: string, minimum: number) => void } {
   const opsText = dumps([...recorded, ...generated]);
   const ops = pyJsonLoads(opsText) as readonly (readonly PyJson[])[];
-  const expected = python(opsText);
+  const expected = python(opsText, extra.python);
   assert.equal(expected.length, ops.length);
   let deferred = 0;
   const outcomes = new Map<string, number>();
   for (const [index, op] of ops.entries()) {
-    const shown = local(op);
+    const shown = local(op, extra.fns);
     if (shown[0] === "defer") {
       deferred++;
       assert.ok(
