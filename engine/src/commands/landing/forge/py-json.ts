@@ -17,20 +17,19 @@ export class PyFloat {
 
 /** A decoded value: `number` is a Python int (always a safe integer), `PyFloat` a Python float. */
 export type PyJson = null | boolean | number | string | PyFloat | readonly PyJson[] | PyObject;
-export type PyObject = { readonly [key: string]: PyJson };
+/**
+ * A Python dict: a Map keeps every key as data in first appearance order, where a plain object
+ * lists integer-like keys first and treats `__proto__` specially.
+ */
+export type PyObject = ReadonlyMap<string, PyJson>;
 
-export const isDict = (value: PyJson | undefined): value is PyObject =>
-  typeof value === "object" &&
-  value !== null &&
-  !Array.isArray(value) &&
-  !(value instanceof PyFloat);
+export const isDict = (value: PyJson | undefined): value is PyObject => value instanceof Map;
 
 export const isList = (value: PyJson | undefined): value is readonly PyJson[] =>
   Array.isArray(value);
 
 /** `obj.get(key)`: `undefined` stands for Python's `None` default. */
-export const get = (obj: PyObject, key: string): PyJson | undefined =>
-  Object.hasOwn(obj, key) ? obj[key] : undefined;
+export const get = (obj: PyObject, key: string): PyJson | undefined => obj.get(key);
 
 /** `repr(float)`: the shortest round-trip digits, in exponent form below 1e-4 and from 1e16. */
 export function floatRepr(value: number): string {
@@ -227,17 +226,15 @@ class Reader {
 
   /** The object hook: `_no_dup_pairs` when unique, else a dict (the last value, the first place). */
   build(pairs: readonly (readonly [string, PyJson])[]): PyObject {
-    if (this.unique && new Set(pairs.map(([key]) => key)).size !== pairs.length)
-      throw new DupKeyError();
-    // fromEntries defines own properties, so a `__proto__` key stays data.
-    return Object.fromEntries(pairs);
+    const dict = new Map(pairs);
+    if (this.unique && dict.size !== pairs.length) throw new DupKeyError();
+    return dict;
   }
 }
 
 /**
  * `json.loads(text)`, or with `unique` `json.loads(text, object_pairs_hook=_no_dup_pairs)`. Throws
  * `JsonDecodeError` or `DupKeyError` where Python raises; integers past 2**53 and deep nesting defer.
- * JS orders integer-like keys first, so callers that serialize an object must not rely on its order.
  */
 export function pyJsonLoads(text: string, unique = false): PyJson {
   const reader = new Reader(text, unique);
