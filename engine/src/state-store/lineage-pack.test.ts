@@ -164,7 +164,7 @@ void test("computeDepsFingerprint matches shared Python/TS golden vectors and ba
   );
 });
 
-void test("suggestSplitGroups orders canonically and skips unsafe traversal paths (F5, F6)", () => {
+void test("suggestSplitGroups groups every checkout path and skips only traversal paths (F5, F6)", () => {
   const nfc = "caf\u00e9.ts";
   const nfd = "cafe\u0301.ts";
   assert.deepEqual(
@@ -179,9 +179,14 @@ void test("suggestSplitGroups orders canonically and skips unsafe traversal path
       "/abs/path.ts",
       "win\\path.ts",
       "C:/repo/file.ts",
+      "a/./b.ts",
+      "a//b.ts",
+      "dir/",
+      "",
     ]),
     [
-      { prefix: ".", files: ["README.md"] },
+      { prefix: ".", files: ["README.md", "win\\path.ts"] },
+      { prefix: "C:", files: ["C:/repo/file.ts"] },
       { prefix: "engine", files: ["engine/src/a.ts", "engine/src/b.ts"] },
       { prefix: "packages/api", files: ["packages/api/src/routes.ts"] },
       { prefix: "packages/ui", files: ["packages/ui/src/btn.ts"] },

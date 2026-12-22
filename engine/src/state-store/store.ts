@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { constants, DatabaseSync } from "node:sqlite";
 
 import {
   STATE_STORE_SCHEMA_DDL,
@@ -274,12 +274,39 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
   };
 }
 
-/** A reader over a database image in memory: SQLite opens no file, lock or side file for it. */
+/** What a snapshot statement may do: read main, and write only to its own TEMP tables. */
+const IMAGE_READS = new Set([
+  constants.SQLITE_SELECT,
+  constants.SQLITE_READ,
+  constants.SQLITE_FUNCTION,
+  constants.SQLITE_RECURSIVE,
+  constants.SQLITE_TRANSACTION,
+]);
+const IMAGE_TEMP_WRITES = new Set([
+  constants.SQLITE_CREATE_TEMP_TABLE,
+  constants.SQLITE_DROP_TEMP_TABLE,
+  constants.SQLITE_INSERT,
+  constants.SQLITE_UPDATE,
+  constants.SQLITE_DELETE,
+]);
+
+// node:sqlite has no SQLITE_DESERIALIZE_READONLY, so an authorizer keeps main as it was read and
+// denies the rest: PRAGMA, ATTACH (which VACUUM and VACUUM INTO also need), schema and triggers.
+function imageAuthorizer(action: number, _a: unknown, _b: unknown, database: unknown): number {
+  const allowed = IMAGE_READS.has(action) || (database === "temp" && IMAGE_TEMP_WRITES.has(action));
+  return allowed ? constants.SQLITE_OK : constants.SQLITE_DENY;
+}
+
+/**
+ * A reader over a database image in memory: SQLite opens no file, lock or side file for it,
+ * no statement can change main, and TEMP tables (inferAdmitted's shadow table) stay in memory.
+ */
 export function openStateImage(image: Uint8Array): StateReader {
   const db = new DatabaseSync(":memory:");
   try {
     db.deserialize(image);
-    db.exec("PRAGMA query_only = ON");
+    db.exec("PRAGMA temp_store = MEMORY");
+    db.setAuthorizer(imageAuthorizer);
     assertSqliteVersion(db);
     const version = readSchemaVersion(db);
     if (version !== STATE_STORE_SCHEMA_VERSION)
