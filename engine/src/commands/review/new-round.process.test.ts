@@ -1,6 +1,6 @@
 // Differential test against the Python oracle for annotate_round, check_divergence,
-// _has_full_coverage and record_patch (its git and version reads stubbed). Then linear-time checks for
-// the new-round rules, as scale ratios of CPU time.
+// _has_full_coverage and record_patch (its git and version reads stubbed). Then checks, by counted work,
+// that the new-round rules stay linear.
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -22,6 +22,7 @@ import {
   assertLinear,
   classes,
   compare,
+  counted,
   json,
   mostly,
   recorder,
@@ -457,7 +458,7 @@ void test("the new-round rules match the Python oracle", () => {
   ]);
 });
 
-void test("the new-round rules take linear time in earlier rows", () => {
+void test("the new-round rules take linear work in earlier rows", () => {
   const rounds = (n: number): Row[] =>
     Array.from({ length: n }, (_, at) => ({
       run_id: `r${at}`,
@@ -491,35 +492,35 @@ void test("the new-round rules take linear time in earlier rows", () => {
     [
       "lineage over n rounds",
       (n) => {
-        const earlier = rounds(n);
+        const earlier = counted(rounds(n));
         return () => annotateRound(row, earlier, {}, true, () => false);
       },
-      200_000,
+      100_000,
     ],
     [
       "divergence over n rounds",
       (n) => {
-        const earlier = rounds(n);
+        const earlier = counted(rounds(n));
         return () => checkDivergence(row, earlier, {});
       },
-      200_000,
+      50_000,
     ],
     [
       "a delta chain of n rows",
       (n) => {
-        const rows = chain(n);
+        const rows = counted(chain(n));
         return () => hasFullCoverage(rows, A, `h${n}`);
       },
-      200_000,
+      100_000,
     ],
     [
       "a patch over n cap rows",
       (n) => {
         const earlier = rounds(n);
-        const capped = [
+        const capped = counted([
           earlier[0] ?? {},
           ...earlier.map((prior) => ({ ...prior, cap_decision: "land" })),
-        ];
+        ]);
         return () =>
           recordPatch(
             { ...row, ref: "main", base: A, head: B, dirty: false },
