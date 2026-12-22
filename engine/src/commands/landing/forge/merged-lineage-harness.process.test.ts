@@ -125,8 +125,11 @@ export const paths = ["lib/b.ts", "src/a.ts"];
 export function assertNote(note: string | undefined, cause: string, label = cause): void {
   const tail = "the merge stands; a follow-up PR starts without this lineage";
   assert.equal(note, `note: PR lineage not recorded (${cause}); ${tail}`, label);
-  const printable = [...(note ?? "")].every((ch) => ch >= " " && (ch < "\u007f" || ch > "\u009f"));
-  assert.ok(printable && note?.includes(temp) === false, label);
+  for (let at = 0; at < note.length; at++) {
+    const code = note.charCodeAt(at);
+    assert.ok(code >= 0x20 && (code < 0x7f || code > 0x9f), `${label}: control at ${at}`);
+  }
+  assert.ok(!note.includes(temp), label);
 }
 
 /** The row a clean, clean-tree full review of base..head records under these keys. */

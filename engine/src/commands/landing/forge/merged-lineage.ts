@@ -6,7 +6,13 @@ import { hermeticRange } from "../../../review-pack/hermetic-git.ts";
 import type { GitContext } from "../../../review-pack/hermetic-git.ts";
 import { collectMetrics } from "../../../review-pack/lineage-section.ts";
 import type { LineageMetrics } from "../../../review-pack/lineage-section.ts";
-import { recordInferredLineage } from "../../../state-store/entry.ts";
+import {
+  isFullOid,
+  recordInferredLineage,
+  SchemaVersionError,
+  sqliteCode,
+} from "../../../state-store/entry.ts";
+import type { NoLineageReason } from "../../../state-store/entry.ts";
 import type { LineageWriter } from "../../review/lineage-round.ts";
 import type { LineageRecorder, MergedClosing } from "../ports.ts";
 
@@ -41,29 +47,65 @@ export function closingKeys(
 const note = (cause: string) =>
   `note: PR lineage not recorded (${cause}); the merge stands; a follow-up PR starts without this lineage`;
 
+// The note names one of these fixed causes, never an error's text: git's and the store's
+// diagnostics carry absolute paths and file names with line breaks or control bytes (#1604 R1).
+const OFF = new Map<string, string>([
+  ["daemon-disabled", "AO_NO_DAEMON=1 turns lineage off"],
+  ["python-engine", "AO_ENGINE=python turns lineage off"],
+  ["no-state-store", "no state store is configured"],
+  ["state-store-outdated", "the state store predates the lineage tables"],
+  ["state-store-unsupported", "the state store has a newer or unknown schema"],
+  ["state-store-unavailable", "the state store cannot be opened"],
+  ["state-store-error", "the state store failed"],
+] satisfies [NoLineageReason, string][]);
+
+type Stage = "open" | "range" | "clock" | "write";
+const FAILED: Readonly<Record<Stage, string>> = {
+  open: "the state store cannot be opened",
+  range: "the git range failed",
+  clock: "the clock failed",
+  write: "the state store write failed",
+};
+
+/** A store failure reads only the thrown value's type and SQLite code; any other is its stage. */
+function causeOf(stage: Stage, error: unknown): string {
+  if (stage === "range" || stage === "clock") return FAILED[stage];
+  try {
+    if (error instanceof SchemaVersionError) return "the state store has a newer or unknown schema";
+    const code = sqliteCode(error);
+    if (code === 5 || code === 6) return "the state store is locked"; // SQLITE_BUSY, SQLITE_LOCKED
+  } catch {
+    // A thrown Proxy or getter that throws in turn (#1604 R2): the stage names the failure.
+  }
+  return FAILED[stage];
+}
+
 function record(closing: MergedClosing, ports: MergedLineagePorts): string | undefined {
+  const { repo, prRef, base, head, linkedIssues } = closing;
+  if (!isFullOid(head)) return note("the merged head is not a full object id");
   let access: LineageWriter | undefined;
+  let stage: Stage = "open";
   try {
     access = ports.writer();
-    if (!access.ok) return note(`${access.reason}: ${access.detail}`);
-    const metrics = ports.metrics(closing.base, closing.head);
-    if (metrics === undefined) return note("a changed path that is not UTF-8");
-    const { repo, prRef, head, linkedIssues } = closing;
+    if (!access.ok) return note(OFF.get(access.reason) ?? "lineage is off");
+    stage = "range";
+    const metrics = ports.metrics(base, head);
+    if (metrics === undefined) return note("a changed path is not UTF-8");
     const { prodFiles, allFiles, effectiveLoc } = metrics;
+    stage = "clock";
     const nowMs = ports.nowMs();
+    stage = "write";
     // review-pack's start compares this PR's effective LOC with the parent's recorded one.
     const input = { repo, prRef, prodFiles, allFiles, prodLoc: effectiveLoc, linkedIssues };
     recordInferredLineage(access.store, { ...input, closedHeadSha: head, nowMs });
     return undefined;
   } catch (error) {
-    return note(error instanceof Error ? error.message : String(error));
+    return note(causeOf(stage, error));
   } finally {
-    if (access?.ok === true) {
-      try {
-        access.store.close();
-      } catch {
-        // The transaction has already committed or rolled back; the lineage above stands.
-      }
+    try {
+      if (access?.ok === true) access.store.close();
+    } catch {
+      // The transaction has already committed or rolled back; the outcome above stands.
     }
   }
 }
