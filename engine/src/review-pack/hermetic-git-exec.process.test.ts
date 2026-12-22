@@ -74,6 +74,7 @@ writeFileSync(join(repo, ".gitattributes"), "* diff=x filter=x merge=x\n");
 run(repo, "add", "-A");
 run(repo, "commit", "-q", "-m", "head");
 const head = run(repo, "rev-parse", "HEAD");
+const notes = run(repo, "rev-parse", `${head}:notes.txt`);
 writeFileSync(join(repo, ".git", "info", "attributes"), "* filter=x merge=x\n");
 const knobs = join(root, "knob.config");
 writeFileSync(knobs, "");
@@ -82,7 +83,10 @@ run(repo, "config", "include.path", knobs);
 function outcome(cwd: string, env: Env): string {
   try {
     const range = hermeticRange(base, head, { cwd, env });
-    return range.patch() + Buffer.from(range.numstat()).toString("latin1");
+    const { headTree, baseTree } = range.trees();
+    const present = [...range.blobsPresent([notes])];
+    const listed = [range.numstat(), headTree, baseTree].map((bytes) => Buffer.from(bytes));
+    return [range.patch(), ...listed.map((bytes) => bytes.toString("latin1")), ...present].join("");
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }
@@ -115,7 +119,15 @@ function configText(key: string, value: string): string {
   const header = sub.length === 0 ? `[${section}]` : `[${section} "${sub.join(".")}"]`;
   return `${header}\n\t${name} = ${value}\n`;
 }
-const commands = ["version", "merge-base", "diff-tree", "rev-parse", "check-attr"];
+const commands = [
+  "version",
+  "merge-base",
+  "diff-tree",
+  "rev-parse",
+  "check-attr",
+  "ls-tree",
+  "cat-file",
+];
 const placeholder = pythonRegex("<[^>]+>");
 const cells = run(repo, "help", "--config")
   .split("\n")
