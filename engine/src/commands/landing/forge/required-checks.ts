@@ -7,10 +7,9 @@ import { FailedRequiredChecks, PendingRequiredChecks, PyKeyError } from "./error
 import { isPrintableText } from "./forge-text.ts";
 import { get, isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
+import { byCodePoint } from "./py-value.ts";
 
 const FAILED = ["failed", "failure", "error", "cancelled", "timed_out"];
-const byCodePoint = (left: string, right: string): number =>
-  left < right ? -1 : left > right ? 1 : 0;
 
 function casefold(status: PyJson | undefined): string | null {
   if (typeof status !== "string") return null;
