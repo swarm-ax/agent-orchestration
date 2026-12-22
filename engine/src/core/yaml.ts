@@ -35,6 +35,8 @@ function stripSides(text: string, left: boolean, right: boolean): string {
 
 export const strip = (text: string): string => stripSides(text, true, true);
 
+export const lstrip = (text: string): string => stripSides(text, true, false);
+
 /** Python str.splitlines(): the same separators, no trailing empty line. */
 export function splitLines(text: string): string[] {
   const lines = text.split(lineBreak);

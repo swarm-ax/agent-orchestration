@@ -1,0 +1,4444 @@
+{
+  "recorded": "2026-12-22",
+  "source": "every distinct call orch_landing's tests make to the B6a2 functions (sys.setprofile over tests.test_landing_1322_pending, test_landing_u2_r1_fixes, test_landing_u2_hardening, test_landing_base_invariance, test_landing_adapter_github, test_landing_one_call); exceptions as specs",
+  "ops": [
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    ["_forge_message", "BLOCKED", false],
+    [
+      "_command_error",
+      { "cls": "_DupKeyError", "kind": "value", "message": "duplicate key" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "duplicate key", false],
+    ["_forge_message", "Required checks\u001care pending", false],
+    ["_single_line", "Required checks\u001care pending"],
+    ["_forge_message", "Required checks\u001dare pending", false],
+    ["_single_line", "Required checks\u001dare pending"],
+    ["_forge_message", "Required checks\u001eare pending", false],
+    ["_single_line", "Required checks\u001eare pending"],
+    ["_forge_message", "Required checks\u000bare pending", false],
+    ["_single_line", "Required checks\u000bare pending"],
+    ["_forge_message", "Required checks\fare pending", false],
+    ["_single_line", "Required checks\fare pending"],
+    ["_forge_message", "Required checksare pending", false],
+    ["_single_line", "Required checksare pending"],
+    ["_forge_message", "Required checks are pending", false],
+    ["_single_line", "Required checks are pending"],
+    ["_forge_message", "Required checks are pending", false],
+    ["_single_line", "Required checks are pending"],
+    ["_forge_message", "Required checks\rare pending", false],
+    ["_single_line", "Required checks\rare pending"],
+    ["_forge_message", "Required checks\nare pending", false],
+    ["_single_line", "Required checks\nare pending"],
+    ["_forge_message", "Required checks are pending", false],
+    ["_single_line", "Required checks are pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "_GraphQLRejection",
+        "kind": "value",
+        "message": "Required checks are pending",
+        "single": true
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Required checks are pending"]],
+    ["_has_non_422_http_code", ["Required checks are pending"]],
+    ["_is_pending_text", "Required checks are pending", []],
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "before-enqueue"
+    ],
+    ["_forge_message", "", false],
+    [
+      "_forge_message",
+      "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden",
+      false
+    ],
+    [
+      "_single_line",
+      "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected"
+    ],
+    ["_single_line", "forbidden"],
+    [
+      "_command_error",
+      {
+        "cls": "_GraphQLRejection",
+        "kind": "value",
+        "message": "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected",
+        "single": false
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected",
+      false
+    ],
+    [
+      "_single_line",
+      "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden"
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "_GraphQLRejection",
+        "kind": "value",
+        "message": "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden",
+        "single": true
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden"
+      ]
+    ],
+    [
+      "_is_pending_text",
+      "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden",
+      []
+    ],
+    [
+      "_command_error",
+      {
+        "cls": "_GraphQLRejection",
+        "kind": "value",
+        "message": "Required status check xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx is expected; forbidden",
+        "single": true
+      },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      { "cls": "TypeError", "kind": "other", "message": "'NoneType' object is not subscriptable" },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "gh: status GraphQL unavailable\n", "stdout": "" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: status GraphQL unavailable\n", false],
+    ["_forge_message", "no queue entry (merge state BLOCKED)", false],
+    ["_forge_message", "   ", false],
+    ["_forge_message", "\u001b[31m\u001b[0m", false],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected."]
+    ],
+    ["_parse_json_no_partial", ""],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\" is expected."],
+    ["_single_line", "gh: Pull request Required status check \"validate\" is expected."],
+    ["_graphql_pending_error", "", []],
+    ["_is_pending_text", "gh: Pull request Required status check \"validate\" is expected.", []],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"validate\" is expected."
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected."]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected."]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"build-and-deploy\" is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"build-and-deploy\" is expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"build-and-deploy\" is expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"build-and-deploy\" is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"build-and-deploy\" is expected."]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"build-and-deploy\" is expected."
+    ],
+    ["_single_line", "gh: Pull request Required status check \"build-and-deploy\" is expected."],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"build-and-deploy\" is expected.",
+      []
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"build-and-deploy\" is expected."
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"build-and-deploy\" is expected."]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"build-and-deploy\" is expected."]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks are pending (HTTP 422)",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks are pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required checks are pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks are pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required checks are pending (HTTP 422)"]],
+    ["_is_pending_text", "gh: Required checks are pending (HTTP 422)", []],
+    ["_single_line", "gh: Required checks are pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required checks are pending (HTTP 422)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks are pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required checks are pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest)",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks are pending (enqueuePullRequest)", ""]
+    ],
+    ["_has_non_422_http_code", ["GraphQL: Required checks are pending (enqueuePullRequest)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest)",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks are pending (enqueuePullRequest)"]
+    ],
+    ["_parse_json_no_partial", "GraphQL: Required checks are pending (enqueuePullRequest)"],
+    ["_single_line", "GraphQL: Required checks are pending (enqueuePullRequest)"],
+    ["_is_pending_text", "GraphQL: Required checks are pending (enqueuePullRequest)", []],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "GraphQL: Required checks are pending (enqueuePullRequest)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["GraphQL: Required checks are pending (enqueuePullRequest)"]],
+    ["_has_non_422_http_code", ["GraphQL: Required checks are pending (enqueuePullRequest)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" failed.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" failed.", ""]
+    ],
+    ["_has_non_422_http_code", ["gh: Pull request Required status check \"validate\" failed.", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" failed.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" failed."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\" failed."],
+    ["_single_line", "gh: Pull request Required status check \"validate\" failed."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"validate\" failed."
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Pull request Required status check \"validate\" failed."]],
+    ["_has_non_422_http_code", ["gh: Pull request Required status check \"validate\" failed."]],
+    ["_is_pending_text", "gh: Pull request Required status check \"validate\" failed.", []],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected; authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected; authorization is pending",
+        ""
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\" is expected; authorization is pending",
+        ""
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected; authorization is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "",
+        "gh: Pull request Required status check \"validate\" is expected; authorization is pending"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\" is expected; authorization is pending"
+    ],
+    [
+      "_single_line",
+      "gh: Pull request Required status check \"validate\" is expected; authorization is pending"
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"validate\" is expected; authorization is pending"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected; authorization is pending"]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected; authorization is pending"]
+    ],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"validate\" is expected; authorization is pending",
+      []
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\nExtra detail",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.\nExtra detail", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.\nExtra detail", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\nExtra detail",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected.\nExtra detail"]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\" is expected.\nExtra detail"
+    ],
+    [
+      "_single_line",
+      "gh: Pull request Required status check \"validate\" is expected.\nExtra detail"
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"validate\" is expected.\nExtra detail"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.\nExtra detail"]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.\nExtra detail"]
+    ],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"validate\" is expected.\nExtra detail",
+      []
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"not\" is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"not\" is expected.", ""]
+    ],
+    ["_has_non_422_http_code", ["gh: Pull request Required status check \"not\" is expected.", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"not\" is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"not\" is expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"not\" is expected."],
+    ["_single_line", "gh: Pull request Required status check \"not\" is expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"not\" is expected."
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Pull request Required status check \"not\" is expected."]],
+    ["_has_non_422_http_code", ["gh: Pull request Required status check \"not\" is expected."]],
+    ["_is_pending_text", "gh: Pull request Required status check \"not\" is expected.", []],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"bad name\" is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"bad name\" is expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"bad name\" is expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"bad name\" is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"bad name\" is expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"bad name\" is expected."],
+    ["_single_line", "gh: Pull request Required status check \"bad name\" is expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Pull request Required status check \"bad name\" is expected."
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"bad name\" is expected."]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"bad name\" is expected."]
+    ],
+    ["_is_pending_text", "gh: Pull request Required status check \"bad name\" is expected.", []],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks are pending (HTTP 500)",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks are pending (HTTP 500)", ""]],
+    ["_has_non_422_http_code", ["gh: Required checks are pending (HTTP 500)", ""]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required checks are pending (HTTP 500)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks are pending (HTTP 500)"]],
+    ["_has_non_422_http_code", ["gh: Required checks are pending (HTTP 500)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending"]
+    ],
+    [
+      "_parse_json_no_partial",
+      "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending"
+    ],
+    [
+      "_single_line",
+      "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending"
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending"]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending"]
+    ],
+    [
+      "_is_pending_text",
+      "GraphQL: Required checks are pending (enqueuePullRequest); authorization is pending",
+      []
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (otherMutation)",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["GraphQL: Required checks are pending (otherMutation)", ""]],
+    ["_has_non_422_http_code", ["GraphQL: Required checks are pending (otherMutation)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (otherMutation)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "GraphQL: Required checks are pending (otherMutation)"]],
+    ["_parse_json_no_partial", "GraphQL: Required checks are pending (otherMutation)"],
+    ["_single_line", "GraphQL: Required checks are pending (otherMutation)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "GraphQL: Required checks are pending (otherMutation)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["GraphQL: Required checks are pending (otherMutation)"]],
+    ["_has_non_422_http_code", ["GraphQL: Required checks are pending (otherMutation)"]],
+    ["_is_pending_text", "GraphQL: Required checks are pending (otherMutation)", []],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest)",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": {\"id\": \"E\"}}}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "GraphQL: Required checks are pending (enqueuePullRequest)",
+        "{\"data\": {\"enqueuePullRequest\": {\"id\": \"E\"}}}"
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": {\"id\": \"E\"}}}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.",
+        "{\"data\": {\"enqueuePullRequest\": {\"id\": \"E\"}}}"
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks are pending (HTTP 422)",
+        "stdout": "HTTP 500"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks are pending (HTTP 422)", "HTTP 500"]],
+    ["_has_non_422_http_code", ["gh: Required checks are pending (HTTP 422)", "HTTP 500"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 Required check not pending", "stdout": "" },
+      ["not"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check not pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check not pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 Required check not pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required check not pending"]],
+    ["_graphql_pending_error", "", ["not"]],
+    ["_is_pending_text", "HTTP 422 Required check not pending", ["not"]],
+    ["_single_line", "HTTP 422 Required check not pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 Required check not pending" },
+      ["not"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check not pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check not pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 No checks are pending", "stdout": "" },
+      ["No checks"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 No checks are pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 No checks are pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 No checks are pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 No checks are pending"]],
+    ["_graphql_pending_error", "", ["No checks"]],
+    ["_is_pending_text", "HTTP 422 No checks are pending", ["No checks"]],
+    ["_single_line", "HTTP 422 No checks are pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 No checks are pending" },
+      ["No checks"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 No checks are pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 No checks are pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not pending",
+        "stdout": ""
+      },
+      ["are not"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks are not pending"]],
+    ["_graphql_pending_error", "", ["are not"]],
+    ["_is_pending_text", "HTTP 422 Required checks are not pending", ["are not"]],
+    ["_single_line", "HTTP 422 Required checks are not pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are not pending"
+      },
+      ["are not"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 No CI is pending", "stdout": "" },
+      ["No CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 No CI is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 No CI is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 No CI is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 No CI is pending"]],
+    ["_graphql_pending_error", "", ["No CI"]],
+    ["_is_pending_text", "HTTP 422 No CI is pending", ["No CI"]],
+    ["_single_line", "HTTP 422 No CI is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 No CI is pending" },
+      ["No CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 No CI is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 No CI is pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet complete",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet complete", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet complete", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet complete",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks are not yet complete"]],
+    ["_is_pending_text", "HTTP 422 Required checks are not yet complete", []],
+    ["_single_line", "HTTP 422 Required checks are not yet complete"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are not yet complete"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet complete"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet complete"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required status check has not passed",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required status check has not passed", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required status check has not passed", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required status check has not passed",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required status check has not passed"]],
+    ["_is_pending_text", "HTTP 422 Required status check has not passed", []],
+    ["_single_line", "HTTP 422 Required status check has not passed"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required status check has not passed"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required status check has not passed"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required status check has not passed"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check build-and-deploy is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check build-and-deploy is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check build-and-deploy is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check build-and-deploy is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required check build-and-deploy is pending"]],
+    ["_is_pending_text", "HTTP 422 Required check build-and-deploy is pending", []],
+    ["_single_line", "HTTP 422 Required check build-and-deploy is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required check build-and-deploy is pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check build-and-deploy is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check build-and-deploy is pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check ci-gate is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check ci-gate is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check ci-gate is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check ci-gate is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required check ci-gate is pending"]],
+    ["_is_pending_text", "HTTP 422 Required check ci-gate is pending", []],
+    ["_single_line", "HTTP 422 Required check ci-gate is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required check ci-gate is pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check ci-gate is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check ci-gate is pending"]],
+    [
+      "check_adapter_pending",
+      {
+        "base": "0d180ab2bec1fb95a46109ee3301dcad70456a5f",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "in-queue"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "0d180ab2bec1fb95a46109ee3301dcad70456a5f",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 No checks are pending", "stdout": "" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 No checks are pending", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 Required checks are not pending", false],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 No CI is pending", "stdout": "" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 No CI is pending", false],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "﻿{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "﻿{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}}",
+        "gh: Pull request Required status check \"validate\" is expected."
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "﻿{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.",
+        "﻿{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "unexpected stdout text"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["unexpected stdout text", "gh: Pull request Required status check \"validate\" is expected."]
+    ],
+    ["_parse_json_no_partial", "unexpected stdout text"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "unexpected stdout text"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.", "unexpected stdout text"]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.", "unexpected stdout text"]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\nextra line",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected.\nextra line"]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\" is expected.\nextra line"
+    ],
+    [
+      "_single_line",
+      "gh: Pull request Required status check \"validate\" is expected.\nextra line"
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\nextra line",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.\nextra line", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.\nextra line", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\" is expected."],
+    ["_single_line", "gh: Pull request Required status check \"validate\" is expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\" is expected."],
+    ["_single_line", "gh: Pull request Required status check \"validate\" is expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"is expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\"is expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\"is expected."],
+    ["_single_line", "gh: Pull request Required status check \"validate\"is expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"is expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\"is expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\"is expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u000bis expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\"\u000bis expected."]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\"\u000bis expected."
+    ],
+    ["_single_line", "gh: Pull request Required status check \"validate\"\u000bis expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u000bis expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\"\u000bis expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\"\u000bis expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\fis expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\"\fis expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\"\fis expected."],
+    ["_single_line", "gh: Pull request Required status check \"validate\"\fis expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\fis expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\"\fis expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\"\fis expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\ris expected.",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\"\ris expected."]
+    ],
+    ["_parse_json_no_partial", "gh: Pull request Required status check \"validate\"\ris expected."],
+    ["_single_line", "gh: Pull request Required status check \"validate\"\ris expected."],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\ris expected.",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\"\ris expected.", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\"\ris expected.", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":{\"enqueuePullRequest\":{\"clientMutationId\":\"x\"}},\"data\":null,\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\":{\"enqueuePullRequest\":{\"clientMutationId\":\"x\"}},\"data\":null,\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected."
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":{\"enqueuePullRequest\":{\"clientMutationId\":\"x\"}},\"data\":null,\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.",
+        "{\"data\":{\"enqueuePullRequest\":{\"clientMutationId\":\"x\"}},\"data\":null,\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":{\"enqueuePullRequest\":{\"id\":\"E\"},\"enqueuePullRequest\":null},\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\":{\"enqueuePullRequest\":{\"id\":\"E\"},\"enqueuePullRequest\":null},\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected."
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":{\"enqueuePullRequest\":{\"id\":\"E\"},\"enqueuePullRequest\":null},\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.",
+        "{\"data\":{\"enqueuePullRequest\":{\"id\":\"E\"},\"enqueuePullRequest\":null},\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\"}],\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\"}],\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected."
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\"}],\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.",
+        "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\"}],\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\",\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\",\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected."
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\",\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.",
+        "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\",\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "{\"errors\":[{\"message\":\"HTTP 422\"}],\"errors\":[{\"message\":\"Forbidden\"}]}",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "{\"errors\":[{\"message\":\"HTTP 422\"}],\"errors\":[{\"message\":\"Forbidden\"}]}"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "{\"errors\":[{\"message\":\"HTTP 422\"}],\"errors\":[{\"message\":\"Forbidden\"}]}",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["{\"errors\":[{\"message\":\"HTTP 422\"}],\"errors\":[{\"message\":\"Forbidden\"}]}", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001care pending (enqueuePullRequest)",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks\u001care pending (enqueuePullRequest)"]
+    ],
+    ["_parse_json_no_partial", "GraphQL: Required checks\u001care pending (enqueuePullRequest)"],
+    ["_single_line", "GraphQL: Required checks\u001care pending (enqueuePullRequest)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001care pending (enqueuePullRequest)",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks\u001care pending (enqueuePullRequest)", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks\u001care pending (enqueuePullRequest)", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001dare pending (enqueuePullRequest)",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks\u001dare pending (enqueuePullRequest)"]
+    ],
+    ["_parse_json_no_partial", "GraphQL: Required checks\u001dare pending (enqueuePullRequest)"],
+    ["_single_line", "GraphQL: Required checks\u001dare pending (enqueuePullRequest)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001dare pending (enqueuePullRequest)",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks\u001dare pending (enqueuePullRequest)", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks\u001dare pending (enqueuePullRequest)", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001eare pending (enqueuePullRequest)",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks\u001eare pending (enqueuePullRequest)"]
+    ],
+    ["_parse_json_no_partial", "GraphQL: Required checks\u001eare pending (enqueuePullRequest)"],
+    ["_single_line", "GraphQL: Required checks\u001eare pending (enqueuePullRequest)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001eare pending (enqueuePullRequest)",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks\u001eare pending (enqueuePullRequest)", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks\u001eare pending (enqueuePullRequest)", ""]
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "﻿{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}}"
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Pull request Required status check \"validate\" is expected.", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "unexpected stdout text"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\nextra line",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "gh: Pull request Required status check \"validate\" is expected.\nextra line",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Pull request Required status check \"validate\" is expected.", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":{\"enqueuePullRequest\":{\"clientMutationId\":\"x\"}},\"data\":null,\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":{\"enqueuePullRequest\":{\"id\":\"E\"},\"enqueuePullRequest\":null},\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\"}],\"errors\":[{\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.",
+        "stdout": "{\"data\":null,\"errors\":[{\"message\":\"Forbidden\",\"message\":\"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks\u001care pending (enqueuePullRequest)",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "GraphQL: Required checks\u001care pending (enqueuePullRequest)", false],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected.\n"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\" is expected.\n"
+    ],
+    [
+      "_graphql_pending_error",
+      "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+      []
+    ],
+    ["_has_non_422_http_code", ["Pull request Required status check \"validate\" is expected."]],
+    ["_is_pending_text", "Pull request Required status check \"validate\" is expected.", []],
+    ["_single_line", "Pull request Required status check \"validate\" is expected."],
+    ["_is_pending_text", "gh: Pull request Required status check \"validate\" is expected.\n", []],
+    ["_single_line", "gh: Pull request Required status check \"validate\" is expected.\n"],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest) \t\n",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n"]
+    ],
+    ["_parse_json_no_partial", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n"],
+    ["_single_line", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest) \t\n",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks are pending (enqueuePullRequest) \t\n", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks are pending (enqueuePullRequest) \t\n", ""]
+    ],
+    ["_is_pending_text", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n", []],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n"]
+    ],
+    ["_parse_json_no_partial", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n"],
+    ["_single_line", "GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["GraphQL: Required checks are pending (enqueuePullRequest) \t\n\n", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected. \t\n",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected. \t\n"]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\" is expected. \t\n"
+    ],
+    ["_single_line", "gh: Pull request Required status check \"validate\" is expected. \t\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected. \t\n",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected. \t\n", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected. \t\n", ""]
+    ],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"validate\" is expected. \t\n",
+      []
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected. \t\n\n",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "gh: Pull request Required status check \"validate\" is expected. \t\n\n"]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\" is expected. \t\n\n"
+    ],
+    ["_single_line", "gh: Pull request Required status check \"validate\" is expected. \t\n\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected. \t\n\n",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["gh: Pull request Required status check \"validate\" is expected. \t\n\n", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["gh: Pull request Required status check \"validate\" is expected. \t\n\n", ""]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected.\n"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}"
+    ],
+    [
+      "_graphql_pending_error",
+      "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}, {\"message\": \"Forbidden\"}]}",
+      []
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\" is expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}",
+        "gh: Pull request Required status check \"validate\" is expected.\n"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}"
+    ],
+    [
+      "_graphql_pending_error",
+      "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Forbidden: access denied\"}]}",
+      []
+    ],
+    ["_has_non_422_http_code", ["Forbidden: access denied"]],
+    ["_is_pending_text", "Forbidden: access denied", []],
+    ["_single_line", "Forbidden: access denied"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Forbidden: access denied\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Forbidden: access denied\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Forbidden: access denied\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Forbidden: access denied\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Forbidden: access denied\n"
+      ]
+    ],
+    ["_parse_json_no_partial", "gh: Forbidden: access denied\n"],
+    ["_is_pending_text", "gh: Forbidden: access denied\n", []],
+    ["_single_line", "gh: Forbidden: access denied\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\" is expected. (HTTP 500)\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\" is expected. (HTTP 500)\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\" is expected. (HTTP 500)\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\"\u001cis expected.\n"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\"\u001cis expected.\n"
+    ],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+      []
+    ],
+    ["_single_line", "gh: Pull request Required status check \"validate\"\u001cis expected.\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001dis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\"\u001dis expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\"\u001dis expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001dis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\"\u001dis expected.\n"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\"\u001dis expected.\n"
+    ],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"validate\"\u001dis expected.\n",
+      []
+    ],
+    ["_single_line", "gh: Pull request Required status check \"validate\"\u001dis expected.\n"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001eis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "gh: Pull request Required status check \"validate\"\u001eis expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "_has_non_422_http_code",
+      [
+        "gh: Pull request Required status check \"validate\"\u001eis expected.\n",
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      ]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001eis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}",
+        "gh: Pull request Required status check \"validate\"\u001eis expected.\n"
+      ]
+    ],
+    [
+      "_parse_json_no_partial",
+      "gh: Pull request Required status check \"validate\"\u001eis expected.\n"
+    ],
+    [
+      "_is_pending_text",
+      "gh: Pull request Required status check \"validate\"\u001eis expected.\n",
+      []
+    ],
+    ["_single_line", "gh: Pull request Required status check \"validate\"\u001eis expected.\n"],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": null}, \"errors\": [{\"message\": \"Pull request Required status check \\\"validate\\\" is expected.\"}]}"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "gh: Pull request Required status check \"validate\"\u001cis expected.\n",
+      false
+    ],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 CI / no-op is pending", "stdout": "" },
+      ["CI / no-op"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 CI / no-op is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 CI / no-op is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 CI / no-op is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 CI / no-op is pending"]],
+    ["_graphql_pending_error", "", ["CI / no-op"]],
+    ["_is_pending_text", "HTTP 422 CI / no-op is pending", ["CI / no-op"]],
+    ["_single_line", "HTTP 422 CI / no-op is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 CI / no-op is pending" },
+      ["CI / no-op"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 CI / no-op is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 CI / no-op is pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 no-op is pending", "stdout": "" },
+      ["no-op"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 no-op is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 no-op is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 no-op is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 no-op is pending"]],
+    ["_graphql_pending_error", "", ["no-op"]],
+    ["_is_pending_text", "HTTP 422 no-op is pending", ["no-op"]],
+    ["_single_line", "HTTP 422 no-op is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 no-op is pending" },
+      ["no-op"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 no-op is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 no-op is pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 ci-not-ready is pending", "stdout": "" },
+      ["ci-not-ready"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 ci-not-ready is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 ci-not-ready is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 ci-not-ready is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 ci-not-ready is pending"]],
+    ["_graphql_pending_error", "", ["ci-not-ready"]],
+    ["_is_pending_text", "HTTP 422 ci-not-ready is pending", ["ci-not-ready"]],
+    ["_single_line", "HTTP 422 ci-not-ready is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 ci-not-ready is pending" },
+      ["ci-not-ready"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 ci-not-ready is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 ci-not-ready is pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 ci.not.ready is pending", "stdout": "" },
+      ["ci.not.ready"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 ci.not.ready is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 ci.not.ready is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 ci.not.ready is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 ci.not.ready is pending"]],
+    ["_graphql_pending_error", "", ["ci.not.ready"]],
+    ["_is_pending_text", "HTTP 422 ci.not.ready is pending", ["ci.not.ready"]],
+    ["_single_line", "HTTP 422 ci.not.ready is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 ci.not.ready is pending" },
+      ["ci.not.ready"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 ci.not.ready is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 ci.not.ready is pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 no/cache is pending", "stdout": "" },
+      ["no/cache"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 no/cache is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 no/cache is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 no/cache is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 no/cache is pending"]],
+    ["_graphql_pending_error", "", ["no/cache"]],
+    ["_is_pending_text", "HTTP 422 no/cache is pending", ["no/cache"]],
+    ["_single_line", "HTTP 422 no/cache is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 no/cache is pending" },
+      ["no/cache"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 no/cache is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 no/cache is pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 build/no/cache is pending", "stdout": "" },
+      ["build/no/cache"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 build/no/cache is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 build/no/cache is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 build/no/cache is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 build/no/cache is pending"]],
+    ["_graphql_pending_error", "", ["build/no/cache"]],
+    ["_is_pending_text", "HTTP 422 build/no/cache is pending", ["build/no/cache"]],
+    ["_single_line", "HTTP 422 build/no/cache is pending"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "HTTP 422 build/no/cache is pending" },
+      ["build/no/cache"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 build/no/cache is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 build/no/cache is pending"]],
+    [
+      "check_adapter_pending",
+      {
+        "base": "0d180ab2bec1fb95a46109ee3301dcad70456a5f",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "before-enqueue"
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check never pending (HTTP 422)",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check never pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required check never pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check never pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required check never pending (HTTP 422)"]],
+    ["_is_pending_text", "gh: Required check never pending (HTTP 422)", []],
+    ["_single_line", "gh: Required check never pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required check never pending (HTTP 422)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check never pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required check never pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks aren't pending (HTTP 422)",
+        "stdout": ""
+      },
+      ["aren't"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks aren't pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required checks aren't pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks aren't pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required checks aren't pending (HTTP 422)"]],
+    ["_graphql_pending_error", "", ["aren't"]],
+    ["_is_pending_text", "gh: Required checks aren't pending (HTTP 422)", ["aren't"]],
+    ["_single_line", "gh: Required checks aren't pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required checks aren't pending (HTTP 422)"
+      },
+      ["aren't"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks aren't pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required checks aren't pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks isn’t pending (HTTP 422)",
+        "stdout": ""
+      },
+      ["isn’t"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks isn’t pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required checks isn’t pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks isn’t pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required checks isn’t pending (HTTP 422)"]],
+    ["_graphql_pending_error", "", ["isn’t"]],
+    ["_is_pending_text", "gh: Required checks isn’t pending (HTTP 422)", ["isn’t"]],
+    ["_single_line", "gh: Required checks isn’t pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required checks isn’t pending (HTTP 422)"
+      },
+      ["isn’t"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks isn’t pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required checks isn’t pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check isn't pending (HTTP 422)",
+        "stdout": ""
+      },
+      ["isn't"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check isn't pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required check isn't pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check isn't pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required check isn't pending (HTTP 422)"]],
+    ["_graphql_pending_error", "", ["isn't"]],
+    ["_is_pending_text", "gh: Required check isn't pending (HTTP 422)", ["isn't"]],
+    ["_single_line", "gh: Required check isn't pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required check isn't pending (HTTP 422)"
+      },
+      ["isn't"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check isn't pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required check isn't pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check nor pending (HTTP 422)",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check nor pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required check nor pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check nor pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required check nor pending (HTTP 422)"]],
+    ["_is_pending_text", "gh: Required check nor pending (HTTP 422)", []],
+    ["_single_line", "gh: Required check nor pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required check nor pending (HTTP 422)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check nor pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required check nor pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check without pending (HTTP 422)",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check without pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required check without pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check without pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required check without pending (HTTP 422)"]],
+    ["_is_pending_text", "gh: Required check without pending (HTTP 422)", []],
+    ["_single_line", "gh: Required check without pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required check without pending (HTTP 422)"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check without pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required check without pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check don't pending (HTTP 422)",
+        "stdout": ""
+      },
+      ["don't"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check don't pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required check don't pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check don't pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required check don't pending (HTTP 422)"]],
+    ["_graphql_pending_error", "", ["don't"]],
+    ["_is_pending_text", "gh: Required check don't pending (HTTP 422)", ["don't"]],
+    ["_single_line", "gh: Required check don't pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required check don't pending (HTTP 422)"
+      },
+      ["don't"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required check don't pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required check don't pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks aren`t pending (HTTP 422)",
+        "stdout": ""
+      },
+      ["aren`t"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks aren`t pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required checks aren`t pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks aren`t pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required checks aren`t pending (HTTP 422)"]],
+    ["_graphql_pending_error", "", ["aren`t"]],
+    ["_is_pending_text", "gh: Required checks aren`t pending (HTTP 422)", ["aren`t"]],
+    ["_single_line", "gh: Required checks aren`t pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required checks aren`t pending (HTTP 422)"
+      },
+      ["aren`t"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks aren`t pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required checks aren`t pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks isnʼt pending (HTTP 422)",
+        "stdout": ""
+      },
+      ["isnʼt"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks isnʼt pending (HTTP 422)", ""]],
+    ["_has_non_422_http_code", ["gh: Required checks isnʼt pending (HTTP 422)", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks isnʼt pending (HTTP 422)",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Required checks isnʼt pending (HTTP 422)"]],
+    ["_graphql_pending_error", "", ["isnʼt"]],
+    ["_is_pending_text", "gh: Required checks isnʼt pending (HTTP 422)", ["isnʼt"]],
+    ["_single_line", "gh: Required checks isnʼt pending (HTTP 422)"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "gh: Required checks isnʼt pending (HTTP 422)"
+      },
+      ["isnʼt"]
+    ],
+    ["_has_partial_graphql_data", ["gh: Required checks isnʼt pending (HTTP 422)"]],
+    ["_has_non_422_http_code", ["gh: Required checks isnʼt pending (HTTP 422)"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet completed",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet completed", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet completed", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet completed",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks are not yet completed"]],
+    ["_is_pending_text", "HTTP 422 Required checks are not yet completed", []],
+    ["_single_line", "HTTP 422 Required checks are not yet completed"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are not yet completed"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet completed"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet completed"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet finished",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet finished", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet finished", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet finished",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks are not yet finished"]],
+    ["_is_pending_text", "HTTP 422 Required checks are not yet finished", []],
+    ["_single_line", "HTTP 422 Required checks are not yet finished"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are not yet finished"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet finished"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet finished"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet passed",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet passed", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet passed", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet passed",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks are not yet passed"]],
+    ["_is_pending_text", "HTTP 422 Required checks are not yet passed", []],
+    ["_single_line", "HTTP 422 Required checks are not yet passed"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are not yet passed"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet passed"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet passed"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet satisfied",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet satisfied", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet satisfied", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are not yet satisfied",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks are not yet satisfied"]],
+    ["_is_pending_text", "HTTP 422 Required checks are not yet satisfied", []],
+    ["_single_line", "HTTP 422 Required checks are not yet satisfied"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are not yet satisfied"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks are not yet satisfied"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are not yet satisfied"]],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required check never pending (HTTP 422)",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Required check never pending (HTTP 422)", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks aren't pending (HTTP 422)",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Required checks aren't pending (HTTP 422)", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks isn’t pending (HTTP 422)",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Required checks isn’t pending (HTTP 422)", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks aren`t pending (HTTP 422)",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Required checks aren`t pending (HTTP 422)", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Required checks isnʼt pending (HTTP 422)",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Required checks isnʼt pending (HTTP 422)", false],
+    [
+      "check_adapter_pending",
+      {
+        "base": "fbf03fa9409139252979595ddb1e4f1dd3cc89b9",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "before-enqueue"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "fbf03fa9409139252979595ddb1e4f1dd3cc89b9",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "_command_error",
+      {
+        "cls": "LandingRetry",
+        "kind": "value",
+        "message": "forge base, policy blob, or linked issues changed while reading required checks"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "forge base, policy blob, or linked issues changed while reading required checks",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "GitHub returned incomplete commits connection"
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "GitHub returned incomplete commits connection", false],
+    [
+      "_manual_check_route",
+      "forge.example",
+      "team/example",
+      "7",
+      "95451410be7e299633be1f0f297595165cc16d98"
+    ],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "gh: Bad Gateway (HTTP 502)\n", "stdout": "" },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Bad Gateway (HTTP 502)\n", ""]],
+    ["_has_non_422_http_code", ["gh: Bad Gateway (HTTP 502)\n", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "gh: Bad Gateway (HTTP 502)\n", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Bad Gateway (HTTP 502)\n"]],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "gh: Bad Gateway (HTTP 502)\n", "stdout": "" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Bad Gateway (HTTP 502)\n", false],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 rejected", "stdout": "HTTP 403" },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 rejected", "HTTP 403"]],
+    ["_has_non_422_http_code", ["HTTP 422 rejected", "HTTP 403"]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 rejected", "stdout": "HTTP 403" }
+    ],
+    ["_has_partial_graphql_data", ["HTTP 403", "HTTP 422 rejected"]],
+    ["_parse_json_no_partial", "HTTP 403"],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 rejected", "stdout": "HTTP 403" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 rejected", false],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks passed and approval is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks passed and approval is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks passed and approval is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks passed and approval is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks passed and approval is pending"]],
+    ["_is_pending_text", "HTTP 422 Required checks passed and approval is pending", []],
+    ["_single_line", "HTTP 422 Required checks passed and approval is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "Required checks green and deploy queued"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Required checks green and deploy queued"]],
+    ["_has_non_422_http_code", ["Required checks green and deploy queued"]],
+    ["_is_pending_text", "Required checks green and deploy queued", []],
+    ["_single_line", "Required checks green and deploy queued"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check Build is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required check Build is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required check Build is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check Build is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required check Build is pending"]],
+    ["_is_pending_text", "HTTP 422 Required check Build is pending", []],
+    ["_single_line", "HTTP 422 Required check Build is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "Required status check build_and_deploy is pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Required status check build_and_deploy is pending"]],
+    ["_has_non_422_http_code", ["Required status check build_and_deploy is pending"]],
+    ["_is_pending_text", "Required status check build_and_deploy is pending", []],
+    ["_single_line", "Required status check build_and_deploy is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No status checks are pending; authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 No status checks are pending; authorization is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP 422 No status checks are pending; authorization is pending", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No status checks are pending; authorization is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP 422 No status checks are pending; authorization is pending"]
+    ],
+    ["_is_pending_text", "HTTP 422 No status checks are pending; authorization is pending", []],
+    ["_single_line", "HTTP 422 No status checks are pending; authorization is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 No status checks are pending; authorization is pending"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 No status checks are pending; authorization is pending"]
+    ],
+    ["_has_non_422_http_code", ["HTTP 422 No status checks are pending; authorization is pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No status checks are pending; authorization is pending",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    ["_graphql_pending_error", "", ["CI"]],
+    ["_is_pending_text", "HTTP 422 No status checks are pending; authorization is pending", ["CI"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 No status checks are pending; authorization is pending"
+      },
+      ["CI"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No CI is pending; authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 No CI is pending; authorization is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 No CI is pending; authorization is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No CI is pending; authorization is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 No CI is pending; authorization is pending"]],
+    ["_is_pending_text", "HTTP 422 No CI is pending; authorization is pending", []],
+    ["_single_line", "HTTP 422 No CI is pending; authorization is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 No CI is pending; authorization is pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 No CI is pending; authorization is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 No CI is pending; authorization is pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No CI is pending; authorization is pending",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    ["_is_pending_text", "HTTP 422 No CI is pending; authorization is pending", ["CI"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 No CI is pending; authorization is pending"
+      },
+      ["CI"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / release is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks OK / release is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks OK / release is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / release is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks OK / release is pending"]],
+    ["_is_pending_text", "HTTP 422 Required checks OK / release is pending", []],
+    ["_single_line", "HTTP 422 Required checks OK / release is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks OK / release is pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks OK / release is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks OK / release is pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / release is pending",
+        "stdout": ""
+      },
+      ["release"]
+    ],
+    ["_graphql_pending_error", "", ["release"]],
+    ["_is_pending_text", "HTTP 422 Required checks OK / release is pending", ["release"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks OK / release is pending"
+      },
+      ["release"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are expected to pass; authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 Required checks are expected to pass; authorization is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP 422 Required checks are expected to pass; authorization is pending", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are expected to pass; authorization is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP 422 Required checks are expected to pass; authorization is pending"]
+    ],
+    [
+      "_is_pending_text",
+      "HTTP 422 Required checks are expected to pass; authorization is pending",
+      []
+    ],
+    ["_single_line", "HTTP 422 Required checks are expected to pass; authorization is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are expected to pass; authorization is pending"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 Required checks are expected to pass; authorization is pending"]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP 422 Required checks are expected to pass; authorization is pending"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are expected to pass; authorization is pending",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    [
+      "_is_pending_text",
+      "HTTP 422 Required checks are expected to pass; authorization is pending",
+      ["CI"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks are expected to pass; authorization is pending"
+      },
+      ["CI"]
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No status checks are pending; authorization is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 No status checks are pending; authorization is pending", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 No CI is pending; authorization is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 No CI is pending; authorization is pending", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / release is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 Required checks OK / release is pending", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are expected to pass; authorization is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "HTTP 422 Required checks are expected to pass; authorization is pending",
+      false
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are passing — sign-off is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 Required checks are passing — sign-off is pending", ""]
+    ],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks are passing — sign-off is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are passing — sign-off is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP 422 Required checks are passing — sign-off is pending"]
+    ],
+    ["_is_pending_text", "HTTP 422 Required checks are passing — sign-off is pending", []],
+    ["_single_line", "HTTP 422 Required checks are passing — sign-off is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are passing yet sign-off is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 Required checks are passing yet sign-off is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP 422 Required checks are passing yet sign-off is pending", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are passing yet sign-off is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP 422 Required checks are passing yet sign-off is pending"]
+    ],
+    ["_is_pending_text", "HTTP 422 Required checks are passing yet sign-off is pending", []],
+    ["_single_line", "HTTP 422 Required checks are passing yet sign-off is pending"],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks are passing — sign-off is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 Required checks are passing — sign-off is pending", false],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks OK / authorization is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks OK / authorization is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / authorization is pending",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 Required checks OK / authorization is pending"]],
+    ["_is_pending_text", "HTTP 422 Required checks OK / authorization is pending", []],
+    ["_single_line", "HTTP 422 Required checks OK / authorization is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks OK / authorization is pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 Required checks OK / authorization is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 Required checks OK / authorization is pending"]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks look good however authorization is pending",
+        "stdout": ""
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 Required checks look good however authorization is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP 422 Required checks look good however authorization is pending", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks look good however authorization is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP 422 Required checks look good however authorization is pending"]
+    ],
+    ["_is_pending_text", "HTTP 422 Required checks look good however authorization is pending", []],
+    ["_single_line", "HTTP 422 Required checks look good however authorization is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks look good however authorization is pending"
+      },
+      []
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP 422 Required checks look good however authorization is pending"]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP 422 Required checks look good however authorization is pending"]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 CI passed and authorization is pending"
+      },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 CI passed and authorization is pending"]],
+    ["_has_non_422_http_code", ["HTTP 422 CI passed and authorization is pending"]],
+    ["_is_pending_text", "HTTP 422 CI passed and authorization is pending", ["CI"]],
+    ["_single_line", "HTTP 422 CI passed and authorization is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 422 Required checks OK / authorization is pending"
+      },
+      ["CI"]
+    ],
+    ["_is_pending_text", "HTTP 422 Required checks OK / authorization is pending", ["CI"]],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 build-and-deploy is pending", "stdout": "" },
+      ["build-and-deploy"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 build-and-deploy is pending", ""]],
+    ["_has_non_422_http_code", ["HTTP 422 build-and-deploy is pending", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 build-and-deploy is pending", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP 422 build-and-deploy is pending"]],
+    ["_graphql_pending_error", "", ["build-and-deploy"]],
+    ["_is_pending_text", "HTTP 422 build-and-deploy is pending", ["build-and-deploy"]],
+    ["_single_line", "HTTP 422 build-and-deploy is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required check build-and-deploy is pending",
+        "stdout": ""
+      },
+      ["build-and-deploy"]
+    ],
+    [
+      "_is_pending_text",
+      "HTTP 422 Required check build-and-deploy is pending",
+      ["build-and-deploy"]
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks OK / authorization is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "HTTP 422 Required checks OK / authorization is pending", false],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required checks look good however authorization is pending",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "HTTP 422 Required checks look good however authorization is pending",
+      false
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "pending" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "pending" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP/1.1 502 Bad Gateway\n", "stdout": "" },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP/1.1 502 Bad Gateway\n", ""]],
+    ["_has_non_422_http_code", ["HTTP/1.1 502 Bad Gateway\n", ""]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP/1.1 502 Bad Gateway\n", "stdout": "" }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP/1.1 502 Bad Gateway\n"]],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "HTTP/1.1 502 Bad Gateway\n", "stdout": "" },
+      "adapter",
+      true
+    ],
+    ["_forge_message", "HTTP/1.1 502 Bad Gateway\n", true],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending"]
+    ],
+    [
+      "_is_pending_text",
+      "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending",
+      ["CI"]
+    ],
+    ["_single_line", "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "Required status checks are expected — waiting for status"
+      },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["Required status checks are expected — waiting for status"]],
+    ["_has_non_422_http_code", ["Required status checks are expected — waiting for status"]],
+    ["_is_pending_text", "Required status checks are expected — waiting for status", ["CI"]],
+    ["_single_line", "Required status checks are expected — waiting for status"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 403 Forbidden: merge queue access denied",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP/1.1 403 Forbidden: merge queue access denied", ""]],
+    ["_has_non_422_http_code", ["HTTP/1.1 403 Forbidden: merge queue access denied", ""]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 409 Conflict: pull request is not mergeable",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP/1.1 409 Conflict: pull request is not mergeable", ""]],
+    ["_has_non_422_http_code", ["HTTP/1.1 409 Conflict: pull request is not mergeable", ""]],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check CI failed",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP/1.1 422 Unprocessable Entity: Required status check CI failed", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP/1.1 422 Unprocessable Entity: Required status check CI failed", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check CI failed",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP/1.1 422 Unprocessable Entity: Required status check CI failed"]
+    ],
+    [
+      "_is_pending_text",
+      "HTTP/1.1 422 Unprocessable Entity: Required status check CI failed",
+      ["CI"]
+    ],
+    ["_single_line", "HTTP/1.1 422 Unprocessable Entity: Required status check CI failed"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP/1.1 422 Unprocessable Entity: Required status check", ""]],
+    ["_has_non_422_http_code", ["HTTP/1.1 422 Unprocessable Entity: Required status check", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "HTTP/1.1 422 Unprocessable Entity: Required status check"]],
+    ["_is_pending_text", "HTTP/1.1 422 Unprocessable Entity: Required status check", ["CI"]],
+    ["_single_line", "HTTP/1.1 422 Unprocessable Entity: Required status check"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 503 Service Unavailable: required status check CI is pending",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP/1.1 503 Service Unavailable: required status check CI is pending", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP/1.1 503 Service Unavailable: required status check CI is pending", ""]
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}, \"errors\": [{\"message\": \"Required status check CI is pending\"}]}"
+      },
+      ["CI"]
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "",
+        "{\"data\": {\"enqueuePullRequest\": {\"mergeQueueEntry\": {\"id\": \"E\"}}}, \"errors\": [{\"message\": \"Required status check CI is pending\"}]}"
+      ]
+    ],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "merge queue access denied" },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["merge queue access denied"]],
+    ["_has_non_422_http_code", ["merge queue access denied"]],
+    ["_is_pending_text", "merge queue access denied", ["CI"]],
+    ["_single_line", "merge queue access denied"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "Required status check CI failed" },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["Required status check CI failed"]],
+    ["_has_non_422_http_code", ["Required status check CI failed"]],
+    ["_is_pending_text", "Required status check CI failed", ["CI"]],
+    ["_single_line", "Required status check CI failed"],
+    [
+      "check_adapter_pending",
+      {
+        "base": "362282b43911ae43801e7c9348f048eb7a96a4b7",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "362282b43911ae43801e7c9348f048eb7a96a4b7",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "HTTP 403 Required status check CI pending"
+      },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["HTTP 403 Required status check CI pending"]],
+    ["_has_non_422_http_code", ["HTTP 403 Required status check CI pending"]],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "optional status check is pending" },
+      ["CI"]
+    ],
+    ["_has_partial_graphql_data", ["optional status check is pending"]],
+    ["_has_non_422_http_code", ["optional status check is pending"]],
+    ["_is_pending_text", "optional status check is pending", ["CI"]],
+    ["_single_line", "optional status check is pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP 422 Required status check is pending",
+        "stdout": "{\"data\": {\"enqueuePullRequest\": {\"id\": \"E\"}}, \"errors\": [{\"message\": \"Required status check is pending\"}]}"
+      },
+      ["CI"]
+    ],
+    [
+      "_has_partial_graphql_data",
+      [
+        "HTTP 422 Required status check is pending",
+        "{\"data\": {\"enqueuePullRequest\": {\"id\": \"E\"}}, \"errors\": [{\"message\": \"Required status check is pending\"}]}"
+      ]
+    ],
+    [
+      "_command_error",
+      { "kind": "timeout", "timeout": { "float": "0.27315665502101183" } },
+      "gh",
+      false
+    ],
+    [
+      "_command_error",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "GitHub returned incomplete required check pagination"
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "GitHub returned incomplete required check pagination", false],
+    [
+      "_command_error",
+      {
+        "cls": "JSONDecodeError",
+        "kind": "value",
+        "message": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+      },
+      "gh",
+      false
+    ],
+    [
+      "is_pending_checks_rejection",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 rejected", "stdout": "HTTP 502" },
+      []
+    ],
+    ["_has_partial_graphql_data", ["HTTP 422 rejected", "HTTP 502"]],
+    ["_has_non_422_http_code", ["HTTP 422 rejected", "HTTP 502"]],
+    [
+      "adapter_queue_rejected",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 rejected", "stdout": "HTTP 502" }
+    ],
+    ["_has_partial_graphql_data", ["HTTP 502", "HTTP 422 rejected"]],
+    ["_parse_json_no_partial", "HTTP 502"],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "HTTP 422 rejected", "stdout": "HTTP 502" },
+      "gh",
+      false
+    ],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "Expected — Waiting for status" },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Expected — Waiting for status"]],
+    ["_has_non_422_http_code", ["Expected — Waiting for status"]],
+    ["_is_pending_text", "Expected — Waiting for status", []],
+    ["_single_line", "Expected — Waiting for status"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "Required checks passed. Waiting for approval"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Required checks passed. Waiting for approval"]],
+    ["_has_non_422_http_code", ["Required checks passed. Waiting for approval"]],
+    ["_is_pending_text", "Required checks passed. Waiting for approval", []],
+    ["_single_line", "Required checks passed. Waiting for approval"],
+    [
+      "is_pending_checks_rejection",
+      { "cls": "ValueError", "kind": "value", "message": "Required check is not pending" },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Required check is not pending"]],
+    ["_has_non_422_http_code", ["Required check is not pending"]],
+    ["_is_pending_text", "Required check is not pending", []],
+    ["_single_line", "Required check is not pending"],
+    [
+      "is_pending_checks_rejection",
+      {
+        "cls": "ValueError",
+        "kind": "value",
+        "message": "Not a required check. Deployment pending"
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["Not a required check. Deployment pending"]],
+    ["_has_non_422_http_code", ["Not a required check. Deployment pending"]],
+    ["_is_pending_text", "Not a required check. Deployment pending", []],
+    ["_single_line", "Not a required check. Deployment pending"],
+    [
+      "_command_error",
+      { "kind": "timeout", "timeout": { "float": "1.33320714707952" } },
+      "gh",
+      false
+    ],
+    ["_forge_message", "CLEAN", false],
+    [
+      "check_adapter_pending",
+      {
+        "base": "5fdbd897f776bc1778f8a225697293ca93ddef23",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "pending" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "before-enqueue"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "5fdbd897f776bc1778f8a225697293ca93ddef23",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "pending" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "5fdbd897f776bc1778f8a225697293ca93ddef23",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "failed" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "before-enqueue"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "5fdbd897f776bc1778f8a225697293ca93ddef23",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "failed" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "fc1ac24ff87f06b0f245a0b006b5e4480abd25f5",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "pending" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "in-queue"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "fc1ac24ff87f06b0f245a0b006b5e4480abd25f5",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "pending" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n",
+        "stdout": ""
+      },
+      ["CI"]
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n", ""]
+    ],
+    [
+      "_has_non_422_http_code",
+      ["HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n", ""]
+    ],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n",
+        "stdout": ""
+      }
+    ],
+    [
+      "_has_partial_graphql_data",
+      ["", "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n"]
+    ],
+    [
+      "_is_pending_text",
+      "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n",
+      ["CI"]
+    ],
+    ["_single_line", "HTTP/1.1 422 Unprocessable Entity: Required status check CI is pending\n"],
+    [
+      "check_adapter_pending",
+      {
+        "base": "31376e35bca26b7673a585bb467e494945317c67",
+        "base_ref": "main",
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "31376e35bca26b7673a585bb467e494945317c67",
+        "base_ref": "main",
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "5fdbd897f776bc1778f8a225697293ca93ddef23",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "passed" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "before-enqueue"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "5fdbd897f776bc1778f8a225697293ca93ddef23",
+        "base_ref": "main",
+        "checks": [{ "name": "CI", "required": true, "status": "passed" }],
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "merge_queue": true,
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    ["_forge_message", "Queue permission denied\nRetry after restoring access", false],
+    ["_single_line", "Queue permission denied\nRetry after restoring access"],
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "github.com/team/example",
+        "target": "github.com/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "github.com/team/example",
+        "target": "github.com/team/example#7"
+      }
+    ],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Resource not accessible by integration (HTTP 403)\n",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Resource not accessible by integration (HTTP 403)\n", false],
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "body": "## Summary\n\nReviewed change.",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "body": "## Summary\n\nReviewed change.",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": ["forge.example/team/example#17"],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "7c88b9ec53cf509dddf2627c0e88dac2f7c8d0b8",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": ["forge.example/team/example#17"],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "check_adapter_pending",
+      {
+        "base": "9cf7f01236999ca0298edd122027976e6b055fd2",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      },
+      "auto"
+    ],
+    [
+      "adapter_required_checks",
+      {
+        "base": "9cf7f01236999ca0298edd122027976e6b055fd2",
+        "base_ref": "main",
+        "draft": false,
+        "head": "95451410be7e299633be1f0f297595165cc16d98",
+        "linked_issues": [],
+        "repo": "forge.example/team/example",
+        "target": "forge.example/team/example#7"
+      }
+    ],
+    [
+      "_command_error",
+      { "kind": "called", "rc": 1, "stderr": "gh: denied access to checks\n", "stdout": "" },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: denied access to checks\n", false],
+    [
+      "is_pending_checks_rejection",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Queue temporarily locked\nTry again\n",
+        "stdout": ""
+      },
+      []
+    ],
+    ["_has_partial_graphql_data", ["gh: Queue temporarily locked\nTry again\n", ""]],
+    ["_has_non_422_http_code", ["gh: Queue temporarily locked\nTry again\n", ""]],
+    [
+      "adapter_queue_rejected",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Queue temporarily locked\nTry again\n",
+        "stdout": ""
+      }
+    ],
+    ["_has_partial_graphql_data", ["", "gh: Queue temporarily locked\nTry again\n"]],
+    ["_parse_json_no_partial", "gh: Queue temporarily locked\nTry again\n"],
+    ["_single_line", "gh: Queue temporarily locked\nTry again\n"],
+    [
+      "_command_error",
+      {
+        "kind": "called",
+        "rc": 1,
+        "stderr": "gh: Queue temporarily locked\nTry again\n",
+        "stdout": ""
+      },
+      "gh",
+      false
+    ],
+    ["_forge_message", "gh: Queue temporarily locked\nTry again\n", false],
+    [
+      "_command_error",
+      {
+        "cls": "UnknownRequiredChecks",
+        "command": null,
+        "kind": "value",
+        "message": "GitHub required checks are unknown: check-rollup commit differs from the PR head"
+      },
+      "gh",
+      false
+    ],
+    [
+      "_forge_message",
+      "GitHub required checks are unknown: check-rollup commit differs from the PR head",
+      false
+    ]
+  ]
+}

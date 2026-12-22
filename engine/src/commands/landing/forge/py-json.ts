@@ -74,6 +74,15 @@ const WORDS: readonly (readonly [string, PyJson])[] = [
 const DEPTH = 200;
 const isDigit = (char: string | undefined): boolean =>
   char !== undefined && char >= "0" && char <= "9";
+const unitIn = (unit: string | undefined, low: number, high: number): boolean => {
+  const code = unit === undefined ? Number.NaN : unit.charCodeAt(0);
+  return code >= low && code <= high;
+};
+const isHigh = (unit: string | undefined) => unitIn(unit, 0xd800, 0xdbff);
+const isLow = (unit: string | undefined) => unitIn(unit, 0xdc00, 0xdfff);
+const split = (): never => {
+  throw new Defer("a surrogate pair split between a literal and an escape");
+};
 
 class Reader {
   at = 0;
@@ -140,9 +149,15 @@ class Reader {
     return true;
   }
 
+  /**
+   * A string. Python joins only an escaped surrogate pair: a literal half next to an escaped half
+   * stays two code points, which a JS string cannot tell from the pair, so that defers. Only a
+   * string built in memory has a lone literal half; decoded bytes never do.
+   */
   string(): string {
     let out = "";
     let run = ++this.at;
+    let escaped = "";
     for (;;) {
       const char = this.peek();
       if (char === undefined) return this.fail("Unterminated string");
@@ -150,13 +165,17 @@ class Reader {
         this.at++;
         continue;
       }
-      out += this.text.slice(run, this.at);
+      const literal = this.text.slice(run, this.at);
+      if (isHigh(escaped) && isLow(literal[0])) split();
+      out += literal;
       if (char === '"') {
         this.at++;
         return out;
       }
       if (char !== "\\") return this.fail("Invalid control character");
-      out += this.escape();
+      escaped = this.escape();
+      if (isLow(escaped) && isHigh(literal.at(-1))) split();
+      out += escaped;
       run = this.at;
     }
   }

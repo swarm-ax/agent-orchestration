@@ -45,14 +45,18 @@ sys.path.insert(0, "skills/agent-orchestration/scripts")
 import orch
 landing = orch._sibling_module("orch_landing")
 
+def cps(s):
+    points = [ord(c) for c in s]
+    return points if any(0xD800 <= p <= 0xDFFF for p in points) else []
+
 def enc(v):
     if v is None: return ["n"]
     if v is True or v is False: return ["b", v]
     if isinstance(v, int): return ["i", str(v)]
     if isinstance(v, float): return ["f", repr(v)]
-    if isinstance(v, str): return ["s", v]
+    if isinstance(v, str): return ["s", v, cps(v)]
     if isinstance(v, list): return ["l", [enc(x) for x in v]]
-    if isinstance(v, dict): return ["d", [[k, enc(x)] for k, x in v.items()]]
+    if isinstance(v, dict): return ["d", [[k, cps(k), enc(x)] for k, x in v.items()]]
     return ["?", type(v).__name__]
 
 CLASSES = {
@@ -129,15 +133,25 @@ function python(ops: readonly Op[]): unknown[] {
   return JSON.parse(result.stdout) as unknown[];
 }
 
+/**
+ * Every code point of a string that holds a lone surrogate, else none: JSON output joins an
+ * adjacent high and low surrogate, so the text alone cannot show whether Python kept them apart.
+ */
+function points(text: string): number[] {
+  const all: number[] = [];
+  for (const char of text) all.push(char.codePointAt(0) ?? 0);
+  return all.some((point) => point >= 0xd800 && point <= 0xdfff) ? all : [];
+}
+
 function encode(value: PyJson): unknown {
   if (value === null) return ["n"];
   if (typeof value === "boolean") return ["b", value];
   if (typeof value === "number") return ["i", String(value)];
-  if (typeof value === "string") return ["s", value];
+  if (typeof value === "string") return ["s", value, points(value)];
   if (value instanceof PyFloat) return ["f", String(value)];
   if (Array.isArray(value)) return ["l", value.map(encode)];
   if (!isDict(value)) return ["?", typeof value];
-  return ["d", [...value.entries()].map(([key, item]) => [key, encode(item)])];
+  return ["d", [...value.entries()].map(([key, item]) => [key, points(key), encode(item)])];
 }
 
 function local(op: Op): unknown {
@@ -146,7 +160,7 @@ function local(op: Op): unknown {
     if (op[0] === "repr") return ["ok", floatRepr(Number(op[1]))];
     return ["ok", encode(pyJsonLoads(op[1], op[2]))];
   } catch (error) {
-    if (error instanceof Defer) return ["defer"];
+    if (error instanceof Defer) return ["defer", error.message];
     if (error instanceof DupKeyError) return ["raise", "_DupKeyError"];
     if (error instanceof JsonDecodeError) return ["raise", "JSONDecodeError"];
     return ["crash", String(error)];
@@ -157,12 +171,12 @@ function local(op: Op): unknown {
 function reordered(value: unknown): boolean {
   if (!Array.isArray(value)) return false;
   if (value[0] === "d" && Array.isArray(value[1])) {
-    const pairs = value[1] as [string, unknown][];
+    const pairs = value[1] as [string, unknown, unknown][];
     const keys = pairs.map(([key]) => key);
     const object = Object.fromEntries(keys.map((key) => [key, 0]));
     return (
       Object.keys(object).join("\0") !== keys.join("\0") ||
-      pairs.some(([, item]) => reordered(item))
+      pairs.some(([, , item]) => reordered(item))
     );
   }
   return value.some(reordered);
@@ -182,7 +196,25 @@ function generator(seed: number) {
 }
 
 const SPACES = ["", "", "", " ", "\n", "\t", "\r\n", "  "];
-const RAW = ["a", "Z", "0", " ", "é", "日", "\u{1f600}", "\u2028", "\x7f", "'", "{", "]", ":"];
+// Lone surrogates stand for strings built in memory; text decoded from bytes never has one.
+const RAW = [
+  "a",
+  "Z",
+  "0",
+  " ",
+  "é",
+  "e\u0301",
+  "日",
+  "\u{1f600}",
+  "\ud83d",
+  "\ude00",
+  "\u2028",
+  "\x7f",
+  "'",
+  "{",
+  "]",
+  ":",
+];
 const ESCAPED = [
   String.raw`\n`,
   String.raw`\t`,
@@ -248,6 +280,8 @@ const KEY_TEXTS = [
   '{"-0": 1, "01": 2, "1.0": 3, "0": 4, "": 5}',
   '{"constructor": 1, "toString": 2, "hasOwnProperty": 3, "valueOf": 4, "__proto__": {"x": 1}}',
   '{"x": 0, "__proto__": 7, "x": 1, "9": 2}',
+  '{"é": 1, "e\\u0301": 2}',
+  '{"\\u00e9": 1, "e\u0301": 2}',
 ];
 const JUNK = [",", "]", "}", "'", "x", "\x00", "\n", ":", '"', "\\", "\ufeff", "\f", "\v", "-"];
 
@@ -312,6 +346,24 @@ function jsonOps(seed: number): Op {
   return ["loads", gen.next() < 0.3 ? mutate(gen, text) : text, gen.next() < 0.6];
 }
 
+// Literal and escaped surrogate halves, pairs and a plain char, so adjacent halves are common.
+const HALVES = [
+  "\ud83d",
+  "\ude00",
+  String.raw`\ud83d`,
+  String.raw`\ude00`,
+  String.raw`\ud83d\ude00`,
+  "\u{1f600}",
+  "x",
+];
+
+/** A string or key of three halves: the splits Python keeps apart and their neighbours. */
+function halvesOps(seed: number): Op {
+  const gen = generator(seed);
+  const body = `"${gen.pick(HALVES)}${gen.pick(HALVES)}${gen.pick(HALVES)}"`;
+  return ["loads", gen.next() < 0.5 ? body : `{${body}: [${body}]}`, gen.next() < 0.5];
+}
+
 /** Containers open at once, outside strings: the depth the reader defers past. */
 function nesting(text: string): number {
   let open = 0;
@@ -328,6 +380,34 @@ function nesting(text: string): number {
 }
 
 const BIG_INT = pythonRegex("[0-9]{16}");
+const SPLIT_REASON = "a surrogate pair split between a literal and an escape";
+const isHigh = (point: number) => point >= 0xd800 && point <= 0xdbff;
+const isLow = (point: number) => point >= 0xdc00 && point <= 0xdfff;
+const lone = (text: string) => points(text).some((point) => isHigh(point) || isLow(point));
+
+const isDefer = (result: unknown): result is [string, string] =>
+  Array.isArray(result) && result[0] === "defer";
+
+const splitIn = (all: readonly number[]) =>
+  all.some((point, index) => isHigh(point) && isLow(all[index + 1] ?? 0));
+
+/** Whether an oracle result holds a string or key with a high surrogate code point before a low. */
+function splitPair(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  if (value[0] === "s") return splitIn(value[2] as number[]);
+  if (value[0] === "d")
+    return (value[1] as [string, number[], unknown][]).some(
+      ([, key, item]) => splitIn(key) || splitPair(item),
+    );
+  return value[0] === "l" && (value[1] as unknown[]).some(splitPair);
+}
+
+/** A defer is allowed on a big int, deep nesting, or a split pair the oracle keeps apart. */
+function deferAllowed(text: string, reason: string, want: unknown): boolean {
+  if (reason !== SPLIT_REASON) return BIG_INT.test(text) || nesting(text) > 200;
+  const answer = want as [string, unknown];
+  return lone(text) && (answer[0] !== "ok" || splitPair(answer[1]));
+}
 const nested = (count: number): Op[] => [
   ["loads", "[".repeat(count) + "]".repeat(count), true],
   ["loads", '{"a":'.repeat(count) + "1" + "}".repeat(count), false],
@@ -345,7 +425,10 @@ void test("the JSON reader and float repr match the Python oracle", () => {
       ["loads", text, false],
     ]),
   );
-  const generated = fc.sample(fc.integer(), { numRuns: 3600, seed: 617_61 }).map(jsonOps);
+  const generated = [
+    ...fc.sample(fc.integer(), { numRuns: 3600, seed: 617_61 }).map(jsonOps),
+    ...fc.sample(fc.integer(), { numRuns: 480, seed: 617_63 }).map(halvesOps),
+  ];
   const doubles = fc.sample(
     fc.oneof(
       fc.double(),
@@ -370,18 +453,16 @@ void test("the JSON reader and float repr match the Python oracle", () => {
   let deferred = 0;
   for (const [index, op] of ops.entries()) {
     const want = expected[index];
-    const actual = JSON.stringify(local(op));
-    if (actual === '["defer"]') {
+    const result = local(op);
+    const actual = JSON.stringify(result);
+    if (isDefer(result)) {
       deferred++;
-      assert.ok(
-        op[0] === "loads" && (BIG_INT.test(op[1]) || nesting(op[1]) > 200),
-        JSON.stringify(op),
-      );
+      assert.ok(op[0] === "loads" && deferAllowed(op[1], result[1], want), JSON.stringify(op));
       continue;
     }
     assert.equal(actual, JSON.stringify(want), JSON.stringify(op));
   }
-  for (const op of [...keyed, ...recorded]) assert.notDeepEqual(local(op), ["defer"]);
+  for (const op of [...keyed, ...recorded]) assert.ok(!isDefer(local(op)), JSON.stringify(op));
   assert.ok(deferred < ops.length * 0.05, `${deferred} of ${ops.length} deferred`);
   const oracle = JSON.stringify(expected);
   for (const text of [
@@ -398,4 +479,10 @@ void test("the JSON reader and float repr match the Python oracle", () => {
   const moved = ops.filter((op, index) => fromGenerator.has(op) && reordered(expected[index]));
   assert.ok(moved.length > 50, `${moved.length} generated dicts a plain object would reorder`);
   assert.ok((expected[0] as [string, unknown[]])[1].length > 30);
+  // The oracle keeps a split pair apart, and the reader defers on each one it reaches.
+  const split = ops.filter(
+    (op, index) => fromGenerator.has(op) && splitPair((expected[index] as [string, unknown])[1]),
+  );
+  assert.ok(split.length > 30, `${split.length} generated strings keep a split pair apart`);
+  for (const op of split) assert.ok(isDefer(local(op)), JSON.stringify(op));
 });

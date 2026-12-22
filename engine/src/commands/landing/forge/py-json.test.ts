@@ -149,6 +149,24 @@ void test("object keys follow Python dict rules, whatever JS objects do with the
       ],
       false,
     ],
+    // Python compares keys by code point and never normalizes: a precomposed and a decomposed é
+    // are two keys, also under `_no_dup_pairs`.
+    [
+      '{"é": 1, "e\\u0301": 2}',
+      [
+        ["é", 1],
+        ["e\u0301", 2],
+      ],
+      false,
+    ],
+    [
+      '{"\\u00e9": 1, "e\u0301": 2}',
+      [
+        ["é", 1],
+        ["e\u0301", 2],
+      ],
+      false,
+    ],
     [
       '{"x": 0, "__proto__": 7, "x": 1, "9": 2}',
       [
@@ -216,6 +234,36 @@ void test("integers past 2**53 and nesting near Python's recursion limit defer",
   assert.ok(isList(pyJsonLoads(nested(200))));
   assert.throws(() => pyJsonLoads(nested(201)), Defer);
   assert.throws(() => pyJsonLoads('{"a":'.repeat(201) + "1" + "}".repeat(201)), Defer);
+});
+
+void test("a surrogate pair split between a literal and an escape defers", () => {
+  // Python joins only an escaped pair; a literal half next to an escaped half stays two code
+  // points, which a JS string cannot tell from the joined pair. Text decoded from bytes has no
+  // lone surrogate, so only a string built in memory reaches these rows.
+  for (const text of [
+    '"\ud83d\\ude00"',
+    '"\\ud83d\ude00"',
+    '"\\ud83d\ude00x"',
+    '"a\udbff\\udc00b"',
+    '{"\ud83d\\ude00": 1}',
+    '["\\ud800\udfff"]',
+  ]) {
+    assert.throws(() => pyJsonLoads(text), Defer, JSON.stringify(text));
+    assert.throws(() => pyJsonLoads(text, true), Defer, JSON.stringify(text));
+  }
+  // [text, value]: halves Python keeps or joins the same way a JS string does. A lone high escape
+  // before `\u{...}` trips Node's type stripper, so pairs next to one are spelled as two units.
+  const kept: [string, string][] = [
+    ['"\\ud83d\\ude00"', "\u{1f600}"],
+    ['"\u{1f600}"', "\u{1f600}"],
+    ['"\ud83d\\ud83d\\ude00"', "\ud83d\ud83d\ude00"],
+    ['"\ud83dx\\ude00"', "\ud83dx\ude00"],
+    ['"\\ude00\ud83d"', "\ude00\ud83d"],
+    ['"\u{1f600}\\udc00"', "\u{1f600}\udc00"],
+    ['"\\ud800\ud83d\ude00"', "\ud800\ud83d\ude00"],
+    ['"\ud83d\\u0041"', "\ud83dA"],
+  ];
+  for (const [text, value] of kept) assert.equal(pyJsonLoads(text), value, JSON.stringify(text));
 });
 
 void test("float repr is Python's shortest round trip with its exponent rule", () => {
