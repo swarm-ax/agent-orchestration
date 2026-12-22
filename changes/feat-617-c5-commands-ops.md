@@ -1,5 +1,0 @@
----
-bump: patch
----
-
-- Port the read-first and refusal paths of `usage`, `check` and `operator-turn` to TypeScript under `engine/src/commands/ops/` (not yet wired into `cli.ts`; the Python commands stay authoritative). `operator-turn` decides argparse errors, resource validation, `status`, `verify` and the `--token`/`--token-file` checks (a regular file of at most 256 bytes read through a non-blocking descriptor, so a FIFO or device never hangs and no token is ever printed); `usage` decides the telemetry-disabled exit; `check` decides the unreadable `--available @FILE` and `--previous-discovery` refusals. Absence is proven with `lstat` ENOENT only: a broken link, ENOTDIR or any other error, plus acquire/renew/release/break writes, `--json`, abbreviations, non-ASCII text, enabled usage capture and the full catalog and assets check, return `defer` so the caller runs Python. Differential process tests run the real `orch.py` in throwaway homes and require identical stdout, stderr and exit code with an untouched sandbox (part of `#617`).
