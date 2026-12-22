@@ -1,10 +1,13 @@
 // The cap step of a reviewer turn: validate_new_round and recorded_ref (orch_review_cap.py), the
 // repeated-turn branch of _record_review (orch_review_rounds.py) and require_coordinates
 // (orch_cap_update.py). The ledger history, the correction cycle, the identity router, the PR
-// coordinates, the final-review selection and the commands they print are injected hooks.
+// coordinates, the final-review selection, the lineage start and the commands they print are
+// injected hooks.
 import { pyRepr } from "../../core/entry.ts";
 import { checkFinalReview } from "./final-review.ts";
 import type { CapCommand } from "./final-review.ts";
+import { seededRound } from "./lineage-round.ts";
+import type { LineageStart } from "./lineage-round.ts";
 import { annotateRound, checkDivergence } from "./new-round.ts";
 import type { HygieneDelta } from "./new-round.ts";
 import { ordinaryBudget } from "./outcome.ts";
@@ -64,14 +67,25 @@ export interface CapHooks {
   readonly updatedRangeAction: (final: Row, base: unknown, head: unknown) => string;
   /** `_review_author_runs(..., roles=("implementer", "orchestrator"))` by cap ref key. */
   readonly capRuns: () => ReadonlySet<string>;
+  /** LW1: `resolveLineageStart` for the PR's first round; without it the round starts as Python's. */
+  readonly lineageStart?: () => LineageStart;
 }
-/** The row to record and the history it was judged on (a correction cycle's slot and final). */
+/**
+ * The row to record and the history it was judged on (a correction cycle's slot and final). A first
+ * round also returns its lineage start, which the pack input reuses (LW7).
+ */
 export type CapStep =
   | { readonly kind: "invalid"; readonly message: string }
-  | { readonly kind: "cap"; readonly row: Row; readonly seen: CapHistory };
+  | {
+      readonly kind: "cap";
+      readonly row: Row;
+      readonly seen: CapHistory;
+      readonly start?: LineageStart;
+    };
 
 const invalid = (message: string): CapStep => ({ kind: "invalid", message });
-const capped = (row: Row, seen: CapHistory): CapStep => ({ kind: "cap", row, seen });
+const capped = (row: Row, seen: CapHistory, start?: LineageStart): CapStep =>
+  start === undefined ? { kind: "cap", row, seen } : { kind: "cap", row, seen, start };
 
 /** `correction.enabled`: a final review after the cap, then one post-cap fix review. */
 export function correctionEnabled(options: Row): boolean {
@@ -130,6 +144,11 @@ function annotated(
   const round = annotateRound(fields, earlier, hooks.roundPolicy(), ordinary, hooks.hygieneDelta);
   const next = { ...fields, ...round };
   return divergence ? { ...next, ...checkDivergence(next, earlier, options) } : next;
+}
+
+/** LW1-LW3: only the PR's first round reads the lineage store; later rounds build on its depth. */
+function firstRoundStart(spent: OrdinaryBudget, hooks: CapHooks): LineageStart | undefined {
+  return spent.count === 0 ? hooks.lineageStart?.() : undefined;
 }
 
 /** After the coordinates: the correction replay, the final-review decision and the author check. */
@@ -197,8 +216,10 @@ export function validateNewRound(
     if (held !== undefined) return invalid(held);
   }
   let next = row;
+  let start: LineageStart | undefined;
   if (isDecided || !spent.capped) {
-    const recorded = annotated(row, earlier, corrected, !isDecided, hooks);
+    start = isDecided ? undefined : firstRoundStart(spent, hooks);
+    const recorded = annotated(seededRound(row, start), earlier, corrected, !isDecided, hooks);
     if (typeof recorded === "string") return invalid(recorded);
     next = recorded;
   } else {
@@ -210,7 +231,7 @@ export function validateNewRound(
     }
   }
   if (!isDecided) {
-    if (!spent.capped) return capped(next, seen);
+    if (!spent.capped) return capped(next, seen, start);
     const ref = recordedRef(rounds, seen.decision, need(row, "ref"));
     return invalid(hooks.capAction(ref, need(row, "repo"), corrected));
   }

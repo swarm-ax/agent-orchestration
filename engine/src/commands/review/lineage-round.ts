@@ -1,0 +1,124 @@
+// Cross-PR lineage in a review round (#617, CRA audit P1-1; cases.md "Lineage wiring" LW1-LW7): the
+// depth the PR's first round starts at, and the certified blobs of a clean round. The store, the
+// observed blobs and the clock are injected ports. A failed read starts the PR as Python does (v1
+// r1), and a failed write only warns: less carry-over, never a blocked round.
+import type { DatabaseSync } from "node:sqlite";
+
+import { recordCertifiedBlob } from "../../state-store/entry.ts";
+import type { LineageStart, ObservedBlob, StateStore } from "../../state-store/entry.ts";
+
+export type { LineageStart } from "../../state-store/entry.ts";
+import { hasFullCoverage } from "./coverage.ts";
+import type { CoverageOptions } from "./coverage.ts";
+import type { ReviewOutcome } from "./outcome.ts";
+import { truthy } from "./projection.ts";
+import type { Row } from "./projection.ts";
+import { isCommitSha } from "./refs.ts";
+
+const REPAIR =
+  "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
+
+/** LW1: an inherited lineage (v2 on) starts the first round at its depth; a root or none keeps the row. */
+export function seededRound(row: Row, start: LineageStart | undefined): Row {
+  return start?.status === "lineage" && start.depth >= 1
+    ? { ...row, lineage_depth: start.depth }
+    : row;
+}
+
+/** LW2: why the PR starts at v1 r1 without cross-PR lineage, reported once and never recorded. */
+export function lineageNotice(start: LineageStart | undefined): string | undefined {
+  if (start?.status !== "no-lineage") return undefined;
+  return `lineage: v1 r1 without cross-PR lineage (${start.reason}): ${start.detail}`;
+}
+
+/** The v4 store opened for writing, or why cross-PR lineage is off (AO_NO_DAEMON=1, no store). */
+export type LineageWriter =
+  | { readonly ok: true; readonly store: StateStore }
+  | { readonly ok: false; readonly reason: string; readonly detail: string };
+
+export interface CertifyPorts {
+  /** Opens the store; a degraded mode refuses, and a broken store throws. */
+  readonly writer: () => LineageWriter;
+  /** `observeBlobs` over `base...head`: the production paths at head, with deps fingerprints. */
+  readonly observe: (base: string, head: string) => readonly ObservedBlob[];
+  readonly nowMs: () => number;
+}
+
+export interface CertifyInput {
+  readonly repo: string;
+  readonly prRef: string;
+  /** The recorded round. */
+  readonly row: Row;
+  /** `_review_outcome` of the recorded round. */
+  readonly outcome: ReviewOutcome;
+  /** The turn repeats a recorded run ID. */
+  readonly replayed: boolean;
+  /** The ref's reviews in ledger order with their indexes, the recorded round last. */
+  readonly rows: readonly (readonly [unknown, Row])[];
+  readonly coverage?: CoverageOptions;
+}
+
+export type Certification =
+  | { readonly kind: "skipped"; readonly why: string }
+  | { readonly kind: "certified"; readonly paths: readonly string[] }
+  | { readonly kind: "warning"; readonly message: string };
+
+/** LW5: why the round certifies nothing, or undefined when it certifies (LW4). */
+export function uncertified(input: CertifyInput): string | undefined {
+  const { row } = input;
+  if (input.replayed) return "a replayed run ID";
+  if (truthy(row.cap_decision)) return "a cap decision";
+  if (input.outcome !== "clean") return "findings";
+  if (row.dirty !== false) return "a dirty tree";
+  if (typeof row.head !== "string" || !isCommitSha(row.head)) return "a short head";
+  if (typeof row.base !== "string" || row.base === "") return "no base";
+  return hasFullCoverage(input.rows, row.base, row.head, input.coverage ?? {})
+    ? undefined
+    : "partial coverage";
+}
+
+/** The store as seen inside its own transaction, so each record joins it. */
+function joined(store: StateStore, db: DatabaseSync): StateStore {
+  const inline = <T>(fn: (connection: DatabaseSync) => T): T => fn(db);
+  return { db, path: store.path, read: inline, tx: inline, close: () => undefined };
+}
+
+/** The round's blobs as pending certifications at its head, in one store transaction. */
+function record(input: CertifyInput, ports: CertifyPorts, store: StateStore): readonly string[] {
+  const { base, head } = input.row as { base: string; head: string };
+  const blobs = ports.observe(base, head);
+  const createdAtMs = ports.nowMs();
+  const { repo, prRef } = input;
+  store.tx((db) => {
+    const view = joined(store, db);
+    for (const blob of blobs)
+      recordCertifiedBlob(view, { repo, prRef, ...blob, verifiedHeadSha: head, createdAtMs });
+  });
+  return blobs.map((blob) => blob.path);
+}
+
+/**
+ * LW4-LW6: a clean, clean-tree, fully covered round at a full head records each observed blob as
+ * pending until the PR's closing seals or voids it. It never throws: a failure warns once.
+ */
+export function certifyRound(input: CertifyInput, ports: CertifyPorts): Certification {
+  let access: LineageWriter | undefined;
+  try {
+    const why = uncertified(input);
+    if (why !== undefined) return { kind: "skipped", why };
+    access = ports.writer();
+    if (!access.ok) return { kind: "skipped", why: `${access.reason}: ${access.detail}` };
+    return { kind: "certified", paths: record(input, ports, access.store) };
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    return { kind: "warning", message: `certified blobs not recorded (${cause}); ${REPAIR}` };
+  } finally {
+    if (access?.ok === true) {
+      try {
+        access.store.close();
+      } catch {
+        // The transaction has already committed or rolled back; the outcome above stands.
+      }
+    }
+  }
+}

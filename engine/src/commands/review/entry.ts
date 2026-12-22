@@ -7,6 +7,7 @@ export * from "./cap-flow.ts";
 export * from "./coverage.ts";
 export * from "./final-review.ts";
 export * from "./glob.ts";
+export * from "./lineage-round.ts";
 export * from "./moved.ts";
 export * from "./new-round.ts";
 export * from "./outcome.ts";
