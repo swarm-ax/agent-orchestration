@@ -586,13 +586,15 @@ def suite_shard(suite, index, count, *, weights=None):
     if weights is None:
         weights = suite_weights.partition_weights(root / suite_weights.SUITE_WEIGHTS)
     try:
-        default = suite_weights.unweighted_default(suite_weights.read_policy(root / "tools/versions.json"))
+        settings = suite_weights.read_policy(root / "tools/versions.json")
+        default = suite_weights.unweighted_default(settings)
+        target = suite_weights.shard_target(settings)
     except (OSError, ValueError, RecursionError):
-        default = None
+        default, target = None, suite_weights.DEFAULT_TARGET_SECONDS
     cases = [(test.id(), test) for test in test_cases(suite)]
     estimates = suite_weights.estimates(weights, (name for name, _ in cases), unweighted_seconds=default)
     ruff_ids = (name for name, case in cases if suite_weights.requires_ruff(case))
-    assignments, _ = suite_weights.partition(estimates, count, ruff_ids=ruff_ids)
+    assignments, _ = suite_weights.partition(estimates, count, ruff_ids=ruff_ids, target_seconds=target)
     return ProfiledSuite(test for name, test in cases if assignments[name] == index - 1)
 
 

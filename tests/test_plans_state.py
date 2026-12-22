@@ -414,10 +414,10 @@ class PlansByRefSlice1Tests(unittest.TestCase):
             ("https://example.com/" + "]" * 40000, []),
             ("https://example.com/" + "}" * 40000, []),
         ):
-            t0 = time.monotonic()
+            t0 = time.process_time()
             got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
-            elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 0.5, f"slow scan ({elapsed:.3f}s) on {sample[:40]!r}")
+            elapsed = time.process_time() - t0
+            self.assertLess(elapsed, 0.5, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
 
         for idx, (cell, extra_tail) in enumerate((

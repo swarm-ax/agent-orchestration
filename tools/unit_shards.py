@@ -15,10 +15,9 @@ import sys
 
 from . import suite_weights
 from .repo_common import VERSIONS_PATH
+from .suite_weights import CPU_BUDGET, FRAGMENT_TESTS
 
 FALLBACK_COUNT = 24
-CPU_BUDGET = 90
-DEFAULT_TARGET_SECONDS = 55
 DEFAULT_MIN_COUNT = 4
 DEFAULT_MAX_COUNT = 64
 MATRIX_LIMIT = 256
@@ -44,11 +43,9 @@ SHARED = {
 def shard_count(estimates, settings, *, warn=None):
     if not isinstance(settings, dict):
         raise ValueError("unit_shards policy must be an object")
-    target = settings.get("target_seconds", DEFAULT_TARGET_SECONDS)
+    target = suite_weights.shard_target(settings)
     floor = settings.get("min_count", DEFAULT_MIN_COUNT)
     cap = settings.get("max_count", DEFAULT_MAX_COUNT)
-    if type(target) not in (int, float) or not 0 < target < CPU_BUDGET:
-        raise ValueError(f"unit_shards.target_seconds must be between 0 and {CPU_BUDGET} (exclusive)")
     if type(floor) is not int or type(cap) is not int or not 1 <= floor <= cap <= MATRIX_LIMIT:
         raise ValueError(f"unit_shards requires 1 <= min_count <= max_count <= {MATRIX_LIMIT}")
     total = math.fsum(estimates.values())
@@ -205,16 +202,6 @@ def documentation_path(path):
             and not relative.name.lower().startswith("changelog"))
 
 
-FRAGMENT_TESTS = {
-    "test_repo.TestRealRepo.test_check_passes_on_this_tree",
-    "test_repo.TestRelease.test_missing_or_invalid_fragments_block_publish",
-    "test_repo.TestRelease.test_release_uses_highest_bump_and_builds_one_deterministic_entry",
-    "test_repo_lint.RepoLintTests.test_aggregate_guard_activates_when_fragments_exist",
-    "test_repo_pr_guards.TestBaseGuard.test_checks_require_exactly_one_new_valid_fragment",
-    "test_repo_pr_guards.TestBaseGuard.test_changelog_pointer_headings_in_committed_fragments",
-    "test_repo_pr_guards.TestBaseGuard.test_existing_fragments_cannot_be_edited_or_removed",
-    "test_repo_pr_guards.TestBaseGuard.test_exact_mechanical_release_skips_pr_body_but_tampering_fails",
-}
 SCRIPT_ROOT = "skills/agent-orchestration/scripts/"
 # Audit CLI and file-based entry points before adding a script here. Importers
 # discovered by the graph are added to these entry-point tests.
@@ -499,7 +486,9 @@ def select_shards(root, changed, estimates, count, *, ruff_ids=()):
         selectors.update(module_names(path)[-1] for path in tests)
     if not selectors:
         return []
-    assignments, _ = suite_weights.partition(estimates, count, ruff_ids=ruff_ids)
+    settings = suite_weights.read_policy(root / VERSIONS_PATH)
+    assignments, _ = suite_weights.partition(
+        estimates, count, ruff_ids=ruff_ids, target_seconds=suite_weights.shard_target(settings))
     selected = set()
     matched = set()
     for name, index in assignments.items():

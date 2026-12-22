@@ -1,0 +1,1 @@
+ruff==0.15.6 --hash=sha256:98893c4c0aadc8e448cfa315bd0cc343a5323d740fe5f28ef8a3f9e21b381f7e
