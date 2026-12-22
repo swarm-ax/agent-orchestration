@@ -1,7 +1,5 @@
-// The Node side of `GhContext.probe` and `plain` (reviews r1 F2, r2 R2a, R2b): how `execve` treats
-// gh at a PATH candidate, and whether gh reads one input file alike under both engines.
+// Node's `GhContext.probe` and `plain` (reviews r1 F2, r2 R2a, R2b, r3 R3a).
 import * as fs from "node:fs";
-import { resolve } from "node:path";
 
 import type { Launch } from "./gh.ts";
 
@@ -9,6 +7,8 @@ const NATIVE_HEADERS = new Map([
   ["linux", ["\x7fELF"]],
   ["darwin", ["\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe"]],
 ]);
+
+const at = (cwd: string, path: string): string => (path.startsWith("/") ? path : `${cwd}/${path}`);
 
 /** The first 128 bytes of a file as latin1 (the smallest shebang buffer a kernel reads). */
 function head(file: string): string {
@@ -49,18 +49,18 @@ function sort(file: string, cwd: string, platform: string, script: boolean): Lau
   const words = text.slice(2, end).replaceAll("\t", " ").replaceAll("\0", " ").split(" ");
   const name = words.find((word) => word !== "");
   if (name === undefined) return "unsure";
-  return sort(resolve(cwd, name), cwd, platform, false) === "runs" ? "runs" : "unsure";
+  return sort(at(cwd, name), cwd, platform, false) === "runs" ? "runs" : "unsure";
 }
 
-/** Sorts gh at `path` (relative to `cwd`) as `execve` treats it; any doubt is `unsure`. */
+/** Sorts gh at `path` as `execve` does: from `cwd`, a link before `..`; any doubt is `unsure`. */
 export const probeGh = (path: string, cwd: string, platform: string = process.platform): Launch =>
-  sort(resolve(cwd, path), cwd, platform, true);
+  sort(at(cwd, path), cwd, platform, true);
 
 /** A regular file, not a link, that resolves outside /dev and /proc: gh reads it alike. */
 export function plainFile(path: string, cwd: string): boolean {
-  const file = resolve(cwd, path);
+  const file = at(cwd, path);
   try {
-    const real = fs.realpathSync(file);
+    const real = fs.realpathSync.native(file);
     return fs.lstatSync(file).isFile() && !real.startsWith("/dev/") && !real.startsWith("/proc/");
   } catch {
     return false;
