@@ -4,7 +4,7 @@
  * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
  * nothing past the assets file is read, no handler module is loaded and nothing is written.
  */
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import process from "node:process";
 
 import {
@@ -47,14 +47,24 @@ export interface WireOptions extends Hosting {
 const ported = new Set<string>(PORTED_COMMANDS);
 
 function readFile(path: string): Uint8Array | undefined {
+  let fd = -1;
   try {
-    // Only a regular file is read here: a pipe or device (`/dev/stdin`, a FIFO) is the bridge's to
-    // consume, and reading it first would leave Python an empty stream or block on a missing writer.
-    if (!statSync(path).isFile()) throw new Error("the assets path is not a regular file");
-    return readFileSync(path);
+    // Opened without blocking, then checked on the descriptor itself: only a regular file is read
+    // here. A pipe or device (`/dev/stdin`, a FIFO) is the bridge's to consume, and reading it first
+    // would leave Python an empty stream or wait for a writer; checking by path would leave a gap.
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error("the assets path is not a regular file");
+    const bytes = Buffer.alloc(info.size);
+    let size = 0;
+    for (let got = 1; got > 0 && size < bytes.length; size += got)
+      got = readSync(fd, bytes, size, bytes.length - size, size);
+    return bytes.subarray(0, size);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
+  } finally {
+    if (fd !== -1) closeSync(fd);
   }
 }
 
