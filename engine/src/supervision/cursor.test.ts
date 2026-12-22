@@ -110,7 +110,7 @@ void test("a corrupt, foreign, oversized or linked cursor restarts in a new epoc
   }
 });
 
-void test("a cursor too large to read back keeps its newest transitions and says it was truncated", () => {
+void test("a cursor too large to read back keeps what it holds, stays stable and says it was truncated", () => {
   const { dir, done } = scratch();
   try {
     const long = "t".repeat(200);
@@ -126,8 +126,19 @@ void test("a cursor too large to read back keeps its newest transitions and says
     assert.equal(reread.note, undefined, "a written cursor is always readable");
     assert.equal(reread.cursor.truncated, true);
     assert.ok(reread.cursor.keys.size < rows.length);
-    const numbers = [...reread.cursor.keys.values()].map((entry) => entry.n);
-    assert.equal(Math.max(...numbers), 90_000, "the newest transitions are kept");
+    assert.ok((next.note ?? "").includes("stay unnumbered"), next.note);
+    const numbers = [...reread.cursor.keys.values()].map((entry) => entry.n).sort((a, b) => a - b);
+    assert.deepEqual(
+      [numbers[0], numbers.at(-1)],
+      [1, reread.cursor.keys.size],
+      "no number is spent on a left-out exception",
+    );
+    const again = advanceCursor(reread.cursor, rows, T2);
+    assert.equal(
+      again.changed,
+      false,
+      "a full cursor stays stable: nothing is evicted and renumbered",
+    );
   } finally {
     done();
   }
