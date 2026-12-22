@@ -51,6 +51,7 @@ function tickCli(argv: readonly string[], env: Env): number {
   return 0;
 }
 
+/** Every failure is one stderr line: an unexpected one (a bug) exits 1, never a stack trace. */
 export function runSupervisionCli(argv: readonly string[], env: Env): number {
   try {
     return argv[0] === "timer" ? runTimerCli(argv.slice(1), env) : tickCli(argv, env);
