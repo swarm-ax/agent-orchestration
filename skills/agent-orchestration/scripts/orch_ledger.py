@@ -154,7 +154,7 @@ def _open_lock_db(connect, path):
 
 @contextmanager
 def _sqlite_lock(path):
-    """Exclusive lock shared with engine/src/commands/shared/lock-db.ts; the file is permanent, never unlink it."""
+    """Exclusive lock shared with the engine (`holdLockDb`); the file is permanent, never unlink it."""
     import random, sqlite3, time
     end = time.monotonic() + _LOCK_DB_TIMEOUT_SECONDS
     while True:

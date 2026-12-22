@@ -183,7 +183,7 @@ for (const [name, args] of callers)
       held.release();
     }
     await done;
-    assert.doesNotMatch(out, /restore access/);
+    assert.ok(!out.includes("restore access"), out);
     assert.ok(existsSync(lock), "the permanent lock database stays");
   });
 
