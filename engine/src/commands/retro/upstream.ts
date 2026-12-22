@@ -16,19 +16,28 @@ import { decide, type Request } from "./route.ts";
 type Vars = Readonly<Record<string, string | undefined>>;
 
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
+const CHANGED = "action: the ledger changed during the check; rerun retro-check";
 
 const decided = (spot: Spot, request: Request, vars: Vars): CommandResult => {
   const outcome = decide(readLedger(spot.ledger), request, vars);
   return handled(outcome.code, outcome.lines);
 };
 
+/** Under the lock: a read error is an access problem; anything else means the ledger moved on. */
+function decidedAgain(spot: Spot, request: Request, vars: Vars): CommandResult {
+  try {
+    return decided(spot, request, vars);
+  } catch (error) {
+    return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
+  }
+}
+
 function writeThenDecide(spot: Spot, request: Request, vars: Vars, locker: Locker): CommandResult {
   try {
     mkdirSync(spot.dir, { recursive: true });
-    const fd = acquire(spot.lock, locker, vars);
+    const fd = acquire(spot.lock, locker);
     try {
-      const again = guarded(() => decided(spot, request, vars));
-      return again.status === "handled" ? again : handled(1, [RESTORE]);
+      return decidedAgain(spot, request, vars);
     } finally {
       closeSync(fd);
     }

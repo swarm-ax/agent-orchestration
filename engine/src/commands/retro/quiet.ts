@@ -13,13 +13,16 @@ const OWN_FILES = new Set(["ledger.jsonl", "ledger.jsonl.lock", "ledger.jsonl.re
 
 export type Spot = { dir: string; ledger: string; lock: string };
 
+/** The oracle works from the real working directory, so a link into a checkout counts too. */
 function requireNoCheckout(cwd: string): void {
-  for (let dir = cwd; ; dir = dirname(dir)) {
-    if (!isAbsent(join(dir, ".git"))) deferNow("inside a git checkout");
-    if (dir === dirname(dir)) break;
+  for (const base of new Set([cwd, realPathOf(cwd)])) {
+    for (let dir = base; ; dir = dirname(dir)) {
+      if (!isAbsent(join(dir, ".git"))) deferNow("inside a git checkout");
+      if (dir === dirname(dir)) break;
+    }
+    for (const name of ["HEAD", "AGENTS.md", join(".agents", "orchestration.md")])
+      if (!isAbsent(join(base, name))) deferNow("checkout policy or bare repository present");
   }
-  for (const name of ["HEAD", "AGENTS.md", join(".agents", "orchestration.md")])
-    if (!isAbsent(join(cwd, name))) deferNow("checkout policy or bare repository present");
 }
 
 function requireRegularOrAbsent(path: string): void {
