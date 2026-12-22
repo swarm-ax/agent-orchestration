@@ -1,5 +1,5 @@
-// The PATH search for gh against real files (cases.md F2.2, review r1 F2, r2 R2a) and the input
-// files gh reads (r2 R2b). Python execs each PATH entry in turn and skips one the kernel cannot
+// The PATH search for gh against real files (cases.md F2.2, review r1 F2, r2 R2a, r3 R3a) and the
+// input files gh reads (r2 R2b, r3 R3a). Python execs each PATH entry in turn and skips one the kernel cannot
 // run, where node hands an executable without a known header to /bin/sh. `probeGh` sorts each
 // candidate, and each PATH below runs through Python's real `_gh` and the port's: the two agree,
 // or the port defers. A timeout of zero shows why the port defers it (review r1 F1): CPython's
@@ -84,6 +84,17 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
   const nul = place("nul", "#!/bin/sh\0x\necho '{}'\n");
   const viaElf = place("via-elf", `#!${join(elf, "gh")}\n`);
   const viaMacho = place("via-macho", `#!${join(macho, "gh")}\n`);
+  // r3 R3a: the kernel walks a path as written. It follows a link before a `..`, a file before a
+  // `..` or a trailing `/` is no directory, and an empty entry or `~` is the cwd or a folder there.
+  const actual = place("actual", `echo '${ROLLUP}'\n`);
+  mkdirSync(join(actual, "sub"));
+  const outer = place("other", null);
+  symlinkSync("../actual/sub", join(outer, "link"));
+  const dotdot = place("dotdot", "#!/bin/sh/../sh\necho '{}'\n");
+  const slash = place("slash", "#!/bin/sh/\necho '{}'\n");
+  place("~", SCRIPT);
+  symlinkSync(script, join(dir, "to-script"));
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho '{"cwd":1}'\n`, { mode: 0o755 });
   chmodSync(locked, 0);
   try {
     const kinds = Object.fromEntries(
@@ -107,6 +118,8 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
         padded,
         nested,
         nul,
+        dotdot,
+        slash,
       })
         .concat(
           asRoot
@@ -138,10 +151,15 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
       padded: "unsure",
       nested: "unsure",
       nul: "runs",
+      dotdot: "unsure",
+      slash: "unsure",
       ...(asRoot ? {} : { unreadable: "unsure", locked: "denied" }),
     });
     assert.equal(probeGh("script/gh", dir), "runs", "a relative candidate resolves against cwd");
     assert.equal(probeGh("gh", script), "runs");
+    assert.equal(probeGh(`${outer}/link/../gh`, "/"), "unsure", "the link, then `..`: actual/gh");
+    assert.equal(probeGh("other/link/../gh", dir), "unsure");
+    assert.equal(probeGh(`${script}/gh/../gh`, "/"), "missing", "a file before `..` is no folder");
     const darwin = [macho, fat, viaMacho, elf, plain, viaElf].map((at) =>
       probeGh(join(at, "gh"), "/", "darwin"),
     );
@@ -168,6 +186,15 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
       [[bare], 10],
       [[ghost, plain], 10],
       [[spaced], 10],
+      [[`${outer}/link/..`], 10],
+      [["other/link/.."], 10],
+      [[`${actual}/sub/..`], 10],
+      [[`${missing}/../script`], 10],
+      [[`${script}/gh/..`, plain], 10],
+      [[dotdot, plain], 10],
+      [["~"], 10],
+      [[""], 10],
+      [[join(dir, "to-script")], 10],
       ...(asRoot
         ? []
         : ([
@@ -212,6 +239,11 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
         `${missing} 0`,
         `${at("bare")} 10`,
         `${at("ghost")}:${plain} 10`,
+        `${outer}/link/.. 10`,
+        "other/link/.. 10",
+        `${actual}/sub/.. 10`,
+        `${script}/gh/..:${plain} 10`,
+        `${dotdot}:${plain} 10`,
         ...(asRoot ? [] : [`${at("unreadable")} 10`]),
       ],
       "the port defers a gh without a known header, and a timeout of zero",
@@ -222,6 +254,12 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
     assert.deepEqual(python[12], ["OSError", "No such file or directory"], "or cannot start it");
     assert.deepEqual(python[13], ["OSError", "Exec format error"], "an empty interpreter");
     assert.deepEqual(python[14], ["OSError", "Exec format error"], "a missing one, then plain gh");
+    assert.deepEqual(
+      [16, 20, 21].map((index) => python[index]),
+      Array.from({ length: 3 }, () => ["OSError", "Exec format error"]),
+      "the kernel runs actual/gh, and skips script/gh/../gh and an interpreter past a file",
+    );
+    assert.deepEqual(python[6], ["ok", { cwd: 1 }], "an empty entry is the cwd");
     for (const [index, run] of runs.entries())
       if (port[index] !== "defer") assert.deepEqual(port[index], python[index], run.join(" "));
   } finally {
@@ -230,7 +268,7 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
   }
 });
 
-void test("plainFile admits only a regular file outside /dev and /proc (r2 R2b)", () => {
+void test("plainFile admits only a regular file outside /dev and /proc (r2 R2b, r3 R3a)", () => {
   const dir = mkdtempSync(join(tmpdir(), "gh-input-"));
   const shm = existsSync("/dev/shm") ? mkdtempSync("/dev/shm/gh-input-") : undefined;
   try {
@@ -239,6 +277,14 @@ void test("plainFile admits only a regular file outside /dev and /proc (r2 R2b)"
     symlinkSync("/dev/stdin", join(dir, "stdin"));
     symlinkSync("/proc/self", join(dir, "self"));
     mkdirSync(join(dir, "sub"));
+    // r3 R3a: gh opens the path as written, through a link before `..`.
+    mkdirSync(join(dir, "actual/sub"), { recursive: true });
+    mkdirSync(join(dir, "other"));
+    symlinkSync("../actual/sub", join(dir, "other/link"));
+    symlinkSync("/dev/stdin", join(dir, "actual/body.json"));
+    writeFileSync(join(dir, "other/body.json"), "{}");
+    symlinkSync("/proc/self/fd", join(dir, "other/fd"));
+    writeFileSync(join(dir, "other/environ"), "{}");
     const rows: [string, boolean][] = [
       ["body.json", true],
       [join(dir, "body.json"), true],
@@ -250,6 +296,10 @@ void test("plainFile admits only a regular file outside /dev and /proc (r2 R2b)"
       ["/dev/stdin", false],
       ["sub", false],
       ["missing", false],
+      ["other/link/../body.json", false],
+      ["other/fd/../environ", false],
+      ["body.json/../body.json", false],
+      ["sub/../body.json", true],
     ];
     if (shm !== undefined) {
       writeFileSync(join(shm, "body.json"), "{}");
