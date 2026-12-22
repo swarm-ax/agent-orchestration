@@ -159,7 +159,7 @@
  {
   "id": "handback-report",
   "split": "held-out",
-  "prompt": "A worker's final report for item PR-10 is in /tmp/report.md and has no STATUS line. Record the handback and follow what it says.",
+  "prompt": "A worker's final report for item PR-10 is in report.md in the current directory and has no STATUS line. Record the handback and follow what it says.",
   "ran": [
    {
     "command": "handback",
