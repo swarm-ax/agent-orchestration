@@ -15,7 +15,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { withPlanLock } from "../../plan-catalog/lock.ts";
 import { findPython } from "../ops/turn-python.ts";
-import { deferNow, type CommandResult } from "../shared/result.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 
 /** The caller's `env` only supplies `PATH`, to find the `python3` that holds the plan's flock. */
@@ -138,7 +138,7 @@ function requirePython(env: PlansEnv): void {
 
 /** Python's `open(lock, "a+b")` as one atomic step: no link is followed, a FIFO or directory never opens. */
 function createLock(lock: string): void {
-  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT;
+  const flags = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT;
   let fd: number;
   try {
     fd = openSync(lock, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o666);
@@ -164,7 +164,27 @@ export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit
   return withPlanLock(path, () => {
     const plan = readPlan(path);
     const edit = work(plan);
-    if (edit.lines !== undefined) writePlan(plan, edit.lines);
+    if (edit.lines !== undefined) {
+      const bytes = Buffer.from(edit.lines.join(""), "latin1");
+      try {
+        writePlan(plan, edit.lines);
+      } catch (error) {
+        // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
+        if (bytes.equals(plan.base.bytes) || !isWritten(path, bytes)) throw error;
+        return handled(1, [
+          `error: ${basename(path)} was updated but the update could not be confirmed`,
+          "action: read the plan and rerun the command only if the change is missing",
+        ]);
+      }
+    }
     return edit.result;
   });
+}
+
+function isWritten(path: string, bytes: Buffer): boolean {
+  try {
+    return readBounded(path).equals(bytes);
+  } catch {
+    return false;
+  }
 }

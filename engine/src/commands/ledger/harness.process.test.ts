@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
+
+export const rx = (source: TemplateStringsArray): RegExp => pythonRegex(source.raw.join(""));
+
+// Differential parity: every handled case replays the same sandbox twice at the same path, once
+// with the real orch.py and once with the TS port, and compares the exit code, stdout, stderr and
+// the whole tree (type, mode, bytes) afterwards. Only the random idempotency keys are normalized
+// (shape and uniqueness are asserted). `defer` cases must leave the sandbox byte for byte intact.
+export const root = new URL("../../../../", import.meta.url).pathname;
+export const oracle = process.env.ORCH_BIN ?? "";
+export const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+export const skillVersion =
+  pythonRegex(String.raw`^ {2}version: "([0-9]+\.[0-9]+\.[0-9]+)"`, "m").exec(
+    readFileSync(join(root, "skills/agent-orchestration/SKILL.md"), "utf8"),
+  )?.[1] ?? "unknown";
+export const ASSETS = "AGENT_ORCHESTRATION_ASSETS";
+export const HOST = "0123456789abcdef0123456789abcdef\n";
+export const root0 = typeof process.getuid === "function" && process.getuid() === 0;
+
+export type Box = { base: string; home: string; work: string; assets: string };
+export type Run = string[];
+export type Case = {
+  name: string;
+  runs: Run[];
+  /** Files below the assets directory (`ledger.jsonl`, `ledger.jsonl.lock`, ...). */
+  home?: Record<string, string>;
+  /** Files below the working directory. */
+  work?: Record<string, string>;
+  /** Host identity file content; `false` leaves it out. */
+  state?: string | false;
+  env?: (box: Box) => Record<string, string>;
+  unset?: string[];
+  assetsAt?: string;
+  setup?: (box: Box) => void;
+  /** The port must hand over (and leave every file alone) instead of handling the run. */
+  defers?: boolean;
+  skip?: boolean;
+  /** What the ledger must contain afterwards, so a case cannot pass by writing nothing. */
+  has?: RegExp;
+};
+export type Outcome = { code: number | null; stdout: string; stderr: string };
+
+export type Over = Record<string, string | null>;
+export const FIELDS: Over = {
+  event: "select",
+  repo: "r",
+  complexity: "trivial",
+  risk: "low",
+  provider: "openai",
+  model: "gpt",
+  effort: "low",
+  now: "2026-01-01T00:00:00+00:00",
+};
+export const COMPLETE: Over = {
+  event: null,
+  complexity: "hard",
+  risk: "high",
+  provider: "claude",
+  model: "opus",
+  effort: "high",
+  outcome: "ok",
+  now: "2026-01-01T00:05:00+00:00",
+};
+/** `log` flags from the defaults above; `null` drops a flag, `extra` follows as given. */
+export const args = (over: Over, ...extra: string[]): Run => [
+  "log",
+  ...Object.entries({ ...FIELDS, ...over }).flatMap(([name, value]) =>
+    value === null ? [] : [`--${name}`, value],
+  ),
+  ...extra,
+];
+/** A select, then a complete, by a reviewer (no checkout is consulted). */
+export const sel = (over: Over = {}, ...extra: string[]): Run =>
+  args({ role: "reviewer", ...over }, ...extra);
+export const fin = (over: Over = {}, ...extra: string[]): Run =>
+  args({ ...COMPLETE, role: "reviewer", ...over }, ...extra);
+export const c = (name: string, runs: Run[], extra: Partial<Case> = {}): Case => ({
+  name,
+  runs,
+  ...extra,
+});
+export const d = (name: string, runs: Run[], extra: Partial<Case> = {}): Case =>
+  c(name, runs, { ...extra, defers: true });
+export const ledgerRow = JSON.stringify({
+  ts: "2025-01-01T00:00:00+00:00",
+  event: "select",
+  repo: "r",
+});
+
+export function git(box: Box, ...params: string[]): void {
+  const fixed = "2026-01-01T00:00:00+00:00";
+  execFileSync("git", params, {
+    cwd: box.work,
+    stdio: "ignore",
+    env: {
+      PATH: process.env.PATH,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_AUTHOR_NAME: "t",
+      GIT_AUTHOR_EMAIL: "t@example.com",
+      GIT_COMMITTER_NAME: "t",
+      GIT_COMMITTER_EMAIL: "t@example.com",
+      GIT_AUTHOR_DATE: fixed,
+      GIT_COMMITTER_DATE: fixed,
+    },
+  });
+}
+export const checkout = (box: Box): void => {
+  writeFileSync(join(box.work, "a.txt"), "a\n");
+  git(box, "init", "-q", "-b", "main");
+  git(box, "add", "a.txt");
+  git(box, "commit", "-q", "-m", "one");
+};
+const lay = (dir: string, files: Record<string, string>): void => {
+  for (const [name, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), content);
+  }
+};
+export const fifo = (path: string): void => void execFileSync("mkfifo", [path]);
+export const link = (box: Box, name: string, target: string): void =>
+  symlinkSync(target, join(box.home, name));
+
+export function reset(base: string): void {
+  try {
+    chmodSync(join(base, "home"), 0o755);
+  } catch {
+    // The directory is absent or already writable.
+  }
+  rmSync(base, { recursive: true, force: true });
+}
+
+export function build(spec: Case, base: string): Box {
+  reset(base);
+  const home = join(base, "home");
+  const work = join(base, "work");
+  mkdirSync(home, { recursive: true });
+  mkdirSync(work);
+  const box = { base, home, work, assets: join(home, spec.assetsAt ?? "assets.yaml") };
+  lay(home, spec.home ?? {});
+  lay(work, spec.work ?? {});
+  if (spec.state !== false) {
+    const state = join(home, ".local/state/agent-orchestration");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "host-id"), spec.state ?? HOST, { mode: 0o600 });
+  }
+  spec.setup?.(box);
+  return box;
+}
+
+function environment(spec: Case, box: Box): Record<string, string> {
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? "",
+    HOME: box.home,
+    LANG: "C.UTF-8",
+    [ASSETS]: box.assets,
+    ...spec.env?.(box),
+  };
+  for (const name of spec.unset ?? []) delete env[name];
+  return env;
+}
+
+export function tree(dir: string): Record<string, string> {
+  const found: Record<string, string> = {};
+  const visit = (path: string, name: string): void => {
+    const info = lstatSync(path);
+    const mode = (info.mode & 0o7777).toString(8);
+    if (info.isDirectory()) {
+      found[name] = `dir ${mode}`;
+      for (const child of readdirSync(path).sort()) visit(join(path, child), join(name, child));
+    } else if (info.isSymbolicLink()) found[name] = `link ${readlinkSync(path)}`;
+    else if (info.isFile() && name.endsWith(".git/index")) found[name] = `file ${mode} (stat data)`;
+    else if (info.isFile())
+      found[name] =
+        `file ${mode} ${info.mode & 0o444 ? readFileSync(path).toString("latin1") : "(unreadable)"}`;
+    else found[name] = `special ${mode}`;
+  };
+  visit(dir, ".");
+  return found;
+}
+
+const KEY = '"idempotency_key":"';
+export function normalize(files: Record<string, string>): Record<string, string> {
+  const keys: string[] = [];
+  const mask = (text: string): string => {
+    const [head = "", ...rest] = text.split(KEY);
+    return (
+      head +
+      rest
+        .map((part) => {
+          const key = part.slice(0, 32);
+          assert.match(key, rx`^[0-9a-f]{32}\Z`);
+          keys.push(key);
+          return `${KEY}<key>${part.slice(32)}`;
+        })
+        .join("")
+    );
+  };
+  const out = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, mask(text)]));
+  assert.equal(new Set(keys).size, keys.length, "idempotency keys must be unique");
+  return out;
+}
+
+export function ledgerText(files: Record<string, string>): string {
+  return (files["home/ledger.jsonl"] ?? "").replace(rx`^file [0-7]+ `, "");
+}
+
+function descriptors(): number {
+  return readdirSync("/proc/self/fd").length;
+}
+
+export function play(
+  spec: Case,
+  base: string,
+  port: boolean,
+): { results: Outcome[]; files: ReturnType<typeof tree> } {
+  const box = build(spec, base);
+  const env = environment(spec, box);
+  const results: Outcome[] = [];
+  for (const run of spec.runs) {
+    if (!port) {
+      const done = spawnSync(orch.file, [...orch.lead, ...run], {
+        cwd: box.work,
+        encoding: "utf8",
+        env,
+      });
+      results.push({ code: done.status, stdout: done.stdout, stderr: done.stderr });
+      continue;
+    }
+    const [command = "", ...argv] = run;
+    const input: LedgerMutationEnv = { cwd: box.work, assetsPath: box.assets, env, skillVersion };
+    const before = descriptors();
+    const result = runLedgerMutation(command, argv, input);
+    assert.equal(descriptors(), before, "no descriptor may leak");
+    results.push(
+      result.status === "handled"
+        ? { code: result.exitCode, stdout: result.stdout, stderr: result.stderr }
+        : { code: null, stdout: "defer", stderr: result.reason },
+    );
+  }
+  return { results, files: tree(base) };
+}
+
+/** Plays each case twice (Python oracle, TS port) and compares; `defers` cases must not write. */
+export async function runCases(cases: readonly Case[]): Promise<void> {
+  for (const spec of cases) {
+    await test(spec.name, () => {
+      if (spec.skip === true) return; // permission bits do not bind root
+      const base = mkdtempSync(join(tmpdir(), "ledger-mut-"));
+      const box = join(base, "box");
+      try {
+        const port = play(spec, box, true);
+        if (spec.defers === true) {
+          assert.ok(
+            port.results.every((outcome) => outcome.stdout === "defer"),
+            JSON.stringify(port.results),
+          );
+          const untouched = build(spec, box);
+          assert.deepEqual(tree(box), port.files, "a defer must not write");
+          assert.equal(untouched.base, box);
+          return;
+        }
+        const python = play(spec, box, false);
+        assert.deepEqual(port.results, python.results);
+        assert.deepEqual(normalize(port.files), normalize(python.files));
+        if (spec.has !== undefined) assert.match(ledgerText(python.files), spec.has);
+      } finally {
+        reset(box);
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+  }
+}
