@@ -25,3 +25,8 @@ corpus and asserts equal results; a case Python rejects must raise `Defer`.
 
 Not in this slice: `exposedModels`, `usableModels`, `authorFloor` and `reviewerFloor`.
 `usableModels` runs the whole ranking engine (`_candidate_offers`), so it needs its own port.
+
+Accepted limits:
+
+- An integer above 2^53 in a catalog is read by the shared YAML port (`core/yaml.ts`) as a JavaScript number, so it loses digits that Python keeps. No catalog field is that large.
+- `modelSnapshotBase` is internal and is only called with stripped text; Python's `$` would also allow a final newline.

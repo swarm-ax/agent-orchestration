@@ -5,7 +5,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { parseYaml } from "../core/yaml.ts";
+import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { Defer, casefold, norm } from "./text.ts";
 
@@ -118,9 +118,24 @@ function spread(value: YamlValue | undefined): YamlMap {
   return value instanceof Map ? value : defer("a catalog section is not a mapping");
 }
 
-function strings(value: YamlValue | undefined): string[] {
-  const list = textList(truthy(value) ? value : []);
-  return list ?? defer("emergency_efforts is not a list of strings");
+/** `list(value or [])` for emergency_efforts: a list, or a mapping's keys; items are strings or null. */
+function efforts(value: YamlValue | undefined, own: boolean): (string | null)[] {
+  if (!truthy(value)) return [];
+  if (value instanceof Map && !own) return [...value.keys()];
+  if (!Array.isArray(value)) return defer("emergency_efforts is not a list");
+  const out: (string | null)[] = [];
+  for (const item of value) {
+    if (item !== null && typeof item !== "string")
+      return defer("emergency_efforts has a scalar to coerce");
+    out.push(item);
+  }
+  return out;
+}
+
+function dedupe(items: (string | null)[]): (string | null)[] {
+  const out: (string | null)[] = [];
+  for (const item of items) if (!out.includes(item)) out.push(item);
+  return out;
 }
 
 function mergeRefusalPatterns(cat: YamlMap, extra: YamlValue | undefined): YamlValue {
@@ -150,7 +165,7 @@ function dotted(text: string): boolean {
 function routed(model: CatalogModel): boolean {
   for (const raw of spellingValues(model)) {
     if (typeof raw !== "string") continue;
-    if (raw.includes(":") || raw.includes("/") || dotted(casefold(raw.trim()))) return true;
+    if (raw.includes(":") || raw.includes("/") || dotted(casefold(strip(raw)))) return true;
   }
   return false;
 }
@@ -204,7 +219,10 @@ function merge(cat: YamlMap, loc: YamlMap): Catalog {
   if (truthy(loc.get("emergency_efforts")))
     merged.set(
       "emergency_efforts",
-      unique([...strings(cat.get("emergency_efforts")), ...strings(loc.get("emergency_efforts"))]),
+      dedupe([
+        ...efforts(cat.get("emergency_efforts"), true),
+        ...efforts(loc.get("emergency_efforts"), false),
+      ]),
     );
   if (loc.has("quirks")) {
     const quirks = loc.get("quirks") ?? null;

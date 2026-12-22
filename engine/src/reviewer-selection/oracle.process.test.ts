@@ -352,6 +352,16 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     ["bad-spread", "index_versions: x\n"],
     ["bad-efforts", "emergency_efforts: abc\n"],
     ["bad-efforts-items", "emergency_efforts: [1, 2]\n"],
+    ["efforts-map", "emergency_efforts: {low: true, high: true, max: 1}\n"],
+    ["efforts-null", "emergency_efforts: [null, high, null, max]\n"],
+    [
+      "vouch-strip",
+      'models:\n  - id: alpha\n    aliases: ["\x1fx.y"]\n  - id: beta\n    aliases: ["\x1f y.z"]\n  - id: gamma-2\n    name: "\x1fq.r"\n',
+    ],
+    [
+      "vouch-non-ascii-space",
+      'models:\n  - id: alpha\n    aliases: ["\ufeffx.y"]\n  - id: gamma-2\n    name: "\u00a0q.r"\n',
+    ],
     ["crlf", "models:\r\n  - id: crlf-model\r\n    name: x\r\n"],
     ["proto", "models:\n  - id: p\n    __proto__: 1\nquirks:\n  __proto__: {a: 1}\n"],
   ];
@@ -367,6 +377,14 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     catalog: here("nope.yaml"),
     assets: here("assets.yaml"),
   });
+  cases.push({
+    name: "dup-ids-in-bundled",
+    ...overlay(
+      "b-dup",
+      "models:\n  - id: Foo\n  - id: foo\n    name: second\n",
+      "models:\n  - id: FOo\n",
+    ),
+  });
   cases.push({ name: "bundled", catalog: realCatalog, assets: here("assets.yaml") });
   const expected = python(
     "load",
@@ -378,6 +396,7 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     expected,
     ({ catalog, assets }) => loadCatalog(catalog, assets),
     // Values Python coerces (str() of a numeric id, list() of a string, equal numbers) stay in Python.
-    ({ name }) => ["numeric-id", "bad-efforts", "bad-efforts-items"].includes(name),
+    ({ name }) =>
+      ["numeric-id", "bad-efforts", "bad-efforts-items", "vouch-non-ascii-space"].includes(name),
   );
 });
