@@ -79,16 +79,20 @@ export function queueConfirmationStop(a: LandArgs): LandingStop | undefined {
       );
 }
 
-/** `receipt_preflight`: the separate preflight a one-call landing asks for. */
+/**
+ * `receipt_preflight`: the separate preflight a one-call landing asks for. The admission path keeps
+ * the target as given (`raw`), as `_landing_inputs` set it before `_prepare_landing` normalized it.
+ */
 export function receiptPreflight(
   a: LandArgs,
   ledgerRealpath: string,
   options: readonly string[],
+  raw: LandArgs = a,
 ): string {
   const target = optStr(a, "target") ?? "";
   if (!target)
     return landCheckCommand(a, ["--plan"], ["operation", "adapter", "forge_state", "merge_method"]);
-  const receipt = admissionPath(a, ledgerRealpath).slice(0, -".json".length) + ".receipt.json";
+  const receipt = admissionPath(raw, ledgerRealpath).slice(0, -".json".length) + ".receipt.json";
   return landCheckCommand(
     a,
     [...options, "--ref", target, "--write-receipt", receipt],

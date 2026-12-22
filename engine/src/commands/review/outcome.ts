@@ -1,5 +1,6 @@
 // Round numbering and the outcome of a recorded review row: numbered_rounds and ordinary_budget in
-// orch_review_cap.py, _review_outcome and _valid_finding_classes in orch_review_policy.py.
+// orch_review_cap.py, _review_outcome and _valid_finding_classes in orch_review_policy.py, and
+// enabled in orch_review_correction.py, which the land-check preflight reads too.
 import { isMap, projectedCounts, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import {
@@ -18,6 +19,12 @@ export interface ReviewOptions {
   readonly round_counting?: string;
   readonly block_other_in_delta?: unknown;
 }
+
+/** `correction.enabled`: a final review after the cap, then one post-cap fix review. */
+export function correctionEnabled(options: Row): boolean {
+  return options.on_cap === "final-review" && options.post_cap_fix_review === "once";
+}
+
 export type ReviewOutcome = "clean" | "nonblocking" | "continue" | "classify" | "redesign";
 export interface OrdinaryBudget {
   readonly count: number;

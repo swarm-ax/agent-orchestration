@@ -8,7 +8,7 @@ import type { LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
 import { aliasRepo, repoAliases, repoKey, validRepoName } from "./identity.ts";
 import type { Aliases } from "./identity.ts";
-import type { LandingAdapter, PolicyFacts, Prepared } from "./ports.ts";
+import type { LandingAdapter, PolicyFacts, Prepared, ReadJson } from "./ports.ts";
 import type { PolicyFields, Signal } from "./signal.ts";
 import { HOLD, hold, stop } from "./stop.ts";
 import type { LandingStop } from "./stop.ts";
@@ -21,7 +21,7 @@ export type PolicyInput = {
   readonly policy: PolicyFields;
   readonly prepared: Prepared | null;
   readonly adapter: LandingAdapter | null;
-  readonly readJson: (path: string) => unknown;
+  readonly readJson: ReadJson;
   readonly emit: (line: string) => void;
   readonly rawAssets: YamlMap;
   readonly receiptMode: boolean;
