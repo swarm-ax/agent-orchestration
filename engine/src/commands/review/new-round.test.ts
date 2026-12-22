@@ -577,3 +577,11 @@ void test("a row without a prototype is read by its decision fields only (#1521 
   assert.deepEqual(annotate(bare, [bare]).fields, {});
   assert.equal(parsed([bare], A, B), false);
 });
+
+void test("a NaN inside a decision list or in the coverage errors defers (#1521 r2 F7)", () => {
+  assert.throws(
+    () => annotateRound({ base: [{ x: Number.NaN }] }, [], {}, true, () => false),
+    Defer,
+  );
+  assert.throws(() => hasFullCoverage([], "a", "b", { errors: [Number.NaN] }), Defer);
+});
