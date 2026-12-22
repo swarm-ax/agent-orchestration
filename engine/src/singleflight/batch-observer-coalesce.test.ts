@@ -36,7 +36,8 @@ void test("concurrent land-check joining board TTL hit revalidates live", async 
       singleflight: new Singleflight({ freshTtlMs: 100, nowMs: () => now }),
     }),
     nowMs: () => now,
-    freshTtlMs: 0,
+    // Past the fresh window by now = 20, so board reads; an observation is fresh under 5 ms (R6).
+    freshTtlMs: 5,
     maxConcurrency: 1,
   });
 

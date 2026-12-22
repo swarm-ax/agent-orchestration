@@ -83,8 +83,10 @@ export type ObserveOptions = {
   readonly mode?: ObserveMode;
   readonly priority?: Priority;
   readonly busy?: boolean;
-  /** One per call: it rejects at once with the signal's reason; reads no other call awaits end. */
+  /** One per call: it rejects at once with the signal's reason (every mode); reads no other call awaits end. */
   readonly signal?: AbortSignal;
+  /** Stops waiting like `signal`, but a board call then answers with what it has (cache, done batches). */
+  readonly deadline?: AbortSignal;
 };
 
 export type ObserveResult = {
@@ -186,14 +188,18 @@ export class BatchCancelledError extends Error {
   }
 }
 
-export type BatchEntry = { readonly seq: number; readonly item: ObservedItem };
-export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fromTtl: boolean };
+/** One read's answer: its send order and time, the refs it found (one asked for and lacking is absent). */
+export type BatchResult = {
+  readonly seq: number;
+  readonly atMs: number;
+  readonly items: readonly ObservedItem[];
+  readonly fromTtl: boolean;
+};
 
 export type ObservationContext = {
   readonly mode: ObserveMode;
   /** Aborted when the observation ends early; its readers then leave every read they joined. */
   readonly abort: AbortController;
-  readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
 
 /** Ends the observation with `reason` as is: an explicit null, 0, "" or false is kept (R2-3). */
@@ -262,36 +268,6 @@ export function validateObserverConfig(
     throw new RangeError("maxConcurrency must be a positive safe integer");
   }
   if (freshTtlMs < 0 || staleTtlMs < 0) throw new RangeError("Cache TTLs must be nonnegative");
-}
-
-export function hasAgedCache(
-  cache: ReadonlyMap<string, ObservedItem>,
-  repo: string,
-  numbers: readonly number[],
-  now: number,
-  maxAgeMs: number,
-): boolean {
-  for (const num of numbers) {
-    const cached = cache.get(`${repo}#${num}`);
-    if (cached === undefined || Math.max(0, now - cached.fetchedAtMs) >= maxAgeMs) return false;
-  }
-  return true;
-}
-
-export function buildAgedFallback(
-  cache: ReadonlyMap<string, ObservedItem>,
-  repo: string,
-  numbers: readonly number[],
-  now: number,
-  maxAgeMs: number,
-): ObservedItem[] | undefined {
-  const out: ObservedItem[] = [];
-  for (const num of numbers) {
-    const cached = cache.get(`${repo}#${num}`);
-    if (cached === undefined || Math.max(0, now - cached.fetchedAtMs) >= maxAgeMs) return undefined;
-    out.push({ ...cached, stale: true });
-  }
-  return out;
 }
 
 export function collectCachedPullRequests(
