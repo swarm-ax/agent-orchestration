@@ -105,3 +105,6 @@ export class PyKeyError extends Error {}
 
 /** `TypeError`. */
 export class PyTypeError extends Error {}
+
+/** `AttributeError`, such as `.get` on a JSON value that is not an object. */
+export class PyAttributeError extends Error {}
