@@ -221,7 +221,18 @@ function snapshotOf(gen: Draw, branch: unknown, head: unknown, refs: number[]): 
   };
   const blob = mostly(gen, 0.05, { __typename: "Blob", oid: SHA }, [null, { oid: 5 }]);
   const tip = mostly(gen, 0.05, { target: { oid: BASE } }, [null, { target: {} }]);
-  const pullRequest = garble(gen, pull);
+  // GitHub's answer may carry the fields the snapshot adds itself (#861 R1).
+  const tip0 = { _base_tip_oid: BASE };
+  const carried =
+    branch === "" || gen.odd(0.04)
+      ? gen.pick([
+          tip0,
+          tip0,
+          { ...tip0, _policy_blob_present: true, _policy_blob_oid: SHA },
+          { ...tip0, _policy_blob_present: false },
+        ])
+      : {};
+  const pullRequest = garble(gen, { ...pull, ...carried });
   const repository = { orchestrationBlob: blob, agentsBlob: null, baseRef: tip, pullRequest };
   return dumps({ data: { repository } });
 }
@@ -253,14 +264,14 @@ function requestOf(gen: Draw, operation: unknown, branch: unknown, refs: number[
 
 const OPERATIONS = ["queue", "queue", "queue", "queue", "read", "read", "status", "merge"];
 const BRANCHES = ["release/week#12+%", "\u00e9t\u00e9", "", 5, null, "a\ud800"];
-function generatedOp(seed: number): unknown {
+function generatedOp(seed: number, forced?: string): unknown {
   const base = generator(seed);
   const noise = base.next() < 0.5 ? 0.1 : 1;
   const limits = { timeout: base.pick([null, null, 15, f(0.5)]), ...base.pick(DEADLINES) };
   const timed = limits.timeout !== null || limits.deadline !== undefined;
   const gen: Draw = { ...base, odd: (odds) => base.next() < odds * noise, timed };
   const operation = mostly(gen, 0.03, gen.pick(OPERATIONS), ["land", 5]);
-  const branch = mostly(gen, 0.1, "main", BRANCHES);
+  const branch = forced ?? mostly(gen, 0.1, "main", BRANCHES);
   const head = mostly(gen, 0.03, HEAD, [OTHER, 5]);
   const refs = gen.pick([[], [1], [1, 2]]);
   const [pull, ref] = [dumps(pullOf(gen, branch, head)), dumps(refOf(gen, branch))];
@@ -298,7 +309,13 @@ void test("recorded github_landing calls match the Python oracle", () => {
 });
 
 void test("generated github_landing calls match the Python oracle", () => {
-  const generated = fc.sample(fc.integer(), { numRuns: 3200, seed: 617_84 }).map(generatedOp);
+  const generated = fc
+    .sample(fc.integer(), { numRuns: 3200, seed: 617_84 })
+    .map((seed) => generatedOp(seed));
+  // An empty base branch, whose answer may carry the base tip alone (#861 R1).
+  generated.push(
+    ...fc.sample(fc.integer(), { numRuns: 100, seed: 861 }).map((seed) => generatedOp(seed, "")),
+  );
   const { deferred, reached } = differential([], generated, EXTRA);
   assert.ok(deferred < generated.length * 0.05, `${deferred} of ${generated.length} deferred`);
   reached('github_landing ["ok",["l",[["s","2026', 100);

@@ -1,5 +1,5 @@
-// Shared harness for the gh transport and status snapshot differential tests (cases.md F2-F5,
-// Q4, Q10, Q15, Q16, Q23): the Python oracle, the TS runner and the comparison. Both sides replace
+// Shared harness for the gh transport, status snapshot and adapter differential tests (cases.md
+// F2-F8, Q4, Q10, Q15-Q18, Q23): the Python oracle, the TS runner and the comparison. Both sides replace
 // the process and the clock: Python's `subprocess.run` by a fake that decodes with CPython's own
 // `Popen._translate_newlines` and raises what `run(check=True)` raises, the TS `Exec` port by a
 // fake that returns the same bytes. Ops marked `real` run real processes on both sides instead (a child that prints the
@@ -79,7 +79,8 @@ class Gh:
         for arg in argv:  # fork_exec converts each argument before it spawns: fsencode, NUL check
             if b"\0" in os.fsencode(arg):
                 raise ValueError("embedded null byte")
-        self.calls.append([list(argv), None if t is None else math.ceil(t * 1000), diff])
+        call = [list(argv), None if t is None else math.ceil(t * 1000), diff]
+        self.calls.append(call if kw.get("input") is None else [*call, kw["input"]])
         out = self.runs.pop(0)
         if "timeout" in out:
             raise subprocess.TimeoutExpired(argv, t)
@@ -194,9 +195,9 @@ function fakeExec(runs: PyJson[], real: boolean, calls: unknown[]): Exec {
     const envDiff = Object.entries(request.env).filter(
       ([key, value]) => BASE_ENV[key as keyof typeof BASE_ENV] !== value,
     );
-    calls.push([["gh", ...request.args], request.timeoutMs ?? null, Object.fromEntries(envDiff)]);
-    assert.equal(request.file, "gh");
-    assert.equal(request.input.length, 0);
+    const shown = [[request.file, ...request.args], request.timeoutMs ?? null];
+    const input = request.input.length === 0 ? [] : [Buffer.from(request.input).toString()];
+    calls.push([...shown, Object.fromEntries(envDiff), ...input]);
     const out = runs.shift();
     if (out === undefined) throw new Exhausted("pop from empty list");
     assert.ok(isDict(out), "unexpected gh run");
