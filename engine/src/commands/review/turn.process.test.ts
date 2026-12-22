@@ -1,20 +1,23 @@
-// Differential test for one reviewer turn against the real _record_review: its I/O steps are stubbed,
-// it stops at validate_review_evidence, and each later slice is a sentinel the port answers with
-// Defer. Then linear-work checks for the turn rules, by counted work.
+// Differential test for one reviewer turn against the real _record_review: its I/O steps (including
+// bind_staged, _merge_request, the target read, the cap history and the correction cycle) are recording
+// stubs, require_coordinates, ordinary_budget and check_divergence are real, and it stops at
+// validate_review_evidence. A new turn's cap step is the cap-flow differential's. Then linear-work
+// checks for the turn rules, by counted work.
 import { test } from "node:test";
 
 import fc from "fast-check";
 
 import {
+  capStep,
   historical,
   movedReview,
   pyEquals,
   rebaseReviewRange,
   reviewTurn,
   roundEvidence,
+  truthy,
 } from "./entry.ts";
-import type { Peer, Row, TurnInput } from "./entry.ts";
-import { Defer } from "./report-text.ts";
+import type { CapHistory, CapHooks, Cycle, Peer, Row, TurnInput } from "./entry.ts";
 import {
   A,
   B,
@@ -26,6 +29,7 @@ import {
   counted,
   json,
   own,
+  mostly,
   peerSlots,
   rarely,
   rebaseValue,
@@ -43,16 +47,8 @@ tmp = tempfile.mkdtemp()
 ledger = os.path.join(tmp, "ledger.jsonl")
 state, seen = {}, {}
 
-class Boundary(Exception):
-    pass
-
 class Reached(Exception):
     pass
-
-def boundary(name):
-    def stop(*args, **kwargs):
-        raise Boundary(name)
-    return stop
 
 def rows_stub(core, path, repo, ref, *, peers, **kwargs):
     for slot, run, row in state["peers"]:
@@ -60,7 +56,29 @@ def rows_stub(core, path, repo, ref, *, peers, **kwargs):
     return state["rows"]
 
 def evidence_stub(core, effective, n, rows, explicit, repo_dir, catalog, options, path, names, aliases, runs, *rest):
-    seen.update(effective=copy.deepcopy(effective), n=n, implementers=sorted(runs))
+    seen.update(effective=copy.deepcopy(effective), n=n, implementers=sorted(runs), requested=rest[2])
+
+def failed(found):
+    if isinstance(found, str):
+        raise ValueError(found)
+    return found
+
+def merge_stub(core, repo_dir, record, command_args):
+    old = record["old_base"], record["old_head"]
+    requested = record["base"], record["head"]
+    note("mergeRequest", None, record)
+    record["old_base"], record["old_head"] = failed(state["merge"])
+    return requested
+
+def bind_stub(core, root, record, previous):
+    note("bindCandidate", None, record, previous)
+    record.update(failed(state["bound"]))
+
+SAME = object()
+
+def gather_stub(core, a, root, assets):
+    note("sameTarget", None)
+    return SAME if failed(state["target"]) else object()
 
 def inputs_stub(core, path, record, effective, *rest):
     seen["resolves"] = effective.get("resolves")
@@ -70,7 +88,7 @@ rounds._review_rows = rows_stub
 rounds._review_commit = lambda core, root, revision: note("checkoutHead", state["checkout"])
 rounds._review_history_context = lambda *args: note("historyContext", dict(state["context"]))
 rounds._review_author_runs = lambda *args, **kwargs: note("implementerRuns", set(state["implementers"]))
-rounds._merge_request = boundary("merge")
+rounds._merge_request = merge_stub
 rounds._report_inputs = inputs_stub
 core._review_deltas._has_full_coverage = lambda reviews, base, delta: note(
     "fullCoverage", state["coverage"], [row for _, row in reviews], base, delta)
@@ -78,28 +96,42 @@ core._repo_identity.checkout_identity = lambda *args, **kwargs: set()
 core._repo_identity.ref_rows = lambda *args, **kwargs: None
 cap.refresh_locked_scope = lambda core: False
 cap.validate_new_round = lambda *args: ([], None, None)
-cap.history = lambda *args, **kwargs: ([], None, None)
-mod("orch_review_carb").check_divergence = lambda *args: None
+
+def history_stub(core, path, repo, ref, assets, *, snapshots):
+    note("history", None)
+    snapshots.extend(state["cap"]["snapshots"])
+    return state["cap"]["rounds"], state["cap"]["decision"], state["cap"]["final"]
+
+cap.history = history_stub
 mod("orch_review_adjudicate").prepare_adjudications = lambda *args: []
 mod("orch_review_receipts").validate_review_evidence = evidence_stub
 mod("orch_review_manifest").attach_manifest = lambda *args: None
 mod("orch_review_identity_reporting")._record_review_ci = lambda *args: ([], [])
-mod("orch_cap_update").require_coordinates = boundary("coordinates")
-mod("orch_review_candidate").bind_staged = boundary("candidate")
-mod("orch_gate_target").gather = boundary("target")
+mod("orch_review_candidate").bind_staged = bind_stub
+mod("orch_gate_target").gather = gather_stub
+correction = mod("orch_review_correction")
+correction.policy = lambda core, a, root, assets, options: failed(
+    note("correctionPolicy", state["cap"]["policy"], options))
+correction.replay_cycle = lambda core, a, root, repo, ref, rounds, snapshots, current: failed(
+    note("replayCycle", state["cap"]["cycle"], rounds, snapshots, current))
+correction.validate = lambda core, a, path, root, assets, current, effective, cycle: failed(
+    note("validateCycle", state["cap"]["held"], effective, cycle, current))
 
 def turn(record, rows, peers, rebase, merge, options, adjudicate, hooks):
     state.update(rows=rows, peers=peers, **hooks)
     del calls[:]
     seen.clear()
-    args = types.SimpleNamespace(adjudicate=adjudicate)
+    args = types.SimpleNamespace(adjudicate=adjudicate, _review_target=SAME)
+    if hooks["coordinates"] is not None:
+        # The CLI always sets both coordinates; an absent one reads as None.
+        given = hooks["coordinates"]
+        args._coordinates = types.SimpleNamespace(base=given.get("base"), head=given.get("head"))
     try:
         rounds._record_review(core, ledger, record, datetime.datetime(2026, 1, 1), 0, {}, tmp, rebase_from=rebase,
                               merge_from=merge, catalog=None, assets=None, options=options, command_args=args, retry=retry)
-    except Boundary as exc:
-        return ["defer", str(exc), list(calls)]
     except Reached:
-        return ["turn", seen["n"], seen["implementers"], seen["effective"], seen["resolves"], record, list(calls)]
+        return ["turn", seen["n"], seen["implementers"], seen["effective"], seen["resolves"], record, seen["requested"],
+                list(calls)]
     except ValueError as exc:
         return ["invalid", str(exc), list(calls)]
     return ["returned"]
@@ -107,11 +139,30 @@ def turn(record, rows, peers, rebase, merge, options, adjudicate, hooks):
 OPS = {"turn": turn}
 `;
 
-const SENTINELS = ["coordinates", "candidate", "merge", "target"];
+/** The repeated-turn cap hooks, recording into `calls` as the Python stubs do. */
+function capHooks(cap: Row, calls: unknown[][]): CapHooks {
+  const note = <T>(value: unknown, ...call: unknown[]): T => (calls.push(json(call)), value as T);
+  const used: Partial<CapHooks> = {
+    history: () => note<CapHistory>({ ...cap }, "history"),
+    correctionPolicy: (options) => note(cap.policy, "correctionPolicy", options),
+    replayCycle: (seen, current) =>
+      note<Cycle | string>(cap.cycle, "replayCycle", seen.rounds, seen.snapshots, current),
+    validateCycle: (row, cycle, current) =>
+      note(cap.held ?? undefined, "validateCycle", row, cycle, current),
+  };
+  return new Proxy(used, {
+    get: (hooks, key: keyof CapHooks) =>
+      hooks[key] ??
+      (() => {
+        throw new Error(`a repeated turn does not call ${key}`);
+      }),
+  }) as CapHooks;
+}
 
 function localTurn(...args: unknown[]): unknown {
   const [record, rows, peers, rebaseFrom, mergeFrom, options, adjudicate, state] = args;
   const { calls, hooks } = recorder(state as Row);
+  const { coordinates } = state as { coordinates: Row | null };
   const input: TurnInput = {
     record: record as Row,
     rows: rows as Row[],
@@ -124,25 +175,48 @@ function localTurn(...args: unknown[]): unknown {
     mergeFrom: (mergeFrom as string | null) ?? undefined,
     options: options as Row,
     adjudicate: adjudicate === true,
+    coordinates: coordinates ?? undefined,
   };
-  try {
-    const answer = reviewTurn(input, hooks);
-    if (answer.kind === "invalid") return ["invalid", answer.message, calls];
-    // Python then records `[*saved, *added]` for --resolves; the oracle reads it there.
-    const explicit = (answer.record.resolves ?? []) as unknown[];
-    const resolves =
-      explicit.length > 0
-        ? [...answer.saved, ...answer.added]
-        : (answer.effective.resolves ?? null);
-    const runs = Array.from(answer.implementers).sort();
-    return ["turn", answer.n, runs, answer.effective, resolves, answer.record, calls];
-  } catch (error) {
-    if (error instanceof Defer && SENTINELS.includes(error.message))
-      return ["defer", error.message, calls];
-    throw error;
+  const answer = reviewTurn(input, hooks);
+  if (answer.kind === "invalid") return ["invalid", answer.message, calls];
+  let { effective } = answer;
+  if (truthy(answer.previous)) {
+    const cap = capHooks((state as Row).cap as Row, calls);
+    const step = capStep(answer.previous, effective, input.options, input.coordinates, cap);
+    if (step.kind === "invalid") return ["invalid", step.message, calls];
+    effective = step.row;
   }
+  // Python then records `[*saved, *added]` for --resolves; the oracle reads it there.
+  const explicit = (answer.record.resolves ?? []) as unknown[];
+  const resolves =
+    explicit.length > 0 ? [...answer.saved, ...answer.added] : (effective.resolves ?? null);
+  const runs = Array.from(answer.implementers).sort();
+  const requested = answer.requested ?? null;
+  return ["turn", answer.n, runs, effective, resolves, answer.record, requested, calls];
 }
 
+const ONCE = { on_cap: "final-review", post_cap_fix_review: "once", max_rounds: 3 };
+// Prior rounds whose security findings rise: a third rising round diverges.
+const RISING = [1, 2].map((count) => ({
+  run_id: `r${count - 1}`,
+  result: "findings",
+  finding_classes: { security: count },
+}));
+const capState = fc.record({
+  rounds: fc.oneof(fc.constant(RISING), fc.array(rowArb, { maxLength: 3 })),
+  decision: fc.constant({}),
+  final: fc.constant({}),
+  snapshots: fc.constantFrom([], [{ ref: "main" }]),
+  policy: mostly<Row | string>(
+    ONCE,
+    { ...ONCE, on_cap: "stop" },
+    { ...ONCE, max_rounds: 0 },
+    { ...ONCE, max_rounds: "x" },
+    "the correction policy holds",
+  ),
+  cycle: mostly<Row | string>({ slot: { cycle: "c1" }, final: {} }, "the cycle replay refuses"),
+  held: mostly<string | null>(null, "the final review holds"),
+});
 const hookState = fc.record({
   checkout: fc.constantFrom(null, "", sha("e")),
   context: fc.constantFrom(
@@ -155,6 +229,21 @@ const hookState = fc.record({
   ),
   implementers: fc.constantFrom([], ["r2"], ["r1", "r%31"]),
   coverage: fc.boolean(),
+  bound: mostly<Row | string>(
+    {},
+    { candidate_parent: C, candidate_sha256: "f".repeat(64) },
+    "rebind",
+  ),
+  merge: mostly<unknown>([C, D], "review the full range"),
+  target: mostly<unknown>(true, false, "gather failed"),
+  coordinates: mostly<Row | null>(
+    { base: A, head: B },
+    null,
+    { base: "", head: B },
+    { base: A, head: "bogus" },
+    { base: A, head: null },
+  ),
+  cap: capState,
 });
 const optionsArb = fc.constantFrom(
   ...Array.from({ length: 10 }, () => ({})),
@@ -166,7 +255,12 @@ const optionsArb = fc.constantFrom(
 const turnArb = recordArb.chain((record) =>
   fc
     .tuple(
-      fc.array(fc.oneof(rowArb, variant(record)), { maxLength: 4 }),
+      fc.array(
+        fc
+          .tuple(fc.oneof(rowArb, variant(record)), rarely(fc.constantFrom("c1", "")))
+          .map(([row, cycle]) => (cycle === undefined ? row : { ...row, cap_cycle: cycle })),
+        { maxLength: 4 },
+      ),
       fc.array(
         fc.oneof(
           rowArb,
@@ -205,7 +299,26 @@ const record: Row = {
 };
 
 function boundaries(): Op[] {
-  const hooks = { checkout: null, context: {}, implementers: [], coverage: true };
+  const hooks = {
+    checkout: null,
+    context: {},
+    implementers: [],
+    coverage: true,
+    bound: {},
+    merge: [C, D],
+    target: true,
+    coordinates: { base: A, head: B },
+    cap: {
+      rounds: [],
+      decision: {},
+      final: {},
+      snapshots: [],
+      policy: ONCE,
+      cycle: { slot: { cycle: "c1" }, final: {} },
+      held: null,
+    },
+  };
+  const capped = (fields: Row) => ({ cap: { ...hooks.cap, ...fields } });
   const prior = { ...record, run_id: "r1", head: C, base: D, finding_classes: { security: 1 } };
   const turn = (fields: Partial<Record<string, unknown>>): Op => [
     "turn",
@@ -245,9 +358,33 @@ function boundaries(): Op[] {
     turn({ record: { ...clean, finding_classes: { security: 1 } } }),
     turn({ record: { ...clean, finding_classes: null } }),
     turn({ rows: [{ ...record, cap_decision: "land" }] }),
+    turn({ rows: [{ ...record, cap_decision: "" }], hooks: { coordinates: null } }),
+    turn({ rows: [{ ...record, cap_decision: null }], hooks: { coordinates: null } }),
+    turn({ rows: [{ ...record, cap_decision: "land" }], hooks: { coordinates: null } }),
+    turn({ rows: [{ ...record, cap_decision: "land" }], hooks: { coordinates: { head: B } } }),
+    turn({ rows: [{ ...record, cap_decision: "land" }], hooks: { coordinates: { base: A } } }),
+    turn({
+      rows: [{ ...record, cap_decision: "land" }],
+      hooks: { coordinates: { base: A, head: 7 } },
+    }),
     turn({ record: { ...record, _candidate: true } }),
+    turn({ record: { ...record, _candidate: true }, hooks: { bound: "rebind" } }),
+    turn({ rows: [record], record: { ...record, _candidate: 1 } }),
+    turn({
+      rows: [prior],
+      merge: C,
+      options: { chain_automatic_merges: true },
+      hooks: { merge: "review the full range" },
+    }),
+    turn({
+      record: { ...record, base: undefined },
+      merge: `${D}..${C}`,
+      options: { chain_automatic_merges: true },
+    }),
     turn({ rows: [{ ...record, cap_cycle: "c1" }] }),
+    turn({ rows: [{ ...record, cap_cycle: "c1" }], hooks: { target: false } }),
     turn({ options: { post_cap_fix_review: "once" } }),
+    turn({ options: { post_cap_fix_review: "once" }, hooks: { target: "gather failed" } }),
     turn({ record: { ...record, delta_from: C, base: undefined } }),
     // An inherited key on the same turn: Python reads `previous.get(key)` as None.
     ...ODD_KEYS.map((key) => {
@@ -255,6 +392,34 @@ function boundaries(): Op[] {
       return turn({ rows: [same], record: { ...same, ...own(key, "a") } });
     }),
     turn({ rows: [{ ...prior, ...own("constructor", "a") }], record: { ...prior } }),
+    turn({
+      rows: [{ ...record, cap_cycle: "c1" }],
+      hooks: capped({ snapshots: [{ ref: "main" }] }),
+    }),
+    turn({ rows: [{ ...record, cap_cycle: "c1" }], hooks: capped({ policy: { on_cap: "stop" } }) }),
+    turn({ rows: [{ ...record, cap_cycle: "c1" }], hooks: capped({ policy: "the policy holds" }) }),
+    turn({
+      rows: [{ ...record, cap_cycle: "c1" }],
+      hooks: capped({ policy: { ...ONCE, max_rounds: 0 } }),
+    }),
+    turn({
+      rows: [{ ...record, cap_cycle: "c1" }],
+      hooks: capped({ cycle: "the cycle replay refuses" }),
+    }),
+    turn({
+      rows: [{ ...record, cap_cycle: "c1" }],
+      hooks: capped({ held: "the final review holds" }),
+    }),
+    turn({
+      rows: [{ ...record, finding_classes: { security: 3 } }],
+      record: { ...record, finding_classes: { security: 3 } },
+      hooks: capped({ rounds: RISING }),
+    }),
+    turn({
+      rows: [{ ...record, finding_classes: { security: 1 } }],
+      record: { ...record, finding_classes: { security: 1 } },
+      hooks: capped({ rounds: RISING }),
+    }),
   ];
 }
 
@@ -274,12 +439,27 @@ void test("one reviewer turn matches the Python oracle on a fresh corpus", () =>
     "first with clean-tree evidence on this base",
     "pass --finding-class for a review with findings",
     "pass only follow-up or accepted-risk --finding-class",
-    '["defer","coordinates"',
-    '["defer","candidate"',
-    '["defer","merge"',
-    '["defer","target"',
+    "record the complete final range with <retry#",
+    ": pass --head with the full reviewed commit SHA",
+    "--head missing: pass --head",
+    "target changed; fetch the current target and rerun review-round",
+    "gather failed",
+    "review the full range",
+    '"rebind"',
+    '["bindCandidate",',
+    '["mergeRequest",',
+    '["sameTarget"]',
+    '"candidate_sha256":"ffff',
     '["ok",["turn",2,',
     '["fullCoverage",',
+    "restore post_cap_fix_review to once and rerun land-check",
+    "repair Review-options.max_rounds and retry",
+    "the cycle replay refuses",
+    "the final review holds",
+    '["history"]',
+    '["replayCycle",',
+    '["validateCycle",',
+    '"carb_decision":"redesign-required"',
     '["crash","KeyError"]',
     '["crash","TypeError"]',
   ]);

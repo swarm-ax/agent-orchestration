@@ -65,7 +65,7 @@ function python(ops: readonly Op[], env: Record<string, string>): unknown[] {
 }
 
 function sandbox() {
-  const dir = mkdtempSync(join(tmpdir(), "review-refs-"));
+  const dir = mkdtempSync(join(resolve(tmpdir()), "review-refs-"));
   const home = join(dir, "home");
   mkdirSync(home);
   const env = {

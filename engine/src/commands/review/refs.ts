@@ -6,14 +6,16 @@ import type { Exec, GitOptions, GitResult } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 
-export type Git = (args: readonly string[]) => GitResult;
+/** Runs git with `args`, writing `input` (if any) to its stdin. */
+export type Git = (args: readonly string[], input?: Uint8Array) => GitResult;
 const COMMIT_SHA = pythonRegex(String.raw`\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 // A leading -, a .. range, ord(ch) < 32, "\x7f" or str.isspace() (pythonRegex \s is str.isspace()).
 const UNSAFE = pythonRegex(String.raw`\A-|\.\.|[\x00-\x1f\x7f\s]`);
 const RANGE_ACTION = "pass the current --base and --head to classify changed paths";
 
 export function reviewGit(exec: Exec, options: GitOptions): Git {
-  return (args) => runGit(exec, ["--no-replace-objects", ...args], options);
+  return (args, input) =>
+    runGit(exec, ["--no-replace-objects", ...args], input ? { ...options, input } : options);
 }
 
 /** A full lowercase SHA-1 or SHA-256 object name. */

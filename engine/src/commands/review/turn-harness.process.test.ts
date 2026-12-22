@@ -129,6 +129,15 @@ export function recorder(state: Readonly<Record<string, unknown>> = {}): Recorde
         state.coverage as boolean
       ),
       shadowMatch: (_row, admitted) => admitted,
+      bindCandidate: (record, previous) => (
+        note(["bindCandidate", record, previous]),
+        state.bound as Row | string
+      ),
+      mergeRequest: (record) => (
+        note(["mergeRequest", record]),
+        state.merge as readonly [unknown, unknown] | string
+      ),
+      sameTarget: () => (note(["sameTarget"]), state.target as boolean | string),
     },
   };
 }

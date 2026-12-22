@@ -1,7 +1,8 @@
 // One reviewer turn under the reviews lock: _record_review (orch_review_rounds.py) from the turn lookup
-// through the clean-review class checks, and _rebase_review_range. Every I/O step is a hook; the steps
-// later slices port (candidate binding, cap coordinates, merge chains, correction targets) defer.
+// through the clean-review class checks, and _rebase_review_range. Every I/O step is a hook.
 import { isAscii } from "../../commands-dispatch/pycompat.ts";
+import { requireCoordinates } from "./cap-flow.ts";
+import type { Coordinates } from "./cap-flow.ts";
 import { movedReview } from "./moved.ts";
 import type { Peer, ShadowMatch } from "./moved.ts";
 import { isMap, put, truthy } from "./projection.ts";
@@ -28,6 +29,8 @@ export interface TurnInput {
   };
   /** `--adjudicate` was given. */
   readonly adjudicate: boolean;
+  /** `--base` and `--head`, which a turn after a cap decision must give in full. */
+  readonly coordinates?: Coordinates | undefined;
 }
 
 export interface TurnHooks {
@@ -41,6 +44,12 @@ export interface TurnHooks {
   /** `_review_deltas._has_full_coverage(earlier, base, delta)`. */
   readonly fullCoverage: (earlier: readonly Row[], base: unknown, delta: unknown) => boolean;
   readonly shadowMatch: ShadowMatch;
+  /** `bind_staged(repo_dir, record, previous)`: the fields it binds, or why it refuses. */
+  readonly bindCandidate: (record: Row, previous: Row) => Row | string;
+  /** `_merge_request`: the reviewed merge source `[old_base, old_head]`, or why it refuses. */
+  readonly mergeRequest: (record: Row) => readonly [unknown, unknown] | string;
+  /** `gather(...) == args._review_target`, or why the target cannot be read. */
+  readonly sameTarget: () => boolean | string;
 }
 
 export type Turn =
@@ -57,6 +66,8 @@ export type Turn =
       readonly saved: readonly unknown[];
       readonly added: readonly string[];
       readonly implementers: ReadonlySet<string>;
+      /** The merge range a chained automatic merge asked to review. */
+      readonly requested?: readonly [unknown, unknown] | undefined;
     };
 
 const IGNORED = ["repo", "resolves", "checkout_head"];
@@ -121,23 +132,33 @@ function movedMessage(record: Row, original: string | undefined, prior: Row, ret
   );
 }
 
+interface Ranged {
+  readonly record: Row;
+  readonly requested?: readonly [unknown, unknown];
+}
+
 /** Rebase or merge evidence (`--rebase-from`, `--merge-from`), or the message that rejects it. */
 function ranged(
   input: TurnInput,
   previous: Row,
   record: Row,
   earlier: readonly Row[],
-): Row | string {
+  hooks: TurnHooks,
+): Ranged | string {
   const merge = input.mergeFrom !== undefined;
   const value = input.mergeFrom ?? input.rebaseFrom;
-  if (value === undefined) return record;
+  if (value === undefined) return { record };
   const scope = merge ? "merge-resolution" : "range-diff";
   if (truthy(previous) && previous.scope !== scope)
     return `pass a new reviewer turn ID for the ${scope}`;
   const range = rebaseReviewRange(value, record, earlier, merge ? "--merge-from" : "--rebase-from");
   if (typeof range === "string") return range;
-  if (merge && truthy(input.options.chain_automatic_merges)) throw new Defer("merge");
-  return { ...record, ...range, scope };
+  const next = { ...record, ...range, scope };
+  if (!merge || !truthy(input.options.chain_automatic_merges)) return { record: next };
+  const requested = [need(next, "base"), need(next, "head")] as const;
+  const source = hooks.mergeRequest(next);
+  if (typeof source === "string") return source;
+  return { record: { ...next, old_base: source[0], old_head: source[1] }, requested };
 }
 
 /** `previous.resolves or []`, and the explicit runs whose key it lacks; Python reads both only for --resolves. */
@@ -169,31 +190,39 @@ interface Located {
   readonly earlier: readonly Row[];
 }
 
-/** T1: the turn's position among the ref's rows; later slices defer before any check runs. */
-function located({ record, rows }: TurnInput): Located {
+/** T1: the turn's position among the ref's rows, and the final range after a cap decision. */
+function located({ record, rows, coordinates }: TurnInput, retry: Retry): Located | string {
   for (const key of ["event", "run_id", "repo", "ref"]) need(record, key);
   if (Array.isArray(record.repo) || isMap(record.repo)) throw new TypeError("unhashable repo");
   if (record.event !== "review-round") throw new Defer("self-review");
   const index = rows.findIndex((row) => sameRun(row.run_id, record.run_id));
   const n = index < 0 ? rows.length + 1 : index + 1;
   const previous: Row = rows[index] ?? {};
-  if (truthy(previous.cap_decision)) throw new Defer("coordinates");
-  if (truthy(record._candidate)) throw new Defer("candidate");
+  if (truthy(previous.cap_decision)) {
+    const missing = requireCoordinates(coordinates, previous, retry);
+    if (missing !== undefined) return missing;
+  }
   return { n, previous, earlier: rows.slice(0, n - 1) };
 }
 
-/** T1.5-T2: the record without `_candidate`, with the checkout head and the rebase range. */
+/** T1.5-T2: the record without `_candidate`, bound or with the checkout head, and the rebase range. */
 function prepared(
   input: TurnInput,
   { previous, earlier }: Located,
   hooks: TurnHooks,
-): Row | string {
+): Ranged | string {
   let record: Row = Object.fromEntries(
     Object.entries(input.record).filter(([key]) => key !== "_candidate"),
   );
-  const checkout = truthy(previous.checkout_head) ? undefined : hooks.checkoutHead();
-  if (truthy(checkout)) record = { ...record, checkout_head: checkout };
-  return ranged(input, previous, record, earlier);
+  if (truthy(input.record._candidate)) {
+    const bound = hooks.bindCandidate(record, previous);
+    if (typeof bound === "string") return bound;
+    record = { ...record, ...bound };
+  } else {
+    const checkout = truthy(previous.checkout_head) ? undefined : hooks.checkoutHead();
+    if (truthy(checkout)) record = { ...record, checkout_head: checkout };
+  }
+  return ranged(input, previous, record, earlier, hooks);
 }
 
 interface Same {
@@ -263,16 +292,21 @@ function classIssue(previous: Row, record: Row, effective: Row, result: unknown)
 
 /** `_record_review` for a `review-round` turn, up to the cap and evidence checks. */
 export function reviewTurn(input: TurnInput, hooks: TurnHooks): Turn {
-  const turn = located(input);
-  const record = prepared(input, turn, hooks);
-  if (typeof record === "string") return invalid(record);
+  const turn = located(input, hooks.retry);
+  if (typeof turn === "string") return invalid(turn);
+  const range = prepared(input, turn, hooks);
+  if (typeof range === "string") return invalid(range);
+  const { record, requested } = range;
   const moved =
     input.peers.length > 0 ? movedReview(input.peers, record, hooks.shadowMatch) : undefined;
   if (moved !== undefined) return invalid(movedMessage(record, moved[0], moved[1], hooks.retry));
   const same = sameTurn(turn.previous, record, hooks.retry);
   if (typeof same === "string") return invalid(same);
-  if (truthy(turn.previous.cap_cycle) || input.options.post_cap_fix_review === "once")
-    throw new Defer("target");
+  if (truthy(turn.previous.cap_cycle) || input.options.post_cap_fix_review === "once") {
+    const target = hooks.sameTarget();
+    if (typeof target === "string") return invalid(target);
+    if (!target) return invalid("target changed; fetch the current target and rerun review-round");
+  }
   const implementers = authorChecks(input, turn, record, same, hooks);
   if (typeof implementers === "string") return invalid(implementers);
   const { effective, saved, added } = same;
@@ -280,5 +314,5 @@ export function reviewTurn(input: TurnInput, hooks: TurnHooks): Turn {
   const issue = classIssue(turn.previous, record, effective, result);
   if (issue !== undefined) return invalid(issue);
   effective.result = result;
-  return { kind: "turn", ...turn, record, effective, saved, added, implementers };
+  return { kind: "turn", ...turn, record, effective, saved, added, implementers, requested };
 }
