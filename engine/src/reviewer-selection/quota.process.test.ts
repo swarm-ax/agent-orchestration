@@ -525,7 +525,7 @@ function policyGrid(): Case[] {
     for (const covering of POLICIES) {
       const pool: Case = { groups: [{ name: "g", models: ["strong"] }] };
       if (own !== undefined) pool.policy = own;
-      if (covering !== undefined) (pool.groups as Case[])[0]!.policy = covering;
+      if (covering !== undefined) ((pool.groups as Case[])[0] as Case).policy = covering;
       grid.push(pool);
     }
   return grid;
