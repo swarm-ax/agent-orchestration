@@ -19,8 +19,13 @@ import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { runPlansPause, runPlansReopen, runPlansResume } from "../commands/plans/entry.ts";
 import { runRetroUpstream } from "../commands/retro/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { routeCommand, type Env } from "./router.ts";
-import { resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-a.ts";
+import {
+  defer,
+  dispatchWith,
+  type Handler,
+  type SliceCContext,
+  type SliceCResult,
+} from "./slice-c-base.ts";
 import { ops } from "./slice-ops.ts";
 
 export const SLICE_C_COMMANDS = [
@@ -47,22 +52,7 @@ export const SLICE_C_COMMANDS = [
 ] as const;
 export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];
 
-export type SliceCResult =
-  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
-  | { status: "defer"; reason: string };
-
-export interface SliceCContext extends SliceAContext {
-  /**
-   * `metadata.version` of the installed SKILL.md, stamped on ledger rows. Defaults to the
-   * checkout's own SKILL.md; the ledger commands defer when it cannot be read.
-   */
-  skillVersion?: string;
-}
-
-/** What the handlers share: the resolved paths, the home directory and the caller's environment. */
-type Scope = SliceAEnv & { home: string; env: Env };
-type Handler = (argv: readonly string[], scope: Scope, ctx: SliceCContext) => SliceCResult;
-
+export type { SliceCContext, SliceCResult } from "./slice-c-base.ts";
 const SKILL = new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
 
@@ -81,8 +71,6 @@ function installedVersion(): string | undefined {
   }
   return undefined;
 }
-
-const defer = (reason: string): SliceCResult => ({ status: "defer", reason });
 
 const ledger =
   (command: string): Handler =>
@@ -120,35 +108,8 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   "operator-turn": ops("operator-turn"),
 };
 
-/** The plan commands read the checkout's policy files (`plan-check` reads no repository). */
-const IN_CHECKOUT: ReadonlySet<string> = new Set(["plan", "item", "decide", "pause", "resume"]);
-
-/**
- * The resolved scope, or the `defer` reason when the environment cannot be resolved. `home` is
- * passed as given (empty when unknown): the plan and board handlers defer wherever they would
- * print a path relative to it, and the ops handlers read HOME from the environment themselves.
- */
-function scopeOf(command: string, ctx: SliceCContext): Scope | string {
-  const paths = resolveEnv(ctx, IN_CHECKOUT.has(command));
-  if (typeof paths === "string") return paths;
-  const { env } = ctx.route;
-  return { ...paths, home: ctx.home ?? env.HOME ?? "", env };
-}
-
-/** Runs the TypeScript command when the router chose it; otherwise (or when unsure) defers. */
-export function dispatchSliceC(
+export const dispatchSliceC = (
   command: string,
   argv: readonly string[],
   ctx: SliceCContext,
-): SliceCResult {
-  const route = routeCommand(command, ctx.route);
-  if (route.runtime === "python-bridge") return defer(route.reason);
-  if (!Object.hasOwn(HANDLERS, command)) return defer("not a Slice C command");
-  try {
-    const scope = scopeOf(command, ctx);
-    if (typeof scope === "string") return defer(scope);
-    return HANDLERS[command as SliceCCommand](argv, scope, ctx);
-  } catch (error) {
-    return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
+): SliceCResult => dispatchWith(HANDLERS, command, argv, ctx);

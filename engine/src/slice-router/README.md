@@ -50,22 +50,24 @@ in either place wins.
 | Entry                           | Runner                             | Commands            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ------------------- | ----------------------------- |
 | `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C | `native: false`, `node: true` |
-| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A only        | `native: true`, `node: false` |
+| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A and the Slice C subset below | `native: true`, `node: false` |
 
-Both runners load the handlers lazily, after the settings opt in. A Slice C command in the native
-binary defers to the Python bridge: the dispatcher is not in that executable, because scriptc 0.5.2
-cannot compile these sites yet (each blocks `scriptc coverage --fail-on divergences`):
+Both runners load the handlers lazily, after the settings opt in. The native binary carries Slice A
+and the Slice C commands in `slice-c-native.ts` (`item`, `decide`, `plan-check`, `board`, `tick`,
+`snapshot`, `retro-check`, `backlog`, `check`; `slice-c-base.ts` holds the dispatch they share with
+the full table in `slice-c.ts`). The other Slice C commands (`plan`, `pause`, `resume`, the ledger
+writers, `usage`, `operator-turn`) run the Python bridge in the native binary, because scriptc 0.5.2
+cannot compile one site they all reach yet (it blocks `scriptc coverage --fail-on divergences`):
 
 - `spawnSync` with a file descriptor in `stdio` for the flock helper: `commands/ledger/store.ts`,
-  `commands/ops/turn-python.ts`, `plan-catalog/lock.ts` (SC2020);
-- `JSON.parse` reviver with source text: `commands/board/read.ts` (SC2020);
-- `Buffer.at`: `commands/ops/usage-store.ts` (SC2020);
-- `.join()` of bigint and string arrays: `plan-catalog/files.ts` (SC1090);
-- dynamic keyed reads of a typed record: `commands/ops/operator-turn.ts` (SC1090).
+  `commands/ops/turn-python.ts`, `plan-catalog/lock.ts` (SC2020).
 
-Closing a site and adding its command to `wire-native.ts` is one small change. A compile gap in
-one command never moves the others: in the Node source all of Slice C stays on Node, and a command
-the native binary lacks runs on the Python bridge.
+Three more sites on those commands' paths stay open but only matter once the lock helper compiles:
+`Buffer.at` in `commands/ops/usage-store.ts`, `.join()` of bigint and string arrays in
+`plan-catalog/files.ts` and dynamic keyed reads in `commands/ops/operator-turn.ts`. Closing the lock
+site and adding its commands to `slice-c-native.ts` is one small change. A compile gap in one
+command never moves the others: in the Node source all of Slice C stays on Node, and a command the
+native binary lacks runs on the Python bridge.
 
 ## Slice A dispatcher
 
