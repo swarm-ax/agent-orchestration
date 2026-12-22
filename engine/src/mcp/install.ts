@@ -54,7 +54,10 @@ function loopbackUrl(raw: unknown): string | undefined {
 
 const nameChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
 const validName = (name: string): boolean =>
-  name.length > 0 && name.length <= 64 && name.split("").every((char) => nameChars.includes(char));
+  name.length > 0 &&
+  name.length <= 64 &&
+  name !== "__proto__" &&
+  name.split("").every((char) => nameChars.includes(char));
 
 export type InstallOptions = {
   harness: string;

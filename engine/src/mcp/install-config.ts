@@ -25,7 +25,7 @@ function editJson(text: string, name: string, entry: Record<string, string>): Ed
   if (!record(doc)) return { ok: false, reason: "config root is not an object" };
   const servers = doc.mcpServers ?? {};
   if (!record(servers)) return { ok: false, reason: "`mcpServers` is not an object" };
-  const existing = servers[name];
+  const existing: unknown = Object.hasOwn(servers, name) ? servers[name] : undefined;
   if (existing !== undefined && !(record(existing) && existing.type === "http"))
     return { ok: false, reason: `\`mcpServers.${name}\` is not an HTTP entry; ${otherName}` };
   const merged = { ...(record(existing) ? existing : {}), ...entry };
