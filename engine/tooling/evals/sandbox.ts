@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -99,6 +99,9 @@ function overrides(root: string, path: string): Record<string, string> {
     TMPDIR: join(root, "tmp"),
     PATH: path,
     AO_NO_DAEMON: "1",
+    // Never look for a repository above the sandbox: a temp directory inside a checkout would
+    // otherwise make git commands resolve (and contact) that checkout's remote.
+    GIT_CEILING_DIRECTORIES: dirname(root),
   };
 }
 
