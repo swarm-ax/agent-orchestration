@@ -8,6 +8,7 @@ import {
   runGit,
   spawnExec,
   spawnOutcome,
+  spawnTextExec,
 } from "./entry.ts";
 import type { ExecOutcome, ExecRequest } from "./entry.ts";
 
@@ -164,4 +165,16 @@ void test("spawnExec never throws on arguments spawnSync rejects", () => {
     const outcome = spawnExec({ ...request, timeoutMs: undefined, ...extra });
     assert.equal(outcome.kind, "error");
   }
+});
+
+await test("the text-only runner refuses input instead of altering it", () => {
+  const outcome = spawnTextExec({
+    file: "git",
+    args: ["--version"],
+    cwd: ".",
+    env: {},
+    timeoutMs: 1000,
+    input: Uint8Array.of(0xff),
+  });
+  assert.equal(outcome.kind, "error");
 });
