@@ -1,6 +1,7 @@
 // The Git reads of `orch_gate_target` (X2, cases T-G6-T-G9, T-G11, T-G12): one remote's target facts,
 // the shape of a `--head` that is not a commit and the explicit range check. `ls-remote` and the tip's
 // policy are ports, so nothing here reaches the network or parses a policy file.
+import { GIT_TIMEOUT_CODE } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { shown } from "../../supervision/text.ts";
 import { isCommitSha, reviewCommit, uniqueMergeBase } from "../review/refs.ts";
@@ -39,10 +40,14 @@ const noFacts = (remote: string, base: string | null): TargetFacts => ({
   refetch: "",
 });
 
-/** `_remote_names`: the `git remote` lines; none when Git fails. */
+/**
+ * `_remote_names`: the `git remote` lines. A failed or timed-out read defers: Python runs it with no
+ * deadline and reads a failure as no remotes, and an unreadable list must never pass for an empty one.
+ */
 export function remoteNames(git: Git): string[] {
   const listed = git(["remote"]);
-  if (listed.code !== 0) return [];
+  if (listed.code === GIT_TIMEOUT_CODE) throw new Defer("git remote timed out");
+  if (listed.code !== 0) throw new Defer(`git remote exited ${listed.code}`);
   let text: string;
   try {
     text = utf8.decode(listed.stdoutBytes);
