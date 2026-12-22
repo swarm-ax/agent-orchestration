@@ -1,5 +1,5 @@
 // Witness for `checkoutGit` (#617, B5b and X2): the checkout context reads the caller's Git config as
-// Python's `core._git` does (a global `url.*.insteadOf` and `safe.directory`), while replace objects,
+// Python's `core._git` does (a global `url.*.insteadOf`, a global or system `safe.directory`), while replace objects,
 // fsmonitor, hooks, transports, optional locks and the deadline stay pinned. The strict review-pack context is the knob matrix's.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -23,10 +23,12 @@ import { checkoutGit } from "./hermetic-git.ts";
 
 type Env = Record<string, string | undefined>;
 const checkout = resolve(fileURLToPath(new URL("../../../", import.meta.url)));
-const root = mkdtempSync(join(tmpdir(), "ao-checkout-git-"));
+const root = mkdtempSync(join(resolve(tmpdir()), "ao-checkout-git-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 const [home, safeHome, repo] = [join(root, "home"), join(root, "safe"), join(root, "repo")];
-const env: Env = { PATH: process.env.PATH, HOME: home };
+const host: Env = { PATH: process.env.PATH, HOME: home };
+// The host's system config stays out: GitHub's Ubuntu images ship `[safe] directory = *` in /etc/gitconfig.
+const env: Env = { ...host, GIT_CONFIG_NOSYSTEM: "1" };
 const INSTEAD_OF = '[url "https://forge.example/"]\n\tinsteadOf = ex:\n';
 
 function run(args: readonly string[], runEnv: Env = env): string {
@@ -49,6 +51,7 @@ function run(args: readonly string[], runEnv: Env = env): string {
 for (const dir of [home, safeHome, repo]) mkdirSync(dir);
 writeFileSync(join(home, ".gitconfig"), INSTEAD_OF);
 writeFileSync(join(safeHome, ".gitconfig"), `${INSTEAD_OF}[safe]\n\tdirectory = *\n`);
+writeFileSync(join(root, "system.gitconfig"), "[safe]\n\tdirectory = *\n");
 run(["init", "-q"]);
 writeFileSync(join(repo, "a.txt"), "a\n");
 run(["add", "a.txt"]);
@@ -84,16 +87,21 @@ void test("checkoutGit applies the caller's url.*.insteadOf to remote get-url, a
   assert.deepEqual(python([args], env), [[0, "https://forge.example/o/r\n"]]);
 });
 
-void test("a global safe.directory admits a checkout another user owns, as in Python", () => {
+void test("a global or system safe.directory admits a checkout another user owns, as in Python", () => {
   const args = ["rev-parse", "--is-inside-work-tree"];
   const owner = { ...env, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" };
   const [code, text] = ours(args, owner);
   const [[rc, out] = [0, ""]] = python([args], owner);
   assert.deepEqual([code, rc], [128, 128]);
   assert.ok(String(text).includes("dubious ownership") && out.includes("dubious ownership"));
-  const admitted = { ...owner, HOME: safeHome };
-  assert.deepEqual(ours(args, admitted), [0, "true\n"]);
-  assert.deepEqual(python([args], admitted), [[0, "true\n"]]);
+  const system = join(root, "system.gitconfig");
+  for (const admitted of [
+    { ...owner, HOME: safeHome },
+    { ...host, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1", GIT_CONFIG_SYSTEM: system },
+  ]) {
+    assert.deepEqual(ours(args, admitted), [0, "true\n"]);
+    assert.deepEqual(python([args], admitted), [[0, "true\n"]]);
+  }
 });
 
 void test("replace objects, fsmonitor and an expired deadline never reach a checkout read", () => {
