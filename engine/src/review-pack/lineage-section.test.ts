@@ -38,14 +38,19 @@ void test("formatLineage prints each value on its own report line with controls 
   for (const [section, line] of cases) assert.deepEqual(formatLineage(section), [line]);
 });
 
-void test("formatLineage bounds a report line that carries a very long value", () => {
+void test("formatLineage bounds the escaped report line and never cuts an escape", () => {
   const long = "x".repeat(100_000);
-  for (const section of [
-    { status: "unavailable", reason: long, action: "rerun" } as const,
-    inferred(`owner/repo#${long}`, "1"),
-  ]) {
+  // 2100 ESC characters escape to 12600 characters: the bound applies to the printed line.
+  const escapes = "\x1b".repeat(2100);
+  const cases: [LineageSection, string][] = [
+    [{ status: "unavailable", reason: long, action: "rerun" }, "x…"],
+    [inferred(`owner/repo#${long}`, "1"), "x…"],
+    [{ status: "unavailable", reason: escapes, action: "rerun" }, String.raw`\u{1b}…`],
+    [inferred(escapes, "1"), String.raw`\u{1b}…`],
+  ];
+  for (const [section, end] of cases) {
     const [line = ""] = formatLineage(section);
-    assert.ok(line.length <= 2001 && line.endsWith("x…"), line.slice(-20));
+    assert.ok(line.length <= 2001 && line.endsWith(end), line.slice(-20));
     assert.ok(!control.test(line));
   }
 });

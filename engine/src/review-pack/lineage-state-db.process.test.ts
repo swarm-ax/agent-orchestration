@@ -3,20 +3,22 @@ import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
-import type { TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../parity/regex.ts";
@@ -213,7 +215,9 @@ void test("review-pack lineage refuses a --state-db path that is not valid UTF-8
   }
 });
 
-void test("review-pack lineage creates and writes no file beside the state store and sees its WAL", (t) => {
+// Stores whose only parent (PR 2, sharing issue 617) has a known LOC, and a reader that checks
+// that `review-pack` leaves every listed directory as it found it.
+function stores(t: TestContext) {
   const { cwd, write, commit, stateDb } = repository(t);
   const base = commit("base");
   write("src/example.ts", "export const value = 1;\n");
@@ -257,15 +261,31 @@ void test("review-pack lineage creates and writes no file beside the state store
     assert.ok(statSync(`${path}-wal`).size > 0 && statSync(`${path}-shm`).isFile());
     return path;
   };
+  const args = (path: string) =>
+    [
+      "--base",
+      base,
+      "--head",
+      head,
+      "--repo",
+      "owner/repo",
+      "--pr",
+      "8",
+      "--linked-issue",
+      "617",
+    ].concat(["--state-db", path, "--sieve-only", "--json"]);
   const read = (path: string, ...dirs: string[]) => {
     const before = dirs.map(tree);
-    const flags = ["--repo", "owner/repo", "--pr", "8", "--linked-issue", "617"];
-    const args = ["--base", base, "--head", head, ...flags, "--state-db", path];
-    const result = pack(cwd, ...args, "--sieve-only", "--json");
-    assert.equal(result.status, 0, `${path}: ${result.stderr}`);
+    const result = pack(cwd, ...args(path));
+    assert.equal(result.status, 0, `${path}: ${String(result.signal)} ${result.stderr}`);
     assert.deepEqual(dirs.map(tree), before, path);
     return result.json().lineage;
   };
+  return { cwd, root, open, closed, killed, args, read };
+}
+
+void test("review-pack lineage creates and writes no file beside the state store and sees its WAL", (t) => {
+  const { root, open, closed, killed, read } = stores(t);
   // A running daemon holds the store open, so its commit is only in the WAL.
   const live = open("live", 42);
   assert.equal(read(live.path, join(root, "live"))?.parentProdLoc, 42);
@@ -279,9 +299,10 @@ void test("review-pack lineage creates and writes no file beside the state store
   symlinkSync(target, join(root, "links", "state.sqlite"));
   const link = read(join(root, "links", "state.sqlite"), join(root, "links"), join(root, "target"));
   assert.equal(link?.parentProdLoc, 5);
+  // The WAL alone holds the commit: it is read directly, with no -shm.
   const orphan = killed("orphan", 6);
   rmSync(`${orphan}-shm`);
-  assert.equal(read(orphan, join(root, "orphan"))?.status, "unavailable");
+  assert.equal(read(orphan, join(root, "orphan"))?.parentProdLoc, 6);
   const readOnly = [closed("read-only", 7), killed("killed", 8)];
   for (const path of readOnly) chmodSync(dirname(path), 0o555);
   try {
@@ -292,6 +313,155 @@ void test("review-pack lineage creates and writes no file beside the state store
   } finally {
     for (const path of readOnly) chmodSync(dirname(path), 0o755);
   }
+});
+
+void test("review-pack lineage reads the store and its WAL only as regular files with one link", (t) => {
+  const { root, open, closed, killed, read } = stores(t);
+  const dir = (path: string) => dirname(path);
+  // A bound UNIX socket stays on disk after its process exits.
+  const socket = (path: string) => {
+    const code = "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])";
+    assert.equal(spawnSync("python3", ["-c", code, path]).status, 0);
+  };
+  // Unavailable rows: the reason names the entry that was refused, and nothing is created or waits.
+  const refused = (path: string, pattern: string) => {
+    const section = read(path, dir(path));
+    assert.equal(section?.status, "unavailable", path);
+    assert.match(section.reason ?? "", pythonRegex(pattern), path);
+  };
+  // A hard link to a live store would read the store without its WAL (alias-wal does not exist).
+  const live = open("hard-link", 42);
+  t.after(() => live.writer.close());
+  linkSync(live.path, join(dir(live.path), "alias"));
+  refused(join(dir(live.path), "alias"), "^state store unreadable: alias is not a regular file");
+  refused(live.path, "^state store unreadable: state.sqlite is not a regular file");
+  // -shm is never opened: a FIFO there does not block the read of the WAL.
+  const fifoShm = killed("fifo-shm", 9);
+  rmSync(`${fifoShm}-shm`);
+  assert.equal(spawnSync("mkfifo", [`${fifoShm}-shm`]).status, 0);
+  assert.equal(read(fifoShm, dir(fifoShm))?.parentProdLoc, 9);
+  // Each other non-regular -wal: a FIFO, a socket, a directory, symlinks to a WAL and a device.
+  const wal = (name: string, make: (path: string) => void) => () => {
+    const path = closed(name, 3);
+    make(`${path}-wal`);
+    return path;
+  };
+  const rows: [() => string, string][] = [
+    [
+      wal("fifo-wal", (p) => {
+        spawnSync("mkfifo", [p]);
+      }),
+      "state.sqlite-wal is not a regular",
+    ],
+    [wal("socket-wal", socket), "state.sqlite-wal is not a regular"],
+    [
+      wal("dir-wal", (p) => {
+        mkdirSync(p);
+      }),
+      "state.sqlite-wal is not a regular",
+    ],
+    [wal("link-wal", (p) => symlinkSync(`${fifoShm}-wal`, p)), "state.sqlite-wal is not a regular"],
+    [wal("device-wal", (p) => symlinkSync("/dev/null", p)), "state.sqlite-wal is not a regular"],
+    [
+      wal("huge-wal", (p) => {
+        writeFileSync(p, "");
+        truncateSync(p, 129 * 2 ** 20);
+      }),
+      "state.sqlite-wal is not a regular file with one link and at most 128 MiB",
+    ],
+    [
+      () => {
+        const path = closed("huge", 3);
+        truncateSync(path, 129 * 2 ** 20);
+        return path;
+      },
+      "state.sqlite is not a regular file with one link and at most 128 MiB",
+    ],
+    [
+      () => {
+        const path = closed("empty", 3);
+        writeFileSync(path, "");
+        return path;
+      },
+      "requires WAL mode",
+    ],
+  ];
+  for (const [make, pattern] of rows) refused(make(), pattern);
+  // An empty -wal holds no frames: the main file is the store.
+  const emptyWal = closed("empty-wal", 5);
+  writeFileSync(`${emptyWal}-wal`, "");
+  assert.equal(read(emptyWal, dir(emptyWal))?.parentProdLoc, 5);
+  // The main path itself: a socket and a device are not regular files either.
+  socket(join(root, "main.socket"));
+  symlinkSync("/dev/null", join(root, "device.sqlite"));
+  for (const path of [join(root, "main.socket"), join(root, "device.sqlite")])
+    assert.equal(read(path)?.reason, "state-db is not a regular file", path);
+});
+
+void test("review-pack lineage refuses a store that changes between its checks and its reads", (t) => {
+  const { cwd, root, closed, killed, args } = stores(t);
+  // A preload changes the store at one point of the read, as a concurrent writer or swap would.
+  const preload = join(root, "race.mjs");
+  writeFileSync(
+    preload,
+    [
+      'import fs from "node:fs";',
+      'import { syncBuiltinESMExports } from "node:module";',
+      "const { AO_RACE: race, AO_RACE_DB: db, AO_RACE_OTHER: other } = process.env;",
+      "const { openSync, readSync } = fs;",
+      "const fds = new Map();",
+      "let done = false;",
+      "fs.openSync = (path, ...rest) => {",
+      '  if (race === "swap" && path === db) fs.renameSync(other, db);',
+      "  const fd = openSync(path, ...rest);",
+      "  fds.set(fd, path);",
+      "  return fd;",
+      "};",
+      "fs.readSync = (fd, ...rest) => {",
+      "  if (!done && fds.get(fd) === db) {",
+      "    done = true;",
+      '    if (race === "checkpoint") fs.utimesSync(db, new Date(), new Date(Date.now() + 5000));',
+      '    if (race === "restart") fs.writeSync(openSync(`${db}-wal`, "r+"), "salt", 16);',
+      '    if (race === "created") fs.copyFileSync(other, `${db}-wal`);',
+      '    if (race === "closed") fs.rmSync(`${db}-wal`);',
+      "  }",
+      "  return readSync(fd, ...rest);",
+      "};",
+      "syncBuiltinESMExports();",
+    ].join("\n"),
+  );
+  const raced = (race: string, path: string, other = "") => {
+    const db = realpathSync.native(path);
+    const result = spawnSync(
+      process.execPath,
+      ["--import", preload, cli, "review-pack", ...args(path)],
+      {
+        cwd,
+        encoding: "utf8",
+        env: { ...env(), AO_RACE: race, AO_RACE_DB: db, AO_RACE_OTHER: other },
+        timeout: 30_000,
+      },
+    );
+    assert.equal(result.status, 0, `${race}: ${result.stderr}`);
+    const section = (JSON.parse(result.stdout) as { lineage?: Section }).lineage;
+    assert.equal(section?.status, "unavailable", `${race}: ${JSON.stringify(section)}`);
+    return section.reason ?? "";
+  };
+  // Swapped for another valid store (LOC 99) between the check of the entry and its open.
+  assert.match(
+    raced("swap", closed("swap", 3), closed("other", 99)),
+    pythonRegex("is not a regular"),
+  );
+  // A FIFO swapped in after the check: the open neither blocks nor reads it.
+  const fifo = join(root, "swap.fifo");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  assert.match(raced("swap", closed("swap-fifo", 3), fifo), pythonRegex("is not a regular"));
+  const changed = pythonRegex("changed during the read");
+  assert.match(raced("checkpoint", killed("checkpoint", 3)), changed);
+  assert.match(raced("checkpoint", closed("checkpoint-no-wal", 3)), changed);
+  assert.match(raced("restart", killed("restart", 3)), changed);
+  assert.match(raced("created", closed("created", 3), `${killed("source", 4)}-wal`), changed);
+  assert.match(raced("closed", killed("closed", 3)), changed);
 });
 
 void test("review-pack text escapes controls from Git paths and the state store, one bounded line each", (t) => {
@@ -346,4 +516,7 @@ void test("review-pack text escapes controls from Git paths and the state store,
   );
   const long = text("2", `owner/repo#${"x".repeat(100_000)}`)[2] ?? "";
   assert.ok(long.startsWith("Lineage owner/repo#xxx") && long.endsWith("x…"), long.slice(-20));
+  // The bound holds for the escaped text: 2100 ESC characters print as 2000 characters at most.
+  const escaped = text("2", "\x1b".repeat(2100))[2] ?? "";
+  assert.ok(escaped.endsWith(String.raw`\u{1b}…`), escaped.slice(-20));
 });
