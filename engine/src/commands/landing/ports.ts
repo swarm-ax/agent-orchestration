@@ -118,6 +118,33 @@ export type Target = {
   readonly timedOut: boolean;
 };
 
+/** `_load_repo_policy(root, check_fs=False, decode_errors="strict", base_tip=tip)` and its `diagnostics`. */
+export type TipPolicy = {
+  readonly errors: readonly string[];
+  /** The `invalid_fields` set. */
+  readonly invalidFields: readonly string[];
+  /** `source_rel`; null when the key is absent. */
+  readonly sourceRel: string | null;
+  /** The raw bullet values. */
+  readonly fields: Readonly<Record<string, string>>;
+  readonly parsed: JsonObject;
+  /** `diagnostics(core, root, loaded)`: the compatibility warnings and the skill hold. */
+  readonly warnings: readonly string[];
+  readonly skillHold: string | null;
+};
+
+/** What the X2 fact reader reads besides Git; each mirrors the named Python call. */
+export type TargetPorts = {
+  /** The stdout of `git ls-remote --symref -- R HEAD` (network, 5 s, no prompt); null when it fails. */
+  readonly lsRemote: (remote: string) => string | null;
+  /** The tip's policy; null for the reader's ValueError (a missing tree or file). Throws `LandingTimeout`. */
+  readonly tipPolicy: (tip: string) => TipPolicy | null;
+  /** `_read_json(os.path.expanduser(path))`; undefined for its ValueError, OSError or RecursionError. */
+  readonly readState: (path: string) => unknown;
+  /** `_checkout_forge_remotes(root, repo, "\n".join(names))`: the remotes whose fetch URL names `repo`. */
+  readonly forgeRemotes: (repo: string, names: readonly string[]) => readonly string[];
+};
+
 /** `orch_gate_target` as land-check uses it (X2 implements it). */
 export interface TargetReader {
   /** `gather(a, repo_dir, view, state=...)`: never throws but `LandingTimeout`. */
