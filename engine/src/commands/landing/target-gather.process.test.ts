@@ -498,7 +498,7 @@ void test("--forge-state text JSON.parse reads unlike Python defers; text Python
   const used = `"${F}",[`;
   for (const [at, op] of differ.entries()) {
     const want = expected[at] ?? "";
-    // Python reads every state but the deepest, whose RecursionError is no state.
+    // Python reads every state but the deepest: on the 8 MiB stack, its RecursionError is no state.
     assert.equal(want.includes(used), at < differ.length - 1, want);
     assert.deepEqual(local(op), ["defer"], want);
   }
@@ -506,6 +506,9 @@ void test("--forge-state text JSON.parse reads unlike Python defers; text Python
     const want = expected[differ.length + at] ?? "";
     assert.equal(canon(local(op)), canon(JSON.parse(want)), want);
   }
+  // The deepest state is read on a larger stack: where Python stops depends on the host, so it defers.
+  const roomy = JSON.stringify(python([differ.at(-1)], 64 << 20)[0]);
+  assert.ok(roomy.includes(used), roomy);
   const [read, home, bom, bytes, gone, bug] = expected.slice(differ.length);
   assert.ok([read, home].every((want) => (want ?? "").includes(used)));
   assert.ok((home ?? "").includes('["read","/home/oracle/state.json"]'));

@@ -16,7 +16,7 @@ import type { GitAnswers } from "./target-check-oracle.process.test.ts";
 import { cellOf } from "./target-project-oracle.process.test.ts";
 
 const reference = String.raw`
-import argparse, builtins, contextlib, json, subprocess, sys, types
+import argparse, builtins, contextlib, json, subprocess, sys, threading, types
 sys.path.insert(0, "skills/agent-orchestration/scripts")
 import orch
 core = orch._review_outcome.args[0]
@@ -118,11 +118,22 @@ def run(op):
     except Exception as exc:
         return ["crash", type(exc).__name__]
 
-print(json.dumps([run(op) for op in json.load(sys.stdin)]))
+def main():
+    print(json.dumps([run(op) for op in json.load(sys.stdin)]))
+
+# Python 3.14 sizes RecursionError by the C stack, which RLIMIT_STACK sets for the main thread:
+# a thread with a fixed stack makes the depth where json.loads stops the same on every host.
+threading.stack_size(int(sys.argv[1]))
+thread = threading.Thread(target=main)
+thread.start()
+thread.join()
 `;
 
-export function python(ops: readonly unknown[]): unknown[] {
-  const result = spawnSync("python3", ["-c", reference], {
+/** Linux's default `ulimit -s`, the stack the oracle's Python runs on unless a test names another. */
+const STACK = 8 << 20;
+
+export function python(ops: readonly unknown[], stack = STACK): unknown[] {
+  const result = spawnSync("python3", ["-c", reference, String(stack)], {
     cwd: root,
     encoding: "utf8",
     env: { PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
