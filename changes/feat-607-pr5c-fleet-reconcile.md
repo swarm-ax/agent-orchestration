@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- The daemon adds `daemon.fleet.reconcile` (`#607`): it resolves `{repo: [numbers]}` through the shared observer with one batched GraphQL read per repository, at most `AO_FLEET_OBSERVER_CONCURRENCY` (default 16) requests in flight and a `AO_FLEET_RECONCILE_TIMEOUT_MS` (default 4000) deadline, and answers in the `AO_FORGE_OBSERVER_CACHE` shape (`state`, `ts`, `stale`) plus the refs it could not answer. On a deterministic fake forge with the 420 ms per request behind the 42 s sequential baseline, 100 cold repositories reconcile in 2.94 s. `AO_FLEET_OBSERVER=off`, or no forge credential in the daemon environment (`GH_TOKEN`, then `GITHUB_TOKEN`), answers `fallback` so callers keep their own `gh` path. Each repository is read as a board call with the reconcile deadline, so refs the board cannot answer come back missing. At the deadline, unstarted repositories are skipped. Each forge request is also aborted after `AO_FLEET_FORGE_TIMEOUT_MS` (default 20000), so a hung read cannot hold an observer slot. `AO_FLEET_OBSERVER_CAPACITY` now starts at 2: with the 25% P0 reserve, a 1-token bucket could never send a board read.

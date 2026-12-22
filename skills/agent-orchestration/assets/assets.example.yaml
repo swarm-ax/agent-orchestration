@@ -20,9 +20,14 @@ preferences:
     idle_exit_seconds: 1800  # Override with daemon --foreground --idle-seconds N.
   # The daemon's fleet observer and owner digest read the environment only (no assets.yaml keys).
   # Defaults and overrides: AO_FLEET_OWNER_DIGEST_DAILY_CAP=5 (0-1000 items per UTC day; policy
-  # reuses are always listed), AO_FLEET_OBSERVER_CAPACITY=136 (1-4096) and AO_FLEET_OBSERVER_MAX_RATE=16
-  # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER=on|off and AO_FLEET_DIGEST=on|off
-  # are independent kill switches. AO_NO_DAEMON=1 disables the daemon and so both.
+  # reuses are always listed), AO_FLEET_OBSERVER_CAPACITY=136 (2-4096) and AO_FLEET_OBSERVER_MAX_RATE=16
+  # (1-1000 req/s) size the 100-repo cold board, AO_FLEET_OBSERVER_CONCURRENCY=16 (1-64 requests in
+  # flight) and AO_FLEET_RECONCILE_TIMEOUT_MS=4000 (100-60000) bound daemon.fleet.reconcile,
+  # and AO_FLEET_FORGE_TIMEOUT_MS=20000 (1000-300000) aborts one hung forge request so its slot
+  # frees. AO_FLEET_OBSERVER and AO_FLEET_DIGEST (on|off) are independent kill switches. The
+  # daemon's forge credential is GH_TOKEN, then GITHUB_TOKEN; without one reconcile answers
+  # fallback and the board keeps its gh path.
+  # AO_NO_DAEMON=1 disables them all.
   # The fleet supervisor runs the local tick over several plans dirs; read by the engine.
   # Kill switches: AO_FLEET_SUPERVISOR=off|on overrides supervisor; AO_SUPERVISION=0 stops all supervision.
   fleet:
