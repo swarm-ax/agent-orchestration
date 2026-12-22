@@ -1,6 +1,8 @@
 """Red-to-green regressions for #1322 / #1353 enqueue_rc=0 duplicate-key and line-separator checks."""
 
 import json
+import os
+from pathlib import Path
 import subprocess
 import unittest
 
@@ -492,7 +494,7 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
         self.assertEqual(self._marker_states(), ["pending"])
         self.assertEqual(json.loads(pending_receipt.read_text())["decision"], "land")
 
-    def test_reconciling_a_merged_receipt_waits_while_another_process_holds_the_target_lock(self):
+    def _seed_merged_receipt(self):
         self.install_github_double()
         self._enable_status_unavailable_in_double()
         tree = self.git("rev-parse", f"{self.head}^{{tree}}")
@@ -501,6 +503,22 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
         merged = {**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}}
         self.set_forge(base=merge_sha, pr_base=merge_sha, queue={"id": "Q"}, status=merged)
         self.git("update-ref", "refs/remotes/origin/main", merge_sha)
+        return merge_sha
+
+    def test_reconciling_a_merged_receipt_with_an_unsafe_target_lock_holds_without_a_traceback(self):
+        self._seed_merged_receipt()
+        lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
+        Path(lock).write_bytes(b"")
+        os.chmod(lock, 0o644)
+        out = self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                       "--adapter", "github", "--target", self.ref, "--receipt", str(self.receipt),
+                       "--operation", "merge", rc=3)
+        self.assertIn(f"hold landing; landing lock {lock} is unusable (unsafe lock database)", out)
+        self.assertNotIn("Traceback", out)
+        self.assertEqual(json.loads(self.receipt.read_text())["decision"], "land")
+
+    def test_reconciling_a_merged_receipt_waits_while_another_process_holds_the_target_lock(self):
+        merge_sha = self._seed_merged_receipt()
         lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
         rc, out = land_while_held(
             self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", "github",

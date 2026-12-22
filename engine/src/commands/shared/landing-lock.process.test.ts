@@ -8,9 +8,9 @@ import test, { type TestContext } from "node:test";
 
 import { holdLockDb, tryLockDb } from "./lock-db.ts";
 
-// The landing locks Python takes (`orch_landing_base.target_lock_path`, and the queue lock beside a
-// receipt) are the SQLite lock files `holdLockDb` and `tryLockDb` take, so the engine's landing can
-// share them once it is wired (#617 B6).
+// The landing locks Python takes (`orch_landing_base.target_lock_path` and `queue_lock_path`) are the
+// SQLite lock files `holdLockDb` and `tryLockDb` take, so the engine's landing can share them once it
+// is wired (#617 B6).
 const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
   .pathname;
 const module = new URL("./lock-db.ts", import.meta.url).href;
@@ -24,7 +24,7 @@ import orch_ledger, orch_landing_base as base, orch_landing_queue_receipt as que
 from types import SimpleNamespace
 ledger, receipt = sys.argv[1:3]
 paths = [base.target_lock_path(ledger, ${JSON.stringify(TARGET)}),
-         queue._attempt_path(SimpleNamespace(receipt=receipt), ${JSON.stringify(RANGE)}) + ".lock.sqlite"]
+         base.queue_lock_path(queue._attempt_path(SimpleNamespace(receipt=receipt), ${JSON.stringify(RANGE)}))]
 `;
 
 function sandbox(t: TestContext): { dir: string; args: string[] } {
@@ -65,9 +65,10 @@ for path in paths:
   );
   // Python's `json.dumps` separates with ", ".
   const range = `["${TARGET}", "main", "${RANGE.head}"]`;
+  const attempt = `${join(dir, "receipt.json")}.queue-${sha(range)}`;
   const names = [
     join(dir, `land.${sha(TARGET)}.lock.sqlite`),
-    `${join(dir, "receipt.json")}.queue-${sha(range)}.lock.sqlite`,
+    join(dir, `land-queue.${sha(attempt)}.lock.sqlite`),
   ];
   assert.equal(created, names.join("\n") + "\n");
   for (const path of names) {

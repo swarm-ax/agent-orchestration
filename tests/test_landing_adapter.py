@@ -184,8 +184,8 @@ if operation in ("status", "queue"):
 
         first = bridge("--serve", "--durable", frame="1\tnull\t")
         self.assertIn("action: queued", first["result"]["stdout"])
-        self.assertEqual([path.suffixes[-2:] for path in self.root.glob(f"{self.receipt.name}.queue-*")],
-                         [[".lock", ".sqlite"]])
+        self.assertEqual(list(self.root.glob(f"{self.receipt.name}.queue-*")), [])
+        self.assertEqual(len(list(self.root.glob("land-queue.*.lock.sqlite"))), 1)
         self.assertEqual(bridge(), first)
         self.assertEqual([bridge("--serve", frame="null\t"), bridge("--serve", "--durable", frame="1\tnull\t")], [first] * 2)
         self.receipt.unlink()
@@ -197,17 +197,87 @@ if operation in ("status", "queue"):
         self.assertEqual(bridge("--serve", frame="null\t"), first)
         self.assertEqual(self.operations().count("queue"), 1)
 
+    def queue_lock(self):
+        """`land-queue.<sha256(attempt)>.lock.sqlite` beside the saved receipt, or in the nearest ancestor where
+        the path fits SQLite's 504 bytes (512 less `-journal`)."""
+        saved = json.loads(self.receipt.read_text())
+        identity = sha256(json.dumps([saved[key] for key in ("target", "base_ref", "head")]).encode()).hexdigest()
+        attempt = f"{os.path.realpath(self.receipt)}.queue-{identity}"
+        directory, name = os.path.dirname(attempt), f"land-queue.{sha256(os.fsencode(attempt)).hexdigest()}.lock.sqlite"
+        while len(os.fsencode(os.path.join(directory, name))) > 504:
+            directory = os.path.dirname(directory)
+        return os.path.join(directory, name)
+
     def test_receipt_lock_survives_admission_and_is_documented(self):
         self.set_forge(merge_queue=True)
         self.prepare()
+        lock = Path(self.queue_lock())
         self.execute("merge")
-        [lock] = self.root.glob(f"{self.receipt.name}.queue-*.lock.sqlite")
         self.assertTrue(lock.is_file())
         self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(list(self.root.glob(f"{self.receipt.name}.queue-*.lock")), [])
+        self.assertEqual(list(self.root.glob(f"{self.receipt.name}.queue-*")), [])
         doc = (SKILL / "references/repo-policy.md").read_text()
-        self.assertIn("`<receipt>.queue-<range-hash>.lock.sqlite`", doc)
+        self.assertIn("`land-queue.<hash>.lock.sqlite`, named by the SHA-256 of the attempt path", doc)
         self.assertIn("after admission", doc)
+
+    def test_long_receipt_names_and_paths_keep_a_queue_lock_sqlite_can_open(self):
+        """Receipt names of 165 and 175 characters and a path over 512 bytes queue as they did with `flock`."""
+        self.set_forge(merge_queue=True)
+        deep = self.root
+        while len(os.fsencode(str(deep))) <= 520:
+            deep /= "d" * 60
+        deep.mkdir(parents=True)
+        for receipt in (self.root / ("r" * 165), self.root / ("r" * 175), deep / "receipt.json"):
+            with self.subTest(bytes=len(os.fsencode(str(receipt)))):
+                self.receipt = receipt
+                self.calls.unlink(missing_ok=True)
+                self.prepare()
+                lock = self.queue_lock()
+                self.assertIn("action: queued", self.execute("merge"))
+                self.assertEqual(self.operations().count("queue"), 1)
+                self.assertTrue(os.path.isfile(lock), lock)
+                self.assertEqual(os.path.dirname(lock) == os.path.realpath(receipt.parent), receipt.parent != deep)
+
+    def test_a_landing_lock_in_an_unwritable_directory_holds_with_its_path(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes into read-only directories")
+        self.set_forge(merge_queue=True)
+        deep = self.root
+        while len(os.fsencode(str(deep))) <= 520:
+            deep /= "d" * 60
+        deep.mkdir(parents=True)
+        self.receipt = deep / "receipt.json"
+        self.prepare()
+        lock = self.queue_lock()
+        parent = Path(lock).parent
+        parent.chmod(0o555)
+        self.addCleanup(parent.chmod, 0o755)
+        out = self.execute("merge", rc=3)
+        self.assertIn(f"hold landing; landing lock {lock} is unusable (Permission denied)", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("queue", self.operations())
+
+    def test_an_unsafe_landing_lock_file_holds_with_its_path_and_does_not_merge(self):
+        self.prepare()
+        lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
+        Path(lock).write_bytes(b"")
+        os.chmod(lock, 0o644)
+        out = self.execute("merge", rc=3)
+        self.assertIn(f"hold landing; landing lock {lock} is unusable (unsafe lock database)", out)
+        self.assertNotIn("merge", self.operations())
+
+    def test_keyed_merge_waits_past_the_lock_timeout_and_its_key_replays(self):
+        """As with `flock`: one keyed invocation merges once after the holder releases, and the key replays rc 0."""
+        self.prepare()
+        key = ("--idempotency-key", "merge-once")
+        lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
+        rc, out = land_while_held(self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                                  "--adapter", str(self.adapter), "--target", self.ref, "--receipt", str(self.receipt),
+                                  "--operation", "merge", *key, held=lambda: self.assertNotIn("merge", self.operations()))
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: merged", out)
+        self.assertIn("action: merged", self.execute("merge", *key))
+        self.assertEqual(self.operations().count("merge"), 1)
 
     def test_merge_and_queue_wait_while_another_process_holds_their_lock(self):
         args = ("--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", str(self.adapter),
@@ -218,15 +288,35 @@ if operation in ("status", "queue"):
                 self.calls.unlink(missing_ok=True)
                 self.set_forge(merge_queue=queue)
                 self.prepare()
-                saved = json.loads(self.receipt.read_text())
-                identity = sha256(json.dumps([saved[key] for key in ("target", "base_ref", "head")]).encode()).hexdigest()
-                lock = (f"{os.path.realpath(self.receipt)}.queue-{identity}.lock.sqlite" if queue
-                        else landing_base.target_lock_path(str(self.ledger), self.ref))
+                lock = self.queue_lock() if queue else landing_base.target_lock_path(str(self.ledger), self.ref)
                 rc, out = land_while_held(self, lock, *args,
                                           held=lambda operation=operation: self.assertNotIn(operation, self.operations()))
                 self.assertEqual(rc, 0, out)
                 self.assertIn("action: queued" if queue else "action: merged", out)
                 self.assertEqual(self.operations().count(operation), 1)
+
+    def test_landing_without_wait_checks_waits_past_the_lock_timeout_and_queues_once(self):
+        (self.root / "status-enabled").write_text("1\n")
+        self.set_forge(merge_queue=True)
+        lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
+        rc, out = land_while_held(self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                                  "--adapter", str(self.adapter), "--target", self.ref, "--operation", "merge",
+                                  held=lambda: self.assertNotIn("queue", self.operations()))
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.splitlines()[-1], "queued")
+        self.assertEqual(self.operations().count("queue"), 1)
+
+    def test_landing_with_an_unsafe_target_lock_holds_with_its_path_without_a_traceback(self):
+        (self.root / "status-enabled").write_text("1\n")
+        self.set_forge(merge_queue=True)
+        lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
+        Path(lock).write_bytes(b"")
+        os.chmod(lock, 0o644)
+        out = self.cli("land-check", "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+                       "--adapter", str(self.adapter), "--target", self.ref, "--operation", "merge", rc=3)
+        self.assertIn(f"held: landing lock {lock} is unusable (unsafe lock database)", out)
+        self.assertNotIn("Traceback", out)
+        self.assertNotIn("queue", self.operations())
 
     def test_definite_adapter_queue_rejection_keeps_the_immediate_retry(self):
         graphql_errors = [{"type": "NOT_FOUND", "message": "Could not resolve the pull request"}]
