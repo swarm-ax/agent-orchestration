@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 
 import fc from "fast-check";
 
@@ -119,31 +121,91 @@ export function recorder(state: Readonly<Record<string, unknown>> = {}): Recorde
   };
 }
 
-/** CPU milliseconds `run` takes: the median of three runs, so a loaded runner does not fail the bound. */
-function cpuMs(run: () => unknown): number {
-  const times = [0, 1, 2].map(() => {
-    const started = process.cpuUsage();
-    run();
-    const { user, system } = process.cpuUsage(started);
-    return (user + system) / 1000;
-  });
-  return times.sort((left, right) => left - right)[1] ?? 0;
+// A full collection before each batch, so no batch pays for garbage an earlier batch left.
+setFlagsFromString("--expose-gc");
+const collect = runInNewContext("gc") as () => void;
+
+/** Process CPU milliseconds (all threads, its own GC included) of `runs` calls of `run`. */
+function cpuMs(run: () => unknown, runs: number): number {
+  collect();
+  const started = process.cpuUsage();
+  for (let call = 0; call < runs; call++) run();
+  const { user, system } = process.cpuUsage(started);
+  return (user + system) / 1000;
 }
+const median = (values: number[]) => values.sort((left, right) => left - right)[2] ?? 0;
 
 /** A named input shape: `make(n)` builds the input of size `n` and returns the timed call. */
 export type Shape = readonly [name: string, make: (n: number) => () => unknown, n: number];
 
-/**
- * Each shape scales linearly: at size n it takes less than 8 times its time at n/4, plus 250 ms. A
- * linear shape takes about 4 times as long, a quadratic one about 16 times.
- */
+// Tolerance. Work at a size is its median batch minus the median batch at n/256, which cancels fixed
+// per-call costs, so there is no additive slack. From n/4 to n, linear work grows about 4x, n log n
+// about 4.5-5x, n^1.5 8x and n^2 16x. Memory-bound linear work (hash tables, rows that outgrow a CPU
+// cache) costs more per item as it grows: measured up to 6.2x under load. So growth of RATIO (about
+// n^1.4) or more fails. A quadratic term next to linear work fails once it is about 57% of the work
+// at n; an extra scan on every 48th of 200k list items was about 90% of it and grew 11.8x. A smaller
+// quadratic term passes: no growth ratio can see it. Growth from RATIO up to twice RATIO is measured
+// three times and judged by its median, so one load spike does not fail a linear shape; faster growth
+// fails at once. Each batch repeats the call until the n/4 batch takes BATCH_MS of CPU, so timer and
+// scheduler noise stay small next to the work. Below MIN_WORK_MS of work at n/4 a ratio means
+// nothing, so the work at n must stay below MIN_WORK_MS too (a constant cost), else the shape must
+// grow n.
+const RATIO = 7;
+const BATCH_MS = 40;
+const MIN_WORK_MS = 20;
+/** A second guard for pathological machines: one call at size n may take at most this much CPU. */
+const CAP_MS = 4000;
+
+interface Growth {
+  /** CPU milliseconds of work in one batch at n/4 and at n, after the n/256 batch. */
+  readonly small: number;
+  readonly large: number;
+  readonly ratio: number;
+  /** CPU milliseconds of one call at n. */
+  readonly call: number;
+}
+
+/** Work growth of `make` from n/4 to n, and the CPU of one call at n. */
+function growth(make: (n: number) => () => unknown, n: number): Growth {
+  const calls = [Math.max(1, Math.floor(n / 256)), Math.floor(n / 4), n].map(make);
+  const [tiny, small, large] = calls as [() => unknown, () => unknown, () => unknown];
+  for (const call of calls) call();
+  let runs = 1;
+  while (cpuMs(small, runs) < BATCH_MS && runs < 1 << 20) runs *= 2;
+  // Five interleaved rounds, so a load spike reaches every size alike.
+  const batches: [number[], number[], number[]] = [[], [], []];
+  for (let round = 0; round < 5; round++)
+    for (const [at, call] of [tiny, small, large].entries()) batches[at]?.push(cpuMs(call, runs));
+  const [base, low, high] = batches.map(median) as [number, number, number];
+  return {
+    small: low - base,
+    large: high - base,
+    ratio: (high - base) / (low - base),
+    call: high / runs,
+  };
+}
+
+/** The growth of a shape, measured again when it falls in the band one load spike can reach. */
+function judged(make: (n: number) => () => unknown, n: number): Growth {
+  const first = growth(make, n);
+  if (first.small < MIN_WORK_MS || first.ratio < RATIO || first.ratio >= 2 * RATIO) return first;
+  const all = [first, growth(make, n), growth(make, n)].sort(
+    (left, right) => left.ratio - right.ratio,
+  );
+  return all[1] ?? first;
+}
+
+/** Each shape grows at most like n log n from n/4 to n (see RATIO). */
 export function assertLinear(shapes: readonly Shape[]): void {
   for (const [name, make, n] of shapes) {
-    const small = cpuMs(make(Math.floor(n / 4)));
-    const large = cpuMs(make(n));
+    const { small, large, ratio, call } = judged(make, n);
+    const shown = `${name}: ${large.toFixed(1)} ms of work at ${n}, ${small.toFixed(1)} ms at ${Math.floor(n / 4)}`;
+    if (small < MIN_WORK_MS)
+      assert.ok(large < MIN_WORK_MS, `${shown}: too little work at n/4 to judge growth; grow n`);
+    else assert.ok(ratio < RATIO, `${shown}: grew ${ratio.toFixed(1)}x (limit ${RATIO}x)`);
     assert.ok(
-      large < 8 * small + 250,
-      `${name}: ${Math.round(large)} ms at ${n}, ${Math.round(small)} ms at ${Math.floor(n / 4)}`,
+      call < CAP_MS,
+      `${shown}: one call took ${Math.round(call)} ms of CPU (cap ${CAP_MS} ms)`,
     );
   }
 }

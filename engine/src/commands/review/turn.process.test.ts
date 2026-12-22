@@ -303,7 +303,8 @@ void test("the turn rules take linear time in rows, peers and --resolves values"
         const many = rows(n);
         return () => turn({ rows: many, rebaseFrom: C });
       },
-      200_000,
+      // Above about 100k rows the distinct bases outgrow the CPU caches and each row costs more.
+      100_000,
     ],
     [
       "n legacy peer spellings",
