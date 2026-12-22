@@ -4,7 +4,7 @@
  * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
  * nothing past the assets file is read, no handler module is loaded and nothing is written.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import process from "node:process";
 
 import {
@@ -48,6 +48,9 @@ const ported = new Set<string>(PORTED_COMMANDS);
 
 function readFile(path: string): Uint8Array | undefined {
   try {
+    // Only a regular file is read here: a pipe or device (`/dev/stdin`, a FIFO) is the bridge's to
+    // consume, and reading it first would leave Python an empty stream or block on a missing writer.
+    if (!statSync(path).isFile()) throw new Error("the assets path is not a regular file");
     return readFileSync(path);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;

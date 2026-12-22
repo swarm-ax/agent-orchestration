@@ -43,18 +43,24 @@ function sandbox(assets?: string): { home: string; cwd: string; bin: string; don
   return { home, cwd, bin, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
-function run(file: string, args: string[], dir: { home: string; cwd: string }, env = {}) {
+function run(
+  file: string,
+  args: string[],
+  dir: { home: string; cwd: string },
+  env = {},
+  input = "",
+) {
   return spawnSync(file, args, {
     cwd: dir.cwd,
     encoding: "utf8",
-    input: "",
+    input,
     timeout: 60_000,
     env: { HOME: dir.home, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", ...env },
   });
 }
 
-const viaCli = (args: string[], dir: { home: string; cwd: string }, env = {}) =>
-  run(process.execPath, [cli, ...args], dir, { PATH: "", ...env });
+const viaCli = (args: string[], dir: { home: string; cwd: string }, env = {}, input = "") =>
+  run(process.execPath, [cli, ...args], dir, { PATH: "", ...env }, input);
 
 function expectHandled(args: string[], env: Record<string, string>, assets?: string) {
   const dir = sandbox(assets);
@@ -140,4 +146,50 @@ await test("an environment the bridge refuses is refused on the TypeScript path 
 await test("invalid runtime settings keep every command on the bridge", () => {
   expectBridge(["classify", ...rubric], { AO_ENGINE: "turbo" });
   expectBridge(["classify", ...rubric], {}, engine("turbo"));
+});
+
+await test("an assets path that is a pipe is left for Python to read", () => {
+  const tiers = 'preferences:\n  orchestrator:\n    tiers:\n      "2": T4\n';
+  const dir = sandbox();
+  try {
+    // A shell pipe (not spawnSync's socket) so that `/dev/stdin` can be opened by path.
+    const piped = (file: string, args: string[]) =>
+      spawnSync("sh", ["-c", 'printf "%s" "$TIERS" | exec "$@"', "sh", file, ...args], {
+        cwd: dir.cwd,
+        encoding: "utf8",
+        timeout: 60_000,
+        env: {
+          HOME: dir.home,
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+          PATH: process.env.PATH ?? "",
+          AGENT_ORCHESTRATION_ASSETS: "/dev/stdin",
+          TIERS: tiers,
+        },
+      });
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const actual = piped(process.execPath, [cli, "classify", ...rubric]);
+    assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
+    assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
+  } finally {
+    dir.done();
+  }
+});
+
+await test("a FIFO without a writer as the assets path does not block the default engine", () => {
+  const dir = sandbox();
+  try {
+    const fifo = join(dir.cwd, "assets.fifo");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    const record = join(dir.cwd, "record");
+    const actual = viaCli(["classify", ...rubric], dir, {
+      PATH: dir.bin,
+      RECORD: record,
+      AGENT_ORCHESTRATION_ASSETS: fifo,
+    });
+    assert.equal(actual.status, 0, actual.stderr);
+    assert.equal(actual.stdout, "bridge-ran\n");
+  } finally {
+    dir.done();
+  }
 });
