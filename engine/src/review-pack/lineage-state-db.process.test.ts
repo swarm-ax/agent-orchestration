@@ -512,7 +512,7 @@ void test("review-pack text escapes controls from Git paths and the state store,
   );
   assert.equal(
     forged,
-    String.raw`Lineage owner/repo#2\u{1b}]0;x\u{7}: depth 1, epoch 0, 2 production LOC, 2 effective LOC (parent 1\u{a}forged\u{d}\u{0}\u{1b}[2J\u{2028}\u{85}, 1 LOC).`,
+    String.raw`Lineage owner/repo#2\u{1b}]0;x\u{7}: depth 1, epoch 0, 2 production LOC, 2 effective LOC (parent 1\u{a}forged\u{d}\u{0}\u{1b}[2J\u{2028}\u{85}, 1 LOC); first round v2 r1 with the Scope Ratchet.`,
   );
   const long = text("2", `owner/repo#${"x".repeat(100_000)}`)[2] ?? "";
   assert.ok(long.startsWith("Lineage owner/repo#xxx") && long.endsWith("x…"), long.slice(-20));
