@@ -23,7 +23,6 @@ import {
   assertLinear,
   classes,
   compare,
-  counted,
   json,
   mostly,
   odd,
@@ -468,6 +467,8 @@ void test("the new-round rules match the Python oracle", () => {
 });
 
 void test("the new-round rules take linear work in earlier rows", () => {
+  // The inputs are plain: asPython defers a proxy, so `counted()` reads cannot reach these rules and
+  // the listed primitives they and the guard call are what count (#1521 r2 F3).
   const rounds = (n: number): Row[] =>
     Array.from({ length: n }, (_, at) => ({
       run_id: `r${at}`,
@@ -501,7 +502,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
     [
       "lineage over n rounds",
       (n) => {
-        const earlier = counted(rounds(n));
+        const earlier = rounds(n);
         return () => annotateRound(row, earlier, {}, true, () => false);
       },
       50_000,
@@ -509,7 +510,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
     [
       "divergence over n rounds",
       (n) => {
-        const earlier = counted(rounds(n));
+        const earlier = rounds(n);
         return () => checkDivergence(row, earlier, {});
       },
       25_000,
@@ -517,7 +518,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
     [
       "a delta chain of n rows",
       (n) => {
-        const rows = counted(chain(n));
+        const rows = chain(n);
         return () => hasFullCoverage(rows, A, `h${n}`);
       },
       50_000,
@@ -526,10 +527,10 @@ void test("the new-round rules take linear work in earlier rows", () => {
       "a patch over n cap rows",
       (n) => {
         const earlier = rounds(n);
-        const capped = counted([
+        const capped = [
           earlier[0] ?? {},
           ...earlier.map((prior) => ({ ...prior, cap_decision: "land" })),
-        ]);
+        ];
         return () =>
           recordPatch(
             { ...row, ref: "main", base: A, head: B, dirty: false },

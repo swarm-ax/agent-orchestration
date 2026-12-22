@@ -76,5 +76,7 @@ function finalReview(
   return { kind: "decided", cap_decision: blocking ? "close-and-redesign" : "land" };
 }
 export const checkFinalReview = asPython(finalReview, (row, decision, final) => [
-  [row, decision, final],
+  row,
+  decision,
+  final,
 ]);

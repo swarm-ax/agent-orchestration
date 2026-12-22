@@ -82,4 +82,4 @@ function patchFields(
     Object.assign(fields, { charge_v1: 0, preserved_from: key });
   return patched();
 }
-export const recordPatch = asPython(patchFields, (row, earlier) => [[row], earlier]);
+export const recordPatch = asPython(patchFields, (row, earlier) => [row, earlier]);
