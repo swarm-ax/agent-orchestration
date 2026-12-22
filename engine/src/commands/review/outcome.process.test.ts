@@ -477,7 +477,7 @@ void test("the round rules take linear work in rows, items and --resolves values
         const many = counted(rows(n));
         return () => numberedRounds(many, options);
       },
-      200_000,
+      100_000,
     ],
     [
       "a run ID of n characters",
@@ -496,7 +496,7 @@ void test("the round rules take linear work in rows, items and --resolves values
         const many = counted(items(n));
         return () => projectedCounts({ finding_classes: { other: n }, items: many }, {});
       },
-      200_000,
+      100_000,
     ],
     [
       "n/10 --resolves values over n rows",
@@ -512,7 +512,7 @@ void test("the round rules take linear work in rows, items and --resolves values
         );
         return () => checkResolutions(source, n + 1, options, runs, many, retry);
       },
-      50_000,
+      25_000,
     ],
   ]);
 });

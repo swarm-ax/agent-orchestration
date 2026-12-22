@@ -1,15 +1,24 @@
 // A deterministic linear-work tripwire. It counts the work a call does instead of timing it, so CPU
-// caches, GC and machine load cannot change the verdict. The counter sees two things:
+// caches, GC and machine load cannot change the verdict. The counter sees:
 // - every read through `counted(input)`: a get, has, key list or descriptor on an input array or
 //   plain object, at any depth;
+// - every read of an array or object that a counted primitive returns fresh (`Array.from`, `map`,
+//   `filter`, `slice`, `concat`, `flat`, `splice`, `split`, `Object.keys`, `values`, `entries` and
+//   `fromEntries`, `JSON.parse`), so a hand search over a derived copy counts too;
 // - the built-in primitives the ported code loops with, each charged its scanned length: string
 //   and array search, slicing, splitting, joining, case mapping, character reads, array, string,
 //   map and set iteration, callback methods, map and set lookups, sort (n log2 n), key lists, JSON,
 //   UTF-8 decoding, byte search and hashing.
-// Plain indexed reads of a typed array or of a string (`text[at]`) are not counted, so every shape
-// must show at least `floor` counted units per element at full size. A call that passes its work
-// budget is stopped: every counted primitive after that throws before it runs, so a quadratic call
-// fails in seconds, even through code that catches errors.
+// It is a tripwire, not a proof of linearity. It cannot see:
+// - arrays and objects the call builds with literals or spread (`[]`, `[...x]`, `{...x}`), and
+//   reads of them;
+// - indexed reads of strings and typed arrays (`text[at]`), `+` and template concatenation, `===`;
+// - the work inside one regular expression call, backtracking included;
+// - loops that call none of the counted primitives.
+// The backstops: every shape must count at least `floor` units per element, and one counted call at
+// full size must stay under a coarse CPU cap (4 s). A call that passes its work budget is stopped:
+// every counted primitive after that throws before it runs, so a quadratic call fails in seconds,
+// even through code that catches errors.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
@@ -37,10 +46,15 @@ const original = {
   arrayIndexOf: Reflect.get(Array.prototype, "indexOf") as Fn,
   stringIndexOf: Reflect.get(String.prototype, "indexOf") as Fn,
 };
-/** The elements, characters or bytes an `indexOf`-like search scans: up to the hit, else to the end. */
+/**
+ * The elements, characters or bytes an `indexOf`-like search scans: from its start up to the hit,
+ * else to the end. A string clamps a negative start to 0; arrays and buffers count it from the end.
+ */
 function scanned(self: unknown, [needle, from]: unknown[], result: unknown): number {
-  const start = Math.max(0, Math.trunc(Number(from ?? 0)) || 0);
+  const size = length(self);
   const text = typeof self === "string";
+  const asked = Math.trunc(Number(from ?? 0)) || 0;
+  const start = Math.min(size, Math.max(0, asked < 0 && !text ? size + asked : asked));
   const width = text ? String(needle).length : typeof needle === "number" ? 1 : length(needle);
   const hit =
     typeof result === "number"
@@ -49,28 +63,32 @@ function scanned(self: unknown, [needle, from]: unknown[], result: unknown): num
         ? original.stringIndexOf.call(self, String(needle), start)
         : original.arrayIndexOf.call(self, needle, start);
   const at = Number(hit);
-  return (at < 0 ? length(self) : at + Math.max(width, 1)) - start;
+  return Math.max(0, (at < 0 ? size : at + Math.max(width, 1)) - start);
 }
 const one: Cost = () => 1;
 const own: Cost = (self) => sizeOf(self);
 const made: Cost = (_self, _args, result) => length(result);
+const ownKeys: Cost = (_self, _args, result) =>
+  typeof result === "object" && result !== null ? Reflect.ownKeys(result).length : 0;
+type Fresh = (result: unknown) => unknown;
 const needle: Cost = (_self, [text]) => String(text).length;
 
-function wrap(holder: object, key: PropertyKey, cost: Cost): void {
+/** Charges `cost` after each call; a fresh result comes back through `fresh` while counting. */
+function wrap(holder: object, key: PropertyKey, cost: Cost, fresh?: Fresh): void {
   const method = Reflect.get(holder, key) as Fn;
   Reflect.set(holder, key, function (this: unknown, ...args: unknown[]) {
     stop();
     const result = method.apply(this, args);
     charge(cost(this, args, result));
-    return result;
+    return fresh !== undefined && counting ? fresh(result) : result;
   });
 }
 /** Charges one unit per callback call. */
-function wrapCallback(holder: object, key: PropertyKey): void {
+function wrapCallback(holder: object, key: PropertyKey, fresh?: Fresh): void {
   const method = Reflect.get(holder, key) as Fn;
   Reflect.set(holder, key, function (this: unknown, callback: Fn, ...rest: unknown[]) {
     stop();
-    return method.call(
+    const result = method.call(
       this,
       function (this: unknown, ...args: unknown[]) {
         charge(1);
@@ -78,41 +96,58 @@ function wrapCallback(holder: object, key: PropertyKey): void {
       },
       ...rest,
     );
+    return fresh !== undefined && counting ? fresh(result) : result;
   });
 }
 
-let installed = false;
-function install(): void {
-  if (installed) return;
-  installed = true;
-  const array = Array.prototype as unknown as object;
+function installText(): void {
   const text = String.prototype as unknown as object;
-  for (const key of ["indexOf", "includes"]) wrap(array, key, scanned);
   for (const key of ["indexOf", "includes"]) wrap(text, key, scanned);
-  for (const key of ["lastIndexOf", "join", "split", "replace", "replaceAll", "toLowerCase"])
+  for (const key of ["lastIndexOf", "join", "replace", "replaceAll", "toLowerCase"])
     wrap(text, key, own);
+  wrap(text, "split", own, derived);
   for (const key of ["toUpperCase", "trim", "trimStart", "trimEnd", "normalize", "localeCompare"])
     wrap(text, key, own);
   for (const key of ["slice", "substring", "repeat", "padStart", "padEnd", "concat"])
     wrap(text, key, made);
   for (const key of ["startsWith", "endsWith"]) wrap(text, key, needle);
   for (const key of ["charCodeAt", "codePointAt", "at", "charAt"]) wrap(text, key, one);
-  for (const key of ["lastIndexOf", "reverse", "fill", "shift", "unshift", "splice"])
-    wrap(array, key, own);
-  for (const key of ["slice", "concat", "flat", "join"]) wrap(array, key, made);
-  wrap(array, "sort", (self) => sizeOf(self) * Math.ceil(Math.log2(sizeOf(self) + 1)));
-  for (const key of ["find", "findIndex", "findLast", "findLastIndex", "some", "every"])
+}
+
+function installArrays(): void {
+  const array = Array.prototype as unknown as object;
+  for (const key of ["indexOf", "includes"]) wrap(array, key, scanned);
+  for (const key of ["lastIndexOf", "reverse", "fill", "shift", "unshift"]) wrap(array, key, own);
+  wrap(array, "splice", own, derived);
+  wrap(array, "join", made);
+  for (const key of ["slice", "concat", "flat", "toReversed", "toSpliced", "with"])
+    wrap(array, key, made, derived);
+  const sorted: Cost = (self) => sizeOf(self) * Math.ceil(Math.log2(sizeOf(self) + 1));
+  wrap(array, "sort", sorted);
+  wrap(array, "toSorted", sorted, derived);
+  for (const key of ["find", "findIndex", "findLast", "findLastIndex", "some", "every", "forEach"])
     wrapCallback(array, key);
-  for (const key of ["filter", "map", "forEach", "flatMap", "reduce", "reduceRight"])
-    wrapCallback(array, key);
+  for (const key of ["reduce", "reduceRight"]) wrapCallback(array, key);
+  for (const key of ["filter", "map", "flatMap"]) wrapCallback(array, key, derived);
+  for (const key of ["from", "of"]) wrap(Array, key, made, derived);
+}
+
+let installed = false;
+function install(): void {
+  if (installed) return;
+  installed = true;
+  installText();
+  installArrays();
+  for (const holder of [Map.prototype, Set.prototype]) wrapCallback(holder, "forEach");
   for (const sample of [[][Symbol.iterator](), ""[Symbol.iterator](), new Map().values()])
     wrap(Object.getPrototypeOf(sample) as object, "next", one);
   wrap(Object.getPrototypeOf(new Set().values()) as object, "next", one);
   for (const key of ["get", "set", "has", "delete"]) wrap(Map.prototype, key, one);
   for (const key of ["add", "has", "delete"]) wrap(Set.prototype, key, one);
-  for (const key of ["keys", "values", "entries"]) wrap(Object, key, made);
+  for (const key of ["keys", "values", "entries"]) wrap(Object, key, made, derived);
+  wrap(Object, "fromEntries", ownKeys, derived);
   wrap(JSON, "stringify", made);
-  wrap(JSON, "parse", (_self, [input]) => length(input));
+  wrap(JSON, "parse", (_self, [input]) => length(input), counted);
   wrap(TextDecoder.prototype, "decode", (_self, [input]) => length(input));
   wrap(Uint8Array.prototype, "indexOf", scanned);
   const buffer = Reflect.getPrototypeOf(Buffer.alloc(0)) as object;
@@ -126,15 +161,15 @@ function install(): void {
 const proxies = new WeakMap<object, object>();
 const plain = (value: object) =>
   Array.isArray(value) || [Object.prototype, null].includes(Reflect.getPrototypeOf(value));
-/** `value` with every read of it, or of an array or plain object inside it, counted. */
-export function counted<T>(value: T): T {
-  if (typeof value !== "object" || value === null || !plain(value)) return value;
+/** A proxy that counts each read of `value`; a deep one also counts reads of what it holds. */
+function counter<T extends object>(value: T, deep: boolean): T {
   const known = proxies.get(value);
   if (known !== undefined) return known as T;
   const proxy = new Proxy(value, {
     get(target, key, receiver) {
       charge(1);
-      return counted(Reflect.get(target, key, receiver) as unknown);
+      const found: unknown = Reflect.get(target, key, receiver);
+      return deep ? counted(found) : found;
     },
     has(target, key) {
       charge(1);
@@ -153,6 +188,16 @@ export function counted<T>(value: T): T {
   proxies.set(value, proxy);
   proxies.set(proxy, proxy);
   return proxy;
+}
+/** `value` with every read of it, or of an array or plain object inside it, counted. */
+export function counted<T>(value: T): T {
+  if (typeof value !== "object" || value === null || !plain(value)) return value;
+  return counter(value, true);
+}
+/** A fresh copy whose own reads count; what it holds stays as it was, so identities hold. */
+function derived(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || !plain(value)) return value;
+  return counter(value, false);
 }
 
 /** A named input shape: `make(n)` builds the input of size `n` and returns the call. */
@@ -189,9 +234,9 @@ export function work(
 export const RATIO = 6;
 /**
  * The call at n/4 may count this many times the units at n/256, or this many units per element:
- * far above n log n (about 128x at n = 2^14), while n^2 stops at a quarter of its work.
+ * 4 times linear (64x) and twice n log n at n = 2^14 (128x), while n^2 (4096x) stops at 1/16.
  */
-export const SPREAD = 1024;
+export const SPREAD = 256;
 /** A coarse guard for pathological machines: one counted call at size n may take this much CPU. */
 const CAP_MS = 4000;
 
@@ -199,7 +244,10 @@ const CAP_MS = 4000;
  * Each shape's counted work grows at most 1.5 times linearly from n/4 to n (see RATIO). The call at
  * n/4 stops past its SPREAD budget, and the call at n as soon as its count fails RATIO.
  */
-export function assertLinear(shapes: readonly Shape[]): void {
+export function assertLinear(
+  shapes: readonly Shape[],
+  { capMs = CAP_MS }: { readonly capMs?: number } = {},
+): void {
   for (const [name, make, n, floor = 1] of shapes) {
     const [tiny, quarter] = [Math.max(1, Math.floor(n / 256)), Math.floor(n / 4)];
     const base = work(make(tiny));
@@ -218,6 +266,6 @@ export function assertLinear(shapes: readonly Shape[]): void {
     const growth = large.stopped ? `more than ${RATIO}` : (high / low).toFixed(1);
     assert.ok(high <= RATIO * low, `${shown}: grew ${growth}x (limit ${RATIO}x)`);
     assert.ok(large.units >= floor * n, `${shown}: under ${floor} counted unit per element`);
-    assert.ok(large.ms < CAP_MS, `${shown}: one call took ${Math.round(large.ms)} ms of CPU`);
+    assert.ok(large.ms < capMs, `${shown}: one call took ${Math.round(large.ms)} ms of CPU`);
   }
 }

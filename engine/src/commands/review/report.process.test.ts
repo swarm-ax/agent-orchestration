@@ -419,20 +419,16 @@ void test("reading a review report takes linear work", () => {
         ),
       8 * kibibyte,
     ],
-    [
-      "n Ki short lines",
-      (n) => parsed(Buffer.from("x\n".repeat(n * kibibyte)), "invalid"),
-      kibibyte,
-    ],
+    ["n Ki short lines", (n) => parsed(Buffer.from("x\n".repeat(n * kibibyte)), "invalid"), 64],
     [
       "a line of n KiB of CRs",
       (n) => parsed(Buffer.alloc(n * kibibyte, "\r"), "invalid"),
-      2 * kibibyte,
+      kibibyte,
     ],
     [
       "n Ki LF CR pairs split at every block",
       (n) => parsed(Buffer.from("\n\r".repeat(n * kibibyte)), "invalid"),
-      2 * kibibyte,
+      kibibyte,
     ],
   ]);
 });

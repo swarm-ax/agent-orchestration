@@ -319,7 +319,7 @@ void test("the turn rules take linear work in rows, peers and --resolves values"
         const many = counted(rows(n));
         return () => turn({ rows: many, rebaseFrom: C });
       },
-      100_000,
+      50_000,
     ],
     [
       "n legacy peer spellings",
@@ -327,7 +327,7 @@ void test("the turn rules take linear work in rows, peers and --resolves values"
         const many = counted(peers(n));
         return () => movedReview(many, { ...record, run_id: "t/7" }, () => false);
       },
-      50_000,
+      25_000,
     ],
     [
       "n legacy rows with evidence",
@@ -335,7 +335,7 @@ void test("the turn rules take linear work in rows, peers and --resolves values"
         const many = counted(legacy(n));
         return () => historical(many, { evidence: roundEvidence });
       },
-      50_000,
+      12_500,
     ],
     [
       "n/10 --resolves values over n saved",
@@ -356,7 +356,7 @@ void test("the turn rules take linear work in rows, peers and --resolves values"
         const fields = counted(wide(n));
         return () => turn({ rows: [{ ...record, ...fields }], record: { ...record, ...fields } });
       },
-      25_000,
+      12_500,
     ],
     [
       "a rebase value of n characters",
@@ -364,7 +364,7 @@ void test("the turn rules take linear work in rows, peers and --resolves values"
         const value = "a".repeat(n);
         return () => rebaseReviewRange(value, record, [], "--rebase-from");
       },
-      32 * 2 ** 20,
+      8 * 2 ** 20,
     ],
     [
       "equality of n-item lists",

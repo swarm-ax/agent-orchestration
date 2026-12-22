@@ -4,11 +4,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { RATIO, assertLinear, counted, work } from "./work.process.test.ts";
 import type { Shape } from "./work.process.test.ts";
 
 const n = 1 << 14;
-const items = (m: number) => Array.from({ length: m }, (_, at) => at);
+/** 0 to m - 1, built with `push`, which the counter never wraps, so each shape picks what counts. */
+function items(m: number): number[] {
+  const list: number[] = [];
+  for (let at = 0; at < m; at++) list.push(at);
+  return list;
+}
 /** `count` counted passes over m items. */
 function passes(m: number, count: number): number {
   const list = counted(items(m));
@@ -51,7 +57,7 @@ function copied(m: number): void {
   for (let at = 0; at < m; at += 10) {
     let j = 0;
     while (j < ids.length && ids[j] !== at) j++;
-    targets.get(ids[j]);
+    targets.get(ids[j] ?? -1);
   }
 }
 /** Linear work plus a search up to the item on every k-th item: n^2/(2k) next to linear work. */
@@ -103,9 +109,13 @@ void test("a call over its budget stops, even through code that catches every er
 });
 
 void test("only the CPU guard sees backtracking inside one regular expression call", () => {
-  // /a+b/ over m letters a backtracks m^2/2 steps inside the engine; the counters see one repeat.
-  const backtracking: Shape = ["backtracking", (m) => () => /a+b/.test("a".repeat(m)), 1 << 15];
-  assert.throws(() => assertLinear([backtracking], { capMs: 50 }), /ms of CPU/);
+  // a+b over m letters a backtracks m^2/2 steps inside the engine; the counters see one repeat.
+  const pattern = pythonRegex("a+b");
+  const backtracking: Shape = ["backtracking", (m) => () => pattern.test("a".repeat(m)), 1 << 15];
+  assert.throws(
+    () => assertLinear([backtracking], { capMs: 50 }),
+    (error: unknown) => error instanceof assert.AssertionError && error.message.includes("of CPU"),
+  );
 });
 
 void test("a search from past either end never counts negative work", () => {
