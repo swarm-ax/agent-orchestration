@@ -384,16 +384,17 @@ class ValidationReuseWiring(unittest.TestCase):
         for index, name in enumerate(shards, 1):
             self.assertIn(f"AO_PROCESS_SHARD: {index}/4", jobs[name])
             self.assertIn("if: needs.ts-selection.outputs.run_suite != 'false'", jobs[name])
-        self.assertIn('run: node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', jobs[shards[0]])
+        self.assertIn('run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"', jobs[shards[0]])
         for name in shards[1:]:
             self.assertIn("steps: *process-steps", jobs[name])
-        self.assertIn("--group exclusive", jobs["ts-bridge"])
-        self.assertIn("--group unit", jobs["ts-unit-and-gates"])
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group exclusive", jobs["ts-bridge"])
+        self.assertIn('export PATH="$PWD/node_modules/.bin:$PATH"\n          cd ..', jobs["ts-bridge"])
+        self.assertIn("run: pnpm exec node tooling/run-tests.ts --group unit", jobs["ts-unit-and-gates"])
         self.assertNotIn("--group native", workflow)
         native_smoke = self.workflow("native-engine").split("- name: Build and smoke native executable", 1)[1]
         self.assertIn("command -v clang\n", native_smoke.split("- name:", 1)[0])
         self.assertIn("--group native", native_smoke.split("- name:", 1)[0])
-        self.assertIn("if: always()", jobs["typescript"])
+        self.assertIn("if: ${{ !cancelled() }}", jobs["typescript"])
         deps = re.search(r"needs: \[(.+)\]", jobs["typescript"])[1].split(", ")
         self.assertCountEqual(deps, ["ts-selection", "ts-unit-and-gates", "ts-bridge", *shards])
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
@@ -426,7 +427,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("pnpm config get cache-dir", workflow)
         self.assertIn("$HOME/.cache}/pnpm", workflow)
         cache = workflow.split("with: &pnpm-cache", 1)[1].split("      - ", 1)[0]
-        for item in ("outputs.store", "outputs.metadata", "runner.os", "engine/pnpm-lock.yaml"):
+        for item in ("outputs.store", "outputs.metadata", "runner.os", "engine/pnpm-lock.yaml", ".nvmrc"):
             self.assertIn(item, cache)
         self.assertEqual(workflow.count("uses: actions/cache/save@"), 1)
         save = workflow.split("uses: actions/cache/save@", 1)[1].split("      - ", 1)[0]

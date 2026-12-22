@@ -322,7 +322,7 @@ jobs:
           path: |
             ${{ steps.pnpm-paths.outputs.store }}
             ${{ steps.pnpm-paths.outputs.metadata }}
-          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json') }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
       - &install
         run: bash ../scripts/worktree-setup.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -366,7 +366,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: pnpm comments -- "origin/$BASE_REF"
       - name: Run unit tests
-        run: node tooling/run-tests.ts --group unit
+        run: pnpm exec node tooling/run-tests.ts --group unit
 
   ts-bridge:
     needs: ts-selection
@@ -382,10 +382,12 @@ jobs:
       - *pnpm-restore
       - *install
       - name: Run exclusive process tests
-        run: node tooling/run-tests.ts --group exclusive
+        run: pnpm exec node tooling/run-tests.ts --group exclusive
       - name: Run Python bridge tests
-        working-directory: .
-        run: python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          cd ..
+          python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
 
   # Explicit dependencies let the required check verify each shard's conclusion.
   ts-process-1:
@@ -404,7 +406,7 @@ jobs:
       - *pnpm-restore
       - *install
       - name: Run process shard
-        run: node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
+        run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
 
   ts-process-2:
     needs: ts-selection
@@ -438,7 +440,7 @@ jobs:
 
   typescript:
     needs: [ts-selection, ts-unit-and-gates, ts-bridge, ts-process-1, ts-process-2, ts-process-3, ts-process-4]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
