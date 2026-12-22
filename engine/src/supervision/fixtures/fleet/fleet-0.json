@@ -1,0 +1,120 @@
+{
+  "repos": 0,
+  "seed": 615,
+  "perPlan": [
+    {
+      "now": "2026-12-21T10:00:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    },
+    {
+      "now": "2026-12-21T10:05:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    },
+    {
+      "now": "2026-12-21T10:10:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    },
+    {
+      "now": "2026-12-21T10:15:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    },
+    {
+      "now": "2026-12-21T23:59:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    },
+    {
+      "now": "2026-12-22T00:00:30Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    },
+    {
+      "now": "2026-12-22T00:05:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": []
+    }
+  ],
+  "aggregate": [
+    {
+      "now": "2026-12-21T10:00:00Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-21T10:05:00Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-21T10:10:00Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-21T10:15:00Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-21T23:59:00Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-22T00:00:30Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-22T00:05:00Z",
+      "summary": "conversations: no in-progress items",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    }
+  ]
+}
