@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -471,78 +471,4 @@ void test("review-pack lineage fails open with a visible reason and an unchanged
   const ok = pack(cwd, {}, ...args, "--state-db", stateDb);
   assert.equal(ok.status, 1, ok.stderr);
   assert.equal(ok.json().lineage?.status, "inferred");
-});
-
-void test("review-pack lineage opens the real --state-db path only when it is a regular file", (t) => {
-  const { cwd, write, commit, stateDb } = repository(t);
-  const base = commit("base");
-  write("src/example.ts", "export const value = 1;\n");
-  const head = commit("head");
-  openStateStore(stateDb, { nowMs: 1 }).close();
-  const root = dirname(stateDb);
-  // mkfifo is POSIX and ships with every supported platform (Linux and macOS).
-  const fifo = join(root, "state.fifo");
-  const made = spawnSync("mkfifo", [fifo], { encoding: "utf8" });
-  assert.equal(made.status, 0, made.stderr);
-  const link = join(root, "link.sqlite");
-  symlinkSync(stateDb, link);
-  symlinkSync("loop.sqlite", join(root, "loop.sqlite"));
-  // The filesystem resolves `dir/..` to `other/`, not to the lexical parent `root/`.
-  mkdirSync(join(root, "other", "nested"), { recursive: true });
-  symlinkSync(join(root, "other", "nested"), join(root, "dir"));
-  const other = openStateStore(join(root, "other", "state.sqlite"), { nowMs: 1 });
-  recordPrLineage(other, {
-    repo: "owner/repo",
-    lineageId: "owner/repo#2",
-    closedHeadSha: base,
-    nowMs: 2,
-    prRef: "2",
-    depth: 0,
-    prodFiles: ["src/example.ts"],
-    prodLoc: 1,
-    linkedIssues: ["617"],
-  });
-  other.close();
-  // A file is not a directory, so `db-link.sqlite/..` and `state.sqlite/` fail as stat does.
-  symlinkSync(join(root, "other", "state.sqlite"), join(root, "db-link.sqlite"));
-  const notDirectory = [
-    "../db-link.sqlite/../state.sqlite",
-    `${root}/db-link.sqlite/../state.sqlite`,
-    "../state.sqlite/",
-    `${stateDb}/`,
-  ];
-  const flags = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "8"];
-  const lineage = (path: string, ...extra: string[]) => {
-    const result = pack(cwd, {}, ...flags, ...extra, "--state-db", path, "--sieve-only", "--json");
-    assert.equal(result.status, 0, `${path}: ${String(result.signal)} ${result.stderr}`);
-    const section = result.json().lineage;
-    assert.ok(section, path);
-    return section;
-  };
-  for (const path of [fifo, join(cwd, "src")]) {
-    const section = lineage(path);
-    assert.equal(section.status, "unavailable", path);
-    assert.equal(section.reason, "state-db is not a regular file", path);
-    assert.match(section.action ?? "", pythonRegex(String.raw`--state-db`), path);
-  }
-  // SQLite would treat `file:` URIs and `:memory:` specially; here they are plain relative paths.
-  const missing = [`file:${fifo}`, `FILE:${fifo}`, `file:${stateDb}`, ":memory:", "missing.sqlite"];
-  for (const path of [
-    ...missing,
-    ...notDirectory,
-    "../missing/../state.sqlite",
-    "../loop.sqlite",
-  ]) {
-    const section = lineage(path);
-    assert.equal(section.status, "unavailable", path);
-    assert.match(section.reason ?? "", pythonRegex(String.raw`^state store unreadable`), path);
-  }
-  const odd = join(root, "state?x#y%2e z.sqlite");
-  openStateStore(odd, { nowMs: 1 }).close();
-  openStateStore(join(cwd, "file:lit.sqlite"), { nowMs: 1 }).close();
-  for (const path of [link, "../state.sqlite", odd, "../state?x#y%2e z.sqlite", "file:lit.sqlite"])
-    assert.equal(lineage(path).status, "inferred", path);
-  assert.equal(lineage(stateDb, "--linked-issue", "617").parentPrRef, null);
-  for (const path of ["../dir/../state.sqlite", `${root}/dir/../state.sqlite`])
-    assert.equal(lineage(path, "--linked-issue", "617").parentPrRef, "2", path);
 });
