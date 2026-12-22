@@ -160,3 +160,78 @@ void test("two concurrent ticks send one envelope; operational errors exit 0 wit
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+void test("tick delegates to the fleet supervisor while it is on; supervise exit codes", () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-supervision-cli-fleet-"));
+  try {
+    const config = join(root, ".config", "agent-orchestration");
+    const dirs = [join(root, "a"), join(root, "b"), join(root, "c")];
+    for (const dir of dirs.slice(0, 2)) mkdirSync(dir, { recursive: true });
+    mkdirSync(config, { recursive: true });
+    const list = dirs.map((dir) => `      - ${dir}`).join("\n");
+    writeFileSync(
+      join(config, "assets.yaml"),
+      `preferences:\n  tick:\n    sources: local\n  fleet:\n    supervisor: on\n    supervisor_plans_dirs:\n${list}\n`,
+    );
+    const row = {
+      id: "worker-1",
+      status: "idle",
+      last_run_outcome: "completed",
+      last_activity_at: "2026-11-20T20:55:00Z",
+    };
+    writeFileSync(join(dirs[0] ?? "", "sample.md"), PLAN);
+    writeFileSync(
+      join(dirs[0] ?? "", ".conversations.snapshot.json"),
+      JSON.stringify({ threads: [row] }),
+    );
+    writeFileSync(join(dirs[1] ?? "", ".conversations.snapshot.json"), "{");
+    const first = run(root, ["tick", "--now", "2026-11-20T21:00:00Z"]);
+    assert.equal(first.status, 0);
+    assert.equal(first.stdout.trimEnd().split("\n").length, 1, first.stdout);
+    const stderr = first.stderr.trimEnd().split("\n");
+    assert.ok(
+      stderr.includes(
+        `note: plans dir ${dirs[2]} does not exist; create it or remove it from preferences.fleet.supervisor_plans_dirs`,
+      ),
+    );
+    assert.equal(stderr.filter((line) => line.startsWith("error:")).length, 1, first.stderr);
+    assert.equal(
+      stderr.at(-1),
+      "error: 1 problem(s); action: provide readable conversation snapshot JSON",
+    );
+    assert.ok(existsSync(join(dirs[0] ?? "", ".supervision.index.json")));
+    const quiet = run(root, [
+      "supervise",
+      "--rebuild-index",
+      "--now",
+      "2026-11-20T21:05:00Z",
+      "--plans-dir",
+      dirs[0] ?? "",
+    ]);
+    assert.deepEqual([quiet.status, quiet.stdout, quiet.stderr], [0, "", ""]);
+    const bogus = run(root, ["supervise"], { AO_FLEET_SUPERVISOR: "bogus" });
+    assert.deepEqual(
+      [bogus.status, bogus.stdout, bogus.stderr],
+      [1, "", "error: 1 problem(s); action: set AO_FLEET_SUPERVISOR to on or off\n"],
+    );
+    const off = run(root, ["supervise"], { AO_FLEET_SUPERVISOR: "off" });
+    assert.deepEqual(
+      [off.status, off.stderr],
+      [
+        0,
+        "note: fleet supervisor is off; use orch.py board --json --exceptions or per-plan tick\n",
+      ],
+    );
+    for (const usage of [
+      ["tick", "--rebuild-index"],
+      ["supervise", "--plans-dir"],
+    ]) {
+      const wrong = run(root, usage);
+      assert.equal(wrong.status, 2, usage.join(" "));
+      assert.ok(wrong.stderr.startsWith("usage: tick "), wrong.stderr);
+      assert.ok(wrong.stderr.includes("supervise"), wrong.stderr);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
