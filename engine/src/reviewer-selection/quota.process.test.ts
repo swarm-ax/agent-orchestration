@@ -557,7 +557,8 @@ function overrideGrid(): Case[] {
   const grid: Case[] = [];
   const build = (order: string[], rotate: number): Case => {
     const entries: Record<string, string[]> = {};
-    for (const [at, key] of order.entries()) entries[key] = values[(at + rotate) % 3] as string[];
+    for (const [place, key] of order.entries())
+      entries[key] = values[(place + rotate) % 3] as string[];
     return { model_efforts: entries };
   };
   for (const first of keys)
