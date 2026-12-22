@@ -8,6 +8,30 @@ import test, { type TestContext } from "node:test";
 
 import { client, isolate } from "../../tooling/daemon-fixture.ts";
 
+/**
+ * The caller's environment without its AO_FLEET_* settings, then the case's own: every case
+ * starts from the observer defaults (#1515 review R2-1).
+ */
+function caseEnv(env: Record<string, string | undefined>) {
+  const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith("AO_FLEET_"));
+  return { ...Object.fromEntries(inherited), GH_TOKEN: undefined, GITHUB_TOKEN: undefined, ...env };
+}
+
+/** Polls until done() holds, failing with message after ms instead of waiting forever. */
+async function until(done: () => boolean, ms: number, message: string) {
+  for (let waited = 0; !done(); waited += 20) {
+    if (waited >= ms) assert.fail(message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+void test("until fails with its message at its deadline", async () => {
+  await assert.rejects(
+    until(() => false, 100, "never"),
+    { message: "never" },
+  );
+});
+
 // No network: the daemon either has the observer off or finds no forge credential.
 async function reconcileThroughDaemon(
   t: TestContext,
@@ -16,12 +40,7 @@ async function reconcileThroughDaemon(
   timeoutMs = 2_000,
 ) {
   const { dir, start } = isolate(t);
-  process.env = {
-    ...process.env,
-    GH_TOKEN: undefined,
-    GITHUB_TOKEN: undefined,
-    ...env,
-  };
+  process.env = caseEnv(env);
   const { remote } = await client(dir);
   const child = start(idle);
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
@@ -108,13 +127,7 @@ async function daemonWith(t: TestContext, env: Record<string, string | undefined
       "};",
     ].join("\n"),
   );
-  process.env = {
-    ...process.env,
-    GH_TOKEN: "test-token",
-    GITHUB_TOKEN: undefined,
-    NODE_OPTIONS: `--import=${preload}`,
-    ...env,
-  };
+  process.env = caseEnv({ GH_TOKEN: "test-token", NODE_OPTIONS: `--import=${preload}`, ...env });
   const { remote } = await client(dir);
   const child = start(idle);
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
@@ -169,9 +182,8 @@ void test("a client that disconnects frees its read for the next client", async 
   const { reconcile, seen } = await daemonWith(t, { AO_FLEET_OBSERVER_CONCURRENCY: "1" });
   await reconcile("o/a", 2_500, 350);
   // The daemon sees the close a moment after the client: wait up to 1 s, well before A's 2.5 s.
-  for (let waited = 0; seen().aborted === 0 && waited < 1_000; waited += 20)
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.deepEqual(seen(), { sent: 1, aborted: 1 }, "A's read is aborted when A leaves");
+  await until(() => seen().aborted > 0, 1_000, "A's read is not aborted when A leaves");
+  assert.deepEqual(seen(), { sent: 1, aborted: 1 });
   await reconcile("o/b", 300);
   assert.deepEqual(seen(), { sent: 2, aborted: 2 }, "B's read is sent, then ends at B's deadline");
 });
@@ -181,7 +193,7 @@ void test("a client that disconnects frees its read for the next client", async 
 void test("SIGTERM ends an in-flight reconcile at once", async (t) => {
   const { child, reconcile, seen } = await daemonWith(t, {});
   void reconcile("o/a", 4_500);
-  while (seen().sent === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+  await until(() => seen().sent > 0, 5_000, "no forge read within 5 s: check the daemon's errors");
   const killedAt = Date.now();
   const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
   child.kill("SIGTERM");
