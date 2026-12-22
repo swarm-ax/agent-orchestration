@@ -2,6 +2,8 @@ import type { CommandResult } from "../shared/result.ts";
 import { runPlansHold } from "./hold.ts";
 import type { PlansEnv } from "./plan-file.ts";
 
+export { runPlansDecide } from "./decide.ts";
+export { runPlansItem } from "./item.ts";
 export { runPlansReopen } from "./reopen.ts";
 export type { PlansEnv } from "./plan-file.ts";
 

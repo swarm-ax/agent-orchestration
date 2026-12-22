@@ -1,0 +1,512 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runPlansDecide, runPlansItem, type PlansEnv } from "./entry.ts";
+
+// Differential parity for `item` and `decide`: identical sandboxes run the real orch.py and the
+// TypeScript handler, comparing exitCode, stdout, stderr and the whole file tree (kind, mode, bytes).
+// Every `defers` case asserts status "defer", zero writes and zero FD leaks without calling orch.py.
+const root = new URL("../../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+const python = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
+const PATH = `${python}:/bin`;
+const NOW = ["--now", "2026-02-03T04:05:06.123456+02:00"];
+const HEAD9 = "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |";
+const SEP9 = "| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+const HEAD10 = `${HEAD9} Decisions |`;
+const SEP10 = `${SEP9} --- |`;
+
+const plan = (
+  rows: string[],
+  opts: { extra?: string[]; head?: string; sep?: string; tail?: boolean } = {},
+): string =>
+  [
+    "# Plan",
+    "",
+    "## Current state",
+    ...(opts.extra ?? ["Owner thread: t-1"]),
+    "",
+    opts.head ?? HEAD9,
+    opts.sep ?? SEP9,
+    ...rows,
+    "",
+    "## History",
+    "- x",
+  ]
+    .join("\n")
+    .concat(opts.tail === false ? "" : "\n");
+
+const openRow = "| a | First | pending | #1 | no | t-2 | old |  |  |";
+const askRow = "| b | Second | pending | #2 | yes: pick one |  |  |  |  |";
+const needOwnerRow = "| c | Third | needs owner |  | yes: choose |  |  |  |  |";
+const doneRow = "| d | Fourth | done | #4 | no |  | ok |  | 2026-01-01T00:00:00+00:00 |";
+const base = plan([openRow, askRow, needOwnerRow, doneRow]);
+const decEntry = '[{"at": "2026-01-02T03:04:05.000000+00:00", "text": "keep", "source": "t-9"}]';
+const base10 = plan(
+  [
+    `| a | First | pending | #1 | no | t-2 | old |  |  | ${decEntry} |`,
+    "| b | Second | pending | #2 | yes: pick one |  |  |  |  |  |",
+    "| c | Third | needs owner |  | yes: choose |  |  |  |  |  |",
+  ],
+  { head: HEAD10, sep: SEP10 },
+);
+const closedMark = "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->";
+const unblockMark = '<!-- orch:unblocked {"b":"2026-01-02T03:04:05+00:00"} -->';
+
+type Cmd = "item" | "decide";
+type Case = {
+  name: string;
+  cmd: Cmd;
+  args: string[];
+  files?: Record<string, string>;
+  home?: Record<string, string>;
+  env?: Record<string, string | undefined>;
+  setup?: (work: string, home: string) => void;
+  defers?: boolean;
+};
+
+const item = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: `item ${name}`,
+  cmd: "item",
+  args,
+  files: { "p.md": base },
+  ...extra,
+});
+const decide = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: `decide ${name}`,
+  cmd: "decide",
+  args,
+  files: { "p.md": base },
+  ...extra,
+});
+
+const cases: Case[] = [
+  // --- item happy paths ---
+  item("update state pending", ["p.md", "a", "--state", "pending", ...NOW]),
+  item("update state in-progress with thread", ["p.md", "a", "--state", "in progress", ...NOW]),
+  item("update state in-progress without thread", ["p.md", "b", "--state", "in progress", ...NOW]),
+  item("update state done", ["p.md", "a", "--state", "done", ...NOW]),
+  item("update note with pipe and backslash", ["p.md", "a", "--note", "  x | y \\ z  ", ...NOW]),
+  item("update plain ref", ["p.md", "a", "--ref", "owner/repo#42", ...NOW]),
+  item("clear owner emits unblock marker", ["p.md", "b", "--no-needs-owner", ...NOW]),
+  item("= flag syntax", ["p.md", "a", "--note=hi", `--now=${NOW[1]}`]),
+  item("match by title", ["p.md", "First", "--note", "renamed", ...NOW]),
+  item("no change flags still updates stamp and prints decision", ["p.md", "a", ...NOW], {
+    files: { "p.md": base10 },
+  }),
+  item("no Owner thread prints owner action", ["p.md", "a", "--note", "x", ...NOW], {
+    files: { "p.md": plan([openRow], { extra: [] }) },
+  }),
+  item("CRLF plan preserved", ["p.md", "a", "--note", "crlf", ...NOW], {
+    files: { "p.md": base.replaceAll("\n", "\r\n") },
+  }),
+  item("plan without trailing newline", ["p.md", "a", "--note", "eol", ...NOW], {
+    files: { "p.md": plan([openRow], { tail: false }) },
+  }),
+  item("idempotent note update still writes stamp", ["p.md", "a", "--note", "old", ...NOW]),
+  // F1: valid Items tables without an ID column defer to Python legacy ID derivation
+  item("no ID column 1-row defers", ["p.md", "First", "--note", "x", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan(["| First | pending | #1 | no | old |  |  |"], {
+        head: "| Item | State | PR / issue | Needs owner | Note | After | Updated |",
+        sep: "| --- | --- | --- | --- | --- | --- | --- |",
+      }),
+    },
+  }),
+  item("no ID column 2-row defers", ["p.md", "First", "--note", "x", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan(
+        ["| First | pending | #1 | no | old |  |  |", "| Second | pending | #2 | no | old |  |  |"],
+        {
+          head: "| Item | State | PR / issue | Needs owner | Note | After | Updated |",
+          sep: "| --- | --- | --- | --- | --- | --- | --- |",
+        },
+      ),
+    },
+  }),
+  // F2: nested bullet under single-line Owner thread defers (blank line does not end field)
+  item("nested bullet under Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "  - since monday"] }),
+    },
+  }),
+  item(
+    "nested bullet after blank line under Owner thread defers",
+    ["p.md", "a", "--note", "x", ...NOW],
+    {
+      defers: true,
+      files: {
+        "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
+      },
+    },
+  ),
+  // F3: bare plan file without .md in cwd uses bare slug in in-progress action
+  item(
+    "in-progress action for bare plan file without .md",
+    ["plan", "b", "--no-needs-owner", "--state", "in progress", ...NOW],
+    {
+      files: { plan: base },
+    },
+  ),
+  // F4: invalid value is checked before invalid selector
+  item("invalid selector and invalid value checks value first", [
+    "p.md",
+    "a\tb",
+    "--note",
+    "x\ty",
+    ...NOW,
+  ]),
+  item("blank selector and invalid value checks value first", [
+    "p.md",
+    "   ",
+    "--note",
+    "x\ty",
+    ...NOW,
+  ]),
+  // --- item refusals ---
+  item("closed plan refused", ["p.md", "a", "--note", "x", ...NOW], {
+    files: { "p.md": plan([openRow], { extra: ["Owner thread: t-1", closedMark] }) },
+  }),
+  item("no Current state refused", ["p.md", "a", "--note", "x", ...NOW], {
+    files: { "p.md": "# Only title\n" },
+  }),
+  item("duplicate ID refused", ["p.md", "a", "--note", "x", ...NOW], {
+    files: { "p.md": plan([openRow, openRow]) },
+  }),
+  item("invalid state prefix refused", ["p.md", "a", "--state", "wontfix", ...NOW]),
+  item("non-printable selector refused", ["p.md", "a\tb", "--note", "x", ...NOW]),
+  item("non-printable flag value refused", ["p.md", "a", "--note", "a\tb", ...NOW]),
+  item("missing plan delegates to refusal", ["absent", "a"]),
+  item("missing plan with --now defers", ["absent.md", "a", ...NOW], { defers: true }),
+  // --- decide happy paths ---
+  decide("answer owner question adds Decisions column", [
+    "p.md",
+    "b",
+    "use option A",
+    "--source",
+    "t-9",
+    ...NOW,
+  ]),
+  decide("answer from owner thread", ["p.md", "b", "approved", "--source", "t-1", ...NOW]),
+  decide("answer without source", ["p.md", "b", "  go ahead  ", ...NOW]),
+  decide("needs-owner transitions to blocked", ["p.md", "c", "ship it", "--source", "t-9", ...NOW]),
+  decide(
+    "append to existing Decisions column",
+    ["p.md", "a", "revise", "--source", "t-9", ...NOW],
+    {
+      files: { "p.md": base10 },
+    },
+  ),
+  decide("idempotent re-run writes nothing", ["p.md", "a", "keep", "--source", "t-9", ...NOW], {
+    files: { "p.md": base10 },
+  }),
+  decide("message over 350 chars hides line", [
+    "p.md",
+    "b",
+    "x".repeat(360),
+    "--source",
+    "t-9",
+    ...NOW,
+  ]),
+  decide("no Current state creates lock and exits 1", ["p.md", "a", "go", ...NOW], {
+    files: { "p.md": "# Only title\n" },
+  }),
+  // --- decide refusals ---
+  decide("invalid item ID refused", ["p.md", "bad id", "go", ...NOW]),
+  decide("blank decision refused", ["p.md", "a", "   ", ...NOW]),
+  decide("non-printable decision refused", ["p.md", "a", "a\tb", ...NOW]),
+  decide("invalid source thread ID refused", ["p.md", "a", "go", "--source", "a,b", ...NOW]),
+  decide("missing plan valid decision defers", ["absent", "a", "go"], { defers: true }),
+  decide("missing plan blank decision delegates to refusal", ["absent", "a", ""]),
+  decide("missing plan with --now defers", ["absent.md", "a", "go", ...NOW], { defers: true }),
+  // --- fail-closed defers (0 writes, 0 FD leaks) ---
+  item("URL ref defers", ["p.md", "a", "--ref", "https://u:p@github.com/o/r/pull/1", ...NOW], {
+    defers: true,
+  }),
+  item("symlink plan defers", ["link.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    setup: (w) => symlinkSync(join(w, "p.md"), join(w, "link.md")),
+  }),
+  item("FIFO plan defers", ["fifo.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    setup: (w) => execFileSync("mkfifo", [join(w, "fifo.md")]),
+  }),
+  item("/dev/zero defers", ["/dev/zero", "a", "--note", "x", ...NOW], { defers: true }),
+  item("ENOTDIR defers", ["p.md/sub", "a", "--note", "x", ...NOW], { defers: true }),
+  item("chmod 000 defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    setup: (w) => chmodSync(join(w, "p.md"), 0o000),
+  }),
+  item("TZ mismatch defers when --now omitted", ["p.md", "a", "--note", "x"], {
+    defers: true,
+    env: { PATH, TZ: "America/New_York" },
+  }),
+  item("TZ empty string vs undefined defers", ["p.md", "a", "--note", "x"], {
+    defers: true,
+    env: { PATH, TZ: "" },
+  }),
+  item("relative PATH defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    env: { PATH: "bin" },
+  }),
+  item("missing PATH defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    env: { PATH: undefined },
+  }),
+  item("NUL byte in argv defers", ["p.md", "a", "--note", "x\x00y", ...NOW], { defers: true }),
+  item("prototype key item defers", ["p.md", "__proto__", "--note", "x", ...NOW], { defers: true }),
+  item("prototype key flag defers", ["p.md", "a", "--constructor", "x", ...NOW], { defers: true }),
+  item("naive --now defers", ["p.md", "a", "--note", "x", "--now", "2026-02-03T04:05:06"], {
+    defers: true,
+  }),
+  item("Feb 30 --now defers", ["p.md", "a", "--note", "x", "--now", "2026-02-30T04:05:06Z"], {
+    defers: true,
+  }),
+  item(
+    "UTC year > 9999 defers",
+    ["p.md", "a", "--note", "x", "--now", "9999-12-31T23:59:59-01:00"],
+    { defers: true },
+  ),
+  item("blocked state defers", ["p.md", "a", "--state", "blocked", ...NOW], { defers: true }),
+  item("needs-owner state defers", ["p.md", "a", "--state", "needs owner", ...NOW], {
+    defers: true,
+  }),
+  item("dispatch receipts beside plan defers on done", ["p.md", "a", "--state", "done", ...NOW], {
+    defers: true,
+    files: { "p.md": base, "p.md.dispatch.json": "{}" },
+  }),
+  item("existing unblock marker defers", ["p.md", "b", "--no-needs-owner", ...NOW], {
+    defers: true,
+    files: { "p.md": plan([askRow], { extra: ["Owner thread: t-1", unblockMark] }) },
+  }),
+  item("harness env without Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    files: { "p.md": plan([openRow], { extra: [] }) },
+    env: { PATH, T3CODE_THREAD_ID: "t-9" },
+  }),
+  item("--new flag defers", ["p.md", "New item", "--new", ...NOW], { defers: true }),
+  item("--after flag defers", ["p.md", "a", "--after", "b", ...NOW], { defers: true }),
+  item("--needs-owner flag defers", ["p.md", "a", "--needs-owner", "pick", ...NOW], {
+    defers: true,
+  }),
+  item("--json flag defers", ["p.md", "a", "--json", ...NOW], { defers: true }),
+  item("assets.yaml present defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    home: { "assets.yaml": "providers: {}\n" },
+  }),
+  item("multiline Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    files: { "p.md": plan([openRow], { extra: ["Owner thread:", "  - t-1"] }) },
+  }),
+  decide("--reject defers", ["p.md", "b", "--reject", ...NOW], { defers: true }),
+  decide("closed plan defers", ["p.md", "b", "go", ...NOW], {
+    defers: true,
+    files: { "p.md": plan([askRow], { extra: ["Owner thread: t-1", closedMark] }) },
+  }),
+  decide("missing Owner thread defers", ["p.md", "b", "go", ...NOW], {
+    defers: true,
+    files: { "p.md": plan([askRow], { extra: [] }) },
+  }),
+  decide("missing item defers", ["p.md", "zzz", "go", ...NOW], { defers: true }),
+  decide("invalid Decisions cell defers", ["p.md", "a", "go", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan(["| a | First | pending | #1 | no |  |  |  |  | {bad |"], {
+        head: HEAD10,
+        sep: SEP10,
+      }),
+    },
+  }),
+  decide("reordered Decisions entry defers", ["p.md", "a", "go", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan(
+        [
+          '| a | First | pending | #1 | no |  |  |  |  | [{"text": "k", "at": "x", "source": null}] |',
+        ],
+        { head: HEAD10, sep: SEP10 },
+      ),
+    },
+  }),
+  decide("prototype key decision item defers", ["p.md", "toString", "go", ...NOW], {
+    defers: true,
+  }),
+  decide("NUL byte in decision defers", ["p.md", "b", "go\x00now", ...NOW], { defers: true }),
+  decide("TZ mismatch defers when --now omitted", ["p.md", "b", "go"], {
+    defers: true,
+    env: { PATH, TZ: "Asia/Tokyo" },
+  }),
+  decide("UTC year > 9999 defers", ["p.md", "b", "go", "--now", "9999-12-31T23:59:59-01:00"], {
+    defers: true,
+  }),
+  // F2: nested bullet under single-line Owner thread defers (records decision-owner hold in Python)
+  decide("nested bullet under Owner thread defers", ["p.md", "b", "go", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan([askRow], { extra: ["- Owner thread: t-1", "  - since monday"] }),
+    },
+  }),
+  decide("nested bullet after blank line under Owner thread defers", ["p.md", "b", "go", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan([askRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
+    },
+  }),
+];
+
+type Box = { dir: string; home: string; work: string };
+function build(c: Case): Box {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "plans-id-")));
+  const [home, work] = [join(dir, "home"), join(dir, "work")];
+  mkdirSync(home);
+  mkdirSync(work);
+  for (const [n, b] of Object.entries(c.home ?? {})) writeFileSync(join(home, n), b);
+  for (const [n, b] of Object.entries(c.files ?? {})) writeFileSync(join(work, n), b);
+  c.setup?.(work, home);
+  return { dir, home, work };
+}
+function release(dir: string): void {
+  for (const n of [...readdirSync(dir, { recursive: true }).map(String), ""]) {
+    try {
+      chmodSync(join(dir, n), 0o755);
+    } catch {
+      // Links/special files ignore chmod.
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+function tree(dir: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const n of readdirSync(dir, { recursive: true }).map(String).sort()) {
+    const info = lstatSync(join(dir, n));
+    if (info.isSymbolicLink()) out[n] = `link ${readlinkSync(join(dir, n))}`;
+    else if (info.isFile()) {
+      const mode = (info.mode & 0o7777).toString(8);
+      try {
+        out[n] = `file ${mode} ${readFileSync(join(dir, n)).toString("latin1")}`;
+      } catch {
+        out[n] = `unreadable ${mode}`;
+      }
+    } else out[n] = `other ${(info.mode & 0o7777).toString(8)}`;
+  }
+  return out;
+}
+const envOf = (box: Box, extra?: Record<string, string | undefined>): PlansEnv => ({
+  cwd: box.work,
+  assetsPath: join(box.home, "assets.yaml"),
+  home: box.home,
+  repoRoot: box.work,
+  env: extra ?? { PATH },
+});
+const invoke = (cmd: Cmd, args: string[], env: PlansEnv) =>
+  cmd === "item" ? runPlansItem(args, env) : runPlansDecide(args, env);
+const openFds = (): number => readdirSync("/proc/self/fd").length;
+
+for (const c of cases) {
+  await test(c.name, { timeout: 10000 }, () => {
+    const box = build(c);
+    const refBox = c.defers === true ? undefined : build(c);
+    try {
+      if (c.defers === true) {
+        const before = [tree(box.home), tree(box.work)];
+        const fds = openFds();
+        const res = invoke(c.cmd, c.args, envOf(box, c.env));
+        assert.equal(res.status, "defer", JSON.stringify(res));
+        assert.deepEqual([tree(box.home), tree(box.work)], before);
+        assert.equal(openFds(), fds);
+        return;
+      }
+      assert.ok(refBox !== undefined);
+      const py = spawnSync(orch.file, [...orch.lead, c.cmd, ...c.args], {
+        cwd: refBox.work,
+        encoding: "utf8",
+        env: {
+          HOME: refBox.home,
+          PATH,
+          AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+        },
+      });
+      const fds = openFds();
+      const ts = invoke(c.cmd, c.args, envOf(box, c.env));
+      assert.equal(openFds(), fds);
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, py.status, `${py.stdout}\n${py.stderr}`);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.deepEqual(tree(box.work), tree(refBox.work));
+      assert.deepEqual(tree(box.home), tree(refBox.home));
+    } finally {
+      release(box.dir);
+      if (refBox !== undefined) release(refBox.dir);
+    }
+  });
+}
+
+await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: 10000 }, () => {
+  for (const mask of [0o022, 0o077, 0o000]) {
+    const old = process.umask(mask);
+    const [box, refBox] = [build(item("m", [])), build(item("m", []))];
+    try {
+      const py = spawnSync(orch.file, [...orch.lead, "item", "p.md", "a", "--note", "u", ...NOW], {
+        cwd: refBox.work,
+        encoding: "utf8",
+        env: {
+          HOME: refBox.home,
+          PATH,
+          AGENT_ORCHESTRATION_ASSETS: join(refBox.home, "assets.yaml"),
+        },
+      });
+      const ts = runPlansItem(["p.md", "a", "--note", "u", ...NOW], envOf(box));
+      assert.equal(ts.status, "handled");
+      assert.equal(ts.exitCode, py.status);
+      assert.deepEqual(tree(box.work), tree(refBox.work));
+    } finally {
+      process.umask(old);
+      release(box.dir);
+      release(refBox.dir);
+    }
+  }
+});
+
+await test("post-write failure returns loud handled(1), never defer", { timeout: 10000 }, () => {
+  for (const [cmd, args] of [
+    ["item", ["p.md", "a", "--note", "after", ...NOW]],
+    ["decide", ["p.md", "b", "after", "--source", "t-9", ...NOW]],
+  ] as const) {
+    const box = build({ name: cmd, cmd, args: [...args], files: { "p.md": base } });
+    chmodSync(box.work, 0o300);
+    try {
+      const res = invoke(cmd, [...args], envOf(box));
+      assert.equal(res.status, "handled", JSON.stringify(res));
+      assert.equal(res.exitCode, 1);
+      assert.ok(res.stdout.startsWith("error: p.md was updated but"));
+      assert.notEqual(readFileSync(join(box.work, "p.md"), "utf8"), base);
+    } finally {
+      chmodSync(box.work, 0o755);
+      release(box.dir);
+    }
+  }
+});
