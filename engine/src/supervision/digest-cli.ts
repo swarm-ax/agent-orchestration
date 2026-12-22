@@ -4,7 +4,7 @@
 // orchestrator pulls on its own turn; it never wakes an owner. stdout is one JSON line; notes,
 // unparsed plans included, go to stderr (at most 50 lines). Only a read without `--repo` or
 // `--after` (even `--after 0`) moves the read marks, after its digest is written, and never past
-// an omitted new exception, so paging, a full budget or a closed stdout never hides one. assets.yaml
+// an exception it did not list, so paging, a full budget or a closed stdout never hides one. assets.yaml
 // is read as a regular file (a link to one is followed), so a FIFO is refused, never waited on. Off switches, before any file is read: AO_SUPERVISION=0, then
 // AO_FLEET_SUPERVISOR=off; `fleet.supervisor: off` (the default) and `tick.sources` without `local`
 // print a note naming the per-plan route and write nothing. Exit codes follow tick: a problem with
@@ -149,7 +149,7 @@ function digest(options: Options, env: Env, home: string, write: Write): number 
     const code = (error as NodeJS.ErrnoException).code ?? "a write error";
     return fail(write, `stdout closed before the digest was written (${code}); rerun with it open`);
   }
-  if (!drill) notes.push(...saveMarks(dirs, built.omitted));
+  if (!drill) notes.push(...saveMarks(dirs, built.shown));
   return report(write, notes);
 }
 

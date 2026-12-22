@@ -3,8 +3,9 @@
 // most 64 MiB each), and the tick's alerts evaluated from them. `new` compares each exception's
 // transition number with the dir's digest read mark, `.supervision.digest-read.json`, in the same
 // cursor epoch; an exception without a number (not numbered yet, or the cursor is full) is always
-// new. A mark from another epoch or version, or one that cannot be read, shows everything as new
-// with a note. A dir whose snapshot is unreadable or stale keeps its mark until the digest sees it.
+// new. A mark from another epoch or version, or one that cannot be read (`null` included), shows
+// everything as new with a note. A dir whose snapshot is absent, unreadable or stale, or whose
+// cursor is absent or corrupt, keeps its mark as it is.
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -44,7 +45,7 @@ export interface Dir {
   reset: boolean;
   /** The stored mark, [base, seen]. */
   stored: [number, number] | null;
-  /** The snapshot is unreadable or stale, so the mark must not move past what the tick saw. */
+  /** The snapshot or the cursor cannot be used, so the mark stays as it is. */
   blind: boolean;
 }
 
@@ -95,39 +96,40 @@ const count = (value: number, max: number): boolean =>
  * The baseline `new` compares with: the mark's `seen` for a plain read, its `base` (the baseline
  * of the last plain read) for `--repo` or `--after`, so a page keeps the ranks the plain read had.
  */
-function mark(dir: string, run: Run, cursor: Cursor, notes: string[]): Mark {
+function mark(dir: string, run: Run, cursor: Cursor, persisted: boolean, notes: string[]): Mark {
+  const kept: Mark = { baseline: 0, reset: cursor.reset, stored: null };
   let data: unknown;
   try {
-    data = JSON.parse(readFile(join(dir, MARK), 4096) ?? "null");
+    const text = readFile(join(dir, MARK), 4096);
+    if (text === undefined) return kept;
+    data = JSON.parse(text);
   } catch {
-    data = false;
+    data = undefined;
   }
-  if (data === null) return { baseline: 0, reset: cursor.reset, stored: null };
-  const { v, epoch, base, seen } = (typeof data === "object" ? data : {}) as Record<
-    string,
-    unknown
-  >;
-  if (typeof seen !== "number" || typeof base !== "number") return restart(dir, run, notes);
-  if (v === 1 && epoch === cursor.epoch && count(seen, cursor.cursor) && count(base, seen))
-    return {
-      baseline: run.drill ? base : seen,
-      reset: cursor.reset,
-      stored: [base, seen],
-    };
-  return restart(dir, run, notes);
-}
-
-function restart(dir: string, run: Run, notes: string[]): Mark {
+  const { v, epoch, base, seen } = (
+    typeof data === "object" && data !== null ? data : {}
+  ) as Record<string, unknown>;
+  if (
+    v === 1 &&
+    typeof epoch === "string" &&
+    typeof seen === "number" &&
+    typeof base === "number"
+  ) {
+    if (!persisted) return kept;
+    if (epoch === cursor.epoch && count(seen, cursor.cursor) && count(base, seen))
+      return { baseline: run.drill ? base : seen, reset: cursor.reset, stored: [base, seen] };
+  }
   const label = planLabel(dir, run.home);
   notes.push(
     `the digest read mark of ${label} is unreadable or from another cursor; every exception shows as new`,
   );
-  return { baseline: 0, reset: true, stored: null };
+  return { ...kept, reset: persisted || cursor.reset };
 }
 
 function snapshotOf(dir: string, run: Run, label: string, result: Dir) {
   const path = join(dir, SNAPSHOT);
   const text = readFile(path);
+  result.blind ||= text === undefined;
   if (text === undefined) return readSnapshot({ threads: [] }, run.maxChars);
   const data = JSON.parse(text) as unknown;
   const snapshot = readSnapshot(data, run.maxChars);
@@ -201,11 +203,12 @@ export function readDir(dir: string, run: Run): Dir | DigestRow {
   } catch {
     return dirRow("repo-unavailable", label, true);
   }
-  const { cursor, note } = readCursor(dir);
+  const { cursor, note, absent } = readCursor(dir);
+  const persisted = absent !== true && !cursor.reset;
   const notes = [...index.notes, ...(note === undefined ? [] : [note])];
   if (cursor.truncated)
     notes.push(`the observer cursor of ${label} is full; exceptions without a number show as new`);
-  const { baseline: seen, reset, stored } = mark(dir, run, cursor, notes);
+  const { baseline: seen, reset, stored } = mark(dir, run, cursor, persisted, notes);
   const plans = new Map(index.plans.map((plan) => [plan.slug, plan]));
   const numbered: Numbered = (key, kind) => {
     const entry = cursor.keys.get(JSON.stringify(key));
@@ -234,22 +237,28 @@ export function readDir(dir: string, run: Run): Dir | DigestRow {
     seen,
     reset,
     stored,
-    blind: false,
+    blind: !persisted,
   };
   alertRows(dir, run, index, numbered, result);
   return result;
 }
 
+const listing = (row: DigestRow) => JSON.stringify([row.repo, row.plan, row.item, row.thread]);
+
 /**
- * Move each plain read's mark to its cursor, but never past an omitted new exception, and not at
- * all for a dir whose snapshot the digest could not use.
+ * Move each plain read's mark to its cursor, but never past a numbered exception this digest did
+ * not list (omitted, rejected by the snapshot, or changed since the tick), and not at all for a
+ * dir whose snapshot or cursor the digest could not use.
  */
-export function saveMarks(dirs: ReadonlyMap<string, Dir>, omitted: readonly DigestRow[]): string[] {
+export function saveMarks(dirs: ReadonlyMap<string, Dir>, shown: readonly DigestRow[]): string[] {
+  const listed = new Set(shown.map(listing));
   const notes: string[] = [];
   for (const [path, dir] of dirs) {
-    if (dir.blind || (dir.cursor.cursor === 0 && !dir.cursor.reset && !dir.reset)) continue;
-    const held = omitted.filter((row) => row.new && row.n !== null && dir.rows.includes(row));
-    const seen = Math.min(dir.cursor.cursor, ...held.map((row) => (row.n ?? 1) - 1));
+    if (dir.blind) continue;
+    const covered = new Set(dir.rows.filter((row) => listed.has(listing(row))).map((row) => row.n));
+    let seen = dir.cursor.cursor;
+    for (const { n } of dir.cursor.keys.values())
+      if (n > dir.seen && !covered.has(n)) seen = Math.min(seen, n - 1);
     if (dir.stored?.[0] === dir.seen && dir.stored[1] === seen && !dir.reset) continue;
     const data = { v: 1, epoch: dir.cursor.epoch, base: dir.seen, seen };
     try {

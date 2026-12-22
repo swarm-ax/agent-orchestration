@@ -89,8 +89,8 @@ function parse(text: string): Cursor | undefined {
   return { epoch, cursor, keys: entries, truncated, reset: false };
 }
 
-/** The stored cursor, or a fresh one; a note says why a stored cursor was not usable. */
-export function readCursor(dir: string): { cursor: Cursor; note?: string } {
+/** The stored cursor, or a fresh one (`absent` when no file); a note says why it was not usable. */
+export function readCursor(dir: string): { cursor: Cursor; note?: string; absent?: true } {
   const path = join(dir, CURSOR);
   let reason: string;
   try {
@@ -100,7 +100,8 @@ export function readCursor(dir: string): { cursor: Cursor; note?: string } {
     const shape = `it is not a regular file of at most ${MAX_BYTES} bytes`;
     reason = "bytes" in read ? "it is not a valid v1 cursor" : shape;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { cursor: fresh() };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT")
+      return { cursor: fresh(), absent: true };
     reason = "it could not be read";
   }
   return {
