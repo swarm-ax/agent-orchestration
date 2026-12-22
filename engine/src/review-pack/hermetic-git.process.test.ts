@@ -291,6 +291,10 @@ void test("config.worktree, partial clones and include paths", async (t) => {
     },
     // `~/` needs HOME to expand; the caller's own file must not be read either.
     { name: "include.path ~/gitconfig.local, no such file", setup: include("~/gitconfig.local") },
+    ...["~", "~/"].map((path) => ({ name: `include.path ${path}`, setup: include(path) })),
+    ...["core.excludesFile", "core.attributesFile", "safe.directory", "url.~/x.insteadOf"].map(
+      (key) => ({ name: `${key} ~/x`, setup: include("~/x", key) }),
+    ),
     {
       name: "include.path ~/gitconfig.local, hostile in the caller's HOME",
       setup: include("~/gitconfig.local"),
@@ -510,19 +514,25 @@ void test("repository files, history, object and working-directory knobs", async
     await t.test(cell.name, () => expect(cell.name, runCell(cell), cell.exit2));
 });
 
-void test("a git older than 2.40 fails with an actionable message", () => {
-  const bin = join(root, "old-git");
-  const script = write(
-    bin,
-    "git",
-    '#!/bin/sh\nfor arg; do [ "$arg" = version ] && { echo "git version 2.39.5"; exit 0; }; done\n' +
-      'echo "unknown option: --attr-source" >&2\nexit 129\n',
-  );
-  chmodSync(script, 0o755);
-  const env = { ...plainEnv, PATH: `${bin}:${process.env.PATH ?? ""}` };
-  assert.throws(() => hermeticRange(base, head, { cwd: repo, env }), {
-    message: pythonRegex(
-      String.raw`^review-pack --base/--head needs git >= 2\.40 \(found 2\.39\.5\); upgrade git or pass --diff FILE$`,
-    ),
-  });
+void test("a git older than 2.41 fails with an actionable message", async (t) => {
+  // Git 2.41 added the global `--attr-source`.
+  for (const found of ["2.39.5", "2.40.4"])
+    await t.test(found, () => {
+      const bin = join(root, `old-git-${found}`);
+      const script = write(
+        bin,
+        "git",
+        `#!/bin/sh\nfor arg; do [ "$arg" = version ] && { echo "git version ${found}"; exit 0; }; done\n` +
+          'echo "unknown option: --attr-source" >&2\nexit 129\n',
+      );
+      chmodSync(script, 0o755);
+      const env = { ...plainEnv, PATH: `${bin}:${process.env.PATH ?? ""}` };
+      assert.throws(() => hermeticRange(base, head, { cwd: repo, env }), {
+        message: pythonRegex(
+          String.raw`^review-pack --base/--head needs git >= 2\.41 \(found ` +
+            found.replaceAll(".", String.raw`\.`) +
+            String.raw`\); upgrade git or pass --diff FILE$`,
+        ),
+      });
+    });
 });
