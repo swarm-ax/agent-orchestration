@@ -106,7 +106,8 @@ void test("item comparison, cursors and text order follow Python (F1 of #1567)",
   assert.ok(!sameItem(py(["a"]), py(["b"])) && sameItem(true, 1) && !sameItem("1", 1));
   assert.ok(!sameItem(py(["a", "b"]), py(["a", "c"])) && !sameItem(nan, 1) && !sameItem(nan, null));
   assert.ok(!sameItem(new PyFloat(1), new PyFloat(2)) && sameItem(new PyFloat(1), 1));
-  raises(() => sameItem(py([{}]), py([{}])), Defer);
+  assert.ok(sameItem(py([{}]), py([{}])) && !sameItem(py({ a: 1 }), py({ a: 2 })));
+  assert.ok(!sameItem(py({ a: null }), py({ b: null })) && !sameItem(py({}), py({ a: 1 })));
   const cursors: PyJson[] = [];
   const invalid = "invalid cursor";
   assert.equal(nextCursor("c1", cursors, invalid), "c1");

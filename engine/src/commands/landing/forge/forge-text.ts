@@ -1,7 +1,7 @@
 // The one-line texts holds show for forge and adapter failures (`_single_line`, `_forge_message`,
 // `_command_error`), and the guard that lets Python decide text its Unicode tables would decide.
 import { pythonRegex } from "../../../parity/regex.ts";
-import { Defer, pySplit } from "../../review/report-text.ts";
+import { Defer } from "../../review/report-text.ts";
 import {
   CalledProcessError,
   JsonDecodeError,
@@ -13,6 +13,8 @@ import {
 
 /** A redaction hook such as `redact_secret_values`; it must not add astral characters. */
 export type Redact = (text: string) => string;
+/** Whether `redact(head + " " + rest)` starts with `redact(head)` for a `rest` starting `next`. */
+export type Cut = (head: string, next: string) => boolean;
 
 const TRAILING_NEWLINE = pythonRegex(String.raw`\r?\n\Z`);
 const LINE_BREAK = pythonRegex("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]");
@@ -87,18 +89,41 @@ export function singleLine(raw: unknown): string | null {
   return text !== "" && !LINE_BREAK.test(text) ? rstripSpaceTab(text) : null;
 }
 
-/** `_forge_message`: escapes dropped, unprintables as spaces, spaces collapsed, 400 characters. */
-export function forgeMessage(message: string | null, redact?: Redact): string {
-  let shown = "";
-  for (const char of (message ?? "").split(CSI).join("")) shown += printable(char) ? char : " ";
-  shown = pySplit(shown).join(" ");
+/** The 400 characters `head` shows, if `cut` says no text after the space can change them. */
+function settled(head: string, next: string, redact?: Redact, cut?: Cut): string | null {
+  const shown = redact ? redact(head) : head;
+  return (cut ? cut(head, next) : !redact) && shown.length >= 400 ? shown.slice(0, 400) : null;
+}
+
+/** `_forge_message`: escapes dropped, unprintables as spaces, spaces collapsed, 400 characters. It
+ * stops at a space `cut` allows (any, without a hook), checking each to 4096, then doublings. */
+export function forgeMessage(message: string | null, redact?: Redact, cut?: Cut): string {
+  const text = (message ?? "").split(CSI).join("");
+  const words: string[] = [];
+  let [from, size, limit] = [-1, 0, 400];
+  for (let at = 0; at <= text.length; at++) {
+    const char = text.charAt(at);
+    const kept = char !== "" && char !== " " && printable(char);
+    if (kept && from < 0 && size >= limit) {
+      const shown = settled(words.join(" "), char, redact, cut);
+      if (shown !== null) return shown;
+      limit = size < 4096 ? size : size * 2;
+    }
+    if (kept && from < 0) from = at;
+    if (!kept && from >= 0) {
+      words.push(text.slice(from, at));
+      size += at - from + 1;
+      from = -1;
+    }
+  }
+  const shown = words.join(" ");
   return (redact ? redact(shown) : shown).slice(0, 400);
 }
 
 /** `_command_error`: the one-line reason a failed `program` run shows. */
-export function commandError(exc: unknown, program = "gh", redact?: Redact): string {
+export function commandError(exc: unknown, program = "gh", redact?: Redact, cut?: Cut): string {
   if (exc instanceof CalledProcessError)
-    return forgeMessage(exc.stderr, redact) || `${program} exited ${exc.returncode}`;
+    return forgeMessage(exc.stderr, redact, cut) || `${program} exited ${exc.returncode}`;
   if (exc instanceof TimeoutExpired)
     return `${program} timed out after ${String(exc.timeout)} seconds`;
   if (exc instanceof PyOSError)

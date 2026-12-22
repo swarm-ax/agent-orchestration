@@ -16,6 +16,7 @@ import {
   UnknownRequiredChecks,
 } from "./entry.ts";
 import {
+  BASE,
   CHANGED,
   check,
   ENTRY,
@@ -100,6 +101,12 @@ void test("the enqueue pre-checks at the exact head (F7.1-F7.8, Q11)", () => {
     raises(run.result, LandingRetry, tip);
     assert.ok(!(run.args[2] ?? []).some((arg) => arg.startsWith("baseRefQual=")));
   }
+  // A base tip GitHub's answer carries without the policy ref needs no blob (#861 R1); `verify_base`
+  // still asks for one.
+  const carried = snapshot({ baseRefName: "", _base_tip_oid: BASE });
+  const tipOnly = [...empty.slice(0, 2), ok(carried), ok(queued())];
+  assert.equal(land(tipOnly, noRef).result, ENTRY.enqueuedAt);
+  raises(land(tipOnly, noRef, { verifyBase: check0 }).result, LandingRetry, blob);
   const base = land(
     [ok(pull()), ok(ref()), ok(snapshot({}, { baseRef: { target: { oid: OTHER } } }))],
     request(),
