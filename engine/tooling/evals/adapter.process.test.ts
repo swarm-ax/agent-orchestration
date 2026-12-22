@@ -331,3 +331,24 @@ await test("a missing ps does not stop the sandbox from being removed", async ()
   assert.equal(code, 0, err);
   assert.equal(existsSync(readFileSync(ready, "utf8")), false);
 });
+
+await test("a harness that leaves a read-only directory does not leave the sandbox behind", async () => {
+  const ready = join(scratch, "readonly.ready");
+  const script = join(scratch, "readonly.mjs");
+  writeFileSync(
+    script,
+    `import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+mkdirSync(process.env.HOME + "/cache");
+writeFileSync(process.env.HOME + "/cache/file", "x");
+chmodSync(process.env.HOME + "/cache", 0o555);
+writeFileSync(${JSON.stringify(ready)}, process.cwd());
+`,
+  );
+  process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
+  const child = adapterGroup();
+  let err = "";
+  child.stderr?.on("data", (chunk: Buffer) => (err += String(chunk)));
+  const [code] = (await once(child, "exit")) as [number | null];
+  assert.equal(code, 0, err);
+  assert.equal(existsSync(readFileSync(ready, "utf8")), false);
+});
