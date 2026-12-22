@@ -1,10 +1,11 @@
-// `node src/supervision/entry.ts supervise digest` as a process: an assets path that is a FIFO is
-// refused instead of blocking, and a reader that closes stdout (EPIPE) gets one error line, exit 0,
+// `node src/supervision/entry.ts supervise digest` as a process: an assets path or a read mark that
+// is a FIFO is refused instead of blocking, and a reader that closes stdout (EPIPE) gets one error line, exit 0,
 // no stack trace, and the read mark stays where it was.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -71,6 +72,23 @@ void test("an assets path that is a FIFO is one error line with exit 0, never a 
     assert.ok(run.stderr.startsWith("error: 1 problem(s); action: "), run.stderr);
   }
   assert.ok(!existsSync(join(plans, MARK)));
+});
+
+void test("a read mark that is a FIFO is unreadable and kept, never waited on (case M11)", () => {
+  const { root, plans, assets } = home();
+  execFileSync("mkfifo", [join(plans, MARK)]);
+  const run = spawnSync(
+    process.execPath,
+    [entry, "supervise", "digest", "--assets", assets, "--now", NOW],
+    { encoding: "utf8", env: env(root), cwd: root, timeout: 20_000 },
+  );
+  assert.equal(run.signal, null, "the digest blocked on the FIFO mark");
+  assert.equal(run.status, 0, run.stderr);
+  const doc = JSON.parse(run.stdout) as { cursor_reset: boolean; items: { new: boolean }[] };
+  assert.deepEqual([doc.cursor_reset, doc.items.map((item) => item.new)], [true, [true]]);
+  assert.ok(run.stderr.includes("every exception shows as new"), run.stderr);
+  assert.ok(run.stderr.includes("could not write the digest read mark"), run.stderr);
+  assert.ok(lstatSync(join(plans, MARK)).isFIFO(), "the FIFO stays");
 });
 
 void test("a symlinked assets.yaml that names a regular file still loads", () => {
