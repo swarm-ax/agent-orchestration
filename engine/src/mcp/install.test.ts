@@ -345,3 +345,14 @@ await test("a multi-line string elsewhere in the TOML file is refused, not parse
   assert.equal(box.run("codex").status, "refused");
   assert.equal(readFileSync(box.codex, "utf8"), text);
 });
+
+await test("a server name that is an inherited property name registers normally", (t) => {
+  const box = sandbox(t);
+  assert.equal(box.run("claude", { name: "constructor" }).status, "changed");
+  assert.equal(box.run("claude", { name: "constructor" }).status, "unchanged");
+  const doc = JSON.parse(readFileSync(box.claude, "utf8")) as {
+    mcpServers: Record<string, unknown>;
+  };
+  assert.ok(Object.hasOwn(doc.mcpServers, "constructor"));
+  assert.equal(box.run("claude", { name: "__proto__" }).status, "refused");
+});
