@@ -81,11 +81,15 @@ export class BurstShaper<T = unknown> {
     for (const priority of priorities) this.#queues.set(priority, new Map());
   }
 
+  /** Whether a request of this priority and cost can ever fit the bucket (the P0 reserve aside). */
+  admits(priority: BurstRequest<T>["priority"], cost = 1): boolean {
+    return positive(cost) && cost <= this.#capacity - (priority === "P0" ? 0 : this.#reserve);
+  }
+
   /** Returns false when the pending queue is full. Dispatch admitted work with drain(). */
   enqueue(request: BurstRequest<T>): boolean {
     const queues = this.#queues.get(request.priority);
-    const usable = request.priority === "P0" ? this.#capacity : this.#capacity - this.#reserve;
-    if (queues === undefined || !positive(request.cost) || request.cost > usable) {
+    if (queues === undefined || !this.admits(request.priority, request.cost)) {
       throw new RangeError("Invalid priority or cost exceeds the usable bucket capacity");
     }
     if (this.#pending === this.#maxEntries) return false;

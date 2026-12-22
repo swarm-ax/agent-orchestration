@@ -55,6 +55,16 @@ export function splitRepo(full: string): [string, string] {
   return [owner, repo];
 }
 
+/** Whether `full` is an owner/name the forge accepts: the rule splitRepo enforces. */
+export function isRepoIdentifier(full: string): boolean {
+  try {
+    splitRepo(full);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function buildBatchedRepoQuery(
   owner: string,
   repo: string,

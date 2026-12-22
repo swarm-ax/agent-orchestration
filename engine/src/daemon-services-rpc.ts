@@ -4,7 +4,21 @@ import { fileURLToPath } from "node:url";
 import { record } from "./contracts.ts";
 import { invalidRequestReply } from "./daemon-frames.ts";
 import type { DaemonRuntimeServices } from "./daemon-runtime-services.ts";
-import { nextScheduleMs, type PolicyReuse, type ReleaseInfo } from "./fleet/digest.ts";
+import { fleetRoutes, nextScheduleMs, type PolicyReuse, type ReleaseInfo } from "./fleet/entry.ts";
+import {
+  boolean,
+  InvalidParams,
+  oneOf,
+  optional,
+  parse,
+  positiveInt,
+  route as serviceRoute,
+  string,
+  text,
+  timestamp,
+  type Shape,
+  type Validator,
+} from "./rpc-shape.ts";
 import type {
   CachedPrEntry,
   CursorAdvanceInput,
@@ -14,39 +28,9 @@ import type {
 import type { EffortCeiling, PutEtagEntryInput } from "./state-store/entry.ts";
 import type { CleanLandInput, PreBriefReviewInput, WakeupEvent } from "./wakeup/entry.ts";
 
-class InvalidParams extends Error {}
-
 // This file sits at <checkout>/engine/src; the doctor reports that checkout as the owner.
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
-type Validator<T> = (value: unknown) => value is T;
-type Shape<T> = { [K in keyof T]-?: Validator<T[K]> };
-
-function parse<T>(value: unknown, shape: Shape<T>, path = "params"): T {
-  if (!record(value)) throw new InvalidParams(path + " must be an object");
-  if (Object.keys(value).some((key) => !Object.hasOwn(shape, key)))
-    throw new InvalidParams(path + " contains an unknown field");
-  for (const key of Object.keys(shape) as (keyof T & string)[]) {
-    const field = Object.hasOwn(value, key) ? value[key] : undefined;
-    if (!shape[key](field)) throw new InvalidParams("Invalid " + path + "." + key);
-  }
-  return value as T;
-}
-
-function optional<T>(validate: Validator<T>): Validator<T | undefined> {
-  return (value): value is T | undefined => value === undefined || validate(value);
-}
-
-function oneOf<const T extends readonly string[]>(...choices: T): Validator<T[number]> {
-  return (value): value is T[number] => typeof value === "string" && choices.includes(value);
-}
-
-const string: Validator<string> = (value): value is string => typeof value === "string";
-const text: Validator<string> = (value): value is string =>
-  string(value) && value.trim().length > 0 && value.isWellFormed() && !value.includes("\0");
-const boolean: Validator<boolean> = (value): value is boolean => typeof value === "boolean";
-const timestamp: Validator<number> = (value): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const textList: Validator<string[]> = (value): value is string[] =>
   Array.isArray(value) && value.length > 0 && value.every(text);
 const object: Validator<Record<string, unknown>> = record;
@@ -92,8 +76,6 @@ const preBrief: Shape<PreBriefReviewInput> = {
   ...edgeGuards,
   handbackReady: optional(boolean),
 };
-const positiveInt: Validator<number> = (value): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 const prState = oneOf("open", "closed", "merged");
 const prFileEntry: Validator<PrFileEntry> = (value): value is PrFileEntry =>
   text(value) ||
@@ -190,13 +172,10 @@ const cleanLand: Shape<CleanLandInput> = {
   summary: optional(string),
 };
 
-function route<T>(
+const route = <T>(
   shape: Shape<T>,
-  execute: (services: DaemonRuntimeServices, params: T) => unknown,
-) {
-  return (services: DaemonRuntimeServices, params: unknown) =>
-    execute(services, parse(params === undefined ? {} : params, shape));
-}
+  execute: (services: DaemonRuntimeServices, params: T, signal?: AbortSignal) => unknown,
+) => serviceRoute(shape, execute);
 
 const routes = {
   "daemon.services.status": route({}, (services) => services.status()),
@@ -321,6 +300,7 @@ const routes = {
       return services.evaluateCleanLand(parse(input, cleanLand, "params.input"));
     },
   ),
+  ...fleetRoutes,
 };
 
 export function isServiceRpc(request: unknown): request is Record<string, unknown> & {
@@ -338,23 +318,29 @@ function validId(id: unknown): boolean {
   return id === null || typeof id === "string" || (typeof id === "number" && Number.isFinite(id));
 }
 
+// Async routes (daemon.fleet.reconcile) reply with a promise; the daemon awaits it.
 export function handleServiceRpc(
   services: DaemonRuntimeServices,
   request: unknown,
-): string | undefined {
+  signal?: AbortSignal,
+): string | Promise<string> | undefined {
   if (!isServiceRpc(request)) return undefined;
   const notification = !Object.hasOwn(request, "id");
   if (!notification && !validId(request.id)) return invalidRequestReply;
   const header = { jsonrpc: "2.0", id: request.id };
-  try {
-    const result = routes[request.method](services, request.params);
-    return notification ? "" : JSON.stringify({ ...header, result });
-  } catch (error) {
+  const reply = (result: unknown) => (notification ? "" : JSON.stringify({ ...header, result }));
+  const fail = (error: unknown) => {
     if (notification) return "";
     const fault =
       error instanceof InvalidParams
         ? { code: -32602, message: error.message }
         : { code: -32603, message: "Daemon service failed" };
     return JSON.stringify({ ...header, error: fault });
+  };
+  try {
+    const result = routes[request.method](services, request.params, signal);
+    return result instanceof Promise ? result.then(reply).catch(fail) : reply(result);
+  } catch (error) {
+    return fail(error);
   }
 }
