@@ -48,7 +48,13 @@ Building blocks of `usableModels` (ported first, called by the later slices):
 shape that holds a digit (basic format, longer fractions, out-of-range clock fields), and any value that is
 not text, raises `Defer`. `quota.process.test.ts` pins the exact list of shapes left to Python.
 
-Not in this slice: `usableModels` itself (effort choice, offer eligibility, emergency access). It runs the whole ranking engine (`_candidate_offers`, quota,
+`usableModels(catalog, assets, available, now, floor)` (`_usable_review_models`) is the offered models that may
+review, in offer order: provider and group quota state, `models.avoid` and pool policy, per-model locks,
+coordinator and unrated models, emergency cost, and an effort that reaches the floor (`below_tier: proceed`
+retries without a floor). Which effort is picked does not change the list, so only whether one exists is
+computed. Pacing, service tiers and reset times only describe an offer and are not computed. `Defer` (the
+caller leaves the call to Python): non-empty `approved_emergency`, a pool with `service_tier: fast`, and the
+cases the earlier slices defer (provider aliases, duplicate pool ids, non-ASCII text, unusual timestamps). It runs the whole ranking engine (`_candidate_offers`, quota,
 service tiers, pacing), so it needs its own port.
 
 Accepted limits:
