@@ -1,13 +1,14 @@
 // The Python oracle for the X2 fact reader: `orch_gate_target.gather` with `core._git`, `git remote`,
 // `ls-remote`, the tip policy and its diagnostics, `--forge-state` and the forge remotes faked the same way
-// on both sides. Cells use the Python field names; `target-gather.process.test.ts` runs the corpus.
+// on both sides. A `real` cell runs Git itself in `root` on both sides, and its `ls-remote` fails.
+// Cells use the Python field names; `target-gather.process.test.ts` runs the corpus.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
 import type { YamlMap } from "../../core/yaml.ts";
 import { Defer, expandUser } from "../review/report-text.ts";
 import { gatherTarget, LandingTimeout } from "./entry.ts";
-import type { Json, JsonObject, TargetPorts, TipPolicy } from "./entry.ts";
+import type { GatherInput, Json, JsonObject, TargetPorts, TipPolicy } from "./entry.ts";
 import { root } from "./policy-oracle.process.test.ts";
 import { toYaml } from "./preflight-oracle.process.test.ts";
 import { cellFile } from "./read-json-fake.test.ts";
@@ -104,8 +105,9 @@ def gather_op(c):
         return iter(c["forge_remotes"])
     fake = types.SimpleNamespace(run=run, DEVNULL=subprocess.DEVNULL, SubprocessError=subprocess.SubprocessError)
     a = argparse.Namespace(**c["a"])
-    with patched(orch, _git=git, _load_repo_policy=load, _read_json=read_json,
-                 _checkout_forge_remotes=forge_remotes), patched(gt, subprocess=fake), \
+    real = c.get("real", False)
+    with patched(orch, **({} if real else {"_git": git}), _load_repo_policy=load, _read_json=read_json,
+                 _checkout_forge_remotes=forge_remotes), patched(gt, **({} if real else {"subprocess": fake})), \
             patched(version, diagnostics=diagnostics), patched(gt.os.path, expanduser=expand):
         target = gt.gather(core, a, c["root"], c["assets"], state=c["state"])
     shown = {**target._asdict(), "effective": json.loads(target.effective),
@@ -129,6 +131,12 @@ thread.start()
 thread.join()
 `;
 
+/** The environment real Git runs in on both sides: no system config, no prompt. */
+export const REAL_ENV = {
+  PATH: process.env.PATH ?? "",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
 /** Linux's default `ulimit -s`, the stack the oracle's Python runs on unless a test names another. */
 const STACK = 8 << 20;
 
@@ -136,7 +144,7 @@ export function python(ops: readonly unknown[], stack = STACK): unknown[] {
   const result = spawnSync("python3", ["-c", reference, String(stack)], {
     cwd: root,
     encoding: "utf8",
-    env: { PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
+    env: { ...REAL_ENV, AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
     input: JSON.stringify(ops),
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -167,6 +175,8 @@ export type GatherCell = {
   policy: Record<string, PolicyCell | Raise | "<value-error>">;
   forge_state: Json;
   forge_remotes: readonly string[] | Raise;
+  /** Git runs in `root` itself on both sides, unrecorded, and `ls-remote` fails: see `local`. */
+  real?: boolean;
 };
 export type Op = readonly ["gather", GatherCell];
 
@@ -198,6 +208,7 @@ function tipPolicy(c: GatherCell, tip: string): TipPolicy | null {
 function ports(c: GatherCell, calls: unknown[]): TargetPorts {
   return {
     lsRemote: (remote) => {
+      if (c.real === true) return null;
       calls.push(["ls-remote", remote]);
       return c.ls_remote[remote] ?? null;
     },
@@ -222,13 +233,13 @@ function ports(c: GatherCell, calls: unknown[]): TargetPorts {
 }
 
 /** Runs the TypeScript fact reader on a cell: `[target, snapshot tip, calls]`. */
-export function gatherOutcome(c: GatherCell): unknown[] {
+export function gatherOutcome(c: GatherCell, real?: GatherInput["git"]): unknown[] {
   const calls: unknown[] = [];
   let snapshot: string | null = null;
   const target = gatherTarget({
     a: c.a,
     root: c.root,
-    git: fakeGit(c.git, calls),
+    git: real ?? fakeGit(c.git, calls),
     ports: ports(c, calls),
     assets: toYaml(c.assets) as YamlMap,
     state: c.state,
@@ -239,10 +250,10 @@ export function gatherOutcome(c: GatherCell): unknown[] {
   return [cellOf(target), snapshot, calls];
 }
 
-/** The TypeScript answer for one op, `["defer"]` when the port declines to decide. */
-export function local(op: Op): unknown {
+/** The TypeScript answer for one op, `["defer"]` when the port declines to decide; a `real` cell's Git. */
+export function local(op: Op, real?: GatherInput["git"]): unknown {
   try {
-    return ["ok", gatherOutcome(op[1])];
+    return ["ok", gatherOutcome(op[1], real)];
   } catch (error) {
     if (error instanceof Defer) return ["defer"];
     throw error;
