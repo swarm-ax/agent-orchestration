@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -102,6 +103,53 @@ exit ${status}
     assert.equal(existsSync(join(other, "fixture")), false);
   });
 }
+
+await test("native compiler keeps explicitly configured caches private and persistent", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const scriptc = join(box.outer, "scriptc cache");
+  const zig = join(box.outer, "zig cache");
+  mkdirSync(scriptc, { mode: 0o755 });
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+set -eu
+touch "$SCRIPTC_CACHE_DIR/fixture" "$ZIG_LOCAL_CACHE_DIR/fixture"
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
+`,
+  );
+  const result = box.check({
+    SCRIPTC_CACHE_DIR: scriptc,
+    ZIG_LOCAL_CACHE_DIR: "../zig cache",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  for (const cache of [scriptc, join(box.root, "zig cache")]) {
+    assert.equal(statSync(cache).mode & 0o777, 0o700);
+    assert.equal(existsSync(join(cache, "fixture")), true);
+  }
+  assert.equal(existsSync(zig), false);
+});
+
+await test("native compiler falls back when configured caches are not usable directories", (t) => {
+  const box = checkout(t, '  version: "1.2.3"');
+  const file = join(box.outer, "file");
+  const link = join(box.outer, "link");
+  writeFileSync(file, "unchanged");
+  symlinkSync(box.outer, link);
+  writeFileSync(
+    box.compiler,
+    `#!/bin/sh
+set -eu
+test "$SCRIPTC_CACHE_DIR" = "$TMPDIR/cache"
+test "$ZIG_LOCAL_CACHE_DIR" = "$TMPDIR/zig"
+touch "$SCRIPTC_CACHE_DIR/fixture" "$ZIG_LOCAL_CACHE_DIR/fixture"
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
+`,
+  );
+  const result = box.check({ SCRIPTC_CACHE_DIR: file, ZIG_LOCAL_CACHE_DIR: link });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(file, "utf8"), "unchanged");
+  assert.equal(existsSync(join(box.outer, "fixture")), false);
+});
 
 await test("a source tree outside git is stamped with the input digest", (t) => {
   const box = checkout(t, '  version: "1.2.3"');

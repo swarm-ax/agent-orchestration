@@ -299,6 +299,54 @@ class ValidationReuseWiring(unittest.TestCase):
     def workflow(self, name):
         return (ROOT / ".github" / "workflows" / f"{name}.yml").read_text()
 
+    def test_native_parallel_jobs_use_restore_only_caches_on_pull_requests(self):
+        workflow = self.workflow("native-engine")
+        jobs = dict(re.findall(r"(?ms)^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", workflow.split("jobs:\n")[1]))
+        host, cross, aggregate = (jobs[name] for name in ("native-linux-host", "native-linux-cross", "native"))
+        for job in (host, cross):
+            self.assertIn("needs: native-selection", job)
+            self.assertIn("if: needs.native-selection.outputs.run_suite == 'true'", job)
+        self.assertIn("target: [linux-x64-musl, linux-arm64-gnu, linux-arm64-musl, darwin-arm64]", cross)
+        self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
+        self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
+        self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]", aggregate)
+        self.assertIn("if: ${{ always() }}", aggregate)
+        self.assertEqual(workflow.count("name: Upload validation marker"), 1)
+        self.assertIn("steps.results.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
+        steps = workflow.split("\n      - ")
+        restores = [step for step in steps if "uses: actions/cache/restore@" in step]
+        saves = [step for step in steps if "uses: actions/cache/save@" in step]
+        self.assertEqual(len(restores), 3)
+        self.assertEqual(len(saves), 3)
+        self.assertNotIn("uses: actions/cache@", workflow)
+        self.assertNotIn("restore-keys:", workflow)
+        self.assertIn("${{ env.SCRIPTC_CACHE_DIR }}", workflow)
+        self.assertIn("${{ env.ZIG_LOCAL_CACHE_DIR }}", workflow)
+        self.assertIn("${{ runner.temp }}/native-apt", workflow)
+        guard = workflow.split("NATIVE_CACHE_WRITE:", 1)[1].split("\njobs:", 1)[0]
+        self.assertIn("github.event_name == 'push' && github.ref == 'refs/heads/main'", guard)
+        self.assertIn("github.event_name == 'merge_group' && github.event.merge_group.base_ref == 'refs/heads/main'", guard)
+        for step in saves:
+            self.assertIn("env.NATIVE_CACHE_WRITE == 'true'", step)
+            self.assertIn("outputs.cache-hit != 'true'", step)
+        self.assertIn("sha256sum --check", host)
+
+    @unittest.skipUnless(shutil.which("bash"), "requires bash from the workflow runner")
+    def test_native_required_check_rejects_incomplete_results(self):
+        aggregate = self.workflow("native-engine").split("\n  native:\n")[1]
+        command = aggregate.split("        run: |\n", 1)[1].split("\n      - ", 1)[0]
+        script = textwrap.dedent(command)
+        for decision, expected in (("true", "success"), ("false", "skipped"), ("", "success")):
+            complete = {"RUN_SUITE": decision, "SELECTION": "success", "HOST": expected, "CROSS": expected}
+            outcomes = [(complete, bool(decision))]
+            for name in ("SELECTION", "HOST", "CROSS"):
+                for bad in {"", "success", "skipped", "failure", "cancelled"} - {complete[name]}:
+                    outcomes.append((complete | {name: bad}, False))
+            for env, allowed in outcomes:
+                with self.subTest(env=env):
+                    checked = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, timeout=5)
+                    self.assertEqual(checked.returncode == 0, allowed, checked.stderr)
+
     def test_engine_probes_read_only_and_keep_full_checkout_on_miss(self):
         for name in ("typescript", "native-engine"):
             with self.subTest(workflow=name):
@@ -322,17 +370,17 @@ class ValidationReuseWiring(unittest.TestCase):
                 self.assertIn("retention-days: 1", workflow)
                 self.assertIn("steps.validation-key.outputs.marker != ''", workflow)
                 selection = ("needs.ts-selection.outputs.run_suite == 'true'" if name == "typescript"
-                             else "steps.changes.outputs.run_suite != 'false'")
+                             else "needs.native-selection.outputs.run_suite == 'true'")
                 self.assertIn(selection, workflow.split("id: validation-key")[1])
         native = self.workflow("native-engine")
         self.assertNotIn("macos-15", native)
         self.assertNotIn("schedule:", native)
-        self.assertIn("os: [ubuntu-22.04]", native)
+        self.assertIn("runs-on: ubuntu-22.04", native)
 
     def test_macos_workflow_has_scoped_triggers_and_full_smoke(self):
         native = self.workflow("native-engine")
         mac = self.workflow("native-engine-macos")
-        self.assertIn("name: Native engine (${{ matrix.os }})", native)
+        self.assertIn("name: Native engine (ubuntu-22.04)", native)
         self.assertNotIn("merge_group:", mac)
         for item in ("push:", "branches: [main]", "schedule:", 'cron: "0 3 * * *"',
                      "workflow_dispatch:", "pull_request:", "paths:",

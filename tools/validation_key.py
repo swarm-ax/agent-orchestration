@@ -19,8 +19,7 @@ WORKFLOWS = {
     "typescript": ("typescript", ("Check vendored CI recovery", "Ratchet Oxlint configuration",
                                   "Check runtime pin", "Run fast gates", "Check production dependencies",
                                   "Run pnpm test")),
-    "native-engine": ("Native engine (ubuntu-22.04)", ("Build and smoke native executable",
-                                                      "Cross-build and verify the other four POSIX targets")),
+    "native-engine": ("Native engine (ubuntu-22.04)", ("Check native suite results",)),
 }
 PRODUCER = "tools/validation_key.py"
 UPLOAD = "Upload validation marker"
@@ -31,11 +30,14 @@ GATE_INPUTS = (*GATE_BASE, "tools/", "tests/fixtures/")
 SUITE_DIFF = 'if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \\\n'
 OX_CONFIG = "engine/.oxlintrc.json"
 OX_PRESET = "./node_modules/@swarm-ax/swarmready/presets/node-cli.json"
-QUEUE_REUSE_STEPS = {
+QUEUE_SELECTION_STEPS = {
     "Probe reusable validation": "success",
     "Check out full suite source": "skipped",
     "Check whether the candidate changes suite paths": "success",
-    "Upload validation marker": "skipped",
+}
+QUEUE_JOBS = {
+    "typescript": ("ts-selection", "Run pnpm test"),
+    "native-engine": ("native-selection", "Check native suite results"),
 }
 
 
@@ -252,7 +254,13 @@ def verified_run(api, repo_id, workflow, event, head, base, marker, artifact, no
 def verified_queue_reuse(api, repo_id, workflow, head, now):
     runs = api(f"actions/workflows/{workflow}.yml/runs?event=merge_group&status=success&head_sha={head}&per_page=5")
     job, steps = WORKFLOWS[workflow]
-    required = {job: QUEUE_REUSE_STEPS | dict.fromkeys(steps, "skipped")}
+    selection, aggregate = QUEUE_JOBS[workflow]
+    required = {
+        selection: QUEUE_SELECTION_STEPS,
+        job: dict.fromkeys(steps, "skipped") | {aggregate: "success", UPLOAD: "skipped"},
+    }
+    if workflow == "typescript":
+        required[job]["Check added comments"] = "skipped"
     for run in runs["workflow_runs"]:
         run_id = run["id"]
         if (positive_id(run_id) and run_matches(run, run_id, repo_id, workflow, "merge_group", head)
