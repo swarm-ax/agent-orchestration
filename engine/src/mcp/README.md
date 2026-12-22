@@ -70,7 +70,7 @@ An invalid value fails only listen requests, answering `500` with code `-32603` 
 
 ### Load profile
 
-`load.process.test.ts` starts a real daemon, warms the route with three bursts of 300 calls, opens 1,000 listen streams and then measures five rounds of 300 `tools/call` requests (`orch_query op=guide`, answered in TypeScript). It asserts that all 1,000 streams stay open before the first and after the last round, the best round's p95 and the daemon's `RssAnon` increase over the warmed-up baseline; the thresholds are constants at the top of the file. Measured on a 32-core Linux host with Node 26.15 (load 6 to 13):
+`load.process.test.ts` starts a real daemon, warms the route with three bursts of 300 calls, opens 1,000 listen streams and then measures five rounds of 300 `tools/call` requests (`orch_query op=guide`, answered in TypeScript). It asserts that all 1,000 streams stay open and each receives the invalidation of one real ledger write (sent before the first and after the last round, outside the timing), the best round's p95 and the daemon's `RssAnon` increase over the warmed-up baseline; the thresholds are constants at the top of the file. Measured on a 32-core Linux host with Node 26.15 (load 6 to 13):
 
 | Measure                                                 | Result                   | Asserted     |
 | ------------------------------------------------------- | ------------------------ | ------------ |
