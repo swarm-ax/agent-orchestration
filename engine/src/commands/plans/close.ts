@@ -33,16 +33,15 @@ const SPEC: Spec = {
   required: [],
 };
 const NOW = pythonRegex(
-  String.raw`^(?P<y>\d{4})-(?P<mo>\d\d)-(?P<d>\d\d)T(?P<h>\d\d):(?P<mi>\d\d):(?P<s>\d\d)` +
-    String.raw`(?:Z|(?P<sign>[+-])(?P<oh>\d\d):(?P<om>\d\d))\Z`,
+  String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:Z|([+-])(\d\d):(\d\d))\Z`,
 );
 
 const num = (text: string | undefined): number => Number(text ?? 0);
 
 /** The calendar time of a `--now`, or nothing when a field overflows (February 30th, hour 24, year < 1000; an overflowing day always moves the month). */
-function exactTime(found: Readonly<Record<string, string | undefined>>): Date | undefined {
-  const [year, month, day] = [num(found.y), num(found.mo), num(found.d)];
-  const [hour, minute, second] = [num(found.h), num(found.mi), num(found.s)];
+function exactTime(found: RegExpExecArray): Date | undefined {
+  const [year, month, day] = [num(found[1]), num(found[2]), num(found[3])];
+  const [hour, minute, second] = [num(found[4]), num(found[5]), num(found[6])];
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
   const exact =
     year >= 1000 &&
@@ -60,13 +59,13 @@ function exactTime(found: Readonly<Record<string, string | undefined>>): Date | 
  */
 function stampOf(text: string | true | undefined): string {
   if (text === undefined) return `${new Date().toISOString().slice(0, 19)}+00:00`;
-  const found = typeof text === "string" ? NOW.exec(text)?.groups : undefined;
-  if (found === undefined) return deferNow("--now needs the oracle");
+  const found = typeof text === "string" ? NOW.exec(text) : null;
+  if (found === null) return deferNow("--now needs the oracle");
   const date = exactTime(found);
-  const [hours, minutes] = [num(found.oh), num(found.om)];
+  const [hours, minutes] = [num(found[8]), num(found[9])];
   if (date === undefined || hours > 23 || minutes > 59)
     return deferNow("--now is not a valid time");
-  const shift = (found.sign === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
+  const shift = (found[7] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
   return `${new Date(date.getTime() - shift).toISOString().slice(0, 19)}+00:00`;
 }
 

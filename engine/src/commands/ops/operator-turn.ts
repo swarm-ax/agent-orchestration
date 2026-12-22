@@ -8,11 +8,10 @@ import { parseArgs, plain, type Spec } from "./argv.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 import { readState, withTurn, type Turn } from "./turn-files.ts";
-import { pyJson, stamp, type Json } from "./turn-text.ts";
+import { leaseJson, pyJson, stamp, type JsonField, type LeaseView as View } from "./turn-text.ts";
 
 const TOKEN_MAX = 256;
 const TTL = pythonRegex(String.raw`^[0-9]+\Z`);
-const KEYS = ["owner", "operation", "acquired_at", "expires_at", "fingerprint"] as const;
 const SPEC: Spec = {
   command: "operator-turn",
   verbs: words("status acquire renew verify release break"),
@@ -35,11 +34,7 @@ const ISO = pythonRegex(
 );
 
 type Flags = Map<string, string>;
-type Extra = Record<string, Json>;
 type Held = { lease: Lease; drift: boolean };
-type View = Record<"owner" | "operation" | "acquired_at" | "expires_at", string> & {
-  fingerprint: string | null;
-};
 type Lease = View & {
   token_sha256: string;
   expiry: number;
@@ -223,31 +218,32 @@ function verify(call: Call): SelectionResult {
   return done([...view(lease, false), "verified: True"], "proceed with the next change");
 }
 
-const FIELDS: string[] = [...KEYS, "token_sha256"];
+const FIELDS = ["owner", "operation", "acquired_at", "expires_at", "fingerprint", "token_sha256"];
 
-function auditRow(call: Call, event: string, lease: View | undefined, extra: Extra): string {
-  const base = {
-    ts: stamp(call.now, call.offset()),
-    event,
-    resource: call.resource,
-    owner: lease?.owner ?? null,
-    operation: lease?.operation ?? null,
-    acquired_at: lease?.acquired_at ?? null,
-    expires_at: lease?.expires_at ?? null,
-    fingerprint: lease?.fingerprint ?? null,
-  };
-  return pyJson({ ...base, ...extra }, true);
+function auditRow(call: Call, event: string, lease: View | undefined, extra: JsonField[]): string {
+  const fields: JsonField[] = [
+    ["ts", stamp(call.now, call.offset())],
+    ["event", event],
+    ["resource", call.resource],
+    ["owner", lease?.owner ?? null],
+    ["operation", lease?.operation ?? null],
+    ["acquired_at", lease?.acquired_at ?? null],
+    ["expires_at", lease?.expires_at ?? null],
+    ["fingerprint", lease?.fingerprint ?? null],
+    ...extra,
+  ];
+  return pyJson(fields, true);
 }
 
 /** `_turn_view` as a dict, in the order Python builds it. */
-const snapshot = (lease: Lease, now: number): Json => ({
-  owner: lease.owner,
-  operation: lease.operation,
-  acquired_at: lease.acquired_at,
-  expires_at: lease.expires_at,
-  fingerprint: lease.fingerprint,
-  expired: lease.expiry <= now,
-});
+const snapshot = (lease: Lease, now: number): JsonField[] => [
+  ["owner", lease.owner],
+  ["operation", lease.operation],
+  ["acquired_at", lease.acquired_at],
+  ["expires_at", lease.expires_at],
+  ["fingerprint", lease.fingerprint],
+  ["expired", lease.expiry <= now],
+];
 
 /** A mutation checks the zone first, so a mismatch defers before any directory or lock file exists. */
 function turned<T>(call: Call, work: (turn: Turn) => T): T {
@@ -269,18 +265,17 @@ function acquire(call: Call): SelectionResult {
         `${retry(resource)}; if the holder is gone: ${breakAdvice(resource)}`,
       );
     const token = call.ctx.token?.() ?? randomBytes(24).toString("base64url");
-    const fresh = {
+    const fresh: View = {
       owner,
       operation,
-      fingerprint,
-      token_sha256: sha256(token),
       acquired_at: stamp(now, call.offset()),
       expires_at: stamp(now + ttl * 1000, call.offset()),
+      fingerprint,
     };
-    const rows = [auditRow(call, "acquire", fresh, { ttl_seconds: ttl })];
+    const rows = [auditRow(call, "acquire", fresh, [["ttl_seconds", ttl]])];
     if (old !== undefined)
-      rows.unshift(auditRow(call, "expired-recovered", old, { recovered_by: owner }));
-    turn.commit({ replace: pyJson(fresh, true) + "\n", rows });
+      rows.unshift(auditRow(call, "expired-recovered", old, [["recovered_by", owner]]));
+    turn.commit({ replace: leaseJson(fresh, sha256(token)), rows });
     const keep = `keep the token private; run work, then orch.py operator-turn release --resource ${resource} --token-file FILE`;
     return done([...view(fresh, false), `token: ${token}`], keep);
   });
@@ -294,9 +289,9 @@ function renew(call: Call): SelectionResult {
     const { lease } = holder(call, readLease(call), token);
     if (Object.keys(lease.row).some((key) => !FIELDS.includes(key)))
       deferNow("the lease has fields the port would not rewrite");
-    const next = { ...lease, expires_at: stamp(now + ttl * 1000, call.offset()) };
-    const text = pyJson({ ...lease.row, expires_at: next.expires_at }, true) + "\n";
-    turn.commit({ replace: text, rows: [auditRow(call, "renew", next, { ttl_seconds: ttl })] });
+    const next: View = { ...lease, expires_at: stamp(now + ttl * 1000, call.offset()) };
+    const text = leaseJson(next, lease.token_sha256, Object.hasOwn(lease.row, "fingerprint"));
+    turn.commit({ replace: text, rows: [auditRow(call, "renew", next, [["ttl_seconds", ttl]])] });
     const advice = `continue the work, then release with orch.py operator-turn release --resource ${resource}`;
     return done(view(next, false), advice);
   });
@@ -308,7 +303,11 @@ function release(call: Call): SelectionResult {
   const outcome = call.flags.get("--outcome") ?? "ok";
   return turned(call, (turn) => {
     const { lease, drift } = holder(call, readLease(call), token, fingerprint);
-    const extra = { outcome, drift, released_fingerprint: fingerprint ?? null };
+    const extra: JsonField[] = [
+      ["outcome", outcome],
+      ["drift", drift],
+      ["released_fingerprint", fingerprint ?? null],
+    ];
     turn.commit({ rows: [auditRow(call, "release", lease, extra)], remove: true });
     const note = drift ? "; fingerprint drifted since acquire (recorded)" : "";
     const rows = ["state: free", `outcome: ${outcome}`, `drift: ${drift ? "True" : "False"}`];
@@ -323,8 +322,13 @@ function breakTurn(call: Call): SelectionResult {
     const found = readLease(call, false);
     if (found === undefined) return done(["state: free"], "nothing to break; acquire when ready");
     const lease = found === "unreadable" ? undefined : found;
-    turn.commit({ rows: [auditRow(call, "break", lease, { reason, actor })], remove: true });
-    const gone = lease === undefined ? { unreadable: true } : snapshot(lease, call.now);
+    const extra: JsonField[] = [
+      ["reason", reason],
+      ["actor", actor],
+    ];
+    turn.commit({ rows: [auditRow(call, "break", lease, extra)], remove: true });
+    const gone: JsonField[] =
+      lease === undefined ? [["unreadable", true]] : snapshot(lease, call.now);
     const advice = "turn broken and audited; the previous holder's token is now invalid";
     return done(["state: free", `broken: ${pyJson(gone, false)}`], advice);
   });

@@ -6,7 +6,7 @@ import {
   loadPolicy,
   preference,
   runGit,
-  spawnExec,
+  spawnTextExec,
   type PolicyFile,
   type YamlMap,
 } from "../../core/entry.ts";
@@ -113,7 +113,10 @@ function stampOf(flags: ReadonlyMap<string, string>, ctx: OpsContext): string {
 function requireNoPolicy(ctx: OpsContext): void {
   if (Object.keys(ctx.env).some((name) => name.startsWith("GIT_")))
     deferNow("GIT_* variables need Python");
-  const top = runGit(spawnExec, ["rev-parse", "--show-toplevel"], { cwd: ctx.cwd, env: ctx.env });
+  const top = runGit(spawnTextExec, ["rev-parse", "--show-toplevel"], {
+    cwd: ctx.cwd,
+    env: ctx.env,
+  });
   const found = top.code === 0 ? top.stdout.trim() : "";
   const root = found === "" ? ctx.cwd : found;
   const read = (file: PolicyFile): Uint8Array | undefined => {

@@ -64,14 +64,11 @@ reports errors and divergences on `slice-c.ts` (blocking `scriptc coverage --fai
 - `spawnSync` with a file descriptor in `stdio` for the flock helper (SC2020):
   `commands/ledger/store.ts:125`, `commands/ops/turn-python.ts:31`, `commands/retro/lock.ts:24`,
   `plan-catalog/lock.ts:44`.
-- `RegExpExecArray.groups` in `commands/plans/close.ts:63` (SC2020), plus an SC6001 copy warning at
-  `commands/plans/close.ts:65`.
-- `Uint8Array` where `string` is expected in `core/git-node.ts:16` (SC1090).
-- Dynamic slots (`Json` / `Extra`, SC2006/SC2009) in `commands/ops/operator-turn.ts:228,243,327`
-  and `commands/ops/turn-text.ts:13`, plus SC6001 copy warnings in
-  `commands/ops/operator-turn.ts:226,280,285`.
 - Key-order divergence warnings (SC6014) in the dispatcher wiring at `slice-router/slice-a.ts:72`
   and `slice-router/slice-c.ts:92`.
+- Copy-conversion divergence warnings (SC6001) in `supervision/envelope.ts:32`,
+  `supervision/plan-fields.ts:61`, `supervision/plans.ts:149`, and
+  `supervision/plan-index.ts:94`.
 
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.
