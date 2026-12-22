@@ -56,10 +56,10 @@ export interface SliceAContext {
   exec?: Exec;
 }
 
-type Env = { cwd: string; assetsPath: string; repoRoot: string };
+export type SliceAEnv = { cwd: string; assetsPath: string; repoRoot: string };
 type Handler = (
   argv: readonly string[],
-  env: Env,
+  env: SliceAEnv,
 ) => SelectionResult | RoutingResult | DispatchResult;
 
 const HANDLERS: Record<SliceACommand, Handler> = {
@@ -87,7 +87,8 @@ function checkoutRoot(ctx: SliceAContext): string | undefined {
   return statSync(top, { throwIfNoEntry: false })?.isDirectory() === true ? top : cwd;
 }
 
-function resolveEnv(command: SliceACommand, ctx: SliceAContext): Env | string {
+/** The paths every dispatcher hands its handlers, or why they cannot be resolved (a `defer` reason). */
+export function resolveEnv(ctx: SliceAContext, needsRepo: boolean): SliceAEnv | string {
   const { env } = ctx.route;
   const home = ctx.home ?? env.HOME ?? "";
   let assets = ctx.assetsPath;
@@ -96,7 +97,7 @@ function resolveEnv(command: SliceACommand, ctx: SliceAContext): Env | string {
     assets = assetsPath(env, home);
   }
   let repoRoot = ctx.repoRoot ?? ctx.cwd;
-  if (ctx.repoRoot === undefined && (command === "dispatch-check" || command === "launch")) {
+  if (ctx.repoRoot === undefined && needsRepo) {
     const top = checkoutRoot(ctx);
     if (top === undefined) return "git unavailable for the checkout root";
     repoRoot = top;
@@ -121,7 +122,7 @@ export function dispatchSliceA(
   if (!(SLICE_A_COMMANDS as readonly string[]).includes(command))
     return defer("not a Slice A command");
   try {
-    const env = resolveEnv(command as SliceACommand, ctx);
+    const env = resolveEnv(ctx, command === "dispatch-check" || command === "launch");
     if (typeof env === "string") return defer(env);
     return normalize(HANDLERS[command as SliceACommand](argv, env));
   } catch (error) {

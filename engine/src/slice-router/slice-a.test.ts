@@ -156,7 +156,7 @@ void test("handler deferrals, unknown commands and throwing handlers all defer",
   withSandbox((_, ctx) => {
     const help = dispatchSliceA("classify", ["--help"], ctx());
     assert.deepEqual(help, { status: "defer", reason: "flag needs argparse" });
-    assert.deepEqual(dispatchSliceA("board", [], ctx()), {
+    assert.deepEqual(dispatchSliceA("probe", [], ctx()), {
       status: "defer",
       reason: "command not ported",
     });
