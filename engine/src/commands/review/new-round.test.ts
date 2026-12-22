@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { PyFloat } from "../landing/forge/py-json.ts";
 import {
   annotateRound,
   checkDivergence,
@@ -42,7 +43,6 @@ void test("a new round takes the lineage depth of its earlier rounds (AR1-AR3)",
     { lineage_depth: 7, event: "complete" },
     { lineage_depth: 8, event: null },
     { lineage_depth: true },
-    { lineage_depth: 1.5 },
     "not a row",
   ];
   const depth = (row: Row, rows: unknown[] = earlier, ordinary = true) =>
@@ -63,8 +63,8 @@ void test("a new round takes the lineage depth of its earlier rounds (AR1-AR3)",
     lineage_depth: 1,
   });
   assert.deepEqual(depth({ resolves: ["r1"], patch_id: true }, [{ patch_id: 1 }]), {});
-  assert.throws(() => depth({}, [{ patch_id: [1] }]), TypeError);
-  assert.throws(() => depth({ patch_id: { a: 1 } }, []), TypeError);
+  assert.throws(() => depth({}, [{ patch_id: [1] }]), Defer);
+  assert.throws(() => depth({ patch_id: { a: 1 } }, []), Defer);
   assert.deepEqual(depth({ patch_id: [] }, [{ patch_id: {} }]), {});
 });
 
@@ -92,8 +92,8 @@ void test("a clean-tree delta of hygiene paths charges no round (AR4)", () => {
     });
   const declined = annotateRound(row, [], hygiene, true, () => false);
   assert.deepEqual(declined, {});
-  assert.throws(() => annotate(row, [], ["Review-options"]), TypeError);
-  assert.throws(() => annotate(row, [], "policy"), TypeError);
+  assert.throws(() => annotate(row, [], ["Review-options"]), Defer);
+  assert.throws(() => annotate(row, [], "policy"), Defer);
 });
 
 const findings = (classes: unknown, row: Row = {}): Row => ({
@@ -161,8 +161,8 @@ void test("divergence needs blocking counts on a findings round and earlier coun
     {},
   );
   assert.deepEqual(checkDivergence(patched, [{ patch_id: true }, ...earlier], {}), redesign);
-  assert.throws(() => checkDivergence(gap, [{ patch_id: [1] }], {}), TypeError);
-  assert.throws(() => checkDivergence({ ...gap, patch_id: { p: 1 } }, earlier, {}), TypeError);
+  assert.throws(() => checkDivergence(gap, [{ patch_id: [1] }], {}), Defer);
+  assert.throws(() => checkDivergence({ ...gap, patch_id: { p: 1 } }, earlier, {}), Defer);
 });
 
 void test("divergence trips after two rounds without fewer blocking findings (CD5, CD7)", () => {
@@ -197,7 +197,7 @@ void test("divergence trips after two rounds without fewer blocking findings (CD
   for (const max of [null, "3", [3]])
     assert.throws(
       () => checkDivergence(findings({ security: 3 }), [round(1)], { max_rounds: max }),
-      TypeError,
+      Defer,
     );
   assert.deepEqual(checkDivergence(findings({ security: 3 }), [], { max_rounds: null }), {});
 });
@@ -257,13 +257,10 @@ void test("full coverage chains full, delta and range-diff reviews in ledger ord
   assert.equal(covers([range(A, B, { base: 1 })], true, B), true);
   assert.equal(covers([range(A, B, { base: 1, head: true })], 1, 1), false);
   assert.equal(covers([range(A, B, { base: [1], head: [1] })], A, B), false);
-  assert.throws(() => covers([range(A, B, { base: [1] })], A, B), TypeError);
-  assert.throws(
-    () => covers([range(A, B, { scope: "range-diff", old_base: {} })], A, B),
-    TypeError,
-  );
-  assert.throws(() => covers([range(A, B, { delta_from: [C] })], A, B), TypeError);
-  assert.throws(() => covers([], [A], B), TypeError);
+  assert.throws(() => covers([range(A, B, { base: [1] })], A, B), Defer);
+  assert.throws(() => covers([range(A, B, { scope: "range-diff", old_base: {} })], A, B), Defer);
+  assert.throws(() => covers([range(A, B, { delta_from: [C] })], A, B), Defer);
+  assert.throws(() => covers([], [A], B), Defer);
 });
 
 interface PatchState {
@@ -333,7 +330,7 @@ void test("a clean-tree range records its patch id and charges one round (RP1-RP
     budget_key: "range:1..True",
   });
   const { ref: _ref, ...unset } = row;
-  assert.throws(() => patch(unset), TypeError);
+  assert.throws(() => patch(unset), Defer);
   assert.deepEqual(fields(patch(unset, [], false).answer), {});
 });
 
@@ -436,11 +433,8 @@ void test("the final review runs on the pinned range by the pinned worker (F1-F3
     assert.deepEqual(answer, { kind: "invalid", message: "run <cap#0>" });
     assert.deepEqual(calls, [["capCommand", "main", "x"]]);
   }
-  assert.throws(() => finalReview(final, { worker_run: "w1" }), TypeError);
-  assert.throws(
-    () => finalReview(final, { decision: "final-review", worker_run: "w1" }),
-    TypeError,
-  );
+  assert.throws(() => finalReview(final, { worker_run: "w1" }), Defer);
+  assert.throws(() => finalReview(final, { decision: "final-review", worker_run: "w1" }), Defer);
   const pinned = "record a clean-tree full review of the pinned range with <retry#0>";
   for (const row of [
     { ...final, head: C },
@@ -482,8 +476,57 @@ void test("the final review lands or closes by its blocking classes (F4-F6)", ()
     message:
       "classify the final review findings using --finding-class and rerun with the same --run-id",
   });
-  assert.throws(() => decided({ result: "findings", finding_classes: 5 }), TypeError);
+  assert.throws(() => decided({ result: "findings", finding_classes: 5 }), Defer);
   assert.deepEqual(decided({ result: "regression", finding_classes: 5 }), close);
   const { result: _result, ...unset } = final;
-  assert.throws(() => finalReview(unset), TypeError);
+  assert.throws(() => finalReview(unset), Defer);
+});
+
+void test("decision numbers that JS cannot read as Python does defer (#1521 r1 F1-F4)", () => {
+  const M = Number.MAX_SAFE_INTEGER;
+  const run = (classes: Row, id: string, row: Row = {}) =>
+    findings(classes, { run_id: id, ...row });
+  // F1: Python sums M + 3 exactly twice and asks for a redesign; JS rounds the last sum to M + 1.
+  const climbing = [run({ security: 1 }, "r1"), run({ security: M, hang: 3 }, "r2")];
+  assert.throws(
+    () => checkDivergence(run({ security: M, hang: 2, "ci-fail": 1 }, "r3"), climbing, {}),
+    Defer,
+  );
+  // F2: 2**53 and 2**53 + 1 are one JS number, so ranges and patch ids past 2**53 defer.
+  const big = 2 ** 53;
+  const covers = (rows: Row[], base: unknown, head: unknown) =>
+    hasFullCoverage(
+      rows.map((row, at) => [at, row] as const),
+      base,
+      head,
+    );
+  assert.throws(() => covers([range(A, B, { base: big })], big, B), Defer);
+  assert.throws(() => covers([], A, -big), Defer);
+  assert.throws(() => finalReview({ ...final, base: big }, { ...decision, base: big }), Defer);
+  assert.throws(
+    () => checkDivergence(run({ security: 2 }, "r3", { patch_id: big }), climbing, {}),
+    Defer,
+  );
+  // F3: NaN is truthy in Python; Infinity and -0 defer with it.
+  for (const odd of [Number.NaN, Number.POSITIVE_INFINITY, -0]) {
+    assert.throws(() => covers([range(A, B), range(A, C, { delta_from: odd })], A, C), Defer);
+    assert.throws(() => finalReview({ ...final, scope: odd }), Defer);
+    assert.throws(() => finalReview(final, decision, odd), Defer);
+    assert.throws(() => annotate({ resolves: ["r1"], delta_from: odd }, []), Defer);
+  }
+  // F4: a float the reader keeps apart from ints (py-json's PyFloat), or any non-integer, defers.
+  for (const one of [new PyFloat(1), 1.5]) {
+    const rounds = [run({ security: 1 }, "r1"), run({ security: 1, hang: one }, "r2")];
+    assert.throws(() => checkDivergence(run({ security: 1 }, "r3"), rounds, {}), Defer);
+    assert.throws(() => annotate({ resolves: ["r1"] }, [{ lineage_depth: one }]), Defer);
+  }
+  assert.throws(() => annotate({ resolves: ["r1"] }, [{ lineage_depth: new PyFloat(2) }]), Defer);
+});
+
+void test("inputs where Python raises defer to Python (#1521 r1 F5)", () => {
+  const { run_id: _run, ...anonymous } = final;
+  assert.throws(() => finalReview(anonymous), Defer);
+  assert.throws(() => checkDivergence(findings({ security: 2 }), [{ patch_id: ["x"] }], {}), Defer);
+  assert.throws(() => finalReview({ ...final, result: "findings", finding_classes: 1 }), Defer);
+  assert.throws(() => annotate({}, [], null), Defer);
 });
