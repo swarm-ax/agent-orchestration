@@ -1,5 +1,6 @@
 // Readers for the local tick: Markdown plans and a conversation snapshot become evaluator
-// input. Replays the recorded Python fixtures through real plan files.
+// input. Replays the recorded Python fixtures through real plan files and compares the whole
+// rendered tick; plans it cannot read safely or parse are visible and defer to the LLM tick.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,8 +8,16 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { evaluate, readPlans, readSnapshot } from "./entry.ts";
-import type { ConversationRow, EvaluatorInput, PlanInput } from "./entry.ts";
+import { evaluate, parseTickSources, readPlans, readSnapshot, supervise } from "./entry.ts";
+import type { ConversationRow, Evaluation, EvaluatorInput, PlanInput } from "./entry.ts";
+
+interface Recorded {
+  summary: string;
+  blocks: string[];
+  action: string;
+  days: Record<string, string>;
+  alerts: unknown[];
+}
 
 interface Scenario {
   plans: PlanInput[];
@@ -19,7 +28,7 @@ interface Scenario {
     listing?: EvaluatorInput["listing"];
     mine?: string;
     full?: boolean;
-    python: { days: Record<string, string>; alerts: unknown[] };
+    python: Recorded;
   }[];
 }
 
@@ -44,6 +53,28 @@ function planMarkdown(plan: PlanInput, extra: readonly string[] = []): string {
     ...rows,
     "",
   ].join("\n");
+}
+
+// The rendering replay.test.ts compares with the recorded Python output.
+function rendered(evaluation: Evaluation): Recorded {
+  const counts = new Map<string, number>();
+  for (const row of evaluation.observations)
+    counts.set(row.classification, (counts.get(row.classification) ?? 0) + 1);
+  const parts = [...counts].sort(([a], [b]) => (a < b ? -1 : 1)).map(([kind, n]) => `${n} ${kind}`);
+  return {
+    summary:
+      counts.size === 0
+        ? "conversations: no in-progress items"
+        : `conversations: ${parts.join(", ")}`,
+    blocks: evaluation.selected.map(({ assignments: [first] }) =>
+      first?.classification === "not open"
+        ? `not open ${first.plan}/${first.item}`
+        : `${first?.classification} ${first?.plan}/${first?.item}`,
+    ),
+    action: evaluation.decisions.join("; ") || "none",
+    days: evaluation.days,
+    alerts: evaluation.alerts,
+  };
 }
 
 function withDir(run: (dir: string) => void): void {
@@ -71,30 +102,30 @@ void test("Markdown plans replay the recorded Python claims and alerts with zero
       for (const plan of scenario.plans) {
         writeFileSync(join(dir, `${plan.slug}.md`), planMarkdown(plan));
       }
-      const { plans, notes } = readPlans(dir, 200, dir);
-      assert.deepEqual(notes, [], name);
+      const { plans, notes, unparsed } = readPlans(dir, 200, dir);
+      assert.deepEqual([notes, unparsed], [[], []], name);
       let threads: ConversationRow[] = [];
       let claimed: Record<string, string> = {};
+      let direct: Record<string, string> = {};
       for (const step of scenario.ticks) {
         threads = step.threads ?? threads;
         const snapshot = readSnapshot({ threads, listing: step.listing ?? {} }, 200);
-        const result = evaluate({
+        assert.deepEqual(snapshot.notes, [], `${name} snapshot notes at ${step.now}`);
+        const input = {
           now: step.now,
           day: step.now.slice(0, 10),
-          plans,
           threads: snapshot.threads,
           listing: snapshot.listing,
-          claimed,
           mine: step.mine ?? null,
           full: step.full === true,
           stall: scenario.stall,
-        });
+        };
+        const result = evaluate({ ...input, plans, claimed });
+        const expected = evaluate({ ...input, plans: scenario.plans, claimed: direct });
         claimed = result.days;
-        assert.deepEqual(
-          { days: result.days, alerts: result.alerts },
-          { days: step.python.days, alerts: step.python.alerts },
-          `${name} at ${step.now}`,
-        );
+        direct = expected.days;
+        assert.deepEqual(rendered(result), step.python, `${name} at ${step.now}`);
+        assert.deepEqual(result, expected, `${name} full evaluation at ${step.now}`);
         ticks += 1;
       }
     });
@@ -116,7 +147,8 @@ void test("Owner thread, plan holds and unreadable plans read as Python reads th
     );
     writeFileSync(join(dir, "bad.md"), "## Current state\n\n<!-- orch:paused {bad -->\n");
     writeFileSync(join(dir, "notes.log.md"), "## Current state\n");
-    const { plans, notes } = readPlans(dir, 200, dir);
+    const { plans, notes, unparsed } = readPlans(dir, 200, dir);
+    assert.deepEqual(unparsed, ["bad"]);
     assert.deepEqual(
       plans.map((plan) => [plan.slug, plan.owner, plan.holds, plan.items.map((item) => item.held)]),
       [
@@ -136,6 +168,65 @@ void test("Owner thread, plan holds and unreadable plans read as Python reads th
       "unreadable pause state in ~/bad.md; restore file access or repair its pause record",
     ]);
   });
+});
+
+const TABLE = ["| ID | Item | State | Needs owner | Threads |", "| --- | --- | --- | --- | --- |"];
+
+function planText(heading: string, rows: readonly string[], extra: readonly string[] = []): string {
+  return ["# p", "", heading, "", "- Owner thread: o", "", ...TABLE, ...rows, "", ...extra].join(
+    "\n",
+  );
+}
+
+const DEFER = "the local tick defers to the LLM tick until it is repaired";
+
+void test("a plan whose Items table the local reader cannot parse is a visible note and unparsed", () => {
+  withDir((dir) => {
+    const line = (id: string) => `| ${id} | ${id} | in progress | no | w-${id} |`;
+    writeFileSync(join(dir, "h3.md"), planText("### Current state", [line("a")]));
+    writeFileSync(
+      join(dir, "pipe.md"),
+      planText("## Current state", [line("a").slice(0, -2), line("b")]),
+    );
+    writeFileSync(
+      join(dir, "dup.md"),
+      planText("## Current state", [line("a")], ["## Current state", "", "old"]),
+    );
+    const summary = ["| ID | State |", "| --- | --- |", "| x | done |", ""];
+    writeFileSync(
+      join(dir, "summary.md"),
+      planText("## Current state", [line("a")]).replace(
+        "- Owner thread: o\n",
+        `- Owner thread: o\n\n${summary.join("\n")}`,
+      ),
+    );
+    writeFileSync(join(dir, "prose.md"), "# prose\n\nNo table here.\n");
+    const { plans, notes, unparsed } = readPlans(dir, 200, dir);
+    assert.deepEqual(unparsed, ["dup", "h3", "pipe", "summary"]);
+    assert.deepEqual(notes, [
+      `could not read the Items table in ~/dup.md (multiple Current state sections); ${DEFER}`,
+      `could not read the Items table in ~/h3.md (no Items table inside a Current state section); ${DEFER}`,
+      `could not read the Items table in ~/pipe.md (1 row wider or narrower than the header); ${DEFER}`,
+      `could not read the Items table in ~/summary.md (multiple Items tables); ${DEFER}`,
+    ]);
+    assert.deepEqual(
+      plans.map((entry) => [entry.slug, entry.items.map((item) => item.id)]),
+      [["pipe", ["b"]]],
+    );
+  });
+});
+
+void test("an unparsed plan makes the tick defer to the LLM even when sources is local only", () => {
+  const input = {
+    now: "2026-11-20T21:00:00Z",
+    day: "2026-11-20",
+    plans: [],
+    threads: [],
+    stall: { minutes: 60 },
+  };
+  const local = parseTickSources("local");
+  assert.equal(supervise(input, local)?.llmFallback, false);
+  assert.equal(supervise({ ...input, unparsed: ["h3"] }, local)?.llmFallback, true);
 });
 
 void test("snapshot rows are validated, deduplicated and noted like _conversation_snapshot", () => {

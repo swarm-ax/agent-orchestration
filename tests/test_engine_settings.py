@@ -156,6 +156,13 @@ class EngineSettings(TestCase):
             repair = "set preferences.tick.timer_minutes to an integer from 2 to 60"
             self.assertEqual((status, repair in output), (0, False) if ok else (1, True), f"{value}: {output}")
 
+    def test_outbox_max_bytes_is_a_known_positive_integer(self):
+        assets = Path.home() / "outbox.yaml"
+        for value, ok in (("1048576", True), ("100", True), ("null", True), ("0", False), ("-1", False), ('"1"', False)):
+            assets.write_text(f"preferences:\n  tick:\n    outbox_max_bytes: {value}\n", encoding="utf-8")
+            status, output = self.run_check(["check", "--assets", str(assets)], {})
+            self.assertEqual((status, "tick.outbox_max_bytes" in output), (0, False) if ok else (1, True), f"{value}: {output}")
+
     def test_missing_runtime_warns_once_and_keeps_python(self):
         for settings, env in (("engine: hybrid", {}), ("", {"AO_ENGINE": "ts"})):
             with patch.object(orch._check_module, "source_available", return_value=False):

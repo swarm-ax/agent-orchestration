@@ -1,13 +1,24 @@
 // Plan reading for the local tick: the inputs `_conversation_observations` reads in
 // skills/agent-orchestration/scripts/orch_snapshot.py, built on the plan-catalog kernels.
-// Deliberate deltas: rows of a table without an ID column are skipped (Python derives their
-// IDs), a plan whose table layout the catalog parser rejects is skipped with a note, and the
-// owner comes only from `Owner thread:`, not from a legacy `<slug>.threads.json`.
+// Fail visible: a plan the catalog parser cannot read in full (no Items table inside a Current
+// state section, a rejected layout such as a second Current state or Items table, or rows skipped
+// for their width) is a note and an `unparsed` slug, and the tick defers to the LLM; this
+// covers the layouts where the parser and Python's `_items_layout` differ. Plans are read only
+// from regular files up to 8 MiB, never through a symlink or from a FIFO or device. The owner
+// comes only from `Owner thread:`, not from a legacy `<slug>.threads.json`.
 import { Buffer } from "node:buffer";
-import { readFileSync, readdirSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+} from "node:fs";
 import { join } from "node:path";
 
-import { parseTable } from "../plan-catalog/boundary.ts";
+import { parseTable, type Table } from "../plan-catalog/boundary.ts";
 import { heldItems, pauseView } from "../plan-catalog/pauses.ts";
 import { blankIndentedHeadings } from "../plan-catalog/queries.ts";
 import type { PlanInput } from "./model.ts";
@@ -15,6 +26,8 @@ import { hold, items, owner, refState } from "./plan-fields.ts";
 import { shown } from "./text.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+class SkippedPlan extends Error {}
 
 /** `_safe_path`: `~`-relative under the home folder, else the last path segment. */
 function safePath(path: string, home: string): string {
@@ -25,11 +38,46 @@ function safePath(path: string, home: string): string {
   return path.split("/").findLast((part) => part !== "") ?? "?";
 }
 
-function readPlan(path: string, slug: string, maxChars: number): PlanInput | undefined {
-  const text = utf8.decode(readFileSync(path));
+const MAX_PLAN_BYTES = 8 * 1024 * 1024;
+const NOT_REGULAR =
+  "not a regular file; keep the plan itself in the plans dir, not a link, FIFO or device";
+
+/** Regular files only, opened without following a symlink or blocking on a FIFO or device. */
+function readRegular(path: string): { text: string } | { skip: string } {
+  if (!lstatSync(path).isFile()) return { skip: NOT_REGULAR };
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) return { skip: NOT_REGULAR };
+    if (info.size > MAX_PLAN_BYTES)
+      return { skip: `larger than ${MAX_PLAN_BYTES} bytes; split the plan` };
+    return { text: utf8.decode(readFileSync(fd)) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** The lenient Items table, and why it cannot be read in full (a plan with no table is fine). */
+function itemsTable(text: string): { table?: Table; problem?: string } {
+  let table: Table | undefined;
+  try {
+    table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"), true);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { problem: reason.replace("Invalid Items table: ", "") };
+  }
+  if (table === undefined)
+    return text.split("\n").some((line) => line.trimStart().startsWith("|"))
+      ? { problem: "no Items table inside a Current state section" }
+      : {};
+  const skipped = table.skipped ?? 0;
+  const rows = `${skipped} row${skipped === 1 ? "" : "s"} wider or narrower than the header`;
+  return skipped === 0 ? { table } : { table, problem: rows };
+}
+
+function readPlan(text: string, slug: string, maxChars: number, table: Table | undefined) {
   const view = pauseView(text);
   const keys = view.keys.includes("plan") ? ["plan"] : view.keys;
-  const table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"), true);
   const order = table === undefined ? [] : [...table.rows.keys()];
   const held = heldItems(text, table === undefined ? {} : refState(table), order);
   const rows = table === undefined ? [] : items(table, held);
@@ -43,32 +91,45 @@ function readPlan(path: string, slug: string, maxChars: number): PlanInput | und
   };
 }
 
-/** Plans in slug order; each unreadable plan becomes a note (`pause_read_note`). */
-export function readPlans(
-  dir: string,
-  maxChars: number,
-  home: string,
-): { plans: PlanInput[]; notes: string[] } {
-  const plans: PlanInput[] = [];
-  const notes: string[] = [];
+interface ReadPlans {
+  plans: PlanInput[];
+  notes: string[];
+  /** Plans the local tick could not read or parse in full: it must defer to the LLM tick. */
+  unparsed: string[];
+}
+
+const DEFER = "the local tick defers to the LLM tick until it is repaired";
+
+/**
+ * Plans in slug order. Each plan that is not a regular file, is unreadable (`pause_read_note`) or
+ * whose Items table cannot be parsed in full becomes a note and an `unparsed` slug; a plan with
+ * a partly read table still contributes the rows that were read.
+ */
+export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
+  const read: ReadPlans = { plans: [], notes: [], unparsed: [] };
   const slugs = readdirSync(dir)
     .filter((name) => name.endsWith(".md") && !name.endsWith(".log.md"))
     .map((name) => name.slice(0, -3))
     .sort();
   for (const slug of slugs) {
     const path = join(dir, `${slug}.md`);
+    const file = shown(safePath(path, home), 100);
     try {
-      const plan = readPlan(path, slug, maxChars);
-      if (plan !== undefined) plans.push(plan);
+      const opened = readRegular(path);
+      if ("skip" in opened) throw new SkippedPlan(`skipped ${file}: ${opened.skip}`);
+      const { table, problem } = itemsTable(opened.text);
+      const plan = readPlan(opened.text, slug, maxChars, table);
+      if (plan !== undefined) read.plans.push(plan);
+      if (problem !== undefined)
+        throw new SkippedPlan(`could not read the Items table in ${file} (${problem}); ${DEFER}`);
     } catch (error) {
-      const file = shown(safePath(path, home), 100);
-      const table = error instanceof Error && error.message.startsWith("Invalid Items table");
-      notes.push(
-        table
-          ? `skipped ${file}; repair its Items table for the local tick`
+      read.unparsed.push(slug);
+      read.notes.push(
+        error instanceof SkippedPlan
+          ? error.message
           : `unreadable pause state in ${file}; restore file access or repair its pause record`,
       );
     }
   }
-  return { plans, notes };
+  return read;
 }

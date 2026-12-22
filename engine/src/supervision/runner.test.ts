@@ -1,5 +1,7 @@
 // The local tick runner: Markdown plans and a snapshot file in, claim state and informational
 // envelopes out. readers.test.ts replays the recorded Python fixtures through the same readers.
+// Also: quiet ticks write nothing, claims merge by the later day, one tick at a time (lock),
+// no write through a symlink, delivery that survives a failed append, and the outbox rotation.
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -8,6 +10,8 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -47,13 +51,13 @@ interface Home {
   outbox(): unknown[];
 }
 
-function home(sources = "local"): Home {
+function home(sources = "local", extra = ""): Home {
   const root = mkdtempSync(join(tmpdir(), "orch-supervision-run-"));
   const plans = join(root, "plans");
   mkdirSync(plans);
   writeFileSync(
     join(root, "assets.yaml"),
-    `preferences:\n  tick:\n    sources: ${sources}\n    stall_minutes: 60\n`,
+    `preferences:\n  tick:\n    sources: ${sources}\n    stall_minutes: 60\n${extra}`,
   );
   const snapshotPath = join(plans, ".conversations.snapshot.json");
   return {
@@ -240,6 +244,149 @@ void test("plan holds and invalid snapshot rows are notes, not envelopes", () =>
       "skipped 1 invalid snapshot row(s); check IDs, status, outcome, and timestamps",
       "unreadable pause state in ~/plans/broken.md; restore file access or repair its pause record",
     ]);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+const STATE = ".conversations.local.json";
+const OUTBOX = ".supervision.envelopes.jsonl";
+
+function stamp(path: string): [bigint, bigint] {
+  const info = statSync(path, { bigint: true });
+  return [info.ino, info.mtimeNs];
+}
+
+void test("a quiet tick writes nothing: no rename, no new mtime, no new file", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    assert.equal(ok(runLocalTick(h.options("2026-11-20T21:00:00Z"))).envelopes.length, 1);
+    const files = readdirSync(h.plans).sort();
+    const before = [stamp(join(h.plans, STATE)), stamp(join(h.plans, OUTBOX))];
+    assert.deepEqual(ok(runLocalTick(h.options("2026-11-20T21:05:00Z"))).envelopes, []);
+    assert.deepEqual([stamp(join(h.plans, STATE)), stamp(join(h.plans, OUTBOX))], before);
+    assert.deepEqual(readdirSync(h.plans).sort(), files);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("claims merge by the later day, so a stale local day never resends Python's newer claim", () => {
+  const h = home("auto");
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    const key = JSON.stringify(["owner-a", "worker-1"]).replace(",", ", ");
+    writeFileSync(join(h.plans, STATE), JSON.stringify({ days: { [key]: "2026-11-20" } }));
+    writeFileSync(
+      join(h.plans, ".conversations.tick.json"),
+      JSON.stringify({ days: { [key]: "2026-11-21" }, alerts: [] }),
+    );
+    assert.deepEqual(ok(runLocalTick(h.options("2026-11-21T10:00:00Z"))).envelopes, []);
+    assert.deepEqual(h.outbox(), []);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("a tick that finds the lock held by a live tick exits quietly; a stale lock is reclaimed", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    const lock = join(h.plans, ".supervision.tick.lock");
+    writeFileSync(lock, `${process.pid}\n`);
+    assert.deepEqual(runLocalTick(h.options("2026-11-20T21:00:00Z")), {
+      status: "skipped",
+      notes: [],
+    });
+    assert.deepEqual(readdirSync(h.plans).sort(), [
+      ".conversations.snapshot.json",
+      ".supervision.tick.lock",
+      "sample.md",
+    ]);
+    writeFileSync(lock, "2147483646\n");
+    assert.equal(ok(runLocalTick(h.options("2026-11-20T21:00:00Z"))).envelopes.length, 1);
+    assert.equal(existsSync(lock), false);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("no write follows a symlink; an undelivered envelope is delivered once after the fix", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    const outside = join(h.root, "outside.txt");
+    writeFileSync(outside, "keep\n");
+    symlinkSync(outside, join(h.plans, OUTBOX));
+    const failed = runLocalTick(h.options("2026-11-20T21:00:00Z"));
+    assert.equal(failed.status, "error");
+    assert.equal(readFileSync(outside, "utf8"), "keep\n");
+    assert.equal(readdirSync(h.plans).filter((name) => name.endsWith(".tmp")).length, 0);
+    rmSync(join(h.plans, OUTBOX));
+    const retried = ok(runLocalTick(h.options("2026-11-20T21:05:00Z")));
+    assert.deepEqual(retried.envelopes, []);
+    assert.equal(h.outbox().length, 1, "the pending envelope is delivered");
+    ok(runLocalTick(h.options("2026-11-20T21:10:00Z")));
+    assert.equal(h.outbox().length, 1, "and never twice");
+    rmSync(join(h.plans, STATE));
+    symlinkSync(outside, join(h.plans, STATE));
+    const refused = runLocalTick(h.options("2026-11-21T09:00:00Z"));
+    assert.equal(refused.status, "error");
+    assert.equal(readFileSync(outside, "utf8"), "keep\n");
+    assert.equal(statSync(join(h.plans, STATE), { throwIfNoEntry: false }) !== undefined, true);
+    assert.equal(readdirSync(h.plans).filter((name) => name.endsWith(".tmp")).length, 0);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("a missing plans dir is a note and writes nothing", () => {
+  const h = home();
+  try {
+    const missing = join(h.root, "nope");
+    const result = runLocalTick({ ...h.options("2026-11-20T21:00:00Z"), plansDir: missing });
+    assert.deepEqual(result, {
+      status: "skipped",
+      notes: [`plans dir ${missing} does not exist; create it or pass --plans-dir`],
+    });
+    assert.equal(existsSync(missing), false);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("the outbox rotates to .1 once it reaches tick.outbox_max_bytes", () => {
+  const h = home("local", "    outbox_max_bytes: 100\n");
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    ok(runLocalTick(h.options("2026-11-20T21:00:00Z")));
+    const first = readFileSync(join(h.plans, OUTBOX), "utf8");
+    ok(runLocalTick(h.options("2026-11-21T09:00:00Z")));
+    assert.equal(readFileSync(join(h.plans, `${OUTBOX}.1`), "utf8"), first);
+    assert.equal(h.outbox().length, 1);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("a plan the reader cannot parse makes even a local-only tick record the LLM fallback", () => {
+  const h = home();
+  try {
+    writeFileSync(
+      join(h.plans, "sample.md"),
+      planMarkdown(SELF_PLAN).replace("## Current state", "### Current state"),
+    );
+    h.snapshot([finished("worker-1")]);
+    const result = ok(runLocalTick(h.options("2026-11-20T21:00:00Z")));
+    assert.deepEqual(result.envelopes, []);
+    assert.equal(h.state().fallback, "llm");
+    assert.equal(result.notes.length, 1);
   } finally {
     rmSync(h.root, { recursive: true, force: true });
   }

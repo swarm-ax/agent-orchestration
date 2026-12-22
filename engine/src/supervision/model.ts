@@ -79,6 +79,8 @@ export interface EvaluatorInput {
   stall: StallLimits;
   /** Folded state prefixes; the defaults are Python's. */
   statePrefixes?: StatePrefixes;
+  /** Slugs of plans the reader could not parse; any makes the tick defer to the LLM. */
+  unparsed?: readonly string[];
 }
 
 export interface Observation {

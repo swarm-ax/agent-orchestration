@@ -15,6 +15,8 @@ export interface TickSettings {
   zone: string;
   maxChars: number;
   statePrefixes: StatePrefixes;
+  /** `tick.outbox_max_bytes`: the outbox rotates to `.1` once it holds this many bytes. */
+  outboxBytes: number;
 }
 
 const plain = (value: YamlValue | undefined): unknown =>
@@ -58,6 +60,7 @@ export function tickSettings(assets: YamlMap): TickSettings {
     zone: typeof zone === "string" ? zone : "UTC",
     maxChars: preferenceNumber(assets, "board.thread_id_max_chars", 200),
     statePrefixes: prefixes(assets),
+    outboxBytes: preferenceNumber(assets, "tick.outbox_max_bytes", 1024 * 1024),
   };
 }
 

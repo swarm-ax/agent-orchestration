@@ -1,7 +1,10 @@
 // `node engine/src/supervision/entry.ts tick [--plans-dir DIR] [--snapshot FILE] [--assets FILE]
 // [--now ISO]`: one local tick. stdout carries one JSON envelope per line and stays empty on a
-// quiet tick; notes go to stderr. Exit 0 unless the inputs are unreadable (1) or misused (2).
-// `entry.ts timer ...` installs the per-user timer that runs it (see timer-cli.ts).
+// quiet tick; notes go to stderr. Exit codes never flap a timer: a problem with the inputs or
+// the state files is one `error: … action: …` line on stderr with exit 0; a usage error exits 2;
+// only an unexpected failure (a bug) exits 1, still as one line, never a stack trace.
+// `entry.ts timer ...` installs the per-user timer that runs it (see timer-cli.ts), under the
+// same one-line rule.
 import { homedir } from "node:os";
 
 import { runLocalTick, type TickOptions } from "./run.ts";
@@ -29,8 +32,7 @@ function parse(argv: readonly string[], env: Env): TickOptions | undefined {
   return options;
 }
 
-export function runSupervisionCli(argv: readonly string[], env: Env): number {
-  if (argv[0] === "timer") return runTimerCli(argv.slice(1), env);
+function tickCli(argv: readonly string[], env: Env): number {
   const options = parse(argv, env);
   if (options === undefined) {
     process.stderr.write(USAGE);
@@ -40,11 +42,23 @@ export function runSupervisionCli(argv: readonly string[], env: Env): number {
   if (result.status === "disabled") return 0;
   if (result.status === "error") {
     process.stderr.write(`error: 1 problem(s); action: ${result.action}\n`);
-    return 1;
+    return 0;
   }
   for (const note of result.notes) process.stderr.write(`note: ${note}\n`);
   if (result.status === "ok") {
     for (const envelope of result.envelopes) process.stdout.write(JSON.stringify(envelope) + "\n");
   }
   return 0;
+}
+
+export function runSupervisionCli(argv: readonly string[], env: Env): number {
+  try {
+    return argv[0] === "timer" ? runTimerCli(argv.slice(1), env) : tickCli(argv, env);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `error: 1 problem(s); action: report this supervision failure: ${reason}\n`,
+    );
+    return 1;
+  }
 }
