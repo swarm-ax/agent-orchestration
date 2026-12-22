@@ -17,27 +17,9 @@ import { Buffer } from "node:buffer";
 
 import { shellQuote, shown } from "./text.ts";
 
-/** Digest kinds in severity order: S1's alerts plus four digest-only kinds. */
-export const DIGEST_KINDS = [
-  "unparsed",
-  "failed",
-  "quota",
-  "interrupted",
-  "cancelled",
-  "stalled",
-  "finished-unreported",
-  "not open",
-  "no-thread",
-  "self-assigned",
-  "owner-missing",
-  "snapshot-stale",
-  "repo-unavailable",
-] as const;
-
-export type DigestKind = (typeof DIGEST_KINDS)[number];
-
-const ACTIONS: Readonly<Record<DigestKind, string>> = {
-  unparsed: "fix the plan's Items table so the local tick can read it",
+/** One fixed action per digest kind, in severity order: S1's alerts plus four digest-only kinds. */
+const ACTIONS = {
+  unparsed: "repair the plan as its stderr note says, so the local tick can read it",
   failed: "inspect the failed thread, then retry or reassign the item",
   quota: "wait for the provider reset or move the item to another provider",
   interrupted: "resume the interrupted thread or reassign the item",
@@ -50,7 +32,10 @@ const ACTIONS: Readonly<Record<DigestKind, string>> = {
   "owner-missing": "set Owner thread: in the plan",
   "snapshot-stale": "refresh the conversation snapshot",
   "repo-unavailable": "restore the plans dir or remove it from fleet.supervisor_plans_dirs",
-};
+} as const;
+
+type DigestKind = keyof typeof ACTIONS;
+export const DIGEST_KINDS = Object.keys(ACTIONS) as DigestKind[];
 const ACCESS: Readonly<Partial<Record<DigestKind, string>>> = {
   unparsed: "restore read access to the plan file and keep it a regular file",
   "snapshot-stale": "provide readable conversation snapshot JSON",
@@ -102,7 +87,7 @@ export interface DigestInput {
   after?: number;
 }
 
-export interface Digest {
+interface Digest {
   text: string;
   tokens: number;
   shown: DigestRow[];
