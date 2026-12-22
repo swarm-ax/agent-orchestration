@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 /** A checkout with the build script and a `scriptc` that only logs its `--define` arguments. */
@@ -28,10 +28,8 @@ function checkout(t: TestContext, version: string) {
   for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"])
     writeFileSync(join(engine, name), "{}");
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
-  copyFileSync(
-    new URL("./native-build.ts", import.meta.url),
-    join(engine, "tooling", "native-build.ts"),
-  );
+  for (const file of ["native-build.ts", "scratch-root.ts"])
+    copyFileSync(new URL(`./${file}`, import.meta.url), join(engine, "tooling", file));
   writeFileSync(join(skill, "SKILL.md"), `---\nname: x\nmetadata:\n${version}\n---\n`);
   const bin = join(root, "bin");
   mkdirSync(bin);
@@ -43,11 +41,66 @@ for arg; do case $arg in --define=*) echo "$arg" >>'${log}' ;; esac; done
 printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"%s","success":true,"diagnostics":[]}' "$1"
 `,
   );
-  chmodSync(join(bin, "scriptc"), 0o755);
+  const compiler = join(bin, "scriptc");
+  chmodSync(compiler, 0o755);
   const env = { PATH: `${bin}:/usr/bin:/bin`, HOME: root, TMPDIR: root };
   const args = ["tooling/native-build.ts", "native", join(root, "out")];
-  const build = () => spawnSync(process.execPath, args, { cwd: engine, encoding: "utf8", env });
-  return { outer, root, build, defines: () => (existsSync(log) ? readFileSync(log, "utf8") : "") };
+  const run = (argv: string[], override?: NodeJS.ProcessEnv) =>
+    spawnSync(process.execPath, argv, {
+      cwd: engine,
+      encoding: "utf8",
+      env: { ...env, ...override },
+    });
+  return {
+    outer,
+    root,
+    compiler,
+    build: () => run(args),
+    check: (override: NodeJS.ProcessEnv) => run(args.slice(0, 1), override),
+    defines: () => (existsSync(log) ? readFileSync(log, "utf8") : ""),
+  };
+}
+
+for (const [key, status] of [
+  ["TMPDIR", 0],
+  ["AO_TEST_TMPDIR", 1],
+] as const) {
+  await test(`native compiler uses ${key} and cleans scratch after exit ${status}`, (t) => {
+    const box = checkout(t, '  version: "1.2.3"');
+    const selected = join(box.outer, "selected tmp");
+    const other = join(box.outer, "other tmp");
+    for (const root of [selected, other]) mkdirSync(root);
+    const resultFile = join(box.root, "scratch");
+    writeFileSync(
+      box.compiler,
+      `#!/bin/sh
+set -eu
+printf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" "$SCRIPTC_STATE_DIR" "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR" > ../scratch
+touch "\${TMPDIR:-$TMP}/fixture"
+printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
+exit ${status}
+`,
+    );
+    const result = box.check({
+      TMPDIR: "",
+      TMP: other,
+      TEMP: other,
+      AO_TEST_TMPDIR: other,
+      [key]: selected,
+    });
+    assert.equal(result.status, status, result.stderr);
+    if (status === 1) assert.match(result.stderr, /scriptc coverage failed/u);
+    const [scratch = "", tmp, temp, ...paths] = readFileSync(resultFile, "utf8").trim().split("\n");
+    assert.equal(dirname(scratch), selected);
+    assert.equal(tmp, scratch);
+    assert.equal(temp, scratch);
+    assert.deepEqual(
+      paths,
+      ["state", "cache", "zig", "zig-global"].map((name) => join(scratch, name)),
+    );
+    assert.equal(existsSync(scratch), false);
+    assert.equal(existsSync(join(other, "fixture")), false);
+  });
 }
 
 await test("a source tree outside git is stamped with the input digest", (t) => {

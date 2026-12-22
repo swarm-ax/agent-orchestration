@@ -120,6 +120,19 @@ except SystemExit:
                     self.assertEqual(os.environ["TMPDIR"], root)
             self.assertEqual(list(Path(root).iterdir()), [blocked])
 
+    def test_explicit_tmpdir_supersedes_cached_root_and_restores_it_after_failure(self):
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as cached:
+            with patch.dict(os.environ, TMPDIR=root, AO_TEST_TMPDIR=cached), patch.object(tempfile, "tempdir", cached):
+                with self.assertRaisesRegex(RuntimeError, "fixture failed"):
+                    with test_scratch.test_scratch(), tempfile.TemporaryDirectory() as fixture:
+                        self.assertEqual(Path(fixture).parent, Path(root))
+                        (Path(fixture) / "file").touch()
+                        raise RuntimeError("fixture failed")
+                self.assertEqual(tempfile.gettempdir(), cached)
+                self.assertEqual(os.environ["TMPDIR"], root)
+            self.assertEqual(list(Path(root).iterdir()), [])
+            self.assertEqual(list(Path(cached).iterdir()), [])
+
     def test_checkout_template_has_independent_files_and_refs(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

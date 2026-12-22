@@ -1,17 +1,11 @@
-import {
-  accessSync,
-  constants,
-  globSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statfsSync,
-} from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { finished } from "node:stream/promises";
 import { run } from "node:test";
 import { spec } from "node:test/reporters";
+
+import { scratchRoot } from "./scratch-root.ts";
 
 function readText(path: string): string {
   try {
@@ -50,29 +44,6 @@ function testConcurrency(override: string | undefined): number {
   return count;
 }
 
-function temporaryRoot(): string {
-  const override = process.env.AO_TEST_TMPDIR;
-  if (override !== undefined && override !== "") return resolve(override);
-  if (process.platform === "linux") {
-    try {
-      accessSync("/dev/shm", constants.W_OK | constants.X_OK);
-      const { bavail, bsize } = statfsSync("/dev/shm");
-      const mount = readText("/proc/self/mounts")
-        .split("\n")
-        .find((line) => line.split(" ")[1] === "/dev/shm");
-      if (
-        bavail * bsize >= 2 ** 30 &&
-        mount?.split(" ")[3]?.split(",").includes("noexec") === false
-      ) {
-        return "/dev/shm";
-      }
-    } catch {
-      return tmpdir();
-    }
-  }
-  return tmpdir();
-}
-
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 const processTests = files.filter((file) => file.endsWith(".process.test.ts"));
 const exclusiveTests: string[] = processTests.filter(
@@ -89,7 +60,7 @@ const groups: [string, string[], number][] = [
   ["process", parallelProcessTests, processConcurrency],
   ["exclusive process", exclusiveTests, 1],
 ];
-const scratch = mkdtempSync(join(temporaryRoot(), "ao-engine-"));
+const scratch = mkdtempSync(join(scratchRoot(), "ao-engine-"));
 const env = {
   ...process.env,
   TMPDIR: scratch,
