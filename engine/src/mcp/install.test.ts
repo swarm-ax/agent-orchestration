@@ -282,3 +282,24 @@ await test("a dry run without a daemon does not create the runtime directory", (
   assert.equal(result.status, "refused");
   assert.equal(existsSync(join(xdg, "ao")), false);
 });
+
+await test("the printed entry never shows neighbouring servers, and CRLF or multi-line TOML is refused", (t) => {
+  const box = sandbox(t);
+  const secret = "other-server-bearer";
+  const doc = {
+    mcpServers: { other: { type: "http", headers: { Authorization: `Bearer ${secret}` } } },
+  };
+  writeFileSync(box.claude, JSON.stringify(doc));
+  const shown = box.run("claude", { dryRun: true });
+  assert.equal(shown.status, "changed");
+  assert.equal(shown.diff.includes(secret), false, shown.diff);
+  assert.ok(shown.diff.includes(url));
+  mkdirSync(join(box.home, ".codex"));
+  const crlf = '[mcp_servers.agent-orchestration]\r\nurl = "http://127.0.0.1:1/mcp"\r\n';
+  writeFileSync(box.codex, crlf);
+  assert.equal(box.run("codex").status, "refused");
+  const multi = '[mcp_servers.agent-orchestration]\nurl = """\nhttp://127.0.0.1:1/mcp"""\n';
+  writeFileSync(box.codex, multi);
+  assert.equal(box.run("codex").status, "refused");
+  assert.equal(readFileSync(box.codex, "utf8"), multi);
+});

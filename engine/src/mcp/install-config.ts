@@ -9,7 +9,9 @@ import { record } from "../contracts.ts";
 
 const MARKER = "ao-mcp-install";
 
-type Edit = { ok: true; next: string; changed: boolean } | { ok: false; reason: string };
+type Edit =
+  | { ok: true; next: string; changed: boolean; shown: string[] }
+  | { ok: false; reason: string };
 
 const otherName = "pass --name <other> or remove it";
 
@@ -28,11 +30,12 @@ function editJson(text: string, name: string, entry: Record<string, string>): Ed
     return { ok: false, reason: `\`mcpServers.${name}\` is not an HTTP entry; ${otherName}` };
   const merged = { ...(record(existing) ? existing : {}), ...entry };
   if (JSON.stringify(existing) === JSON.stringify(merged))
-    return { ok: true, next: text, changed: false };
+    return { ok: true, next: text, changed: false, shown: [] };
   servers[name] = merged;
   doc.mcpServers = servers;
   const indent = text.includes('\n\t"') ? "\t" : 2;
-  return { ok: true, next: JSON.stringify(doc, null, indent) + "\n", changed: true };
+  const shown = JSON.stringify({ [name]: entry }, null, 2).split("\n");
+  return { ok: true, next: JSON.stringify(doc, null, indent) + "\n", changed: true, shown };
 }
 
 function unquote(part: string): string {
@@ -80,6 +83,8 @@ function findBlock(lines: readonly string[], own: string): Block {
     if (inlineConflict(table, line, own)) return `inline \`${own}\` definition; edit it by hand`;
     if (table === own && unquote(line.slice(0, Math.max(line.indexOf("="), 0))) === "command")
       return `\`[${own}]\` is a stdio entry; ${otherName}`;
+    if (table === own && (line.includes('"""') || line.includes("'''")))
+      return `\`[${own}]\` holds a multi-line string; edit it by hand`;
   }
   while (start !== -1 && end > start + 1 && (lines[end - 1] ?? "").trim() === "") end -= 1;
   return { start, end };
@@ -93,12 +98,13 @@ function editToml(text: string, name: string, url: string, envVar: string): Edit
     `url = ${JSON.stringify(url)}`,
     `bearer_token_env_var = ${JSON.stringify(envVar)}`,
   ];
+  if (text.includes("\r")) return { ok: false, reason: "the TOML file has CRLF line endings" };
   const lines = text.split("\n");
   const found = findBlock(lines, own);
   if (typeof found === "string") return { ok: false, reason: found };
   if (found.start === -1) {
     const gap = text === "" ? "" : text.endsWith("\n") ? "\n" : "\n\n";
-    return { ok: true, next: text + gap + block.join("\n") + "\n", changed: true };
+    return { ok: true, next: text + gap + block.join("\n") + "\n", changed: true, shown: block };
   }
   const current = lines.slice(found.start, found.end);
   const ours = new Map<string, string>([
@@ -109,9 +115,10 @@ function editToml(text: string, name: string, url: string, envVar: string): Edit
   const keyOf = (line: string): string => unquote(line.slice(0, Math.max(line.indexOf("="), 0)));
   const rest = kept.filter((line) => !ours.has(keyOf(line)));
   const merged = [block[0] ?? "", block[1] ?? "", ...ours.values(), ...rest];
-  if (current.join("\n") === merged.join("\n")) return { ok: true, next: text, changed: false };
+  if (current.join("\n") === merged.join("\n"))
+    return { ok: true, next: text, changed: false, shown: [] };
   lines.splice(found.start, found.end - found.start, ...merged);
-  return { ok: true, next: lines.join("\n"), changed: true };
+  return { ok: true, next: lines.join("\n"), changed: true, shown: block };
 }
 
 const TOKEN_ENV = "AO_MCP_BEARER";

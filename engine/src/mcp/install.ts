@@ -14,7 +14,6 @@ import process from "node:process";
 import { record } from "../contracts.ts";
 import { runtimePath } from "../daemon-client.ts";
 import { socketPath } from "../daemon-path.ts";
-import { unifiedDiff } from "../lifecycle-install-diff.ts";
 import { harnesses, hasControl, helperFor, type Harness } from "./install-config.ts";
 import { gitProbe, gitRefusal, realTarget, type GitProbe } from "./install-git.ts";
 
@@ -93,22 +92,6 @@ function resolveUrl(options: InstallOptions): string {
   return url;
 }
 
-// A diff shows neighbouring lines, so a literal bearer already in the file is masked.
-function redact(diff: string): string {
-  return diff
-    .split("\n")
-    .map((line) => {
-      const lower = line.toLowerCase();
-      if (lower.includes("bearer_token ="))
-        return line.slice(0, line.indexOf("=") + 1) + " <redacted>";
-      const at = lower.indexOf("bearer ");
-      if (at === -1) return line;
-      const end = line.indexOf('"', at);
-      return line.slice(0, at + 7) + "<redacted>" + (end === -1 ? "" : line.slice(end));
-    })
-    .join("\n");
-}
-
 function writeConfig(path: string, next: string): void {
   const real = realTarget(path) ?? path;
   const stat = statSync(real, { throwIfNoEntry: false });
@@ -138,7 +121,7 @@ function plan(options: InstallOptions, harness: Harness, path: string) {
   const edit = harness.edit(before, name, resolveUrl(options), helper);
   if (!edit.ok)
     throw new Error(`${edit.reason}; action: fix ${path} by hand or pass --name <other>`);
-  return { before, edit, next: harness.next?.(helper) ?? null };
+  return { edit, next: harness.next?.(helper) ?? null };
 }
 
 export function installMcp(options: InstallOptions): InstallResult {
@@ -147,9 +130,11 @@ export function installMcp(options: InstallOptions): InstallResult {
   try {
     if (harness === undefined)
       throw new Error(`unknown harness; pass --harness ${Object.keys(harnesses).join("|")}`);
-    const { before, edit, next } = plan(options, harness, path);
+    const { edit, next } = plan(options, harness, path);
     if (!edit.changed) return { status: "unchanged", path, diff: "", reason: null, next };
-    const diff = redact(unifiedDiff(path, before === "" ? null : before, edit.next));
+    // Only our own entry is shown: a diff would print neighbouring lines, and those can hold
+    // another server's bearer.
+    const diff = `--- ${path}\n${edit.shown.map((line) => `+ ${line}`).join("\n")}\n`;
     if (options.dryRun !== true) writeConfig(path, edit.next);
     return { status: "changed", path, diff, reason: null, next };
   } catch (error) {
