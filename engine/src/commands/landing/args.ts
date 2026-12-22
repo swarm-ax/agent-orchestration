@@ -1,0 +1,126 @@
+// Flag combinations land-check refuses before it reads the checkout (cases L0.1, L1.1-L1.4).
+import { createHash } from "node:crypto";
+
+import { isMap } from "../review/projection.ts";
+import { isCommitSha } from "../review/refs.ts";
+import { Defer } from "../review/report-text.ts";
+import { given, landCheckCommand, named, oneCall, optStr } from "./command.ts";
+import type { LandArgs } from "./command.ts";
+import type { Json } from "./ports.ts";
+import { HOLD, hold, stop } from "./stop.ts";
+import type { LandingStop } from "./stop.ts";
+
+const SHORT: Readonly<Record<string, string>> = {
+  '"': '\\"',
+  "\\": "\\\\",
+  "\b": "\\b",
+  "\f": "\\f",
+  "\n": "\\n",
+  "\r": "\\r",
+  "\t": "\\t",
+};
+
+/** A `json.dumps` string with ASCII escapes. */
+function dumpString(value: string): string {
+  let out = '"';
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (SHORT[char] !== undefined) out += SHORT[char];
+    else if (code >= 0x20 && code < 0x7f) out += char;
+    else
+      for (let at = 0; at < char.length; at++)
+        out += "\\u" + char.charCodeAt(at).toString(16).padStart(4, "0");
+  }
+  return out + '"';
+}
+
+/** `json.dumps(value, sort_keys=True, separators=(",", ":"))` with ASCII escapes. */
+function dumps(value: unknown): string {
+  if (typeof value === "string") return dumpString(value);
+  if (typeof value === "number" && !Number.isSafeInteger(value)) throw new Defer("float JSON");
+  if (Array.isArray(value)) return `[${value.map((entry: unknown) => dumps(entry)).join(",")}]`;
+  if (!isMap(value)) return JSON.stringify(value);
+  const keys = Object.keys(value).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+  if (keys.some((key) => Array.from(key).length !== key.length)) throw new Defer("astral JSON key");
+  return `{${keys.map((key) => `${dumpString(key)}:${dumps(value[key] ?? null)}`).join(",")}}`;
+}
+
+/** `_landing_fingerprint`. */
+export const fingerprint = (value: Json): string =>
+  createHash("sha256").update(dumps(value)).digest("hex");
+
+/** The `_Gate` id and item `_landing_inputs` opens for this invocation. */
+export const gateKey = (a: LandArgs): { readonly id: string; readonly ref: unknown } => ({
+  id: named(a, "operation") ? `land-check-${String(a["operation"])}` : "land-check",
+  ref: named(a, "target") ? a["target"] : a["ref"],
+});
+
+/** `a._admission_path` for one-call landing: next to the real ledger path, keyed by the target. */
+export const admissionPath = (a: LandArgs, ledgerRealpath: string): string =>
+  `${ledgerRealpath}.landing-${fingerprint(optStr(a, "target") ?? null)}.json`;
+
+/** L0.1: `--queue-confirmation` only resumes an executable-adapter merge receipt at a full head. */
+export function queueConfirmationStop(a: LandArgs): LandingStop | undefined {
+  if (!named(a, "queue_confirmation")) return undefined;
+  const adapter = a["adapter"] ?? null;
+  const valid =
+    given(a, "receipt") &&
+    a["operation"] === "merge" &&
+    adapter !== null &&
+    adapter !== "github" &&
+    !given(a, "status") &&
+    !given(a, "plan") &&
+    isCommitSha(optStr(a, "head") ?? "");
+  return valid
+    ? undefined
+    : stop(
+        HOLD +
+          "use --queue-confirmation with --adapter EXECUTABLE --receipt FILE --operation merge --head FULL_SHA as printed by queue recovery",
+      );
+}
+
+/** `receipt_preflight`: the separate preflight a one-call landing asks for. */
+export function receiptPreflight(
+  a: LandArgs,
+  ledgerRealpath: string,
+  options: readonly string[],
+): string {
+  const target = optStr(a, "target") ?? "";
+  if (!target)
+    return landCheckCommand(a, ["--plan"], ["operation", "adapter", "forge_state", "merge_method"]);
+  const receipt = admissionPath(a, ledgerRealpath).slice(0, -".json".length) + ".receipt.json";
+  return landCheckCommand(
+    a,
+    [...options, "--ref", target, "--write-receipt", receipt],
+    ["operation", "ref", "head", "base"],
+  );
+}
+
+/** L1.1-L1.4, in `_landing_inputs` order. */
+export function preflightArgumentsStop(
+  a: LandArgs,
+  ledgerRealpath: string,
+  repoIsDirectory: boolean,
+): LandingStop | undefined {
+  const clear = optStr(a, "clear_followup");
+  if (optStr(a, "entry") !== undefined && clear === undefined)
+    return hold("followup-arguments", HOLD + "use --entry with --clear-followup");
+  if (oneCall(a) && clear !== undefined) {
+    const entry = optStr(a, "entry") ?? "";
+    const options = ["--clear-followup", clear, ...(entry ? ["--entry", entry] : [])];
+    const recovery =
+      given(a, "adapter") || given(a, "forge_state")
+        ? receiptPreflight(a, ledgerRealpath, options)
+        : landCheckCommand(a, options, ["operation", "target"]);
+    const held = hold("followup-arguments", HOLD + "clear the follow-up in a separate preflight");
+    return { ...held, recovery };
+  }
+  if (clear !== undefined && named(a, "operation"))
+    return hold(
+      "followup-arguments",
+      HOLD + "clear a stale follow-up during preflight before consuming a receipt",
+    );
+  if (!repoIsDirectory)
+    return hold("checkout-unreadable", HOLD + "pass a readable checkout with --repo-dir");
+  return undefined;
+}
