@@ -79,7 +79,11 @@ function visibleLines(text: string): string[] {
   });
 }
 
-function scanRepoValues(scan: readonly string[]): string[] {
+/** Python `_plan_fields(lines, aliases)` for one field: its inline value or its list entries. */
+export function scanFieldValues(
+  scan: readonly string[],
+  aliases: ReadonlySet<string> = repoAliases,
+): string[] {
   const values: string[] = [];
   let inRepo = false;
   let indent = -1;
@@ -87,14 +91,14 @@ function scanRepoValues(scan: readonly string[]): string[] {
   for (const line of scan) {
     const h = headingRe.exec(line);
     if (h?.[2] !== undefined) {
-      inRepo = repoAliases.has(h[2].toLowerCase());
+      inRepo = aliases.has(h[2].toLowerCase());
       indent = -1;
       listIndent = undefined;
       continue;
     }
     const depth = line.length - line.trimStart().length;
     const f = fieldRe.exec(line);
-    if (f?.[1] !== undefined && repoAliases.has(f[1].toLowerCase())) {
+    if (f?.[1] !== undefined && aliases.has(f[1].toLowerCase())) {
       inRepo = true;
       indent = depth;
       listIndent = undefined;
@@ -131,7 +135,7 @@ export function extractPlanRepo(text: string): string | undefined {
   const vis = visibleLines(text);
   const start = vis.findIndex((line) => currentRe.test(line));
   const next = start === -1 ? -1 : vis.findIndex((line, i) => i > start && sectionRe.test(line));
-  const rawLast = scanRepoValues(
+  const rawLast = scanFieldValues(
     start === -1 ? vis : vis.slice(0, next === -1 ? vis.length : next),
   ).at(-1);
   if (rawLast === undefined) return undefined;

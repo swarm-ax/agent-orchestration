@@ -22,6 +22,9 @@ const forgeRef = pythonRegex(
     String.raw`(?P<first>[0-9]+)(?:\s*[-–—]\s*#?(?P<last>[0-9]+))?`,
   "iu",
 );
+// forgeRef capture positions (url, repo, first, last); native builds cannot lower `.groups`.
+const REPO = 2;
+const LAST = 4;
 const markdownLink = pythonRegex(
   String.raw`\[[^\]\n]*\]\((https://github\.com/${repo}/(?:issues|pull)/[0-9]+[^\s()]*)\)`,
   "iu",
@@ -131,7 +134,7 @@ function shorthand(text: string): string {
 }
 
 function canonical(hit: Hit, fallback: string | undefined): string {
-  const { url, repo: name, first } = hit.m.groups ?? {};
+  const [, url, name, first] = hit.m;
   return `${(url ?? name ?? fallback ?? "").toLowerCase()}#${first ?? ""}`;
 }
 
@@ -141,7 +144,7 @@ function pauseRepo(plain: string[], text: string): string | undefined {
   const content = plain.filter((line) => !line.startsWith(marker)).join("\n");
   const repos = new Set(scan(githubUrl, content).map((hit) => (hit.m[1] ?? "").toLowerCase()));
   for (const { m } of forgeMatches(shorthand(content)).hits) {
-    if (m.groups?.repo !== undefined) repos.add(m.groups.repo.toLowerCase());
+    if (m[REPO] !== undefined) repos.add(m[REPO].toLowerCase());
   }
   return repos.size === 1 ? [...repos][0] : undefined;
 }
@@ -156,7 +159,7 @@ function refKey(value: string, inferred: string | undefined): string {
   const short = shorthand(text);
   const [hit, ...more] = forgeMatches(short).hits;
   const whole = hit?.start === 0 && hit.end === short.length;
-  return hit !== undefined && more.length === 0 && hit.m.groups?.last === undefined && whole
+  return hit !== undefined && more.length === 0 && hit.m[LAST] === undefined && whole
     ? canonical(hit, inferred)
     : text;
 }
@@ -168,9 +171,21 @@ function labels(id: string, cell: string, inferred: string | undefined): Set<str
     if (label !== "" && !bareNumber.test(label)) found.add(refKey(label, inferred));
   }
   for (const hit of forgeMatches(shorthand(raw)).hits) {
-    if (hit.m.groups?.last === undefined) found.add(canonical(hit, inferred));
+    if (hit.m[LAST] === undefined) found.add(canonical(hit, inferred));
   }
   return found;
+}
+
+/** The unfenced lines, Current state span and pause record keys of `read_pause_plan`; throws on a bad record. */
+export function pauseView(text: string): {
+  plain: string[];
+  span: [number, number] | undefined;
+  keys: string[];
+} {
+  const plain = unfenced(text.split(newline));
+  const span = currentSpan(plain);
+  const keys = span === undefined ? [] : Object.keys(readRecords(plain, span));
+  return { plain, span, keys };
 }
 
 /**
