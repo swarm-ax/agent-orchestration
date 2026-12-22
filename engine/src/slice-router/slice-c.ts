@@ -7,16 +7,17 @@
  * Exactly one handler runs per call and its result is returned as it is: a `handled` result with
  * exit code 1 after a write is final, never retried or turned into a `defer`. The handlers already
  * chain their own read-first and mutating halves (`commands/plans` and `commands/ledger` call
- * `commands-plans` and `commands-ledger` first), so nothing is chained here. What each command
+ * `commands-plans` and `commands-ledger` first, `commands/retro` runs `commands-retro` and then
+ * decides `retro-check --upstream`), so nothing is chained here. What each command
  * decides, per subcommand and flag, is the "Slice C coverage" table in README.md.
  */
 import { readFileSync } from "node:fs";
 
 import { runDecide, runItem, runPlanCheck } from "../commands-plans/entry.ts";
-import { runRetroCommand } from "../commands-retro/entry.ts";
 import { runBoard, runSnapshot, runTick } from "../commands/board/entry.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { runPlansPause, runPlansReopen, runPlansResume } from "../commands/plans/entry.ts";
+import { runRetroUpstream } from "../commands/retro/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { routeCommand, type Env } from "./router.ts";
 import { resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-a.ts";
@@ -94,7 +95,7 @@ const ledger =
 const retro =
   (command: string): Handler =>
   (argv, scope) =>
-    runRetroCommand(command, argv, scope);
+    runRetroUpstream(command, argv, scope);
 
 const HANDLERS: Record<SliceCCommand, Handler> = {
   plan: runPlansReopen,
