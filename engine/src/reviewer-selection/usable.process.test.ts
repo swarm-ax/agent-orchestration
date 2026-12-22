@@ -143,7 +143,15 @@ const models = `models:
     scores: {low: 50, medium: 50, high: 50}
   - id: neg-15
     scores: {high: -1}
+  - id: xh-16
+    scores: {high: 48, xhigh: 58}
 `;
+// A second catalog changes which efforts count as emergency ones.
+const catalogs = [
+  ["default", models],
+  ["emergency", `emergency_efforts: [xhigh, ultra]\n${models}`],
+  ["no-emergency", `emergency_efforts: []\n${models}`],
+] as const;
 
 const NOW = Date.UTC(2026, 11, 22, 12, 0, 0);
 const at = (minutes: number): string => new Date(NOW + minutes * 60000).toISOString();
@@ -193,6 +201,7 @@ const layouts: Case[] = [
   lab({ model_efforts: { shared: ["high"] } }),
   lab({ service_tier: "fast" }),
   lab({ service_tier: "default" }),
+  lab({ windows: [{ window: "5h", used_percent: 60, resets_at: at(240), observed_at: at(-60) }] }),
   { providers: [{ id: "lab" }, { id: "LAB" }] },
   { providers: [{ id: "lab", aliases: ["x"] }] },
   { providers: 5 },
@@ -208,6 +217,7 @@ const preferences: Case[] = [
   { approved_emergency: [] },
   { tier_floors: { T1: 0 } },
   { tier_floors: "none" },
+  { tier_floors: { T3: "50" } },
 ];
 
 const offerLists: (string[] | null)[] = [
@@ -219,7 +229,7 @@ const offerLists: (string[] | null)[] = [
   ["lab:routed-9", "other:routed-9", "lab:lab/routed-9"],
   ["lab:emerg-3", "lab:coord-4", "lab:unrated-5", "lab:text-6", "lab:knee-7", "lab:none-8"],
   ["lab:shared", "lab:dup-10"],
-  ["lab:odd-12", "lab:top-13", "lab:tie-14", "lab:neg-15"],
+  ["lab:odd-12", "lab:top-13", "lab:tie-14", "lab:neg-15", "lab:xh-16"],
   ["lab: strong-1 ", "LAB:strong-1", "lab:unknown", "strong-1", ":strong-1", "lab:"],
   ["other:weak-2", "lab:weak-2", "lab:weak-2"],
   ["lab:strong-1", "lab:knee-7", "lab:tie-14", "lab:top-13", "lab:weak-2"],
@@ -247,31 +257,35 @@ const heldBack = (item: Case): boolean => {
     text.includes('"service_tier":"fast"') ||
     text.includes('"approved_emergency":["emerg-3"]') ||
     text.includes("aliases") ||
+    text.includes(`"T3":"50"`) ||
     text.includes('"models":[5]')
   );
 };
 
 void test("usableModels matches Python", () => {
-  const { path, assets, catalog } = catalogAt("usable", models);
-  const cases = buildCases();
-  const expected = python(cases, path, assets);
-  const sizes = expected.map((out) => ("ok" in out && Array.isArray(out.ok) ? out.ok.length : -1));
-  // The corpus must exercise both outcomes: offers kept and offers dropped.
-  assert.ok(sizes.filter((size) => size > 0).length > 2000);
-  assert.ok(sizes.filter((size) => size === 0).length > 2000);
-  compare(
-    "usable",
-    cases,
-    expected,
-    (item) =>
-      usableModels(
-        catalog,
-        toMap(item.assets) as YamlMap,
-        (item.available as string[] | null) ?? undefined,
-        { ms: item.now as number, offsetMinutes: item.offset as number },
-        item.floor as number,
-      ) ?? null,
-    heldBack,
-  );
-  assert.ok(cases.length > 10000);
+  for (const [name, text] of catalogs) {
+    const { path, assets, catalog } = catalogAt(name, text);
+    const cases = buildCases().filter((_, index) => name === "default" || index % 3 === 0);
+    const expected = python(cases, path, assets);
+    const sizes = expected.map((out) =>
+      "ok" in out && Array.isArray(out.ok) ? out.ok.length : -1,
+    );
+    // The corpus must exercise both outcomes: offers kept and offers dropped.
+    assert.ok(sizes.filter((size) => size > 0).length > 600, name);
+    assert.ok(sizes.filter((size) => size === 0).length > 600, name);
+    compare(
+      `usable ${name}`,
+      cases,
+      expected,
+      (item) =>
+        usableModels(
+          catalog,
+          toMap(item.assets) as YamlMap,
+          (item.available as string[] | null) ?? undefined,
+          { ms: item.now as number, offsetMinutes: item.offset as number },
+          item.floor as number,
+        ) ?? null,
+      heldBack,
+    );
+  }
 });

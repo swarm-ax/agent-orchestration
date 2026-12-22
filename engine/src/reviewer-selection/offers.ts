@@ -91,7 +91,9 @@ export function usableModels(
 ): readonly CatalogModel[] | undefined {
   checkView(assets);
   if (available === undefined) return undefined;
-  tierFloors(assets);
+  // Python compares the T3 floor with the clock of an over-pace pool, which fails for a non-number.
+  if (typeof tierFloors(assets).get("T3") !== "number")
+    throw new Defer("reviewer selection: the T3 tier floor is not a number");
   const approvals = preference(assets, "approved_emergency");
   if (Array.isArray(approvals) && approvals.length > 0)
     throw new Defer("reviewer selection: emergency approvals need the approval records");
