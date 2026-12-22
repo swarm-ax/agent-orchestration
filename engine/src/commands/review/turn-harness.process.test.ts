@@ -3,6 +3,7 @@
 // the same turn, rebase values and peer slots).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -93,6 +94,14 @@ function mirrored(error: unknown): string | undefined {
   return undefined;
 }
 
+/** A native error's class and the first line of its own message, with local roots elided. */
+function nativeText(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  const message: unknown = Reflect.getOwnPropertyDescriptor(error, "message")?.value;
+  const line = typeof message === "string" ? (message.split("\n", 1)[0] ?? "") : typeof message;
+  return `${error.constructor.name}: ${line.replaceAll(root, "<root>").replaceAll(tmpdir(), "<tmp>")}`;
+}
+
 /** The port's answer: its value, the Python class it raises, a defer, or a native error. */
 function answer(run: () => unknown): readonly unknown[] {
   try {
@@ -101,15 +110,15 @@ function answer(run: () => unknown): readonly unknown[] {
     const raised = mirrored(error);
     if (raised !== undefined) return ["crash", raised];
     if (error instanceof Defer) return ["defer"];
-    return ["native", error instanceof Error ? `${error.name}: ${error.message}` : typeof error];
+    return ["native", nativeText(error)];
   }
 }
 
 /**
  * Compares the port with the oracle op by op. A crash must raise the class Python raises (a Defer
- * carries it as its cause); a defer matches where the oracle's arguments are inexact, and otherwise
- * only where the oracle returns, counted; a native error never matches. Checks that the oracle's
- * answers reach every listed message family.
+ * carries it as its cause), whatever the arguments; a defer matches only where the oracle returns,
+ * counted unless the oracle's arguments are inexact; a native error never matches. Checks that the
+ * oracle's answers reach every listed message family.
  */
 export function compare(
   ops: readonly Op[],
@@ -123,9 +132,8 @@ export function compare(
     const actual = answer(() => local[op[0]]?.(...op.slice(1)));
     const want = expected[index] as readonly unknown[];
     const crash = want[0] === "crash";
-    if (actual[0] === "defer" && want.at(-1) === "inexact") continue;
     if (actual[0] === "defer" && !crash) {
-      deferred++;
+      if (want.at(-1) !== "inexact") deferred++;
       continue;
     }
     const wanted = crash ? ["crash", FAMILY[want[1] as string] ?? want[1]] : want.slice(0, 2);

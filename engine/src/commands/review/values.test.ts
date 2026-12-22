@@ -13,6 +13,7 @@ import {
 } from "./entry.ts";
 import type { PatchHooks, Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
+import { asPython } from "./values.ts";
 
 const [A, B] = ["a".repeat(40), "b".repeat(40)];
 const reviewed: Row = {
@@ -161,4 +162,15 @@ void test("on inexact numbers a rule raises Python's class, and anything else de
   assert.throws(() => annotateRound(clean, [], policy, true, failing), TypeError);
   assert.equal(recordPatch({ ...clean, ref: "main" }, [], true, {}, counted).kind, "patched");
   assert.deepEqual(calls, ["hygiene", "patchId", "observe"]);
+});
+
+void test("on inexact numbers a native error defers, where exact numbers let it through", () => {
+  const broken = asPython((row: unknown) => {
+    throw new TypeError(`port bug on ${JSON.stringify(row)}`);
+  }, 1);
+  assert.throws(
+    () => broken({ lineage_depth: 1.5 }),
+    (error: unknown) => error instanceof Defer && error.cause === undefined,
+  );
+  assert.throws(() => broken({ lineage_depth: 1 }), TypeError);
 });
