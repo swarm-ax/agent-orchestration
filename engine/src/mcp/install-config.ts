@@ -111,7 +111,7 @@ function editToml(text: string, name: string, url: string, envVar: string): Edit
     ["url", block[2] ?? ""],
     ["bearer_token_env_var", block[3] ?? ""],
   ]);
-  const kept = current.slice(1).filter((line) => !line.includes(MARKER));
+  const kept = current.slice(1).filter((line) => !line.startsWith(`# ${MARKER}: written by`));
   const keyOf = (line: string): string => unquote(line.slice(0, Math.max(line.indexOf("="), 0)));
   const rest = kept.filter((line) => !ours.has(keyOf(line)));
   const merged = [current[0] ?? "", block[1] ?? "", ...ours.values(), ...rest];

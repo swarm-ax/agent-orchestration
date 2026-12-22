@@ -319,3 +319,16 @@ await test("an update keeps a comment on the table header", (t) => {
   );
   assert.equal(box.run("codex").status, "unchanged");
 });
+
+await test("an update drops only our generated comment, not a user line that mentions it", (t) => {
+  const box = sandbox(t);
+  mkdirSync(join(box.home, ".codex"));
+  const mine = "enabled = false # ao-mcp-install registered this; leave disabled for now";
+  writeFileSync(
+    box.codex,
+    `[mcp_servers.agent-orchestration]\nurl = "http://127.0.0.1:1/mcp"\n${mine}\n`,
+  );
+  assert.equal(box.run("codex").status, "changed");
+  assert.ok(readFileSync(box.codex, "utf8").includes(mine));
+  assert.equal(box.run("codex").status, "unchanged");
+});
