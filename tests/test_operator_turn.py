@@ -179,10 +179,10 @@ class OperatorTurn(_OrchCliFixture):
 
     def test_token_and_token_file_together_are_rejected(self):
         token, _ = self.acquire()
-        out = self.turn("verify", "--token", "WRONG", *self.holder(), want=1)
+        out = self.turn("verify", "--token=WRONG", *self.holder(), want=1)
         self.assertIn("pass either --token or --token-file, not both", out)
-        self.turn("verify", "--token", token, "--token-file", str(self.tokens), want=1)
-        self.assertIn("verified: True", self.turn("verify", "--token", token))
+        self.turn("verify", f"--token={token}", "--token-file", str(self.tokens), want=1)
+        self.assertIn("verified: True", self.turn("verify", f"--token={token}"))
 
     def test_corrupt_lease_fields_fail_closed(self):
         self.acquire()
