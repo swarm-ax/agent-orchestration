@@ -1,0 +1,2240 @@
+{
+  "repos": 30,
+  "seed": 615,
+  "perPlan": [
+    {
+      "now": "2026-12-21T10:00:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T10:05:00Z",
+      "days": [
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-2\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-024-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-013-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-027-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-2\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-003-2\"]", "2026-12-21"],
+        ["[\"own-5\", \"w-005-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-006-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-020-2\"]", "2026-12-21"],
+        [
+          "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]",
+          "2026-12-21"
+        ],
+        ["[\"own-7\", \"w-021-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-008-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-1\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-2\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-009-1\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-023-1\"]", "2026-12-21"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p003\",\"item\":\"I2\",\"thread\":\"w-003-2\",\"owning_thread\":\"own-3\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p005\",\"item\":\"I1\",\"thread\":\"w-005-1\",\"owning_thread\":\"own-5\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p006\",\"item\":\"I1\",\"thread\":\"w-006-1\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p007\",\"item\":\"I1\",\"thread\":\"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p008\",\"item\":\"I2\",\"thread\":\"w-008-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p009\",\"item\":\"I1\",\"thread\":\"w-009-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I1\",\"thread\":\"w-010-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I2\",\"thread\":\"w-010-2\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p013\",\"item\":\"I1\",\"thread\":\"w-013-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p015\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I1\",\"thread\":\"w-016-1\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I2\",\"thread\":\"w-016-2\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p020\",\"item\":\"I2\",\"thread\":\"w-020-2\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p021\",\"item\":\"I2\",\"thread\":\"w-021-2\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I1\",\"thread\":\"w-022-1\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I2\",\"thread\":\"w-022-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I1\",\"thread\":\"w-023-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p024\",\"item\":\"I1\",\"thread\":\"w-024-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p027\",\"item\":\"I1\",\"thread\":\"w-027-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": ["route the listed blocks"],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T10:10:00Z",
+      "days": [
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-2\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-024-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-013-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-027-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-2\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-003-2\"]", "2026-12-21"],
+        ["[\"own-5\", \"w-005-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-006-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-020-2\"]", "2026-12-21"],
+        [
+          "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]",
+          "2026-12-21"
+        ],
+        ["[\"own-7\", \"w-021-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-008-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-1\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-2\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-009-1\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-023-1\"]", "2026-12-21"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p003\",\"item\":\"I2\",\"thread\":\"w-003-2\",\"owning_thread\":\"own-3\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p005\",\"item\":\"I1\",\"thread\":\"w-005-1\",\"owning_thread\":\"own-5\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p006\",\"item\":\"I1\",\"thread\":\"w-006-1\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p007\",\"item\":\"I1\",\"thread\":\"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p008\",\"item\":\"I2\",\"thread\":\"w-008-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p009\",\"item\":\"I1\",\"thread\":\"w-009-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I1\",\"thread\":\"w-010-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I2\",\"thread\":\"w-010-2\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p013\",\"item\":\"I1\",\"thread\":\"w-013-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p015\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I1\",\"thread\":\"w-016-1\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I2\",\"thread\":\"w-016-2\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p020\",\"item\":\"I2\",\"thread\":\"w-020-2\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p021\",\"item\":\"I2\",\"thread\":\"w-021-2\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I1\",\"thread\":\"w-022-1\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I2\",\"thread\":\"w-022-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I1\",\"thread\":\"w-023-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p024\",\"item\":\"I1\",\"thread\":\"w-024-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p027\",\"item\":\"I1\",\"thread\":\"w-027-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": [],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T10:15:00Z",
+      "days": [
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-2\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-024-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-013-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-027-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-2\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-003-2\"]", "2026-12-21"],
+        ["[\"own-5\", \"w-005-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-006-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-020-2\"]", "2026-12-21"],
+        [
+          "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]",
+          "2026-12-21"
+        ],
+        ["[\"own-7\", \"w-021-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-008-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-1\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-2\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-009-1\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-023-1\"]", "2026-12-21"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p003\",\"item\":\"I2\",\"thread\":\"w-003-2\",\"owning_thread\":\"own-3\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p005\",\"item\":\"I1\",\"thread\":\"w-005-1\",\"owning_thread\":\"own-5\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p006\",\"item\":\"I1\",\"thread\":\"w-006-1\",\"owning_thread\":\"own-6\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p007\",\"item\":\"I1\",\"thread\":\"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"owning_thread\":\"own-7\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p008\",\"item\":\"I2\",\"thread\":\"w-008-2\",\"owning_thread\":\"own-8\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p009\",\"item\":\"I1\",\"thread\":\"w-009-1\",\"owning_thread\":\"own-9\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p010\",\"item\":\"I1\",\"thread\":\"w-010-1\",\"owning_thread\":\"own-10\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p010\",\"item\":\"I2\",\"thread\":\"w-010-2\",\"owning_thread\":\"own-10\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p013\",\"item\":\"I1\",\"thread\":\"w-013-1\",\"owning_thread\":\"own-13\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p015\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I1\",\"thread\":\"w-016-1\",\"owning_thread\":\"own-2\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p016\",\"item\":\"I2\",\"thread\":\"w-016-2\",\"owning_thread\":\"own-2\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p020\",\"item\":\"I2\",\"thread\":\"w-020-2\",\"owning_thread\":\"own-6\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p021\",\"item\":\"I2\",\"thread\":\"w-021-2\",\"owning_thread\":\"own-7\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p022\",\"item\":\"I1\",\"thread\":\"w-022-1\",\"owning_thread\":\"own-8\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p022\",\"item\":\"I2\",\"thread\":\"w-022-2\",\"owning_thread\":\"own-8\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p023\",\"item\":\"I1\",\"thread\":\"w-023-1\",\"owning_thread\":\"own-9\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p024\",\"item\":\"I1\",\"thread\":\"w-024-1\",\"owning_thread\":\"own-10\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}",
+        "{\"plan\":\"p027\",\"item\":\"I1\",\"thread\":\"w-027-1\",\"owning_thread\":\"own-13\",\"classification\":\"quota\",\"last_activity_at\":\"2026-12-21T10:04:00Z\",\"reset_at\":\"2026-12-22T03:00:00+00:00\"}"
+      ],
+      "parts": [],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T23:59:00Z",
+      "days": [
+        ["[\"own-0\", \"w-028-1\"]", "2026-12-21"],
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-010-2\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-024-1\"]", "2026-12-21"],
+        ["[\"own-10\", \"w-024-2\"]", "2026-12-21"],
+        ["[\"own-11\", \"w-011-2\"]", "2026-12-21"],
+        ["[\"own-11\", \"w-025-2\"]", "2026-12-21"],
+        ["[\"own-12\", \"w-012-1\"]", "2026-12-21"],
+        ["[\"own-12\", \"w-026-2\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-013-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-027-1\"]", "2026-12-21"],
+        ["[\"own-13\", \"w-027-2\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-1\"]", "2026-12-21"],
+        ["[\"own-2\", \"w-016-2\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-003-1\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-003-2\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-017-1\"]", "2026-12-21"],
+        ["[\"own-3\", \"w-017-2\"]", "2026-12-21"],
+        ["[\"own-4\", \"w-004-1\"]", "2026-12-21"],
+        ["[\"own-4\", \"w-004-2\"]", "2026-12-21"],
+        ["[\"own-4\", \"w-018-2\"]", "2026-12-21"],
+        ["[\"own-5\", \"w-005-1\"]", "2026-12-21"],
+        ["[\"own-5\", \"w-005-2\"]", "2026-12-21"],
+        ["[\"own-5\", \"w-019-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-006-1\"]", "2026-12-21"],
+        ["[\"own-6\", \"w-020-2\"]", "2026-12-21"],
+        [
+          "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]",
+          "2026-12-21"
+        ],
+        ["[\"own-7\", \"w-021-1\"]", "2026-12-21"],
+        ["[\"own-7\", \"w-021-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-008-2\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-1\"]", "2026-12-21"],
+        ["[\"own-8\", \"w-022-2\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-009-1\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-023-1\"]", "2026-12-21"],
+        ["[\"own-9\", \"w-023-2\"]", "2026-12-21"],
+        ["[[\"p000\"], \"w-000-1\"]", "2026-12-21"],
+        ["[[\"p000\"], \"w-000-2\"]", "2026-12-21"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p000\",\"item\":\"I1\",\"thread\":\"w-000-1\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p000\",\"item\":\"I2\",\"thread\":\"w-000-2\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p003\",\"item\":\"I1\",\"thread\":\"w-003-1\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p003\",\"item\":\"I2\",\"thread\":\"w-003-2\",\"owning_thread\":\"own-3\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"item\":\"I1\",\"thread\":\"w-004-1\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"item\":\"I2\",\"thread\":\"w-004-2\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p005\",\"item\":\"I1\",\"thread\":\"w-005-1\",\"owning_thread\":\"own-5\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p005\",\"item\":\"I2\",\"thread\":\"w-005-2\",\"owning_thread\":\"own-5\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p006\",\"item\":\"I1\",\"thread\":\"w-006-1\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p007\",\"item\":\"I1\",\"thread\":\"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p008\",\"item\":\"I2\",\"thread\":\"w-008-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p009\",\"item\":\"I1\",\"thread\":\"w-009-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I1\",\"thread\":\"w-010-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I2\",\"thread\":\"w-010-2\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p011\",\"item\":\"I2\",\"thread\":\"w-011-2\",\"owning_thread\":\"own-11\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p012\",\"item\":\"I1\",\"thread\":\"w-012-1\",\"owning_thread\":\"own-12\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p013\",\"item\":\"I1\",\"thread\":\"w-013-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p015\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I1\",\"thread\":\"w-016-1\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I2\",\"thread\":\"w-016-2\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p017\",\"item\":\"I1\",\"thread\":\"w-017-1\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p017\",\"item\":\"I2\",\"thread\":\"w-017-2\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p018\",\"item\":\"I2\",\"thread\":\"w-018-2\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p019\",\"item\":\"I1\",\"thread\":\"w-019-1\",\"owning_thread\":\"own-5\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p020\",\"item\":\"I2\",\"thread\":\"w-020-2\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p021\",\"item\":\"I1\",\"thread\":\"w-021-1\",\"owning_thread\":\"own-7\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p021\",\"item\":\"I2\",\"thread\":\"w-021-2\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I1\",\"thread\":\"w-022-1\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I2\",\"thread\":\"w-022-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I1\",\"thread\":\"w-023-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I2\",\"thread\":\"w-023-2\",\"owning_thread\":\"own-9\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p024\",\"item\":\"I1\",\"thread\":\"w-024-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p024\",\"item\":\"I2\",\"thread\":\"w-024-2\",\"owning_thread\":\"own-10\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p025\",\"item\":\"I2\",\"thread\":\"w-025-2\",\"owning_thread\":\"own-11\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p026\",\"item\":\"I2\",\"thread\":\"w-026-2\",\"owning_thread\":\"own-12\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p027\",\"item\":\"I1\",\"thread\":\"w-027-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p027\",\"item\":\"I2\",\"thread\":\"w-027-2\",\"owning_thread\":\"own-13\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p028\",\"item\":\"I1\",\"thread\":\"w-028-1\",\"owning_thread\":\"own-0\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}"
+      ],
+      "parts": ["route the listed blocks"],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-22T00:00:30Z",
+      "days": [
+        ["[\"own-0\", \"w-028-1\"]", "2026-12-22"],
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-010-1\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-010-2\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-024-1\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-024-2\"]", "2026-12-22"],
+        ["[\"own-11\", \"w-011-2\"]", "2026-12-22"],
+        ["[\"own-11\", \"w-025-2\"]", "2026-12-22"],
+        ["[\"own-12\", \"w-012-1\"]", "2026-12-22"],
+        ["[\"own-12\", \"w-026-2\"]", "2026-12-22"],
+        ["[\"own-13\", \"w-013-1\"]", "2026-12-22"],
+        ["[\"own-13\", \"w-027-1\"]", "2026-12-22"],
+        ["[\"own-13\", \"w-027-2\"]", "2026-12-22"],
+        ["[\"own-2\", \"w-016-1\"]", "2026-12-22"],
+        ["[\"own-2\", \"w-016-2\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-003-1\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-003-2\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-017-1\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-017-2\"]", "2026-12-22"],
+        ["[\"own-4\", \"w-004-1\"]", "2026-12-22"],
+        ["[\"own-4\", \"w-004-2\"]", "2026-12-22"],
+        ["[\"own-4\", \"w-018-2\"]", "2026-12-22"],
+        ["[\"own-5\", \"w-005-1\"]", "2026-12-22"],
+        ["[\"own-5\", \"w-005-2\"]", "2026-12-22"],
+        ["[\"own-5\", \"w-019-1\"]", "2026-12-22"],
+        ["[\"own-6\", \"w-006-1\"]", "2026-12-22"],
+        ["[\"own-6\", \"w-020-2\"]", "2026-12-22"],
+        [
+          "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]",
+          "2026-12-22"
+        ],
+        ["[\"own-7\", \"w-021-1\"]", "2026-12-22"],
+        ["[\"own-7\", \"w-021-2\"]", "2026-12-22"],
+        ["[\"own-8\", \"w-008-2\"]", "2026-12-22"],
+        ["[\"own-8\", \"w-022-1\"]", "2026-12-22"],
+        ["[\"own-8\", \"w-022-2\"]", "2026-12-22"],
+        ["[\"own-9\", \"w-009-1\"]", "2026-12-22"],
+        ["[\"own-9\", \"w-023-1\"]", "2026-12-22"],
+        ["[\"own-9\", \"w-023-2\"]", "2026-12-22"],
+        ["[[\"p000\"], \"w-000-1\"]", "2026-12-22"],
+        ["[[\"p000\"], \"w-000-2\"]", "2026-12-22"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p000\",\"item\":\"I1\",\"thread\":\"w-000-1\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p000\",\"item\":\"I2\",\"thread\":\"w-000-2\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p003\",\"item\":\"I1\",\"thread\":\"w-003-1\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p003\",\"item\":\"I2\",\"thread\":\"w-003-2\",\"owning_thread\":\"own-3\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"item\":\"I1\",\"thread\":\"w-004-1\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"item\":\"I2\",\"thread\":\"w-004-2\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p005\",\"item\":\"I1\",\"thread\":\"w-005-1\",\"owning_thread\":\"own-5\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p005\",\"item\":\"I2\",\"thread\":\"w-005-2\",\"owning_thread\":\"own-5\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p006\",\"item\":\"I1\",\"thread\":\"w-006-1\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p007\",\"item\":\"I1\",\"thread\":\"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p008\",\"item\":\"I2\",\"thread\":\"w-008-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p009\",\"item\":\"I1\",\"thread\":\"w-009-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I1\",\"thread\":\"w-010-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I2\",\"thread\":\"w-010-2\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p011\",\"item\":\"I2\",\"thread\":\"w-011-2\",\"owning_thread\":\"own-11\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p012\",\"item\":\"I1\",\"thread\":\"w-012-1\",\"owning_thread\":\"own-12\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p013\",\"item\":\"I1\",\"thread\":\"w-013-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p015\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I1\",\"thread\":\"w-016-1\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I2\",\"thread\":\"w-016-2\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p017\",\"item\":\"I1\",\"thread\":\"w-017-1\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p017\",\"item\":\"I2\",\"thread\":\"w-017-2\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p018\",\"item\":\"I2\",\"thread\":\"w-018-2\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p019\",\"item\":\"I1\",\"thread\":\"w-019-1\",\"owning_thread\":\"own-5\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p020\",\"item\":\"I2\",\"thread\":\"w-020-2\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p021\",\"item\":\"I1\",\"thread\":\"w-021-1\",\"owning_thread\":\"own-7\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p021\",\"item\":\"I2\",\"thread\":\"w-021-2\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I1\",\"thread\":\"w-022-1\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I2\",\"thread\":\"w-022-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I1\",\"thread\":\"w-023-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I2\",\"thread\":\"w-023-2\",\"owning_thread\":\"own-9\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p024\",\"item\":\"I1\",\"thread\":\"w-024-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p024\",\"item\":\"I2\",\"thread\":\"w-024-2\",\"owning_thread\":\"own-10\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p025\",\"item\":\"I2\",\"thread\":\"w-025-2\",\"owning_thread\":\"own-11\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p026\",\"item\":\"I2\",\"thread\":\"w-026-2\",\"owning_thread\":\"own-12\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p027\",\"item\":\"I1\",\"thread\":\"w-027-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p027\",\"item\":\"I2\",\"thread\":\"w-027-2\",\"owning_thread\":\"own-13\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p028\",\"item\":\"I1\",\"thread\":\"w-028-1\",\"owning_thread\":\"own-0\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}"
+      ],
+      "parts": ["route the listed blocks"],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-22T00:05:00Z",
+      "days": [
+        ["[\"own-0\", \"w-028-1\"]", "2026-12-22"],
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-010-1\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-010-2\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-024-1\"]", "2026-12-22"],
+        ["[\"own-10\", \"w-024-2\"]", "2026-12-22"],
+        ["[\"own-11\", \"w-011-2\"]", "2026-12-22"],
+        ["[\"own-11\", \"w-025-2\"]", "2026-12-22"],
+        ["[\"own-12\", \"w-012-1\"]", "2026-12-22"],
+        ["[\"own-12\", \"w-026-2\"]", "2026-12-22"],
+        ["[\"own-13\", \"w-013-1\"]", "2026-12-22"],
+        ["[\"own-13\", \"w-027-1\"]", "2026-12-22"],
+        ["[\"own-13\", \"w-027-2\"]", "2026-12-22"],
+        ["[\"own-2\", \"w-016-1\"]", "2026-12-22"],
+        ["[\"own-2\", \"w-016-2\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-003-1\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-003-2\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-017-1\"]", "2026-12-22"],
+        ["[\"own-3\", \"w-017-2\"]", "2026-12-22"],
+        ["[\"own-4\", \"w-004-1\"]", "2026-12-22"],
+        ["[\"own-4\", \"w-004-2\"]", "2026-12-22"],
+        ["[\"own-4\", \"w-018-2\"]", "2026-12-22"],
+        ["[\"own-5\", \"w-005-1\"]", "2026-12-22"],
+        ["[\"own-5\", \"w-005-2\"]", "2026-12-22"],
+        ["[\"own-5\", \"w-019-1\"]", "2026-12-22"],
+        ["[\"own-6\", \"w-006-1\"]", "2026-12-22"],
+        ["[\"own-6\", \"w-020-2\"]", "2026-12-22"],
+        [
+          "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]",
+          "2026-12-22"
+        ],
+        ["[\"own-7\", \"w-021-1\"]", "2026-12-22"],
+        ["[\"own-7\", \"w-021-2\"]", "2026-12-22"],
+        ["[\"own-8\", \"w-008-2\"]", "2026-12-22"],
+        ["[\"own-8\", \"w-022-1\"]", "2026-12-22"],
+        ["[\"own-8\", \"w-022-2\"]", "2026-12-22"],
+        ["[\"own-9\", \"w-009-1\"]", "2026-12-22"],
+        ["[\"own-9\", \"w-023-1\"]", "2026-12-22"],
+        ["[\"own-9\", \"w-023-2\"]", "2026-12-22"],
+        ["[[\"p000\"], \"w-000-1\"]", "2026-12-22"],
+        ["[[\"p000\"], \"w-000-2\"]", "2026-12-22"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p000\",\"item\":\"I1\",\"thread\":\"w-000-1\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p000\",\"item\":\"I2\",\"thread\":\"w-000-2\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p003\",\"item\":\"I1\",\"thread\":\"w-003-1\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p003\",\"item\":\"I2\",\"thread\":\"w-003-2\",\"owning_thread\":\"own-3\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"item\":\"I1\",\"thread\":\"w-004-1\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"item\":\"I2\",\"thread\":\"w-004-2\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p005\",\"item\":\"I1\",\"thread\":\"w-005-1\",\"owning_thread\":\"own-5\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p005\",\"item\":\"I2\",\"thread\":\"w-005-2\",\"owning_thread\":\"own-5\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p006\",\"item\":\"I1\",\"thread\":\"w-006-1\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p007\",\"item\":\"I1\",\"thread\":\"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p008\",\"item\":\"I2\",\"thread\":\"w-008-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p009\",\"item\":\"I1\",\"thread\":\"w-009-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I1\",\"thread\":\"w-010-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p010\",\"item\":\"I2\",\"thread\":\"w-010-2\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p011\",\"item\":\"I2\",\"thread\":\"w-011-2\",\"owning_thread\":\"own-11\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p012\",\"item\":\"I1\",\"thread\":\"w-012-1\",\"owning_thread\":\"own-12\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p013\",\"item\":\"I1\",\"thread\":\"w-013-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p015\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I1\",\"thread\":\"w-016-1\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p016\",\"item\":\"I2\",\"thread\":\"w-016-2\",\"owning_thread\":\"own-2\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p017\",\"item\":\"I1\",\"thread\":\"w-017-1\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p017\",\"item\":\"I2\",\"thread\":\"w-017-2\",\"owning_thread\":\"own-3\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p018\",\"item\":\"I2\",\"thread\":\"w-018-2\",\"owning_thread\":\"own-4\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p019\",\"item\":\"I1\",\"thread\":\"w-019-1\",\"owning_thread\":\"own-5\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p020\",\"item\":\"I2\",\"thread\":\"w-020-2\",\"owning_thread\":\"own-6\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p021\",\"item\":\"I1\",\"thread\":\"w-021-1\",\"owning_thread\":\"own-7\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p021\",\"item\":\"I2\",\"thread\":\"w-021-2\",\"owning_thread\":\"own-7\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I1\",\"thread\":\"w-022-1\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p022\",\"item\":\"I2\",\"thread\":\"w-022-2\",\"owning_thread\":\"own-8\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I1\",\"thread\":\"w-023-1\",\"owning_thread\":\"own-9\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p023\",\"item\":\"I2\",\"thread\":\"w-023-2\",\"owning_thread\":\"own-9\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p024\",\"item\":\"I1\",\"thread\":\"w-024-1\",\"owning_thread\":\"own-10\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p024\",\"item\":\"I2\",\"thread\":\"w-024-2\",\"owning_thread\":\"own-10\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p025\",\"item\":\"I2\",\"thread\":\"w-025-2\",\"owning_thread\":\"own-11\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p026\",\"item\":\"I2\",\"thread\":\"w-026-2\",\"owning_thread\":\"own-12\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p027\",\"item\":\"I1\",\"thread\":\"w-027-1\",\"owning_thread\":\"own-13\",\"classification\":\"failed\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}",
+        "{\"plan\":\"p027\",\"item\":\"I2\",\"thread\":\"w-027-2\",\"owning_thread\":\"own-13\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p028\",\"item\":\"I1\",\"thread\":\"w-028-1\",\"owning_thread\":\"own-0\",\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}"
+      ],
+      "parts": [],
+      "refresh": ["w-014-1", "w-020-1", "w-028-2"],
+      "selfAssigned": ["finished-unreported"]
+    }
+  ],
+  "aggregate": [
+    {
+      "now": "2026-12-21T10:00:00Z",
+      "summary": "conversations: 55 healthy, 3 unobserved",
+      "blocks": [],
+      "action": "provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-21T10:05:00Z",
+      "summary": "conversations: 18 failed, 2 finished-unreported, 35 healthy, 3 unobserved",
+      "blocks": [
+        "finished-unreported p001/I2",
+        "failed p003/I2",
+        "failed p005/I1",
+        "failed p006/I1",
+        "failed p020/I2",
+        "failed p007/I1",
+        "failed p021/I2",
+        "failed p008/I2",
+        "failed p022/I1",
+        "failed p022/I2",
+        "failed p009/I1",
+        "failed p023/I1",
+        "failed p010/I1",
+        "failed p010/I2",
+        "failed p024/I1",
+        "failed p013/I1",
+        "failed p027/I1",
+        "failed p016/I1",
+        "failed p016/I2"
+      ],
+      "action": "route the listed blocks; provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-21",
+        "[\"own-3\", \"w-003-2\"]": "2026-12-21",
+        "[\"own-5\", \"w-005-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-006-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-020-2\"]": "2026-12-21",
+        "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]": "2026-12-21",
+        "[\"own-7\", \"w-021-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-008-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-1\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-2\"]": "2026-12-21",
+        "[\"own-9\", \"w-009-1\"]": "2026-12-21",
+        "[\"own-9\", \"w-023-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-2\"]": "2026-12-21",
+        "[\"own-10\", \"w-024-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-013-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-027-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-2\"]": "2026-12-21"
+      },
+      "alerts": [
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p003",
+          "item": "I2",
+          "thread": "w-003-2",
+          "owning_thread": "own-3",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p005",
+          "item": "I1",
+          "thread": "w-005-1",
+          "owning_thread": "own-5",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p006",
+          "item": "I1",
+          "thread": "w-006-1",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p007",
+          "item": "I1",
+          "thread": "w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p008",
+          "item": "I2",
+          "thread": "w-008-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p009",
+          "item": "I1",
+          "thread": "w-009-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I1",
+          "thread": "w-010-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I2",
+          "thread": "w-010-2",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p013",
+          "item": "I1",
+          "thread": "w-013-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p015",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I1",
+          "thread": "w-016-1",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I2",
+          "thread": "w-016-2",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p020",
+          "item": "I2",
+          "thread": "w-020-2",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p021",
+          "item": "I2",
+          "thread": "w-021-2",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I1",
+          "thread": "w-022-1",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I2",
+          "thread": "w-022-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I1",
+          "thread": "w-023-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p024",
+          "item": "I1",
+          "thread": "w-024-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p027",
+          "item": "I1",
+          "thread": "w-027-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-21T10:10:00Z",
+      "summary": "conversations: 18 failed, 2 finished-unreported, 35 healthy, 3 unobserved",
+      "blocks": [],
+      "action": "provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-21",
+        "[\"own-3\", \"w-003-2\"]": "2026-12-21",
+        "[\"own-5\", \"w-005-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-006-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-020-2\"]": "2026-12-21",
+        "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]": "2026-12-21",
+        "[\"own-7\", \"w-021-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-008-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-1\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-2\"]": "2026-12-21",
+        "[\"own-9\", \"w-009-1\"]": "2026-12-21",
+        "[\"own-9\", \"w-023-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-2\"]": "2026-12-21",
+        "[\"own-10\", \"w-024-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-013-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-027-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-2\"]": "2026-12-21"
+      },
+      "alerts": [
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p003",
+          "item": "I2",
+          "thread": "w-003-2",
+          "owning_thread": "own-3",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p005",
+          "item": "I1",
+          "thread": "w-005-1",
+          "owning_thread": "own-5",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p006",
+          "item": "I1",
+          "thread": "w-006-1",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p007",
+          "item": "I1",
+          "thread": "w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p008",
+          "item": "I2",
+          "thread": "w-008-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p009",
+          "item": "I1",
+          "thread": "w-009-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I1",
+          "thread": "w-010-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I2",
+          "thread": "w-010-2",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p013",
+          "item": "I1",
+          "thread": "w-013-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p015",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I1",
+          "thread": "w-016-1",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I2",
+          "thread": "w-016-2",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p020",
+          "item": "I2",
+          "thread": "w-020-2",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p021",
+          "item": "I2",
+          "thread": "w-021-2",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I1",
+          "thread": "w-022-1",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I2",
+          "thread": "w-022-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I1",
+          "thread": "w-023-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p024",
+          "item": "I1",
+          "thread": "w-024-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p027",
+          "item": "I1",
+          "thread": "w-027-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-21T10:15:00Z",
+      "summary": "conversations: 2 finished-unreported, 35 healthy, 18 quota, 3 unobserved",
+      "blocks": [],
+      "action": "provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-21",
+        "[\"own-3\", \"w-003-2\"]": "2026-12-21",
+        "[\"own-5\", \"w-005-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-006-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-020-2\"]": "2026-12-21",
+        "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]": "2026-12-21",
+        "[\"own-7\", \"w-021-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-008-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-1\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-2\"]": "2026-12-21",
+        "[\"own-9\", \"w-009-1\"]": "2026-12-21",
+        "[\"own-9\", \"w-023-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-2\"]": "2026-12-21",
+        "[\"own-10\", \"w-024-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-013-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-027-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-2\"]": "2026-12-21"
+      },
+      "alerts": [
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p003",
+          "item": "I2",
+          "thread": "w-003-2",
+          "owning_thread": "own-3",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p005",
+          "item": "I1",
+          "thread": "w-005-1",
+          "owning_thread": "own-5",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p006",
+          "item": "I1",
+          "thread": "w-006-1",
+          "owning_thread": "own-6",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p007",
+          "item": "I1",
+          "thread": "w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "owning_thread": "own-7",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p008",
+          "item": "I2",
+          "thread": "w-008-2",
+          "owning_thread": "own-8",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p009",
+          "item": "I1",
+          "thread": "w-009-1",
+          "owning_thread": "own-9",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p010",
+          "item": "I1",
+          "thread": "w-010-1",
+          "owning_thread": "own-10",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p010",
+          "item": "I2",
+          "thread": "w-010-2",
+          "owning_thread": "own-10",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p013",
+          "item": "I1",
+          "thread": "w-013-1",
+          "owning_thread": "own-13",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p015",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I1",
+          "thread": "w-016-1",
+          "owning_thread": "own-2",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p016",
+          "item": "I2",
+          "thread": "w-016-2",
+          "owning_thread": "own-2",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p020",
+          "item": "I2",
+          "thread": "w-020-2",
+          "owning_thread": "own-6",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p021",
+          "item": "I2",
+          "thread": "w-021-2",
+          "owning_thread": "own-7",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p022",
+          "item": "I1",
+          "thread": "w-022-1",
+          "owning_thread": "own-8",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p022",
+          "item": "I2",
+          "thread": "w-022-2",
+          "owning_thread": "own-8",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p023",
+          "item": "I1",
+          "thread": "w-023-1",
+          "owning_thread": "own-9",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p024",
+          "item": "I1",
+          "thread": "w-024-1",
+          "owning_thread": "own-10",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        },
+        {
+          "plan": "p027",
+          "item": "I1",
+          "thread": "w-027-1",
+          "owning_thread": "own-13",
+          "classification": "quota",
+          "last_activity_at": "2026-12-21T10:04:00Z",
+          "reset_at": "2026-12-22T03:00:00+00:00"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-21T23:59:00Z",
+      "summary": "conversations: 18 failed, 2 finished-unreported, 16 healthy, 19 stalled, 3 unobserved",
+      "blocks": [
+        "stalled p000/I1",
+        "stalled p000/I2",
+        "stalled p003/I1",
+        "stalled p017/I1",
+        "stalled p017/I2",
+        "stalled p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss/I1",
+        "stalled p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss/I2",
+        "stalled p018/I2",
+        "stalled p005/I2",
+        "stalled p019/I1",
+        "stalled p011/I2",
+        "stalled p025/I2",
+        "stalled p012/I1",
+        "stalled p026/I2",
+        "stalled p021/I1",
+        "stalled p023/I2",
+        "stalled p024/I2",
+        "stalled p027/I2"
+      ],
+      "action": "route the listed blocks; rerun with --full to claim the remaining blocks and steps; provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-21",
+        "[\"own-3\", \"w-003-2\"]": "2026-12-21",
+        "[\"own-5\", \"w-005-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-006-1\"]": "2026-12-21",
+        "[\"own-6\", \"w-020-2\"]": "2026-12-21",
+        "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]": "2026-12-21",
+        "[\"own-7\", \"w-021-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-008-2\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-1\"]": "2026-12-21",
+        "[\"own-8\", \"w-022-2\"]": "2026-12-21",
+        "[\"own-9\", \"w-009-1\"]": "2026-12-21",
+        "[\"own-9\", \"w-023-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-1\"]": "2026-12-21",
+        "[\"own-10\", \"w-010-2\"]": "2026-12-21",
+        "[\"own-10\", \"w-024-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-013-1\"]": "2026-12-21",
+        "[\"own-13\", \"w-027-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-1\"]": "2026-12-21",
+        "[\"own-2\", \"w-016-2\"]": "2026-12-21",
+        "[[\"p000\"], \"w-000-1\"]": "2026-12-21",
+        "[[\"p000\"], \"w-000-2\"]": "2026-12-21",
+        "[\"own-3\", \"w-003-1\"]": "2026-12-21",
+        "[\"own-3\", \"w-017-1\"]": "2026-12-21",
+        "[\"own-3\", \"w-017-2\"]": "2026-12-21",
+        "[\"own-4\", \"w-004-1\"]": "2026-12-21",
+        "[\"own-4\", \"w-004-2\"]": "2026-12-21",
+        "[\"own-4\", \"w-018-2\"]": "2026-12-21",
+        "[\"own-5\", \"w-005-2\"]": "2026-12-21",
+        "[\"own-5\", \"w-019-1\"]": "2026-12-21",
+        "[\"own-11\", \"w-011-2\"]": "2026-12-21",
+        "[\"own-11\", \"w-025-2\"]": "2026-12-21",
+        "[\"own-12\", \"w-012-1\"]": "2026-12-21",
+        "[\"own-12\", \"w-026-2\"]": "2026-12-21",
+        "[\"own-7\", \"w-021-1\"]": "2026-12-21",
+        "[\"own-9\", \"w-023-2\"]": "2026-12-21",
+        "[\"own-10\", \"w-024-2\"]": "2026-12-21",
+        "[\"own-13\", \"w-027-2\"]": "2026-12-21"
+      },
+      "alerts": [
+        {
+          "plan": "p000",
+          "item": "I1",
+          "thread": "w-000-1",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p000",
+          "item": "I2",
+          "thread": "w-000-2",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p003",
+          "item": "I1",
+          "thread": "w-003-1",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p003",
+          "item": "I2",
+          "thread": "w-003-2",
+          "owning_thread": "own-3",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "item": "I1",
+          "thread": "w-004-1",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "item": "I2",
+          "thread": "w-004-2",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p005",
+          "item": "I1",
+          "thread": "w-005-1",
+          "owning_thread": "own-5",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p005",
+          "item": "I2",
+          "thread": "w-005-2",
+          "owning_thread": "own-5",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p006",
+          "item": "I1",
+          "thread": "w-006-1",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p007",
+          "item": "I1",
+          "thread": "w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p008",
+          "item": "I2",
+          "thread": "w-008-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p009",
+          "item": "I1",
+          "thread": "w-009-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I1",
+          "thread": "w-010-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I2",
+          "thread": "w-010-2",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p011",
+          "item": "I2",
+          "thread": "w-011-2",
+          "owning_thread": "own-11",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p012",
+          "item": "I1",
+          "thread": "w-012-1",
+          "owning_thread": "own-12",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p013",
+          "item": "I1",
+          "thread": "w-013-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p015",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I1",
+          "thread": "w-016-1",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I2",
+          "thread": "w-016-2",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p017",
+          "item": "I1",
+          "thread": "w-017-1",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p017",
+          "item": "I2",
+          "thread": "w-017-2",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p018",
+          "item": "I2",
+          "thread": "w-018-2",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p019",
+          "item": "I1",
+          "thread": "w-019-1",
+          "owning_thread": "own-5",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p020",
+          "item": "I2",
+          "thread": "w-020-2",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p021",
+          "item": "I1",
+          "thread": "w-021-1",
+          "owning_thread": "own-7",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p021",
+          "item": "I2",
+          "thread": "w-021-2",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I1",
+          "thread": "w-022-1",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I2",
+          "thread": "w-022-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I1",
+          "thread": "w-023-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I2",
+          "thread": "w-023-2",
+          "owning_thread": "own-9",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p024",
+          "item": "I1",
+          "thread": "w-024-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p024",
+          "item": "I2",
+          "thread": "w-024-2",
+          "owning_thread": "own-10",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p025",
+          "item": "I2",
+          "thread": "w-025-2",
+          "owning_thread": "own-11",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p026",
+          "item": "I2",
+          "thread": "w-026-2",
+          "owning_thread": "own-12",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p027",
+          "item": "I1",
+          "thread": "w-027-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p027",
+          "item": "I2",
+          "thread": "w-027-2",
+          "owning_thread": "own-13",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p028",
+          "item": "I1",
+          "thread": "w-028-1",
+          "owning_thread": "own-0",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        }
+      ]
+    },
+    {
+      "now": "2026-12-22T00:00:30Z",
+      "summary": "conversations: 18 failed, 2 finished-unreported, 16 healthy, 19 stalled, 3 unobserved",
+      "blocks": [
+        "stalled p000/I1",
+        "stalled p000/I2",
+        "finished-unreported p001/I2",
+        "stalled p003/I1",
+        "failed p003/I2",
+        "stalled p017/I1",
+        "stalled p017/I2",
+        "stalled p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss/I1",
+        "stalled p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss/I2",
+        "stalled p018/I2",
+        "failed p005/I1",
+        "stalled p005/I2",
+        "stalled p019/I1",
+        "failed p006/I1",
+        "failed p020/I2",
+        "failed p007/I1",
+        "stalled p021/I1",
+        "failed p021/I2",
+        "failed p008/I2",
+        "failed p022/I1",
+        "failed p022/I2",
+        "failed p009/I1",
+        "failed p023/I1",
+        "stalled p023/I2",
+        "failed p010/I1",
+        "failed p010/I2",
+        "failed p024/I1",
+        "stalled p024/I2"
+      ],
+      "action": "route the listed blocks; rerun with --full to claim the remaining blocks and steps; provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-22",
+        "[\"own-3\", \"w-003-2\"]": "2026-12-22",
+        "[\"own-5\", \"w-005-1\"]": "2026-12-22",
+        "[\"own-6\", \"w-006-1\"]": "2026-12-22",
+        "[\"own-6\", \"w-020-2\"]": "2026-12-22",
+        "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]": "2026-12-22",
+        "[\"own-7\", \"w-021-2\"]": "2026-12-22",
+        "[\"own-8\", \"w-008-2\"]": "2026-12-22",
+        "[\"own-8\", \"w-022-1\"]": "2026-12-22",
+        "[\"own-8\", \"w-022-2\"]": "2026-12-22",
+        "[\"own-9\", \"w-009-1\"]": "2026-12-22",
+        "[\"own-9\", \"w-023-1\"]": "2026-12-22",
+        "[\"own-10\", \"w-010-1\"]": "2026-12-22",
+        "[\"own-10\", \"w-010-2\"]": "2026-12-22",
+        "[\"own-10\", \"w-024-1\"]": "2026-12-22",
+        "[[\"p000\"], \"w-000-1\"]": "2026-12-22",
+        "[[\"p000\"], \"w-000-2\"]": "2026-12-22",
+        "[\"own-3\", \"w-003-1\"]": "2026-12-22",
+        "[\"own-3\", \"w-017-1\"]": "2026-12-22",
+        "[\"own-3\", \"w-017-2\"]": "2026-12-22",
+        "[\"own-4\", \"w-004-1\"]": "2026-12-22",
+        "[\"own-4\", \"w-004-2\"]": "2026-12-22",
+        "[\"own-4\", \"w-018-2\"]": "2026-12-22",
+        "[\"own-5\", \"w-005-2\"]": "2026-12-22",
+        "[\"own-5\", \"w-019-1\"]": "2026-12-22",
+        "[\"own-7\", \"w-021-1\"]": "2026-12-22",
+        "[\"own-9\", \"w-023-2\"]": "2026-12-22",
+        "[\"own-10\", \"w-024-2\"]": "2026-12-22"
+      },
+      "alerts": [
+        {
+          "plan": "p000",
+          "item": "I1",
+          "thread": "w-000-1",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p000",
+          "item": "I2",
+          "thread": "w-000-2",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p003",
+          "item": "I1",
+          "thread": "w-003-1",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p003",
+          "item": "I2",
+          "thread": "w-003-2",
+          "owning_thread": "own-3",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "item": "I1",
+          "thread": "w-004-1",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "item": "I2",
+          "thread": "w-004-2",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p005",
+          "item": "I1",
+          "thread": "w-005-1",
+          "owning_thread": "own-5",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p005",
+          "item": "I2",
+          "thread": "w-005-2",
+          "owning_thread": "own-5",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p006",
+          "item": "I1",
+          "thread": "w-006-1",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p007",
+          "item": "I1",
+          "thread": "w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p008",
+          "item": "I2",
+          "thread": "w-008-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p009",
+          "item": "I1",
+          "thread": "w-009-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I1",
+          "thread": "w-010-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I2",
+          "thread": "w-010-2",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p011",
+          "item": "I2",
+          "thread": "w-011-2",
+          "owning_thread": "own-11",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p012",
+          "item": "I1",
+          "thread": "w-012-1",
+          "owning_thread": "own-12",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p013",
+          "item": "I1",
+          "thread": "w-013-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p015",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I1",
+          "thread": "w-016-1",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I2",
+          "thread": "w-016-2",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p017",
+          "item": "I1",
+          "thread": "w-017-1",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p017",
+          "item": "I2",
+          "thread": "w-017-2",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p018",
+          "item": "I2",
+          "thread": "w-018-2",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p019",
+          "item": "I1",
+          "thread": "w-019-1",
+          "owning_thread": "own-5",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p020",
+          "item": "I2",
+          "thread": "w-020-2",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p021",
+          "item": "I1",
+          "thread": "w-021-1",
+          "owning_thread": "own-7",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p021",
+          "item": "I2",
+          "thread": "w-021-2",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I1",
+          "thread": "w-022-1",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I2",
+          "thread": "w-022-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I1",
+          "thread": "w-023-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I2",
+          "thread": "w-023-2",
+          "owning_thread": "own-9",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p024",
+          "item": "I1",
+          "thread": "w-024-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p024",
+          "item": "I2",
+          "thread": "w-024-2",
+          "owning_thread": "own-10",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p025",
+          "item": "I2",
+          "thread": "w-025-2",
+          "owning_thread": "own-11",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p026",
+          "item": "I2",
+          "thread": "w-026-2",
+          "owning_thread": "own-12",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p027",
+          "item": "I1",
+          "thread": "w-027-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p027",
+          "item": "I2",
+          "thread": "w-027-2",
+          "owning_thread": "own-13",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p028",
+          "item": "I1",
+          "thread": "w-028-1",
+          "owning_thread": "own-0",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        }
+      ]
+    },
+    {
+      "now": "2026-12-22T00:05:00Z",
+      "summary": "conversations: 18 failed, 2 finished-unreported, 16 healthy, 19 stalled, 3 unobserved",
+      "blocks": [
+        "stalled p011/I2",
+        "stalled p025/I2",
+        "stalled p012/I1",
+        "stalled p026/I2",
+        "failed p013/I1",
+        "failed p027/I1",
+        "stalled p027/I2",
+        "failed p016/I1",
+        "failed p016/I2",
+        "stalled p028/I1"
+      ],
+      "action": "route the listed blocks; provide verified observations for w-014-1, w-020-1, w-028-2 and rerun tick",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-22",
+        "[\"own-3\", \"w-003-2\"]": "2026-12-22",
+        "[\"own-5\", \"w-005-1\"]": "2026-12-22",
+        "[\"own-6\", \"w-006-1\"]": "2026-12-22",
+        "[\"own-6\", \"w-020-2\"]": "2026-12-22",
+        "[\"own-7\", \"w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"]": "2026-12-22",
+        "[\"own-7\", \"w-021-2\"]": "2026-12-22",
+        "[\"own-8\", \"w-008-2\"]": "2026-12-22",
+        "[\"own-8\", \"w-022-1\"]": "2026-12-22",
+        "[\"own-8\", \"w-022-2\"]": "2026-12-22",
+        "[\"own-9\", \"w-009-1\"]": "2026-12-22",
+        "[\"own-9\", \"w-023-1\"]": "2026-12-22",
+        "[\"own-10\", \"w-010-1\"]": "2026-12-22",
+        "[\"own-10\", \"w-010-2\"]": "2026-12-22",
+        "[\"own-10\", \"w-024-1\"]": "2026-12-22",
+        "[[\"p000\"], \"w-000-1\"]": "2026-12-22",
+        "[[\"p000\"], \"w-000-2\"]": "2026-12-22",
+        "[\"own-3\", \"w-003-1\"]": "2026-12-22",
+        "[\"own-3\", \"w-017-1\"]": "2026-12-22",
+        "[\"own-3\", \"w-017-2\"]": "2026-12-22",
+        "[\"own-4\", \"w-004-1\"]": "2026-12-22",
+        "[\"own-4\", \"w-004-2\"]": "2026-12-22",
+        "[\"own-4\", \"w-018-2\"]": "2026-12-22",
+        "[\"own-5\", \"w-005-2\"]": "2026-12-22",
+        "[\"own-5\", \"w-019-1\"]": "2026-12-22",
+        "[\"own-7\", \"w-021-1\"]": "2026-12-22",
+        "[\"own-9\", \"w-023-2\"]": "2026-12-22",
+        "[\"own-10\", \"w-024-2\"]": "2026-12-22",
+        "[\"own-11\", \"w-011-2\"]": "2026-12-22",
+        "[\"own-11\", \"w-025-2\"]": "2026-12-22",
+        "[\"own-12\", \"w-012-1\"]": "2026-12-22",
+        "[\"own-12\", \"w-026-2\"]": "2026-12-22",
+        "[\"own-13\", \"w-013-1\"]": "2026-12-22",
+        "[\"own-13\", \"w-027-1\"]": "2026-12-22",
+        "[\"own-13\", \"w-027-2\"]": "2026-12-22",
+        "[\"own-2\", \"w-016-1\"]": "2026-12-22",
+        "[\"own-2\", \"w-016-2\"]": "2026-12-22",
+        "[\"own-0\", \"w-028-1\"]": "2026-12-22"
+      },
+      "alerts": [
+        {
+          "plan": "p000",
+          "item": "I1",
+          "thread": "w-000-1",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p000",
+          "item": "I2",
+          "thread": "w-000-2",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p003",
+          "item": "I1",
+          "thread": "w-003-1",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p003",
+          "item": "I2",
+          "thread": "w-003-2",
+          "owning_thread": "own-3",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "item": "I1",
+          "thread": "w-004-1",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p004-sssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+          "item": "I2",
+          "thread": "w-004-2",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p005",
+          "item": "I1",
+          "thread": "w-005-1",
+          "owning_thread": "own-5",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p005",
+          "item": "I2",
+          "thread": "w-005-2",
+          "owning_thread": "own-5",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p006",
+          "item": "I1",
+          "thread": "w-006-1",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p007",
+          "item": "I1",
+          "thread": "w-007-1-tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p008",
+          "item": "I2",
+          "thread": "w-008-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p009",
+          "item": "I1",
+          "thread": "w-009-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I1",
+          "thread": "w-010-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p010",
+          "item": "I2",
+          "thread": "w-010-2",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p011",
+          "item": "I2",
+          "thread": "w-011-2",
+          "owning_thread": "own-11",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p012",
+          "item": "I1",
+          "thread": "w-012-1",
+          "owning_thread": "own-12",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p013",
+          "item": "I1",
+          "thread": "w-013-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p015",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I1",
+          "thread": "w-016-1",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p016",
+          "item": "I2",
+          "thread": "w-016-2",
+          "owning_thread": "own-2",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p017",
+          "item": "I1",
+          "thread": "w-017-1",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p017",
+          "item": "I2",
+          "thread": "w-017-2",
+          "owning_thread": "own-3",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p018",
+          "item": "I2",
+          "thread": "w-018-2",
+          "owning_thread": "own-4",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p019",
+          "item": "I1",
+          "thread": "w-019-1",
+          "owning_thread": "own-5",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p020",
+          "item": "I2",
+          "thread": "w-020-2",
+          "owning_thread": "own-6",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p021",
+          "item": "I1",
+          "thread": "w-021-1",
+          "owning_thread": "own-7",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p021",
+          "item": "I2",
+          "thread": "w-021-2",
+          "owning_thread": "own-7",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I1",
+          "thread": "w-022-1",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p022",
+          "item": "I2",
+          "thread": "w-022-2",
+          "owning_thread": "own-8",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I1",
+          "thread": "w-023-1",
+          "owning_thread": "own-9",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p023",
+          "item": "I2",
+          "thread": "w-023-2",
+          "owning_thread": "own-9",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p024",
+          "item": "I1",
+          "thread": "w-024-1",
+          "owning_thread": "own-10",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p024",
+          "item": "I2",
+          "thread": "w-024-2",
+          "owning_thread": "own-10",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p025",
+          "item": "I2",
+          "thread": "w-025-2",
+          "owning_thread": "own-11",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p026",
+          "item": "I2",
+          "thread": "w-026-2",
+          "owning_thread": "own-12",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p027",
+          "item": "I1",
+          "thread": "w-027-1",
+          "owning_thread": "own-13",
+          "classification": "failed",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        },
+        {
+          "plan": "p027",
+          "item": "I2",
+          "thread": "w-027-2",
+          "owning_thread": "own-13",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p028",
+          "item": "I1",
+          "thread": "w-028-1",
+          "owning_thread": "own-0",
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        }
+      ]
+    }
+  ]
+}

@@ -3,6 +3,7 @@
     "src/*/entry.ts!",
     "src/native.ts!",
     "src/index-store/fixture.ts",
+    "src/supervision/fixtures/bench.ts",
     "src/lifecycle-hook-cli.ts!",
     "tooling/guard/pre-tool-use.mjs!",
     "tooling/projection-parity.ts",
@@ -14,6 +15,7 @@
     "src/**/*.ts!",
     "!src/**/*.test.ts!",
     "!src/index-store/fixture.ts!",
+    "!src/supervision/fixtures/*.ts!",
     "tooling/**/*.{ts,mjs}"
   ]
 }

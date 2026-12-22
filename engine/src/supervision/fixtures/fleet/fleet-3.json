@@ -1,0 +1,234 @@
+{
+  "repos": 3,
+  "seed": 615,
+  "perPlan": [
+    {
+      "now": "2026-12-21T10:00:00Z",
+      "days": [],
+      "alerts": [],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T10:05:00Z",
+      "days": [["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"]],
+      "alerts": [
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": ["route the listed blocks"],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T10:10:00Z",
+      "days": [["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"]],
+      "alerts": [
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T10:15:00Z",
+      "days": [["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"]],
+      "alerts": [
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-21T23:59:00Z",
+      "days": [
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-21"],
+        ["[[\"p000\"], \"w-000-1\"]", "2026-12-21"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p000\",\"item\":\"I1\",\"thread\":\"w-000-1\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": ["route the listed blocks"],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-22T00:00:30Z",
+      "days": [
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-22"],
+        ["[[\"p000\"], \"w-000-1\"]", "2026-12-22"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p000\",\"item\":\"I1\",\"thread\":\"w-000-1\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": ["route the listed blocks"],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    },
+    {
+      "now": "2026-12-22T00:05:00Z",
+      "days": [
+        ["[\"own-1\", \"shared-thread-1\"]", "2026-12-22"],
+        ["[[\"p000\"], \"w-000-1\"]", "2026-12-22"]
+      ],
+      "alerts": [
+        "{\"plan\":\"p000\",\"item\":\"I1\",\"thread\":\"w-000-1\",\"owning_thread\":null,\"classification\":\"stalled\",\"last_activity_at\":\"2026-12-21T22:00:00Z\",\"stall_minutes\":60}",
+        "{\"plan\":\"p001\",\"item\":\"I2\",\"thread\":\"shared-thread-1\",\"owning_thread\":\"own-1\",\"classification\":\"finished-unreported\",\"last_activity_at\":\"2026-12-21T10:04:00Z\"}"
+      ],
+      "parts": [],
+      "refresh": [],
+      "selfAssigned": ["finished-unreported"]
+    }
+  ],
+  "aggregate": [
+    {
+      "now": "2026-12-21T10:00:00Z",
+      "summary": "conversations: 4 healthy",
+      "blocks": [],
+      "action": "none",
+      "days": {},
+      "alerts": []
+    },
+    {
+      "now": "2026-12-21T10:05:00Z",
+      "summary": "conversations: 1 finished-unreported, 3 healthy",
+      "blocks": ["finished-unreported p001/I2"],
+      "action": "route the listed blocks",
+      "days": { "[\"own-1\", \"shared-thread-1\"]": "2026-12-21" },
+      "alerts": [
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-21T10:10:00Z",
+      "summary": "conversations: 1 finished-unreported, 3 healthy",
+      "blocks": [],
+      "action": "none",
+      "days": { "[\"own-1\", \"shared-thread-1\"]": "2026-12-21" },
+      "alerts": [
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-21T10:15:00Z",
+      "summary": "conversations: 1 finished-unreported, 3 healthy",
+      "blocks": [],
+      "action": "none",
+      "days": { "[\"own-1\", \"shared-thread-1\"]": "2026-12-21" },
+      "alerts": [
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-21T23:59:00Z",
+      "summary": "conversations: 1 finished-unreported, 2 healthy, 1 stalled",
+      "blocks": ["stalled p000/I1"],
+      "action": "route the listed blocks",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-21",
+        "[[\"p000\"], \"w-000-1\"]": "2026-12-21"
+      },
+      "alerts": [
+        {
+          "plan": "p000",
+          "item": "I1",
+          "thread": "w-000-1",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-22T00:00:30Z",
+      "summary": "conversations: 1 finished-unreported, 2 healthy, 1 stalled",
+      "blocks": ["stalled p000/I1", "finished-unreported p001/I2"],
+      "action": "route the listed blocks",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-22",
+        "[[\"p000\"], \"w-000-1\"]": "2026-12-22"
+      },
+      "alerts": [
+        {
+          "plan": "p000",
+          "item": "I1",
+          "thread": "w-000-1",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    },
+    {
+      "now": "2026-12-22T00:05:00Z",
+      "summary": "conversations: 1 finished-unreported, 2 healthy, 1 stalled",
+      "blocks": [],
+      "action": "none",
+      "days": {
+        "[\"own-1\", \"shared-thread-1\"]": "2026-12-22",
+        "[[\"p000\"], \"w-000-1\"]": "2026-12-22"
+      },
+      "alerts": [
+        {
+          "plan": "p000",
+          "item": "I1",
+          "thread": "w-000-1",
+          "owning_thread": null,
+          "classification": "stalled",
+          "last_activity_at": "2026-12-21T22:00:00Z",
+          "stall_minutes": 60
+        },
+        {
+          "plan": "p001",
+          "item": "I2",
+          "thread": "shared-thread-1",
+          "owning_thread": "own-1",
+          "classification": "finished-unreported",
+          "last_activity_at": "2026-12-21T10:04:00Z"
+        }
+      ]
+    }
+  ]
+}
