@@ -1,31 +1,60 @@
 # Native engine installer
 
-`bin/orch` starts the native engine from the host cache. `install` fills that cache from a pinned
-manifest, and `collectGarbage` removes old releases. No engine release is published yet, so nothing
-calls `install` in production.
+`bin/orch` starts the native engine from the host cache. `orch install` fills that cache from a
+pinned manifest, and `orch gc` removes old releases. No engine release is published yet, so there is
+no manifest to install.
 
 ## Launcher
 
 `bin/orch` is a POSIX `sh` script. It runs `<cache>/current/orch` when that is a non-empty
-executable file with an `orch.verified` marker beside it. Otherwise it prints the reason on stderr
-and runs `engine/src/cli.ts` on Node 26+ from the same checkout. It exits 2 on Windows and other
-non-POSIX hosts.
+executable file with an `orch.verified` marker beside it. When there is an `engine.txt` beside
+`bin/orch`, it must also pin the digest in that marker. Otherwise the launcher prints the reason on
+stderr and runs `engine/src/cli.ts` on Node 26+ from the same checkout. It exits 2 on Windows and
+other non-POSIX hosts. `install` and `gc` always run on Node, because the native binary does not
+carry them.
 
-| Setting            | Default                                                                                       | Effect                                                                                                        |
-| ------------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `AO_BIN_CACHE_DIR` | `${XDG_CACHE_HOME:-$HOME/.cache}/agent-orchestration/bin` (`$HOME/Library/Caches/…` on macOS) | Replaces `<cache>`                                                                                            |
-| `AO_BIN_PATH`      | unset                                                                                         | Runs this executable (a path with a `/` and no leading `-`) instead of the cached one, without a marker check |
-| `AO_NATIVE`        | on                                                                                            | `0` skips the native binary                                                                                   |
-| `AO_ENGINE`        | unset                                                                                         | `node` or `python` skips the native binary; `python` runs `orch.py` when Node is absent                       |
-| `AO_OFFLINE`       | unset                                                                                         | `1` forbids downloads                                                                                         |
+| Setting               | Default                                                                                       | Effect                                                                                                                                                        |
+| --------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AO_BIN_CACHE_DIR`    | `${XDG_CACHE_HOME:-$HOME/.cache}/agent-orchestration/bin` (`$HOME/Library/Caches/…` on macOS) | Replaces `<cache>`                                                                                                                                            |
+| `AO_BIN_PATH`         | unset                                                                                         | Runs this executable (a path with a `/` and no leading `-`) instead of the cached one, without a marker check                                                 |
+| `AO_NATIVE`           | on                                                                                            | `0` skips the native binary; `require` makes every command except `install` and `gc` fail instead of running on Node, and `install` exit 1 when it falls back |
+| `AO_ENGINE`           | unset                                                                                         | `node` or `python` skips the native binary; `python` runs `orch.py` when Node is absent                                                                       |
+| `AO_OFFLINE`          | unset                                                                                         | `1` forbids downloads                                                                                                                                         |
+| `AO_RELEASE_BASE_URL` | unset                                                                                         | Downloads `<base>/engine-v<version>/<file name of the pinned URL>`; `https`, or `http` on a loopback host. The pinned size and SHA-256 still decide           |
 
 `AO_ENGINE=node` reaches the TypeScript CLI as `AO_ENGINE=ts`, because the slice router only knows
 `python`, `hybrid` and `ts`.
+
+## Commands
+
+```text
+orch install --manifest <file> [--cache-dir <dir>] [--offline] [--require-native]
+orch gc [--cache-dir <dir>] [--dry-run]
+```
+
+`--cache-dir`, `--offline` and `--require-native` do the same as `AO_BIN_CACHE_DIR`, `AO_OFFLINE=1`
+and `AO_NATIVE=require`. Both commands print one JSON line on stdout and explain a failure on stderr.
+
+| Command   | Exit | Meaning                                                                                                                     |
+| --------- | ---- | --------------------------------------------------------------------------------------------------------------------------- |
+| `install` | 0    | Installed or already cached, or the host cannot use it: `blocked`, `lock_busy`, `offline`, `sandbox`, `unsupported`         |
+| `install` | 1    | Any fallback when native is required; an unreadable manifest; `error`, `pin_mismatch`, `provenance`, `sha_mismatch`, `skew` |
+| `gc`      | 1    | Another process holds the install lock (`lock_busy`), or the cache cannot be collected                                      |
+| both      | 2    | Wrong arguments                                                                                                             |
+
+## `engine.txt`
+
+One `<engine_version> <target> <sha256>` line per target, separated by single spaces and ended by a
+newline. All lines name one version and no target repeats. `orch install` reads the `engine.txt`
+beside the manifest, if there is one, and refuses a release it does not pin (`pin_mismatch`). A
+dangling link counts as an unreadable file, not as an absent one. The
+launcher reads the one beside `bin/orch`, so keep the manifest there too.
 
 ## Cache
 
 ```text
 <cache>/install.lock.sqlite                     one lock for installs, activation and collection
+<cache>/native.health.json                      the last install outcome, mode 0600
 <cache>/current -> <version>/<target>-<sha12>
 <cache>/current.blocked                         `current`, after the host refused to run its binary
 <cache>/<version>/<target>-<sha12>/orch
@@ -38,10 +67,20 @@ the file, syncs the directory, writes the marker and moves `current`. A failure 
 `{ status: "fallback", engine, reason, detail, action }` and never activates the rejected binary.
 An install that finds the lock held falls back at once with `lock_busy`.
 
+A download follows at most 5 redirects and checks each target before it sends a request: `https`, or
+`http` on a loopback host when the URL that redirects is itself `http`.
+
+`native.health.json` holds `schema`, `status`, `engine`, `reason`, `version`, `target`, `sha256` and
+`updated_at`, and never the error text. It is written under the install lock. An install that never
+gets the lock (`lock_busy`, a read-only cache, an unsupported host, an invalid manifest) leaves it
+unchanged. After a fallback it describes the refused release; a release activated earlier can still
+be running.
+
 `provenance` in the manifest is only a reference. It is checked when the caller passes
 `verifyProvenance`, and a manifest without one is then refused. Otherwise the pinned SHA-256
 decides.
 
 Collection keeps the release `current` selects, the 2 most recent others and any release changed in
 the last 24 hours. It deletes `orch.tmp.*` files older than 1 hour. It ignores releases that are
-links or contain files the installer does not write. The caller must hold the install lock.
+links or contain files the installer does not write. It runs after each install and in `orch gc`,
+both under the install lock.

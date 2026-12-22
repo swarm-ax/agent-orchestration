@@ -1,112 +1,92 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { join } from "node:path";
 
 import { tryLockDb } from "../commands/shared/lock-db.ts";
 import { defaultCacheDir } from "../lifecycle-install-command.ts";
-import { sqliteCode } from "../projection/sqlite.ts";
-import { collectGarbage, currentLink, STAGE_PREFIX, type GcReport } from "./gc.ts";
+import {
+  codeOf,
+  messageOf,
+  replaceFile,
+  sha256,
+  stagePath,
+  syncDir,
+  writeStaged,
+} from "./files.ts";
+import { collectGarbage, currentLink, type GcReport } from "./gc.ts";
+import { fallback, writeHealth, type Fallback, type Outcome, type Release } from "./health.ts";
 import * as spec from "./manifest.ts";
+import { checkPin } from "./pin.ts";
 
 const { InstallError } = spec;
-type InstallOptions = {
+const MAX_REDIRECTS = 5;
+export type InstallOptions = {
   env?: NodeJS.ProcessEnv;
   host?: spec.Host;
   now?: number;
-  fetch?: (url: string, init: { signal: AbortSignal }) => Promise<Response>;
+  fetch?: (url: string, init: { signal: AbortSignal; redirect: "manual" }) => Promise<Response>;
   selfCheck?: (binary: string) => unknown;
+  /** The text of the `engine.txt` that must pin the same release as the manifest. */
+  pins?: string | undefined;
   verifyProvenance?: (binary: string, reference: string) => void | Promise<void>;
 };
 type Installed = {
   status: "installed" | "cached";
+  engine: "native";
+  reason: null;
   path: string;
   gc: GcReport | { error: string };
 };
-type Fallback = {
-  status: "fallback";
-  engine: "node" | "none";
-  reason: spec.Reason;
-  detail: string;
-  action: string;
-};
-type Job = { manifest: spec.Manifest; asset: spec.Asset; options: InstallOptions };
+/** Set when the outcome stands but `native.health.json` could not be written. */
+type Recorded = { health_error?: string };
+type Job = Release & { manifest: spec.Manifest; asset: spec.Asset; options: InstallOptions };
 
-const ACTIONS: Partial<Record<spec.Reason, string>> = {
-  blocked: "allow the binary in the host security policy and rerun the install",
-  lock_busy: "rerun after the other install ends",
-  offline: "restore network access and rerun the install",
-  sandbox: "rerun outside the sandbox or set AO_BIN_CACHE_DIR to a writable directory",
-  unsupported: "use a supported Linux or macOS host",
-};
-
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
-const codeOf = (error: unknown): string =>
-  String((error as NodeJS.ErrnoException | undefined)?.code ?? "");
-const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
-const stagePath = (dir: string): string => join(dir, STAGE_PREFIX + randomUUID());
-
-function fallback(error: unknown, platform: string): Fallback {
-  const denied = ["EACCES", "EPERM", "EROFS"].includes(codeOf(error));
-  let reason: spec.Reason =
-    denied || [8, 14].includes(sqliteCode(error) ?? 0) ? "sandbox" : "error";
-  if (error instanceof InstallError) reason = error.reason;
-  const engine = ["linux", "darwin"].includes(platform) ? "node" : "none";
-  const action = ACTIONS[reason] ?? "correct the reported problem and rerun the install";
-  return { status: "fallback", engine, reason, detail: messageOf(error), action };
-}
-
-function syncDir(path: string): void {
-  const fd = fs.openSync(path, "r");
-  try {
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+function ownDir(path: string, created: string[]): void {
+  if (fs.lstatSync(path, { throwIfNoEntry: false }) === undefined) {
+    fs.mkdirSync(path, 0o700);
+    created.unshift(path);
   }
-}
-
-function ownDir(path: string): void {
-  if (fs.lstatSync(path, { throwIfNoEntry: false }) === undefined) fs.mkdirSync(path, 0o700);
   const found = fs.lstatSync(path);
   if (!found.isDirectory() || found.uid !== process.getuid?.())
     throw new Error(`${path} is not a directory this user owns`);
 }
 
-function writeStaged(path: string, bytes: Uint8Array, mode: number): void {
-  const fd = fs.openSync(path, "wx", 0o600);
-  try {
-    fs.writeFileSync(fd, bytes);
-    fs.fchmodSync(fd, mode);
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
+/** Follows redirects itself, so that a disallowed target never gets a request. */
+async function request(start: string, get: NonNullable<InstallOptions["fetch"]>) {
+  const signal = AbortSignal.timeout(300_000);
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const response = await get(url, { signal, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    await response.body?.cancel();
+    const next = URL.parse(response.headers.get("location") ?? "", url);
+    if (next === null || !spec.isAllowedUrl(next, url.startsWith("http:")))
+      throw new Error(`redirect to a disallowed URL (${next?.protocol}//${next?.host})`);
+    url = next.href;
   }
+  throw new Error(`more than ${MAX_REDIRECTS} redirects`);
 }
 
-async function download({ asset, options }: Job): Promise<Uint8Array> {
-  if ((options.env ?? process.env).AO_OFFLINE === "1")
-    throw new InstallError("offline", "AO_OFFLINE=1 forbids downloads");
+async function download({ asset, version, options }: Job): Promise<Uint8Array> {
+  const env = options.env ?? process.env;
+  if (env.AO_OFFLINE === "1") throw new InstallError("offline", "AO_OFFLINE=1 forbids downloads");
+  const url = spec.assetUrl(asset, version, env.AO_RELEASE_BASE_URL);
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    const signal = AbortSignal.timeout(300_000);
-    const response = await (options.fetch ?? fetch)(asset.url, { signal });
+    const response = await request(url, options.fetch ?? fetch);
     if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`);
-    const secure = response.url === "" || URL.parse(response.url)?.protocol === "https:";
-    if (!secure) await response.body.cancel();
-    if (!secure) throw new Error("the redirect left HTTPS");
     for await (const chunk of response.body) {
-      chunks.push(chunk);
       size += chunk.length;
       if (size > asset.bytes) break;
+      chunks.push(chunk);
     }
   } catch (error) {
-    throw new InstallError("offline", `Cannot download ${asset.url}: ${messageOf(error)}`);
+    throw new InstallError("offline", `Cannot download ${url}: ${messageOf(error)}`);
   }
   const bytes = Buffer.concat(chunks);
   if (size === asset.bytes && sha256(bytes) === asset.sha256) return bytes;
-  throw new InstallError("sha_mismatch", `${asset.url} does not match its pinned size and SHA-256`);
+  throw new InstallError("sha_mismatch", `${url} does not match its pinned size and SHA-256`);
 }
 
 function nativeSelfCheck(binary: string): unknown {
@@ -160,9 +140,7 @@ async function place(dir: string, binary: string, job: Job): Promise<void> {
     await verifyBinary(staged, job);
     fs.renameSync(staged, binary);
     syncDir(dir);
-    writeStaged(staged, Buffer.from(job.asset.sha256 + "\n"), 0o600);
-    fs.renameSync(staged, binary + ".verified");
-    syncDir(dir);
+    replaceFile(dir, "orch.verified", job.sha256 + "\n");
   } finally {
     fs.rmSync(staged, { force: true });
   }
@@ -176,40 +154,70 @@ function activate(cache: string, link: string): void {
   } finally {
     fs.rmSync(staged, { force: true });
   }
-  fs.rmSync(join(cache, "current.blocked"), { force: true });
+  fs.rmSync(join(cache, "current.blocked"), { recursive: true, force: true });
   syncDir(cache);
 }
 
-async function installLocked(cache: string, link: string, job: Job): Promise<Installed> {
+function block(cache: string): void {
+  fs.rmSync(join(cache, "current.blocked"), { recursive: true, force: true });
+  fs.renameSync(join(cache, "current"), join(cache, "current.blocked"));
+}
+
+function dropEmpty(dirs: string[]): void {
+  try {
+    for (const dir of dirs) if (fs.lstatSync(dir).isDirectory()) fs.rmdirSync(dir);
+  } catch {
+    // A directory that still holds a release stays.
+  }
+}
+
+async function installLocked(cache: string, job: Job): Promise<Installed> {
+  if (job.options.pins !== undefined)
+    checkPin(job.options.pins, job.version, job.target, job.sha256);
   const active = currentLink(cache);
-  const versionDir = join(cache, job.manifest.version);
+  const link = `${job.version}/${job.target}-${job.sha256.slice(0, 12)}`;
+  const versionDir = join(cache, job.version);
   const dir = join(cache, link);
   const path = join(dir, "orch");
-  ownDir(versionDir);
-  ownDir(dir);
-  const cached = isVerified(path, job.asset.sha256);
+  const created: string[] = [];
+  let cached = false;
   try {
+    ownDir(versionDir, created);
+    ownDir(dir, created);
+    cached = isVerified(path, job.sha256);
     await (cached ? verifyBinary(path, job) : place(dir, path, job));
   } catch (error) {
     if (cached && active === link && error instanceof InstallError && error.reason === "blocked")
-      fs.renameSync(join(cache, "current"), join(cache, "current.blocked"));
+      block(cache);
+    dropEmpty(created);
     throw error;
   }
   const now = job.options.now ?? Date.now();
   fs.utimesSync(dir, now / 1000, now / 1000);
   syncDir(versionDir);
   activate(cache, link);
-  const status = cached ? "cached" : "installed";
+  const done = { status: cached ? "cached" : "installed", engine: "native", reason: null } as const;
   try {
-    return { status, path, gc: collectGarbage(cache, now) };
+    return { ...done, path, gc: collectGarbage(cache, now) };
   } catch (error) {
-    return { status, path, gc: { error: messageOf(error) } };
+    return { ...done, path, gc: { error: messageOf(error) } };
   }
 }
+
+/** Written under the install lock, so the record always describes the last install that held it. */
+function recorded<T extends Outcome>(cache: string, job: Job, result: T): T & Recorded {
+  try {
+    writeHealth(cache, result, job, job.options.now ?? Date.now());
+    return result;
+  } catch (error) {
+    return { ...result, health_error: messageOf(error) };
+  }
+}
+
 export async function install(
   raw: unknown,
   options: InstallOptions = {},
-): Promise<Installed | Fallback> {
+): Promise<(Installed | Fallback) & Recorded> {
   const host = options.host ?? spec.hostInfo();
   let lock: ReturnType<typeof tryLockDb>;
   try {
@@ -223,8 +231,12 @@ export async function install(
     lock = tryLockDb(join(cache, "install.lock.sqlite"));
     if (lock === undefined)
       throw new InstallError("lock_busy", `Another install is running in ${cache}`);
-    const link = `${manifest.version}/${target}-${asset.sha256.slice(0, 12)}`;
-    return await installLocked(cache, link, { manifest, asset, options });
+    const { version } = manifest;
+    const job = { version, target, sha256: asset.sha256, manifest, asset, options };
+    const result = await installLocked(cache, job).catch((error: unknown) =>
+      fallback(error, host.platform),
+    );
+    return recorded(cache, job, result);
   } catch (error) {
     return fallback(error, host.platform);
   } finally {

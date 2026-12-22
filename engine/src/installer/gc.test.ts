@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   existsSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -75,6 +76,29 @@ await test("keeps current, the 2 most recent others and everything newer than 24
     assert.ok(!existsSync(join(cache, version)), version);
 });
 
+await test("a dry run reports what a real run does and changes nothing", (t) => {
+  const cache = sandbox(t);
+  for (const [version, hours] of [
+    ["1.0.0", 900],
+    ["1.1.0", 800],
+    ["1.2.0", 700],
+    ["1.3.0", 600],
+  ] as const) {
+    const staged = join(release(cache, version, hours), "orch.tmp.stale");
+    writeFileSync(staged, "x");
+    age(staged, 2);
+    age(join(staged, ".."), hours);
+  }
+  const before = readdirSync(cache, { recursive: true, encoding: "utf8" }).sort();
+  const dry = collectGarbage(cache, NOW, true);
+  assert.deepEqual(readdirSync(cache, { recursive: true, encoding: "utf8" }).sort(), before);
+  assert.deepEqual(dry.kept.sort(), ["1.2.0", "1.3.0"]);
+  assert.equal(dry.removed.length, 6);
+  const real = collectGarbage(cache, NOW);
+  assert.deepEqual({ ...real, kept: real.kept.sort() }, dry);
+  assert.deepEqual(readdirSync(cache).sort(), ["1.2.0", "1.3.0"]);
+});
+
 await test("purges staged files older than 1 h without renewing the release", (t) => {
   const cache = sandbox(t);
   const old = release(cache, "1.0.0", 900);
@@ -127,6 +151,8 @@ await test("an ignored release keeps its stale staged files", (t) => {
   writeFileSync(join(later, "notes.txt"), "mine");
   const linked = release(cache, "1.1.0", 900);
   symlinkSync("/nowhere", join(linked, "orch.tmp.link"));
+  const old = (NOW - 2 * HOUR) / 1000;
+  lutimesSync(join(linked, "orch.tmp.link"), old, old);
   const staged = join(first, "orch.tmp.stale");
   writeFileSync(staged, "x");
   age(staged, 2);

@@ -8,6 +8,15 @@ usable() {
   [ -f "$1" ] && [ -x "$1" ] && [ -s "$1" ]
 }
 
+pinned() {
+  [ -e "$1" ] || [ -h "$1" ] || return 0
+  IFS= read -r digest <"$native.verified" && [ -n "$digest" ] || return 1
+  while IFS=' ' read -r _ _ sha256; do
+    [ "$sha256" != "$digest" ] || return 0
+  done <"$1"
+  return 1
+}
+
 os=$(uname -s 2>/dev/null) || os=unknown
 case $os in
   Linux | Darwin) ;;
@@ -28,8 +37,26 @@ else
   cache=$HOME/.cache/agent-orchestration/bin
 fi
 
+self=$0
+hops=0
+while [ -h "$self" ]; do
+  hops=$((hops + 1))
+  [ "$hops" -le 40 ] || fail "cannot resolve $0: more than 40 links" 1
+  link=$(readlink "$self") || fail "cannot resolve $self" 1
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+case $self in
+  */*) pins=${self%/*}/engine.txt ;;
+  *) pins=./engine.txt ;;
+esac
+
 native=$cache/current/orch
-if [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
+if [ "${1:-}" = install ] || [ "${1:-}" = gc ]; then
+  reason="node-only: $1"
+elif [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
   reason="override: AO_ENGINE=$AO_ENGINE"
 elif [ "${AO_NATIVE:-}" = 0 ]; then
   reason='disabled: AO_NATIVE=0'
@@ -42,7 +69,8 @@ elif [ -h "$cache/current.blocked" ]; then
   reason="blocked: the host refused to run the binary in $cache/current.blocked"
 elif usable "$native" && [ ! -h "$native" ] &&
   [ -f "$native.verified" ] && [ ! -h "$native.verified" ] && [ -s "$native.verified" ]; then
-  exec "$native" "$@"
+  pinned "$pins" && exec "$native" "$@"
+  reason="skew: $pins does not pin the binary at $native"
 elif [ -e "$cache/current" ] || [ -h "$cache/current" ]; then
   reason="invalid: $native is missing or not a verified executable file"
 elif [ "${AO_OFFLINE:-}" = 1 ]; then
@@ -53,14 +81,11 @@ else
   reason="absent: no binary at $native"
 fi
 
-self=$0
-while [ -h "$self" ]; do
-  link=$(readlink "$self") || fail "cannot resolve $self" 1
-  case $link in
-    /*) self=$link ;;
-    *) self=$(dirname -- "$self")/$link ;;
-  esac
-done
+case ${AO_NATIVE:-}:${1:-} in
+  require:install | require:gc) ;;
+  require:*) fail "AO_NATIVE=require, but the native engine cannot run ($reason); action: correct the reason, or run bin/orch install --manifest <file>" 1 ;;
+esac
+
 root=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P) || fail "cannot resolve $self" 1
 cli=$root/engine/src/cli.ts
 python=$root/skills/agent-orchestration/scripts/orch.py
