@@ -62,12 +62,9 @@ cannot compile one site they all reach yet (it blocks `scriptc coverage --fail-o
 - `spawnSync` with a file descriptor in `stdio` for the flock helper: `commands/ledger/store.ts`,
   `commands/ops/turn-python.ts`, `plan-catalog/lock.ts` (SC2020).
 
-Three more sites on those commands' paths stay open but only matter once the lock helper compiles:
-`Buffer.at` in `commands/ops/usage-store.ts`, `.join()` of bigint and string arrays in
-`plan-catalog/files.ts` and dynamic keyed reads in `commands/ops/operator-turn.ts`. Closing the lock
-site and adding its commands to `slice-c-native.ts` is one small change. A compile gap in one
-command never moves the others: in the Node source all of Slice C stays on Node, and a command the
-native binary lacks runs on the Python bridge.
+Closing the lock site and adding its commands to `slice-c-native.ts` is one small change. A compile
+gap in one command never moves the others: in the Node source all of Slice C stays on Node, and a
+command the native binary lacks runs on the Python bridge.
 
 ## Slice A dispatcher
 
@@ -113,9 +110,8 @@ exitCode, stdout, stderr }` or `{ status: "defer", reason }`, and `defer` means 
   from `route.env` itself, and an explicit `assetsPath` reaches it as `AGENT_ORCHESTRATION_ASSETS`
   (an `--assets` flag still wins). A `log` row and a `retro-check --upstream` without `--now` defer unless `route.env.TZ` equals
   this process's `TZ` (unset and empty differ). `pause`, `resume`, `plan reopen` and `plan close` look for
-  `python3` on the absolute entries of `route.env.PATH`, `retro-check --upstream` looks for `flock` or
-  `python3` there, and the board asks git with `route.env`;
-  the plan lock helper in `plan-catalog/lock.ts` still resolves `python3` from this process's PATH.
+  `python3` on the absolute entries of `route.env.PATH` (including when locking the plan file),
+  `retro-check --upstream` looks for `flock` or `python3` there, and the board asks git with `route.env`.
 
 ### Slice C coverage
 

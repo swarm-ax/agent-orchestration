@@ -184,6 +184,29 @@ await test(
   }),
 );
 
+// `editPlan` must forward `env.env` to `withPlanLock` so the flock helper resolves `python3` from
+// the caller's PATH, never from this process's PATH.
+await test(
+  "editPlan forwards the caller's PATH to withPlanLock",
+  { timeout: 10000 },
+  withBox({ "p.md": PLAN }, (box) => {
+    const decoy = join(box.dir, "decoy");
+    mkdirSync(decoy);
+    const ran = join(box.dir, "ran");
+    writeFileSync(join(decoy, "python3"), `#!/bin/sh\ntouch ${ran}\nexit 1\n`, { mode: 0o755 });
+    const own = process.env.PATH;
+    process.env.PATH = decoy;
+    try {
+      const result = runPlansReopen(ARGS, envOf(box, PATH));
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 0, result.stdout);
+    } finally {
+      process.env.PATH = own;
+    }
+    assert.ok(!existsSync(ran), "process PATH python3 never ran");
+  }),
+);
+
 // The plan is replaced but the directory cannot be synced (no read access): Python would not redo
 // an edit that landed, so the port answers exit 1 and leaves the new plan, never a defer.
 await test(
