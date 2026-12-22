@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { addAbortListener } from "node:events";
 import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -11,6 +12,7 @@ export type SingleflightOptions = {
 };
 
 type Cached<T> = { value: T; storedAt: number };
+type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 
 /** What a load sees of its read: aborted once every reader left; `fail` runs readers' `onFail` now. */
 export type Flight = { readonly signal: AbortSignal; fail(error: unknown): void };
@@ -93,10 +95,13 @@ export class Singleflight<T> {
       reject(abortReason(signal));
       if (last) entry.controller.abort(abortReason(signal));
     };
-    const detach = () => signal?.removeEventListener("abort", leave);
-    const reader: Reader<T> = { settle, reject, onFail: options.onFail, detach };
+    const reader: Reader<T> = {
+      settle,
+      reject,
+      onFail: options.onFail,
+      detach: onAbort(signal, leave),
+    };
     entry.readers.add(reader);
-    signal?.addEventListener("abort", leave, { once: true });
     return promise;
   }
 
@@ -128,40 +133,64 @@ export class Singleflight<T> {
     const readers = new Set<Reader<T>>();
     const flight: Flight = {
       signal: controller.signal,
+      // A snapshot of the readers, skipping one that left before its turn, so a callback that
+      // joins is not notified again (R3-1); one that throws does not skip the rest.
       fail: (error) => {
-        for (const reader of readers) reader.onFail?.(error);
+        let thrown: { error: unknown } | undefined;
+        for (const reader of Array.from(readers)) {
+          if (!readers.has(reader)) continue;
+          try {
+            reader.onFail?.(error);
+          } catch (cause) {
+            thrown ??= { error: cause };
+          }
+        }
+        if (thrown !== undefined) throw thrown.error;
       },
     };
     // The answer is one transition: forget the key, publish the value, settle the readers still
-    // in the read, all in the reaction that sees the outcome (R2-2). An abandoned read changes
+    // in the read, all in the reaction that sees the outcome (R2-2). It is exception-safe: if the
+    // publication throws, every reader rejects with that error (R3-2). An abandoned read changes
     // nothing.
-    const answer = (deliver: (reader: Reader<T>) => void, value?: { value: T }): void => {
-      if (this.#inflight.get(key) !== entry) return;
-      this.#inflight.delete(key);
-      if (value !== undefined) this.#publish(key, value.value);
-      for (const reader of readers) {
-        reader.detach();
-        deliver(reader);
+    const answer = (outcome: Outcome<T>): T => {
+      let result = outcome;
+      if (this.#inflight.get(key) === entry) {
+        this.#inflight.delete(key);
+        const settled = [...readers];
+        readers.clear();
+        try {
+          if (result.ok) this.#publish(key, result.value);
+        } catch (error) {
+          result = { ok: false, error };
+        }
+        for (const reader of settled) {
+          reader.detach();
+          if (result.ok) reader.settle(result.value);
+          else reader.reject(result.error);
+        }
       }
-      readers.clear();
+      if (result.ok) return result.value;
+      throw result.error;
     };
     const promise = Promise.resolve()
       .then(() => load(flight))
       .then(
-        (value) => {
-          answer((reader) => reader.settle(value), { value });
-          return value;
-        },
-        (error: unknown) => {
-          answer((reader) => reader.reject(error));
-          throw error;
-        },
+        (value) => answer({ ok: true, value }),
+        (error: unknown) => answer({ ok: false, error }),
       );
     promise.catch(() => undefined); // its readers and `inflight()` callers observe the rejection
     const entry: Entry<T> = { promise, readers, controller, anchored: 0 };
     this.#inflight.set(key, entry);
     return entry;
   }
+}
+
+/** Runs `listener` once `signal` aborts, whatever its other listeners do (R3-3); returns the
+ * release of that registration. */
+export function onAbort(signal: AbortSignal | undefined, listener: () => void): () => void {
+  if (signal === undefined) return () => undefined;
+  const registration = addAbortListener(signal, listener);
+  return () => registration[Symbol.dispose]();
 }
 
 /** A caller's own abort rejects with its signal's reason, verbatim, whatever its type (R1-4). */

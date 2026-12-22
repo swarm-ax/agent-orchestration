@@ -8,6 +8,10 @@
 // admitted, dropped by an abort, refused by a full queue, or aborted before the call. No abort
 // listener stays on the read's signal, the queue holds nothing for it, and no wake timer is left
 // once nothing is pending.
+// Rule E3 (A1a review round 3, R3-4): the wake timer belongs to the queue. Clients sharing one
+// BurstShaper share one wake timer while anything is pending, and it is cleared once the last
+// request leaves by any path: every request cancelled, some cancelled and the rest admitted when
+// the backoff ends, or every request admitted when it ends.
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
@@ -98,3 +102,51 @@ for (const exit of ["admitted", "dropped", "queue full", "aborted before"] as co
     );
     assert.equal(getEventListeners(controller.signal, "abort").length, 0);
   });
+
+const e3Exits = [
+  "all cancelled",
+  "half cancelled, rest admitted",
+  "all admitted",
+  "admitted by a later request's drain",
+] as const;
+for (const exit of e3Exits)
+  for (const clients of [1, 10, 100])
+    void test(`E3: ${clients} client(s) sharing one queue, ${exit}: one wake timer, then none`, async () => {
+      // An injected clock: nothing drains until the test moves it past the backoff. Then the
+      // queue's timer admits the rest, or, in the last exit, a later request's drain does before
+      // the timer fires. The bucket holds every request, so one drain admits them all.
+      const later = exit === "admitted by a later request's drain";
+      let now = 1000;
+      const nowMs = () => now;
+      const shaper = new BurstShaper<() => void>({
+        capacity: 512,
+        maxRate: 512,
+        maxEntries: 256,
+        nowMs,
+      });
+      shaper.recordRateLimit(exit === "all cancelled" || later ? 60_000 : 5);
+      const fetchImpl: typeof fetch = () => Promise.resolve(Response.json({ data: { a: 1 } }));
+      const before = timers();
+      const controllers = Array.from({ length: clients }, () => new AbortController());
+      const read = (i: number, signal?: AbortSignal) =>
+        new ForgeClient({ fetchImpl, shaper, nowMs })
+          .graphql({ repo: `acme/r${i}`, priority: "P2", query, ...(signal ? { signal } : {}) })
+          .then(
+            () => "admitted",
+            () => "cancelled",
+          );
+      const reads = controllers.map((controller, i) => read(i, controller.signal));
+      await Promise.resolve();
+      assert.equal(timers() - before, 1, "one wake timer for the queue");
+      const cancel =
+        exit === "all cancelled" ? clients : exit.startsWith("half") ? Math.floor(clients / 2) : 0;
+      for (const controller of controllers.slice(0, cancel)) controller.abort("left");
+      now += 60_000; // past either backoff
+      if (later) reads.push(read(clients));
+      const outcomes = await Promise.all(reads);
+      assert.equal(outcomes.filter((o) => o === "cancelled").length, cancel);
+      assert.deepEqual(
+        { pending: shaper.stats().pending, repos: shaper.stats().repos, timers: timers() - before },
+        { pending: 0, repos: 0, timers: 0 },
+      );
+    });

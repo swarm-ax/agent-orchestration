@@ -34,7 +34,7 @@ import {
 import type { BurstShaper, Priority } from "./burst-shaper.ts";
 import { ForgeRateLimitError, type ForgeClient } from "./forge-client.ts";
 import { detectPrOverlaps, type CachedPrEntry, type PrOverlapReport } from "./overlap.ts";
-import { abortReason, Singleflight } from "./singleflight.ts";
+import { abortReason, onAbort, Singleflight } from "./singleflight.ts";
 
 export {
   buildBatchedRepoQuery,
@@ -203,9 +203,7 @@ export class BatchObserver {
         batchKey(batch.repo, batch.numbers),
       ),
     );
-    const leave = () => abortObservation(ctx, abortReason(signal));
-    signal?.addEventListener("abort", leave, { once: true });
-    const done = () => signal?.removeEventListener("abort", leave);
+    const done = onAbort(signal, () => abortObservation(ctx, abortReason(signal)));
     return (await Promise.all(jobs).finally(done)).flat();
   }
 

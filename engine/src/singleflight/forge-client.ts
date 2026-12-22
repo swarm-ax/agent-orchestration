@@ -32,7 +32,7 @@ import {
   type ReadOnlyGraphqlQuery,
   type SafeAttempt,
 } from "./forge-graphql.ts";
-import { abortReason, Singleflight, type Flight } from "./singleflight.ts";
+import { abortReason, onAbort, Singleflight, type Flight } from "./singleflight.ts";
 export {
   ForgeAmbiguousWriteError,
   ForgeRateLimitError,
@@ -82,6 +82,8 @@ export type ForgeJsonResponse<T> = {
 export type ForgePreflightRequest = { owner: string; number: number } & PriorityScope;
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
+/** One wake timer per request queue, shared by every client that drains it (R3-4). */
+const wakes = new WeakMap<BurstShaper<() => void>, ReturnType<typeof setTimeout>>();
 const record = (value: unknown) => (isRecord(value) ? value : undefined);
 export class ForgeClient {
   readonly #options: ForgeClientOptions;
@@ -93,7 +95,6 @@ export class ForgeClient {
   readonly #clientId = clientId++;
   readonly #gqlFlights = new WeakMap<Promise<unknown>, GqlFlight>();
   #nextGqlSeq = 0;
-  #wake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ForgeClientOptions = {}) {
     this.#options = options;
@@ -387,22 +388,21 @@ export class ForgeClient {
   #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
       const cancelled = () => new Error("Forge request cancelled", { cause: signal?.reason });
+      let release = (): void => undefined;
       const admit = () => {
-        signal?.removeEventListener("abort", drop); // admitted: nothing is left to drop (R2-6)
+        release(); // admitted: nothing is left to drop (R2-6)
         resolve();
       };
       const drop = () => {
         if (!this.#shaper.cancel({ ...scope, value: admit })) return;
         reject(cancelled());
-        if (this.#shaper.stats().pending > 0) return;
-        clearTimeout(this.#wake); // nothing is left to wake for
-        this.#wake = undefined;
+        this.#sleep();
       };
       if (signal?.aborted === true) reject(cancelled());
       else if (!this.#shaper.enqueue({ ...scope, cost: 1, value: admit }))
         reject(new Error("Forge request queue is full"));
       else {
-        signal?.addEventListener("abort", drop, { once: true });
+        release = onAbort(signal, drop);
         this.#drain();
       }
     });
@@ -417,11 +417,19 @@ export class ForgeClient {
   #drain(): void {
     for (const { value } of this.#shaper.drain()) value();
     const { pending, rate, retryAtMs } = this.#shaper.stats();
-    if (pending === 0 || this.#wake !== undefined) return;
+    if (pending === 0) return this.#sleep();
+    if (wakes.has(this.#shaper)) return;
     const delay = Math.max(1, Math.min(50, 1000 / rate), retryAtMs - this.#nowMs());
-    this.#wake = setTimeout(() => {
-      this.#wake = undefined;
+    const wake = setTimeout(() => {
+      wakes.delete(this.#shaper);
       this.#drain();
     }, delay);
+    wakes.set(this.#shaper, wake);
+  }
+  /** The queue's wake timer goes with its last request, whichever client queued it (R3-4). */
+  #sleep(): void {
+    if (this.#shaper.stats().pending > 0) return;
+    clearTimeout(wakes.get(this.#shaper));
+    wakes.delete(this.#shaper);
   }
 }
