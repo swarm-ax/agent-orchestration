@@ -494,26 +494,31 @@ void test("out-of-order batch result never overwrites newer state or moves curso
   // Let batch 1's repo-a fetch settle completely so batch 2 performs a fresh HTTP fetch.
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  // Batch 2 observes repo-a as merged at t=20 and commits cursor=1.
+  // Batch 1's repo-a answer (open at t=10) was recorded on arrival as cursor 1 (O4); batch 2
+  // observes repo-a as merged at t=20 and commits cursor 2.
   now = 20;
   const batch2 = await observer.observe([{ repo: "org/repo-a", number: 1 }], {
     mode: "land-check",
   });
-  assert.equal(batch2.cursor, 1);
+  assert.equal(batch2.cursor, 2);
   assert.equal(batch2.items[0]?.state, "merged");
 
   // Releasing repo-b lets batch 1 finish; its stale repo-a "open" must NOT overwrite "merged".
   repoBGate.resolve();
   const res1 = await batch1;
   const repoAFromBatch1 = res1.items.find((item) => item.repo === "org/repo-a");
-  assert.equal(repoAFromBatch1?.stale, true);
-  assert.equal(
-    res1.envelopes.some((env) => env.repo === "org/repo-a"),
-    false,
+  assert.deepEqual(repoAFromBatch1 && [repoAFromBatch1.state, repoAFromBatch1.stale], [
+    "merged",
+    true,
+  ]);
+  const repoAEnvelopes = res1.envelopes.filter((env) => env.repo === "org/repo-a");
+  assert.deepEqual(
+    repoAEnvelopes.map((env) => [env.cursor, env.state]),
+    [[1, "open"]],
   );
   const cachedA = observer.cachedPullRequests("org/repo-a");
   assert.equal(cachedA[0]?.state, "merged");
-  assert.equal(observer.getCursor().cursor, 2); // only repo-b advanced from 1 -> 2
+  assert.equal(observer.getCursor().cursor, 3); // only repo-b advanced from 2 -> 3
 });
 
 void test("land-check bypasses ForgeClient Singleflight TTL while still coalescing concurrent calls", async () => {

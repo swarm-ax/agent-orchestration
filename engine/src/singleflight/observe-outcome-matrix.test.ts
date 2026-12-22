@@ -262,7 +262,6 @@ void test("P3: a ref's freshness turns at exactly 30 000 ms and 330 000 ms of ag
   );
   const got = ages.map((_, i) => observer.known(repo, i + 1)?.stale);
   assert.deepEqual(got, [false, true, true, undefined]);
-  assert.equal(observer.known(repo, 1, now - 29_998), undefined, "older than sinceMs is gone");
 });
 
 // P4 (R6): a ref whose read answered it absent (deleted) is missing, never its older cache.
@@ -276,5 +275,34 @@ for (const mode of ["board", "land-check"] as const) {
     observer.seedCache([{ repo, number: 1, state: "open", stale: false, fetchedAtMs }]);
     const { items } = await observer.observe([{ repo, number: 1 }], { mode });
     assert.deepEqual(items, []);
+  });
+}
+
+// Q1-Q3 (#1494 review round 3, R3-2; O4 of cases-a1b-order.md): a board batch that answered before
+// the deadline keeps its answer, by its age when the deadline expires; a batch still in flight is
+// aborted and its ref is missing.
+for (const [row, waitMs, want] of [
+  ["Q1", 29_999, "1:fresh(read)"],
+  ["Q2", 30_000, "1:stale(read)"],
+  ["Q3", 330_000, ""],
+] as const) {
+  void test(`${row}: a board batch answered ${waitMs} ms before the deadline`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
+    const fake = forge();
+    const observer = new BatchObserver({
+      client: new ForgeClient({ fetchImpl: fake.fetchImpl }),
+      maxBatchSize: 1,
+    });
+    const deadline = new AbortController();
+    const targets = [1, 2].map((number) => ({ repo, number }));
+    const box = watch(observer.observe(targets, { deadline: deadline.signal }));
+    await ticks();
+    assert.equal(fake.held.length, 1, "ref 1 answered, ref 2 in flight");
+    t.mock.timers.tick(waitMs);
+    deadline.abort(new Error("deadline"));
+    await ticks();
+    const unused = { own: new Error("unused"), deadline: new Error("unused") };
+    check(row, { status: "ok", refs: want }, box.got, unused, () => "read");
+    assert.equal(fake.held[0]?.signal?.aborted, true, "ref 2's read is aborted");
   });
 }

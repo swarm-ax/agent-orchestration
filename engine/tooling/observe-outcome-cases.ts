@@ -41,9 +41,11 @@
 // - R4: board reads nothing for fresh cache, nor for aged cache during a 429 backoff.
 // - R5: one reader leaving (abort or deadline) never ends the read for the other.
 // - R6 (delivery, review R1-1/R1-2): each delivered ref is the newest observation of it known when
-//   the call settles (its own read, a concurrent read, or the cache), and its staleness is that
+//   the call settles (its own read, a concurrent read, or the cache), newest meaning from the read
+//   sent last (review R3-1, O1 of cases-a1b-order.md: Z is sent after the shared read of ref 2, so
+//   Z's answer wins even when the shared read answers later), and its staleness is that
 //   observation's age at that moment: fresh under 30 s, stale under 330 s, else missing (board).
-//   Land-check delivers its own read, never a ref it did not read. A ref is listed as
+//   Land-check delivers nothing older than its own read, never a ref it did not read. A ref is listed as
 //   `<ref>:<fresh|stale>(<source>)`; `b1` is acme/gadgets#1.
 
 const kinds = ["own-abort", "ok", "429", "5xx", "non-json", "network"] as const;
@@ -98,7 +100,9 @@ export const seedAgeMs = (cache: Cache): number | undefined =>
         ? 329_850
         : 40_000;
 
+/** `at` is when the observation was made; it ranks by when its read was sent: seed, read, z. */
 type Seen = { readonly at: number; readonly source: "seed" | "z" | "read" };
+const sendRank = { seed: 0, read: 1, z: 2 } as const;
 const label = (ref: string, seen: Seen | undefined, now: number): string | undefined => {
   if (seen === undefined) return undefined;
   const age = now - seen.at;
@@ -107,7 +111,8 @@ const label = (ref: string, seen: Seen | undefined, now: number): string | undef
 };
 const newest = (...seen: (Seen | undefined)[]): Seen | undefined =>
   seen.reduce<Seen | undefined>(
-    (a, b) => (b !== undefined && (a === undefined || b.at > a.at) ? b : a),
+    (a, b) =>
+      b !== undefined && (a === undefined || sendRank[b.source] > sendRank[a.source]) ? b : a,
     undefined,
   );
 type Refs = { readonly r2: Seen | undefined; readonly r3: Seen | undefined; readonly b1?: Seen };
@@ -143,8 +148,9 @@ const timeline = (cell: Cell): Timeline => {
 };
 const read = (at: number): Seen => ({ at, source: "read" });
 
-function landCheck(cell: Cell, { xAborts, yAborts, xLeft, fails, t1, t2 }: Timeline) {
-  const full = deliver(t2, { r2: read(t1), r3: read(t1), b1: read(t2) });
+function landCheck(cell: Cell, { xAborts, yAborts, xLeft, fails, w, t1, t2 }: Timeline) {
+  const z: Seen | undefined = cell.concurrent === "update" ? { at: w, source: "z" } : undefined;
+  const full = deliver(t2, { r2: newest(read(t1), z), r3: read(t1), b1: read(t2) });
   const failure: Outcome | undefined = fails ? { status: "error", reason: cell.kind } : undefined;
   const x: Outcome = xLeft
     ? { status: "error", reason: "deadline" }

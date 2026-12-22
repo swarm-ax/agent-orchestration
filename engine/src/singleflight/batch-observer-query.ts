@@ -188,8 +188,12 @@ export class BatchCancelledError extends Error {
   }
 }
 
-export type BatchEntry = { readonly seq: number; readonly item: ObservedItem };
-export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fromTtl: boolean };
+/** One read's answer: its send order, the refs it found (a ref it asked for and lacks is absent). */
+export type BatchResult = {
+  readonly seq: number;
+  readonly items: readonly ObservedItem[];
+  readonly fromTtl: boolean;
+};
 
 export type ObservationContext = {
   readonly mode: ObserveMode;
