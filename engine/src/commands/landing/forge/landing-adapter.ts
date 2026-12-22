@@ -1,0 +1,84 @@
+// The `LandingAdapter` land-check's core reads (#1525 `ports.ts`): the attested read through
+// `_landing_forge_call(a, "read", attestation=...)`, and the GitHub merge queue detection.
+import { pythonRegex } from "../../../parity/regex.ts";
+import { Defer } from "../../review/report-text.ts";
+import { optStr } from "../command.ts";
+import type { LandArgs } from "../command.ts";
+import type { ForgeRange, Json, LandingAdapter } from "../ports.ts";
+import { LandingError } from "../stop.ts";
+import { landingForgeCall } from "./adapter-call.ts";
+import type { ForgePorts } from "./adapter-call.ts";
+import { PyValueError } from "./errors.ts";
+import { githubQueue, queueRecovery } from "./landing-state.ts";
+import { isDict, isList, PyFloat, pyJsonLoads } from "./py-json.ts";
+import type { PyJson, PyObject } from "./py-json.ts";
+import { RecoverableError } from "./range-check.ts";
+
+/** An array index, which a JavaScript object lists before its other keys. */
+const INDEX = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
+
+/** Whether a JSON object holds an array index as a key, which a JavaScript object lists first. */
+function reordered(value: PyJson): boolean {
+  if (isList(value)) return value.some(reordered);
+  return isDict(value) && [...value].some(([key, item]) => INDEX.test(key) || reordered(item));
+}
+
+/** A `ReadJson` value as `json.loads` gave it: its integers stay ints, other numbers are floats. */
+function toPy(value: Json): PyJson {
+  const loaded = pyJsonLoads(JSON.stringify(value));
+  if (reordered(loaded)) throw new Defer("a JSON object whose key order JavaScript changes");
+  return loaded;
+}
+
+/** A Python JSON value as the core's `Json`: a dict as a plain object, a float as its number. */
+function plain(value: PyJson): Json {
+  if (value instanceof PyFloat) return value.value;
+  if (isList(value)) return value.map(plain);
+  if (!isDict(value)) return value;
+  return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
+}
+
+/** The checked read as the core's range: the range check made its fields text, a bool and refs. */
+function rangeOf(read: PyObject): ForgeRange {
+  const text = (key: string): string => {
+    const value = read.get(key);
+    if (typeof value !== "string") throw new Defer(`a ${key} that is not text`);
+    return value;
+  };
+  const fields = ["repo", "target", "base", "base_ref", "head"].map((key): [string, Json] => [
+    key,
+    text(key),
+  ]);
+  const range: Record<string, Json> = Object.fromEntries(fields);
+  for (const key of ["draft", "checks", "merge_queue", "linked_issues"])
+    if (read.has(key)) range[key] = plain(read.get(key) ?? null);
+  const body = read.get("body");
+  if (body !== undefined && typeof body !== "string") throw new Defer("a body that is not text");
+  if (body !== undefined) range["body"] = body;
+  return range as ForgeRange;
+}
+
+/** The forge behind `a`'s `--adapter` or `--forge-state`. */
+export function landingAdapter(ports: ForgePorts, a: LandArgs): LandingAdapter {
+  return {
+    read(target, attestation) {
+      // The core passes `a.target` as text, or "" for None.
+      const args = (optStr(a, "target") ?? "") === target ? a : { ...a, target };
+      const options = { attestation: attestation === undefined ? null : toPy(attestation) };
+      try {
+        return rangeOf(landingForgeCall(ports, args, "read", null, options) as PyObject);
+      } catch (error) {
+        if (!(error instanceof PyValueError)) throw error;
+        const recovery = error instanceof RecoverableError ? error.recovery : undefined;
+        throw new LandingError(error.message, recovery);
+      }
+    },
+    queue(item, branch) {
+      const deadline = a["_wait_checks_deadline"] ?? undefined;
+      if (deadline !== undefined && typeof deadline !== "number")
+        throw new Defer("a wait-checks deadline that is not a number");
+      return githubQueue(ports.gh, item, branch, deadline);
+    },
+    queueRecovery,
+  };
+}
