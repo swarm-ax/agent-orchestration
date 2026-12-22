@@ -7,7 +7,8 @@
 //   tokenizer.json with `pre_pattern`; a whole pre-token in the vocabulary is one token).
 // - Latency: the median wall time of N runs (default 7): the plan index cold and warm (in process),
 //   then as processes `supervise`, `supervise digest`, `orch.py tick` and `orch.py board --json`
-//   on the same plans, each after one settling run, with `node -e 0` as the start-up floor.
+//   on the same plans, with `node -e 0` as the start-up floor. A quiet run is rerun until it
+//   delivers nothing (quietMedian), and every timed quiet run is checked to deliver nothing.
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
@@ -90,6 +91,36 @@ function bpe(dir: string): (text: string) => number {
     return total;
   };
 }
+
+const PASSES = 50;
+
+/**
+ * The median of `runs` calls of `call` that each deliver nothing. Under the default caps a rerun
+ * at the same instant still routes the blocks an earlier run held back, so first rerun until one
+ * call delivers nothing, at most PASSES times, and fail if a timed call delivers anyway.
+ */
+function quietMedian(
+  runs: number,
+  name: string,
+  call: () => string,
+  delivered: (out: string) => number,
+): { ms: number; passes: number } {
+  let passes = 1;
+  while (delivered(call()) > 0) {
+    if (++passes > PASSES) throw new Error(`${name} still delivers after ${PASSES} passes`);
+  }
+  const ms = median(runs, () => {
+    const count = delivered(call());
+    if (count > 0) throw new Error(`${name}: a timed quiet run delivered ${count}`);
+  });
+  return { ms, passes };
+}
+
+/** Envelopes on the engine's stdout, one per line. */
+const envelopes = (out: string): number => out.split("\n").filter((line) => line !== "").length;
+/** Blocks in `orch.py tick` text, one `orchestrator:` header each. */
+const blocks = (out: string): number =>
+  out.split("\n").filter((line) => line.startsWith("orchestrator:")).length;
 
 function median(runs: number, measure: () => void): number {
   const times = Array.from({ length: runs }, () => {
@@ -220,12 +251,11 @@ function main(): void {
         median(runs, () => indexPlans(home.plans, { ...index, rebuild: true })),
       ],
       ["plan index, warm (in process)", median(runs, () => indexPlans(home.plans, index))],
-      ["`supervise` (warm index, quiet)", median(runs, () => ts("supervise"))],
-      ["`supervise digest`", median(runs, () => ts("supervise", "digest"))],
     ];
-    // The previous route's input: the per-block text an LLM routine read and routed each hour.
-    sizes.push([
-      "`orch.py tick` output (busiest tick, before)",
+    const supervise = quietMedian(runs, "supervise", () => ts("supervise"), envelopes);
+    timings.push(["`supervise` (warm index, quiet)", supervise.ms]);
+    timings.push(["`supervise digest`", median(runs, () => ts("supervise", "digest"))]);
+    const pyTick = () =>
       py(
         "tick",
         "--plans-dir",
@@ -234,26 +264,15 @@ function main(): void {
         join(home.python, ".conversations.snapshot.json"),
         "--now",
         home.now,
-      ),
-    ]);
+      );
+    // The previous route's input: the per-block text an LLM routine read and routed each hour.
+    sizes.push(["`orch.py tick` output (busiest tick, before)", pyTick()]);
     sizes.push([
       "`orch.py board --json`, first page (before)",
       py("board", "--json", "--plans-dir", home.python),
     ]);
-    timings.push([
-      "`orch.py tick` (quiet)",
-      median(runs, () =>
-        py(
-          "tick",
-          "--plans-dir",
-          home.python,
-          "--snapshot",
-          join(home.python, ".conversations.snapshot.json"),
-          "--now",
-          home.now,
-        ),
-      ),
-    ]);
+    const tick = quietMedian(runs, "orch.py tick", pyTick, blocks);
+    timings.push(["`orch.py tick` (quiet)", tick.ms]);
     timings.push([
       "`orch.py board --json`",
       median(runs, () => py("board", "--json", "--plans-dir", home.python)),
@@ -261,6 +280,7 @@ function main(): void {
     const lines = [
       `Fleet: 100 repositories, 100 plans, 200 items; busiest tick ${home.now} with ${home.alerts} alerts.`,
       `Machine: ${cpus().length} logical CPUs, ${process.platform}/${process.arch}, Node ${process.version}, ${run("python3", ["--version"], env).trim()}; median of ${runs} runs.`,
+      `Quiet runs: \`supervise\` delivered nothing from pass ${supervise.passes}, \`orch.py tick\` from pass ${tick.passes}; every timed quiet run delivered nothing.`,
       "",
       "| Digest | Bytes | Estimate (bytes/3) | BPE tokens | Estimate / BPE |",
       "| --- | --- | --- | --- | --- |",
