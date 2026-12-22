@@ -67,9 +67,9 @@ void test("orch.py operator-turn status, verify and release read a supervisor tu
     );
     const refused = python(assets, ["acquire", "--owner", "human", "--operation", "fix"]);
     assert.equal(refused.status, 3, refused.run.stdout);
-    const verify = python(assets, ["verify", "--token", held.turn.token]);
+    const verify = python(assets, ["verify", `--token=${held.turn.token}`]);
     assert.equal(verify.status, 0, verify.run.stdout);
-    const release = python(assets, ["release", "--token", held.turn.token, "--outcome", "ok"]);
+    const release = python(assets, ["release", `--token=${held.turn.token}`, "--outcome", "ok"]);
     assert.equal(release.status, 0, release.run.stdout);
     assert.equal(python(assets, ["status"]).data.state, "free");
   } finally {

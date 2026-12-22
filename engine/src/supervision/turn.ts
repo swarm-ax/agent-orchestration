@@ -5,18 +5,18 @@
 //   `<lease>.sqlite-lock`: the kernel drops it when its holder exits, a leftover file is reused,
 //   and one busy for 1 s refuses the turn. Python's flock is on another file, so a manual
 //   `operator-turn break` can race one acquire or release (#615 decision 1).
-// - A live lease refuses the turn; an expired one is taken over and audited `expired-recovered`,
-//   the audit log opened first so a bad audit path changes nothing. Release removes only this
-//   turn's lease, reports one broken or taken over meanwhile, and refuses an expired one as Python
-//   does. Only a failed, aborted or drifted turn writes audit rows, so a quiet tick adds none.
-// - Nothing is read or written through a symlink, FIFO or device; the dir must be a real dir and
-//   the lock file ours and writable (SQLite opens any other read-only, which locks nothing). These
-//   problems, an unusable lock and a lease Python's `_read` refuses each throw a TurnError with
-//   the fix.
+// - A live lease refuses the turn; an expired one is taken over and audited `expired-recovered`.
+//   Release removes only this turn's lease, reports one broken or taken over meanwhile, and
+//   refuses an expired one, as Python does. Only takeovers and failed, aborted or drifted turns
+//   write audit rows, whole and before the lease changes, so a failed audit write changes no lease.
+// - Nothing is read or written through a symlink, FIFO or device. The dir, with `.` and `..`
+//   resolved, must be a real dir and the lock file ours and writable (SQLite opens others
+//   read-only, which locks nothing). These, an unusable lock and a lease `_read` refuses throw.
 // - Caveats: the lock needs working POSIX record locks (not some NFS setups), and a process that
 //   dies holding the turn leaves no audit row until the lease is taken over or broken.
 import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
+import { resolve } from "node:path";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
@@ -30,8 +30,6 @@ const { O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY } 
 // Python `str.isprintable()`, as `_read` checks the lease texts.
 const PRINTABLE = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
 const DIGEST = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
-// Trailing slashes, dropped so lstat sees a link named with one instead of its target.
-const SLASHES = pythonRegex(String.raw`(?<=[^/])/+\Z`);
 const LOCK_WAIT_MS = 1000;
 const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
@@ -61,13 +59,12 @@ export interface TurnRequest {
 export interface HeldTurn {
   request: TurnRequest;
   lease: Lease;
-  /** Only this process knows it; `orch.py operator-turn verify|release --token` accepts it. */
+  /** Only this process knows it; give it as `--token=TOKEN`, since it may start with `-`. */
   token: string;
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 const errno = (error: unknown): unknown => (error as NodeJS.ErrnoException).code;
-const bare = (dir: string): string => dir.replace(SLASHES, "");
 const notRegular = (path: string): TurnError =>
   new TurnError(`${path} is not a regular file; remove it`);
 const notWritable = (path: string): TurnError =>
@@ -77,7 +74,7 @@ const fail = (error: TurnError): never => {
 };
 
 function turnPaths(dir: string, resource: string): Record<"state" | "audit" | "lock", string> {
-  const stem = `${bare(dir)}/${sha256(resource).slice(0, 32)}`;
+  const stem = `${resolve(dir)}/${sha256(resource).slice(0, 32)}`;
   return { state: `${stem}.json`, audit: `${stem}.audit.jsonl`, lock: `${stem}.json.sqlite-lock` };
 }
 
@@ -97,9 +94,6 @@ function openPlain(path: string, flags: number): number | undefined {
   throw notRegular(path);
 }
 
-const text = (value: unknown): value is string =>
-  typeof value === "string" && PRINTABLE.test(value);
-
 /** Python `_read`: the lease and its expiry in ms, undefined when absent; one it refuses throws. */
 function readLease(path: string, resource: string): { lease: Lease; expires: number } | undefined {
   const fd = openPlain(path, O_RDONLY);
@@ -116,9 +110,9 @@ function readLease(path: string, resource: string): { lease: Lease; expires: num
   const { owner, operation, acquired_at, expires_at, fingerprint = null, token_sha256 } = row;
   const lease = { acquired_at, expires_at, fingerprint, operation, owner, token_sha256 } as Lease;
   const expiry = parseInstant(expires_at);
+  const texts = [owner, operation, acquired_at, expires_at, fingerprint ?? ""];
   if (
-    [owner, operation, acquired_at, expires_at].every(text) &&
-    (fingerprint === null || text(fingerprint)) &&
+    texts.every((value) => typeof value === "string" && PRINTABLE.test(value)) &&
     typeof token_sha256 === "string" &&
     DIGEST.test(token_sha256) &&
     expiry?.offset === true
@@ -181,7 +175,7 @@ function locked<T>(lock: string, work: () => T): T | "busy" {
 }
 
 function ensureDir(dir: string): void {
-  const path = bare(dir);
+  const path = resolve(dir);
   try {
     fs.mkdirSync(path, { recursive: true, mode: 0o700 });
     if (fs.lstatSync(path).isDirectory()) return;
@@ -209,22 +203,35 @@ function auditRow(event: string, resource: string, ts: string, lease: Lease, ext
   return pyRow({ ...row, ...extra }) + "\n";
 }
 
-/** `change`, then `rows` appended to the audit log, which is opened first. */
+/** `rows` appended whole to the audit log, then `change`; a failed append is undone and throws. */
 function audited(path: string, rows: string, change: () => void): void {
   const fd = openPlain(path, O_WRONLY | O_APPEND | O_CREAT) ?? fail(notRegular(path));
+  const bytes = new TextEncoder().encode(rows);
+  let start = 0;
+  let at = 0;
   try {
-    change();
-    fs.writeSync(fd, rows);
+    start = fs.fstatSync(fd).size;
+    while (at < bytes.length) {
+      const wrote = fs.writeSync(fd, bytes, at);
+      if (wrote < 1) throw new Error("the write took no bytes");
+      at += wrote;
+    }
+  } catch (error) {
+    if (at > 0 && fs.fstatSync(fd).size === start + at) fs.ftruncateSync(fd, start);
+    throw new TurnError(
+      `could not write the audit log ${path} (${(error as Error).message}); the lease is unchanged; free disk space or raise the file size limit, then rerun`,
+    );
   } finally {
     fs.closeSync(fd);
   }
+  change();
 }
 
 /** Take the turn, or say who holds it; a problem with the turn files throws a TurnError. */
 export function acquireTurn(request: TurnRequest): { turn: HeldTurn } | { refused: string } {
   ensureDir(request.dir);
   const { state, audit, lock } = turnPaths(request.dir, request.resource);
-  const { nowMs, owner, resource } = request;
+  const { nowMs, owner, resource, fingerprint, operation } = request;
   const now = stamp(nowMs);
   const got = locked(lock, () => {
     const stored = readLease(state, resource);
@@ -232,14 +239,9 @@ export function acquireTurn(request: TurnRequest): { turn: HeldTurn } | { refuse
     if (old !== undefined && (stored?.expires ?? 0) > nowMs)
       return { refused: `held by ${shown(old.owner, 80)} until ${old.expires_at}` };
     const token = randomBytes(24).toString("base64url");
-    const lease: Lease = {
-      acquired_at: now,
-      expires_at: stamp(nowMs + request.ttlSeconds * 1000),
-      fingerprint: request.fingerprint,
-      operation: request.operation,
-      owner,
-      token_sha256: sha256(token),
-    };
+    const expires_at = stamp(nowMs + request.ttlSeconds * 1000);
+    const token_sha256 = sha256(token);
+    const lease = { acquired_at: now, expires_at, fingerprint, operation, owner, token_sha256 };
     const replace = (): void => writeAtomic(state, pyRow({ ...lease }) + "\n");
     const recovered = { recovered_by: owner };
     if (old === undefined) replace();
@@ -257,6 +259,7 @@ export function releaseTurn(
   nowMs: number,
 ): string | undefined {
   const { dir, resource, ttlSeconds: ttl_seconds } = turn.request;
+  ensureDir(dir);
   const { state, audit, lock } = turnPaths(dir, resource);
   const status = `check orch.py operator-turn status --resource ${resource}`;
   const got = locked(lock, () => {

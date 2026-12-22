@@ -97,10 +97,8 @@ export function readCursor(dir: string): { cursor: Cursor; note?: string } {
     const read = readRegular(path, MAX_BYTES);
     const cursor = "bytes" in read ? parse(read.bytes.toString("utf8")) : undefined;
     if (cursor !== undefined) return { cursor };
-    reason =
-      "bytes" in read
-        ? "it is not a valid v1 cursor"
-        : `it is not a regular file of at most ${MAX_BYTES} bytes`;
+    const shape = `it is not a regular file of at most ${MAX_BYTES} bytes`;
+    reason = "bytes" in read ? "it is not a valid v1 cursor" : shape;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { cursor: fresh() };
     reason = "it could not be read";
