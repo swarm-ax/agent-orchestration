@@ -3,8 +3,8 @@
 `routeCommands` decides, per CLI command, whether it runs `native`, on
 `node`, or through the `python-bridge`. It is pure: callers pass the parsed
 assets, the environment and the probed availability of a parity-green native
-target and of the pinned Node (Active LTS, major 26 or later). It is not wired
-into the CLI yet.
+target and of the pinned Node (Active LTS, major 26 or later). `wire.ts` connects
+it to the CLI (see CLI wiring).
 
 ## Settings
 
@@ -34,6 +34,38 @@ run, and valid siblings stay effective.
 `parity.process.test.ts` runs both on the same inputs. The `python` override
 value and the bridge fallbacks are router-only, because the Python resolver is
 frozen.
+
+## CLI wiring
+
+`main()` (`main.ts`) calls `runPorted` (`wire.ts`) before it starts the Python bridge, for every
+command except `hook`. `runPorted` returns the exit code of a command the TypeScript engine handled
+(its stdout and stderr are already written) or `undefined`, and `undefined` means run the bridge as
+before. It is the only place that reads `assets.yaml` for this: a missing `HOME`, an unreadable or
+non-mapping assets file, a lossy argument, a command that is not in `PORTED_COMMANDS`, invalid
+runtime settings and the default engine `python` all return `undefined` before any handler module
+loads, so a host that sets neither `preferences.runtime.engine` nor `AO_ENGINE` runs exactly what
+it ran before. `AO_ENGINE=ts` or `hybrid` (or the assets preference) opts in; an explicit `python`
+in either place wins.
+
+| Entry                           | Runner                             | Commands            | Hosting                       |
+| ------------------------------- | ---------------------------------- | ------------------- | ----------------------------- |
+| `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C | `native: false`, `node: true` |
+| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A only        | `native: true`, `node: false` |
+
+Both runners load the handlers lazily, after the settings opt in. A Slice C command in the native
+binary defers to the Python bridge: the dispatcher is not in that executable, because scriptc 0.5.2
+cannot compile these sites yet (each blocks `scriptc coverage --fail-on divergences`):
+
+- `spawnSync` with a file descriptor in `stdio` for the flock helper: `commands/ledger/store.ts`,
+  `commands/ops/turn-python.ts`, `plan-catalog/lock.ts` (SC2020);
+- `JSON.parse` reviver with source text: `commands/board/read.ts` (SC2020);
+- `Buffer.at`: `commands/ops/usage-store.ts` (SC2020);
+- `.join()` of bigint and string arrays: `plan-catalog/files.ts` (SC1090);
+- dynamic keyed reads of a typed record: `commands/ops/operator-turn.ts` (SC1090).
+
+Closing a site and adding its command to `wire-native.ts` is one small change. A compile gap in
+one command never moves the others: in the Node source all of Slice C stays on Node, and a command
+the native binary lacks runs on the Python bridge.
 
 ## Slice A dispatcher
 

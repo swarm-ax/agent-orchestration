@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
+
+const enc = new TextEncoder();
+const assets = (text: string) => () => enc.encode(text);
+const engine = (name: string) => assets(`preferences:\n  runtime:\n    engine: ${name}\n`);
+const env = { HOME: "/home/x", PATH: "" };
+
+function harness(over: Partial<WireOptions> = {}) {
+  const log = { loads: 0, reads: 0, ctx: [] as unknown[], out: "", err: "" };
+  const dispatch: Dispatch = (command, argv, ctx) => {
+    log.ctx.push([command, argv, ctx]);
+    return command === "classify"
+      ? { status: "handled", exitCode: 3, stdout: "out\n", stderr: "err\n" }
+      : { status: "defer", reason: "test" };
+  };
+  const base = engine("ts");
+  const options: WireOptions = {
+    native: true,
+    node: false,
+    env,
+    cwd: "/work",
+    read: () => {
+      log.reads++;
+      return base();
+    },
+    load: () => {
+      log.loads++;
+      return Promise.resolve(dispatch);
+    },
+    stdout: (text) => (log.out += text),
+    stderr: (text) => (log.err += text),
+    ...over,
+  };
+  return { log, options };
+}
+
+await test("a handled command writes its output and returns its exit code", async () => {
+  const { log, options } = harness();
+  assert.equal(await runPorted(["classify", "--size", "1"], options), 3);
+  assert.deepEqual([log.out, log.err, log.loads], ["out\n", "err\n", 1]);
+  const [command, argv, ctx] = log.ctx[0] as [string, string[], Record<string, unknown>];
+  assert.deepEqual([command, argv, ctx.cwd], ["classify", ["--size", "1"], "/work"]);
+  assert.deepEqual(ctx.route, {
+    assets: { preferences: { runtime: { engine: "ts" } } },
+    env,
+    nativeAvailable: true,
+    nodeAvailable: false,
+  });
+});
+
+await test("a deferred command, or one that is not ported, leaves the work to Python", async () => {
+  const deferred = harness();
+  assert.equal(await runPorted(["select"], deferred.options), undefined);
+  assert.deepEqual([deferred.log.loads, deferred.log.out], [1, ""]);
+  for (const argv of [[], ["mcp"], ["hook", "probe"], ["constructor"], ["__proto__"]]) {
+    const { log, options } = harness();
+    assert.equal(await runPorted(argv, options), undefined, argv.join(" "));
+    assert.deepEqual([log.reads, log.loads], [0, 0]);
+  }
+});
+
+await test("the default engine, a python pin and bad settings never load a handler", async () => {
+  const cases: Record<string, Partial<WireOptions>> = {
+    "no assets file": { read: () => undefined },
+    "empty assets file": { read: assets("") },
+    "engine python": { read: engine("python") },
+    "python pin beats AO_ENGINE=ts": { read: engine("python"), env: { ...env, AO_ENGINE: "ts" } },
+    "unknown engine": { read: engine("turbo") },
+    "bad AO_ENGINE": { env: { ...env, AO_ENGINE: "turbo" } },
+    "unreadable assets": {
+      read: () => {
+        throw new Error("denied");
+      },
+    },
+    "assets that are not a mapping": { read: assets("- a\n- b\n") },
+    "no home and no assets path": { env: { PATH: "" } },
+  };
+  for (const [name, over] of Object.entries(cases)) {
+    const { log, options } = harness(over);
+    assert.equal(await runPorted(["classify"], options), undefined, name);
+    assert.equal(log.loads, 0, name);
+  }
+});
+
+await test("AO_ENGINE opts in without an assets file, and a lossy argument is left to the bridge", async () => {
+  const optIn = harness({ read: () => undefined, env: { ...env, AO_ENGINE: "hybrid" } });
+  assert.equal(await runPorted(["classify"], optIn.options), 3);
+  const lossy = harness();
+  assert.equal(await runPorted(["classify", "\uFFFD"], lossy.options), undefined);
+  assert.equal(lossy.log.loads, 0);
+});
+
+await test("the assets reach the router as plain objects that keep every key, __proto__ included", async () => {
+  const { log, options } = harness({
+    read: assets(
+      "preferences:\n  runtime:\n    engine: ts\n    __proto__: x\n    list:\n      - a\n",
+    ),
+  });
+  assert.equal(await runPorted(["classify"], options), 3);
+  const [, , ctx] = log.ctx[0] as [string, string[], { route: { assets: unknown } }];
+  const value = ctx.route.assets as { preferences: { runtime: Record<string, unknown> } };
+  const runtime = value.preferences.runtime;
+  assert.deepEqual(Object.keys(runtime), ["engine", "__proto__", "list"]);
+  assert.equal(Object.hasOwn(runtime, "__proto__"), true);
+  assert.deepEqual(runtime.list, ["a"]);
+  assert.equal(Object.getPrototypeOf(runtime), Object.prototype);
+});

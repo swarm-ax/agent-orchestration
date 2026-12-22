@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+// The real entry point (`node src/cli.ts`) next to the real orch.py (`ORCH_BIN` when set). The
+// child gets an empty PATH, so a command that reaches the Python bridge fails with "Cannot run
+// Python dispatcher" while one the TypeScript engine handled prints the oracle's exact bytes.
+const root = new URL("../../../", import.meta.url).pathname;
+const cli = new URL("../cli.ts", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+const bridgeFailure = "Cannot run Python dispatcher";
+const rubric = [
+  "size",
+  "uncertainty",
+  "deps",
+  "consequences",
+  "verification",
+  "coordination",
+].flatMap((key, at) => [`--${key}`, String(at % 3)]);
+
+function sandbox(assets?: string): { home: string; cwd: string; done: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "ao-wire-"));
+  const home = join(dir, "home");
+  const cwd = join(dir, "work");
+  mkdirSync(join(home, ".config/agent-orchestration"), { recursive: true });
+  mkdirSync(cwd);
+  if (assets !== undefined)
+    writeFileSync(join(home, ".config/agent-orchestration/assets.yaml"), assets);
+  return { home, cwd, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+function run(file: string, args: string[], dir: { home: string; cwd: string }, env = {}) {
+  return spawnSync(file, args, {
+    cwd: dir.cwd,
+    encoding: "utf8",
+    input: "",
+    timeout: 60_000,
+    env: { HOME: dir.home, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", ...env },
+  });
+}
+
+const viaCli = (args: string[], dir: { home: string; cwd: string }, env = {}) =>
+  run(process.execPath, [cli, ...args], dir, { PATH: "", ...env });
+
+function expectHandled(args: string[], env: Record<string, string>, assets?: string) {
+  const dir = sandbox(assets);
+  try {
+    const expected = run(orch.file, [...orch.lead, ...args], dir, {
+      PATH: process.env.PATH ?? "",
+    });
+    const actual = viaCli(args, dir, env);
+    assert.equal(actual.stderr.includes(bridgeFailure), false, actual.stderr);
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.notEqual(actual.stdout + actual.stderr, "");
+  } finally {
+    dir.done();
+  }
+}
+
+function expectBridge(args: string[], env: Record<string, string>, assets?: string) {
+  const dir = sandbox(assets);
+  try {
+    const actual = viaCli(args, dir, env);
+    assert.equal(actual.status, 1, actual.stderr);
+    assert.ok(actual.stderr.includes(bridgeFailure), actual.stderr);
+  } finally {
+    dir.done();
+  }
+}
+
+const engine = (name: string) => `preferences:\n  runtime:\n    engine: ${name}\n`;
+
+await test("AO_ENGINE=ts runs a Slice A command in TypeScript with the oracle's bytes", () => {
+  expectHandled(["classify", ...rubric], { AO_ENGINE: "ts" });
+  expectHandled(["select", "--available", "claude:claude-opus-5-5", "--role", "reviewer"], {
+    AO_ENGINE: "ts",
+  });
+});
+
+await test("preferences.runtime.engine opts in the same way", () => {
+  expectHandled(["classify", ...rubric], {}, engine("ts"));
+  expectHandled(["classify", ...rubric], {}, engine("hybrid"));
+});
+
+await test("a Slice C command is handled in TypeScript on an empty host", () => {
+  expectHandled(["ledger-check"], { AO_ENGINE: "ts" });
+  expectHandled(["plan-check", "missing.md"], { AO_ENGINE: "ts" });
+});
+
+await test("the default engine and an explicit python pin run the Python bridge", () => {
+  expectBridge(["classify", ...rubric], {});
+  expectBridge(["classify", ...rubric], {}, engine("python"));
+  expectBridge(["classify", ...rubric], { AO_ENGINE: "ts" }, engine("python"));
+  expectBridge(["classify", ...rubric], { AO_ENGINE: "python" });
+});
+
+await test("a form the TypeScript engine defers, and a command it does not port, run Python", () => {
+  expectBridge(["plan", "close", "x.md", "--note", "n"], { AO_ENGINE: "ts" });
+  expectBridge(["doctor-not-ported"], { AO_ENGINE: "ts" });
+});
+
+await test("invalid runtime settings keep every command on the bridge", () => {
+  expectBridge(["classify", ...rubric], { AO_ENGINE: "turbo" });
+  expectBridge(["classify", ...rubric], {}, engine("turbo"));
+});

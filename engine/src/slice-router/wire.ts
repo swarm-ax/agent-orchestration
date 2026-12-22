@@ -1,0 +1,104 @@
+/**
+ * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
+ * settings opt in, and returns `undefined` (run the Python bridge) in every other case. The default
+ * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
+ * nothing past the assets file is read, no handler module is loaded and nothing is written.
+ */
+import { readFileSync } from "node:fs";
+import process from "node:process";
+
+import {
+  ASSETS_ENV,
+  assetsPath,
+  loadAssets,
+  type ReadBytes,
+  type YamlValue,
+} from "../core/entry.ts";
+import { lossy } from "../dispatcher.ts";
+import { PORTED_COMMANDS, runtimeSettings, type Env, type RouteContext } from "./router.ts";
+
+/** What the running executable is: the native binary has no Node, the Node source has no native. */
+interface Hosting {
+  native: boolean;
+  node: boolean;
+}
+
+/** A dispatcher result, the shape Slice A and Slice C share. */
+type Dispatched =
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { status: "defer"; reason: string };
+export type Dispatch = (
+  command: string,
+  argv: readonly string[],
+  ctx: { route: RouteContext; cwd: string },
+) => Dispatched;
+
+export interface WireOptions extends Hosting {
+  /** Loads the handlers once the settings opt in; the default engine never calls it. */
+  load: () => Promise<Dispatch>;
+  env?: Env;
+  cwd?: string;
+  /** Reads the assets file: bytes, `undefined` when it does not exist, a throw when unreadable. */
+  read?: ReadBytes;
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+}
+
+const ported = new Set<string>(PORTED_COMMANDS);
+
+function readFile(path: string): Uint8Array | undefined {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+/** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
+function plain(value: YamlValue): unknown {
+  if (value instanceof Map)
+    return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
+  return Array.isArray(value) ? value.map(plain) : value;
+}
+
+function write(
+  sink: ((text: string) => void) | undefined,
+  stream: NodeJS.WriteStream,
+  text: string,
+) {
+  if (sink === undefined) stream.write(text);
+  else sink(text);
+}
+
+/**
+ * The exit code of a command the TypeScript engine handled (its output is already written), or
+ * `undefined` when the Python bridge must run it.
+ */
+export async function runPorted(
+  argv: readonly string[],
+  options: WireOptions,
+): Promise<number | undefined> {
+  const command = argv[0];
+  const env = options.env ?? process.env;
+  if (command === undefined || !ported.has(command) || argv.some(lossy)) return undefined;
+  const home = env.HOME ?? "";
+  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
+  const loaded = loadAssets(assetsPath(env, home), options.read ?? readFile);
+  if (!loaded.ok) return undefined;
+  const assets = plain(loaded.assets);
+  const settings = runtimeSettings(assets, env);
+  if (settings.error !== null || settings.engine === "python") return undefined;
+  const route: RouteContext = {
+    assets,
+    env,
+    nativeAvailable: options.native,
+    nodeAvailable: options.node,
+  };
+  const ctx = { route, cwd: options.cwd ?? process.cwd() };
+  const result = (await options.load())(command, argv.slice(1), ctx);
+  if (result.status === "defer") return undefined;
+  if (result.stdout !== "") write(options.stdout, process.stdout, result.stdout);
+  if (result.stderr !== "") write(options.stderr, process.stderr, result.stderr);
+  return result.exitCode;
+}

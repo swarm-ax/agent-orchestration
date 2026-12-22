@@ -29,7 +29,8 @@ export const spawnExec: Exec = (request) => {
       spawnSync(request.file, request.args, {
         cwd: request.cwd,
         env: request.env,
-        input: request.input,
+        // A byte buffer has no native lowering; no caller sends input, so only text is passed on.
+        input: request.input.length === 0 ? undefined : new TextDecoder().decode(request.input),
         timeout: request.timeoutMs,
         killSignal: "SIGKILL",
         maxBuffer: Number.POSITIVE_INFINITY,
