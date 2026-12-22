@@ -4,8 +4,10 @@
 // transition number with the dir's digest read mark, `.supervision.digest-read.json`, in the same
 // cursor epoch; an exception without a number (not numbered yet, or the cursor is full) is always
 // new. A mark from another epoch or version, or one that cannot be read (`null` included), shows
-// everything as new with a note. A dir whose snapshot is absent, unreadable or stale, or whose
-// cursor is absent or corrupt, keeps its mark as it is.
+// everything as new with a note. A dir whose snapshot is absent, unreadable, stale or without one
+// usable row, or whose cursor is absent or corrupt, keeps its mark as it is. assets.yaml may be a
+// symlink to a regular file, the usual dotfiles layout that the tick follows too; a FIFO or any
+// other file that is not regular is refused.
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -133,6 +135,7 @@ function snapshotOf(dir: string, run: Run, label: string, result: Dir) {
   if (text === undefined) return readSnapshot({ threads: [] }, run.maxChars);
   const data = JSON.parse(text) as unknown;
   const snapshot = readSnapshot(data, run.maxChars);
+  result.blind ||= snapshot.threads.length === 0 && snapshot.notes.length > 0;
   const stated = parseInstant((data as { observed_at?: unknown }).observed_at);
   const at = stated?.offset === true ? stated.micros / 1000 : lstatSync(path).mtimeMs;
   if (run.now.micros / 1000 - at > run.staleMs) {
