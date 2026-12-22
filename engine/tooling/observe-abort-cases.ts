@@ -12,7 +12,8 @@
 // - path: cache (board finds ref 1 fresh in its cache, land-check observes no ref: the call reads
 //   nothing) or read (the forge answers the read of ref 1 at once).
 // - reason, what the source aborts with: an Error, a string, nothing (the platform's AbortError
-//   DOMException), a plain object, or a TimeoutError DOMException.
+//   DOMException), a plain object, a TimeoutError DOMException, or a falsy value: null, 0, "" or
+//   false (A1a review round 2, R2-3).
 // - timing: before (the source is aborted before the call), step k (after k microtask turns, k = 0
 //   is synchronously after the call returns, up to two turns past the turn the call settles in
 //   when nothing aborts it), settled (after the call settled).
@@ -27,7 +28,8 @@
 const modes = ["board", "land-check"] as const;
 const sources = ["own", "deadline"] as const;
 const paths = ["cache", "read"] as const;
-const reasonKinds = ["Error", "string", "none", "object", "TimeoutError"] as const;
+const kinds = ["Error", "string", "none", "object", "TimeoutError"] as const;
+const reasonKinds = [...kinds, "null", "zero", "empty-string", "false"] as const;
 export type ReasonKind = (typeof reasonKinds)[number];
 export type Cell = {
   readonly mode: (typeof modes)[number];
@@ -45,15 +47,17 @@ export function* allCells(): Generator<Cell> {
 }
 
 export const makeReason = (kind: ReasonKind): unknown =>
-  kind === "Error"
-    ? new Error("left")
-    : kind === "string"
-      ? "left"
-      : kind === "none"
-        ? undefined
-        : kind === "object"
-          ? { left: true }
-          : new DOMException("late", "TimeoutError");
+  ({
+    Error: new Error("left"),
+    string: "left",
+    none: undefined,
+    object: { left: true },
+    TimeoutError: new DOMException("late", "TimeoutError"),
+    null: null,
+    zero: 0,
+    "empty-string": "",
+    false: false,
+  })[kind];
 
 export function expected(cell: Cell, pending: boolean): Outcome {
   if (cell.mode === "board" && cell.source === "deadline") return "answers"; // A2
