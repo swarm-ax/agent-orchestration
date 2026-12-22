@@ -199,12 +199,13 @@ export class BatchObserver {
     const read = new Map<string, number>(); // each ref whose read answered, and when
     if (batches.length === 0) return { entries: [], read };
     const ctx: ObservationContext = { mode, abort: new AbortController() };
-    const off = new AbortController(); // removes both listeners when the call settles
-    for (const source of [signal, deadline]) {
+    // Both abort reactions, immune to other listeners on the caller's signals (R3-3), are
+    // released when the call settles.
+    const releases = [signal, deadline].map((source) => {
       const stop = () => abortObservation(ctx, abortReason(source));
       if (source?.aborted === true) stop();
-      source?.addEventListener("abort", stop, { once: true, signal: off.signal });
-    }
+      return onAbort(source, stop);
+    });
     // Board answers past a failed batch or its deadline with what it knows (R3); the caller's own
     // abort rejects.
     const keep = (error: unknown): BatchEntry[] => {
@@ -219,7 +220,9 @@ export class BatchObserver {
         return entries;
       }, keep),
     );
-    const entries = (await Promise.all(jobs).finally(() => off.abort())).flat();
+    const entries = (
+      await Promise.all(jobs).finally(() => releases.forEach((release) => release()))
+    ).flat();
     return { entries, read };
   }
 
