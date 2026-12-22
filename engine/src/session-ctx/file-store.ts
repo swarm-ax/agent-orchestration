@@ -152,7 +152,7 @@ function sameIdentity(left: LockHandle, right: LockHandle): boolean {
   return left.dev === right.dev && left.ino === right.ino;
 }
 
-function releaseLock(lock: LockHandle): void {
+export function releaseLock(lock: LockHandle): void {
   const current = lstatIdentity(lock.path);
   if (current !== null && sameIdentity(current, lock)) unlinkQuietly(lock.path);
 }
@@ -202,7 +202,8 @@ function openLockExclusive(lockPath: string): LockHandle | null {
   }
 }
 
-function tryAcquireLock(target: string): LockHandle | null {
+/** A pid lock at `<target>.lock`; one whose pid is gone, or without a pid older than 30 s, is reclaimed. */
+export function tryAcquireLock(target: string): LockHandle | null {
   const lockPath = `${target}.lock`;
   const acquired = openLockExclusive(lockPath);
   if (acquired !== null) return acquired;

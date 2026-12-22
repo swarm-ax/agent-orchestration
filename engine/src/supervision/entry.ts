@@ -1,6 +1,14 @@
+import process from "node:process";
+
+import { runSupervisionCli } from "./cli.ts";
+
 export * from "./classify.ts";
 export * from "./evaluate.ts";
 export * from "./model.ts";
+export type { SupervisionEnvelope } from "./envelope.ts";
 export { readBounded, readPlans } from "./plans.ts";
+export { runLocalTick, type TickOptions, type TickResult } from "./run.ts";
 export { readSnapshot, type Snapshot } from "./snapshot.ts";
 export * from "./sources.ts";
+
+if (import.meta.main) process.exitCode = runSupervisionCli(process.argv.slice(2), process.env);

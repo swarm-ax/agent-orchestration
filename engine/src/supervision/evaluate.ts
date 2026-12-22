@@ -100,7 +100,7 @@ export function reconcileAction(alert: Observation): string {
   return `reconcile ${shown(alert.plan, 60)}/${alert.item} with its next milestone; no child result to collect`;
 }
 
-function blockDecisions(
+export function blockDecisions(
   selected: readonly SelectedBlock[],
   mine: string | null | undefined,
 ): string[] {

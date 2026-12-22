@@ -108,7 +108,7 @@ function header(text: string): Column[] {
   const legacy =
     !labels.some((name) => names.get(name.toLowerCase()) === "id") &&
     labels.some((name) => legacyTitle.test(name));
-  return rawCells.map((raw, i) => {
+  return rawCells.map((raw, i): Column => {
     const name = labels[i] ?? "";
     let key = names.get(name.toLowerCase());
     if (legacy && key === "item") key = "id";
