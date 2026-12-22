@@ -20,6 +20,7 @@ import {
   SNAPSHOT,
   deliver,
   readClaims,
+  readPlain,
   readText,
   underLock,
   writeState,
@@ -59,7 +60,7 @@ export function readInputs(
 ): Inputs | { status: "error"; action: string } {
   let read: Snapshot;
   try {
-    const text = readText(snapshot ?? join(plansDir, SNAPSHOT)) ?? '{"threads": []}';
+    const text = readPlain(snapshot ?? join(plansDir, SNAPSHOT)) ?? '{"threads": []}';
     read = readSnapshot(JSON.parse(text) as unknown, maxChars);
   } catch {
     return { status: "error", action: "provide readable conversation snapshot JSON" };

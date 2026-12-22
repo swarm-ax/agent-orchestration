@@ -5,7 +5,8 @@
 // quiet tick; notes go to stderr. Exit codes never flap a timer: a problem with the inputs or
 // the state files is one `error: … action: …` line on stderr with exit 0; a usage error exits 2;
 // an invalid AO_FLEET_SUPERVISOR and an unexpected failure (a bug) exit 1, still as one line,
-// never a stack trace. `entry.ts timer ...` installs the per-user timer that runs `tick` (see
+// never a stack trace. The supervisor prints one `error: <dir>: <repair>` line per failing plans
+// dir, exit 0. `entry.ts timer ...` installs the per-user timer that runs `tick` (see
 // timer-cli.ts), under the same one-line rule.
 import { homedir } from "node:os";
 
@@ -58,8 +59,7 @@ function tickCli(argv: readonly string[], env: Env): number {
   if (result.status === "skipped") return 0;
   for (const envelope of result.envelopes) process.stdout.write(JSON.stringify(envelope) + "\n");
   const errors = result.status === "fleet" ? result.errors : [];
-  if (errors.length > 0)
-    process.stderr.write(`error: ${errors.length} problem(s); action: ${errors.join("; ")}\n`);
+  for (const error of errors) process.stderr.write(`error: ${error}\n`);
   return 0;
 }
 

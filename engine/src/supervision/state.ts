@@ -11,9 +11,10 @@
 // written atomically first, then appended to the outbox, skipping lines it already holds, and every
 // tick first re-delivers the previous `pending`, then clears it. A crash or a failed append never
 // loses an envelope, and a retry never appends one twice. A torn last line (a crash mid-append)
-// is ended with a newline before the next append. No write follows a symlink: the outbox opens
-// with O_NOFOLLOW, the state goes through an O_EXCL temp file with a random suffix, and a state
-// path that is not a regular file is refused.
+// is ended with a newline, and an append cut short (a file size limit) is undone. No read or write
+// follows a symlink or blocks on a FIFO: the snapshot and claim states are read as regular files
+// (at most 64 MiB), the outbox opens with O_NOFOLLOW, the state goes through an O_EXCL temp file
+// with a random suffix, and a state path that is not a regular file is refused.
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import {
@@ -21,6 +22,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  ftruncateSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -31,11 +33,16 @@ import {
 import { join } from "node:path";
 
 import { releaseLock, tryAcquireLock } from "../session-ctx/file-store.ts";
+import { readRegular } from "./plans.ts";
 
 export const SNAPSHOT = ".conversations.snapshot.json";
 const STATE = ".conversations.local.json";
 const PYTHON_STATE = ".conversations.tick.json";
 const OUTBOX = ".supervision.envelopes.jsonl";
+
+/** A state path that is a link, FIFO, device or directory; removing it is the repair. */
+export class NotRegularFile extends Error {}
+const notRegular = (path: string) => new NotRegularFile(`${path} is not a regular file; remove it`);
 
 /**
  * Run `critical` under the tick lock: "missing" without the plans dir, "busy" while it is held,
@@ -71,6 +78,14 @@ export function readText(path: string): string | undefined {
   }
 }
 
+/** A snapshot or claim state's text, or undefined when it does not exist; a link or FIFO throws. */
+export function readPlain(path: string): string | undefined {
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+  const read = readRegular(path, 64 * 1024 * 1024);
+  if ("skip" in read) throw new Error(`${path} is ${read.skip}`);
+  return read.bytes.toString("utf8");
+}
+
 type Days = Record<string, string>;
 
 function parsed(text: string | undefined): Record<string, unknown> {
@@ -96,11 +111,11 @@ export interface Claims {
 export function readClaims(plansDir: string): Claims {
   let python: Days = {};
   try {
-    python = days(parsed(readText(join(plansDir, PYTHON_STATE))));
+    python = days(parsed(readPlain(join(plansDir, PYTHON_STATE))));
   } catch {
     python = {};
   }
-  const local = parsed(readText(join(plansDir, STATE)));
+  const local = parsed(readPlain(join(plansDir, STATE)));
   const merged = { ...python };
   for (const [key, day] of Object.entries(days(local))) {
     const seen = Object.hasOwn(merged, key) ? merged[key] : undefined;
@@ -117,7 +132,17 @@ function openOutbox(path: string): number {
   const fd = openSync(path, flags, 0o600);
   if (fstatSync(fd).isFile()) return fd;
   closeSync(fd);
-  throw new Error(`${path} is not a regular file`);
+  throw notRegular(path);
+}
+
+/** Write all of `text`, past short writes; a write that takes no bytes or fails throws. */
+function writeAll(fd: number, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  for (let at = 0; at < bytes.length;) {
+    const wrote = writeSync(fd, bytes, at);
+    if (wrote < 1) throw new Error("the write took no bytes");
+    at += wrote;
+  }
 }
 
 /** Append the envelope lines the outbox does not hold yet, rotating it first when it is full. */
@@ -139,8 +164,12 @@ export function deliver(plansDir: string, lines: readonly string[], maxBytes: nu
   const unread = lstatSync(rotated, { throwIfNoEntry: false })?.size ?? 0;
   if (Buffer.byteLength(text) >= maxBytes && unread === 0) renameSync(path, rotated);
   const fd = openOutbox(path);
+  const size = fstatSync(fd).size;
   try {
-    writeSync(fd, fresh.map((line) => line + "\n").join(""));
+    writeAll(fd, fresh.map((line) => line + "\n").join(""));
+  } catch (error) {
+    ftruncateSync(fd, size);
+    throw error;
   } finally {
     closeSync(fd);
   }
@@ -154,13 +183,13 @@ export function writeState(plansDir: string, state: Record<string, unknown>): vo
 /** Replace a regular file (mode 0600) through an O_EXCL temp file with a random suffix. */
 export function writeAtomic(path: string, text: string): void {
   const current = lstatSync(path, { throwIfNoEntry: false });
-  if (current !== undefined && !current.isFile()) throw new Error(`${path} is not a regular file`);
+  if (current !== undefined && !current.isFile()) throw notRegular(path);
   const temp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
   const fd = openSync(temp, flags, 0o600);
   try {
     try {
-      writeSync(fd, text);
+      writeAll(fd, text);
     } finally {
       closeSync(fd);
     }

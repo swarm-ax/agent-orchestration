@@ -3,14 +3,15 @@
 // run is in supervise-dir.ts. Advisory only: it never acts on a worker or a PR.
 // - Off by default (`fleet.supervisor`, AO_FLEET_SUPERVISOR): `tick` stays S2a's per-dir tick and
 //   `supervise` only says so. AO_SUPERVISION=0, and AO_FLEET_SUPERVISOR=off for `supervise`,
-//   return before anything is read; a bad AO_FLEET_SUPERVISOR exits 1 with its repair.
+//   return before anything is read, and a bad AO_FLEET_SUPERVISOR exits 1 with its repair before
+//   assets.yaml is read.
 // - `--plans-dir` narrows the run to one dir; `--snapshot` needs it once several are configured.
 // - The operator turn's TTL is min(2 × tick.timer_minutes, 15) minutes; no setting of its own.
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import { preference } from "../core/assets.ts";
-import { fleetSettings } from "./fleet-settings.ts";
+import { fleetSettings, switchError } from "./fleet-settings.ts";
 import { LLM_ONLY, localTick, prepare, type TickResult } from "./run.ts";
 import { sha256, superviseAll, type FleetOptions, type FleetRun } from "./supervise-dir.ts";
 import { timerMinutes } from "./timer-units.ts";
@@ -25,6 +26,8 @@ export type FleetResult = TickResult | FleetRun | { status: "error"; action: str
 export function runFleetTick(options: FleetOptions, verb: "tick" | "supervise"): FleetResult {
   const { env } = options;
   if (env.AO_SUPERVISION === "0") return { status: "disabled" };
+  const bad = switchError(env);
+  if (bad !== undefined) return { status: "error", action: bad, exit: 1 };
   if (verb === "supervise" && env.AO_FLEET_SUPERVISOR === "off")
     return { status: "skipped", notes: [OFF] };
   const ready = prepare(options);
@@ -44,6 +47,8 @@ export function runFleetTick(options: FleetOptions, verb: "tick" | "supervise"):
     return { status: "error", action };
   }
   const minutes = timerMinutes(preference(ready.assets, "tick.timer_minutes")).minutes;
+  const stats = { dirs: 0, plans: 0, read: 0, parsed: 0 };
+  const run: FleetRun = { status: "fleet", envelopes: [], notes, errors: [], stats };
   return superviseAll(
     {
       options,
@@ -51,13 +56,8 @@ export function runFleetTick(options: FleetOptions, verb: "tick" | "supervise"):
       turns: join(dirname(resolve(ready.path)), "operator-turns"),
       ttl: Math.min(2 * minutes * 60, 900),
       owner: `supervisor:${process.pid}@${sha256(hostname()).slice(0, 8)}`,
-      run: {
-        status: "fleet",
-        envelopes: [],
-        notes,
-        errors: [],
-        stats: { dirs: 0, plans: 0, read: 0, parsed: 0 },
-      },
+      started: (options.clock ?? Date.now)(),
+      run,
     },
     dirs,
   );
