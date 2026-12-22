@@ -170,6 +170,9 @@ void test("divergence trips after two rounds without fewer blocking findings (CD
     findings({ security: count }, { run_id: "r1", ...(id === undefined ? {} : { patch_id: id }) });
   assert.deepEqual(checkDivergence(findings({ security: 3 }), [round(1), round(2)], {}), redesign);
   assert.deepEqual(checkDivergence(findings({ security: 1 }), [round(1), round(2)], {}), {});
+  // CD7: an equal count does not fall, so three rounds of one blocking finding diverge (#1521 r1 F6).
+  const flat = ["r1", "r2"].map((id) => findings({ security: 1 }, { run_id: id }));
+  assert.deepEqual(checkDivergence(findings({ security: 1 }), flat, {}), redesign);
   assert.deepEqual(checkDivergence(findings({ security: 3 }), [round(2)], {}), {});
   assert.deepEqual(checkDivergence(findings({ "ci-fail": 2 }), [round(2), round(0)], {}), {});
   // One slot per patch: the larger count when both are positive, else the latest.
