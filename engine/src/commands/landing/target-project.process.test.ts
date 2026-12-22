@@ -52,6 +52,8 @@ const project = (f: Partial<FactsCell>, head: string | null = H, dir = "/repo"):
   head,
   dir,
 ];
+/** The two flips built to reach a defer on a bad field. */
+const NON_ASCII_SHA = project({ authority: "é".repeat(40) });
 const PROJECT_FLIPS: Op[] = [
   project({}),
   project({ branch: null }),
@@ -76,7 +78,7 @@ const PROJECT_FLIPS: Op[] = [
   project({ authority: D, local: "" }),
   project({ error: "repair High risk in repo policy" }),
   project({ compatibility_warnings: ["w1", "w2"], skill_hold: "" }),
-  project({ authority: "é".repeat(40) }),
+  NON_ASCII_SHA,
   project({}, null),
 ];
 
@@ -114,6 +116,9 @@ const REMOTE: RemoteCell = {
 };
 const remote = (c: Partial<RemoteCell>): Op => ["remote", { ...REMOTE, ...c }];
 const prod = (name: string): JsonObject => ({ "Prod-remote": name });
+const NUMBER_PROD_REMOTE = remote({
+  facts: { origin: facts("origin", { policy: { "Prod-remote": 3 } }) },
+});
 const REMOTE_FLIPS: Op[] = [
   remote({}),
   remote({ names: [] }),
@@ -124,6 +129,10 @@ const REMOTE_FLIPS: Op[] = [
   remote({ names: ["up", "fork"], matches: ["up", "fork"] }),
   remote({ names: ["up", BAD] }),
   remote({ names: [BAD], matches: [] }),
+  // #1584 F1: a bad name the choice skips and never shows decides nothing, so it never defers.
+  remote({ names: ["origin", "up", BAD], facts: {} }),
+  remote({ names: ["origin", "up", BAD] }),
+  remote({ names: ["up", "fork", BAD], matches: ["up"], facts: { up: facts("up") } }),
   remote({ names: ["origin", "up"], preferred: "gone" }),
   remote({
     names: ["origin", "up"],
@@ -174,7 +183,7 @@ const REMOTE_FLIPS: Op[] = [
     preferred: "origin",
     facts: { origin: facts("origin", { policy: prod("up") }) },
   }),
-  remote({ facts: { origin: facts("origin", { policy: { "Prod-remote": 3 } }) } }),
+  NUMBER_PROD_REMOTE,
 ];
 
 const TARGET: TargetCell = {
@@ -393,13 +402,17 @@ const followArb = fc
   .record({ anchor: targetArb, chosen: targetArb, other: pick("up", "fork") })
   .map((c): Op => ["follow", c.anchor, c.chosen, c.other]);
 
-/** TypeScript defers only on input Python cannot read either: a non-UTF-8 remote name or a bad field. */
+const BAD_FIELDS = new Set([NON_ASCII_SHA, NUMBER_PROD_REMOTE].map((op) => JSON.stringify(op)));
+
+/**
+ * TypeScript defers only on input Python cannot read either: a non-UTF-8 remote name that Python
+ * chooses or lists (its answer spells the byte `\xff`, as `_shown_remote` does), or a bad field in
+ * the flips built for it. A bad name that the choice skips must decide as Python does (#1584 F1).
+ */
 const tolerated = (op: Op, want: unknown) => {
-  const text = JSON.stringify(op);
   const crashed = Array.isArray(want) && want[0] === "crash";
-  return (
-    crashed || text.includes("\\udcff") || text.includes('"Prod-remote":3') || text.includes("é")
-  );
+  const shown = JSON.stringify(want).includes(String.raw`\\xff`);
+  return crashed || shown || BAD_FIELDS.has(JSON.stringify(op));
 };
 
 void test("the gate target projections and admission match the Python oracle", () => {
