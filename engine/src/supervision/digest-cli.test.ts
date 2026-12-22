@@ -297,3 +297,33 @@ void test("--repo filters the items; the digest is the same bytes for the same f
   );
   assert.equal(home.run().out, home.run().out);
 });
+
+void test("a 90-character --repo pages to the end through the continuation the digest prints", () => {
+  const home = fleet("    supervisor: on\n    exception_digest_max_tokens: 500\n");
+  const long = `${"o".repeat(39)}/${"r".repeat(50)}`;
+  const workers = Array.from({ length: 8 }, (_, index) => `worker-${index + 1}`);
+  writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", workers, long));
+  writeFileSync(join(home.plans, "q.md"), plan("q", "coord-b", ["worker-9"], "acme/web"));
+  home.snapshot([...workers, "worker-9"].map(failed));
+  const threads: string[] = [];
+  let args = ["--repo", long.toUpperCase()];
+  let pages = 0;
+  for (let page = 0; page < 10; page++) {
+    pages += 1;
+    const { code, doc } = home.run(args);
+    assert.equal(code, 0);
+    assert.ok(doc.items.length > 0, `page ${page} made no progress`);
+    threads.push(...doc.items.map((item) => item.thread ?? ""));
+    const words = String((doc as unknown as { action: string }).action).split(" ");
+    const at = words.indexOf("--after");
+    if (at < 0) break;
+    assert.equal(
+      words[words.indexOf("--repo") + 1],
+      long,
+      "the continuation repeats the full name",
+    );
+    args = ["--full", "--after", words[at + 1] ?? "", "--repo", long];
+  }
+  assert.ok(pages > 1, "the 500-token budget splits the repository into pages");
+  assert.deepEqual(threads.toSorted(), workers.toSorted());
+});
