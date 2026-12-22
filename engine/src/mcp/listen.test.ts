@@ -6,6 +6,7 @@ import { record } from "../contracts.ts";
 import { EventBus } from "../daemon-events.ts";
 import { serveMcp } from "./http.ts";
 import { openListen } from "./listen.ts";
+import { readCall } from "./resources.ts";
 
 const version = "2026-07-28";
 const meta = { _meta: { "io.modelcontextprotocol/protocolVersion": version } };
@@ -349,4 +350,32 @@ await test("a listen without jsonrpc 2.0 is an invalid request", async () => {
   assert.equal(reply?.status, 400);
   assert.equal(code(reply), -32600);
   assert.equal(bus.listenerCount, 0);
+});
+
+await test("listen and resources/read accept exactly the same URIs", async () => {
+  const table: [string, boolean][] = [
+    ["orch://fleet/exceptions", true],
+    ["orch://plans/demo/queue", true],
+    ["orch://plans/o%2Fr/queue", true],
+    ["orch://gates/o%2Fr/main", true],
+    ["orch://gates/o%2Fr/refs%2Fheads%2Fmain", true],
+    ["orch://leases/demo", true],
+    ["orch://plans/demo/.", false],
+    ["orch://plans/demo/..", false],
+    ["orch://plans/demo/a%2Fb", false],
+    ["orch://gates/o/%2E%2E", false],
+    ["orch://gates/o%2F..%2Fr/main", false],
+    ["orch://leases/o%2F", false],
+    ["orch://leases/.", false],
+    ["orch://plans/demo/a%00", false],
+  ];
+  for (const [uri, accepted] of table) {
+    const bus = new EventBus(8);
+    const listened = (await listen(bus, [uri])).reply === undefined;
+    const call = readCall(uri);
+    const read =
+      call !== undefined && !("refusal" in call && call.refusal.startsWith("Unsupported"));
+    assert.equal(listened, accepted, `listen ${uri}`);
+    assert.equal(read, accepted, `read ${uri}`);
+  }
 });
