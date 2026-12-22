@@ -1,0 +1,6 @@
+{
+  "path": "src/supervision/turn.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 185,
+  "request": "#615"
+}

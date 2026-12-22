@@ -2,23 +2,24 @@
 // back under a TypeScript-only SQLite lock. turn.process.test.ts runs the real Python command.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { mock, test } from "node:test";
 
 import { TurnError, acquireTurn, releaseTurn, type TurnRequest } from "./turn.ts";
 
@@ -213,7 +214,7 @@ void test("the SQLite lock: an orphan lock file is reused, a held one refuses wi
     const held = acquireTurn(request(dir));
     assert.ok("turn" in held, "an orphan lock file from a crashed run does not block");
     assert.equal(releaseTurn(held.turn, "ok", null, NOW + 1), undefined);
-    const other = new DatabaseSync(`${pathToFileURL(lock).href}?mode=rw`);
+    const other = new DatabaseSync(lock);
     try {
       other.exec("BEGIN IMMEDIATE");
       const busy = acquireTurn(request(dir, { nowMs: NOW + 2 }));
@@ -346,6 +347,78 @@ void test("a lock file that is not a SQLite database is a TurnError naming the f
     const { lock } = turnPaths(dir, RESOURCE);
     writeFileSync(lock, "this is not a sqlite db! ".repeat(8), { mode: 0o600 });
     assert.throws(() => acquireTurn(request(dir)), turnError(`remove ${lock}`));
+  } finally {
+    done();
+  }
+});
+
+void test("an audit write that writes nothing fails the takeover and leaves the expired lease", () => {
+  const { dir, done } = scratch();
+  try {
+    const { state, audit: log } = turnPaths(dir, RESOURCE);
+    const text = plant(dir, "2026-12-21T09:10:00+00:00");
+    const writes = mock.method(fs, "writeSync", () => 0);
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => acquireTurn(request(dir)),
+        turnError(`could not write the audit log ${log}`),
+      );
+    } finally {
+      writes.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(state, "utf8"), text);
+  } finally {
+    done();
+  }
+});
+
+/** The operator-turns dir named as `form` through a link to a real dir: refused, nothing written. */
+function refusedThroughLink(form: (link: string) => string): void {
+  const { root, dir, done } = scratch();
+  try {
+    const real = join(root, "real");
+    mkdirSync(join(real, "sub"), { recursive: true });
+    symlinkSync(real, dir);
+    assert.throws(() => acquireTurn(request(form(dir))), turnError("is not a directory"));
+    assert.deepEqual(readdirSync(real), ["sub"], "nothing lands in the link's target");
+  } finally {
+    done();
+  }
+}
+
+void test("an operator-turns dir named as <link>/. is refused", () => {
+  refusedThroughLink((link) => `${link}/.`);
+});
+
+void test("an operator-turns dir named as <link>/sub/.. is refused", () => {
+  refusedThroughLink((link) => `${link}/sub/..`);
+});
+
+void test("a link among the parents of the operator-turns dir is allowed", () => {
+  const { root, done } = scratch();
+  try {
+    mkdirSync(join(root, "real"));
+    symlinkSync(join(root, "real"), join(root, "config"));
+    const held = acquireTurn(request(join(root, "config", "operator-turns")));
+    assert.ok("turn" in held, JSON.stringify(held));
+    assert.ok(existsSync(turnPaths(join(root, "real", "operator-turns"), RESOURCE).state));
+  } finally {
+    done();
+  }
+});
+
+void test("release refuses an operator-turns dir that became a link while the tick ran", () => {
+  const { root, dir, done } = scratch();
+  try {
+    const held = acquireTurn(request(dir));
+    assert.ok("turn" in held);
+    const moved = join(root, "moved");
+    renameSync(dir, moved);
+    symlinkSync(moved, dir);
+    assert.throws(() => releaseTurn(held.turn, "ok", null, NOW), turnError("is not a directory"));
+    assert.ok(existsSync(turnPaths(moved, RESOURCE).state), "the lease stays");
   } finally {
     done();
   }

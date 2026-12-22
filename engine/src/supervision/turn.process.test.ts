@@ -3,10 +3,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import process from "node:process";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { acquireTurn, releaseTurn } from "./turn.ts";
@@ -150,3 +151,74 @@ void test("a FIFO at the audit log stops a takeover before the expired lease is 
     done();
   }
 });
+
+const ULIMIT = spawnSync("bash", ["-c", "ulimit -f 1"]).status === 0;
+const TURN = new URL("./turn.ts", import.meta.url).href;
+
+/** `code` run with turn.ts as `turn` under `ulimit -f 1`, where a file stops at 1024 bytes. */
+function limited(code: string): string {
+  const script = `import * as turn from ${JSON.stringify(TURN)};
+try { ${code}; console.log("ok"); } catch (error) {
+  console.log(error instanceof turn.TurnError ? "TurnError: " + error.message : "raw: " + error);
+}`;
+  const shell = 'ulimit -f 1 && exec "$@"';
+  const args = ["-c", shell, "bash", process.execPath, "--input-type=module", "-e", script];
+  const run = spawnSync("bash", args, { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout.trim();
+}
+
+/** An audit log of `size` bytes in valid JSONL, as earlier turns left it. */
+const padded = (size: number): string => JSON.stringify({ pad: "x".repeat(size - 11) }) + "\n";
+
+const expired = JSON.stringify({
+  acquired_at: "2026-12-21T09:00:00+00:00",
+  expires_at: "2026-12-21T09:10:00+00:00",
+  fingerprint: null,
+  operation: "tick",
+  owner: "crashed",
+  token_sha256: "0".repeat(64),
+});
+
+void describe(
+  "an audit write that fails changes no lease",
+  { skip: !ULIMIT && "ulimit -f is unavailable in bash here, so these cases did not run" },
+  () => {
+    for (const [size, how] of [
+      [1024, "fails outright"],
+      [1000, "is cut short"],
+    ] as const)
+      void test(`a takeover whose audit append ${how} leaves the lease and the log as they were`, () => {
+        const { dir, done } = scratch();
+        try {
+          mkdirSync(dir, { mode: 0o700 });
+          const { state, audit } = turnPaths(dir, RESOURCE);
+          writeFileSync(state, expired + "\n");
+          writeFileSync(audit, padded(size));
+          const out = limited(`turn.acquireTurn(${JSON.stringify(request(dir))})`);
+          assert.ok(out.startsWith(`TurnError: could not write the audit log ${audit}`), out);
+          assert.equal(readFileSync(state, "utf8"), expired + "\n");
+          assert.equal(readFileSync(audit, "utf8"), padded(size), "no torn row is left behind");
+        } finally {
+          done();
+        }
+      });
+
+    void test("a failed turn whose audit append fails keeps its lease", () => {
+      const { dir, done } = scratch();
+      try {
+        const held = acquireTurn(request(dir));
+        assert.ok("turn" in held);
+        const { state, audit } = turnPaths(dir, RESOURCE);
+        writeFileSync(audit, padded(1024));
+        const out = limited(
+          `turn.releaseTurn(${JSON.stringify(held.turn)}, "failed", null, Date.now())`,
+        );
+        assert.ok(out.startsWith(`TurnError: could not write the audit log ${audit}`), out);
+        assert.ok(existsSync(state), "Python's order: audit first, then remove the lease");
+      } finally {
+        done();
+      }
+    });
+  },
+);
