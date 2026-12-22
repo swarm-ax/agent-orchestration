@@ -111,7 +111,8 @@ function splitOf(tracked: readonly string[]): LineageSplit {
   }
   const invalid = new Set(tracked).size - filesIn(all);
   if (invalid > 0) {
-    const reason = 'not paths Git can check out (absolute, or with an empty, "." or ".." segment)';
+    const reason =
+      'not paths Git can check out (absolute, or with an empty, ".", ".." or ".git" segment, ".git" in any letter case)';
     leftOut.push({ files: invalid, reason });
   }
   return { groups, leftOut };
