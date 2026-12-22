@@ -1,0 +1,1 @@
+{"path":"engine/src/commands/landing/forge/state-files.ts","request":"#617 B5 (#618 exception): the Locks port mirrors bounded_file_lock, which takes _sqlite_lock for a .lock.sqlite path and _file_lock otherwise"}

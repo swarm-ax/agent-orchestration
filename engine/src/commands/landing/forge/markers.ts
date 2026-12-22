@@ -66,9 +66,9 @@ function ledgerDirectory(files: StateFiles, ledger: string): string {
   return directory;
 }
 
-/** `target_lock_path`: `land.<sha256(target)>.lock` beside the ledger. */
+/** `target_lock_path`: `land.<sha256(target)>.lock.sqlite` beside the ledger. */
 export const targetLockPath = (files: StateFiles, ledger: string, target: PyJson): string =>
-  pyJoin(ledgerDirectory(files, ledger), `land.${sha256(pyStr(target))}.lock`);
+  pyJoin(ledgerDirectory(files, ledger), `land.${sha256(pyStr(target))}.lock.sqlite`);
 
 /** `attempt_marker_path`: `land-attempt.<sha256(json.dumps([adapter, target, base_ref, head,
  * operation]))>.json` beside the ledger. */

@@ -333,22 +333,23 @@ def verify_live_range(
 
 
 def target_lock_path(ledger_path, target):
-    """Per-target execution lock path (`land.<sha256(target)>.lock`) in the ledger directory."""
+    """Per-target execution lock (`land.<sha256(target)>.lock.sqlite`, shared with the engine) beside the ledger."""
     directory = os.path.dirname(os.path.realpath(ledger_path))
     os.makedirs(directory, exist_ok=True)
     digest = sha256(str(target).encode("utf-8")).hexdigest()
-    return os.path.join(directory, f"land.{digest}.lock")
+    return os.path.join(directory, f"land.{digest}.lock.sqlite")
 
 
 @contextmanager
 def bounded_file_lock(core, path, deadline=None):
-    """Acquire an exclusive file lock without exceeding `deadline` when bounded."""
+    """Acquire an exclusive lock (SQLite for a `.lock.sqlite` path) without exceeding `deadline` when bounded."""
+    lock = core._sqlite_lock if path.endswith(".lock.sqlite") else core._file_lock
     if deadline is None:
-        with core._file_lock(path):
+        with lock(path):
             yield
         return
     while True:
-        with core._file_lock(path, blocking=False) as acquired:
+        with lock(path, blocking=False) as acquired:
             if acquired:
                 yield
                 return
@@ -513,7 +514,7 @@ def execute_queue_or_merge(
     ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
     regime = inputs.get("merge_queue_checks") or "auto"
     merged_check = inputs.get("merged_result_check")
-    with core._file_lock(target_lock_path(ledger_path, current["target"])):
+    with core._sqlite_lock(target_lock_path(ledger_path, current["target"])):
         live = core._landing_preflight._landing_forge_call(
             core, a, "read", attestation=None if status else adapter_attestation,
         )

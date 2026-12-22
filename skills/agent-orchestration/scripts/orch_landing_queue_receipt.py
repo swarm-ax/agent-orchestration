@@ -72,7 +72,7 @@ def reconcile_merged_github_receipt(core, a, repo_dir, gate):
     if not _valid_github_marker(landing_base.read_attempt_marker(core, marker_path), saved):
         return None
     ledger_path = core._opt_str(a, "ledger") or core.def_ledger(core._opt_str(a, "assets") or core.def_assets())
-    with core._file_lock(landing_base.target_lock_path(ledger_path, saved["target"])):
+    with core._sqlite_lock(landing_base.target_lock_path(ledger_path, saved["target"])):
         try:
             latest = core._read_json(receipt_path)
         except (OSError, ValueError):
@@ -250,7 +250,7 @@ def queue_with_executable(core, a, current, live, saved, decision, attestation, 
     confirmation = core._opt_str(a, "queue_confirmation")
     followup = "run the status command above"
     item = core.ForgeItem.parse(current["target"])
-    with core._file_lock(attempt + ".lock"):
+    with core._sqlite_lock(attempt + ".lock.sqlite"):
         latest = core._read_json(receipt)
         valid_latest = isinstance(latest, dict) and latest == saved
         observed_cur = dict(latest, base=latest.get("base_tip", current["base"])) if isinstance(latest, dict) else current

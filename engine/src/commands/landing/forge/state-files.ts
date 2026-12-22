@@ -26,7 +26,10 @@ export interface StateFiles {
   makedirs(directory: string): void;
 }
 
-/** `core._file_lock` (blocking) and one non-blocking attempt; no production lock yet (#617 B6g1). */
+/**
+ * The blocking lock (`core._sqlite_lock` for a `.lock.sqlite` path, else `core._file_lock`) and
+ * one non-blocking attempt; no production lock yet (#617 B6g1).
+ */
 export interface Locks {
   lock<T>(path: string, work: () => T): T;
   tryLock<T>(path: string, work: () => T): { readonly value: T } | undefined;
