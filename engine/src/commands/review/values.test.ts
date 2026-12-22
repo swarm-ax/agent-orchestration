@@ -174,3 +174,28 @@ void test("on inexact numbers a native error defers, where exact numbers let it 
   );
   assert.throws(() => broken({ lineage_depth: 1 }), TypeError);
 });
+
+void test("on inexact numbers no hook argument is read: a getter and a list of methods (#1620 r2 F5)", () => {
+  let reads = 0;
+  const read = <T>(value: T): T => (reads++, value);
+  const getter = Object.defineProperty({ ...hooks }, "patchId", {
+    get: () => read(hooks.patchId),
+    enumerable: true,
+  });
+  const listed = Object.assign([], {
+    patchId: (...args: Parameters<PatchHooks["patchId"]>) => read(hooks.patchId(...args)),
+    observe: (...args: Parameters<PatchHooks["observe"]>) => read(hooks.observe(...args)),
+    compare: hooks.compare,
+    retry: hooks.retry,
+  }) as unknown as PatchHooks;
+  const inexact = { ...clean, ref: "main", lineage_depth: 1.5 };
+  for (const given of [getter, listed])
+    assert.throws(
+      () => recordPatch(inexact, [], true, {}, given),
+      (error: unknown) => error instanceof Defer && error.cause === undefined,
+    );
+  assert.equal(reads, 0);
+  for (const given of [getter, listed])
+    assert.equal(recordPatch({ ...clean, ref: "main" }, [], true, {}, given).kind, "patched");
+  assert.equal(reads, 3);
+});
