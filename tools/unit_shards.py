@@ -390,6 +390,8 @@ def engine_tests(path):
 
 
 def mapped_tests(path):
+    if path.startswith("tools/added-comments/engine/") and path.endswith(".json"):
+        return {"test_added_comments"}
     if path.startswith("engine/"):
         return engine_tests(path)
     if path == ".claude-plugin/plugin.json":

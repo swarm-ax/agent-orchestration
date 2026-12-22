@@ -39,6 +39,12 @@ export const SLICE_A_COMMANDS = [
 ] as const;
 export type SliceACommand = (typeof SLICE_A_COMMANDS)[number];
 
+/** Is `command` one of the Slice A commands? (Compares each name: a tuple has no native `Set` form.) */
+export function isSliceA(command: string): boolean {
+  for (const name of SLICE_A_COMMANDS) if (name === command) return true;
+  return false;
+}
+
 export type SliceAResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
