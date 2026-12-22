@@ -338,6 +338,30 @@ const special: Array<[string, Partial<Case>, string]> = [
     { setup: (work) => execFileSync("mkfifo", [join(work, "p.md.items.lock")]) },
     "p.md",
   ],
+  [
+    "a lock that is a symlink",
+    {
+      files: { "p.md": plain, "outside.txt": "keep\n" },
+      setup: (work) => symlinkSync("outside.txt", join(work, "p.md.items.lock")),
+    },
+    "p.md",
+  ],
+  [
+    "a lock that is a symlink to a missing file",
+    { setup: (work) => symlinkSync("gone.lock", join(work, "p.md.items.lock")) },
+    "p.md",
+  ],
+  [
+    "a plan that is a symlink to a FIFO",
+    {
+      files: {},
+      setup: (work) => {
+        execFileSync("mkfifo", [join(work, "queue")]);
+        symlinkSync("queue", join(work, "p.md"));
+      },
+    },
+    "p.md",
+  ],
   ["an unreadable plan", { setup: (work) => chmodSync(join(work, "p.md"), 0o000) }, "p.md"],
   [
     "a file over the size bound",
@@ -354,6 +378,40 @@ for (const [what, extra, target] of special)
     resume(what, ["--plan", target], { ...extra, defers: true }),
     reopen(what, [target], { ...extra, defers: true }),
   );
+// Only a pause reads the thread snapshot: a link or a directory in its place defers without writing.
+const snapshots: Array<[string, Partial<Case>]> = [
+  [
+    "a dangling thread snapshot",
+    { setup: (work) => symlinkSync("gone", join(work, "p.threads.json")) },
+  ],
+  ["a thread snapshot directory", { setup: (work) => mkdirSync(join(work, "p.threads.json")) }],
+];
+for (const [what, extra] of snapshots)
+  cases.push(pause(what, withReason("--reason", "r"), { ...extra, defers: true }));
+// Keys named like Object.prototype members are plain keys, never members of the records.
+const protos =
+  '{"item __proto__": "a", "item constructor": "b", "ref toString": "c", "item hasOwnProperty": "d"}';
+cases.push(
+  pause("beside prototype-named records", withReason("--reason", "r"), {
+    files: { "p.md": state([mark(protos)]) },
+  }),
+  resume("leaving prototype-named items", P, {
+    files: { "p.md": state([mark(protos.replace("{", '{"plan": "x", '))]) },
+    defers: true,
+  }),
+  resume("leaving only prototype-named items", P, {
+    files: {
+      "p.md": state([mark('{"plan": "x", "item __proto__": "a", "item constructor": "b"}')]),
+    },
+  }),
+  pause("a __proto__ key defers", withReason("--reason", "r"), {
+    files: { "p.md": state([mark('{"__proto__": "a"}')]) },
+    defers: true,
+  }),
+  pause("an item named constructor", withReason("--reason", "r"), {
+    files: { "p.md": plain.replace("| a |", "| constructor |") },
+  }),
+);
 // The plan could be edited but the directory cannot take the staged copy: nothing may be written.
 const readOnly = (text: string): Partial<Case> => ({
   files: { "p.md": text, "p.md.items.lock": "" },
@@ -504,6 +562,35 @@ await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, ()
       assert.equal(runPlansPause(["--plan", plan, "--reason", "r"], env).status, "defer");
     assert.ok(Date.now() - started < 1000);
   } finally {
+    release(box.dir);
+  }
+});
+
+// Without python3 on PATH the flock helper cannot run: the port must defer before it creates the lock.
+await test("a missing python3 defers without creating the lock file", { timeout: 10000 }, () => {
+  const box = build({ name: "path", command: "pause", args: [], files: { "p.md": plain } });
+  const path = process.env.PATH;
+  try {
+    const env: PlansEnv = {
+      cwd: box.work,
+      assetsPath: join(box.home, "assets.yaml"),
+      home: box.home,
+      repoRoot: box.work,
+    };
+    const before = [tree(box.home), tree(box.work)];
+    const fds = openFds();
+    process.env.PATH = "/nonexistent";
+    const results = [
+      runPlansPause(["--plan", "p.md", "--reason", "r"], env),
+      runPlansResume(["--plan", "p.md"], env),
+      runPlansReopen(["reopen", "p.md"], env),
+    ];
+    process.env.PATH = path;
+    for (const result of results) assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.deepEqual([tree(box.home), tree(box.work)], before);
+    assert.equal(openFds(), fds);
+  } finally {
+    process.env.PATH = path;
     release(box.dir);
   }
 });

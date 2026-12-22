@@ -1,4 +1,5 @@
 import {
+  accessSync,
   closeSync,
   constants,
   fstatSync,
@@ -6,6 +7,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  statSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -96,7 +98,7 @@ export function locate(env: PlansEnv, name: string): string | undefined {
 
 /** Bounded, non-blocking read of a plain file: a FIFO, `/dev/zero` or a huge file defers at once. */
 function readBounded(path: string): Buffer {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > MAX_PLAN_BYTES)
@@ -125,6 +127,36 @@ function writePlan(plan: Plan, lines: readonly string[]): void {
 /** What a plan edit decided: the command's result and, when the plan changes, its new lines. */
 export type Edit = { result: CommandResult; lines?: readonly string[] | undefined };
 
+/** `withPlanLock` runs python3 for flock(2): without it on PATH nothing may be created. */
+function requirePython(): void {
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    const candidate = join(dir === "" ? "." : dir, "python3");
+    try {
+      accessSync(candidate, constants.X_OK);
+      if (statSync(candidate).isFile()) return;
+    } catch {
+      // Not here: try the next directory.
+    }
+  }
+  deferNow("python3 is not on PATH");
+}
+
+/** Python's `open(lock, "a+b")` as one atomic step: no link is followed, a FIFO or directory never opens. */
+function createLock(lock: string): void {
+  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT;
+  let fd: number;
+  try {
+    fd = openSync(lock, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o666);
+  } catch {
+    return deferNow("lock is a link, a special file or not writable");
+  }
+  try {
+    if (!fstatSync(fd).isFile()) deferNow("lock is not a plain file");
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * Decides `work` on an unlocked read first, so every deferral happens before anything is written.
  * Then, under the plan's Items lock (created as Python's `open(path, "a+b")` does), decides it again
@@ -132,10 +164,8 @@ export type Edit = { result: CommandResult; lines?: readonly string[] | undefine
  */
 export function editPlan(path: string, work: (plan: Plan) => Edit): CommandResult {
   work(readPlan(path));
-  const lock = `${path}.items.lock`;
-  const held = lstatSync(lock, { throwIfNoEntry: false });
-  if (held !== undefined && !held.isFile()) deferNow("lock is not a plain file");
-  closeSync(openSync(lock, "a"));
+  requirePython();
+  createLock(`${path}.items.lock`);
   return withPlanLock(path, () => {
     const plan = readPlan(path);
     const edit = work(plan);
