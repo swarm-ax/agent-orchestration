@@ -9,7 +9,6 @@ import {
   collectCachedPullRequests,
   FlightTelemetryDedup,
   formatObserverCursorKey,
-  hasAgedCache,
   isAborted,
   parseBatchNodes,
   partitionObserveTargets,
@@ -121,7 +120,7 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const fetched = await this.#runBounded(batches, mode, priority, options.signal);
+    const fetched = await this.#runBounded(batches, mode, priority, options);
     options.signal?.throwIfAborted(); // even a cache answer rejects once its caller left (R1-3)
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
@@ -185,14 +184,23 @@ export class BatchObserver {
     batches: readonly BatchWork[],
     mode: ObserveMode,
     priority: Priority,
-    signal: AbortSignal | undefined,
+    { signal, deadline }: ObserveOptions,
   ): Promise<BatchEntry[]> {
     if (signal?.aborted === true) throw abortReason(signal);
     if (batches.length === 0) return [];
-    const ctx: ObservationContext = {
-      mode,
-      abort: new AbortController(),
-      canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
+    const ctx: ObservationContext = { mode, abort: new AbortController() };
+    const off = new AbortController(); // removes both listeners when the call settles
+    for (const source of [signal, deadline]) {
+      const stop = () => abortObservation(ctx, abortReason(source));
+      if (source?.aborted === true) stop();
+      source?.addEventListener("abort", stop, { once: true, signal: off.signal });
+    }
+    // Board answers past a failed batch or its deadline with its aged cache (R3, R4-1); the
+    // caller's own abort rejects.
+    const keep = (error: unknown, { repo, numbers }: BatchWork): BatchEntry[] => {
+      if (signal?.aborted === true) throw abortReason(signal);
+      if (mode !== "board") throw error;
+      return (this.#agedFallback(repo, numbers) ?? []).map((item) => ({ seq: 0, item }));
     };
     const jobs = batches.map((batch) =>
       this.#fetchBatch(
@@ -201,10 +209,9 @@ export class BatchObserver {
         ctx,
         priority,
         batchKey(batch.repo, batch.numbers),
-      ),
+      ).catch((error: unknown) => keep(error, batch)),
     );
-    const done = onAbort(signal, () => abortObservation(ctx, abortReason(signal)));
-    return (await Promise.all(jobs).finally(done)).flat();
+    return (await Promise.all(jobs).finally(() => off.abort())).flat();
   }
 
   async #fetchLiveBatch(
@@ -250,10 +257,10 @@ export class BatchObserver {
     cacheKey: string,
     bypassTtl: boolean,
   ): Promise<BatchResult> {
-    // A failed read ends each observation that cannot recover from it before its slot frees, so
-    // that observation's queued batches are never sent.
+    // A failed read fails each land-check on it before its slot frees, so that land-check's
+    // queued batches are never sent; board calls keep their other batches.
     const onFail = (error: unknown) => {
-      if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx, error);
+      if (ctx.mode === "land-check") abortObservation(ctx, error);
     };
     return this.#singleflight.run(
       key,
@@ -302,24 +309,9 @@ export class BatchObserver {
       }
       return result.entries;
     } catch (error) {
-      if (isAborted(ctx)) throw error;
-      if (ctx.mode === "board") {
-        const fallback = this.#agedFallback(repo, numbers);
-        if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
-      }
-      if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx, error);
+      if (ctx.mode === "land-check") abortObservation(ctx, error);
       throw error;
     }
-  }
-
-  #hasAgedCache(repo: string, numbers: readonly number[]): boolean {
-    return hasAgedCache(
-      this.#cache,
-      repo,
-      numbers,
-      this.#nowMs(),
-      this.#freshTtlMs + this.#staleTtlMs,
-    );
   }
 
   #agedFallback(repo: string, numbers: readonly number[]): ObservedItem[] | undefined {
