@@ -175,3 +175,17 @@ await test("every fixture is named by a scenario prompt", () => {
       name,
     );
 });
+
+await test("the trial environment drops AO_*, AGENT_ORCHESTRATION_* and every GIT_* variable", () => {
+  const env = childEnv(
+    {
+      KEEP: "1",
+      AO_X: "1",
+      AGENT_ORCHESTRATION_Y: "1",
+      GIT_DIR: "/real/.git",
+      GIT_WORK_TREE: "/real",
+    },
+    { EXTRA: "2" },
+  );
+  assert.deepEqual(env, { KEEP: "1", EXTRA: "2" });
+});

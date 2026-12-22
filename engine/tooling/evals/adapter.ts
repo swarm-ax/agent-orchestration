@@ -120,7 +120,11 @@ function runHarness(command: string[], env: NodeJS.ProcessEnv, cwd: string): Pro
     // Wait for `exit`, not `close`: a helper that kept the harness's stdout open would delay
     // `close` until it ends. A short grace lets the last output lines arrive.
     child.once("exit", (code) => {
-      const grace = setTimeout(() => resolve({ code, output }), 300);
+      // Past the grace the pipe is closed too, or a helper that holds it would keep us alive.
+      const grace = setTimeout(() => {
+        child.stdout.destroy();
+        resolve({ code, output });
+      }, 300);
       child.once("close", () => {
         clearTimeout(grace);
         resolve({ code, output });
