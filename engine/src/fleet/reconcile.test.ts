@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FakeForge } from "../../tooling/fake-forge.ts";
+import { FakeForge } from "../../tooling/tests/fake-forge.ts";
 import { fleetDefaults, forgeToken } from "./config.ts";
 import { reconcileFleet } from "./reconcile.ts";
 import { FleetRuntime } from "./runtime.ts";

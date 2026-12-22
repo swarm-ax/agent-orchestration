@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
-import { FakeForge } from "../../tooling/fake-forge.ts";
+import { FakeForge } from "../../tooling/tests/fake-forge.ts";
 import { DaemonRuntimeServices } from "../daemon-runtime-services.ts";
 import { handleServiceRpc } from "../daemon-services-rpc.ts";
 import { resolveFleetConfig } from "./config.ts";

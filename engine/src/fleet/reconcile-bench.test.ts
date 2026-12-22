@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { FakeForge, virtualTime } from "../../tooling/fake-forge.ts";
+import { FakeForge, virtualTime } from "../../tooling/tests/fake-forge.ts";
 import { BatchObserver, ForgeClient } from "../singleflight/entry.ts";
 import { fleetDefaults, resolveFleetConfig, type FleetConfig } from "./config.ts";
 import { reconcileFleet, type ReconcileWanted } from "./reconcile.ts";
