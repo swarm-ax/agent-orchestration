@@ -8,19 +8,26 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const exactInteger = pythonRegex(String.raw`^-?[0-9]{1,15}$`);
 
 const NUMBER_CHARS = "0123456789+-.eE";
+const MAX_DEPTH = 100;
 
 /**
  * Python tells `1` from `1.0`, and keeps big integers exact, so a number token that is not a plain
- * integer of up to 15 digits defers. The tokens are read off the text (outside strings): scriptc
- * cannot lower a `JSON.parse` reviver, whose context carries the token.
+ * integer of up to 15 digits defers, and so does an input nested deeper than Python reads
+ * comfortably. The tokens are read off the text (outside strings): scriptc cannot lower a
+ * `JSON.parse` reviver, whose context carries the token.
  */
 function exactNumbers(text: string): void {
+  let depth = 0;
   for (let at = 0, quoted = false; at < text.length; at++) {
     const char = text.charAt(at);
     if (quoted) {
       if (char === "\\") at++;
       else if (char === '"') quoted = false;
     } else if (char === '"') quoted = true;
+    else if (char === "[" || char === "{") {
+      depth++;
+      if (depth > MAX_DEPTH) deferNow("input is nested too deeply");
+    } else if (char === "]" || char === "}") depth--;
     else if (char === "-" || (char >= "0" && char <= "9")) {
       let end = at + 1;
       while (end < text.length && NUMBER_CHARS.includes(text.charAt(end))) end++;

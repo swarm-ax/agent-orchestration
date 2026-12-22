@@ -33,3 +33,9 @@ void test("a number Python reads differently defers", () => {
 void test("input that is not JSON defers as such", () => {
   assert.throws(() => read("{nope"), { message: "input is not plain JSON" });
 });
+
+void test("an input nested far deeper than Python reads defers", () => {
+  const deep = (levels: number) => "[".repeat(levels) + "]".repeat(levels);
+  assert.deepEqual(read(deep(3)), [[[]]]);
+  assert.throws(() => read(deep(5000)), { message: "input is nested too deeply" });
+});
