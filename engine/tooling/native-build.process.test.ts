@@ -75,17 +75,25 @@ for (const [key, status] of [
       box.compiler,
       `#!/bin/sh
 set -eu
-printf '%s\\n' "$TMPDIR" "$SCRIPTC_STATE_DIR" "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR" > "${resultFile}"
+printf '%s\\n' "$TMPDIR" "$TMP" "$TEMP" "$SCRIPTC_STATE_DIR" "$SCRIPTC_CACHE_DIR" "$ZIG_LOCAL_CACHE_DIR" "$ZIG_GLOBAL_CACHE_DIR" > ../scratch
 touch "\${TMPDIR:-$TMP}/fixture"
 printf '{"schema":"scriptc-diagnostics","schemaVersion":1,"command":"coverage","success":true,"diagnostics":[]}'
 exit ${status}
 `,
     );
-    const result = box.check({ TMPDIR: "", TMP: other, AO_TEST_TMPDIR: other, [key]: selected });
+    const result = box.check({
+      TMPDIR: "",
+      TMP: other,
+      TEMP: other,
+      AO_TEST_TMPDIR: other,
+      [key]: selected,
+    });
     assert.equal(result.status, status, result.stderr);
     if (status === 1) assert.match(result.stderr, /scriptc coverage failed/u);
-    const [scratch = "", ...paths] = readFileSync(resultFile, "utf8").trim().split("\n");
+    const [scratch = "", tmp, temp, ...paths] = readFileSync(resultFile, "utf8").trim().split("\n");
     assert.equal(dirname(scratch), selected);
+    assert.equal(tmp, scratch);
+    assert.equal(temp, scratch);
     assert.deepEqual(
       paths,
       ["state", "cache", "zig", "zig-global"].map((name) => join(scratch, name)),
