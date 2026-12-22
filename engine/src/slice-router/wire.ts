@@ -14,7 +14,7 @@ import {
   type ReadBytes,
   type YamlValue,
 } from "../core/entry.ts";
-import { lossy } from "../dispatcher.ts";
+import { lossy, lossyEnvironment } from "../dispatcher.ts";
 import { PORTED_COMMANDS, runtimeSettings, type Env, type RouteContext } from "./router.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -82,6 +82,7 @@ export async function runPorted(
   const command = argv[0];
   const env = options.env ?? process.env;
   if (command === undefined || !ported.has(command) || argv.some(lossy)) return undefined;
+  if (lossyEnvironment()) return undefined; // the bridge refuses this environment with its own message
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
   const loaded = loadAssets(assetsPath(env, home), options.read ?? readFile);

@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 // The real entry point (`node src/cli.ts`) next to the real orch.py (`ORCH_BIN` when set). The
-// child gets an empty PATH, so a command that reaches the Python bridge fails with "Cannot run
-// Python dispatcher" while one the TypeScript engine handled prints the oracle's exact bytes.
+// child's PATH holds no Python, so a command the TypeScript engine handled prints the oracle's exact
+// bytes; for a bridged command the PATH holds a recording `python3` that shows the exact
+// arguments the bridge received.
 const root = new URL("../../../", import.meta.url).pathname;
 const cli = new URL("../cli.ts", import.meta.url).pathname;
 const oracle = process.env.ORCH_BIN ?? "";
@@ -16,6 +17,7 @@ const orch =
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
 const bridgeFailure = "Cannot run Python dispatcher";
+const recorder = `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done > "$RECORD.args"\necho bridge-ran\n`;
 const rubric = [
   "size",
   "uncertainty",
@@ -25,15 +27,19 @@ const rubric = [
   "coordination",
 ].flatMap((key, at) => [`--${key}`, String(at % 3)]);
 
-function sandbox(assets?: string): { home: string; cwd: string; done: () => void } {
+function sandbox(assets?: string): { home: string; cwd: string; bin: string; done: () => void } {
   const dir = mkdtempSync(join(tmpdir(), "ao-wire-"));
   const home = join(dir, "home");
   const cwd = join(dir, "work");
   mkdirSync(join(home, ".config/agent-orchestration"), { recursive: true });
   mkdirSync(cwd);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "python3"), recorder);
+  chmodSync(join(bin, "python3"), 0o755);
   if (assets !== undefined)
     writeFileSync(join(home, ".config/agent-orchestration/assets.yaml"), assets);
-  return { home, cwd, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { home, cwd, bin, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function run(file: string, args: string[], dir: { home: string; cwd: string }, env = {}) {
@@ -70,9 +76,24 @@ function expectHandled(args: string[], env: Record<string, string>, assets?: str
 function expectBridge(args: string[], env: Record<string, string>, assets?: string) {
   const dir = sandbox(assets);
   try {
+    const record = join(dir.cwd, "record");
+    const actual = viaCli(args, dir, { PATH: dir.bin, RECORD: record, ...env });
+    assert.equal(actual.status, 0, actual.stderr);
+    assert.equal(actual.stdout, "bridge-ran\n");
+    const received = readFileSync(`${record}.args`, "utf8").split("\n").slice(0, -1);
+    assert.deepEqual(received.slice(0, 1), ["-I"]);
+    assert.deepEqual(received.slice(received.indexOf("--cli") + 1), args);
+  } finally {
+    dir.done();
+  }
+}
+
+function expectRefused(args: string[], env: Record<string, string>) {
+  const dir = sandbox();
+  try {
     const actual = viaCli(args, dir, env);
-    assert.equal(actual.status, 1, actual.stderr);
-    assert.ok(actual.stderr.includes(bridgeFailure), actual.stderr);
+    assert.equal(actual.status, 2, actual.stderr);
+    assert.equal(actual.stdout, "");
   } finally {
     dir.done();
   }
@@ -107,6 +128,10 @@ await test("the default engine and an explicit python pin run the Python bridge"
 await test("a form the TypeScript engine defers, and a command it does not port, run Python", () => {
   expectBridge(["plan", "close", "x.md", "--note", "n"], { AO_ENGINE: "ts" });
   expectBridge(["doctor-not-ported"], { AO_ENGINE: "ts" });
+});
+
+await test("an environment the bridge refuses is refused on the TypeScript path too", () => {
+  expectRefused(["classify", ...rubric], { AO_ENGINE: "ts", UNRELATED: "\uFFFD" });
 });
 
 await test("invalid runtime settings keep every command on the bridge", () => {

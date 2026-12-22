@@ -23,14 +23,22 @@ export function spawnOutcome(result: SpawnSyncReturns<Buffer>): ExecOutcome {
   };
 }
 
+/**
+ * A byte buffer has no native lowering, so input is passed on as text. Bytes that are not UTF-8
+ * (which would change on the round trip) are refused instead of altered.
+ */
+function textInput(input: Uint8Array): string | undefined {
+  if (input.length === 0) return undefined;
+  return new TextDecoder("utf-8", { fatal: true }).decode(input);
+}
+
 export const spawnExec: Exec = (request) => {
   try {
     return spawnOutcome(
       spawnSync(request.file, request.args, {
         cwd: request.cwd,
         env: request.env,
-        // A byte buffer has no native lowering; no caller sends input, so only text is passed on.
-        input: request.input.length === 0 ? undefined : new TextDecoder().decode(request.input),
+        input: textInput(request.input),
         timeout: request.timeoutMs,
         killSignal: "SIGKILL",
         maxBuffer: Number.POSITIVE_INFINITY,
