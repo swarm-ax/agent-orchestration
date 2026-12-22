@@ -1,12 +1,20 @@
-// Python value rules for parsed JSON rows: `==`, `dict[key]` and set membership.
+// Python value rules for parsed JSON rows: `==`, `dict[key]` and set membership, and when a ported
+// rule must defer to Python instead.
+import { types } from "node:util";
+
 import { isMap } from "./projection.ts";
 import type { Row } from "./projection.ts";
+import { Defer } from "./report-text.ts";
+
+/** A TypeError where the Python rule raises (KeyError or TypeError); `asPython` defers it. */
+export class PythonRaises extends TypeError {}
 
 const scalar = (value: unknown) =>
   value === undefined ? null : typeof value === "boolean" ? Number(value) : value;
 
 /** Python `==` for JSON values (an absent key reads as None): `True == 1`, containers compare deeply. */
 export function pyEquals(left: unknown, right: unknown): boolean {
+  if (left === right) return true; // as Python's item comparison, which tries identity first
   if (Array.isArray(left) || Array.isArray(right))
     return (
       Array.isArray(left) &&
@@ -27,7 +35,7 @@ export function pyEquals(left: unknown, right: unknown): boolean {
 
 /** `row[key]`: a missing key raises where Python raises KeyError. */
 export function need(row: Row, key: string): unknown {
-  if (!Object.hasOwn(row, key)) throw new TypeError(`missing ${key}`);
+  if (!Object.hasOwn(row, key)) throw new PythonRaises(`missing ${key}`);
   return row[key];
 }
 
@@ -37,5 +45,59 @@ export function hashKey(value: unknown): string {
   const number = scalar(value);
   if (typeof number === "number") return `n${number}`;
   if (number === null) return "none";
-  throw new TypeError("unhashable value");
+  throw new PythonRaises("unhashable value");
+}
+
+// The fields whose numbers decide a rule: row ranges, patch ids, depth, classes, truthy flags and
+// the coverage errors.
+const FIELDS = new Set([
+  ..."base head old_base old_head delta_from scope patch_id budget_key lineage_depth".split(" "),
+  ..."finding_classes cap_decision resolves _implementer_run errors".split(" "),
+]);
+const NOT_JSON = { undefined: true, bigint: true, symbol: true, function: true };
+const [LOOSE, ROW, EXACT] = [1, 2, 3];
+
+/** Parsed JSON's own slot at `keys[at]`: a map's enumerable string key; a list's index, then length. */
+function parsedSlot(value: object, keys: readonly PropertyKey[], at: number, list: boolean) {
+  const [key, slot] = [keys[at], Reflect.getOwnPropertyDescriptor(value, keys[at] ?? "")];
+  const length = list && at === (value as unknown[]).length;
+  const named = length ? key === "length" : list ? key === String(at) : typeof key === "string";
+  if (!slot || !named || !(length || slot.enumerable === true)) throw new Defer("not JSON");
+  return slot;
+}
+
+// Defers all but what JSON.parse yields: null, booleans, finite numbers (safe ints other than -0
+// unless LOOSE), strings, dense lists and string-keyed maps, at most 100 deep (so no cycle). A ROW
+// list holds rows, whose FIELDS are EXACT. A mode walks a value once; a proxy is never read, and a
+// getter reads as its slot's undefined value.
+function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth: number): void {
+  const exact = Number.isSafeInteger(value) && !Object.is(value, -0);
+  const odd = typeof value === "number" && !(mode === LOOSE ? Number.isFinite(value) : exact);
+  if (odd || Object.hasOwn(NOT_JSON, typeof value) || types.isProxy(value) || depth > 100)
+    throw new Defer("not JSON");
+  if (typeof value !== "object" || value === null || (seen.get(value) ?? 0) >= mode) return;
+  const list = Array.isArray(value);
+  const [keys, proto] = [Reflect.ownKeys(value), Object.getPrototypeOf(value) as unknown];
+  const plain = list ? proto === Array.prototype : proto === Object.prototype || proto === null;
+  if (!plain) throw new Defer("not JSON");
+  for (let at = 0; at < keys.length; at++) {
+    const field = list || mode !== ROW ? mode : FIELDS.has(keys[at] as string) ? EXACT : LOOSE;
+    walk(parsedSlot(value, keys, at, list).value, seen, field, depth + 1);
+  }
+  seen.set(value, mode);
+}
+
+// A ported rule that defers to Python where Python raises, and unless its first `json` arguments are
+// such JSON (an omitted one reads as None), walked as rows before the rule reads them.
+export function asPython<A extends unknown[], T>(rule: (...args: A) => T, json: number) {
+  return (...args: A): T => {
+    const given = args.slice(0, json).map((arg) => arg ?? null);
+    walk(given, new WeakMap(), ROW, -1);
+    try {
+      return rule(...args);
+    } catch (error) {
+      if (error instanceof PythonRaises) throw new Defer(error.message);
+      throw error;
+    }
+  };
 }

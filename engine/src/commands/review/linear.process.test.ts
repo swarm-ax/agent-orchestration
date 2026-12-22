@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { checkDivergence, checkFinalReview } from "./entry.ts";
+import { Defer } from "./report-text.ts";
 import { RATIO, assertLinear, counted, work } from "./work.process.test.ts";
 import type { Shape } from "./work.process.test.ts";
 
@@ -406,4 +408,49 @@ void test("a prefix or suffix longer than the string costs one unit", () => {
     n,
   ];
   assert.doesNotThrow(() => assertLinear([unfit]));
+});
+
+void test("a findLast is charged each callback it runs", () => {
+  // B4d: recordPatch finds the last uncapped round with findLast.
+  const searched: Shape = [
+    "a findLast down to every 16th item",
+    (m) => {
+      const list = items(m);
+      return () => {
+        linear(m);
+        for (let at = 0; at < m; at += 16) list.findLast((item) => item === at);
+      };
+    },
+    n,
+  ];
+  assert.throws(() => assertLinear([searched]), byCount);
+});
+
+void test("the counter's own proxies pass the JSON guard while it counts only (#1521 r3 DN8)", () => {
+  // asPython defers a proxy; within `work` it walks a counted one as the values it forwards to.
+  const row = { run_id: "r3", result: "findings", finding_classes: { security: 2 } };
+  const answer = work(() => assert.deepEqual(checkDivergence(row, counted([row]), {}), {}));
+  assert.equal(answer.stopped, false);
+  assert.throws(() => work(() => checkDivergence(row, new Proxy([row], {}), {})), Defer);
+  assert.throws(() => checkDivergence(row, counted([row]), {}), Defer);
+});
+
+void test("a shared value is walked once, and a cycle defers in 100 levels (#1521 final review)", () => {
+  // Each level holds the one below twice: walked once each, 40 levels cost 40 walks, not 2**40.
+  let shared: unknown = [];
+  for (let level = 0; level < 40; level++) shared = [shared, { held: shared }];
+  const row = counted({ result: "findings", note: shared, resolves: shared });
+  assert.equal(work(() => checkDivergence(row, [], {}), 100_000).stopped, false);
+  // A range the row and the decision hold is equal to itself without a walk of its items.
+  const [final, decision] = [
+    { run_id: "w1", base: shared },
+    { worker_run: "w1", base: shared },
+  ];
+  const pinned = counted({ ...decision, decision: "final-review", head: "h" });
+  const call = () => checkFinalReview(counted(final), pinned, null, String, String);
+  assert.equal(work(call, 100_000).stopped, false);
+  // A list that holds itself twice defers once it nests past 100 levels, not after 2**100 walks.
+  const ring: unknown[] = [];
+  ring.push(ring, ring);
+  assert.throws(() => work(() => checkDivergence(counted({ note: ring }), [], {}), 100_000), Defer);
 });
