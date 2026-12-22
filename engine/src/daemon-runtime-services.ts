@@ -61,7 +61,7 @@ export class DaemonRuntimeServices {
   readonly evaluatePreBriefReview = evaluatePreBriefReview;
   readonly fleet: FleetRuntime;
   // Budget from fleet/config.ts (136 burst, 16 req/s, 16 in flight): 100 cold repos within 5 s.
-  readonly #observerShaper: BurstShaper<() => void>;
+  readonly #observerShaper: ReturnType<FleetRuntime["observerShaper"]>;
   readonly #singleflight = new Singleflight<unknown>();
   readonly #wakeups = new Map<string | symbol, WakeupBucket>();
   readonly #probe = new AmbientProbeScheduler<unknown>({ maxEntries: capacity });
