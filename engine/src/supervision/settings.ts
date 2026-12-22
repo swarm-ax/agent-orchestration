@@ -2,8 +2,11 @@
 // `tick.stall_minutes` (60), `tick.stall_minutes_by_work_type` ({}), `board.nudge_timezone`
 // (UTC; local or an IANA zone), `board.thread_id_max_chars` (200), `board.state_prefixes`, and
 // `tick.outbox_max_bytes` (1 MiB; an integer of at least 4096, else a note and the default).
+import { spawnSync } from "node:child_process";
+
 import { preference, preferenceNumber } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { parseStatePrefixes, type StatePrefixes } from "../plan-catalog/states.ts";
 import type { StallLimits } from "./model.ts";
 import { consultsLocal, tickSources, type TickSources } from "./sources.ts";
@@ -81,16 +84,41 @@ export function tickSettings(assets: YamlMap): TickSettings {
   };
 }
 
+const OFFSET_ZONE = pythonRegex(String.raw`^([+-])([0-9]{2}):?([0-9]{2})\Z`);
+const IANA_ZONE = pythonRegex(String.raw`^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*\Z`);
+const ISO_DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
+
+function validIanaZone(zone: string): boolean {
+  return IANA_ZONE.test(zone) && zone.split("/").every((part) => part !== "." && part !== "..");
+}
+
 /** `_nudge_day`: the date of `ms` in the zone; an unknown zone reads as UTC. */
 export function claimDay(ms: number, zone: string): string {
   const date = new Date(ms);
-  const two = (value: number) => String(value).padStart(2, "0");
-  if (zone === "local")
+  const utc = date.toISOString().slice(0, 10);
+  if (zone === "UTC" || zone === "Etc/UTC" || zone === "Z") return utc;
+  if (zone === "local") {
+    const two = (value: number) => String(value).padStart(2, "0");
     return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
-  try {
-    const format = { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" } as const;
-    return new Intl.DateTimeFormat("en-CA", format).format(date);
-  } catch {
-    return date.toISOString().slice(0, 10);
   }
+  const offset = OFFSET_ZONE.exec(zone);
+  if (offset !== null) {
+    const hours = Number(offset[2]);
+    const minutes = Number(offset[3]);
+    if (hours > 23 || minutes > 59) return utc;
+    const shift = (offset[1] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
+    return new Date(ms + shift).toISOString().slice(0, 10);
+  }
+  if (!validIanaZone(zone)) return utc;
+  const seconds = Math.floor(ms / 1000);
+  const args =
+    process.platform === "darwin"
+      ? ["-r", String(seconds), "+%Y-%m-%d"]
+      : ["-d", `@${seconds}`, "+%Y-%m-%d"];
+  const result = spawnSync("date", args, {
+    encoding: "utf8",
+    env: { TZ: zone, LC_ALL: "C", PATH: "/usr/bin:/bin" },
+  });
+  const out = result.status === 0 ? result.stdout.trim() : "";
+  return ISO_DAY.test(out) ? out : utc;
 }
