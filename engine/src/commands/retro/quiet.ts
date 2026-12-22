@@ -1,0 +1,54 @@
+import { lstatSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import { realPathOf } from "../../commands-retro/sandbox.ts";
+import type { RetroEnv } from "../../commands-retro/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { deferNow } from "../shared/result.ts";
+import { isAbsent } from "../shared/sandbox.ts";
+
+/** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
+const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
+const OWN_FILES = new Set(["ledger.jsonl", "ledger.jsonl.lock", "ledger.jsonl.retro.lock"]);
+
+export type Spot = { dir: string; ledger: string; lock: string };
+
+function requireNoCheckout(cwd: string): void {
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    if (!isAbsent(join(dir, ".git"))) deferNow("inside a git checkout");
+    if (dir === dirname(dir)) break;
+  }
+  for (const name of ["HEAD", "AGENTS.md", join(".agents", "orchestration.md")])
+    if (!isAbsent(join(cwd, name))) deferNow("checkout policy or bare repository present");
+}
+
+function requireRegularOrAbsent(path: string): void {
+  if (!isAbsent(path) && !lstatSync(path).isFile()) deferNow("not a regular file");
+}
+
+/**
+ * Where the oracle looks: no assets file, plans, checkout or repository policy, and next to
+ * the assets only a plain `ledger.jsonl` with its lock files. Anything else defers.
+ */
+export function quietSpot(env: RetroEnv): Spot {
+  if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
+    deferNow("assets path needs expansion");
+  const assets = resolve(env.cwd, env.assetsPath);
+  if (!isAbsent(assets)) deferNow("assets present or unreadable");
+  requireNoCheckout(resolve(env.cwd));
+  const dir = dirname(assets);
+  if (!isAbsent(dir)) {
+    if (!lstatSync(dir).isDirectory()) deferNow("assets directory is a link or file");
+    const names = readdirSync(dir);
+    if (
+      names.some((name) => name === "plans" || (name.startsWith("ledger") && !OWN_FILES.has(name)))
+    )
+      deferNow("plans or a split ledger present");
+  }
+  const ledger = join(dir, "ledger.jsonl");
+  const lock = realPathOf(ledger) + ".retro.lock";
+  requireRegularOrAbsent(ledger);
+  requireRegularOrAbsent(lock);
+  return { dir, ledger, lock };
+}
