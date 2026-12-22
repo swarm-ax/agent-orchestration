@@ -189,3 +189,18 @@ void test("SIGTERM ends an in-flight reconcile at once", async (t) => {
   assert.ok(Date.now() - killedAt < 2_000, `exited ${Date.now() - killedAt} ms after SIGTERM`);
   assert.deepEqual(seen(), { sent: 1, aborted: 1 });
 });
+
+// #1515 review R2-1: the helpers pin the observer settings, so a caller's AO_FLEET_* environment
+// (the observer off, a 1-token bucket) can neither change an answer nor hang a test.
+void test("the daemon helpers ignore the caller's AO_FLEET_* settings", async (t) => {
+  const saved = process.env;
+  const hostile = { ...saved, AO_FLEET_OBSERVER: "off", AO_FLEET_OBSERVER_CAPACITY: "1" };
+  process.env = hostile;
+  const reply = await reconcileThroughDaemon(t, {});
+  process.env = hostile; // each helper starts from the caller's environment
+  const { reconcile, seen } = await daemonWith(t, {});
+  t.after(() => (process.env = saved)); // after the helpers' own restores, which run first
+  assert.deepEqual(reply.result, { fallback: true, reason: "no-forge-token" });
+  await reconcile("o/a", 300);
+  assert.equal(seen().sent, 1, "the read is sent with the default observer settings");
+});
