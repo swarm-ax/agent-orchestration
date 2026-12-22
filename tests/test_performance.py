@@ -361,16 +361,16 @@ class PerformanceGuard(unittest.TestCase):
                 "self.assertEqual(scratch, pathlib.Path(os.environ['TMPDIR'])); "
                 f"pathlib.Path('{index}.tmpdir').write_text(str(scratch)); "
                 f"subprocess.run([sys.executable, '-c', {burn!r}], check=True)"
-                for index in range(6)
+                for index in range(8)
             ])
-            with patch.dict(os.environ, TMPDIR=tmp), patch.object(tempfile, "tempdir", None):
+            with patch.dict(os.environ, TMPDIR=tmp, AO_SUITE_WORKERS="4"), patch.object(tempfile, "tempdir", None):
                 result = performance.run_suite(root, 1, 2, full=True)
             directories = [Path(path.read_text()) for path in root.glob("*.tmpdir")]
             self.assertEqual({path.parent for path in directories}, {root})
-            self.assertEqual(len(set(directories)), 2)
+            self.assertEqual(len(set(directories)), 4)
             self.assertFalse(any(path.exists() for path in directories))
-            self.assertEqual((result["discovered"], result["count"]), (6, 3))
-            self.assertEqual(set(result["timings"]), {f"test_worker_{i}.Worker.test_work" for i in (0, 2, 4)})
+            self.assertEqual((result["discovered"], result["count"]), (8, 4))
+            self.assertEqual(set(result["timings"]), {f"test_worker_{i}.Worker.test_work" for i in range(0, 8, 2)})
             self.assertTrue(all(0.12 <= cpu < 0.23 for cpu in result["timings"].values()))
             self.assertAlmostEqual(result["test_cpu"], sum(result["timings"].values()), places=5)
             lines = []

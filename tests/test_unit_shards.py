@@ -369,7 +369,7 @@ class UnitShards(unittest.TestCase):
         with patch.object(unit_shards, "discover_markers", return_value=markers):
             estimates, count, ruff_ids = unit_shards.read_plan(root)
         selected = unit_shards.select_shards(
-            root, {"changes/update.md", "engine/src/circuit/canary.ts"}, estimates, count, ruff_ids=ruff_ids)
+            root, {"changes/update.md", "engine/src/pipe/entry.ts"}, estimates, count, ruff_ids=ruff_ids)
         self.assertEqual(selected, [f"1/{count}"])
         self.assertLessEqual(unit_shards.FRAGMENT_TESTS, {
             case.id() for case in performance.suite_shard(unittest.TestSuite(cases), 1, count)
