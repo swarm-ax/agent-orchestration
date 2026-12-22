@@ -4,6 +4,7 @@ import { once } from "node:events";
 import {
   appendFileSync,
   cpSync,
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -106,6 +107,19 @@ for (const file of ["/engine/src/cli.ts", "/skills/agent-orchestration/scripts/o
     assert.equal(existsSync(socketPath()), false);
   });
 }
+
+await test("metadata-only changes keep the daemon alive, but edits stop it", async (t) => {
+  const { dir, child } = await startCopy(t);
+  const file = dir + "/engine/bridge.py";
+  const mode = lstatSync(file).mode;
+  chmodSync(file, mode);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(child.exitCode, null, child.errors);
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  appendFileSync(file, "\n");
+  await closed;
+  assert.ok(child.errors.includes("Source changed at " + JSON.stringify(file)), child.errors);
+});
 
 await test("a source modified during startup stops the listener", async (t) => {
   const { child } = await launchCopy(t, true);
