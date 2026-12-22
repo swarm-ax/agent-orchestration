@@ -47,7 +47,7 @@ function loopbackUrl(raw: unknown): string | undefined {
   const url = new URL(raw);
   const host = url.hostname === "127.0.0.1" || url.hostname === "localhost";
   const plain = url.search === "" && url.hash === "" && url.username === "" && url.password === "";
-  return url.protocol === "http:" && host && url.pathname === "/mcp" && plain
+  return url.protocol === "http:" && host && url.port !== "" && url.pathname === "/mcp" && plain
     ? url.href
     : undefined;
 }
@@ -125,7 +125,9 @@ function plan(options: InstallOptions, harness: Harness, path: string) {
 }
 
 export function installMcp(options: InstallOptions): InstallResult {
-  const harness = harnesses[options.harness];
+  const harness = Object.hasOwn(harnesses, options.harness)
+    ? harnesses[options.harness]
+    : undefined;
   const path = harness === undefined ? "" : resolve(harness.path(options.env ?? process.env));
   try {
     if (harness === undefined)
