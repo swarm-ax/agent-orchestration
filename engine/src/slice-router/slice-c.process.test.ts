@@ -101,6 +101,10 @@ const COMPLETE = words(
   "--event complete --repo r --complexity hard --risk high --provider claude --model opus " +
     "--effort high --outcome ok --role reviewer --now 2026-01-01T00:05:00+00:00",
 );
+const POLICY_FRICTION = words(
+  "--event friction --ref x --note n --repo r --now 2026-01-01T00:00:00+00:00",
+);
+const FRICTION = [...POLICY_FRICTION, "--category", "unknown", "--severity", "P2"];
 const listing = JSON.stringify({
   threads: [{ threadId: "t-1", status: "running", updatedAt: "2026-12-01T10:00:00Z" }],
   nextCursor: null,
@@ -222,13 +226,37 @@ const specs: Spec[] = [
   ro("digest with the wrong source flags", [["digest", "--from", "t3"]]),
   ro("report without its flags", [["report"]]),
   dfr("report", "a report appends to the ledger", [["report", "--event", "e", "--kind", "ack"]]),
+  mut("log --event select with --ref", [["log", ...SELECT, "--ref", "x"]], {
+    host: true,
+    wrote: '"ref_identity"',
+  }),
+  mut(
+    "log --event select then complete with --ref",
+    [
+      ["log", ...SELECT, "--ref", "x"],
+      ["log", ...COMPLETE, "--ref", "x"],
+    ],
+    { host: true, wrote: '"event":"complete"' },
+  ),
+  mut("log --event friction", [["log", ...FRICTION]], { host: true, wrote: '"event":"friction"' }),
   dfr(
-    "log --event friction",
-    "invalid choice",
+    "log --ref with a URL",
+    "URL text needs Python",
+    [["log", ...SELECT, "--ref", "https://example.com/o/r/pull/1"]],
+    { host: true },
+  ),
+  dfr(
+    "log --event friction without a category and a severity",
+    "friction defaults come from policy",
+    [["log", ...POLICY_FRICTION]],
+    { host: true, oracleWrites: true },
+  ),
+  dfr(
+    "log --event friction without --repo",
+    "friction needs the derivation, redaction or issue rules",
     [["log", "--event", "friction", "--ref", "x", "--note", "n"]],
     { host: true, oracleWrites: true },
   ),
-  dfr("log --ref", "flag needs argparse", [["log", ...SELECT, "--ref", "x"]], { host: true }),
   dfr("log --event retro", "invalid choice", [["log", "--event", "retro", "--repo", "r"]], {
     host: true,
   }),
