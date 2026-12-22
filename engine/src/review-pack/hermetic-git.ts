@@ -1,0 +1,121 @@
+// The one way review-pack runs git for a decision (#1500): the residue check, the sieve patch,
+// numstat and the calls they need all go through `command`. Repository config, attribute files,
+// replace objects, grafts and the caller's environment cannot change what they read; the knob
+// matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
+import { Buffer } from "node:buffer";
+import { isAbsolute, resolve } from "node:path";
+import process from "node:process";
+
+import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+
+/** Where git runs; tests pass hostile environments. */
+export type GitContext = {
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+};
+type HermeticRange = { readonly patch: () => string; readonly numstat: () => Uint8Array };
+
+/** Caller variables kept: which repository and which git; the rest of the environment is dropped. */
+const KEEP = ["PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] as const;
+/** No system or global config and attributes, replace objects, grafts, lazy fetches or locks. */
+const FIXED_ENV = {
+  // Not a directory: `~/` in include paths expands, and nothing is read, created or cleaned up.
+  HOME: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+  GIT_NO_LAZY_FETCH: "1",
+  // No transport at all: Git before 2.45 ignores GIT_NO_LAZY_FETCH and would fetch and write.
+  GIT_ALLOW_PROTOCOL: "",
+  GIT_OPTIONAL_LOCKS: "0",
+  // No index: `--attr-source` and check-attr would read a repository's index (open("") is ENOENT).
+  GIT_INDEX_FILE: "",
+};
+/** Repository config that tree-to-tree diffs still read, pinned to Git's defaults (`-c` wins). */
+const OVERRIDES = [
+  "core.attributesFile=/dev/null",
+  "core.bigFileThreshold=512m",
+  "core.quotePath=true",
+  "core.abbrev=auto",
+  "core.commitGraph=false",
+  // Reading even an empty index runs the fsmonitor hook; no other key starts a program.
+  "core.fsmonitor=false",
+  "diff.default.binary=auto",
+  "advice.graftFileDeprecated=false",
+];
+const PREFIX = ["--no-pager", "--no-replace-objects", ...OVERRIDES.flatMap((key) => ["-c", key])];
+const DIFF = ["diff-tree", "-r", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative"];
+const LINES = ["--ignore-submodules=none", "--diff-algorithm=myers", "--indent-heuristic"];
+const PATCH = ["-p", "-M", "-l1000", "-U3", "--inter-hunk-context=0", "--submodule=short"];
+const PREFIXES = ["--src-prefix=a/", "--dst-prefix=b/"];
+const EMPTY_TREE = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
+const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
+
+/** The argv and environment of every decision-feeding git call. */
+function command(args: readonly string[], context: GitContext) {
+  const env: Record<string, string> = { ...FIXED_ENV };
+  for (const name of KEEP) {
+    const value = context.env[name];
+    // Absolute, so `-C <cdup>` cannot move a relative GIT_DIR or GIT_WORK_TREE.
+    if (value !== undefined)
+      env[name] =
+        name === "GIT_DIR" || name === "GIT_WORK_TREE" ? resolve(context.cwd, value) : value;
+  }
+  return { args: [...PREFIX, ...args], cwd: context.cwd, env, keepEnv: Object.keys(env) };
+}
+
+function git(
+  context: GitContext,
+  args: readonly string[],
+  input: Uint8Array = new Uint8Array(),
+  silent = "no output",
+): GitResult {
+  const { args: argv, ...options } = command(args, context);
+  const result = runGit(spawnExec, argv, { ...options, input });
+  if (result.code !== 0)
+    throw new Error(`git ${args.join(" ")} failed: ${result.text.trim() || silent}`);
+  return result;
+}
+
+/** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
+export function hermeticRange(
+  base: string,
+  head: string,
+  context: GitContext = { cwd: process.cwd(), env: process.env },
+): HermeticRange {
+  const [found = "", major = "0", minor = "0"] =
+    version.exec(git(context, ["version"]).stdout) ?? [];
+  // Git 2.41 added the global `--attr-source`.
+  if (Number(major) * 1000 + Number(minor) < 2041)
+    throw new Error(
+      `review-pack --base/--head needs git >= 2.41 (found ${found}); upgrade git or pass --diff FILE`,
+    );
+  const merge = git(context, ["merge-base", base, head], undefined, "no merge base").stdout.trim();
+  const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
+  const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
+  const changed = git(context, [...names, merge, head]).stdoutBytes;
+  // check-attr reads paths from its working directory; outside the work tree they start at the top.
+  const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
+  const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
+  const check = [...top, attrs, "check-attr", "-z", "--stdin", "--all"];
+  const fields = git(context, check, changed).stdout.split("\0");
+  // Only $GIT_DIR/info/attributes is left; any diff tuple (even "unspecified") can change the diff.
+  for (let at = 0; at + 2 < fields.length; at += 3)
+    if (fields[at + 1] === "diff")
+      throw new Error(`$GIT_DIR/info/attributes sets diff for ${fields[at]}`);
+  const diff = (extra: readonly string[]) =>
+    git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, head]).stdoutBytes;
+  return {
+    patch: () => {
+      const bytes = diff([...PATCH, ...PREFIXES]);
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+    },
+    numstat: () => diff(["-z", "--numstat", "--no-renames"]),
+  };
+}

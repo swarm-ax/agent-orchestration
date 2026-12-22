@@ -3,9 +3,12 @@
 // quiet tick; notes go to stderr. Exit codes never flap a timer: a problem with the inputs or
 // the state files is one `error: … action: …` line on stderr with exit 0; a usage error exits 2;
 // only an unexpected failure (a bug) exits 1, still as one line, never a stack trace.
+// `entry.ts timer ...` installs the per-user timer that runs it (see timer-cli.ts), under the
+// same one-line rule.
 import { homedir } from "node:os";
 
 import { runLocalTick, type TickOptions } from "./run.ts";
+import { runTimerCli } from "./timer-cli.ts";
 
 const USAGE = "usage: tick [--plans-dir DIR] [--snapshot FILE] [--assets FILE] [--now ISO]\n";
 const FLAGS = {
@@ -51,7 +54,7 @@ function tickCli(argv: readonly string[], env: Env): number {
 /** Every failure is one stderr line: an unexpected one (a bug) exits 1, never a stack trace. */
 export function runSupervisionCli(argv: readonly string[], env: Env): number {
   try {
-    return tickCli(argv, env);
+    return argv[0] === "timer" ? runTimerCli(argv.slice(1), env) : tickCli(argv, env);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     process.stderr.write(
