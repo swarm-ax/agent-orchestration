@@ -19,6 +19,7 @@ import {
   type StateReader,
   type StateStore,
 } from "./entry.ts";
+import { recordCertifiedBlob as recordStored } from "./lineage.ts";
 
 const REPO = "owner/repo";
 const OTHER_REPO = "other/repo";
@@ -59,6 +60,19 @@ function certify(store: StateStore, prRef: string, path: string, head: string, r
     blobSha: oid("a"),
     depsFingerprint: FP,
     verifiedHeadSha: head,
+    createdAtMs: 500,
+  });
+}
+
+/** A sealed-looking row written outside the protocol (the lineage.ts writer stores any text). */
+function craft(store: StateStore, prRef: string, path: string, verifiedHeadSha: string) {
+  recordStored(store, {
+    repo: REPO,
+    prRef,
+    path,
+    blobSha: oid("a"),
+    depsFingerprint: FP,
+    verifiedHeadSha,
     createdAtMs: 500,
   });
 }
@@ -140,7 +154,7 @@ void test("donor admission checks the lineage, the repo, and both join keys", (t
   assert.deepEqual(carry(ok, "pr:11", "pkg/x.ts", child).certified, []);
 
   // A PR that never closed, certified at the donor's closed head, is not in the lineage.
-  certify(store, "pr:40", "pkg/y.ts", oid("1") + key);
+  craft(store, "pr:40", "pkg/y.ts", oid("1") + key);
   assert.deepEqual(carry(ok, "pr:11", "pkg/y.ts", child).certified, []);
 
   // Another repo's lineage row with the same key never vouches for this repo.
@@ -155,7 +169,7 @@ void test("donor admission checks the lineage, the repo, and both join keys", (t
     linkedIssues: [],
     nowMs: 100,
   });
-  certify(store, "pr:41", "pkg/z.ts", oid("7") + key);
+  craft(store, "pr:41", "pkg/z.ts", oid("7") + key);
   assert.deepEqual(carry(ok, "pr:11", "pkg/z.ts", child).certified, []);
 
   // The same PR number in another repo: neither its certifications nor its close leak.

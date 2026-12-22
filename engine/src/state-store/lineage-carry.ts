@@ -1,13 +1,14 @@
 // Certified-blob carry-over between PRs of one lineage on the v4 state store: the persistence
 // half of collapse_certified_blobs in skills/agent-orchestration/scripts/orch_review_lineage.py.
 // The caller observes blobs and deps fingerprints from git at the pinned head under review.
-// A certification is bound to the incarnation it was recorded under: the PR's next closing
-// (recordInferredLineage) seals it with that closing's key. Case table: the B3b description.
+// A certification is pending until its PR's next closing (recordInferredLineage), which seals
+// it at the verified head and voids it elsewhere. State and case tables: the B3b description.
 import { record } from "../contracts.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   isFullOid,
   isIncarnationKey,
+  PENDING,
   precedes,
   rowOf,
   storeError,
@@ -17,9 +18,16 @@ import {
   type Refusal,
   type Row,
 } from "./lineage-start.ts";
-import { assertNonEmptyText, readText, type StateReader } from "./store.ts";
+import {
+  findCertifiedBlob as findStored,
+  recordCertifiedBlob as recordStored,
+  type CertifiedBlob,
+  type FindCertifiedBlobInput,
+} from "./lineage.ts";
+import { assertNonEmptyText, readText, type StateReader, type StateStore } from "./store.ts";
 
 const FINGERPRINT_RE = pythonRegex("^[0-9a-f]{64}\\Z");
+const STATE_RE = pythonRegex("^([0-9a-f]{40}|[0-9a-f]{64})(?:[?!]|~[0-9a-f]{32})\\Z");
 const DRIVE_PREFIX_RE = pythonRegex("^[A-Za-z]:");
 
 /** A blob observed by the caller at the pinned head under review, with its deps fingerprint. */
@@ -51,6 +59,30 @@ export type CollapseCertifiedBlobsResult = {
   readonly reason?: NoLineageReason;
   readonly detail?: string;
 };
+
+/**
+ * Records that `path` was certified at the full head OID `verifiedHeadSha`, as pending: the
+ * PR's next closing seals it if it closes at that head and voids it for good otherwise.
+ */
+export function recordCertifiedBlob(store: StateStore, input: CertifiedBlob): CertifiedBlob {
+  const head = input.verifiedHeadSha;
+  if (!isFullOid(head))
+    throw new RangeError("verifiedHeadSha must be a full lowercase hex object id");
+  const row = recordStored(store, { ...input, verifiedHeadSha: head + PENDING });
+  return { ...row, verifiedHeadSha: head };
+}
+
+/** The head OID of a pending (`?`), void (`!`) or sealed (`~key`) value; legacy as stored. */
+const headOf = (verified: string): string => STATE_RE.exec(verified)?.[1] ?? verified;
+
+/** A recorded certification with its clean head OID. */
+export function findCertifiedBlob(
+  store: StateReader,
+  input: FindCertifiedBlobInput,
+): CertifiedBlob | undefined {
+  const row = findStored(store, input);
+  return row === undefined ? undefined : { ...row, verifiedHeadSha: headOf(row.verifiedHeadSha) };
+}
 
 function isSafeRelativePath(path: unknown): path is string {
   if (
@@ -99,17 +131,17 @@ type DonorQuery = {
 };
 
 /**
- * A PR that never closed reuses its own (unsealed) certifications. Another PR's certification
- * carries only if it was sealed with the head it was verified at plus the key of the closing
- * that followed it, and both equal the donor's current closed head and key, which the recipient
- * inherited (with a parent) from a donor recorded before it. Keys are never reused, so a
- * certification never outlives its incarnation: not past a re-close, a force-push back to an
- * old head, or a reused PR number.
+ * A PR that never closed reuses its own pending certifications. Another PR's certification
+ * carries only if the closing at the head it was verified at sealed it with its key, and both
+ * equal the donor's current closed head and key, which the recipient inherited (with a parent)
+ * from a donor recorded before it. Keys are never reused, so a certification never outlives its
+ * incarnation: not past a re-close, a force-push back to an old head, or a reused PR number.
+ * Void and legacy rows never carry.
  */
 function admits(row: Row, query: DonorQuery, own: Row | undefined): boolean {
   const donor = readText(row.pr_ref, "pr_ref");
   const verified = readText(row.verified_head_sha, "verified_head_sha");
-  if (donor === query.prRef) return own === undefined && isFullOid(verified);
+  if (donor === query.prRef) return own === undefined && verified === headOf(verified) + PENDING;
   const { start } = query;
   const closed = row.closed_head_sha;
   return (
@@ -142,7 +174,7 @@ function readDonors(store: StateReader, query: DonorQuery): CarriedBlob[] {
       if (row === undefined) continue;
       const donorPrRef = readText(row.pr_ref, "pr_ref");
       const at = donorPrRef === prRef ? row.verified_head_sha : row.closed_head_sha;
-      found.push({ path, donorPrRef, verifiedHeadSha: readText(at, "verified_head_sha") });
+      found.push({ path, donorPrRef, verifiedHeadSha: headOf(readText(at, "verified_head_sha")) });
     }
     return found;
   });

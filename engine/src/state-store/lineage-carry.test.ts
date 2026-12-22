@@ -19,6 +19,7 @@ import {
   type ObservedBlob,
   type StateStore,
 } from "./entry.ts";
+import { recordCertifiedBlob as recordStored } from "./lineage.ts";
 
 const REPO = "owner/repo";
 const FILES = ["pkg/a.ts", "pkg/b.ts", "pkg/target.ts"];
@@ -262,7 +263,17 @@ void test("PR number reuse after close cannot carry certifications across incarn
   assert.deepEqual(carry(store, "pr:20", ["pkg/b.ts"], [seen("pkg/b.ts")]).carried, [
     { path: "pkg/b.ts", donorPrRef: "pr:20", verifiedHeadSha: oid("9") },
   ]);
-  certify(store, "pr:30", "pkg/b.ts", "abc1234");
+  assert.throws(() => certify(store, "pr:30", "pkg/b.ts", "abc1234"), RangeError);
+  // Written outside the protocol, an abbreviated pending head is not reused either.
+  recordStored(store, {
+    repo: REPO,
+    prRef: "pr:30",
+    path: "pkg/b.ts",
+    blobSha: oid("a"),
+    depsFingerprint: fp("d"),
+    verifiedHeadSha: "abc1234?",
+    createdAtMs: 500,
+  });
   assert.deepEqual(carry(store, "pr:30", ["pkg/b.ts"], [seen("pkg/b.ts")]).certified, []);
 
   // Reused for unrelated work, pr:10 is a new root: its provisional id is never a key.

@@ -22,6 +22,7 @@ import {
   type LineageStart,
   type StateStore,
 } from "./entry.ts";
+import { recordCertifiedBlob as recordStored } from "./lineage.ts";
 
 const REPO = "owner/repo";
 const OTHER_REPO = "other/repo";
@@ -72,6 +73,19 @@ function certify(
 ) {
   recordCertifiedBlob(store, {
     repo,
+    prRef,
+    path,
+    blobSha: BLOB,
+    depsFingerprint: FP,
+    verifiedHeadSha,
+    createdAtMs: 500,
+  });
+}
+
+/** A sealed row as a closing would write it, written outside the protocol. */
+function craft(store: StateStore, prRef: string, path: string, verifiedHeadSha: string) {
+  recordStored(store, {
+    repo: REPO,
     prRef,
     path,
     blobSha: BLOB,
@@ -296,7 +310,7 @@ void test("I14-I15: only an allocated key with a parent admits other PRs' certif
       nowMs: 100,
     });
     // As a closing would have sealed it: the verified head followed by the closing's id.
-    certify(store, "pr:60", "d/1.ts", head(6) + lineageId);
+    craft(store, "pr:60", "d/1.ts", head(6) + lineageId);
     const live = begin(ok, "pr:61", D);
     assert.equal(keyOf(live), lineageId);
     assert.deepEqual(
@@ -351,7 +365,7 @@ function later(store: StateStore, prRef: string, lineageId: string, n: number) {
     linkedIssues: [],
     nowMs: 100,
   });
-  certify(store, prRef, "e/1.ts", head(n) + lineageId);
+  craft(store, prRef, "e/1.ts", head(n) + lineageId);
 }
 
 const files = (names: string): string[] => names.split("").map((name) => `${name}.ts`);
