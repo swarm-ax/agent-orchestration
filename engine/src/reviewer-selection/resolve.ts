@@ -7,10 +7,10 @@ import { Defer, casefold, isSpace, modelSnapshotBase, modelSpellings, norm } fro
 
 /** The model, and whether the match was ambiguous. */
 export type Resolved = readonly [CatalogModel | undefined, boolean];
-type Resolve = (raw: string, prefixes: boolean, trim: boolean) => Resolved;
+export type Resolve = (raw: string, prefixes: boolean, trim: boolean) => Resolved;
 
 /** Resolve each spelling from longest to shortest (`_catalog_model_resolver`). */
-function resolver(catalog: Catalog): Resolve {
+export function resolver(catalog: Catalog): Resolve {
   const exact = new Map<string, CatalogModel>();
   for (const model of catalogModels(catalog)) {
     const id = keyText(model.get("id"));
