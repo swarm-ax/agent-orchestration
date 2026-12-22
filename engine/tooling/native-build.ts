@@ -13,10 +13,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+
+import { scratchRoot } from "./scratch-root.ts";
 
 const targets = {
   "linux-x64-gnu": "x86_64-linux-gnu.2.34",
@@ -252,10 +253,13 @@ function main(): void {
   }
   const host = hostTarget();
   const { target, output, coverageIn, coverageOut } = buildOptions(process.argv.slice(2), host);
-  const state = mkdtempSync(join(tmpdir(), "ao-scriptc-"));
+  const state = mkdtempSync(join(scratchRoot(), "ao-scriptc-"));
   try {
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      TMPDIR: state,
+      TMP: state,
+      TEMP: state,
       SCRIPTC_CHECKER_SERVER: "0",
       SCRIPTC_CODEGEN_SERVER: "0",
       SCRIPTC_STATE_DIR: join(state, "state"),

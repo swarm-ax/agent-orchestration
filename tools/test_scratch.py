@@ -33,10 +33,15 @@ def _exit_on_sigterm(signum, _frame):
 
 @contextmanager
 def test_scratch():
-    """Prefer local RAM for scratch unless the caller selected TMPDIR."""
+    """Honor TMPDIR even after tempfile caches a root, or prefer local RAM."""
     previous_tmpdir = os.environ.get("TMPDIR")
+    previous = tempfile.tempdir
     if previous_tmpdir:
-        yield
+        tempfile.tempdir = None
+        try:
+            yield
+        finally:
+            tempfile.tempdir = previous
         return
 
     scratch = _private_test_scratch()
@@ -44,7 +49,6 @@ def test_scratch():
         yield
         return
 
-    previous = tempfile.tempdir
     restore_sigterm = (threading.current_thread() is threading.main_thread()
                        and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL)
     with scratch as path:
