@@ -157,6 +157,7 @@ function chunked(): Buffer[] {
   const long = `VERDICT: clean\n${"a".repeat(16384 - 16)}`;
   for (const end of ["\r\nFINDINGS: x\n", "\r\r\nVERDICT: clean\n", "\r"])
     cases.push(Buffer.from(long + end));
+  cases.push(Buffer.from(`${long.slice(0, -1)}\r\n\nVERDICT: clean\n`));
   return cases;
 }
 

@@ -37,19 +37,6 @@ export function safe(value: number): number {
   return value;
 }
 
-function nextBreak(text: string, from: number): number {
-  const cr = text.indexOf("\r", from);
-  const lf = text.indexOf("\n", from);
-  return cr < 0 || (lf >= 0 && lf < cr) ? lf : cr;
-}
-
-/** The length of the line break at `at`, or 0 when a trailing "\r" may still start "\r\n". */
-function breakLength(text: string, at: number, final: boolean): number {
-  if (text[at] === "\n") return 1;
-  if (at + 1 < text.length) return text[at + 1] === "\n" ? 2 : 1;
-  return final ? 1 : 0;
-}
-
 function sequenceLength(lead: number): number {
   if (lead < 0x80) return 1;
   if (lead >= 0xc2 && lead <= 0xdf) return 2;
@@ -71,33 +58,49 @@ function surrogateWait(bytes: Uint8Array, stop: number): number {
   return length === 0 || lead + length <= at ? 2 : 0;
 }
 
+/** The lines `text` completes, searching it once; a "\r" ending a block waits for the next. */
+function complete(text: string, parts: string[], final: boolean): string[] {
+  const lines: string[] = [];
+  const end = !final && text.endsWith("\r") ? text.length - 1 : text.length;
+  const find = (char: string, after: number) => {
+    const at = text.indexOf(char, after);
+    return at < 0 ? end : at;
+  };
+  let [from, cr, lf] = [0, find("\r", 0), find("\n", 0)];
+  for (let at = Math.min(cr, lf); at < end; at = Math.min(cr, lf)) {
+    const piece = text.slice(from, at);
+    lines.push(`${parts.length === 0 ? piece : parts.splice(0).join("") + piece}\n`);
+    from = at + (at === cr && text[at + 1] === "\n" ? 2 : 1);
+    if (cr < from) cr = find("\r", from);
+    if (lf < from) lf = find("\n", from);
+  }
+  if (from < end) parts.push(text.slice(from, end));
+  return lines;
+}
+
 /** Lines as iterating a file opened with encoding="utf-8" yields them (universal newlines). */
 export function* textLines(bytes: Uint8Array): Generator<string> {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-  let text = "";
+  const parts: string[] = [];
   let fed = 0;
+  let text = "";
   for (let start = 0; ; start += CHUNK) {
     const final = start >= bytes.length;
     const stop = Math.min(start + CHUNK, bytes.length);
     const until = final ? stop : stop - surrogateWait(bytes, stop);
+    const carry = text.endsWith("\r") ? "\r" : "";
     try {
       const chunk = bytes.subarray(fed, until);
-      text += final ? decoder.decode(chunk) : decoder.decode(chunk, { stream: true });
+      text = carry + (final ? decoder.decode(chunk) : decoder.decode(chunk, { stream: true }));
     } catch {
       throw new Unreadable("invalid UTF-8");
     }
     fed = until;
-    let from = 0;
-    for (let at = nextBreak(text, from); at >= 0; at = nextBreak(text, from)) {
-      const length = breakLength(text, at, final);
-      if (length === 0) break;
-      yield `${text.slice(from, at)}\n`;
-      from = at + length;
-    }
-    text = text.slice(from);
+    yield* complete(text, parts, final);
     if (final) break;
   }
-  if (text !== "") yield text;
+  const rest = parts.join("");
+  if (rest !== "") yield rest;
 }
 
 /**
