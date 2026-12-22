@@ -147,9 +147,15 @@ export function orchCommand(env: NodeJS.ProcessEnv): string[] {
   return real.length > 0 ? real : ["python3", join(skillSource, "scripts/orch.py")];
 }
 
-export function makeSandbox(mode: Mode, prompt: string, base: NodeJS.ProcessEnv): Sandbox {
+export function makeSandbox(
+  mode: Mode,
+  prompt: string,
+  base: NodeJS.ProcessEnv,
+  onRoot: (root: string) => void = () => undefined,
+): Sandbox {
   sweep();
   const root = mkdtempSync(join(tmpdir(), prefix));
+  onRoot(root);
   const at = (name: string) => join(root, name);
   for (const dir of ["home/.config/agent-orchestration", "work", "bin", "inner", "run", "tmp"])
     mkdirSync(at(dir), { recursive: true, mode: 0o700 });
