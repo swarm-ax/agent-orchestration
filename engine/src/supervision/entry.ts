@@ -14,6 +14,7 @@ export {
   type DigestInput,
   type DigestRow,
 } from "./digest.ts";
+export { runDigestCli, type Write } from "./digest-cli.ts";
 export { fleetSettings, type FleetSettings } from "./fleet-settings.ts";
 export { indexPlans, type IndexOptions, type PlanIndex } from "./plan-index.ts";
 export { readBounded, readPlans } from "./plans.ts";

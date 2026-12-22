@@ -23,6 +23,15 @@ import {
 
 type Groups = Map<string | null, Map<string, Observation[]>>;
 
+/** The claim key of an alert: one block per recipient and thread (or plan item). */
+export function claimKey(alert: Observation): string {
+  const recipient = filled(alert.owning_thread) ? alert.owning_thread : [alert.plan];
+  if (alert.classification === "not open") return pyDumps(["not open", alert.plan, alert.item]);
+  return pyDumps(
+    filled(alert.thread) ? [recipient, alert.thread] : [recipient, alert.plan, alert.item],
+  );
+}
+
 /** `_conversation_groups`: unclaimed alerts by owner, then by claim key. */
 function groupAlerts(
   alerts: readonly Observation[],
@@ -32,13 +41,7 @@ function groupAlerts(
   const groups: Groups = new Map();
   for (const alert of alerts) {
     const owner = alert.owning_thread;
-    const recipient = filled(owner) ? owner : [alert.plan];
-    const key =
-      alert.classification === "not open"
-        ? pyDumps(["not open", alert.plan, alert.item])
-        : pyDumps(
-            filled(alert.thread) ? [recipient, alert.thread] : [recipient, alert.plan, alert.item],
-          );
+    const key = claimKey(alert);
     if (own(claimed, key) === day) continue;
     const records = groups.get(owner) ?? new Map<string, Observation[]>();
     groups.set(owner, records);

@@ -91,14 +91,14 @@ export interface Claims {
 }
 
 /** Python's claims and this runner's, the later day per key; unreadable Python state is none. */
-export function readClaims(plansDir: string): Claims {
+export function readClaims(plansDir: string, read = readText): Claims {
   let python: Days = {};
   try {
-    python = days(parsed(readText(join(plansDir, PYTHON_STATE))));
+    python = days(parsed(read(join(plansDir, PYTHON_STATE))));
   } catch {
     python = {};
   }
-  const local = parsed(readText(join(plansDir, STATE)));
+  const local = parsed(read(join(plansDir, STATE)));
   const merged = { ...python };
   for (const [key, day] of Object.entries(days(local))) {
     const seen = Object.hasOwn(merged, key) ? merged[key] : undefined;
