@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Continue the TypeScript port of `land-check` under `engine/src/commands/landing/forge/` (not yet wired into `cli.ts`; the Python command stays authoritative). It adds the forge CI reports: the status summary, the advisories for checks the forge described badly and the failures that make CI red (`_report_forge_ci`), the `--forge-state` file a review round reads (`_review_forge_ci`), the landing advisories remembered in a cache beside the ledger under its lock (`_new_forge_ci_advisories`, `_report_landing_forge_ci`), and the GitHub check rollup read once per replay (`_report_github_landing_ci`), with Python's repr of decoded JSON. Text whose printability or case Python's Unicode tables decide defers. The adapter read now defers a float or an index key its JSON would not give back as Python read it. A queue receipt that is not UTF-8 or not JSON now defers, since Python words that error by version. A differential process test checks about 4,220 seeded operations against Python's functions with recording fakes, comparing outcomes, printed lines, every call (each lock's release included) and the final tree (part of `#617`).
