@@ -2,8 +2,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { sqliteCode } from "../projection/sqlite.ts";
+import { InstallError, isReason, isSha256, isTarget, isVersion, type Reason } from "./fields.ts";
 import { codeOf, messageOf, replaceFile } from "./files.ts";
-import { InstallError, isReason, isSha256, isTarget, isVersion, type Reason } from "./manifest.ts";
 
 const HEALTH_FILE = "native.health.json";
 const MAX_BYTES = 4096;
