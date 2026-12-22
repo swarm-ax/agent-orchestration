@@ -117,7 +117,15 @@ function runHarness(command: string[], env: NodeJS.ProcessEnv, cwd: string): Pro
   });
   return new Promise((resolve) => {
     child.once("error", (error) => resolve({ code: null, output, error: error.message }));
-    child.once("close", (code) => resolve({ code, output }));
+    // Wait for `exit`, not `close`: a helper that kept the harness's stdout open would delay
+    // `close` until it ends. A short grace lets the last output lines arrive.
+    child.once("exit", (code) => {
+      const grace = setTimeout(() => resolve({ code, output }), 300);
+      child.once("close", () => {
+        clearTimeout(grace);
+        resolve({ code, output });
+      });
+    });
   });
 }
 
