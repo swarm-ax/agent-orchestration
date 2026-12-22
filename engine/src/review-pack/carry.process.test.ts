@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -249,4 +250,42 @@ void test("a failing collector or store leaves the pack whole and says why (C19,
   assert.equal(refused?.status, "unavailable", JSON.stringify(dropped.lineage));
   assert.ok((refused.reason ?? "").includes("certified_blobs"), refused.reason);
   assert.deepEqual(collapsed(dropped), []);
+});
+
+void test("a branch that moves mid-run never changes the commits the pack and the carry read (C18)", (t) => {
+  const { root, cwd, write, commit, stateDb } = repository(t);
+  write("README.md", "# r\n");
+  const base = commit("base");
+  write("src/a.ts", "reviewed\n");
+  const donor = commit("donor");
+  certify(stateDb, [cwd, base, donor], "5", ["src/a.ts"]);
+  write("src/a.ts", "unreviewed\n");
+  const head = commit("head");
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  const update = `'${real}' -c core.logAllRefUpdates=false --git-dir='${join(cwd, ".git")}' update-ref refs/heads/deadbee`;
+  const move = (to: string) => assert.equal(spawnSync("sh", ["-c", `${update} ${to}`]).status, 0);
+  // "deadbee" is a valid --head (hexadecimal) and a branch name: refs win over object prefixes.
+  move(head);
+  const range = hermeticRange(base, "deadbee", { cwd, env: process.env });
+  move(donor);
+  assert.ok(range.patch().includes("+unreviewed"), "the patch read the moved branch");
+  assert.equal(range.trees().head, head);
+  // End to end: a git shim moves the branch to the donor right after review-pack reads the patch.
+  move(head);
+  const shim = join(root, "shim");
+  mkdirSync(shim);
+  const moved = join(root, "moved");
+  const once = `[ -e '${moved}' ] || { : > '${moved}'; ${update} ${donor}; }`;
+  const script = `#!/bin/sh\n'${real}' "$@"\nstatus=$?\ncase " $* " in *" --src-prefix=a/ "*) ${once} ;; esac\nexit $status\n`;
+  writeFileSync(join(shim, "git"), script);
+  chmodSync(join(shim, "git"), 0o755);
+  const shimmed = `PATH=${shim}:${process.env.PATH ?? ""}`;
+  const { json } = pack(cwd, stateDb, "5", base, "deadbee", shimmed);
+  assert.ok(existsSync(moved), "the shim never moved the branch");
+  assert.deepEqual(json.lineage?.carry, { status: "checked", certified: [], leftOut: [] });
+  assert.deepEqual(collapsed(json), []);
+  assert.deepEqual(
+    json.pack?.sections.production.map(({ path }) => path),
+    ["src/a.ts"],
+  );
 });
