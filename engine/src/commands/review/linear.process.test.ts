@@ -354,3 +354,56 @@ void test("work refuses to nest", () => {
     (error: unknown) => error instanceof Error && error.message.includes("nest"),
   );
 });
+
+void test("a string lastIndexOf from NaN is charged the whole string", () => {
+  // r3 final F17: from NaN, a string lastIndexOf starts at the end.
+  const fromNaN: Shape = [
+    "a lastIndexOf from NaN on every 16th item",
+    (m) => {
+      const text = "ab".repeat(m);
+      return () => {
+        linear(m);
+        for (let at = 0; at < m; at += 16) text.lastIndexOf("!", Number.NaN);
+      };
+    },
+    n,
+  ];
+  assert.throws(() => assertLinear([fromNaN]), byCount);
+});
+
+void test("an Array.from that throws is charged the callbacks it ran", () => {
+  // r3 final F18: the map callback runs m times before the last one throws.
+  const throwing: Shape = [
+    "an Array.from that throws on its last item, on every 512th item",
+    (m) => () => {
+      linear(m);
+      for (let at = 0; at < m; at += 512)
+        try {
+          Array.from({ length: m }, (_, k) => {
+            if (k === m - 1) throw new RangeError("last");
+            return k;
+          });
+        } catch {
+          // Go on, as the mutant did.
+        }
+    },
+    n,
+  ];
+  assert.throws(() => assertLinear([throwing]), byCount);
+});
+
+void test("a prefix or suffix longer than the string costs one unit", () => {
+  // r3 final F19: startsWith and endsWith reject a needle that cannot fit by its length.
+  const unfit: Shape = [
+    "startsWith and endsWith with a needle of m characters on a string of one",
+    (m) => {
+      const long = "a".repeat(m);
+      return () => {
+        linear(m);
+        for (let at = 0; at < m; at++) assert.ok(!" ".startsWith(long) && !" ".endsWith(long));
+      };
+    },
+    n,
+  ];
+  assert.doesNotThrow(() => assertLinear([unfit]));
+});
