@@ -1,5 +1,0 @@
----
-bump: patch
----
-
-- Port `retro-check --upstream` to TypeScript under `engine/src/commands/retro/` (part of `#617`). `runRetroUpstream` runs the existing retro handler first and, when it defers, decides the routing refusals, the owner-approval hold, the recorded upstream issue and the `--now` write skip from the local ledger. It reads a plain `ledger.jsonl` (the oracle's non-strict rules for `retro` rows, strict for `filing` and `retro-upstream` rows) and creates the retro lock exactly as `orch.py` does. It decides only in a quiet sandbox (no assets file, plans, split ledger, checkout policy or steering variable, and `flock` or `python3` in an absolute `PATH` entry); anything that would call GitHub (`--upstream-issue` or an approved target), every unrecognised row or timestamp shape, and every other flag defers to `orch.py`, before the first write. Not wired into the router yet. `parity.process.test.ts` and its siblings replay each form next to the real `orch.py` and compare exit code, stdout, stderr and the whole file tree (type, mode, bytes).
