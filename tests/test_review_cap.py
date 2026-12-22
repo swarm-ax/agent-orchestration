@@ -21,6 +21,25 @@ class ReviewCapTests(RetroWorkspace):
         row = [row for row in self.rows() if row.get("signature") == signature][-1]
         self.assertEqual(row["note"], f"{signature}: reason={reason} rounds=3/3")
 
+    def test_actions_keep_canonical_url_when_history_uses_ledger_key(self):
+        self.seed_rounds()
+        base, head = self.checkout()
+        ref = "https://github.com/example/project/pull/123"
+        self.ledger.write_text(self.ledger.read_text().replace("PR-7", "https:-github.com-example-project-pull-123"))
+        commands = (
+            ("dispatch-check", "--expected", "pool-a:gpt-6-2-sol@high"),
+            ("review-round", "--cap", "--base", base, "--head", head),
+            ("land-check", "--repo", str(self.root), "--risk", "low", "--base", base, "--head", head),
+            ("review-round", "--run-id", "review-four", "--base", base, "--head", head,
+             "--evidence", "clean", "--result", "clean"),
+        )
+        for command in commands:
+            with self.subTest(command=command):
+                _, out = self.orch(*command, "--ref", ref)
+                action = next(line for line in out.splitlines() if line.startswith("action:"))
+                self.assertIn("--ref " + ref, action)
+                self.assertNotIn("https:-", action)
+
     def test_round_four_dispatch_and_selection_are_refused(self):
         self.seed_rounds()
         commands = (
