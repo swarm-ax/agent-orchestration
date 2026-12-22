@@ -6,6 +6,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -23,6 +25,7 @@ import {
   nodeStateFiles,
   pyJsonLoads,
   PyKeyError,
+  PyOSError,
   PyValueError,
   QueueOutcomeUnknown,
   queueWithExecutable,
@@ -242,6 +245,96 @@ void test("exists answers as os.path.exists: links followed, errors false", () =
         files.exists(path),
       ),
       [true, true, true, false, false, false, false, true],
+    );
+  } finally {
+    release(dir);
+  }
+});
+
+/** `ports` with each file call, forge call and lock edge recorded in `events`, in order. */
+function traced(ports: QueuePorts, events: string[]): QueuePorts {
+  const { files } = ports;
+  const note = <T>(name: string, value: () => T): T => {
+    events.push(name);
+    return value();
+  };
+  return {
+    ...ports,
+    files: {
+      ...files,
+      readJson: (path) => note("read", () => files.readJson(path)),
+      atomicText: (path, text) => note("write", () => files.atomicText(path, text)),
+      unlink: (path) => note("unlink", () => files.unlink(path)),
+      exists: (path) => note("exists", () => files.exists(path)),
+    },
+    locks: {
+      lock: (path, work) => {
+        events.push(`lock ${path.slice(path.lastIndexOf("/") + 1)}`);
+        try {
+          return work();
+        } finally {
+          events.push("unlock");
+        }
+      },
+      tryLock: () => assert.fail("blocking lock only"),
+    },
+    forge: (operation, range, options) =>
+      note(`forge ${operation}`, () => ports.forge(operation, range, options)),
+  };
+}
+
+void test("every executable queue step runs inside the attempt lock, a failed one too", () => {
+  const cases: [string, Forge, string[]][] = [
+    [
+      "queued",
+      (operation) => (operation === "read" ? current() : null),
+      ["read", "exists", "forge read", "write", "forge queue", "write", "unlink"],
+    ],
+    [
+      "retried",
+      (operation) => {
+        if (operation === "read") return current();
+        throw new LandingRetry("moved");
+      },
+      ["read", "exists", "forge read", "write", "forge queue", "unlink"],
+    ],
+    ["changed", () => assert.fail("no forge call"), ["read"]],
+  ];
+  for (const [name, forge, steps] of cases) {
+    const events: string[] = [];
+    const { dir, ports: plain } = world(forge);
+    const ports = traced(plain, events);
+    try {
+      writeFileSync(join(dir, "receipt.json"), name === "changed" ? '{"moved": 1}' : "{}");
+      const attempt = attemptPath(ports.files, "receipt.json", current(), ports.context.env);
+      const run = () =>
+        queueWithExecutable(ports, args("/opt/adapter"), current(), new Map(), decision(), null);
+      if (name === "queued") assert.ok(run().startsWith("queued"));
+      else assert.throws(run, LandingRetry);
+      const lock = `lock ${attempt.slice(attempt.lastIndexOf("/") + 1)}.lock`;
+      assert.deepEqual(events, [lock, ...steps, "unlock"], name);
+    } finally {
+      release(dir);
+    }
+  }
+});
+
+void test("a receipt Python cannot decode defers, and a missing one names the path", () => {
+  const { dir, ports } = world(() => assert.fail("no forge call"));
+  const run = () =>
+    queueWithExecutable(ports, args("/opt/adapter"), current(), new Map(), decision(), null);
+  try {
+    for (const bytes of [Buffer.from("{"), Buffer.from([0xff]), Buffer.from("[1,]")]) {
+      writeFileSync(join(dir, "receipt.json"), bytes);
+      assert.throws(run, Defer);
+    }
+    rmSync(join(dir, "receipt.json"));
+    assert.throws(
+      run,
+      (error: Error) =>
+        error instanceof PyOSError &&
+        error.message ===
+          `[Errno 2] No such file or directory: '${realpathSync(dir)}/receipt.json'`,
     );
   } finally {
     release(dir);

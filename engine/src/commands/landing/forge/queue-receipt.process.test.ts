@@ -15,7 +15,6 @@ import {
   githubMarkerPath,
   isDict,
   isList,
-  JsonDecodeError,
   LandingRetry,
   nodeStateFiles,
   PendingRequiredChecks,
@@ -24,7 +23,6 @@ import {
   PyKeyError,
   PyOSError,
   PyTypeError,
-  PyUnicodeError,
   PyValueError,
   QueueOutcomeUnknown,
   queueWithExecutable,
@@ -83,10 +81,7 @@ const KINDS: readonly (readonly [string, abstract new (...args: never[]) => Erro
 function raised(error: unknown): unknown[] {
   const name =
     KINDS.find(([, type]) => error instanceof type)?.[0] ?? `unexpected ${String(error)}`;
-  const masked = [JsonDecodeError, PyUnicodeError, PyTypeError].some(
-    (type) => error instanceof type,
-  );
-  return ["raise", name, masked || !(error instanceof Error) ? "*" : untemp(error.message)];
+  return ["raise", name, error instanceof Error ? untemp(error.message) : "*"];
 }
 
 const shownItem = (item: { readonly repo: string; readonly itemId: string } | undefined) =>
@@ -105,7 +100,11 @@ function fakes(here: string, script: Script, calls: unknown[][], out: (line: str
     locks: {
       lock: (path, work) => {
         record("lock", path);
-        return work();
+        try {
+          return work();
+        } finally {
+          record("unlock", path);
+        }
       },
       tryLock: () => assert.fail("queue receipts take the blocking lock"),
     },
