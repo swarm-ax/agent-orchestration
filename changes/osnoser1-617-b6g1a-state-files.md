@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Continue the TypeScript port of the `land-check` forge adapter under `engine/src/commands/landing/forge/` (not yet wired into `cli.ts`; the Python command stays authoritative). It adds the state files a landing keeps beside the ledger and the receipt, with Python's path rules and `OSError` texts: the target lock and attempt marker paths (`target_lock_path`, `attempt_marker_path`, `_github_marker_path`), reading, writing and clearing a marker, the queue marker check (`_valid_github_marker`), the executable attempt path (`_attempt_path`), the queued receipt (`save_queued_receipt`) and the adapter's reported queue status (`_reported_queue_status`). The bounded wait for a target lock (`bounded_file_lock`) runs on a `Locks` port; this change ships no production lock, and the landing commands stay on Python until one lands. A differential process test checks 4,000 operations against Python's helpers, `posixpath` and `os.makedirs` on one temporary tree with links (including a dangling link and a loop), a read-only directory and a file where a directory should be (part of `#617`).
