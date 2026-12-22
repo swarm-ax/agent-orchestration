@@ -1,0 +1,60 @@
+import { pythonRegex } from "../../parity/regex.ts";
+import { flagStamp, localStamp } from "../ledger/clock.ts";
+import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { lexical, pathFlag, type Parsed } from "./args.ts";
+import { isMap, own } from "./listing.ts";
+import { readJson } from "./read.ts";
+
+export const STATE = ".conversations.tick.json";
+const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
+const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
+const INDEX_KEY = pythonRegex(String.raw`^(?:0|[1-9][0-9]*)\Z`);
+const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`);
+
+export const RESTORE = "restore access to valid plan and conversation tick state";
+export const failed = (decision: string): SelectionResult =>
+  handled(1, ["error: 1 problem(s); action: " + decision]);
+
+export type Time = { stamp: string; day: string };
+
+/** What a caller's environment and path forms may carry for the oracle's own reading to match. */
+export function checkCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
+  if (Object.keys(vars).some((name) => STEERING.test(name))) deferNow("steering variable");
+  if (lexical.test(pathFlag(parsed, "--plans-dir") ?? "")) deferNow("path form needs Python");
+}
+
+/** `get_now(--now)` and its claim day in UTC (the default `nudge_timezone`). The wall clock needs the caller's zone. */
+export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
+  const given = parsed.flags.get("--now");
+  if (typeof given === "string") {
+    const stamp = flagStamp(given);
+    return { stamp, day: new Date(stamp).toISOString().slice(0, 10) };
+  }
+  if (vars.TZ !== process.env.TZ) deferNow("the time zone needs Python");
+  const at = new Date();
+  const local = localStamp(at);
+  const micros = at.getMilliseconds() * 1000;
+  const fraction = micros === 0 ? "" : "." + String(micros).padStart(6, "0");
+  return {
+    stamp: local.slice(0, 19) + fraction + local.slice(19),
+    day: at.toISOString().slice(0, 10),
+  };
+}
+
+/** `_read_nudge_days` and the rewrite of `_claim_conversations` with no alert: the days not before `day`. */
+export function nextState(path: string, when: Time): string {
+  const state = readJson(path, '{"days": {}}');
+  const days = isMap(state) ? own(state, "days") : undefined;
+  if (!isMap(days)) throw new Error("invalid days");
+  const entries = Object.entries(days);
+  if (
+    entries.some(([key, day]) => INDEX_KEY.test(key) || typeof day !== "string" || !DAY.test(day))
+  )
+    throw new Error("invalid or reordered days");
+  const body = entries
+    .filter(([, day]) => String(day) >= when.day)
+    .map(([key, day]) => `${JSON.stringify(key)}: ${JSON.stringify(day)}`);
+  const text = `{"days": {${body.join(", ")}}, "observed_at": ${JSON.stringify(when.stamp)}, "alerts": []}\n`;
+  if (NON_ASCII.test(text)) throw new Error("non-ASCII state");
+  return text;
+}

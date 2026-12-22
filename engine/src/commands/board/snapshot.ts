@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import { parseArgs, pathArg, pathFlag } from "./args.ts";
+import { lexical, parseArgs, pathArg, pathFlag } from "./args.ts";
 import {
   conversation,
   coverage,
@@ -20,19 +20,19 @@ const VALUED = ["--from", "--out"];
 const PATHS = ["--out"];
 const USAGE = "usage: orch.py snapshot [options]";
 const UNWRITABLE = "provide readable harness input and a writable --out file";
-const lexical = pythonRegex(String.raw`(^|/)\.\.?(/|$)|//|/$`);
 const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
 
 /**
  * `core._atomic_text`: a private temp file beside the target, then a rename over it. The temp file
  * is mode 0600 (as `mkstemp` makes it) and is removed when anything fails. False means an OSError.
  */
-function writeAtomic(path: string, text: string): boolean {
+export function writeAtomic(path: string, text: string): boolean {
   const temp = join(dirname(path), ".orch-" + randomBytes(6).toString("hex"));
   let fd: number | undefined;
   try {
     fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-    writeSync(fd, text);
+    const bytes = Buffer.from(text);
+    for (let done = 0; done < bytes.length;) done += writeSync(fd, bytes, done);
     closeSync(fd);
     fd = undefined;
     renameSync(temp, path);
