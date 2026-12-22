@@ -31,6 +31,20 @@ export {
 } from "./lineage-pack.ts";
 export type { SplitGroup } from "./lineage-pack.ts";
 export {
+  applyScopeRatchet,
+  lineageAccess,
+  openLineageReader,
+  recordInferredLineage,
+  resolveLineageStart,
+} from "./lineage-start.ts";
+export type {
+  LineageAccess,
+  LineageStart,
+  NoLineageReason,
+  RecordInferredLineageInput,
+  ScopeRatchetOptions,
+} from "./lineage-start.ts";
+export {
   evaluateLineageGuard,
   findCertifiedBlob,
   inferLineage,

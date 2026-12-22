@@ -159,9 +159,13 @@ export function recordPrLineage(store: StateStore, input: RecordPrLineageInput):
         "SELECT lineage_id, depth, epoch, prod_loc FROM pr_lineage WHERE repo = ? AND pr_ref = ?",
       )
       .get(repo, prRef);
+    // Only PRs first recorded no later than this one count: a later PR never moves its epoch.
     const maxRow = db
-      .prepare("SELECT MAX(epoch) AS max_epoch FROM pr_lineage WHERE repo = ? AND lineage_id = ?")
-      .get(repo, lineageId);
+      .prepare(
+        `SELECT MAX(epoch) AS max_epoch FROM pr_lineage WHERE repo = ? AND lineage_id = ?
+          AND rowid <= COALESCE((SELECT rowid FROM pr_lineage WHERE repo = ? AND pr_ref = ?), rowid)`,
+      )
+      .get(repo, lineageId, repo, prRef);
     const hasLineage = maxRow?.max_epoch !== null && maxRow?.max_epoch !== undefined;
     const maxEpoch = hasLineage ? readCount(maxRow.max_epoch, "max_epoch") : 0;
     let epoch = requestedEpoch ?? 0;
