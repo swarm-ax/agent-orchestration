@@ -445,6 +445,23 @@ void test("the repos header lists the top 10 by count, then by name", () => {
   assert.equal(doc.repos_more, 4);
 });
 
+void test("r2 F1: two repositories whose cut names collide stay two header entries", () => {
+  const stem = `${"o".repeat(39)}/${"r".repeat(39)}`;
+  const [a, b] = [`${stem}aa`, `${stem}bb`];
+  const rows = [row({ repo: a }), row({ repo: b })];
+  const { doc } = digest(rows);
+  assert.deepEqual(doc.repos, [
+    [`${stem}…`, 1],
+    [`${stem}…`, 1],
+  ]);
+  assert.equal(doc.repos_more, 0);
+  assert.equal(doc.totals.exceptions, 2);
+  const one = digest(rows, { repo: a });
+  assert.equal(one.shown.length, 1);
+  assert.equal(one.shown[0]?.repo, a, "the full name selects only its repository");
+  assert.equal(digest(rows, { repo: `${stem}…` }).shown.length, 2, "the cut name selects both");
+});
+
 void test("--repo lifts top-k, never the budget, and (unknown) selects plans without a repo", () => {
   const rows = [
     ...many(30, () => ({ repo: "acme/api" })),

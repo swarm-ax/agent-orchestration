@@ -107,13 +107,17 @@ void test("100 repos: the worst-case and typical digests stay within 4000 tokens
     ],
     ["quiet", digest([], { plans: 100, repos: 100, cursor: 1842 })],
   ] as const;
-  const published = [3907, 3908, 2000, 145];
+  const published = [
+    { tokens: 3907, items: 14, omitted: 286 },
+    { tokens: 3908, items: 14, omitted: 286 },
+    { tokens: 2000, items: 20, omitted: 17 },
+    { tokens: 145, items: 0, omitted: 0 },
+  ];
   cases.forEach(([label, built], index) => {
     const sample = measure(label, built);
     t.diagnostic(JSON.stringify(sample));
     assert.ok(sample.tokens <= 4000, `${label}: ${sample.tokens}`);
-    assert.equal(sample.tokens, published[index], `${label}: update the published numbers`);
+    const { tokens, items, omitted } = sample;
+    assert.deepEqual({ tokens, items, omitted }, published[index], `${label}: update the docs`);
   });
-  assert.equal(cases[0][1].doc.items.length + cases[0][1].doc.omitted.count, 300);
-  assert.equal(cases[2][1].doc.items.length, 20);
 });
