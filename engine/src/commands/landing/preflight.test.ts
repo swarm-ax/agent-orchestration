@@ -3,11 +3,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { correctionEnabled } from "../review/outcome.ts";
 import { Defer } from "../review/report-text.ts";
 import {
   admissionPath,
   capTargetOptions,
-  correctionEnabled,
   HOLD,
   normalizeCanonicalTarget,
   receiptPreflight,

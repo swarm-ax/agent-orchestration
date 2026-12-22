@@ -3,6 +3,7 @@
 // (target, adapter, base, head, risk) come back in `LandingInputs.a`.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
+import { correctionEnabled } from "../review/outcome.ts";
 import { given, landCheckCommand, named, optStr, usesLandingForge } from "./command.ts";
 import type { LandArgs } from "./command.ts";
 import type { JsonObject, PreflightFacts, Prepared, Target } from "./ports.ts";
@@ -63,10 +64,6 @@ export function capTargetOptions(
   const reviewable = target.fresh && target.error === "" && target.rangeError === "";
   return reviewOptions(reviewable ? target.policy : target.capPolicy);
 }
-
-/** `orch_review_correction.enabled`. */
-export const correctionEnabled = (options: JsonObject): boolean =>
-  options["on_cap"] === "final-review" && options["post_cap_fix_review"] === "once";
 
 /** L1.9-L1.9b: the skill version hold; the checkout is consulted only without a target tip. */
 function skillHold(input: PreflightInput, target: Target): LandingStop | undefined {
