@@ -3,9 +3,7 @@
 // replace objects, grafts and the caller's environment cannot change what they read; the knob
 // matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
 import { Buffer } from "node:buffer";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
 import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
@@ -22,12 +20,16 @@ type HermeticRange = { readonly patch: () => string; readonly numstat: () => Uin
 const KEEP = ["PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] as const;
 /** No system or global config and attributes, replace objects, grafts, lazy fetches or locks. */
 const FIXED_ENV = {
+  // Not a directory: `~/` in include paths expands, and nothing is read, created or cleaned up.
+  HOME: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_ATTR_NOSYSTEM: "1",
   GIT_NO_REPLACE_OBJECTS: "1",
   GIT_GRAFT_FILE: "/dev/null",
   GIT_NO_LAZY_FETCH: "1",
+  // No transport at all: Git before 2.45 ignores GIT_NO_LAZY_FETCH and would fetch and write.
+  GIT_ALLOW_PROTOCOL: "",
   GIT_OPTIONAL_LOCKS: "0",
 };
 /** Repository config that tree-to-tree diffs still read, pinned to Git's defaults (`-c` wins). */
@@ -52,9 +54,8 @@ const EMPTY_TREE = {
 const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
 
 /** The argv and environment of every decision-feeding git call. */
-function command(args: readonly string[], context: GitContext, home: string) {
-  // An empty HOME: `~/` in include paths expands, and no personal file is read.
-  const env: Record<string, string> = { ...FIXED_ENV, HOME: home };
+function command(args: readonly string[], context: GitContext) {
+  const env: Record<string, string> = { ...FIXED_ENV };
   for (const name of KEEP) {
     const value = context.env[name];
     // Absolute, so `-C <cdup>` cannot move a relative GIT_DIR or GIT_WORK_TREE.
@@ -71,16 +72,11 @@ function git(
   input: Uint8Array = new Uint8Array(),
   silent = "no output",
 ): GitResult {
-  const home = mkdtempSync(join(tmpdir(), "ao-git-home-"));
-  const { args: argv, ...options } = command(args, context, home);
-  try {
-    const result = runGit(spawnExec, argv, { ...options, input });
-    if (result.code !== 0)
-      throw new Error(`git ${args.join(" ")} failed: ${result.text.trim() || silent}`);
-    return result;
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
+  const { args: argv, ...options } = command(args, context);
+  const result = runGit(spawnExec, argv, { ...options, input });
+  if (result.code !== 0)
+    throw new Error(`git ${args.join(" ")} failed: ${result.text.trim() || silent}`);
+  return result;
 }
 
 /** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
@@ -91,9 +87,10 @@ export function hermeticRange(
 ): HermeticRange {
   const [found = "", major = "0", minor = "0"] =
     version.exec(git(context, ["version"]).stdout) ?? [];
-  if (Number(major) * 1000 + Number(minor) < 2040)
+  // Git 2.41 added the global `--attr-source`.
+  if (Number(major) * 1000 + Number(minor) < 2041)
     throw new Error(
-      `review-pack --base/--head needs git >= 2.40 (found ${found}); upgrade git or pass --diff FILE`,
+      `review-pack --base/--head needs git >= 2.41 (found ${found}); upgrade git or pass --diff FILE`,
     );
   const merge = git(context, ["merge-base", base, head], undefined, "no merge base").stdout.trim();
   const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
