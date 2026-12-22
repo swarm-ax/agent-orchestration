@@ -18,7 +18,8 @@ export type ForgeRange = {
   readonly base: string;
   readonly base_ref: string;
   readonly head: string;
-  readonly draft?: boolean;
+  /** Any JSON value: the live range check admits every draft value, and Python compares them with `==`. */
+  readonly draft?: Json;
   readonly checks?: Json;
   readonly merge_queue?: boolean;
   readonly linked_issues?: readonly string[];

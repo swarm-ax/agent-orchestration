@@ -45,7 +45,10 @@ export function statusRefresh(replay: LandArgs): string {
 const isObject = (value: unknown): value is JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** `_read_review_attestation`: `readJson` expands `~` and throws when the file is unreadable or not JSON. */
+/**
+ * `_read_review_attestation`: `readJson` expands `~` and throws when the file is unreadable or not JSON,
+ * which reads as no attestation. A `Defer` (a path only Python can expand) and a `TypeError` propagate.
+ */
 export function readReviewAttestation(
   a: LandArgs,
   readJson: (path: string) => unknown,
@@ -56,7 +59,7 @@ export function readReviewAttestation(
     const value = readJson(path);
     return isObject(value) ? value : {};
   } catch (error) {
-    if (error instanceof TypeError) throw error;
+    if (error instanceof TypeError || error instanceof Defer) throw error;
     return {};
   }
 }
@@ -72,12 +75,33 @@ const COORDINATES = [
   "draft",
 ];
 
+const isNumeric = (value: Json): value is boolean | number =>
+  typeof value === "boolean" || typeof value === "number";
+
+/** Python `==` on JSON values: `True == 1 == 1.0`, `False == 0`, and dicts in any key order. */
+export function pyEquals(left: Json, right: Json): boolean {
+  if (isNumeric(left)) return isNumeric(right) && Number(left) === Number(right);
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null)
+    return left === right;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    if (!Array.isArray(left) || !Array.isArray(right)) return false;
+    const [xs, ys] = [left as readonly Json[], right as readonly Json[]];
+    return (
+      xs.length === ys.length && xs.every((value, index) => pyEquals(value, ys[index] ?? null))
+    );
+  }
+  const [mine, theirs] = [left as JsonObject, right as JsonObject];
+  const keys = Object.keys(mine);
+  if (keys.length !== Object.keys(theirs).length) return false;
+  return keys.every(
+    (key) => Object.hasOwn(theirs, key) && pyEquals(mine[key] ?? null, theirs[key] ?? null),
+  );
+}
+
 /** `_same_forge_range`: the range and the queue, issue and draft facts an effect depends on. */
 export const sameForgeRange = (left: ForgeRange, right: ForgeRange): boolean =>
-  COORDINATES.every(
-    (key) =>
-      JSON.stringify(left[key as keyof ForgeRange] ?? null) ===
-      JSON.stringify(right[key as keyof ForgeRange] ?? null),
+  COORDINATES.every((key) =>
+    pyEquals(left[key as keyof ForgeRange] ?? null, right[key as keyof ForgeRange] ?? null),
   );
 
 export type SignalInput = {
