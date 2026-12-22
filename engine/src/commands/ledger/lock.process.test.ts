@@ -37,7 +37,7 @@ await test("the writer locks and the index stream locks are different files", (t
   const real = join(sandbox(t), "ledger.jsonl");
   const both = [holdLockDb(real + LEDGER_LOCK), holdLockDb(`${real}.usage.jsonl${LEDGER_LOCK}`)];
   assert.equal(
-    streams(real, deadline({ timeout: 60, min: 1_000, max: 2_000 }), () => "inside"),
+    streams(real, deadline({ timeout: 5_000, min: 1_000, max: 2_000 }), () => "inside"),
     "inside",
   );
   for (const held of both) held.release();
