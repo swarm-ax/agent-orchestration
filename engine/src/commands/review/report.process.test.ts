@@ -11,7 +11,12 @@ import { fileURLToPath } from "node:url";
 
 import fc from "fast-check";
 
-import { findingCounts, readReviewReport, REVIEW_FINDING_CLASSES } from "./entry.ts";
+import {
+  findingCounts,
+  parseReviewReport,
+  readReviewReport,
+  REVIEW_FINDING_CLASSES,
+} from "./entry.ts";
 import type { ReportOutcome } from "./entry.ts";
 import { textLines, Unreadable } from "./report-text.ts";
 
@@ -147,6 +152,11 @@ function chunked(): Buffer[] {
   // An incomplete character before ED A0 fails in its own chunk.
   const incomplete = Buffer.from("VERDICT: clean\nVERDICT: clean\n" + "a".repeat(8192 - 33));
   cases.push(Buffer.concat([incomplete, Buffer.from([0xe2, 0xed, 0xa0, 0x80, 0x0a])]));
+  // Line breaks at block boundaries: CRLF split in two, a lone CR, CR CR LF, a CR ending the file.
+  cases.push(Buffer.from(`${"\n\r".repeat(8192)}VERDICT: clean\n`));
+  const long = `VERDICT: clean\n${"a".repeat(16384 - 16)}`;
+  for (const end of ["\r\nFINDINGS: x\n", "\r\r\nVERDICT: clean\n", "\r"])
+    cases.push(Buffer.from(long + end));
   return cases;
 }
 
@@ -387,5 +397,27 @@ void test("--finding-class values count like _review_finding_counts", () => {
     const actual =
       outcome.kind === "counts" ? ["counts", outcome.counts] : ["invalid", outcome.message];
     assert.equal(JSON.stringify(actual), JSON.stringify(expected[index]), String(value));
+  }
+});
+
+void test("reading a review report takes linear time", () => {
+  const mebibyte = 2 ** 20;
+  const shapes: [string, Buffer, string][] = [
+    ["a 32 MiB line", Buffer.from(`VERDICT: clean\n${"x".repeat(32 * mebibyte)}`), "report"],
+    [
+      "an 8 MiB line ended by a CRLF split across blocks",
+      Buffer.from(`VERDICT: clean\n${"x".repeat(8 * mebibyte - 16)}\r\nFINDINGS: none\n`),
+      "report",
+    ],
+    ["many short lines", Buffer.from("x\n".repeat(mebibyte)), "invalid"],
+    ["a line of only CRs", Buffer.alloc(2 * mebibyte, "\r"), "invalid"],
+    ["LF CR pairs split at every block", Buffer.from("\n\r".repeat(2 * mebibyte)), "invalid"],
+  ];
+  for (const [name, bytes, kind] of shapes) {
+    const started = performance.now();
+    const outcome = parseReviewReport(bytes);
+    const elapsed = performance.now() - started;
+    assert.equal(outcome.kind, kind, name);
+    assert.ok(elapsed < 1000, `${name}: ${Math.round(elapsed)} ms`);
   }
 });
