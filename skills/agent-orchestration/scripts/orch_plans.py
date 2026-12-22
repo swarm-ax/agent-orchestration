@@ -615,7 +615,7 @@ def plan_cmd(core, a):
     closed_text, advice = None, []
     try:
         os.stat(path)
-        with core._file_lock(path + ".items.lock"):
+        with core._sqlite_lock(path + ".items.lock.sqlite"):
             plan = _read_plan(core, path, strict=True)
             if a.operation == "reopen":
                 if not plan["span"]:

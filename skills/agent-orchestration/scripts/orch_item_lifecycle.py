@@ -142,7 +142,7 @@ def _apply_lifecycle(core, a, path, options, assets, policy, now):
     os.stat(path)
     reports, completed, conflicts = {}, set(), []
     retro_transition = None
-    with core._file_lock(path + ".items.lock"):
+    with core._sqlite_lock(path + ".items.lock.sqlite"):
         plan = core._read_plan(path, strict=True)
         if not plan["span"]:
             raise ValueError("use a plan with a Current state section")

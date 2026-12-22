@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { comparable } from "../shared/lock-files.process.test.ts";
 import { runPlansDecide, runPlansItem, type PlansEnv } from "./entry.ts";
 
 // Differential parity for `item` and `decide`: identical sandboxes run the real orch.py and the
@@ -268,14 +269,6 @@ const cases: Case[] = [
     defers: true,
     env: { PATH, TZ: "" },
   }),
-  item("relative PATH defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    env: { PATH: "bin" },
-  }),
-  item("missing PATH defers", ["p.md", "a", "--note", "x", ...NOW], {
-    defers: true,
-    env: { PATH: undefined },
-  }),
   item("NUL byte in argv defers", ["p.md", "a", "--note", "x\x00y", ...NOW], { defers: true }),
   item("prototype key item defers", ["p.md", "__proto__", "--note", "x", ...NOW], { defers: true }),
   item("prototype key flag defers", ["p.md", "a", "--constructor", "x", ...NOW], { defers: true }),
@@ -406,7 +399,7 @@ function tree(dir: string): Record<string, string> {
     else if (info.isFile()) {
       const mode = (info.mode & 0o7777).toString(8);
       try {
-        out[n] = `file ${mode} ${readFileSync(join(dir, n)).toString("latin1")}`;
+        out[n] = `file ${mode} ${comparable(n, readFileSync(join(dir, n)).toString("latin1"))}`;
       } catch {
         out[n] = `unreadable ${mode}`;
       }
@@ -487,6 +480,20 @@ await test("umask 022, 077 and 000 match orch.py lockfile modes", { timeout: 100
       process.umask(old);
       release(box.dir);
       release(refBox.dir);
+    }
+  }
+});
+
+await test("item and decide lock without python3 on PATH", { timeout: 10000 }, () => {
+  for (const path of [undefined, "bin", "/nonexistent"]) {
+    const box = build(item("path", []));
+    try {
+      const env = envOf(box, { PATH: path });
+      assert.equal(runPlansItem(["p.md", "a", "--note", "x", ...NOW], env).status, "handled");
+      const decided = runPlansDecide(["p.md", "b", "yes", "--source", "t-9", ...NOW], env);
+      assert.equal(decided.status, "handled", JSON.stringify(decided));
+    } finally {
+      release(box.dir);
     }
   }
 });

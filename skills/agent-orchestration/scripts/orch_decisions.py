@@ -304,7 +304,7 @@ def decide_cmd(core, a):
     gate = core._plan_gate(a, "decide", path, a.item, assets=assets)
     try:
         os.stat(path)
-        with core._file_lock(path + ".items.lock"):
+        with core._sqlite_lock(path + ".items.lock.sqlite"):
             plan = core._read_plan(path, strict=True)
             if not plan["span"]:
                 name = core._shown(os.path.basename(path))

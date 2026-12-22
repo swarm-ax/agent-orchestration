@@ -32,13 +32,14 @@ def engine_entry(core):
 def write(core, path, text, *, mode, state, expected=None):
     """Replace the plan as core._atomic_text does; return False when it no longer has the expected bytes.
 
-    A structured write passes the descriptor of the Items lock this writer holds, so the engine shares that flock.
+    A structured write passes a descriptor of the Items lock this writer holds in AO_PLAN_LOCK_FD, so the engine
+    writes under that lock instead of waiting for it.
     """
     if state == "markdown":
         return core._atomic_text(path, text, mode=mode, expected=expected)
     if state != "structured":
         raise ValueError(f"set preferences.plans.state to markdown or structured (got {core._shown(str(state), 40)!r})")
-    fd = core._ledger._held_locks.get(os.path.abspath(path + ".items.lock"))
+    fd = core._ledger._shared_lock_fd(path + ".items.lock.sqlite")
     if fd is None:
         raise ValueError("take the plan Items lock before a structured plan write")
     if expected is None:

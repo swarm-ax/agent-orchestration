@@ -19,10 +19,11 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable } from "../shared/lock-files.process.test.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
 
 // What `plan close` must do around the caller's environment: it decides from `env.env` alone, and
-// anything it cannot decide (no usable python3, an evidence store on PATH) hands over before a
+// anything it cannot decide (an evidence store on PATH) hands over before a
 // file or lock is created. A failure after the plan was replaced is a loud exit 1, never a defer.
 const python = dirname(execFileSync("which", ["python3"], { encoding: "utf8" }).trim());
 const PATH = `${python}:/bin`;
@@ -71,7 +72,7 @@ function tree(dir: string): Record<string, string> {
     if (info.isSymbolicLink()) taken[name] = `link ${readlinkSync(join(dir, name))}`;
     else if (info.isFile())
       taken[name] =
-        `file ${(info.mode & 0o7777).toString(8)} ${readFileSync(join(dir, name)).toString("latin1")}`;
+        `file ${(info.mode & 0o7777).toString(8)} ${comparable(name, readFileSync(join(dir, name)).toString("latin1"))}`;
     else taken[name] = `other ${(info.mode & 0o7777).toString(8)}`;
   }
   return taken;
@@ -95,35 +96,25 @@ const withBox = (files: Record<string, string>, run: (box: Box) => void) => () =
 const stub = (path: string, ran: string): void =>
   writeFileSync(path, `#!/bin/sh\ntouch ${ran}\n`, { mode: 0o755 });
 
-// python3 is the flock helper: without a regular, executable one on an absolute entry of the
-// caller's PATH nothing may be created, and a stub in cwd must never run.
-await test(
-  "a caller PATH without an absolute python3 defers before the lock file exists",
-  { timeout: 10000 },
-  withBox({ "p.md": PLAN }, (box) => {
-    stub(join(box.work, "python3"), join(box.dir, "ran"));
-    mkdirSync(join(box.work, "bin"));
-    mkdirSync(join(box.dir, "dir", "python3"), { recursive: true });
-    for (const path of [
-      undefined,
-      "",
-      ":",
-      ".",
-      "bin",
-      `${box.work}x:.`,
-      "/nonexistent",
-      join(box.dir, "dir"),
-    ]) {
-      const before = [tree(box.home), tree(box.work)];
+// The lock is SQLite in this process: no python3 is needed and a stub never runs.
+await test("plan close locks without python3", { timeout: 10000 }, () => {
+  for (const path of ["/nonexistent", "stub"]) {
+    const box = build();
+    try {
+      const tools = join(box.dir, "stub");
+      mkdirSync(tools);
+      stub(join(tools, "python3"), join(box.dir, "ran"));
       const fds = openFds();
-      const result = runPlansReopen(ARGS, envOf(box, path));
-      assert.equal(result.status, "defer", `${String(path)}: ${JSON.stringify(result)}`);
-      assert.deepEqual([tree(box.home), tree(box.work)], before, String(path));
+      const result = runPlansReopen(ARGS, envOf(box, path === "stub" ? tools : path));
+      assert.equal(result.status, "handled", `${path}: ${JSON.stringify(result)}`);
+      assert.equal(result.exitCode, 0, result.stdout);
       assert.equal(openFds(), fds);
-      assert.ok(!existsSync(join(box.dir, "ran")), "the stub in cwd never ran");
+      assert.ok(!existsSync(join(box.dir, "ran")), "the stub never ran");
+    } finally {
+      release(box.dir);
     }
-  }),
-);
+  }
+});
 
 // An evidence store on PATH would receive the closed plan: the port never decides that.
 for (const [what, make] of [
@@ -147,20 +138,29 @@ for (const [what, make] of [
     }),
   );
 
-// A relative or empty PATH entry reads from cwd, which the port cannot check for the oracle: even
-// with python3 found on an absolute entry, a store under cwd must send the command to Python.
+// A relative or empty PATH entry reads from cwd, which the port cannot check for the oracle: a
+// store under cwd must send the command to Python.
 await test(
-  "a relative or empty PATH entry defers even when python3 is found",
+  "a missing PATH or a relative or empty entry defers",
   { timeout: 10000 },
   withBox({ "p.md": PLAN }, (box) => {
     mkdirSync(join(box.work, "bin"));
     stub(join(box.work, "bin", "swarmready"), join(box.dir, "ran"));
     stub(join(box.work, "swarmready"), join(box.dir, "ran"));
-    for (const path of [`bin:${PATH}`, `:${PATH}`, `.:${PATH}`, `${PATH}:bin`, `${PATH}:`]) {
+    for (const path of [
+      undefined,
+      "",
+      "bin",
+      `bin:${PATH}`,
+      `:${PATH}`,
+      `.:${PATH}`,
+      `${PATH}:bin`,
+      `${PATH}:`,
+    ]) {
       const before = [tree(box.home), tree(box.work)];
       const result = runPlansReopen(ARGS, envOf(box, path));
-      assert.equal(result.status, "defer", `${path}: ${JSON.stringify(result)}`);
-      assert.deepEqual([tree(box.home), tree(box.work)], before, path);
+      assert.equal(result.status, "defer", `${String(path)}: ${JSON.stringify(result)}`);
+      assert.deepEqual([tree(box.home), tree(box.work)], before, String(path));
       assert.ok(!existsSync(join(box.dir, "ran")), "the store in cwd never ran");
     }
   }),
@@ -181,33 +181,6 @@ await test(
       process.env.PATH = own;
     }
     assert.ok(!existsSync(join(box.dir, "ran")));
-  }),
-);
-
-// `editPlan` must forward `env.env` to `withPlanLock` so the flock helper resolves `python3` from
-// the caller's PATH, never from this process's PATH.
-await test(
-  "editPlan forwards the caller's PATH to withPlanLock",
-  { timeout: 10000 },
-  withBox({ "p.md": PLAN }, (box) => {
-    const decoy = join(box.dir, "decoy");
-    mkdirSync(decoy);
-    const ran = join(box.dir, "ran");
-    writeFileSync(
-      join(decoy, "python3"),
-      `#!/bin/sh\n: > '${ran.replaceAll("'", "'\\''")}'\nexit 1\n`,
-      { mode: 0o755 },
-    );
-    const own = process.env.PATH;
-    process.env.PATH = decoy;
-    try {
-      const result = runPlansReopen(ARGS, envOf(box, PATH));
-      assert.equal(result.status, "handled", JSON.stringify(result));
-      assert.equal(result.exitCode, 0, result.stdout);
-    } finally {
-      process.env.PATH = own;
-    }
-    assert.ok(!existsSync(ran), "process PATH python3 never ran");
   }),
 );
 

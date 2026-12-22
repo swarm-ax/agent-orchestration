@@ -248,7 +248,7 @@ const snapshot = (lease: Lease, now: number): JsonField[] => [
 /** A mutation checks the zone first, so a mismatch defers before any directory or lock file exists. */
 function turned<T>(call: Call, work: (turn: Turn) => T): T {
   call.offset();
-  return withTurn(call.state, call.ctx.env, call.resource, work);
+  return withTurn(call.state, call.resource, work);
 }
 
 function acquire(call: Call): SelectionResult {

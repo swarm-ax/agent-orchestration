@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -68,7 +69,7 @@ const lease = (over: Record<string, unknown> = {}): string =>
     ...over,
   }) + "\n";
 const held = (over: Record<string, unknown> = {}): Layout => ({ files: { [STATE]: lease(over) } });
-const withLock: Layout = { files: { [`${STATE}.lock`]: "" } };
+const withLock: Layout = { files: { [`${STATE}.lock.sqlite`]: "" } };
 const keep = (...parts: Layout[]): Layout => ({
   files: Object.assign({}, ...parts.map((part) => part.files ?? {})) as Record<string, string>,
   links: Object.assign({}, ...parts.map((part) => part.links ?? {})) as Record<string, string>,
@@ -256,7 +257,7 @@ const scenarios: Scenario[] = [
 
 const exotic = (...rest: string[]): string[] => [...ACQ, ...rest];
 const defers: Scenario[] = [
-  { name: "a symlinked lock", links: { [`${STATE}.lock`]: "elsewhere" }, steps: [ACQ] },
+  { name: "a symlinked lock", links: { [`${STATE}.lock.sqlite`]: "elsewhere" }, steps: [ACQ] },
   {
     name: "a symlinked lease",
     ...keep(withLock, { links: { [STATE]: "elsewhere" } }),
@@ -273,7 +274,7 @@ const defers: Scenario[] = [
     links: { [TURNS.slice(0, -1)]: "../../../work/real" },
     steps: [ACQ],
   },
-  { name: "a FIFO lock", fifos: [`${STATE}.lock`], steps: [ACQ] },
+  { name: "a FIFO lock", fifos: [`${STATE}.lock.sqlite`], steps: [ACQ] },
   {
     name: "a FIFO lease",
     ...keep(withLock, { fifos: [STATE] }),
@@ -314,11 +315,6 @@ const defers: Scenario[] = [
     name: "an impossible expiry",
     ...keep(withLock, held({ expires_at: "2999-02-30T00:00:00+00:00" })),
     steps: [ACQ],
-  },
-  {
-    name: "no python3 on PATH",
-    env: { PATH: "/nonexistent" },
-    steps: [ACQ, ["break", ...R, "--reason", "r"]],
   },
   { name: "a NUL in the owner", steps: [exotic().map((arg) => (arg === "me" ? "m\0e" : arg))] },
   { name: "a NUL in the state directory", steps: [exotic("--state-dir", "a\0b")] },
@@ -362,7 +358,7 @@ const defers: Scenario[] = [
 const locked: Scenario[] = [
   {
     name: "an unreadable lock",
-    ...keep(withLock, { modes: { [`${STATE}.lock`]: 0 } }),
+    ...keep(withLock, { modes: { [`${STATE}.lock.sqlite`]: 0 } }),
     steps: [ACQ],
   },
   {
@@ -393,7 +389,7 @@ function sandbox(layout: Layout): string {
     make(join(dir, path));
   };
   for (const [path, body] of Object.entries(layout.files ?? {}))
-    put(path, (full) => writeFileSync(full, body));
+    put(path, (full) => putFile(full, body));
   for (const [path, to] of Object.entries(layout.links ?? {}))
     put(path, (full) => symlinkSync(to, full));
   for (const path of layout.fifos ?? [])
@@ -420,7 +416,7 @@ function snapshot(dir: string, prefix = ""): string[] {
     if (!info.isFile()) return [`${prefix}${name} special ${mode}`];
     let body = "(unreadable)";
     try {
-      body = readFileSync(path).toString("latin1");
+      body = comparable(path, readFileSync(path).toString("latin1"));
     } catch {
       // A mode-000 file: its mode already tells the story.
     }

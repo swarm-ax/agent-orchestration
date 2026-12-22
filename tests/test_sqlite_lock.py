@@ -56,6 +56,18 @@ class SqliteLock(unittest.TestCase):
             thread.join(30)
         self.assertEqual(len(done), 4)
 
+    def test_a_shared_descriptor_lives_as_long_as_the_lock(self):
+        self.assertIsNone(ledger._shared_lock_fd(self.path))
+        with ledger._sqlite_lock(self.path):
+            shared = ledger._shared_lock_fd(self.path)
+            self.assertEqual(ledger._shared_lock_fd(self.path), shared)
+            subprocess.run([sys.executable, "-c", f"import os; os.close({shared})"], pass_fds=(shared,), check=True)
+            self.assertEqual(self.other(), "busy")
+            self.assertTrue(os.path.samestat(os.fstat(shared), os.stat(self.path)))
+        self.assertRaises(OSError, os.fstat, shared)
+        self.assertIsNone(ledger._shared_lock_fd(self.path))
+        self.assertEqual(self.other(), "free")
+
     def test_a_busy_lock_times_out_as_an_access_error(self):
         with ledger._sqlite_lock(self.path), patch.object(ledger, "_LOCK_DB_TIMEOUT_SECONDS", 0.02):
             with self.assertRaises(OSError), ledger._sqlite_lock(self.path):

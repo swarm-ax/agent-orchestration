@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -168,7 +169,7 @@ await test("only one of eight racing acquires, Python and port mixed, wins the t
       assert.deepEqual(readdirSync(turns(home)).sort(), [
         `${STEM}.audit.jsonl`,
         `${STEM}.json`,
-        `${STEM}.json.lock`,
+        `${STEM}.json.lock.sqlite`,
       ]);
       writeFileSync(join(home, "tok"), token);
       assert.equal(python(home, ["verify", ...R, "--token-file", "tok"]).exitCode, 0);
@@ -226,17 +227,18 @@ function frozen(): string {
   mkdirSync(turns(home), { recursive: true });
   for (const [name, body] of [
     [`${STEM}.json`, lease + "\n"],
-    [`${STEM}.json.lock`, ""],
+    [`${STEM}.json.lock.sqlite`, ""],
     [`${STEM}.audit.jsonl`, ""],
   ] as const)
-    writeFileSync(join(turns(home), name), body);
+    putFile(join(turns(home), name), body);
   chmodSync(turns(home), 0o500);
   return home;
 }
 
 const tree = (home: string): string[] =>
   readdirSync(turns(home)).map(
-    (name) => `${name} ${JSON.stringify(readFileSync(join(turns(home), name), "utf8"))}`,
+    (name) =>
+      `${name} ${JSON.stringify(comparable(name, readFileSync(join(turns(home), name), "utf8")))}`,
   );
 
 for (const [name, args] of [
@@ -326,7 +328,7 @@ await test("no descriptor leaks on any path", () => {
     mkdtempSync(join(tmpdir(), "ops-fd-")),
   ];
   mkdirSync(turns(bad), { recursive: true });
-  symlinkSync("elsewhere", join(turns(bad), `${STEM}.json.lock`));
+  symlinkSync("elsewhere", join(turns(bad), `${STEM}.json.lock.sqlite`));
   writeFileSync(join(good, "tok"), "tok_en-Secret0123456789abcdef");
   const tok = ["--token-file", "tok", "--now", "2026-12-21T10:00:00+01:00"];
   const steps = [

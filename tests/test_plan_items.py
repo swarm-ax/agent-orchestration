@@ -370,8 +370,8 @@ class PlanItems(PlanItemsFixture, unittest.TestCase):
     def test_decide_routes_to_owner_even_if_the_plan_cannot_be_written(self):
         self.plan.write_text(HEADER + "- Owner thread: owner-a\n", encoding="utf-8")
         row = json.loads(self.run_orch("item", "sample", "Prepare rollout", "--needs-owner", "When?", "--json"))["data"]
-        self.plan.with_suffix(".md.items.lock").unlink(missing_ok=True)
-        self.plan.with_suffix(".md.items.lock").mkdir()
+        self.plan.with_suffix(".md.items.lock.sqlite").unlink(missing_ok=True)
+        self.plan.with_suffix(".md.items.lock.sqlite").mkdir()
         before = self.plan.read_bytes()
         result = self.run_orch("decide", "sample", row["id"], "Tomorrow", "--source", "other-thread", want=1)
         self.assertIn(": Tomorrow", result)

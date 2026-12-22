@@ -84,9 +84,6 @@ def def_ledger(core, assets_path=None):
     return os.path.join(os.path.dirname(os.path.abspath(ap)), "ledger.jsonl")
 
 
-_held_locks = {}
-
-
 @contextmanager
 def _file_lock(path, *, blocking=True):
     # A process exit releases the OS lock, including when an atomic replace fails.
@@ -114,21 +111,18 @@ def _file_lock(path, *, blocking=True):
                         continue
                 except FileNotFoundError:
                     continue
-            key = os.path.abspath(path)
-            _held_locks[key] = lock.fileno()
-            try:
-                yield None if blocking else True
-            finally:
-                _held_locks.pop(key, None)
+            yield None if blocking else True
             return
 
 
+_held_locks = {}  # lock database -> descriptors shared with children while this process holds it
 _LOCK_DB_TIMEOUT_SECONDS = 30
 _LOCK_DB_SCHEMA = "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1"
 _lock_db_creation = allocate_lock()
 
 
 def _open_lock_db(connect, path):
+    import sqlite3
     # Closing any descriptor of a file drops this process's POSIX locks on it, so only a new file is
     # opened here, and no other thread can lock it before that descriptor is closed.
     with _lock_db_creation:
@@ -143,9 +137,14 @@ def _open_lock_db(connect, path):
     db = connect(path, timeout=0, isolation_level=None)
     try:
         db.executescript("PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE")
-        if db.execute("PRAGMA user_version").fetchall() == [(0,)]:
+        version = db.execute("PRAGMA user_version").fetchall()
+        if version == [(0,)] and not db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall():
             for statement in (*_LOCK_DB_SCHEMA.split("; "), "COMMIT", "BEGIN IMMEDIATE"):
                 db.execute(statement)
+        elif version != [(1,)]:
+            raise sqlite3.DatabaseError("invalid permanent lock schema")
+        if db.execute("SELECT id FROM guard").fetchall() != [(1,)]:
+            raise sqlite3.DatabaseError("invalid permanent lock")
         return db
     except BaseException:
         db.close()
@@ -165,12 +164,29 @@ def _sqlite_lock(path):
             if "locked" not in str(exc) or time.monotonic() >= end:
                 raise OSError(errno.EIO, "lock database is unusable or busy", path) from exc
         time.sleep(random.uniform(0.001, 0.01))
+    key = os.path.abspath(path)
+    _held_locks[key] = shared = []
     with closing(db):
         try:
             yield
         finally:
+            # Closing a shared descriptor drops this process's POSIX locks, so close it only as part of the
+            # release, while SQLite still makes the other threads of this process wait.
+            del _held_locks[key]
+            for fd in shared:
+                os.close(fd)
             with suppress(sqlite3.Error):
                 db.execute("ROLLBACK")
+
+
+def _shared_lock_fd(path):
+    """A descriptor of the lock database this process holds, for a child; None when it does not hold it."""
+    shared = _held_locks.get(os.path.abspath(path))
+    if shared is None:
+        return None
+    if not shared:
+        shared.append(os.open(path, os.O_RDONLY | os.O_NOFOLLOW))
+    return shared[0]
 
 
 @contextmanager
