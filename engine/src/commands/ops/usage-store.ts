@@ -126,7 +126,7 @@ function isRecorded(line: string, key: string): boolean {
 function scan(path: string, key: string): { found: boolean; fresh: boolean } {
   const bytes = readPlain(path);
   if (bytes === undefined || bytes.length === 0) return { found: false, fresh: true };
-  if (bytes.at(-1) !== 0x0a) return deferNow("the ledger ends in a partial row");
+  if (bytes[bytes.length - 1] !== 0x0a) return deferNow("the ledger ends in a partial row");
   let text = "";
   try {
     text = utf8.decode(bytes);
