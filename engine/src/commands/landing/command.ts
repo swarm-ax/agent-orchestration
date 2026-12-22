@@ -1,5 +1,6 @@
 // The land-check invocation as Python's argparse namespace, and the retry commands rendered from it.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { cleanRef } from "../../projection/clean-ref.ts";
 import { truthy } from "../review/projection.ts";
 
 /** Namespace attributes by Python name (`repo_name`, `_repo_spelling`); `_opt_str` ignores non-strings. */
@@ -31,6 +32,15 @@ const FORGE = [
 /** `_uses_landing_forge`. */
 export const usesLandingForge = (a: LandArgs): boolean => FORGE.some((name) => named(a, name));
 
+/** Puts back the forge URL `--ref` named where an argument after `--ref` is its ledger key (#1591). */
+function restoreRef(a: LandArgs, values: string[]): void {
+  const original = optStr(a, "ref");
+  if (original === undefined || !original.includes("://")) return;
+  const key = cleanRef(original);
+  for (let index = 1; index < values.length; index++)
+    if (values[index - 1] === "--ref" && values[index] === key) values[index] = original;
+}
+
 /** `_orch_command`. */
 export function orchCommand(
   a: LandArgs,
@@ -39,6 +49,7 @@ export function orchCommand(
   preserve: readonly string[],
 ): string {
   const values = [...args];
+  restoreRef(a, values);
   let names = preserve;
   if (
     command === "followups" &&
