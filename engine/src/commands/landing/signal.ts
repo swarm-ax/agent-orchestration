@@ -101,7 +101,7 @@ function requireExact(value: Json, depth = 0): void {
 }
 
 /** Python `==` on JSON values: `True == 1 == 1.0`, `False == 0`, and dicts in any key order. */
-export function pyEquals(left: Json, right: Json): boolean {
+function pyEquals(left: Json, right: Json): boolean {
   requireExact(left);
   requireExact(right);
   return equal(left, right);
