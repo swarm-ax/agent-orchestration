@@ -22,7 +22,7 @@ function defer(what: string): never {
 }
 
 /** Python truthiness of a YAML value. */
-function truthy(value: YamlValue | undefined): boolean {
+export function truthy(value: YamlValue | undefined): boolean {
   if (value === undefined || value === null || value === false || value === 0 || value === "")
     return false;
   if (Array.isArray(value)) return value.length > 0;
