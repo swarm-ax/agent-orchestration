@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { pythonRegex } from "../parity/regex.ts";
 import {
   lineageAccess,
   openLineageReader,
@@ -18,6 +17,8 @@ import {
 import { openStateSnapshot } from "./snapshot.ts";
 
 const REPO = "owner/repo";
+/** sqlite3.h result code of a statement the authorizer refused (node:sqlite exports no name). */
+const SQLITE_AUTH = 23;
 const head = (n: number): string => n.toString(16).padStart(40, "0");
 const groups = ["a", "b", "c", "d"].map((dir) => [1, 2, 3].map((n) => `${dir}/${n}.ts`));
 const quote = (text: string): string => `'${text.replaceAll("'", "''")}'`;
@@ -80,8 +81,8 @@ void test("a snapshot image refuses every write to main and keeps TEMP tables in
     "PRAGMA main.user_version = 9",
     "PRAGMA journal_mode = DELETE",
   ];
-  for (const sql of denied)
-    assert.throws(() => reader.db.exec(sql), pythonRegex("not authorized"), sql);
+  const refused = (error: unknown) => (error as { errcode?: unknown }).errcode === SQLITE_AUTH;
+  for (const sql of denied) assert.throws(() => reader.db.exec(sql), refused, sql);
   // inferAdmitted's shadow table for a PR that already has a row (PR 1 here).
   reader.db.exec("CREATE TEMP TABLE pr_lineage AS SELECT * FROM main.pr_lineage WHERE rowid < 2");
   assert.equal(reader.db.prepare("SELECT COUNT(*) AS n FROM pr_lineage").get()?.n, 1);

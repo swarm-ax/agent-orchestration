@@ -1,4 +1,4 @@
-// Read-only, fail-open PR lineage for review-pack: Git metrics, inference, guard and budget event.
+// Read-only, fail-open PR lineage for review-pack: Git metrics, the r1 start, guard and budget event.
 import { Buffer } from "node:buffer";
 import { realpathSync, statSync } from "node:fs";
 import process from "node:process";
@@ -11,10 +11,13 @@ import {
 } from "../review-budget/entry.ts";
 import {
   evaluateLineageGuard,
-  inferLineage,
   isStandardGeneratedFile,
+  lineageAccess,
+  resolveLineageStart,
+  suggestSplitGroups,
   type LineageGuardResult,
-  type LineageInference,
+  type LineageStart,
+  type SplitGroup,
 } from "../state-store/entry.ts";
 import { openStateSnapshot } from "../state-store/snapshot.ts";
 import { hermeticRange } from "./hermetic-git.ts";
@@ -27,16 +30,19 @@ export type LineageRequest = {
 };
 
 type LineageMetrics = NonNullable<ReturnType<typeof collectMetrics>>;
+type Started = Extract<LineageStart, { readonly status: "lineage" }>;
 
 export type LineageSection =
   | { readonly status: "unavailable"; readonly reason: string; readonly action: string }
-  | (Omit<LineageInference, "parent"> & {
+  | (Omit<Started, "status" | "parent"> & {
       readonly status: "inferred";
       readonly parentPrRef: string | null;
       readonly parentProdLoc: number | null;
       readonly metrics: LineageMetrics;
       readonly guard: LineageGuardResult;
       readonly convergence: ConvergenceDecision | null;
+      /** suggestSplitGroups over the guard's files, when the guard blocks. */
+      readonly splitGroups: SplitGroup[] | null;
     });
 
 // Mirrors orch_review_lineage._NON_PROD_PATH_RE.
@@ -71,6 +77,7 @@ const unavailable = (reason: string, action: string): LineageSection => ({
   action,
 });
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const storeAction = "check --state-db PATH or let the daemon create the state store";
 
 function count(field: string): number {
   if (field === "-") return 0;
@@ -116,21 +123,27 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
   const reader = openStateSnapshot(stateDb);
   try {
     const prodLoc = metrics.effectiveLoc;
-    const { parent, ...inference } = inferLineage(reader, { ...request, ...metrics, prodLoc });
+    // The start review-round r1 uses: a PR with a row builds only on PRs recorded before it.
+    const start = resolveLineageStart(lineageAccess(reader), { ...request, ...metrics, prodLoc });
+    if (start.status === "no-lineage") return unavailable(start.detail, storeAction);
+    const { status: _status, parent, ...lineage } = start;
     const parentProdLoc = parent?.prodLoc;
     const guard = evaluateLineageGuard({
-      depth: inference.depth,
+      depth: lineage.depth,
       prodLoc,
       ...(parentProdLoc === undefined ? {} : { parentProdLoc }),
     });
+    // The guard's LOC counts production files, or every non-generated file when there are none.
+    const tracked = metrics.prodFiles.length > 0 ? metrics.prodFiles : metrics.allFiles;
     return {
       status: "inferred",
-      ...inference,
+      ...lineage,
       parentPrRef: parent?.prRef ?? null,
       parentProdLoc: parentProdLoc ?? null,
       metrics,
       guard,
       convergence: guard.allow ? null : evaluateConvergence(monolithProbe),
+      splitGroups: guard.allow ? null : suggestSplitGroups(tracked),
     };
   } finally {
     reader.close();
@@ -175,10 +188,7 @@ export function readLineage(
       return unavailable("--state-db is not valid UTF-8", "move the state store to a UTF-8 path");
     return infer(request, stateDb, metrics);
   } catch (error) {
-    return unavailable(
-      `state store unreadable: ${message(error)}`,
-      "check --state-db PATH or let the daemon create the state store",
-    );
+    return unavailable(`state store unreadable: ${message(error)}`, storeAction);
   }
 }
 
@@ -199,9 +209,14 @@ export function formatLineage(section: LineageSection): string[] {
     return [printable(`Lineage unavailable: ${section.reason}; action: ${section.action}`)];
   const { parentPrRef, parentProdLoc, metrics } = section;
   const parent = parentPrRef === null ? "" : ` (parent ${parentPrRef}, ${parentProdLoc} LOC)`;
-  const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${metrics.prodLoc} production LOC, ${metrics.effectiveLoc} effective LOC${parent}.`;
+  const ratchet = section.scopeRatchet ? " with the Scope Ratchet" : "";
+  const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${metrics.prodLoc} production LOC, ${metrics.effectiveLoc} effective LOC${parent}; first round v${section.version} r${section.round}${ratchet}.`;
   if (section.convergence === null) return [printable(summary)];
   const { action, reason } = section.convergence;
   const split = `Lineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;
-  return [summary, split].map(printable);
+  const groups = (section.splitGroups ?? []).map(
+    ({ prefix, files }) =>
+      `Split group ${prefix}: ${files.length} ${files.length === 1 ? "file" : "files"} (${files.join(", ")})`,
+  );
+  return [summary, split, ...groups].map(printable);
 }

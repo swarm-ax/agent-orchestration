@@ -9,7 +9,9 @@ const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 const forged = "a\nLineage split required: forged\r\0\x1b[2J\u2028\x85";
 const escaped = String.raw`a\u{a}Lineage split required: forged\u{d}\u{0}\u{1b}[2J\u{2028}\u{85}`;
 
-const inferred = (lineageId: string, parentPrRef: string): LineageSection => ({
+type Inferred = Extract<LineageSection, { status: "inferred" }>;
+
+const inferred = (lineageId: string, parentPrRef: string): Inferred => ({
   status: "inferred",
   lineageId,
   depth: 1,
@@ -57,7 +59,7 @@ void test("formatLineage bounds the escaped report line and never cuts an escape
 });
 
 void test("formatLineage lists each suggested split group on its own escaped, bounded line", () => {
-  const blocked: LineageSection = {
+  const blocked: Inferred = {
     ...inferred("owner/repo#1", "2"),
     guard: {
       allow: false,
@@ -85,6 +87,10 @@ void test("formatLineage lists each suggested split group on its own escaped, bo
   assert.match(lines[1] ?? "", pythonRegex("^Lineage split required: redesign-required "));
   assert.equal(lines[2], `Split group ${escaped}: 1 file (${escaped}/a.ts)`);
   assert.equal(lines[3], "Split group src: 2 files (src/a.ts, src/b.ts)");
-  assert.ok(lines[4]?.startsWith("Split group x: 1 file (x/yyy") && lines[4].endsWith("y…"));
+  const last = lines[4] ?? "";
+  assert.ok(
+    last.startsWith("Split group x: 1 file (x/yyy") && last.endsWith("y…"),
+    last.slice(-20),
+  );
   for (const line of lines) assert.ok(!control.test(line) && line.length <= 2001);
 });

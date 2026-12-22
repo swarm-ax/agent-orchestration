@@ -130,3 +130,36 @@ void test("review-pack reports a failed lineage read as unavailable, never as a 
   assert.match(json.lineage.action ?? "", pythonRegex("--state-db"));
   assert.equal(json.lineage.depth, undefined);
 });
+
+void test("review-pack splits a docs-only monolith over the files its guard counted (L6)", (t) => {
+  const { cwd, write, commit, stateDb } = repository(t);
+  const base = commit("base");
+  const lines = (count: number) => "line\n".repeat(count);
+  write("docs/guide.md", lines(400));
+  write("docs/api/index.md", lines(300));
+  write("pnpm-lock.yaml", lines(50));
+  const head = commit("head");
+  const store = openStateStore(stateDb, { nowMs: 1 });
+  const files = { prodFiles: [], allFiles: ["docs/api/index.md", "docs/guide.md"] };
+  const closing = { repo: "owner/repo", ...files, prodLoc: 700, linkedIssues: [] };
+  recordInferredLineage(store, { ...closing, prRef: "1", closedHeadSha: base, nowMs: 1 });
+  recordInferredLineage(store, { ...closing, prRef: "2", closedHeadSha: head, nowMs: 2 });
+  store.close();
+  const args = ["--base", base, "--head", head, "--repo", "owner/repo", "--pr", "3"];
+  const json = JSON.parse(pack(cwd, ...args, "--state-db", stateDb, "--json")) as {
+    lineage?: Section & { splitGroups?: unknown; metrics?: { prodFiles: string[] } };
+  };
+  assert.equal(json.lineage?.depth, 2, JSON.stringify(json.lineage));
+  assert.deepEqual(json.lineage.metrics?.prodFiles, []);
+  assert.deepEqual(json.lineage.splitGroups, [
+    { prefix: "docs", files: ["docs/api/index.md", "docs/guide.md"] },
+  ]);
+  const text = pack(cwd, ...args, "--state-db", stateDb);
+  assert.match(
+    text,
+    pythonRegex(
+      String.raw`^Split group docs: 2 files \(docs/api/index\.md, docs/guide\.md\)$`,
+      "m",
+    ),
+  );
+});
