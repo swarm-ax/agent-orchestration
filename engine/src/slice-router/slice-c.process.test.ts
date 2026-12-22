@@ -102,6 +102,19 @@ const wide = (...items: string[]): string =>
     "\n## History\n- x\n",
   ].join("\n");
 const OPEN = "| a | First | pending | #1 | no |  | wait |  |  |";
+const NO_ID_PLAN = [
+  "# Plan\n\n## Current state\nOwner thread: t-1\n",
+  "| Item | State | Needs owner |",
+  "| --- | --- | --- |",
+  "| First | pending | no |",
+].join("\n");
+const NESTED_OWNER_PLAN = [
+  "# Plan\n\n## Current state\nOwner thread: t-1\n  - nested\n",
+  HEAD,
+  SEP,
+  OPEN,
+].join("\n");
+const ITEM_NOW = words("--now 2026-02-03T04:05:06Z");
 const SHIPPED = "| b | Second | done | #2 | no |  | ok |  | 2026-01-01T00:00:00+00:00 |";
 const CLOSE = words("--note wrap-up --now 2026-02-03T04:05:06+02:00");
 const paused = plan('<!-- orch:paused {"plan": "waiting"} -->');
@@ -204,10 +217,48 @@ const specs: Spec[] = [
     [["plan", "close", "p.md", "--note", "x", "--now", "2026-02-03T04:05:06"]],
     { work: { "p.md": wide(OPEN) } },
   ),
-  dfr("item on a plan", "not a bare name that is absent", [["item", "p.md", "a"]], { work: P }),
-  dfr("decide on a plan", "not a bare name that is absent", [["decide", "p.md", "a", "go"]], {
-    work: P,
+  mut(
+    "item updates a plan row",
+    [["item", "p.md", "a", "--state", "in-progress", "--note", "working", ...ITEM_NOW]],
+    { work: { "p.md": wide(OPEN) }, wrote: "working" },
+  ),
+  mut(
+    "decide appends and routes message",
+    [["decide", "p.md", "a", "ship it", "--source", "t-2", ...ITEM_NOW]],
+    { work: { "p.md": wide(OPEN) }, wrote: "ship it" },
+  ),
+  mut(
+    "decide from owner continues",
+    [["decide", "p.md", "a", "proceed", "--source", "t-1", ...ITEM_NOW]],
+    { work: { "p.md": wide(OPEN) }, wrote: "proceed" },
+  ),
+  dfr("item --new on a plan", "flag needs argparse", [["item", "p.md", "b", "--new"]], {
+    work: { "p.md": wide(OPEN) },
   }),
+  dfr(
+    "item --ref with a URL",
+    "--ref URL needs Python credential sanitizer",
+    [["item", "p.md", "a", "--ref", "https://example.com/pr/1"]],
+    { work: { "p.md": wide(OPEN) } },
+  ),
+  dfr(
+    "decide --reject on a plan",
+    "plan is not a bare name that is absent",
+    [["decide", "p.md", "a", "--reject"]],
+    { work: { "p.md": wide(OPEN) } },
+  ),
+  dfr(
+    "item on a table without ID column",
+    "unsupported Items table",
+    [["item", "p.md", "a", "--state", "done"]],
+    { work: { "p.md": NO_ID_PLAN } },
+  ),
+  dfr(
+    "decide with nested Owner thread bullet",
+    "nested Owner thread bullet",
+    [["decide", "p.md", "a", "go"]],
+    { work: { "p.md": NESTED_OWNER_PLAN } },
+  ),
   dfr(
     "pause of one item",
     "flag needs argparse",

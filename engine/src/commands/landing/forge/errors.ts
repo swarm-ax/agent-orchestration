@@ -100,7 +100,7 @@ export class PyOSError extends Error {
   }
 }
 
-/** `KeyError`. */
+/** `KeyError`; the message is `str(exc)`, the quoted key (`'head'`). */
 export class PyKeyError extends Error {}
 
 /** `TypeError`. */
