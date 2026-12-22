@@ -5,9 +5,8 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import fc from "fast-check";
 
@@ -19,8 +18,8 @@ import {
 } from "./entry.ts";
 import type { ReportOutcome } from "./entry.ts";
 import { textLines, Unreadable } from "./report-text.ts";
+import { assertLinear, root } from "./turn-harness.process.test.ts";
 
-const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
 const reference = String.raw`
 import contextlib, io, json, sys
 sys.path.insert(0, "skills/agent-orchestration/scripts")
@@ -402,23 +401,38 @@ void test("--finding-class values count like _review_finding_counts", () => {
 });
 
 void test("reading a review report takes linear time", () => {
-  const mebibyte = 2 ** 20;
-  const shapes: [string, Buffer, string][] = [
-    ["a 32 MiB line", Buffer.from(`VERDICT: clean\n${"x".repeat(32 * mebibyte)}`), "report"],
+  const kibibyte = 2 ** 10;
+  const parsed = (bytes: Buffer, kind: string) => () =>
+    assert.equal(parseReviewReport(bytes).kind, kind);
+  assertLinear([
     [
-      "an 8 MiB line ended by a CRLF split across blocks",
-      Buffer.from(`VERDICT: clean\n${"x".repeat(8 * mebibyte - 16)}\r\nFINDINGS: none\n`),
-      "report",
+      "a line of n KiB",
+      (n) => parsed(Buffer.from(`VERDICT: clean\n${"x".repeat(n * kibibyte)}`), "report"),
+      32 * kibibyte,
     ],
-    ["many short lines", Buffer.from("x\n".repeat(mebibyte)), "invalid"],
-    ["a line of only CRs", Buffer.alloc(2 * mebibyte, "\r"), "invalid"],
-    ["LF CR pairs split at every block", Buffer.from("\n\r".repeat(2 * mebibyte)), "invalid"],
-  ];
-  for (const [name, bytes, kind] of shapes) {
-    const started = performance.now();
-    const outcome = parseReviewReport(bytes);
-    const elapsed = performance.now() - started;
-    assert.equal(outcome.kind, kind, name);
-    assert.ok(elapsed < 1000, `${name}: ${Math.round(elapsed)} ms`);
-  }
+    [
+      "a line of n KiB ended by a CRLF split across blocks",
+      (n) =>
+        parsed(
+          Buffer.from(`VERDICT: clean\n${"x".repeat(n * kibibyte - 16)}\r\nFINDINGS: none\n`),
+          "report",
+        ),
+      8 * kibibyte,
+    ],
+    [
+      "n Ki short lines",
+      (n) => parsed(Buffer.from("x\n".repeat(n * kibibyte)), "invalid"),
+      kibibyte,
+    ],
+    [
+      "a line of n KiB of CRs",
+      (n) => parsed(Buffer.alloc(n * kibibyte, "\r"), "invalid"),
+      2 * kibibyte,
+    ],
+    [
+      "n Ki LF CR pairs split at every block",
+      (n) => parsed(Buffer.from("\n\r".repeat(n * kibibyte)), "invalid"),
+      2 * kibibyte,
+    ],
+  ]);
 });

@@ -26,6 +26,7 @@ import {
 } from "./entry.ts";
 import type { ReviewOptions, Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
+import { assertLinear } from "./turn-harness.process.test.ts";
 
 const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
 const reference = String.raw`
@@ -423,39 +424,56 @@ void test("the round rules take linear time in rows, items and --resolves values
     after_cap_blocking: ["security"],
     round_counting: "patch",
   };
-  const many = 200_000;
-  const rows: Row[] = Array.from({ length: many }, (_, index) => ({
-    run_id: `t${index}`,
-    result: "findings",
-    finding_classes: { "follow-up": 1 },
-    base: sha("a"),
-    head: sha("b"),
-    dirty: false,
-    patch_id: `p${index % 7}`,
-  }));
-  const runs = Array.from({ length: 20_000 }, (_, index) => `t${index}`);
-  const items = Array.from({ length: many }, (_, index) => ({
-    finding_id: `F${index}`,
-    original_class: "other",
-    original_reach: "contrived",
-  }));
-  const source = { ...rows[0], run_id: "s1", result: "clean", finding_classes: {} };
-  const shapes: [string, () => unknown][] = [
-    ["numbered rounds over 200k rows", () => numberedRounds(rows, options)],
-    ["a 32 MiB run ID", () => runKey("%".repeat(32 * 2 ** 20))],
+  const rows = (n: number): Row[] =>
+    Array.from({ length: n }, (_, index) => ({
+      run_id: `t${index}`,
+      result: "findings",
+      finding_classes: { "follow-up": 1 },
+      base: sha("a"),
+      head: sha("b"),
+      dirty: false,
+      patch_id: `p${index % 7}`,
+    }));
+  const items = (n: number) =>
+    Array.from({ length: n }, (_, index) => ({
+      finding_id: `F${index}`,
+      original_class: "other",
+      original_reach: "contrived",
+    }));
+  assertLinear([
     [
-      "200k contrived items",
-      () => projectedCounts({ finding_classes: { other: many }, items }, {}),
+      "numbered rounds over n rows",
+      (n) => {
+        const many = rows(n);
+        return () => numberedRounds(many, options);
+      },
+      200_000,
     ],
     [
-      "20k --resolves values over 200k rows",
-      () => checkResolutions(source, many + 1, options, runs, rows, retry),
+      "a run ID of n characters",
+      (n) => {
+        const run = "%".repeat(n);
+        return () => runKey(run);
+      },
+      32 * 2 ** 20,
     ],
-  ];
-  for (const [name, run] of shapes) {
-    const started = performance.now();
-    run();
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1000, `${name}: ${Math.round(elapsed)} ms`);
-  }
+    [
+      "n contrived items",
+      (n) => {
+        const many = items(n);
+        return () => projectedCounts({ finding_classes: { other: n }, items: many }, {});
+      },
+      200_000,
+    ],
+    [
+      "n/10 --resolves values over n rows",
+      (n) => {
+        const many = rows(n);
+        const runs = Array.from({ length: n / 10 }, (_, index) => `t${index}`);
+        const source = { ...many[0], run_id: "s1", result: "clean", finding_classes: {} };
+        return () => checkResolutions(source, n + 1, options, runs, many, retry);
+      },
+      200_000,
+    ],
+  ]);
 });

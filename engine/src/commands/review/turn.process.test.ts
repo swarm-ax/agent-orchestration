@@ -1,7 +1,6 @@
 // Differential test for one reviewer turn against the real _record_review: its I/O steps are stubbed,
 // it stops at validate_review_evidence, and each later slice is a sentinel the port answers with
-// Defer. Then linear-time checks for the turn rules.
-import assert from "node:assert/strict";
+// Defer. Then linear-time checks for the turn rules, as scale ratios of CPU time.
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -21,6 +20,7 @@ import {
   B,
   C,
   D,
+  assertLinear,
   compare,
   json,
   peerSlots,
@@ -270,56 +270,94 @@ void test("one reviewer turn matches the Python oracle on a fresh corpus", () =>
 });
 
 void test("the turn rules take linear time in rows, peers and --resolves values", () => {
-  const many = 200_000;
-  const rows: Row[] = Array.from({ length: many }, (_, at) => ({
-    ...record,
-    run_id: `t${at}`,
-    head: C,
-    base: `b${at}`,
-  }));
-  const peers: Peer[] = Array.from({ length: many }, (_, at) => [
-    `p${at}`,
-    `t%2F${at}`,
-    { ...record, run_id: `t%2F${at}` },
-  ]);
-  // Half the rows spell a run plainly, half percent-encoded: 100k aliases to check against evidence.
-  const legacy = peers
-    .slice(0, many / 2)
-    .flatMap(([, , row], at) => [[at, row] as const, [at, { ...row, run_id: `t/${at}` }] as const]);
-  const saved = Array.from({ length: many }, (_, at) => `t${at}`);
-  const explicit = Array.from({ length: 20_000 }, (_, at) => `u${at}`);
-  const wide = Object.fromEntries(
-    Array.from({ length: 50_000 }, (_, at) => [`k${at}`, [at, { at }]]),
-  );
+  const rows = (n: number): Row[] =>
+    Array.from({ length: n }, (_, at) => ({
+      ...record,
+      run_id: `t${at}`,
+      head: C,
+      base: `b${at}`,
+    }));
+  const peers = (n: number): Peer[] =>
+    Array.from({ length: n }, (_, at) => [
+      `p${at}`,
+      `t%2F${at}`,
+      { ...record, run_id: `t%2F${at}` },
+    ]);
+  // Half the rows spell a run plainly, half percent-encoded: n/2 aliases to check against evidence.
+  const legacy = (n: number) =>
+    peers(n / 2).flatMap(([, , row], at) => [
+      [at, row] as const,
+      [at, { ...row, run_id: `t/${at}` }] as const,
+    ]);
+  const runs = (n: number, prefix: string) =>
+    Array.from({ length: n }, (_, at) => `${prefix}${at}`);
+  const wide = (n: number) =>
+    Object.fromEntries(Array.from({ length: n }, (_, at) => [`k${at}`, [at, { at }]]));
   const { hooks } = recorder({ context: {}, implementers: [], coverage: true });
   const turn = (input: Partial<TurnInput>) =>
     reviewTurn({ record, rows: [], peers: [], options: {}, adjudicate: false, ...input }, hooks);
-  const shapes: [string, () => unknown][] = [
-    ["a rebase over 200k rows with distinct bases", () => turn({ rows, rebaseFrom: C })],
+  assertLinear([
     [
-      "200k legacy peer spellings",
-      () => movedReview(peers, { ...record, run_id: "t/7" }, () => false),
-    ],
-    ["200k legacy rows with evidence", () => historical(legacy, { evidence: roundEvidence })],
-    [
-      "20k --resolves values over 200k saved",
-      () =>
-        turn({ rows: [{ ...record, resolves: saved }], record: { ...record, resolves: explicit } }),
+      "a rebase over n rows with distinct bases",
+      (n) => {
+        const many = rows(n);
+        return () => turn({ rows: many, rebaseFrom: C });
+      },
+      200_000,
     ],
     [
-      "a same-turn record of 50k fields",
-      () => turn({ rows: [{ ...record, ...wide }], record: { ...record, ...wide } }),
+      "n legacy peer spellings",
+      (n) => {
+        const many = peers(n);
+        return () => movedReview(many, { ...record, run_id: "t/7" }, () => false);
+      },
+      200_000,
     ],
     [
-      "a 32 MiB rebase value",
-      () => rebaseReviewRange("a".repeat(32 * 2 ** 20), record, [], "--rebase-from"),
+      "n legacy rows with evidence",
+      (n) => {
+        const many = legacy(n);
+        return () => historical(many, { evidence: roundEvidence });
+      },
+      200_000,
     ],
-    ["equality of 200k-item lists", () => pyEquals(saved, [...saved])],
-  ];
-  for (const [name, run] of shapes) {
-    const started = performance.now();
-    run();
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1000, `${name}: ${Math.round(elapsed)} ms`);
-  }
+    [
+      "n/10 --resolves values over n saved",
+      (n) => {
+        const saved = runs(n, "t");
+        const explicit = runs(n / 10, "u");
+        return () =>
+          turn({
+            rows: [{ ...record, resolves: saved }],
+            record: { ...record, resolves: explicit },
+          });
+      },
+      200_000,
+    ],
+    [
+      "a same-turn record of n fields",
+      (n) => {
+        const fields = wide(n);
+        return () => turn({ rows: [{ ...record, ...fields }], record: { ...record, ...fields } });
+      },
+      50_000,
+    ],
+    [
+      "a rebase value of n characters",
+      (n) => {
+        const value = "a".repeat(n);
+        return () => rebaseReviewRange(value, record, [], "--rebase-from");
+      },
+      32 * 2 ** 20,
+    ],
+    [
+      "equality of n-item lists",
+      (n) => {
+        const saved = runs(n, "t");
+        const copy = [...saved];
+        return () => pyEquals(saved, copy);
+      },
+      200_000,
+    ],
+  ]);
 });

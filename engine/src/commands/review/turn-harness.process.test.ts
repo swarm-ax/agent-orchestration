@@ -12,7 +12,8 @@ import { runKey } from "./entry.ts";
 import type { Row, TurnHooks } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
-const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
+/** The repository root, where the Python oracle runs. */
+export const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
 const prelude = String.raw`
 import copy, datetime, json, os, sys, tempfile, types
 sys.path.insert(0, "skills/agent-orchestration/scripts")
@@ -116,6 +117,35 @@ export function recorder(state: Readonly<Record<string, unknown>> = {}): Recorde
       shadowMatch: (_row, admitted) => admitted,
     },
   };
+}
+
+/** CPU milliseconds `run` takes: the median of three runs, so a loaded runner does not fail the bound. */
+function cpuMs(run: () => unknown): number {
+  const times = [0, 1, 2].map(() => {
+    const started = process.cpuUsage();
+    run();
+    const { user, system } = process.cpuUsage(started);
+    return (user + system) / 1000;
+  });
+  return times.sort((left, right) => left - right)[1] ?? 0;
+}
+
+/** A named input shape: `make(n)` builds the input of size `n` and returns the timed call. */
+export type Shape = readonly [name: string, make: (n: number) => () => unknown, n: number];
+
+/**
+ * Each shape scales linearly: at size n it takes less than 8 times its time at n/4, plus 250 ms. A
+ * linear shape takes about 4 times as long, a quadratic one about 16 times.
+ */
+export function assertLinear(shapes: readonly Shape[]): void {
+  for (const [name, make, n] of shapes) {
+    const small = cpuMs(make(Math.floor(n / 4)));
+    const large = cpuMs(make(n));
+    assert.ok(
+      large < 8 * small + 250,
+      `${name}: ${Math.round(large)} ms at ${n}, ${Math.round(small)} ms at ${Math.floor(n / 4)}`,
+    );
+  }
 }
 
 export const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
