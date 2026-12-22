@@ -1,6 +1,7 @@
 // The gh transport of the GitHub landing adapter (orch_landing `_gh`, `_graphql`): each run goes
 // through the `Exec` port, its output is decoded as a Python text-mode pipe decodes it, and each
-// failure raises the exception `subprocess.run(..., check=True)` raises.
+// failure raises the exception `subprocess.run(..., check=True)` raises. A run defers where node
+// would start another program than Python, feed it other input, or report another outcome.
 import type { Exec } from "../../../core/git-exec.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
@@ -25,10 +26,18 @@ export interface Clock {
   monotonic(): number;
 }
 
+/**
+ * What `execve` does with gh at one PATH candidate: `unsure` is a file the kernel may refuse with
+ * ENOEXEC, which Python skips and node hands to /bin/sh.
+ */
+export type Launch = "runs" | "missing" | "denied" | "unsure";
+
 /** What a gh run needs: the spawn port, the clock deadlines read, and the caller's cwd and env. */
 export interface GhContext {
   exec: Exec;
   clock: Clock;
+  /** Sorts gh at a PATH candidate, relative to `cwd`; `probeGh` reads the file. */
+  probe: (path: string, cwd: string) => Launch;
   cwd: string;
   env: Readonly<Record<string, string>>;
 }
@@ -50,6 +59,8 @@ const STRERROR = new Map([
   ["EACCES", "Permission denied"],
 ]);
 const SPAWN_CODE = pythonRegex(" (E[A-Z0-9]+)\\Z");
+// An argument that makes gh read stdin, which Python lets gh inherit and the port gives empty.
+const STDIN = pythonRegex(String.raw`(?:\A|[=@])(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)\Z`);
 
 const secondsOf = (value: Seconds): number => (value instanceof PyFloat ? value.value : value);
 
@@ -68,6 +79,16 @@ function decode(bytes: Uint8Array): string {
   return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
+/** Python execs each PATH entry in turn; defer unless the first gh that may run is one node runs. */
+function locate(ctx: GhContext, path: string | undefined): void {
+  if (path === undefined) throw new Defer("node and Python search other default paths for gh");
+  for (const dir of path.split(":")) {
+    const launch = ctx.probe(dir === "" || dir.endsWith("/") ? `${dir}gh` : `${dir}/gh`, ctx.cwd);
+    if (launch === "runs") return;
+    if (launch === "unsure") throw new Defer("node hands this gh to /bin/sh, and Python skips it");
+  }
+}
+
 /** `subprocess.run(["gh", *args], capture_output=True, check=True, encoding="utf-8", timeout=...)`. */
 export function run(
   ctx: GhContext,
@@ -79,13 +100,17 @@ export function run(
     if (!arg.isWellFormed()) throw new Defer("Python's filesystem encoding decides this argument");
     if (arg.includes("\0")) throw new PyValueError("embedded null byte");
   }
+  if (args.some((arg) => STDIN.test(arg))) throw new Defer("gh would read the stdin Python passes");
   const seconds = timeout === undefined ? undefined : secondsOf(timeout);
+  // CPython starts gh and times out before reading it, or raises OSError if gh cannot start.
+  if (seconds !== undefined && seconds <= 0) throw new Defer("only a spawn decides this timeout");
+  locate(ctx, env["PATH"]);
   const outcome = ctx.exec({
     file: "gh",
     args,
     cwd: ctx.cwd,
     env,
-    timeoutMs: seconds === undefined ? undefined : Math.max(1, Math.ceil(seconds * 1000)),
+    timeoutMs: seconds === undefined ? undefined : Math.ceil(seconds * 1000),
     input: new Uint8Array(),
   });
   if (outcome.kind === "timeout") throw new TimeoutExpired(timeout ?? 0);
@@ -94,6 +119,7 @@ export function run(
     if (strerror === undefined) throw new Defer(`Python's OSError decides: ${outcome.message}`);
     throw new PyOSError(strerror);
   }
+  if (!Number.isInteger(outcome.status)) throw new Defer("Python numbers this signal; node cannot");
   const stdout = decode(outcome.stdout);
   const stderr = decode(outcome.stderr);
   if (outcome.status !== 0) throw new CalledProcessError(outcome.status, stdout, stderr);
