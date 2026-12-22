@@ -316,8 +316,8 @@ void test("--repo and any --after, 0 included, filter or page numbered items and
     assert.ok(!existsSync(join(home.plans, MARK)), `${args.join(" ")} leaves the mark alone`);
   }
   assert.deepEqual(
-    home.run(["--repo", "Acme/API"]).doc.items.map((item) => item.plan),
-    ["a"],
+    home.run(["--repo", "Acme/API"]).doc.items.map((item) => item.thread),
+    ["worker-1", "worker-3"],
   );
   const plain = home.run();
   assert.deepEqual(

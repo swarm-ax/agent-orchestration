@@ -3,8 +3,9 @@
 // most 64 MiB each), and the tick's alerts evaluated from them. `new` compares each exception's
 // transition number with the dir's digest read mark, `.supervision.digest-read.json`, in the same
 // cursor epoch; an exception without a number (not numbered yet, or the cursor is full) is always
-// new. A mark from another epoch, or one that cannot be read, shows everything as new with a note.
-import { lstatSync, statSync } from "node:fs";
+// new. A mark from another epoch or version, or one that cannot be read, shows everything as new
+// with a note. A dir whose snapshot is unreadable or stale keeps its mark until the digest sees it.
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { readCursor, type Cursor } from "./cursor.ts";
@@ -13,7 +14,7 @@ import { claimKey, evaluate } from "./evaluate.ts";
 import { indexPlans } from "./plan-index.ts";
 import { planLabel, readRegular } from "./plans.ts";
 import { readSnapshot } from "./snapshot.ts";
-import { SNAPSHOT, readClaims, writeAtomic } from "./state.ts";
+import { SNAPSHOT, readClaims, readPlain, writeAtomic } from "./state.ts";
 import { filled, own, parseInstant, type Instant } from "./text.ts";
 
 const MARK = ".supervision.digest-read.json";
@@ -43,6 +44,8 @@ export interface Dir {
   reset: boolean;
   /** The stored mark, [base, seen]. */
   stored: [number, number] | null;
+  /** The snapshot is unreadable or stale, so the mark must not move past what the tick saw. */
+  blind: boolean;
 }
 
 /** A regular file's text, undefined when it does not exist; links and oversized files throw. */
@@ -55,6 +58,18 @@ function readFile(path: string, max = MAX_BYTES): string | undefined {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
+}
+
+/** assets.yaml as a regular file (a link is followed to one), so a FIFO is refused, not waited on. */
+export function assetBytes(file: string): Uint8Array | undefined {
+  let real: string;
+  try {
+    real = realpathSync(file);
+  } catch {
+    return undefined;
+  }
+  const text = readPlain(real);
+  return text === undefined ? undefined : new TextEncoder().encode(text);
 }
 
 const dirRow = (kind: DigestRow["kind"], dir: string, access: boolean): DigestRow => ({
@@ -87,14 +102,13 @@ function mark(dir: string, run: Run, cursor: Cursor, notes: string[]): Mark {
   } catch {
     data = false;
   }
-  const { epoch, base, seen } = (typeof data === "object" ? (data ?? {}) : {}) as Record<
+  if (data === null) return { baseline: 0, reset: cursor.reset, stored: null };
+  const { v, epoch, base, seen } = (typeof data === "object" ? data : {}) as Record<
     string,
     unknown
   >;
-  if ((cursor.cursor === 0 && !cursor.reset) || data === null)
-    return { baseline: 0, reset: cursor.reset, stored: null };
   if (typeof seen !== "number" || typeof base !== "number") return restart(dir, run, notes);
-  if (epoch === cursor.epoch && count(seen, cursor.cursor) && count(base, seen))
+  if (v === 1 && epoch === cursor.epoch && count(seen, cursor.cursor) && count(base, seen))
     return {
       baseline: run.drill ? base : seen,
       reset: cursor.reset,
@@ -106,12 +120,12 @@ function mark(dir: string, run: Run, cursor: Cursor, notes: string[]): Mark {
 function restart(dir: string, run: Run, notes: string[]): Mark {
   const label = planLabel(dir, run.home);
   notes.push(
-    `the digest read mark of ${label} is from another cursor; every exception shows as new`,
+    `the digest read mark of ${label} is unreadable or from another cursor; every exception shows as new`,
   );
   return { baseline: 0, reset: true, stored: null };
 }
 
-function snapshotOf(dir: string, run: Run, label: string, rows: DigestRow[]) {
+function snapshotOf(dir: string, run: Run, label: string, result: Dir) {
   const path = join(dir, SNAPSHOT);
   const text = readFile(path);
   if (text === undefined) return readSnapshot({ threads: [] }, run.maxChars);
@@ -119,7 +133,10 @@ function snapshotOf(dir: string, run: Run, label: string, rows: DigestRow[]) {
   const snapshot = readSnapshot(data, run.maxChars);
   const stated = parseInstant((data as { observed_at?: unknown }).observed_at);
   const at = stated?.offset === true ? stated.micros / 1000 : lstatSync(path).mtimeMs;
-  if (run.now.micros / 1000 - at > run.staleMs) rows.push(dirRow("snapshot-stale", label, false));
+  if (run.now.micros / 1000 - at > run.staleMs) {
+    result.rows.push(dirRow("snapshot-stale", label, false));
+    result.blind = true;
+  }
   return snapshot;
 }
 
@@ -131,8 +148,9 @@ function alertRows(dir: string, run: Run, index: Index, numbered: Numbered, resu
   const label = planLabel(dir, run.home);
   let snapshot: ReturnType<typeof readSnapshot>;
   try {
-    snapshot = snapshotOf(dir, run, label, result.rows);
+    snapshot = snapshotOf(dir, run, label, result);
   } catch {
+    result.blind = true;
     result.rows.push(dirRow("snapshot-stale", label, true));
     result.notes.push(
       `could not read the conversation snapshot of ${label}; provide readable JSON`,
@@ -216,16 +234,20 @@ export function readDir(dir: string, run: Run): Dir | DigestRow {
     seen,
     reset,
     stored,
+    blind: false,
   };
   alertRows(dir, run, index, numbered, result);
   return result;
 }
 
-/** Move each plain read's mark to its cursor, but never past an omitted new exception. */
+/**
+ * Move each plain read's mark to its cursor, but never past an omitted new exception, and not at
+ * all for a dir whose snapshot the digest could not use.
+ */
 export function saveMarks(dirs: ReadonlyMap<string, Dir>, omitted: readonly DigestRow[]): string[] {
   const notes: string[] = [];
   for (const [path, dir] of dirs) {
-    if (dir.cursor.cursor === 0 && !dir.cursor.reset) continue;
+    if (dir.blind || (dir.cursor.cursor === 0 && !dir.cursor.reset && !dir.reset)) continue;
     const held = omitted.filter((row) => row.new && row.n !== null && dir.rows.includes(row));
     const seen = Math.min(dir.cursor.cursor, ...held.map((row) => (row.n ?? 1) - 1));
     if (dir.stored?.[0] === dir.seen && dir.stored[1] === seen && !dir.reset) continue;

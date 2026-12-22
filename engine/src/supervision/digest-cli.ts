@@ -3,21 +3,22 @@
 // `preferences.fleet.supervisor_plans_dirs` dir (digest-dir.ts), which the cross-repository
 // orchestrator pulls on its own turn; it never wakes an owner. stdout is one JSON line; notes,
 // unparsed plans included, go to stderr (at most 50 lines). Only a read without `--repo` or
-// `--after` moves the read marks, and never past an omitted new exception, so paging or a full
-// budget never hides one. Off switches, before any file is read: AO_SUPERVISION=0, then
+// `--after` (even `--after 0`) moves the read marks, after its digest is written, and never past
+// an omitted new exception, so paging, a full budget or a closed stdout never hides one. assets.yaml
+// is read as a regular file (a link to one is followed), so a FIFO is refused, never waited on. Off switches, before any file is read: AO_SUPERVISION=0, then
 // AO_FLEET_SUPERVISOR=off; `fleet.supervisor: off` (the default) and `tick.sources` without `local`
 // print a note naming the per-plan route and write nothing. Exit codes follow tick: a problem with
 // the inputs is one `error:` line with exit 0, a usage error exits 2, and an invalid
 // AO_FLEET_SUPERVISOR (checked before assets.yaml is read) or a bug exits 1.
+import { writeSync } from "node:fs";
 import { homedir } from "node:os";
 import process from "node:process";
 
 import { assetsPath, loadAssets, preference } from "../core/assets.ts";
-import { readDir, saveMarks, type Dir } from "./digest-dir.ts";
+import { assetBytes, readDir, saveMarks, type Dir } from "./digest-dir.ts";
 import { buildDigest, type DigestRow } from "./digest.ts";
 import { fleetSettings, switchError } from "./fleet-settings.ts";
 import { claimDay, tickSettings } from "./settings.ts";
-import { readText } from "./state.ts";
 import { parseInstant } from "./text.ts";
 import { timerMinutes } from "./timer-units.ts";
 
@@ -31,21 +32,26 @@ const UNAVAILABLE =
 type Env = Readonly<Record<string, string | undefined>>;
 /** Where output goes: process.stdout and process.stderr, or a test's buffers. */
 export type Write = (stream: "stdout" | "stderr", text: string) => void;
+/** stdout is written synchronously, so a closed reader (EPIPE) throws here instead of later. */
 const toProcess: Write = (stream, text) => {
-  if (stream === "stdout") process.stdout.write(text);
-  else process.stderr.write(text);
+  if (stream === "stderr") {
+    process.stderr.write(text);
+    return;
+  }
+  const bytes = new TextEncoder().encode(text);
+  for (let at = 0; at < bytes.length;) at += writeSync(1, bytes, at);
 };
 
 interface Options {
   repo?: string;
   full: boolean;
-  after: number;
+  after?: number;
   assets?: string;
   now?: string;
 }
 
 function parse(argv: readonly string[]): Options | undefined {
-  const options: Options = { full: false, after: 0 };
+  const options: Options = { full: false };
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
     if (flag === "--full") {
@@ -85,10 +91,7 @@ function fail(write: Write, action: string, code = 0): number {
 
 function digest(options: Options, env: Env, home: string, write: Write): number {
   const path = options.assets ?? assetsPath(env, home);
-  const loaded = loadAssets(path, (file) => {
-    const text = readText(file);
-    return text === undefined ? undefined : new TextEncoder().encode(text);
-  });
+  const loaded = loadAssets(path, assetBytes);
   if (!loaded.ok) return fail(write, loaded.message);
   const fleet = fleetSettings(loaded.assets, path, env, home);
   if ("error" in fleet) return fail(write, fleet.error, 1);
@@ -101,7 +104,7 @@ function digest(options: Options, env: Env, home: string, write: Write): number 
   const timer = timerMinutes(preference(loaded.assets, "tick.timer_minutes"));
   const day = claimDay(now.micros / 1000, settings.zone);
   const tick = { stall: settings.stall, statePrefixes: settings.statePrefixes };
-  const drill = options.repo !== undefined || options.after > 0;
+  const drill = options.repo !== undefined || options.after !== undefined;
   const run = {
     drill,
     now,
@@ -137,12 +140,16 @@ function digest(options: Options, env: Env, home: string, write: Write): number 
     topK: fleet.topK,
     maxTokens: fleet.maxTokens,
     full: options.full,
-    after: options.after,
+    after: options.after ?? 0,
     ...(options.repo === undefined ? {} : { repo: options.repo }),
   });
-  if (options.repo === undefined && options.after === 0)
-    notes.push(...saveMarks(dirs, built.omitted));
-  write("stdout", built.text + "\n");
+  try {
+    write("stdout", built.text + "\n");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "a write error";
+    return fail(write, `stdout closed before the digest was written (${code}); rerun with it open`);
+  }
+  if (!drill) notes.push(...saveMarks(dirs, built.omitted));
   return report(write, notes);
 }
 
