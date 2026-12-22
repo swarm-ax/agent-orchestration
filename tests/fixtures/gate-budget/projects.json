@@ -8,8 +8,8 @@
   "action: run orch.py review-round --cap --ref '#41' --repo-name beta --repo-dir <ws>/beta --catalog catalog.yaml --ledger ledger.jsonl",
   "action: run orch.py review-round --cap --ref 'forge.example/team/alpha#41' --repo-name alpha --repo-dir <ws>/alpha --catalog catalog.yaml --ledger ledger.jsonl",
   "action: run orch.py review-round --cap --ref 'forge.example/team/beta#41' --repo-name beta --repo-dir <ws>/beta --catalog catalog.yaml --ledger ledger.jsonl",
-  "action: run orch.py review-round --cap --ref https:-forge.example-team-alpha-pull-41 --repo-name alpha --repo-dir <ws>/alpha --catalog catalog.yaml --ledger ledger.jsonl",
-  "action: run orch.py review-round --cap --ref https:-forge.example-team-beta-pull-41 --repo-name beta --repo-dir <ws>/beta --catalog catalog.yaml --ledger ledger.jsonl",
+  "action: run orch.py review-round --cap --ref https://forge.example/team/alpha/pull/41 --repo-name alpha --repo-dir <ws>/alpha --catalog catalog.yaml --ledger ledger.jsonl",
+  "action: run orch.py review-round --cap --ref https://forge.example/team/beta/pull/41 --repo-name beta --repo-dir <ws>/beta --catalog catalog.yaml --ledger ledger.jsonl",
   "action: run orch.py review-round --cap --ref slice-1 --repo-name alpha --repo-dir <ws>/alpha --catalog catalog.yaml --ledger ledger.jsonl",
   "action: run orch.py review-round --cap --ref slice-1 --repo-name beta --repo-dir <ws>/beta --catalog catalog.yaml --ledger ledger.jsonl"
 ],

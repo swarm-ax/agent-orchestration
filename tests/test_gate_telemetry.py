@@ -219,6 +219,15 @@ class GateTelemetryTests(GateTelemetryFixture, unittest.TestCase):
         self.assertIn("manually cleared 1, open 0", self.cli("history", "--gates"))
         self.assertIn('"reason":"resolved-association"', self.ledger.read_text())
 
+    def test_command_restores_original_forge_ref_from_ledger_key(self):
+        ref = "https://github.com/example/project/pull/123"
+        args = argparse.Namespace(ref=ref)
+        for command in ("land-check", "review-round", "dispatch-check"):
+            with self.subTest(command=command):
+                result = orch._orch_command(args, command, "--ref", orch._clean_ref(ref))
+                self.assertIn("--ref " + ref, result)
+                self.assertNotIn("https:-", result)
+
     def test_followup_done_equals_preserves_ledger(self):
         args = argparse.Namespace(ledger="project.jsonl")
         self.assertEqual(orch._orch_command(args, "followups", "--done=PR-42"),
