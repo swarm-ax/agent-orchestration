@@ -175,6 +175,29 @@ void test("a leading U+FEFF stays in a name: no deleted path or renamed sibling 
     assert.ok(production.includes(path), `${path} not in ${production.join(", ")}`);
 });
 
+void test("a certified file never hides a binary or mode-only file whose name ends in it (r2 F5)", async (t) => {
+  for (const change of ["binary", "mode"] as const)
+    await t.test(change, (tt) => {
+      const { cwd, write, commit, stateDb } = repository(tt);
+      write("src/a.ts", "base\n");
+      if (change === "mode") write("x b/src/a.ts", "unchanged\n");
+      const base = commit("base");
+      write("src/a.ts", "original\n");
+      const donor = commit("donor");
+      certify(stateDb, [cwd, base, donor], "5", ["src/a.ts"]);
+      // Git prints "diff --git a/x b/src/a.ts b/x b/src/a.ts" and no ---/+++ lines for these.
+      if (change === "binary") write("x b/src/a.ts", "\0different");
+      else chmodSync(join(cwd, "x b/src/a.ts"), 0o755);
+      const head = commit("head");
+      const { json } = pack(cwd, stateDb, "5", base, head);
+      assert.deepEqual(collapsed(json), [["src/a.ts", "certified", "5"]]);
+      assert.deepEqual(
+        json.pack?.sections.production.map(({ path }) => path),
+        ["x b/src/a.ts"],
+      );
+    });
+});
+
 // One row per path shape: whether a certification can be stored for it (Python parity).
 const shapes: [string, boolean][] = [
   ["a:b.ts", false],
