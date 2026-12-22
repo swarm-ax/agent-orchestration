@@ -2,7 +2,7 @@
 // adds the clock, edge ages and a concurrent update): every cell of error kind × mode × signal ×
 // waiter position × cache state × deadline × concurrent update, with its expected outcome for the
 // two readers X (the subject) and Y. src/singleflight/observe-outcome-matrix.test.ts runs every
-// cell; `node tooling/observe-outcome-cases.ts` prints the table kept in
+// cell; `node tooling/tests/observe-outcome-cases.ts` prints the table kept in
 // ~/.local/share/gate-architecture/607-reconcile/cases-a1b-outcomes.md.
 //
 // World (fresh TTL 30 s, stale TTL 300 s, at most 2 refs per batch): X and Y observe refs 2 and 3

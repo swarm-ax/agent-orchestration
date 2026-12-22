@@ -1,7 +1,7 @@
 // The abort-timing product for BatchObserver.observe (#1494 review round 1, R1-3 and R1-4): every
 // cell of mode × abort source × path × abort reason type × abort timing, with its expected outcome.
 // src/singleflight/observe-abort-matrix.test.ts runs every cell; `node
-// tooling/observe-abort-cases.ts` prints the table kept in
+// tooling/tests/observe-abort-cases.ts` prints the table kept in
 // ~/.local/share/gate-architecture/607-reconcile/cases-a1b-aborts.md.
 //
 // World: one call observes ref 1 of acme/widgets.

@@ -1,6 +1,6 @@
 // The observation-order product of BatchObserver (#1494 review round 3, R3-1): rows O1-O216 of
 // ~/.local/share/gate-architecture/607-reconcile/cases-a1b-order.md, printed by
-// `node tooling/observe-order-cases.ts` and run by src/singleflight/observe-order-matrix.test.ts.
+// `node tooling/tests/observe-order-cases.ts` and run by src/singleflight/observe-order-matrix.test.ts.
 //
 // World: one observer, ref 1 with the cell's cache (`seed`). Read A (a land-check of refs 1 and 2)
 // is sent first, read B (a land-check of ref 1 alone) second; each answers ref 1 present, absent
