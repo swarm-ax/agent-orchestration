@@ -85,12 +85,13 @@ export function parseManifest(value: unknown): Manifest {
   return { version, sourceTree, provenance, assets };
 }
 
-/** `https`, or `http` on a loopback host where the caller allows it. */
-export const isAllowedUrl = (url: URL, loopback: boolean): boolean =>
-  url.protocol === "https:" ||
-  (loopback &&
-    url.protocol === "http:" &&
-    ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname));
+/** `https`, or `http` on a loopback host where the caller allows it; never with credentials. */
+export function isAllowedUrl(url: URL, loopback: boolean): boolean {
+  if (url.username !== "" || url.password !== "") return false;
+  if (url.protocol === "https:") return true;
+  const local = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+  return loopback && url.protocol === "http:" && local;
+}
 
 /** The pinned URL, or the same file on the `AO_RELEASE_BASE_URL` mirror: `<base>/<tag>/<name>`. */
 export function assetUrl(asset: Asset, version: string, base: string | undefined): string {

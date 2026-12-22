@@ -382,6 +382,15 @@ jobs:
             coverage=(--coverage-out "$RUNNER_TEMP/native-coverage.digest")
           fi
           (cd engine && node tooling/native-build.ts native "$scratch/orch" "${coverage[@]}")
+          self_check=$(env -i "$scratch/orch" --self-check)
+          spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$scratch/orch" --self-check)
+          if [ "$self_check" != "$spoofed" ]; then
+            echo "::error::The environment changes --self-check: $self_check / $spoofed"
+            exit 1
+          fi
+          version=$(sed -n 's/^  version: *"\([0-9.]*\)"$/\1/p' skills/agent-orchestration/SKILL.md)
+          jq -e --arg version "$version" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$self_check"
           (cd engine && pnpm test:daemon-native --orch "$scratch/orch")
           printf '{"event":"probe"}' | "$scratch/orch" hook probe
           if printf '[]' | "$scratch/orch" hook probe; then

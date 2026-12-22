@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { defaultCacheDir } from "./lifecycle-install-command.ts";
 import { unifiedDiff } from "./lifecycle-install-diff.ts";
 import { applyHookInstall, planHookInstall } from "./lifecycle-install.ts";
 import type { HookInstallOptions } from "./lifecycle-install.ts";
@@ -161,6 +162,17 @@ void test("AO_HOOKS=0 makes apply a no-op while dry run still shows the diff", (
   const applied = applyHookInstall(disabled);
   assert.equal(applied.status, "disabled");
   assert.throws(() => statSync(join(root, ".codex")), { code: "ENOENT" });
+});
+
+void test("an empty HOME never yields a cache relative to the working directory", () => {
+  assert.throws(() => defaultCacheDir({ HOME: "" }), {
+    message: "HOME is empty; set HOME or AO_BIN_CACHE_DIR",
+  });
+  assert.equal(
+    defaultCacheDir({ HOME: "", XDG_CACHE_HOME: "/xdg" }),
+    join("/xdg", "agent-orchestration", "bin"),
+  );
+  assert.equal(defaultCacheDir({ HOME: "", AO_BIN_CACHE_DIR: "/pinned" }), "/pinned");
 });
 
 void test("native cache dir defaults to AO_BIN_CACHE_DIR, then XDG_CACHE_HOME", (t) => {

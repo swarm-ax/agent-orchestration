@@ -33,12 +33,13 @@ function shQuote(value: string): string {
 export function defaultCacheDir(env: NodeJS.ProcessEnv): string {
   const override = env.AO_BIN_CACHE_DIR;
   if (override !== undefined && override !== "") return override;
-  const home = env.HOME ?? homedir();
+  const suffix = join("agent-orchestration", "bin");
   const xdg = env.XDG_CACHE_HOME;
-  let base = join(home, ".cache");
-  if (xdg !== undefined && xdg !== "") base = xdg;
-  else if (process.platform === "darwin") base = join(home, "Library", "Caches");
-  return join(base, "agent-orchestration", "bin");
+  if (xdg !== undefined && xdg !== "") return join(xdg, suffix);
+  const home = env.HOME ?? homedir();
+  if (home === "") throw new Error("HOME is empty; set HOME or AO_BIN_CACHE_DIR");
+  const caches = process.platform === "darwin" ? join("Library", "Caches") : ".cache";
+  return join(home, caches, suffix);
 }
 
 // `--route` wins over AO_HOOK_ROUTE; unset or empty means legacy; anything else is null.
