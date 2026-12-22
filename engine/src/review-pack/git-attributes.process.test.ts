@@ -3,8 +3,10 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -29,6 +31,12 @@ type Outcome = {
   blockers: string[];
   lineage: string | undefined;
   prodLoc: number | undefined;
+};
+const expected: Outcome = {
+  status: 1,
+  blockers: ["debug-leftover src/app.ts"],
+  lineage: "inferred",
+  prodLoc: 16,
 };
 
 // A pull request with 16 production lines: +2 (one a debug leftover), +2 SVG lines, a changed real
@@ -115,12 +123,6 @@ function fixture(t: TestContext) {
 void test("review-pack counts and sieves the same lines whatever the gitattributes", (t) => {
   const { cwd, git, head, file, review, outcome } = fixture(t);
   const plain = head("# plain");
-  const expected: Outcome = {
-    status: 1,
-    blockers: ["debug-leftover src/app.ts"],
-    lineage: "inferred",
-    prodLoc: 16,
-  };
   const outcomes: Record<string, Outcome> = { plain: outcome(review(plain)) };
   const tree: [string, string?][] = [
     ["* -diff"],
@@ -170,17 +172,18 @@ void test("review-pack counts and sieves the same lines whatever the gitattribut
   }
 });
 
-void test("every git process of review-pack with lineage is hermetic and starts nothing", (t) => {
+void test("every git process of review-pack with lineage is hermetic, starts and writes nothing", (t) => {
   const { cwd, git, head, file, review, outcome } = fixture(t);
   const plain = head("# plain");
-  const expected = outcome(review(plain));
   const root = dirname(cwd);
   const ran = join(root, "witness.log");
   const witness = file("witness", `#!/bin/sh\necho "$0 $*" >> '${ran}'\n`);
   chmodSync(witness, 0o755);
   // A `git` on PATH logs HOME, GIT_INDEX_FILE and the first two options of every git process.
-  const calls = join(root, "calls.log");
-  const events = join(root, "trace2.json");
+  const logs = mkdtempSync(join(tmpdir(), "orch-review-pack-logs-"));
+  t.after(() => rmSync(logs, { recursive: true, force: true }));
+  const calls = join(logs, "calls.log");
+  const events = join(logs, "trace2.json");
   const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   mkdirSync(join(root, "trap"));
   const trap = join(root, "trap", "git");
@@ -195,15 +198,25 @@ void test("every git process of review-pack with lineage is hermetic and starts 
     git("config", key, witness);
   writeFileSync(join(cwd, ".git", "info", "attributes"), "* filter=x\n");
   writeFileSync(join(cwd, ".git", "index"), "garbage");
+  mkdirSync(join(root, "tmp"));
+  // The repository, its cwd, the state store's directory and TMPDIR: nothing in `root` changes.
+  const tree = () =>
+    [".", ...readdirSync(root, { recursive: true, encoding: "utf8" }).sort()].map((name) => {
+      const stat = lstatSync(join(root, name), { bigint: true });
+      return `${name} ${stat.mode} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}`;
+    });
+  const before = tree();
   const trace = join(root, "trace.txt");
   const result = review(plain, {
     PATH: `${dirname(trap)}:${process.env.PATH ?? ""}`,
+    TMPDIR: join(root, "tmp"),
     GIT_EXTERNAL_DIFF: witness,
     GIT_PAGER: witness,
     GIT_CONFIG_PARAMETERS: `'core.fsmonitor'='${witness}'`,
     GIT_TRACE: trace,
   });
   assert.deepEqual(outcome(result), expected);
+  assert.deepEqual(tree(), before);
   assert.equal(existsSync(ran), false, readFileSync(calls, "utf8"));
   assert.equal(existsSync(trace), false);
   assert.ok(!readFileSync(events, "utf8").includes('"event":"child_start"'));

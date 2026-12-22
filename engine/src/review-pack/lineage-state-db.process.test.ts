@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -12,6 +23,16 @@ import { pythonRegex } from "../parity/regex.ts";
 import { openStateStore, recordPrLineage } from "../state-store/entry.ts";
 
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const entry = new URL("../state-store/entry.ts", import.meta.url).href;
+// The CLI flags' control rule: report text never carries one of these raw.
+const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
+
+// `dir` and every entry under it with its mode, size and change times: any write shows here.
+const tree = (dir: string) =>
+  [".", ...readdirSync(dir, { recursive: true, encoding: "utf8" }).sort()].map((name) => {
+    const stat = lstatSync(join(dir, name), { bigint: true });
+    return `${name} ${stat.mode} ${stat.size} ${stat.mtimeNs} ${stat.ctimeNs}`;
+  });
 
 function repository(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "orch-review-pack-state-db-"));
@@ -68,6 +89,7 @@ type Section = {
   reason?: string;
   action?: string;
   parentPrRef?: string | null;
+  parentProdLoc?: number | null;
 };
 
 void test("review-pack lineage opens the real --state-db path only when it is a regular file", (t) => {
@@ -189,4 +211,139 @@ void test("review-pack lineage refuses a --state-db path that is not valid UTF-8
     assert.equal(result.status, 0, `${label}: ${result.stderr}`);
     assert.match(result.stdout, pythonRegex(String.raw`Lineage unavailable: --state-db .*UTF-8`));
   }
+});
+
+void test("review-pack lineage creates and writes no file beside the state store and sees its WAL", (t) => {
+  const { cwd, write, commit, stateDb } = repository(t);
+  const base = commit("base");
+  write("src/example.ts", "export const value = 1;\n");
+  const head = commit("head");
+  const root = dirname(stateDb);
+  const parent = (prodLoc: number) => ({
+    repo: "owner/repo",
+    lineageId: "owner/repo#2",
+    closedHeadSha: base,
+    nowMs: 2,
+    prRef: "2",
+    depth: 0,
+    prodFiles: ["src/example.ts"],
+    prodLoc,
+    linkedIssues: ["617"],
+  });
+  const open = (name: string, prodLoc: number) => {
+    mkdirSync(join(root, name));
+    const path = join(root, name, "state.sqlite");
+    const writer = openStateStore(path, { nowMs: 1 });
+    recordPrLineage(writer, parent(prodLoc));
+    return { path, writer };
+  };
+  const closed = (name: string, prodLoc: number) => {
+    const { path, writer } = open(name, prodLoc);
+    writer.close();
+    return path;
+  };
+  // A writer killed after its commit leaves WAL frames and the -shm, with no process holding them.
+  const killed = (name: string, prodLoc: number) => {
+    mkdirSync(join(root, name));
+    const path = join(root, name, "state.sqlite");
+    const script = [
+      `import { openStateStore, recordPrLineage } from ${JSON.stringify(entry)};`,
+      `const store = openStateStore(${JSON.stringify(path)}, { nowMs: 1 });`,
+      `recordPrLineage(store, ${JSON.stringify(parent(prodLoc))});`,
+      `process.kill(process.pid, "SIGKILL");`,
+    ].join("\n");
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", script]);
+    assert.equal(result.signal, "SIGKILL", String(result.stderr));
+    assert.ok(statSync(`${path}-wal`).size > 0 && statSync(`${path}-shm`).isFile());
+    return path;
+  };
+  const read = (path: string, ...dirs: string[]) => {
+    const before = dirs.map(tree);
+    const flags = ["--repo", "owner/repo", "--pr", "8", "--linked-issue", "617"];
+    const args = ["--base", base, "--head", head, ...flags, "--state-db", path];
+    const result = pack(cwd, ...args, "--sieve-only", "--json");
+    assert.equal(result.status, 0, `${path}: ${result.stderr}`);
+    assert.deepEqual(dirs.map(tree), before, path);
+    return result.json().lineage;
+  };
+  // A running daemon holds the store open, so its commit is only in the WAL.
+  const live = open("live", 42);
+  assert.equal(read(live.path, join(root, "live"))?.parentProdLoc, 42);
+  live.writer.close();
+  assert.equal(read(closed("closed", 3), join(root, "closed"))?.parentProdLoc, 3);
+  const shared = closed("shared", 4);
+  chmodSync(shared, 0o666);
+  assert.equal(read(shared, join(root, "shared"))?.parentProdLoc, 4);
+  const target = closed("target", 5);
+  mkdirSync(join(root, "links"));
+  symlinkSync(target, join(root, "links", "state.sqlite"));
+  const link = read(join(root, "links", "state.sqlite"), join(root, "links"), join(root, "target"));
+  assert.equal(link?.parentProdLoc, 5);
+  const orphan = killed("orphan", 6);
+  rmSync(`${orphan}-shm`);
+  assert.equal(read(orphan, join(root, "orphan"))?.status, "unavailable");
+  const readOnly = [closed("read-only", 7), killed("killed", 8)];
+  for (const path of readOnly) chmodSync(dirname(path), 0o555);
+  try {
+    assert.deepEqual(
+      readOnly.map((path) => read(path, dirname(path))?.parentProdLoc),
+      [7, 8],
+    );
+  } finally {
+    for (const path of readOnly) chmodSync(dirname(path), 0o755);
+  }
+});
+
+void test("review-pack text escapes controls from Git paths and the state store, one bounded line each", (t) => {
+  const { cwd, write, commit, stateDb } = repository(t);
+  const base = commit("base");
+  write("src/example.ts", "export const value = 1;\n");
+  // The sieve names this path in its finding: a line feed and a terminal escape.
+  write("src/x\nInjected: \x1b[31m.ts", "debugger;\n");
+  const head = commit("head");
+  const store = openStateStore(stateDb, { nowMs: 1 });
+  t.after(() => store.close());
+  recordPrLineage(store, {
+    repo: "owner/repo",
+    lineageId: "owner/repo#2",
+    closedHeadSha: base,
+    nowMs: 2,
+    prRef: "2",
+    depth: 0,
+    prodFiles: ["src/example.ts"],
+    prodLoc: 1,
+    linkedIssues: ["617"],
+  });
+  const flags = [
+    "--repo",
+    "owner/repo",
+    "--pr",
+    "8",
+    "--linked-issue",
+    "617",
+    "--state-db",
+    stateDb,
+  ];
+  // A state store hands back any text: here line feeds, CR, NUL, escapes and a very long value.
+  const text = (prRef: string, lineageId: string) => {
+    store.db.prepare("UPDATE pr_lineage SET pr_ref = ?, lineage_id = ?").run(prRef, lineageId);
+    const result = pack(cwd, "--base", base, "--head", head, ...flags, "--sieve-only");
+    assert.equal(result.status, 1, result.stderr);
+    const lines = result.stdout.trimEnd().split("\n");
+    assert.equal(lines.length, 3, result.stdout);
+    for (const line of lines)
+      assert.ok(!control.test(line) && line.length <= 2001, JSON.stringify(line.slice(0, 200)));
+    return lines;
+  };
+  const [, finding, forged] = text("1\nforged\r\0\x1b[2J\u2028\x85", "owner/repo#2\x1b]0;x\x07");
+  assert.equal(
+    finding,
+    String.raw`blocker debug-leftover (src/x\u{a}Injected: \u{1b}[31m.ts:1): Remove debug code (debugger;).`,
+  );
+  assert.equal(
+    forged,
+    String.raw`Lineage owner/repo#2\u{1b}]0;x\u{7}: depth 1, epoch 0, 2 production LOC, 2 effective LOC (parent 1\u{a}forged\u{d}\u{0}\u{1b}[2J\u{2028}\u{85}, 1 LOC).`,
+  );
+  const long = text("2", `owner/repo#${"x".repeat(100_000)}`)[2] ?? "";
+  assert.ok(long.startsWith("Lineage owner/repo#xxx") && long.endsWith("x…"), long.slice(-20));
 });
