@@ -30,7 +30,7 @@ export {
   suggestSplitGroups,
 } from "./lineage-pack.ts";
 export type { SplitGroup } from "./lineage-pack.ts";
-export { collapseCertifiedBlobs } from "./lineage-carry.ts";
+export { collapseCertifiedBlobs, findCertifiedBlob, recordCertifiedBlob } from "./lineage-carry.ts";
 export type {
   CarriedBlob,
   CollapseCertifiedBlobsInput,
@@ -53,11 +53,9 @@ export type {
 } from "./lineage-start.ts";
 export {
   evaluateLineageGuard,
-  findCertifiedBlob,
   inferLineage,
   jaccardSimilarity,
   listRecentPrLineage,
-  recordCertifiedBlob,
   recordPrLineage,
 } from "./lineage.ts";
 export type {

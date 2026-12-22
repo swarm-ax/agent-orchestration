@@ -1,5 +1,5 @@
-// B3b carry case table rows S1-S13: a certification carries only under the incarnation it was
-// sealed into (see the #1481 redesign and the B3b pull request description).
+// B3b carry case table rows S1-S13 and S15-S21: a certification carries only under the
+// incarnation it was sealed into (see the #1481 redesign and the B3b pull request description).
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 
 import {
   collapseCertifiedBlobs,
+  findCertifiedBlob,
   lineageAccess,
   openStateStore,
   recordCertifiedBlob,
@@ -18,6 +19,7 @@ import {
   type LineageStart,
   type StateStore,
 } from "./entry.ts";
+import { recordCertifiedBlob as recordStored } from "./lineage.ts";
 
 const REPO = "owner/repo";
 const OTHER = "other/repo";
@@ -68,6 +70,19 @@ function cert(
   });
 }
 
+/** A row written outside the protocol: the lineage.ts writer stores any text verbatim. */
+function craft(store: StateStore, prRef: string, path: string, verifiedHeadSha: string) {
+  recordStored(store, {
+    repo: REPO,
+    prRef,
+    path,
+    blobSha: BLOB,
+    depsFingerprint: FP,
+    verifiedHeadSha,
+    createdAtMs: 500,
+  });
+}
+
 const begin = (access: LineageAccess, prRef: string, files = A, repo = REPO): LineageStart =>
   resolveLineageStart(access, { repo, prRef, prodFiles: files, prodLoc: 100, linkedIssues: [] });
 
@@ -87,7 +102,7 @@ function carried(
   }).certified;
 }
 
-/** The stored verified_head_sha: the head alone while unsealed, head + key once sealed. */
+/** The stored verified_head_sha: head + `?` while pending, + key once sealed, + `!` once void. */
 const stored = (store: StateStore, prRef: string, path: string, repo = REPO): unknown =>
   store.db
     .prepare(
@@ -193,11 +208,11 @@ void test("S7 a certification recorded after the closing never carries into anot
   cert(store, "pr:10", "a/1.ts", head(1));
   const first = begin(ok, "pr:11");
   assert.deepEqual(carried(ok, "pr:11", first, ["a/1.ts"]), []);
-  assert.equal(stored(store, "pr:10", "a/1.ts"), head(1));
-  // A closed PR cannot reuse its own unsealed certification either.
+  assert.equal(stored(store, "pr:10", "a/1.ts"), `${head(1)}?`);
+  // A closed PR cannot reuse its own pending certification either.
   assert.deepEqual(carried(ok, "pr:10", begin(ok, "pr:10"), ["a/1.ts"]), []);
-  const k2 = keyAt(store, "pr:10", head(2));
-  assert.equal(stored(store, "pr:10", "a/1.ts"), head(1) + k2);
+  keyAt(store, "pr:10", head(2));
+  assert.equal(stored(store, "pr:10", "a/1.ts"), `${head(1)}!`);
   assert.deepEqual(carried(ok, "pr:12", begin(ok, "pr:12"), ["a/1.ts"]), []);
   assert.deepEqual(carried(ok, "pr:11", first, ["a/1.ts"]), []);
 });
@@ -232,7 +247,7 @@ void test("S9 a sibling donates only to PRs first recorded after it", (t) => {
     linkedIssues: [],
     nowMs: 100,
   });
-  cert(store, "pr:13", "a/2.ts", head(13) + key);
+  craft(store, "pr:13", "a/2.ts", head(13) + key);
   const reopened = begin(ok, "pr:12");
   assert.equal(keyOf(reopened), key);
   assert.deepEqual(carried(ok, "pr:12", reopened, ALL), ["a/1.ts"]);
@@ -244,7 +259,7 @@ void test("S10 a closing seals only its own repo, and repos never donate to each
   const ok = lineageAccess(store, {});
   cert(store, "pr:10", "a/1.ts", head(1), OTHER);
   close(store, "pr:10", head(1));
-  assert.equal(stored(store, "pr:10", "a/1.ts", OTHER), head(1));
+  assert.equal(stored(store, "pr:10", "a/1.ts", OTHER), `${head(1)}?`);
   const other = keyAt(store, "pr:10", head(1), A, OTHER);
   assert.equal(stored(store, "pr:10", "a/1.ts", OTHER), head(1) + other);
   assert.deepEqual(carried(ok, "pr:11", begin(ok, "pr:11"), ALL), []);
@@ -260,6 +275,9 @@ void test("S11 only the exact seal of the donor's current key and head carries",
   const rows: [string, string, boolean][] = [
     ["x/bare.ts", head(1), false],
     ["x/tilde.ts", `${head(1)}~`, false],
+    ["x/pending.ts", `${head(1)}?`, false],
+    ["x/void.ts", `${head(1)}!`, false],
+    ["x/sealed-pending.ts", `${head(1) + key}?`, false],
     ["x/foreign.ts", head(1) + foreign, false],
     ["x/twice.ts", head(1) + key + key, false],
     ["x/short.ts", head(1) + key.slice(0, -1), false],
@@ -268,7 +286,7 @@ void test("S11 only the exact seal of the donor's current key and head carries",
     ["x/other-head.ts", head(2) + key, false],
     ["x/exact.ts", head(1) + key, true],
   ];
-  for (const [path, verified] of rows) cert(store, "pr:10", path, verified);
+  for (const [path, verified] of rows) craft(store, "pr:10", path, verified);
   // A row of the key written directly with an abbreviated closed head never binds a seal.
   recordPrLineage(store, {
     repo: REPO,
@@ -281,7 +299,7 @@ void test("S11 only the exact seal of the donor's current key and head carries",
     linkedIssues: [],
     nowMs: 100,
   });
-  cert(store, "pr:70", "x/short-head.ts", `abc1234${key}`);
+  craft(store, "pr:70", "x/short-head.ts", `abc1234${key}`);
   rows.push(["x/short-head.ts", "", false]);
   const child = begin(ok, "pr:11");
   const paths = rows.map(([path]) => path);
@@ -297,11 +315,170 @@ void test("S12-S13 a closing seals only its own PR, and a replay seals nothing",
   const key = keyAt(store, "pr:10", head(1));
   assert.deepEqual(
     [stored(store, "pr:10", "a/1.ts"), stored(store, "pr:11", "a/2.ts")],
-    [head(1) + key, head(11)],
+    [head(1) + key, `${head(11)}?`],
   );
   cert(store, "pr:10", "a/3.ts", head(1));
   const replay = close(store, "pr:10", head(1), B);
   assert.deepEqual([replay.entry.lineageId, replay.inference], [key, undefined]);
-  assert.equal(stored(store, "pr:10", "a/3.ts"), head(1));
+  assert.equal(stored(store, "pr:10", "a/3.ts"), `${head(1)}?`);
   assert.deepEqual(carried(ok, "pr:12", begin(ok, "pr:12"), ALL), ["a/1.ts"]);
+});
+
+void test("S15 upgrade: a legacy row from before B3b never seals or carries (B3b-01)", (t) => {
+  const store = openTemp(t);
+  const ok = lineageAccess(store, {});
+  const k1 = keyAt(store, "pr:10", head(1));
+  const k2 = keyAt(store, "pr:10", head(2));
+  // The entry.ts writer before B3b stored the bare head, and no closing touched it.
+  craft(store, "pr:10", "a/1.ts", head(1));
+  const k3 = keyAt(store, "pr:10", head(1));
+  assert.equal(new Set([k1, k2, k3]).size, 3);
+  const child = begin(ok, "pr:11");
+  assert.equal(keyOf(child), k3);
+  assert.deepEqual(carried(ok, "pr:11", child, ALL), []);
+  assert.equal(stored(store, "pr:10", "a/1.ts"), head(1));
+});
+
+void test("S16 a closing at another head voids a pending certification for good (B3b-02)", (t) => {
+  const store = openTemp(t);
+  const ok = lineageAccess(store, {});
+  const [workA, workB] = [
+    [...A, "c.ts"],
+    [...B, "c.ts"],
+  ];
+  const ka = keyAt(store, "pr:20", head(20), workA);
+  const kb = keyAt(store, "pr:30", head(30), workB);
+  assert.equal(keyAt(store, "pr:10", head(1), workA), ka);
+  cert(store, "pr:10", "c.ts", head(1));
+  assert.equal(keyAt(store, "pr:10", head(2), workB), kb);
+  const afterOtherHead = stored(store, "pr:10", "c.ts");
+  assert.equal(keyAt(store, "pr:10", head(1), workB), kb);
+  const child = begin(ok, "pr:11", workB);
+  assert.equal(keyOf(child), kb);
+  assert.deepEqual(
+    [afterOtherHead, carried(ok, "pr:11", child, ["c.ts", ...ALL]), stored(store, "pr:10", "c.ts")],
+    [`${head(1)}!`, [], `${head(1)}!`],
+  );
+});
+
+void test("S17 a found certification copied to another path stays pending (B3b-03)", (t) => {
+  const store = openTemp(t);
+  const ok = lineageAccess(store, {});
+  cert(store, "pr:10", "a/1.ts", head(1));
+  const key = keyAt(store, "pr:10", head(1));
+  const query = { repo: REPO, prRef: "pr:10", path: "a/1.ts", blobSha: BLOB, depsFingerprint: FP };
+  const found = findCertifiedBlob(store, query);
+  assert.ok(found);
+  recordCertifiedBlob(store, { ...found, path: "a/2.ts" });
+  assert.deepEqual(
+    [
+      found.verifiedHeadSha,
+      stored(store, "pr:10", "a/1.ts"),
+      stored(store, "pr:10", "a/2.ts"),
+      carried(ok, "pr:11", begin(ok, "pr:11"), ALL),
+    ],
+    [head(1), head(1) + key, `${head(1)}?`, ["a/1.ts"]],
+  );
+});
+
+void test("S18 the entry.ts writer takes only a full head OID (B3b-03)", (t) => {
+  const store = openTemp(t);
+  const key = keyAt(store, "pr:10", head(1));
+  const refused: unknown[] = [
+    head(1) + key,
+    `${head(1)}?`,
+    `${head(1)}!`,
+    head(1).slice(0, 7),
+    `${head(1)}0`,
+    "A".repeat(40),
+    7,
+    undefined,
+  ];
+  for (const verifiedHeadSha of refused)
+    assert.throws(() => cert(store, "pr:10", "a/1.ts", verifiedHeadSha as string), RangeError);
+  assert.equal(stored(store, "pr:10", "a/1.ts"), undefined);
+  // The reader strips exactly one state suffix from a full OID; anything else is returned as is.
+  const long = "f".repeat(64);
+  const states: [string, string][] = [
+    [`${head(1)}?`, head(1)],
+    [`${head(1)}!`, head(1)],
+    [head(1) + key, head(1)],
+    [`${long}?`, long],
+    [head(1), head(1)],
+    [head(1) + key + key, head(1) + key + key],
+    [`x${head(1)}?`, `x${head(1)}?`],
+    [`${head(1)}0?`, `${head(1)}0?`],
+    [`${head(1)}?!`, `${head(1)}?!`],
+  ];
+  const query = { repo: REPO, prRef: "pr:20", blobSha: BLOB, depsFingerprint: FP };
+  const found = states.map(([value], i) => {
+    craft(store, "pr:20", `s/${i}.ts`, value);
+    return findCertifiedBlob(store, { ...query, path: `s/${i}.ts` })?.verifiedHeadSha;
+  });
+  assert.deepEqual(
+    found,
+    states.map(([, clean]) => clean),
+  );
+});
+
+void test("S19 a PR without a row reuses only its pending certifications", (t) => {
+  const store = openTemp(t);
+  const ok = lineageAccess(store, {});
+  craft(store, "pr:10", "a/1.ts", head(1));
+  craft(store, "pr:10", "a/3.ts", `${head(1)}!`);
+  craft(store, "pr:10", "b/1.ts", `${head(1)}~${"0".repeat(32)}`);
+  craft(store, "pr:10", "c/1.ts", `${head(1).slice(0, 7)}?`);
+  cert(store, "pr:10", "a/2.ts", head(1));
+  const paths = ["a/1.ts", "a/2.ts", "a/3.ts", "b/1.ts", "c/1.ts"];
+  const result = collapseCertifiedBlobs(ok, {
+    repo: REPO,
+    prRef: "pr:10",
+    start: begin(ok, "pr:10"),
+    paths,
+    observed: paths.map((path) => ({ path, blobSha: BLOB, depsFingerprint: FP })),
+  });
+  assert.deepEqual(result.carried, [
+    { path: "a/2.ts", donorPrRef: "pr:10", verifiedHeadSha: head(1) },
+  ]);
+});
+
+void test("S20 a voided certification stays void when its PR returns to that head", (t) => {
+  const store = openTemp(t);
+  const ok = lineageAccess(store, {});
+  close(store, "pr:10", head(5));
+  cert(store, "pr:10", "a/1.ts", head(1));
+  close(store, "pr:10", head(2));
+  const afterOtherHead = stored(store, "pr:10", "a/1.ts");
+  close(store, "pr:10", head(1));
+  assert.deepEqual(
+    [
+      afterOtherHead,
+      stored(store, "pr:10", "a/1.ts"),
+      carried(ok, "pr:11", begin(ok, "pr:11"), ALL),
+    ],
+    [`${head(1)}!`, `${head(1)}!`, []],
+  );
+  // Re-certifying replaces the void row; the next closing at that head seals it.
+  cert(store, "pr:10", "a/1.ts", head(3));
+  const key = keyAt(store, "pr:10", head(3));
+  assert.equal(stored(store, "pr:10", "a/1.ts"), head(3) + key);
+  assert.deepEqual(carried(ok, "pr:12", begin(ok, "pr:12"), ALL), ["a/1.ts"]);
+});
+
+void test("S21 a closing under a lineage without an allocated key voids its pending rows", (t) => {
+  const store = openTemp(t);
+  recordPrLineage(store, {
+    repo: REPO,
+    prRef: "pr:60",
+    lineageId: "lin-raw",
+    depth: 0,
+    closedHeadSha: head(60),
+    prodFiles: A,
+    prodLoc: 100,
+    linkedIssues: [],
+    nowMs: 100,
+  });
+  cert(store, "pr:10", "a/1.ts", head(1));
+  assert.equal(keyAt(store, "pr:10", head(1)), "lin-raw");
+  assert.equal(stored(store, "pr:10", "a/1.ts"), `${head(1)}!`);
 });
