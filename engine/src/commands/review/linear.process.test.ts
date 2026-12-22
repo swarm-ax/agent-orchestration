@@ -407,3 +407,19 @@ void test("a prefix or suffix longer than the string costs one unit", () => {
   ];
   assert.doesNotThrow(() => assertLinear([unfit]));
 });
+
+void test("a findLast is charged each callback it runs", () => {
+  // B4d: recordPatch finds the last uncapped round with findLast.
+  const searched: Shape = [
+    "a findLast down to every 16th item",
+    (m) => {
+      const list = items(m);
+      return () => {
+        linear(m);
+        for (let at = 0; at < m; at += 16) list.findLast((item) => item === at);
+      };
+    },
+    n,
+  ];
+  assert.throws(() => assertLinear([searched]), byCount);
+});
