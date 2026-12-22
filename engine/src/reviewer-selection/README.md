@@ -33,7 +33,22 @@ corpus and asserts equal results; a case Python rejects must raise `Defer`.
 or two pools whose IDs match case-insensitively, the two cases where Python's harness view changes
 or rejects the pools.
 
-Not in this slice: `usableModels`. It runs the whole ranking engine (`_candidate_offers`, quota,
+Building blocks of `usableModels` (ported first, called by the later slices):
+
+| Function                                                    | Python                                                          |
+| ----------------------------------------------------------- | --------------------------------------------------------------- |
+| `parseTime(value, now)`                                     | `parse_time` (epoch milliseconds; `now` carries the UTC offset) |
+| `scopeState(scope, now)`, `providerState(assets, pid, now)` | `_scope_state`, `group_state`, `provider_state`                 |
+| `modelLock(group, mid, model, now)`                         | `model_lock`                                                    |
+| `modelKeys`, `modelGroup`                                   | `_model_keys`, `model_group`                                    |
+| `modelPolicy`, `avoidMatch`                                 | `model_policy` (with `restrictive_policy`), `model_avoid_match` |
+| `effortsEntry(pool, mid, model, resolve)`                   | `model_efforts_entry`                                           |
+
+`parseTime` reads `YYYY-MM-DD`, `YYYY-MM-DD[T ]HH:MM[:SS[.fff]]` and `Z` or `±HH:MM` offsets; any other
+shape that holds a digit (basic format, longer fractions, out-of-range clock fields), and any value that is
+not text, raises `Defer`. `quota.process.test.ts` pins the exact list of shapes left to Python.
+
+Not in this slice: `usableModels` itself (effort choice, offer eligibility, emergency access). It runs the whole ranking engine (`_candidate_offers`, quota,
 service tiers, pacing), so it needs its own port.
 
 Accepted limits:

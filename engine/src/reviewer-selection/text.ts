@@ -50,7 +50,8 @@ export function modelSpellings(raw: string, separators = ":/"): string[] {
   return spellings;
 }
 
-function digits(text: string, from: number, count: number): boolean {
+/** `count` ASCII digits start at `from`. */
+export function digits(text: string, from: number, count: number): boolean {
   if (from < 0 || from + count > text.length) return false;
   for (let at = from; at < from + count; at++) {
     const char = text.charAt(at);

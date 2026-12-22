@@ -3,20 +3,23 @@
 // harness view, which only changes the answer for provider aliases and rejects duplicate pool IDs;
 // both leave the call to Python.
 import type { YamlMap } from "../core/yaml.ts";
+import { truthy } from "./catalog.ts";
 import type { Catalog, CatalogModel } from "./catalog.ts";
 import { resolver } from "./resolve.ts";
 import { Defer, casefold } from "./text.ts";
 
-function pools(assets: YamlMap): YamlMap[] {
+/** `(assets or {}).get("providers") or []`, iterated: only mappings can match a provider. */
+export function pools(assets: YamlMap): YamlMap[] {
   const list = assets.get("providers");
   const out: YamlMap[] = [];
-  if (!Array.isArray(list)) return out;
+  if (!truthy(list) || typeof list === "string" || list instanceof Map) return out;
+  if (!Array.isArray(list)) throw new Defer("reviewer selection: providers is not iterable");
   for (const item of list) if (item instanceof Map) out.push(item);
   return out;
 }
 
 /** The pool rows the harness view reads, refused where it would alias or reject them. */
-function checkPools(rows: readonly YamlMap[]): void {
+export function checkPools(rows: readonly YamlMap[]): void {
   const seen = new Set<string>();
   for (const row of rows) {
     const id = row.get("id");
@@ -30,7 +33,7 @@ function checkPools(rows: readonly YamlMap[]): void {
 }
 
 /** `_provider_config(assets, provider)`: the first pool whose ID matches case-insensitively. */
-function providerConfig(rows: readonly YamlMap[], provider: string): YamlMap | undefined {
+export function providerConfig(rows: readonly YamlMap[], provider: string): YamlMap | undefined {
   for (const row of rows) {
     const id = row.get("id");
     if (typeof id === "string" && casefold(id) === casefold(provider)) return row;
