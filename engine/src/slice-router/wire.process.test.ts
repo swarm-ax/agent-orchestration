@@ -81,8 +81,10 @@ function expectBridge(args: string[], env: Record<string, string>, assets?: stri
     assert.equal(actual.status, 0, actual.stderr);
     assert.equal(actual.stdout, "bridge-ran\n");
     const received = readFileSync(`${record}.args`, "utf8").split("\n").slice(0, -1);
+    assert.equal(received.length, args.length + 3, received.join(" "));
     assert.deepEqual(received.slice(0, 1), ["-I"]);
-    assert.deepEqual(received.slice(received.indexOf("--cli") + 1), args);
+    assert.equal(received[1]?.endsWith("bridge.py"), true, received.join(" "));
+    assert.deepEqual(received.slice(2), ["--cli", ...args]);
   } finally {
     dir.done();
   }

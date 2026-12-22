@@ -75,6 +75,7 @@ await test("the default engine, a python pin and bad settings never load a handl
         throw new Error("denied");
       },
     },
+    "assets nested too deeply to parse": { read: assets("[".repeat(6000)) },
     "assets that are not a mapping": { read: assets("- a\n- b\n") },
     "no home and no assets path": { env: { PATH: "" } },
   };

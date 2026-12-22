@@ -28,4 +28,5 @@ export {
   runGit,
 } from "./git-exec.ts";
 export type { Exec, ExecOutcome, ExecRequest, GitOptions, GitResult } from "./git-exec.ts";
-export { spawnExec, spawnOutcome } from "./git-node.ts";
+export { spawnOutcome } from "./git-outcome.ts";
+export { spawnTextExec } from "./git-text.ts";

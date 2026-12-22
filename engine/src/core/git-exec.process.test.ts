@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { gitEnv, runGit, spawnExec } from "./entry.ts";
+import { gitEnv, runGit } from "./entry.ts";
+import { spawnExec } from "./git-node.ts";
 
 const root = new URL("../../../", import.meta.url);
 const reference = String.raw`
