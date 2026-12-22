@@ -5,7 +5,8 @@
 // at install time, and `preferences.tick.timer_minutes` as cadence. Install refuses an engine
 // under the temp dir or in a linked Git worktree, whose paths go away
 // (`--allow-transient-path` overrides), and root, whose home is not the coordinator's
-// (`--allow-root` overrides).
+// (`--allow-root` overrides). Uninstall also exits 1 with one `error:` line per other scheduler
+// that still holds a marked timer, naming its `--scheduler` rerun.
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
@@ -15,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import { assetsPath, loadAssets, preference } from "../core/assets.ts";
 import { consultsLocal, tickSources } from "./sources.ts";
 import { readText } from "./state.ts";
-import { detectScheduler, planTimer, spawnRunner as run } from "./timer-install.ts";
+import { detectScheduler, otherTimers, planTimer, spawnRunner as run } from "./timer-install.ts";
 import { shellWord, timerMinutes, type Scheduler, type UnitTarget } from "./timer-units.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -166,5 +167,10 @@ export function runTimerCli(argv: readonly string[], env: Env): number {
       process.stderr.write(`next: ${command.map(shellWord).join(" ")}\n`);
     process.stderr.write(`action: rerun timer ${args.action} with --apply to write and activate\n`);
   }
-  return plan.status === "conflict" ? 1 : 0;
+  const left = args.action === "uninstall" ? otherTimers(scheduler, target, run) : [];
+  for (const other of left)
+    process.stderr.write(
+      `error: 1 problem(s); action: a ${other} timer remains; rerun timer uninstall --scheduler ${other} --apply\n`,
+    );
+  return plan.status === "conflict" || left.length > 0 ? 1 : 0;
 }

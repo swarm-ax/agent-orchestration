@@ -63,6 +63,17 @@ export function detectScheduler(platform: string, run: Runner): Scheduler {
   return run(["systemctl", "--user", "show-environment"]).status === 0 ? "systemd" : "cron";
 }
 
+/** The other schedulers still holding a marked timer, so an uninstall never passes over one. */
+export function otherTimers(scheduler: Scheduler, target: UnitTarget, run: Runner): Scheduler[] {
+  return (["systemd", "launchd", "cron"] as const).filter(
+    (other) =>
+      other !== scheduler &&
+      (other === "cron"
+        ? run(["crontab", "-l"]).stdout.includes(MARKER)
+        : unitFiles(other, target).some((file) => readText(file.path)?.includes(MARKER) === true)),
+  );
+}
+
 type Change = { path: string; before: string | null; after: string | null };
 
 function failure(command: readonly string[], result: RunResult): string {
