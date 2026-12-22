@@ -1,0 +1,176 @@
+// One fleet supervisor run over its plans dirs (#615 S3b; settings and kill switches in
+// supervise.ts). Per dir, in the configured order, a dir reached twice (a symlink alias) once:
+// take the operator turn `fleet-supervisor:<sha256(realpath)[:16]>` (turn.ts), then under S2a's
+// tick lock read the inputs through the plan index, evaluate once with Python's caps, deliver and
+// record as S2a does, advance the observer cursor (cursor.ts), and release the turn.
+// - A turn held elsewhere skips the dir with a note naming its holder; the turn's fingerprint is
+//   the index file's stamp, so only a rewrite by someone else shows as drift.
+// - Envelopes go only to a plan's Owner thread: a block without an owner is still claimed, as
+//   Python claims it, but wakes nobody.
+// - The clock moving back more than 5 minutes from the dir's last `observed_at` skips that dir,
+//   writing nothing, until the clock catches up (a deliberate difference from Python, #615).
+// - A missing plans dir is a note; a dir whose files fail adds its repair to `errors`, and the
+//   other dirs still run.
+import { createHash } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+
+import { advanceCursor, readCursor, writeCursor, type CursorRow } from "./cursor.ts";
+import type { SupervisionEnvelope } from "./envelope.ts";
+import { indexPlans } from "./plan-index.ts";
+import { evaluateDir, readInputs, record, type Ready, type TickOptions } from "./run.ts";
+import { underLock } from "./state.ts";
+import { parseInstant, shown, type Instant } from "./text.ts";
+import { TurnError, acquireTurn, releaseTurn } from "./turn.ts";
+
+const BACK_MICROS = 5 * 60 * 1_000_000;
+
+export interface FleetOptions extends TickOptions {
+  /** `supervise --rebuild-index`: parse every plan again. */
+  rebuildIndex?: boolean;
+}
+
+interface FleetStats {
+  dirs: number;
+  plans: number;
+  /** Plan files read and parsed this run; a warm index reads only changed files. */
+  read: number;
+  parsed: number;
+}
+
+export interface FleetRun {
+  status: "fleet";
+  envelopes: SupervisionEnvelope[];
+  notes: string[];
+  /** The repair of each dir that failed. */
+  errors: string[];
+  stats: FleetStats;
+}
+
+export interface Context {
+  options: FleetOptions;
+  ready: Ready & { now: Instant };
+  /** `<assets dir>/operator-turns`. */
+  turns: string;
+  ttl: number;
+  /** `supervisor:<pid>@<host hash>`. */
+  owner: string;
+  run: FleetRun;
+}
+
+export const sha256 = (text: string): string =>
+  createHash("sha256").update(text, "utf8").digest("hex");
+
+/** The index file's stamp: the turn's fingerprint, so a rewrite by anyone else shows as drift. */
+function stampOf(path: string): string | null {
+  const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return info === undefined ? null : `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
+}
+
+/** Read, evaluate, deliver, record and advance the cursor of one dir; the index stamp after. */
+function tickDir(dir: string, ctx: Context): string | null {
+  const { options, ready, run } = ctx;
+  const { settings, now } = ready;
+  const index = join(dir, ".supervision.index.json");
+  const read = readInputs(dir, options.snapshot, settings.maxChars, () => {
+    const found = indexPlans(dir, {
+      maxChars: settings.maxChars,
+      home: options.home,
+      rebuild: options.rebuildIndex === true,
+    });
+    run.stats.plans += found.plans.length;
+    run.stats.read += found.read;
+    run.stats.parsed += found.parsed;
+    return { plans: found.plans, notes: found.notes, unparsed: found.unparsed };
+  });
+  const after = stampOf(index);
+  if ("status" in read) {
+    run.errors.push(read.action);
+    return after;
+  }
+  const last = parseInstant(read.claims.observed);
+  if (last !== undefined && now.micros < last.micros - BACK_MICROS) {
+    const from = shown(read.claims.observed ?? "", 40);
+    run.notes.push(`clock moved back from ${from}; skipping until it catches up`);
+    return after;
+  }
+  const result = evaluateDir(read, settings, now);
+  if (result === undefined) return after;
+  run.notes.push(...read.snapshot.notes, ...read.notes);
+  const done = record(dir, read, result, settings, now, (envelope) => envelope.recipient !== null);
+  if ("status" in done) {
+    run.errors.push(done.action);
+    return after;
+  }
+  run.envelopes.push(...done.sent);
+  const rows: CursorRow[] = [];
+  for (const alert of result.evaluation.alerts) {
+    const { plan, item, thread, classification } = alert;
+    rows.push({ plan, item, thread, classification });
+  }
+  for (const plan of read.unparsed)
+    rows.push({ plan, item: null, thread: null, classification: "unparsed" });
+  const stored = readCursor(dir);
+  if (stored.note !== undefined) run.notes.push(stored.note);
+  const next = advanceCursor(stored.cursor, rows, now.iso);
+  if (next.changed || stored.note !== undefined) writeCursor(dir, next.cursor);
+  return after;
+}
+
+function superviseDir(dir: string, real: string, ctx: Context): void {
+  const { run, ready } = ctx;
+  const resource = `fleet-supervisor:${sha256(real).slice(0, 16)}`;
+  const before = stampOf(join(dir, ".supervision.index.json"));
+  const nowMs = Math.floor(ready.now.micros / 1000);
+  const request = { dir: ctx.turns, resource, owner: ctx.owner, operation: "tick" };
+  const got = acquireTurn({ ...request, ttlSeconds: ctx.ttl, fingerprint: before, nowMs });
+  if ("refused" in got) {
+    run.notes.push(`skipped; supervisor turn for ${dir} ${got.refused}`);
+    return;
+  }
+  let outcome: "ok" | "failed" | "aborted" = "failed";
+  let expected = before;
+  const failures = run.errors.length;
+  try {
+    const ran = underLock(dir, () => tickDir(dir, ctx));
+    if (ran === "busy" || ran === "missing") outcome = "aborted";
+    else if (ran === "unwritable") run.errors.push(`make ${dir} a writable directory`);
+    else [outcome, expected] = [run.errors.length > failures ? "failed" : "ok", ran];
+  } finally {
+    const now = stampOf(join(dir, ".supervision.index.json"));
+    const note = releaseTurn(got.turn, outcome, now === expected ? before : now, nowMs);
+    if (note !== undefined) run.notes.push(note);
+  }
+}
+
+const errno = (error: unknown): unknown => (error as NodeJS.ErrnoException).code;
+
+/** Supervise each dir once; an operational failure of one dir is its repair in `errors`. */
+export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
+  const seen = new Set<string>();
+  for (const dir of dirs) {
+    let real: string;
+    try {
+      real = realpathSync(dir);
+    } catch (error) {
+      if (errno(error) !== "ENOENT") throw error;
+      const repair = "create it or remove it from preferences.fleet.supervisor_plans_dirs";
+      ctx.run.notes.push(`plans dir ${dir} does not exist; ${repair}`);
+      continue;
+    }
+    if (seen.has(real)) continue;
+    seen.add(real);
+    ctx.run.stats.dirs += 1;
+    try {
+      superviseDir(dir, real, ctx);
+    } catch (error) {
+      if (error instanceof TurnError) ctx.run.errors.push(error.message);
+      else if (typeof errno(error) === "string")
+        ctx.run.errors.push(
+          `restore access to ${dir} and its supervisor files (${String(errno(error))})`,
+        );
+      else throw error;
+    }
+  }
+  return ctx.run;
+}

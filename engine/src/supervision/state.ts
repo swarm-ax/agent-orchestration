@@ -88,6 +88,8 @@ export interface Claims {
   fallback: boolean;
   /** Envelope JSON lines the previous tick recorded for delivery. */
   pending: string[];
+  /** The previous tick's `observed_at`, when it recorded one. */
+  observed: string | undefined;
 }
 
 /** Python's claims and this runner's, the later day per key; unreadable Python state is none. */
@@ -106,7 +108,8 @@ export function readClaims(plansDir: string): Claims {
   }
   const lines: unknown[] = Array.isArray(local.pending) ? local.pending : [];
   const pending = lines.filter((line): line is string => typeof line === "string");
-  return { days: merged, fallback: local.fallback === "llm", pending };
+  const observed = typeof local.observed_at === "string" ? local.observed_at : undefined;
+  return { days: merged, fallback: local.fallback === "llm", pending, observed };
 }
 
 function openOutbox(path: string): number {
