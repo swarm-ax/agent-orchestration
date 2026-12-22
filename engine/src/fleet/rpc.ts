@@ -2,14 +2,14 @@ import { record } from "../contracts.ts";
 import type { DaemonRuntimeServices } from "../daemon-runtime-services.ts";
 import { optional, positiveInt, route, text, type Validator } from "../rpc-shape.ts";
 import { isRepoIdentifier } from "../singleflight/forge-graphql.ts";
-import { repoKey } from "./capacity.ts";
 import { reconcileFleet, type ReconcileWanted } from "./reconcile.ts";
 
 // GitHub's owner/name is at most ~140 characters: a bounded identifier bounds the retained state
 // (4096 claims, waiters and limits) and every reply (A2 r2 F2).
 const ident: Validator<string> = (value): value is string => text(value) && value.length <= 200;
+// A claimed repo follows the observer's owner/name rule (#1494 R1-5), at most 140 ASCII characters.
 const repoName: Validator<string> = (value): value is string =>
-  ident(value) && repoKey(value).length <= 200;
+  text(value) && isRepoIdentifier(value);
 const refNumber: Validator<number> = (value): value is number =>
   positiveInt(value) && value < 2 ** 31;
 // {owner/name: [numbers]}: at most 256 repos and 4096 refs, so one call stays bounded.

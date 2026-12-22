@@ -208,6 +208,9 @@ void test("over-long agent, repo and claim ids are rejected before they are kept
     { agent: "a", repo: `o/${big}` },
     { agent: "a".repeat(201), repo: "o/r" },
     { agent: "a", repo: `o/${"İ".repeat(100)}` }, // 102 characters, 202 once lower-cased
+    ...["org/", "/repo", "a/b/c", "org/re po", "-org/r", "org/..", `o/${"r".repeat(101)}`].map(
+      (repo) => ({ agent: "a", repo }), // the observer's owner/name rule (#1494 R1-5)
+    ),
   ])
     assert.partialDeepStrictEqual(
       (await call(instance, "daemon.fleet.capacity.claim", params))?.error,
@@ -221,7 +224,7 @@ void test("over-long agent, repo and claim ids are rejected before they are kept
   const edge = (
     await call(instance, "daemon.fleet.capacity.claim", {
       agent: "a".repeat(200),
-      repo: `o/${"r".repeat(198)}`,
+      repo: `${"o".repeat(39)}/${"r".repeat(100)}`,
     })
   )?.result;
   assert.partialDeepStrictEqual(edge, { granted: true });

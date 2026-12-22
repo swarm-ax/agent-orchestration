@@ -17,7 +17,7 @@ export type ClaimDecision = {
 
 const maxEntries = 4096;
 /** GitHub owner/name is case-insensitive: every ledger path keys on this one spelling (A2 r3). */
-export const repoKey = (repo: string): string => repo.toLowerCase();
+const repoKey = (repo: string): string => repo.toLowerCase();
 const total = (counts: Iterable<number>): number => [...counts].reduce((a, b) => a + b, 0);
 
 /**
