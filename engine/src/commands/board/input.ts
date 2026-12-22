@@ -19,13 +19,18 @@ export function snapshotInput(file: string): Input {
   if (!Array.isArray(rows))
     return { fault: "repair invalid conversation snapshot; provide a threads array" };
   const listing = isMap(data) ? own(data, "listing") : undefined;
-  const text = (key: string) => {
+  const text = (key: string): string | undefined => {
     const value = isMap(listing) ? own(listing, key) : undefined;
     if (value !== undefined && value !== null && typeof value !== "string")
       deferNow("listing field needs Python");
-    return typeof value === "string" ? { [key]: value } : {};
+    return typeof value === "string" ? value : undefined;
   };
-  return { rows: () => rows as unknown[], listing: { ...text("harness"), ...text("coverage") } };
+  const harness = text("harness");
+  const covers = text("coverage");
+  const fields: { harness?: string; coverage?: string } = {};
+  if (harness !== undefined) fields.harness = harness;
+  if (covers !== undefined) fields.coverage = covers;
+  return { rows: () => rows as unknown[], listing: fields };
 }
 
 export function listingInput(files: readonly string[]): Input {
