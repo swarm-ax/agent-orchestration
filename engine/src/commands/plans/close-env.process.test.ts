@@ -193,7 +193,11 @@ await test(
     const decoy = join(box.dir, "decoy");
     mkdirSync(decoy);
     const ran = join(box.dir, "ran");
-    writeFileSync(join(decoy, "python3"), `#!/bin/sh\ntouch ${ran}\nexit 1\n`, { mode: 0o755 });
+    writeFileSync(
+      join(decoy, "python3"),
+      `#!/bin/sh\n: > '${ran.replaceAll("'", "'\\''")}'\nexit 1\n`,
+      { mode: 0o755 },
+    );
     const own = process.env.PATH;
     process.env.PATH = decoy;
     try {
