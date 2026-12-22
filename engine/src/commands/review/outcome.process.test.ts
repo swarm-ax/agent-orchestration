@@ -26,6 +26,7 @@ import {
 } from "./entry.ts";
 import type { ReviewOptions, Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
+import { assertLinear, counted } from "./turn-harness.process.test.ts";
 
 const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
 const reference = String.raw`
@@ -183,7 +184,24 @@ const runId = fc.oneof(
     .tuple(fc.string({ unit: runChar, maxLength: 6 }), fc.constantFrom(...separators))
     .map(([text, separator]) => text + separator + text),
 );
-const classKey = fc.constantFrom(...REVIEW_FINDING_CLASSES, "bogus", "", "\u{1f600}", "\uffff");
+// Keys an object inherits, or orders apart, in JavaScript; Python reads each as an ordinary key.
+const ODD_KEYS = [
+  "__proto__",
+  "constructor",
+  "toString",
+  "hasOwnProperty",
+  "valueOf",
+  "0",
+  "length",
+];
+const classKey = fc.constantFrom(
+  ...REVIEW_FINDING_CLASSES,
+  ...ODD_KEYS,
+  "bogus",
+  "",
+  "\u{1f600}",
+  "\uffff",
+);
 const count = fc.constantFrom(1, 1, 2, 0, -1, 2 ** 31 - 1, 2 ** 31, true, 1.5, "1", null);
 const classes = fc.oneof(
   fc.dictionary(fc.constantFrom(...REVIEW_FINDING_CLASSES), fc.integer({ min: 1, max: 3 }), {
@@ -239,7 +257,13 @@ const rowArb = classes.chain((counts) => {
         fc.array(
           fc.record({
             finding_id: fc.constantFrom("F0", "F1", "F9"),
-            adjudicated_class: fc.constantFrom("accepted-risk", "follow-up", "security", ""),
+            adjudicated_class: fc.constantFrom(
+              "accepted-risk",
+              "follow-up",
+              "security",
+              "",
+              ...ODD_KEYS,
+            ),
           }),
           { maxLength: 2 },
         ),
@@ -351,6 +375,13 @@ function boundaries(): Op[] {
   for (const other of [true, false, 1.5, "1", null])
     for (const extra of [{ delta_from: sha("e") }, { items: contrived }])
       ops.push(["projected", { finding_classes: { other, "follow-up": true }, ...extra }, {}]);
+  // An adjudicated class JavaScript keeps apart from the rest: a new numeric-like or inherited key.
+  for (const key of ODD_KEYS) {
+    const items = [{ finding_id: "F0", original_class: "security" }];
+    const adjudicated = [{ finding_id: "F0", adjudicated_class: key }];
+    const row = { finding_classes: { security: 2 }, items, _adjudications: adjudicated };
+    ops.push(["projected", row, {}]);
+  }
   return ops;
 }
 
@@ -415,7 +446,7 @@ void test("round rules match the Python oracle on a fresh corpus", () => {
     assert.ok(oracle.includes(text), text);
 });
 
-void test("the round rules take linear time in rows, items and --resolves values", () => {
+void test("the round rules take linear work in rows, items and --resolves values", () => {
   const options: ReviewOptions = {
     max_rounds: 3,
     stop_on_regression: true,
@@ -423,39 +454,65 @@ void test("the round rules take linear time in rows, items and --resolves values
     after_cap_blocking: ["security"],
     round_counting: "patch",
   };
-  const many = 200_000;
-  const rows: Row[] = Array.from({ length: many }, (_, index) => ({
-    run_id: `t${index}`,
-    result: "findings",
-    finding_classes: { "follow-up": 1 },
-    base: sha("a"),
-    head: sha("b"),
-    dirty: false,
-    patch_id: `p${index % 7}`,
-  }));
-  const runs = Array.from({ length: 20_000 }, (_, index) => `t${index}`);
-  const items = Array.from({ length: many }, (_, index) => ({
-    finding_id: `F${index}`,
-    original_class: "other",
-    original_reach: "contrived",
-  }));
-  const source = { ...rows[0], run_id: "s1", result: "clean", finding_classes: {} };
-  const shapes: [string, () => unknown][] = [
-    ["numbered rounds over 200k rows", () => numberedRounds(rows, options)],
-    ["a 32 MiB run ID", () => runKey("%".repeat(32 * 2 ** 20))],
+  const rows = (n: number): Row[] =>
+    Array.from({ length: n }, (_, index) => ({
+      run_id: `t${index}`,
+      result: "findings",
+      finding_classes: { "follow-up": 1 },
+      base: sha("a"),
+      head: sha("b"),
+      dirty: false,
+      patch_id: `p${index % 7}`,
+    }));
+  const items = (n: number) =>
+    Array.from({ length: n }, (_, index) => ({
+      finding_id: `F${index}`,
+      original_class: "other",
+      original_reach: "contrived",
+    }));
+  assertLinear([
     [
-      "200k contrived items",
-      () => projectedCounts({ finding_classes: { other: many }, items }, {}),
+      "numbered rounds over n rows",
+      (n) => {
+        const many = counted(rows(n));
+        return () => numberedRounds(many, options);
+      },
+      100_000,
     ],
     [
-      "20k --resolves values over 200k rows",
-      () => checkResolutions(source, many + 1, options, runs, rows, retry),
+      "a run ID of n characters",
+      (n) => {
+        const run = "%".repeat(n);
+        assert.equal(runKey(run), undefined, `a run ID of ${n} characters`);
+        return () => runKey(run);
+      },
+      32 * 2 ** 20,
+      // Constant: a run ID over 200 characters is rejected before any scan.
+      0,
     ],
-  ];
-  for (const [name, run] of shapes) {
-    const started = performance.now();
-    run();
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1000, `${name}: ${Math.round(elapsed)} ms`);
-  }
+    [
+      "n contrived items",
+      (n) => {
+        const many = counted(items(n));
+        return () => projectedCounts({ finding_classes: { other: n }, items: many }, {});
+      },
+      100_000,
+    ],
+    [
+      "n/10 --resolves values over n rows",
+      (n) => {
+        const many = counted(rows(n));
+        const runs = counted(Array.from({ length: n / 10 }, (_, index) => `t${index}`));
+        const source = { ...many[0], run_id: "s1", result: "clean", finding_classes: {} };
+        const check = checkResolutions(source, n + 1, options, runs, many, retry);
+        const found = check.kind === "resolutions" ? check.resolutions : [];
+        assert.deepEqual(
+          found.map(([, prior]) => prior.run_id),
+          Array.from({ length: n / 10 }, (_, index) => `t${index}`),
+        );
+        return () => checkResolutions(source, n + 1, options, runs, many, retry);
+      },
+      25_000,
+    ],
+  ]);
 });

@@ -49,9 +49,14 @@ function unescaped(text: string): string {
  */
 export function runKey(value: unknown): string | undefined {
   if (typeof value !== "string" || value === "" || value.length > 200) return undefined;
+  return PLAIN.test(decodedRun(value)) ? value : undefined;
+}
+
+/** `_runs._decoded`: up to four percent-decoding passes, stopping once no `%` is left. */
+export function decodedRun(value: string): string {
   let text = value;
   for (let round = 0; round < 4 && text.includes("%"); round++) text = unescaped(text);
-  return PLAIN.test(text) ? value : undefined;
+  return text;
 }
 
 export function sameRun(left: unknown, right: unknown): boolean {
@@ -145,10 +150,10 @@ export function resolutionIssue(
   return undefined;
 }
 
-/** `str(value)` for a JSON scalar run ID; a container would need Python's repr, so it defers. */
-function shown(value: unknown): string {
+/** `str(value)` for a JSON scalar (absent is None); a container would need Python's repr, so it defers. */
+export function shown(value: unknown): string {
   if (typeof value === "string" || Number.isSafeInteger(value)) return String(value);
-  if (value === null) return "None";
+  if (value === null || value === undefined) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
   throw new Defer("Python repr");
 }

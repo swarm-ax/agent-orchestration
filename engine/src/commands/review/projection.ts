@@ -37,6 +37,11 @@ function numberAt(counts: Record<string, unknown>, kind: string, fallback?: numb
   return value;
 }
 
+const FIELD = { writable: true, enumerable: true, configurable: true };
+/** `result[key] = value` as Python sets a dict key: an own key, even `__proto__`. */
+export const put = (result: Record<string, unknown>, key: string, value: unknown): object =>
+  Object.defineProperty(result, key, { ...FIELD, value });
+
 /** Moves one count per adjudicated item, and per contrived `other` item to accepted-risk. */
 function moveItems(result: Record<string, unknown>, row: Row): void {
   const adjudications = (row._adjudications ?? []) as readonly Adjudication[];
@@ -47,9 +52,9 @@ function moveItems(result: Record<string, unknown>, row: Row): void {
     if (target === "" && kind === "other" && item.original_reach === "contrived")
       target = "accepted-risk";
     if (target === "") continue;
-    result[kind] = numberAt(result, kind) - 1;
+    put(result, kind, numberAt(result, kind) - 1);
     if (result[kind] === 0) delete result[kind];
-    result[target] = numberAt(result, target, 0) + 1;
+    put(result, target, numberAt(result, target, 0) + 1);
   }
 }
 
