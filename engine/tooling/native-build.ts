@@ -160,6 +160,41 @@ function compile(command: "coverage" | "build", args: string[], env: NodeJS.Proc
   console.log(`scriptc ${command}: 0 error diagnostics`);
 }
 
+const versionNumber = "(?:0|[1-9][0-9]{0,8})";
+const versionPrerelease = "(?:-[0-9A-Za-z]{1,16}(?:\\.[0-9A-Za-z]{1,16}){0,2})?";
+const versionPattern = new RegExp(
+  `^${versionNumber}\\.${versionNumber}\\.${versionNumber}${versionPrerelease}$`,
+  "u",
+);
+const gitTreePattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+function stampDefines(fallbackTree: string): string[] {
+  const rawVersion = process.env.AO_BUILD_ENGINE_VERSION;
+  const skillPath = new URL("../../skills/agent-orchestration/SKILL.md", import.meta.url);
+  const frontMatter =
+    /^---\r?\n([\s\S]*?)\r?\n---/u.exec(readFileSync(skillPath, "utf8"))?.[1] ?? "";
+  const engineVersion =
+    rawVersion ?? /^\s*version:\s*["']?([^"'\r\n]+?)["']?\s*$/mu.exec(frontMatter)?.[1] ?? "";
+  if (!versionPattern.test(engineVersion)) {
+    throw new Error(`Invalid AO_BUILD_ENGINE_VERSION: ${JSON.stringify(engineVersion)}`);
+  }
+  const rawTree = process.env.AO_BUILD_SOURCE_TREE;
+  let sourceTree: string;
+  if (rawTree !== undefined) {
+    sourceTree = rawTree;
+  } else {
+    const git = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" });
+    sourceTree = git.status === 0 ? git.stdout.trim() : fallbackTree;
+  }
+  if (!gitTreePattern.test(sourceTree)) {
+    throw new Error(`Invalid AO_BUILD_SOURCE_TREE: ${JSON.stringify(sourceTree)}`);
+  }
+  return [
+    `--define=process.env.AO_BUILD_ENGINE_VERSION=${JSON.stringify(engineVersion)}`,
+    `--define=process.env.AO_BUILD_SOURCE_TREE=${JSON.stringify(sourceTree)}`,
+  ];
+}
+
 function buildOptions(args: string[], host: Target) {
   const [requested, output, flag, receipt, extra] = args;
   if (
@@ -233,7 +268,7 @@ function main(): void {
         Object.assign(env, { SCRIPTC_TARGET: targets[target], SCRIPTC_RUNTIME_PACK: pack });
       }
       const binary = join(state, "orch");
-      compile("build", ["--strip", "--no-keep-llvm", "-o", binary], env);
+      compile("build", [...stampDefines(before), "--strip", "--no-keep-llvm", "-o", binary], env);
       verifyHeader(binary, target);
       if (inputDigest() !== before)
         throw new Error("Native build inputs changed; rerun the build.");

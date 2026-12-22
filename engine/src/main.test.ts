@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import process from "node:process";
+import test from "node:test";
+
+import { pythonRegex } from "./parity/regex.ts";
+
+const mainUrl = new URL("./main.ts", import.meta.url).href;
+const sampleTree = "a".repeat(40);
+const versionPattern = pythonRegex(
+  "\\A(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})(?:-[0-9A-Za-z]{1,16}(?:\\.[0-9A-Za-z]{1,16}){0,2})?\\Z",
+);
+const gitTreePattern = pythonRegex("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
+
+function runMain(args: string[], env: NodeJS.ProcessEnv, platform?: NodeJS.Platform) {
+  const override =
+    platform === undefined
+      ? ""
+      : `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} });`;
+  const source = `
+    ${override}
+    process.argv = [process.argv[0], "main.ts", ...${JSON.stringify(args)}];
+    const { main } = await import(${JSON.stringify(mainUrl)});
+    process.exitCode = await main();
+  `;
+  return spawnSync(process.execPath, ["--input-type=module", "--eval", source], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", ...env },
+  });
+}
+
+await test("--self-check emits schema 1 JSON when version and source tree are stamped", () => {
+  const result = runMain(["--self-check"], {
+    AO_BUILD_ENGINE_VERSION: "0.126.0",
+    AO_BUILD_SOURCE_TREE: sampleTree,
+  });
+  assert.equal(result.status, 0);
+  assert.equal(result.stderr, "");
+  assert.equal(result.stdout.trimEnd().includes("\n"), false);
+  const parsed = JSON.parse(result.stdout) as Record<string, unknown>;
+  assert.deepEqual(parsed, {
+    schema: 1,
+    engine_version: "0.126.0",
+    source_tree: sampleTree,
+    platform: process.platform,
+    arch: process.arch,
+  });
+  assert.match(String(parsed.engine_version), versionPattern);
+  assert.match(String(parsed.source_tree), gitTreePattern);
+});
+
+await test("--self-check fails closed when build defines are missing or empty", () => {
+  for (const env of [
+    {},
+    { AO_BUILD_ENGINE_VERSION: "0.126.0" },
+    { AO_BUILD_SOURCE_TREE: sampleTree },
+    { AO_BUILD_ENGINE_VERSION: "", AO_BUILD_SOURCE_TREE: sampleTree },
+    { AO_BUILD_ENGINE_VERSION: "0.126.0", AO_BUILD_SOURCE_TREE: "" },
+  ] as NodeJS.ProcessEnv[]) {
+    const result = runMain(["--self-check"], env);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.includes("self-check unavailable"), result.stderr);
+  }
+});
+
+await test("win32 check runs before --self-check", () => {
+  const result = runMain(
+    ["--self-check"],
+    { AO_BUILD_ENGINE_VERSION: "0.126.0", AO_BUILD_SOURCE_TREE: sampleTree },
+    "win32",
+  );
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes("Windows is not supported"), result.stderr);
+});
