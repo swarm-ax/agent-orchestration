@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -307,4 +307,27 @@ process.exit(0);
   const [code] = (await once(child, "exit")) as [number | null];
   assert.equal(code, 0);
   assert.ok(Date.now() - started < 3000, "the adapter waited for the helper's stdout");
+});
+
+await test("a missing ps does not stop the sandbox from being removed", async () => {
+  const ready = join(scratch, "no-ps.ready");
+  const script = join(scratch, "no-ps.mjs");
+  writeFileSync(
+    script,
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ready)}, process.cwd());\n`,
+  );
+  process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
+  const empty = join(scratch, "empty-path");
+  mkdirSync(empty, { recursive: true });
+  const child = spawn(process.execPath, [adapter], {
+    stdio: ["pipe", "ignore", "pipe"],
+    detached: true,
+    env: { ...process.env, PATH: empty },
+  });
+  child.stdin.end(JSON.stringify({ scenario: "board-json", mode: "cli", prompt: "p", trial: 1 }));
+  let err = "";
+  child.stderr.on("data", (chunk: Buffer) => (err += String(chunk)));
+  const [code] = (await once(child, "exit")) as [number | null];
+  assert.equal(code, 0, err);
+  assert.equal(existsSync(readFileSync(ready, "utf8")), false);
 });

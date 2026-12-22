@@ -87,7 +87,8 @@ export function readCalls(log: string): Call[] {
 let ownsGroup = false;
 function killDescendants(): void {
   if (!ownsGroup) return;
-  const rows = spawnSync("ps", ["-A", "-o", "pid=,pgid="], { encoding: "utf8" }).stdout.split("\n");
+  const listing = spawnSync("ps", ["-A", "-o", "pid=,pgid="], { encoding: "utf8" });
+  const rows = (listing.error === undefined ? listing.stdout : "").split("\n");
   for (const row of rows) {
     const [pid = 0, group = 0] = row.trim().split(" ").filter(Boolean).map(Number);
     if (group === process.pid && pid !== process.pid && pid > 0) {
