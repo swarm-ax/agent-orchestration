@@ -1,6 +1,7 @@
 import { record } from "../contracts.ts";
 import type { DaemonRuntimeServices } from "../daemon-runtime-services.ts";
-import { optional, positiveInt, route, text, type Validator } from "../rpc-shape.ts";
+import { optional, positiveInt, route, type Validator } from "../rpc-shape.ts";
+import { isRepoIdentifier } from "../singleflight/forge-graphql.ts";
 import { reconcileFleet, type ReconcileWanted } from "./reconcile.ts";
 
 const refNumber: Validator<number> = (value): value is number =>
@@ -11,7 +12,7 @@ const wanted: Validator<ReconcileWanted> = (value): value is ReconcileWanted => 
   const entries = Object.entries(value);
   let refs = 0;
   for (const [repo, numbers] of entries) {
-    if (!text(repo) || repo.split("/").length !== 2) return false;
+    if (!isRepoIdentifier(repo)) return false; // the observer's rule (review R1-5)
     if (!Array.isArray(numbers) || numbers.length === 0 || !numbers.every(refNumber)) return false;
     refs += numbers.length;
   }

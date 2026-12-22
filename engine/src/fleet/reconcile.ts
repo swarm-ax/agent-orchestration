@@ -1,5 +1,6 @@
 import type {
   BatchObserver,
+  ObservedItem,
   ObservedState,
   ObserveTarget,
   ObserverTelemetry,
@@ -34,6 +35,12 @@ export type ReconcileDeps = {
   readonly nowMs?: () => number;
 };
 
+const entry = ({ state, fetchedAtMs, stale }: ObservedItem): ReconcileEntry => ({
+  state,
+  ts: new Date(fetchedAtMs).toISOString(),
+  stale,
+});
+
 // Board only: one batched read per repo, aged cache on BUSY; failed or late refs are missing.
 export async function reconcileFleet(
   deps: ReconcileDeps,
@@ -44,7 +51,7 @@ export async function reconcileFleet(
   if (deps.token === undefined) return { fallback: true, reason: "no-forge-token" };
   const nowMs = deps.nowMs ?? Date.now;
   const startedMs = nowMs();
-  const answered = new Map<string, Record<string, ReconcileEntry>>();
+  const answered = new Map<string, Set<number>>(); // the refs each repo answered
   const queue = Object.entries(wanted);
   let done = false;
   const stop = new AbortController();
@@ -54,12 +61,7 @@ export async function reconcileFleet(
         numbers.map((number): ObserveTarget => ({ repo, number })),
         { mode: "board", deadline: stop.signal },
       );
-      const entries: Record<string, ReconcileEntry> = {};
-      for (const item of items) {
-        const ts = new Date(item.fetchedAtMs).toISOString();
-        entries[String(item.number)] = { state: item.state, ts, stale: item.stale };
-      }
-      answered.set(repo, entries);
+      answered.set(repo, new Set(items.map((item) => item.number)));
     } catch {
       // each repo fails alone: its refs are reported missing
     }
@@ -83,10 +85,17 @@ export async function reconcileFleet(
   const states: Record<string, Record<string, ReconcileEntry>> = {};
   const missing: Record<string, number[]> = {};
   for (const [repo, numbers] of Object.entries(wanted)) {
-    const entries = answered.get(repo) ?? {};
-    if (Object.keys(entries).length > 0) states[repo] = { ...entries };
-    const absent = [...new Set(numbers)].filter((n) => !Object.hasOwn(entries, String(n)));
-    if (absent.length > 0) missing[repo] = absent.sort((a, b) => a - b);
+    const entries: Record<string, ReconcileEntry> = {};
+    const absent: number[] = [];
+    for (const number of [...new Set(numbers)].sort((a, b) => a - b)) {
+      // An answered ref by its age now, the newest observation first (R6 across repos, R1-1).
+      const known = answered.get(repo)?.has(number) === true;
+      const item = known ? deps.observer.known(repo, number) : undefined;
+      if (item === undefined) absent.push(number);
+      else entries[String(number)] = entry(item);
+    }
+    if (absent.length > 0) missing[repo] = absent;
+    if (Object.keys(entries).length > 0) states[repo] = entries;
   }
   const { cursor } = deps.observer.getCursor();
   const telemetry = deps.observer.telemetry();
