@@ -1,0 +1,134 @@
+name: Engine release
+on:
+  push:
+    tags: ["engine-v*"]
+  # A manual run is always a dry run: it builds, checks and installs the release, and publishes nothing.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Engine version to stamp in the dry run (default is the version of SKILL.md)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # One job, because binaries never go through Actions artifacts (#618). Only the last two steps use
+  # the write permissions, and only for a tag. It restores no cache: what it attests is built here.
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the engine version
+        shell: bash
+        run: |
+          skill=$(sed -n 's/^  version: *"\([0-9.]*\)"$/\1/p' skills/agent-orchestration/SKILL.md)
+          version=${INPUT_VERSION:-$skill}
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+              echo "::error::$GITHUB_REF_NAME is not on main; tag a commit of main"; exit 1; }
+            [ "$GITHUB_REF_NAME" = "engine-v$skill" ] || {
+              echo "::error::SKILL.md has version $skill; push the tag engine-v$skill"; exit 1; }
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || {
+            echo "::error::The engine version is not <major>.<minor>.<patch>[-<prerelease>]"; exit 1; }
+          {
+            echo "AO_BUILD_ENGINE_VERSION=$version"
+            echo "SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
+            echo "ASSETS=$RUNNER_TEMP/release/engine-v$version"
+          } >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: bash scripts/worktree-setup.sh
+      - name: Install the cross-build tools
+        run: |
+          venv="$RUNNER_TEMP/native-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install ziglang==0.16.0
+          zig_path=$(cd "$venv" && find lib -path '*/ziglang/zig' -type f)
+          ln -sfn "../$zig_path" "$venv/bin/zig"
+          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+          pnpm -C engine setup:cross
+      # The Zig linker signs darwin-arm64 ad hoc, which is what Apple silicon needs to run it.
+      - name: Build the five POSIX targets
+        shell: bash
+        working-directory: engine
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
+          mkdir -p "$ASSETS"
+          coverage="$RUNNER_TEMP/native-coverage.digest"
+          node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
+            --coverage-out "$coverage"
+          for target in linux-x64-musl linux-arm64-gnu linux-arm64-musl darwin-arm64; do
+            node tooling/native-build.ts "$target" "$ASSETS/agent-orchestration-$target" \
+              --skip-coverage "$coverage"
+          done
+      - name: Check the stamp of the host binary
+        shell: bash
+        run: |
+          orch="$ASSETS/agent-orchestration-linux-x64-gnu"
+          clean=$(env -i "$orch" --self-check)
+          spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$orch" --self-check)
+          [ "$clean" = "$spoofed" ] || { echo "::error::The environment changes --self-check"; exit 1; }
+          jq -e --arg version "$AO_BUILD_ENGINE_VERSION" --arg tree "$SOURCE_TREE" \
+            '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$clean"
+      - name: Write manifest.json and engine.txt
+        shell: bash
+        run: |
+          binaries=()
+          for path in "$ASSETS"/agent-orchestration-*; do
+            binaries+=("${path##*/agent-orchestration-}=$path")
+          done
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/engine-v$AO_BUILD_ENGINE_VERSION"
+          node engine/tooling/release-manifest.ts "$AO_BUILD_ENGINE_VERSION" "$SOURCE_TREE" "$url" \
+            "$ASSETS" "${binaries[@]}"
+          cat "$ASSETS/manifest.json" "$ASSETS/engine.txt"
+      - name: Install the release from a local mirror
+        shell: bash
+        run: |
+          python3 -m http.server 8618 --bind 127.0.0.1 --directory "$RUNNER_TEMP/release" &
+          trap 'kill %1' EXIT
+          curl -fsS --retry 10 --retry-connrefused -o /dev/null http://127.0.0.1:8618/
+          export AO_BIN_CACHE_DIR="$RUNNER_TEMP/engine-cache" AO_NATIVE=require
+          AO_RELEASE_BASE_URL=http://127.0.0.1:8618 bin/orch install --manifest "$ASSETS/manifest.json"
+          bin/orch --self-check
+      - name: Attest the build provenance
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ env.ASSETS }}/*
+      # `gh release create` fails when the release exists, so published assets are never replaced.
+      # `--latest=false` keeps the skill release (v*) as the latest one.
+      - name: Publish the GitHub Release
+        if: github.event_name == 'push'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ASSETS"/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --latest=false --title "$GITHUB_REF_NAME" \
+            --notes "Native engine binaries of source_tree $SOURCE_TREE. Verify one with: gh attestation verify <file> --repo $GITHUB_REPOSITORY"

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { detectTarget, isVersion, parseManifest } from "./manifest.ts";
+import { detectTarget, isAllowedUrl, isVersion, parseManifest } from "./manifest.ts";
 
 const SHA = "a".repeat(64);
 const asset = { url: "https://example.test/engine/orch-linux", sha256: SHA, bytes: 4 };
@@ -66,6 +66,19 @@ await test("each malformed field is named", () => {
       reason: "error",
       message: `Invalid manifest field: ${field}`,
     });
+});
+
+await test("a URL with credentials is never allowed, not even as a loopback redirect", () => {
+  for (const [url, allowed] of [
+    ["https://example.test/orch", true],
+    ["http://127.0.0.1:8080/orch", true],
+    ["http://example.test/orch", false],
+    ["https://user:pw@example.test/orch", false],
+    ["https://user@example.test/orch", false],
+    ["https://:pw@example.test/orch", false],
+    ["http://user:pw@127.0.0.1/orch", false],
+  ] as const)
+    assert.equal(isAllowedUrl(new URL(url), true), allowed, url);
 });
 
 await test("the detected targets are exactly the published npm platforms", () => {

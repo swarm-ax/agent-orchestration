@@ -1,8 +1,8 @@
 # Native engine installer
 
 `bin/orch` starts the native engine from the host cache. `orch install` fills that cache from a
-pinned manifest, and `orch gc` removes old releases. No engine release is published yet, so there is
-no manifest to install.
+pinned manifest, and `orch gc` removes old releases. Each engine release carries that manifest; see
+[Engine releases](#engine-releases).
 
 ## Launcher
 
@@ -49,6 +49,29 @@ newline. All lines name one version and no target repeats. `orch install` reads 
 beside the manifest, if there is one, and refuses a release it does not pin (`pin_mismatch`). A
 dangling link counts as an unreadable file, not as an absent one. The
 launcher reads the one beside `bin/orch`, so keep the manifest there too.
+
+## Engine releases
+
+`.github/workflows/engine-release.yml` builds the five targets for an `engine-v<version>` tag and
+publishes them with `manifest.json` and `engine.txt` as the assets of one GitHub Release. The tag
+must name the version of `SKILL.md` on a commit of `main`:
+
+```sh
+git tag engine-v0.144.0 v0.144.0 && git push origin engine-v0.144.0
+```
+
+Before it publishes, the workflow installs the release from a local mirror through `bin/orch`. It
+never replaces the assets of an existing release. A manual run (`gh workflow run engine-release.yml`)
+does the same and publishes nothing. To install a release and check its provenance:
+
+```sh
+gh release download engine-v0.144.0 --pattern manifest.json --pattern engine.txt --dir engine-release
+gh attestation verify engine-release/manifest.json --repo <owner>/<repository>
+bin/orch install --manifest engine-release/manifest.json
+```
+
+`engine/tooling/release-manifest.ts` writes both files. It needs a binary for every target and checks
+its output with the parsers of the installer.
 
 ## Cache
 
