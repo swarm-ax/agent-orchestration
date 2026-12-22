@@ -91,15 +91,19 @@ are for its busiest tick: 2026-12-21T23:59:00Z, with 136 alerts.
 | synthetic worst case (8000 rows), top_k 50 | 11950 | 3984 | 4693 | 0.85 |
 | synthetic worst case, `--full` | 11950 | 3984 | 4693 | 0.85 |
 | `supervise digest`, every thread running | 971 | 324 | 344 | 0.94 |
-| `orch.py tick` output (the per-block text an LLM routine read) | 65268 | 21756 | 18578 | 1.17 |
-| `orch.py board --json`, first 16 KB page | 16293 | 5431 | 5200 | 1.04 |
+| `orch.py tick` output (the per-block text an LLM routine read) | 65268 | 21756 | 18428 | 1.18 |
+| `orch.py board --json`, first 16 KB page | 16293 | 5431 | 5196 | 1.05 |
+
+The last two outputs embed the run's temporary plans path, so their BPE counts
+vary by about 1 % between runs.
 
 What the table shows:
 
 - At the default top_k the digest is about 2.3k tokens, under the 4k bound. It
   is about an eighth of the tick text that the LLM routine read and routed.
-- On a quiet tick `supervise` prints nothing and appends no envelope, so a quiet
-  hour costs no LLM wake.
+- On a quiet tick `supervise` prints nothing and appends no envelope, so it
+  needs no send. A quiet hour needs no LLM turn at all only once both gaps
+  under [Cutover](#cutover-from-an-llm-driven-tick) are closed.
 - `bytes / 3` undercounts digest JSON by 15–20 % under this tokenizer. The
   pre-tokenizer makes every digit its own token, and the digest is dense in
   timestamps, ranks and counts.
@@ -112,19 +116,25 @@ What the table shows:
 Median wall time of 7 runs. The machine had 32 logical CPUs and ran Linux x64,
 Node 24 and Python 3.14. Repeated runs on it varied by about 15 %.
 
+Runs marked quiet deliver nothing. Under the default caps, a rerun at the same
+instant still routes the blocks that an earlier run held back. The bench
+therefore reruns `supervise` and `orch.py tick` until a call delivers nothing
+(both did from their third pass), and it fails if any timed quiet run delivers.
+
 | Run | Median ms |
 | --- | --- |
 | `node -e 0` (start-up floor) | 15 |
-| plan index, cold rebuild (in process) | 6 |
+| plan index, cold rebuild (in process) | 7 |
 | plan index, warm (in process) | 2 |
-| `supervise` (warm index, quiet) | 108 |
-| `supervise digest` | 106 |
-| `orch.py tick` (quiet) | 84 |
-| `orch.py board --json` | 97 |
+| `supervise` (warm index, quiet) | 96 |
+| `supervise digest` | 94 |
+| `orch.py tick` (quiet) | 76 |
+| `orch.py board --json` | 87 |
 
 Most of each process run is start-up and module loading. A single `supervise`
-run is not faster than `orch.py tick`. The saving is the LLM session that the
-timer replaces: listing, tick and per-block routing, every hour, quiet or not.
+run is not faster than `orch.py tick`. The saving is on the LLM side: the
+routine stops reading and routing the tick text, and it sends nothing on a
+quiet hour.
 
 ## Cutover from an LLM-driven tick
 
@@ -149,11 +159,39 @@ output. Install the timer only where something forwards the outbox.
    `tick` and the timer read only that path. The digest calls a snapshot stale
    once it is older than twice `tick.timer_minutes`. Keep the cadence the
    producer can meet: 30 minutes gives an hourly producer a 60-minute window.
-2. **Dry run.** Copy the plans dir twice. Run `orch.py tick --plans-dir <copy-a>
-   --snapshot <file>` and `entry.ts supervise --plans-dir <copy-b> --snapshot
-   <file> --assets <file>`. Compare Python's `orchestrator:` groups with the
-   envelopes' `recipient` and `crossings[].classification`. They should differ
-   only as listed under [Intended differences](#intended-differences).
+2. **Dry run.** The real `assets.yaml` still has the pre-migration values.
+   Leave it unchanged until the comparison passes.
+   - Copy the plans dir twice, to `<copy-a>` and `<copy-b>`.
+   - Copy `assets.yaml` to `<assets-copy>`. In the copy only, set
+     `preferences.tick.sources: local` and `preferences.fleet.supervisor: on`.
+   - Run both evaluators on the same snapshot:
+
+     ```
+     orch.py tick --plans-dir <copy-a> --snapshot <file>
+     entry.ts supervise --assets <assets-copy> --plans-dir <copy-b> --snapshot <file>
+     ```
+
+   Expected output:
+   - `orch.py tick` prints one `orchestrator: <id>` group per recipient. Each
+     group holds a `<kind> for <plan>/<item>: …` line per block and ends with
+     `action: send these steps to <id>`.
+   - `supervise` exits 0. Its stdout has one JSON envelope per owner, with the
+     same `<id>` as `recipient` and the same pairs in
+     `crossings[].classification` and `plan`/`item`. Its stderr has only
+     `note:` lines.
+   - The two differ only as listed under
+     [Intended differences](#intended-differences).
+
+   On a one-repository fixture with one failed worker, the output was:
+   - `orch.py tick`: `orchestrator: own-0`, `failed for p000/I2: …` and
+     `action: send these steps to own-0`;
+   - `supervise`: `{"recipient":"own-0", …, "crossings":[{"plan":"p000","item":"I2", …, "classification":"failed", …}], …}`.
+
+   Without the copy, `supervise` reads the pre-migration assets file. It then
+   exits 0 with empty stdout and
+   `note: fleet supervisor is off; use orch.py board --json --exceptions or per-plan tick`,
+   while `orch.py tick` still prints the block. That is a setup error, not a
+   parity result.
 3. **Switch.**
    - Set `tick.sources: local`, `fleet.supervisor: on` and
      `fleet.supervisor_plans_dirs`.
@@ -173,11 +211,22 @@ output. Install the timer only where something forwards the outbox.
 6. **Timer**, only where the outbox is forwarded: run `entry.ts timer install`,
    read the unit it prints, then add `--apply`.
 7. **Roll back.**
-   - For an immediate stop, export `AO_FLEET_SUPERVISOR=off` (or
-     `AO_SUPERVISION=0`) where the routine or the timer runs.
-   - Run `entry.ts timer uninstall --apply` if the timer is installed.
+   - **Stop now:** export `AO_SUPERVISION=0` where the routine or the timer
+     runs. This is the global kill switch. `tick` and `supervise` then exit 0,
+     print nothing and write nothing. `supervise digest` prints
+     `note: supervision is off (AO_SUPERVISION=0)`.
+   - Run `entry.ts timer uninstall --apply` if the timer is installed. Without
+     `--apply` it prints its plan; with no timer installed, that plan is
+     `unchanged: systemd timer`.
    - Set `fleet.supervisor: off`, restore `tick.sources`, and restore the
      previous routine.
+
+   `AO_FLEET_SUPERVISOR=off` overrides only `fleet.supervisor`:
+   - `supervise` and `supervise digest` exit 0 with a `fleet supervisor is off`
+     note and write nothing.
+   - While `tick.sources` includes `local`, `tick` still runs the single-dir
+     local tick on the default plans dir. It prints and appends its envelopes,
+     so this switch does not stop a timer.
 
    Python's tick does not read the engine's claims. On the rollback day it may
    route a block the engine already claimed, once.

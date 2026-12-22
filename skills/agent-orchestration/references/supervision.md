@@ -192,7 +192,7 @@ To enable it, include `local` in `preferences.tick.sources` and set `preferences
 
 - **One dir**: `supervise --plans-dir DIR` narrows a run to one dir. With `fleet.supervisor: off`, `entry.ts tick` runs the single-dir local tick.
 - **Plans without `Owner thread`**: `supervise` wakes nobody for them. The digest lists them as `owner-missing`.
-- **Switches**: `AO_SUPERVISION=0` stops all supervision. `AO_FLEET_SUPERVISOR=on|off` overrides `fleet.supervisor`.
+- **Switches**: `AO_SUPERVISION=0` stops all supervision; use it to stop now. `AO_FLEET_SUPERVISOR=on|off` overrides only `fleet.supervisor`. With `off`, `tick` still runs the single-dir local tick and sends its envelopes while `tick.sources` includes `local`.
 - **Exit codes**:
   - exit 0 with one `error: … action: …` line: a problem with the inputs or state files. Follow its action; the timer keeps running.
   - exit 2: a usage error.
