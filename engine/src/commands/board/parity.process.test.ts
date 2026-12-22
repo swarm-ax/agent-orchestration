@@ -153,7 +153,8 @@ const cases: Case[] = [
   tick("snapshot is a directory", ["--snapshot", "."], { defers: true }),
   tick("empty snapshot beside a plans folder", ["--snapshot", "empty.json", "--plans-dir", "p"], {
     files: { "empty.json": emptyThreads, "p/x.md": "# x\n" },
-    defers: true,
+    mutates: true,
+    clock: true,
   }),
   tick("snapshot is a dangling link", ["--snapshot", "gone.json"], {
     links: { "gone.json": "no-such-target" },
