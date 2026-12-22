@@ -9,7 +9,7 @@ import type { Json, JsonObject } from "./entry.ts";
 import { canon } from "./policy-oracle.process.test.ts";
 import { sha } from "./preflight-oracle.process.test.ts";
 import type { GitAnswer } from "./target-check-oracle.process.test.ts";
-import { local, python } from "./target-gather-oracle.process.test.ts";
+import { local, python, stackSized } from "./target-gather-oracle.process.test.ts";
 import type { GatherCell, Op, PolicyCell } from "./target-gather-oracle.process.test.ts";
 
 const pick = <T>(...values: T[]) => fc.constantFrom(...values);
@@ -507,9 +507,10 @@ void test("--forge-state text JSON.parse reads unlike Python defers; text Python
     const want = expected[differ.length + at] ?? "";
     assert.equal(canon(local(op)), canon(JSON.parse(want)), want);
   }
-  // The deepest state is read on a larger stack: where Python stops depends on the host, so it defers.
+  // Python 3.14 reads the deepest state on a larger stack, and 3.12 and 3.13 never read it: where
+  // Python stops depends on the host, so it defers.
   const roomy = JSON.stringify(python([differ.at(-1)], 64 << 20)[0]);
-  assert.ok(roomy.includes(used), roomy);
+  assert.equal(roomy.includes(used), stackSized(), roomy);
   const [read, home, bom, bytes, gone, bug, runtime] = expected.slice(differ.length);
   assert.ok([read, home].every((want) => (want ?? "").includes(used)));
   assert.ok((home ?? "").includes('["read","/home/oracle/state.json"]'));

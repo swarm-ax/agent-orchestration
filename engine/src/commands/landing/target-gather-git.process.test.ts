@@ -39,6 +39,18 @@ const ENV = {
   GIT_COMMITTER_EMAIL: "o@example.com",
   GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
 };
+// The checkouts write loose refs by hand, so they name the files backend, which a Git that defaults to
+// reftable would not use. Git before 2.45 has no `--ref-format`: there nothing is built and the test
+// is skipped.
+const probe = spawnSync("git", ["init", "-q", "--ref-format=files", join(top, "probe")], {
+  env: ENV,
+  encoding: "utf8",
+});
+assert.ifError(probe.error);
+const skip =
+  probe.status !== 0 && probe.stderr.includes("ref-format")
+    ? `this Git cannot name the files ref format: ${probe.stderr.split("\n")[0]}`
+    : false;
 const RAW = Buffer.from([0xff]);
 const REPLACED = Buffer.from("\ufffd");
 
@@ -51,6 +63,7 @@ function git(cwd: string, args: readonly string[], input: Buffer | string = ""):
 /** A checkout: `head` on `base`, `origin`'s refs and its HEAD symref to `origin/<symref>`. */
 function checkout(name: string, symref: Buffer, remotes = "") {
   const dir = join(top, name);
+  if (skip !== false) return { dir, base: "", other: "", head: "" };
   mkdirSync(dir);
   git(dir, ["init", "-q", "--ref-format=files", "-b", "main"]);
   const commit = (message: string) => {
@@ -92,8 +105,10 @@ const replaced = checkout("replaced", Buffer.from("main"), named("\xef\xbf\xbd")
 const promisor = (value: string) => `[remote "origin"]\n\tpromisor = ${value}\n`;
 const bad = checkout("bad", Buffer.from("main"), promisor("\xff"));
 const lazy = checkout("lazy", Buffer.from("main"), promisor("true"));
-symlinkSync(x.dir, Buffer.concat([Buffer.from(`${top}/`), RAW]));
-symlinkSync(y.dir, join(top, "\ufffd"));
+if (skip === false) {
+  symlinkSync(x.dir, Buffer.concat([Buffer.from(`${top}/`), RAW]));
+  symlinkSync(y.dir, join(top, "\ufffd"));
+}
 
 const VALID: PolicyCell = {
   errors: [],
@@ -136,7 +151,9 @@ const on = (repo: { dir: string; base: string; head: string }, cell: Cell = {}):
 const branch = (baseRef: string, base = x.base) => on(x, { state: { base_ref: baseRef, base } });
 const path = (root: string) => on(x, { root, state: { base_ref: "main", base: x.base } });
 
-void test("arguments and output Node cannot pass to Git as Python does defer; the rest match real Git", () => {
+const title =
+  "arguments and output Node cannot pass to Git as Python does defer; the rest match real Git";
+void test(title, { skip }, () => {
   const differ: Op[] = [
     branch("\ud800"),
     branch("a\u0000b"),

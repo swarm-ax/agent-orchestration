@@ -125,6 +125,7 @@ def main():
 
 # Python 3.14 sizes RecursionError by the C stack, which RLIMIT_STACK sets for the main thread:
 # a thread with a fixed stack makes the depth where json.loads stops the same on every host.
+# Python 3.12 and 3.13 stop at a fixed C recursion limit instead, whatever the stack.
 threading.stack_size(int(sys.argv[1]))
 thread = threading.Thread(target=main)
 thread.start()
@@ -150,6 +151,14 @@ export function python(ops: readonly unknown[], stack = STACK): unknown[] {
   });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout) as unknown[];
+}
+
+/** Whether the oracle's Python sizes `RecursionError` by the C stack (3.14 and later). */
+export function stackSized(): boolean {
+  const check = "import sys; print(sys.version_info >= (3, 14))";
+  const result = spawnSync("python3", ["-c", check], { encoding: "utf8", env: REAL_ENV });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim() === "True";
 }
 
 /** A Python exception a port raises: its builtin type name and message. */
