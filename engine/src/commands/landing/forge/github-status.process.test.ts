@@ -20,6 +20,7 @@ import {
   pyJsonLoads,
   queueRecovery,
   queueStatus,
+  statusBlobMeta,
 } from "./entry.ts";
 import type { PyJson, PyObject } from "./entry.ts";
 import {
@@ -76,6 +77,7 @@ FNS.update({
     "github_queue": lambda s: landing.github_queue(types.SimpleNamespace(repo=s["repo"]), s["branch"],
                                                    deadline=s.get("deadline")),
     "queue_recovery": queue_recovery,
+    "_status_blob_meta": lambda s: landing._status_blob_meta(json.loads(s["pull_json"])),
 })
 `;
 
@@ -131,6 +133,7 @@ const FNS = new Map<string, Fn>([
     (s, ctx) => githubQueue(ctx, item(s), str(get(s, "branch")), instant(get(s, "deadline"))),
   ],
   ["queue_recovery", (s) => queueRecovery(item(s), str(get(s, "branch")))],
+  ["_status_blob_meta", (s) => statusBlobMeta(loaded(s, "pull_json"))],
 ]);
 const EXTRA: Extra = { python: PYTHON, fns: FNS };
 
@@ -229,6 +232,8 @@ const STATES = ["BLOCKED", "BLOCKED", "CLEAN", null, "", 5, "two\nlines\u001b[31
 const CONCLUSIONS = ["SUCCESS", "SUCCESS", "FAILURE", "PENDING", null, "", "TIMED_OUT", "NEUTRAL"];
 // [deadline, clock]: none (most ops), 1 s left, none left, 15 s left and then past.
 const NONE = Array.from({ length: 6 }, () => []);
+// Snapshots that are not dicts: Python's `in` reads list items and substrings before subscripting.
+const SHAPES = [[], "", "x", [NAN, 1], ["_base_tip_oid"], "a_linked_issues", null, 5, true, f(1.5)];
 const DEADLINES = [...NONE, [f(100), [f(99)]], [f(100), [f(100)]], [f(100), [f(85), f(101)]]];
 
 function checkNode(gen: Gen): unknown {
@@ -468,6 +473,7 @@ function generatedOps(seed: number): unknown[] {
     ["github_landing_state", landing],
     ["github_queue", { repo, branch, ...timed, runs: [runOf(gen, body, isTimed)] }],
     ["queue_recovery", { repo, branch }],
+    ["_status_blob_meta", { pull_json: dumps(gen.pick([...SHAPES, first, meta])) }],
   ];
 }
 
@@ -527,4 +533,7 @@ void test("generated status, landing state and queue responses match the Python 
   for (const shape of ['["b",true]', '["b",false]', '["n"]'])
     reached(`github_queue ["ok",${shape}`, 30);
   reached('queue_recovery ["ok",["s"', 600);
+  reached('_status_blob_meta ["ok",["d",[]]', 100);
+  reached('_status_blob_meta ["ok",["d",[[', 30);
+  reached('_status_blob_meta ["raise","TypeError"', 100);
 });

@@ -129,7 +129,11 @@ void test("_status_blob_meta names the snapshot's policy facts in Python's order
   );
   assert.deepEqual([...statusBlobMeta(py({ _base_tip_oid: null }))], [["base_tip_oid", null]]);
   assert.deepEqual([...statusBlobMeta(py({ _policy_blob_oid: SHA }))], []);
-  for (const value of [null, [], "_policy_blob_present", 5])
+  // Python's `in` reads a list's items and a str's substrings; only a hit subscripts the value.
+  for (const value of [[], "", "abc", ["x", 1, null], ["<NaN>"], { _policy_blob_oid: SHA }])
+    assert.deepEqual([...statusBlobMeta(py(value))], []);
+  const typeErrors = [null, 5, true, 1.5, ["_base_tip_oid"], ["_policy_blob_present", "y"]];
+  for (const value of [...typeErrors, "_linked_issues", "x_base_tip_oidy"])
     raises(() => statusBlobMeta(py(value)), PyTypeError);
 });
 
