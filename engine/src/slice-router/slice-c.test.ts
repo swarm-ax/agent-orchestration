@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { runRetroCommand } from "../commands-retro/entry.ts";
 import { runSnapshot } from "../commands/board/entry.ts";
 import { runOpsCommand } from "../commands/ops/entry.ts";
 import { runPlansReopen, runPlansResume } from "../commands/plans/entry.ts";
+import { runRetroUpstream } from "../commands/retro/entry.ts";
 import {
   PORTED_COMMANDS,
   SLICE_A_COMMANDS,
@@ -225,12 +234,12 @@ void test("a handled exit code passes through intact and runs exactly one handle
   withSandbox((dir, ctx) => {
     const env = ctx().route.env;
     const assetsPath = `${dir}/a.yaml`;
-    const plans = { cwd: dir, assetsPath, home: dir, repoRoot: dir };
+    const plans = { cwd: dir, assetsPath, home: dir, repoRoot: dir, env };
     const direct = {
       plan: runPlansReopen(ARGV.plan, plans),
       resume: runPlansResume(ARGV.resume, plans),
       snapshot: runSnapshot([], { cwd: dir, assetsPath, home: dir }),
-      retro: runRetroCommand("retro-check", [], { cwd: dir, assetsPath, env }),
+      retro: runRetroUpstream("retro-check", [], { cwd: dir, assetsPath, env }),
       check: runOpsCommand("check", ARGV.check, { cwd: dir, env }),
     };
     const reads: string[] = [];
@@ -293,3 +302,127 @@ void test("ledger rows carry the given skill version, else the checkout's SKILL.
     }
   });
 });
+
+void test("an explicit assets path reaches the ops handlers; a --assets flag still wins", () => {
+  withSandbox((dir, ctx) => {
+    const on = join(dir, "on.yaml");
+    writeFileSync(on, "preferences:\n  ledger:\n    usage_enabled: true\n");
+    writeFileSync(join(dir, "a.yaml"), "preferences:\n  ledger:\n    usage_enabled: false\n");
+    const usage = (argv: string[], over: Partial<SliceCContext>) =>
+      dispatchSliceC("usage", ["--from", "manual", ...argv], ctx(over));
+    // route.env points at a.yaml (telemetry off); the explicit path says on, so the handler gets past
+    // the telemetry check and defers on the missing run identity.
+    assert.deepEqual(usage([], { assetsPath: on }), {
+      status: "defer",
+      reason: "the run identity needs Python",
+    });
+    assert.equal(usage([], {}).status, "handled");
+    assert.equal(usage(["--assets", join(dir, "a.yaml")], { assetsPath: on }).status, "handled");
+    // The caller's other variables survive, `TZ` unset stays unset.
+    const env = {
+      HOME: dir,
+      PATH: process.env.PATH,
+      TZ: undefined,
+      AGENT_ORCHESTRATION_ASSETS: "",
+    };
+    const kept = dispatchSliceC("usage", ["--from", "manual"], {
+      route: route({ env }),
+      cwd: dir,
+      assetsPath: on,
+    });
+    assert.equal(kept.status, "defer");
+  });
+});
+
+void test("operator-turn keeps its lease beside the explicit assets path", () => {
+  withSandbox((dir, ctx) => {
+    const other = join(dir, "other");
+    mkdirSync(other);
+    const argv = ["acquire", "--resource", "ci", "--owner", "o", "--operation", "x"];
+    const result = dispatchSliceC(
+      "operator-turn",
+      argv,
+      ctx({ assetsPath: join(other, "x.yaml") }),
+    );
+    assert.equal(result.status === "handled" ? result.exitCode : result, 0);
+    assert.ok(readdirSync(join(other, "operator-turns")).some((name) => name.endsWith(".json")));
+    assert.equal(existsSync(join(dir, "operator-turns")), false);
+  });
+});
+
+const words = (text: string): string[] => text.split(" ");
+const UPSTREAM = words(
+  "--repo demo-app --claim c1 --target-repo maintainers/sample-skill " +
+    "--upstream https://github.com/team/demo-app/issues/12",
+);
+const BOUND = [
+  { event: "retro", phase: "start" },
+  { event: "filing", ref: "group", issue: "#12" },
+]
+  .map((one) =>
+    JSON.stringify({ repo: "demo-app", ts: "2026-12-21T10:00:00+00:00", claim: "c1", ...one }),
+  )
+  .join("\n")
+  .concat("\n");
+
+void test("retro-check --upstream gets TZ and PATH as given, unset and empty apart", () => {
+  withSandbox((dir, ctx) => {
+    writeFileSync(join(dir, "ledger.jsonl"), BOUND);
+    const lock = join(dir, "ledger.jsonl.retro.lock");
+    const run = (over: Record<string, string | undefined>) => {
+      const env = { ...ctx().route.env, ...over };
+      return dispatchSliceC("retro-check", UPSTREAM, { route: route({ env }), cwd: dir });
+    };
+    const saved = process.env.TZ;
+    try {
+      process.env.TZ = "UTC";
+      const differs = { status: "defer", reason: "TZ differs" };
+      assert.deepEqual(run({ TZ: "" }), differs);
+      assert.deepEqual(run({ TZ: undefined }), differs);
+      assert.equal(existsSync(lock), false, "a deferral writes nothing");
+      assert.equal(run({ TZ: "UTC" }).status, "handled");
+      delete process.env.TZ;
+      assert.deepEqual(run({ TZ: "" }), differs);
+      assert.equal(run({ TZ: undefined }).status, "handled");
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+    rmSync(lock);
+    const noLocker = { status: "defer", reason: "no working flock or python3 on PATH" };
+    assert.deepEqual(run({ TZ: undefined, PATH: undefined }), noLocker);
+    assert.deepEqual(run({ TZ: undefined, PATH: "" }), noLocker);
+    assert.deepEqual(run({ TZ: undefined, PATH: "bin:." }), noLocker);
+    assert.equal(existsSync(lock), false, "no helper, no lock file");
+  });
+});
+
+void test(
+  "retro-check --upstream: a refusal after the first write is final, never a defer",
+  {
+    skip: process.getuid?.() === 0,
+  },
+  () => {
+    withSandbox((dir, ctx) => {
+      writeFileSync(join(dir, "ledger.jsonl"), BOUND);
+      chmodSync(dir, 0o500);
+      try {
+        const result = dispatchSliceC(
+          "retro-check",
+          [...UPSTREAM, "--now", "2026-12-21T11:00:00+00:00"],
+          ctx(),
+        );
+        assert.deepEqual(result, {
+          status: "handled",
+          exitCode: 1,
+          stdout: "action: restore access to the retro ledger and rerun retro-check\n",
+          stderr: "",
+        });
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      assert.equal(existsSync(join(dir, "ledger.jsonl.retro.lock")), false);
+      assert.equal(readFileSync(join(dir, "ledger.jsonl"), "utf8"), BOUND);
+    });
+  },
+);

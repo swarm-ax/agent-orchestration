@@ -1,31 +1,45 @@
-import { randomUUID } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
-import { refuse, type LedgerEnv } from "../../commands-ledger/types.ts";
-import { ASSETS_ENV, gitEnv, runGit, spawnExec } from "../../core/entry.ts";
+import { refuse } from "../../commands-ledger/types.ts";
+import { gitEnv, runGit, spawnExec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
-import { flagStamp, localStamp } from "./clock.ts";
-import { AppendFailed, appendLine, hostId, ledgerPath } from "./store.ts";
+import {
+  localIdentity,
+  priorAttempt,
+  safeRef,
+  type Attempt,
+  type Row,
+  type Seen,
+} from "./attempt.ts";
+import { assetsBeside, REPO, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
+import { logFriction } from "./friction.ts";
+import { ledgerPath } from "./store.ts";
 
-export type LedgerMutationEnv = LedgerEnv & {
-  /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
-  env: Readonly<Record<string, string | undefined>>;
-  /** `metadata.version` of the installed SKILL.md, or "unknown" when it cannot be read. */
-  skillVersion: string;
-  /** Wall clock for a row without `--now`. */
-  now?: () => Date;
-  /** fsync every appended row (default true); Python's direct path never syncs. */
-  durable?: boolean;
-};
+export type { LedgerMutationEnv } from "./common.ts";
 
 const CORE = ["complexity", "risk", "provider", "model", "effort"] as const;
+const SURFACES = ["subagent", "conversation"];
 const LOG: Spec = {
   command: "log",
   valued: {
-    "--event": ["select", "complete"],
+    "--event": ["select", "complete", "friction"],
+    "--ref": null,
+    "--note": null,
+    "--category": [
+      "navigation",
+      "automated-checks",
+      "coding-standards",
+      "agents-md",
+      "tool-economy",
+      "no-ops",
+      "information-access",
+      "refusal",
+      "unknown",
+    ],
+    "--severity": ["P0", "P1", "P2", "P3"],
+    "--issue": null,
     "--repo": null,
     "--complexity": ["trivial", "standard", "hard", "frontier"],
     "--risk": ["low", "medium", "high"],
@@ -37,7 +51,7 @@ const LOG: Spec = {
     "--findings": null,
     "--unflagged": null,
     "--role": ["implementer", "reviewer", "orchestrator"],
-    "--surface": ["subagent", "conversation"],
+    "--surface": SURFACES,
     "--failure-class": [
       "quota",
       "rate-limit",
@@ -49,13 +63,16 @@ const LOG: Spec = {
     ],
     "--now": null,
   },
-  switches: ["--ui", "--provisional"],
+  switches: ["--ui", "--provisional", "--unlinked"],
+  exclusive: [["--issue", "--unlinked"]],
   required: [],
 };
-const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 const COUNT = pythonRegex(String.raw`^(?:0|[1-9][0-9]{0,8})\Z`);
-const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
+const printable = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+const MANAGED = pythonRegex(String.raw`^orch-[0-9a-f]{24}\Z`);
+const MULTIPLIER = pythonRegex(String.raw`"quota_multiplier"\s*:\s*1\s*[,}]`);
+const FRICTION_ONLY = ["--note", "--category", "--severity", "--issue", "--unlinked"];
 
 function count(value: string): number | null {
   if (value === "") return null;
@@ -78,16 +95,9 @@ function checkoutHead(env: LedgerMutationEnv): string | undefined {
   return head.code === 0 && COMMIT.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
 }
 
-/** The assets file must be absent: a present one carries layout, policy and instance limits. */
-function assetsBeside(env: LedgerMutationEnv): string {
-  const assets = resolve(env.cwd, env.assetsPath);
-  if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || !isAbsent(assets))
-    deferNow("assets present or unreadable");
-  return assets;
-}
-
 /** A row without a selection to anchor it must name every selection flag, or refuses like Python. */
-function requireSelection(flags: Flags, event: string): void {
+function requireSelection(flags: Flags, event: string, ref: string): void {
+  if (event === "complete" && ref !== "") return;
   const missing = CORE.filter((name) => !flags.has(`--${name}`)).map((name) => `--${name}`);
   if (missing.length === 0) return;
   if (event === "select")
@@ -95,24 +105,60 @@ function requireSelection(flags: Flags, event: string): void {
   refuse("pass --ref <item> or all selection flags for an unreferenced complete");
 }
 
-function stampOf(flags: Flags, env: LedgerMutationEnv): string {
-  const given = text(flags, "--now");
-  if (given !== "" && (env.env[ASSETS_ENV] ?? "") === "")
-    deferNow("--now without an explicit ledger location");
-  return given === "" ? localStamp(env.now?.() ?? new Date()) : flagStamp(given);
+const truthy = (value: unknown): boolean =>
+  value !== undefined && value !== null && value !== false && value !== 0 && value !== "";
+
+/** A selection value `complete` takes from its select: printable text only, else Python copies it. */
+function carried(prior: Row | undefined, key: string): string {
+  const value = prior?.get(key);
+  if (!truthy(value)) return "";
+  return typeof value === "string" && printable.test(value) ? value : deferNow("select row text");
+}
+
+/** What the port copies from a select; a row that carries more (tiers, rubric, identity) defers. */
+function checkSelect({ row, line }: Seen, repo: string, ref: string, role: string): void {
+  const tier = row.get("service_tier");
+  const identity = row.get("ref_identity");
+  const rubric = row.get("rubric");
+  if (
+    (tier !== undefined && tier !== "default") ||
+    (row.has("quota_multiplier") &&
+      (row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line))) ||
+    (identity !== undefined &&
+      JSON.stringify(identity) !== JSON.stringify(localIdentity(repo, ref))) ||
+    (typeof rubric === "object" && rubric !== null && !Array.isArray(rubric)) ||
+    (role === "orchestrator" && truthy(row.get("effective")))
+  )
+    deferNow("select row carries more than the port copies");
 }
 
 /** The row in `_log_attempt_entry` key order, followed by the keys the store adds. */
-function rowOf(flags: Flags, ts: string, event: string, tail: Record<string, unknown>): string {
+function rowOf(
+  flags: Flags,
+  ts: string,
+  event: string,
+  ref: string,
+  prior: Row | undefined,
+  tail: Record<string, unknown>,
+): string {
   const outcome = text(flags, "--outcome");
   const unflagged = count(text(flags, "--unflagged"));
   const failure = text(flags, "--failure-class");
+  const repo = text(flags, "--repo");
+  const kept = prior?.get("surface");
+  const selection: [string, string][] = [];
+  for (const name of CORE) {
+    const value = text(flags, `--${name}`) || carried(prior, name);
+    if (value !== "") selection.push([name, value]);
+  }
   const row: Record<string, unknown> = {
     ts,
     event,
-    repo: text(flags, "--repo"),
-    surface: text(flags, "--surface") || "subagent",
-    ...Object.fromEntries(CORE.map((name) => [name, text(flags, `--${name}`)])),
+    repo,
+    surface:
+      text(flags, "--surface") ||
+      (typeof kept === "string" && SURFACES.includes(kept) ? kept : "subagent"),
+    ...Object.fromEntries(selection),
     ui: flags.has("--ui"),
     reviewer: text(flags, "--reviewer") || null,
     outcome: outcome || null,
@@ -120,54 +166,90 @@ function rowOf(flags: Flags, ts: string, event: string, tail: Record<string, unk
   };
   if (flags.has("--provisional")) row.provisional = true;
   if (unflagged !== null) row.unflagged = unflagged;
+  if (ref !== "") row.ref = ref;
   if (failure !== "") row.failure_class = failure;
-  if (event === "complete") row.select_missing = true;
+  if (event === "complete" && prior !== undefined) row.ref_identity = localIdentity(repo, ref);
+  if (event === "complete" && prior === undefined) row.select_missing = true;
   return JSON.stringify({ ...row, ...tail }) + "\n";
 }
 
+/** Everything about the flags that Python would answer differently or read more state for. */
+function precheck(flags: Flags, ref: string): void {
+  const outcome = text(flags, "--outcome");
+  if (FRICTION_ONLY.some((name) => flags.has(name))) deferNow("friction flag on an attempt");
+  if (!REPO.test(text(flags, "--repo"))) deferNow("repository name needs the derivation rules");
+  if (["failed", "quota", "stall"].includes(outcome) && text(flags, "--failure-class") === "")
+    deferNow("failure class is inferred or warned about");
+  count(text(flags, "--findings"));
+  count(text(flags, "--unflagged"));
+  if (text(flags, "--role") === "orchestrator" && MANAGED.test(ref))
+    deferNow("managed phase refs need Python");
+}
+
+/** The select a complete closes (`_ledger_attempt`), only when the port can copy it faithfully. */
+function attemptOf(real: string, flags: Flags, event: string, ref: string): Attempt {
+  if (event !== "complete" || ref === "") return {};
+  const role = text(flags, "--role") || "implementer";
+  const repo = text(flags, "--repo");
+  const attempt = priorAttempt(real, repo, ref, role);
+  if (attempt.select !== undefined) checkSelect(attempt.select, repo, ref, role);
+  return attempt;
+}
+
+/** The warnings of a complete that has no select before it, or that repeats an earlier complete. */
+function warningsOf(attempt: Attempt, ref: string, role: string): string[] {
+  const warnings: string[] = [];
+  if (attempt.select === undefined)
+    warnings.push(`warning: complete for ${ref} (${role}) has no earlier select; run ledger-check`);
+  const done = attempt.complete?.row.get("outcome");
+  if (attempt.complete !== undefined && done !== "incomplete" && done !== "blocked-design") {
+    if (typeof done !== "string" || !printable.test(done)) deferNow("complete outcome text");
+    warnings.push(
+      `warning: ${ref} (${role}) already has a complete for this attempt (outcome ${done}); history keeps the latest \u2014 log one complete per attempt, after the review gate`,
+    );
+  }
+  return warnings;
+}
+
 /**
- * `orch.py log --event select|complete` without `--ref`: one row appended to the ledger next to
- * an absent assets file. Anything that reads the ledger, assets, plans or policy, derives the
- * repository, or touches layout, rotation or host identity setup defers before writing.
+ * `orch.py log --event select|complete|friction`: one row appended to the ledger next to an
+ * absent assets file. A `--ref` is taken only as a plain item name (no `://`, `#` or `/`): Python
+ * strips URL credentials and resolves forge items. A `complete` reads its select back from the
+ * ledger. Anything that reads assets, plans or policy, derives the repository, or touches layout,
+ * rotation or host identity setup defers before writing.
  */
 export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv): CommandResult {
   return guarded(() => {
     const flags = parseFlags(LOG, argv);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
-    if (!REPO.test(text(flags, "--repo"))) deferNow("repository name needs the derivation rules");
-    if (["failed", "quota", "stall"].includes(outcome) && text(flags, "--failure-class") === "")
-      deferNow("failure class is inferred or warned about");
-    count(text(flags, "--findings"));
-    count(text(flags, "--unflagged"));
+    const ref = text(flags, "--ref");
+    if (flags.has("--ref") && !safeRef(ref) && !(event === "friction" && ref.trim() === ""))
+      deferNow("--ref needs Python");
+    if (event === "friction") return logFriction(flags, env);
+    precheck(flags, ref);
     const assets = assetsBeside(env);
-    requireSelection(flags, event);
+    requireSelection(flags, event, ref);
     const ts = stampOf(flags, env);
     const ledger = join(dirname(assets), "ledger.jsonl");
     const real = ledgerPath(ledger);
-    const host = hostId(env.env);
-    if (!VERSION.test(env.skillVersion)) deferNow("skill version needs Python");
-    const role = text(flags, "--role") || (event === "complete" ? "unknown" : "implementer");
+    const repo = text(flags, "--repo");
+    const attempt = attemptOf(real, flags, event, ref);
+    const prior = attempt.select?.row;
+    const role =
+      text(flags, "--role") ||
+      (event === "complete" && prior === undefined ? "unknown" : "implementer");
     const head = role === "implementer" ? checkoutHead(env) : undefined;
     const tail = {
       role,
       ...(head === undefined ? {} : { checkout_head: head }),
       service_tier: "default",
       quota_multiplier: 1,
-      host_id: host,
-      idempotency_key: randomUUID().replaceAll("-", ""),
-      skill_version: env.skillVersion,
+      ...(ref !== "" && prior === undefined ? { ref_identity: localIdentity(repo, ref) } : {}),
+      ...sealed(env),
     };
-    try {
-      appendLine(real, rowOf(flags, ts, event, tail), env.env, env.durable !== false);
-    } catch (error) {
-      if (!(error instanceof AppendFailed)) throw error;
-      return handled(
-        1,
-        [],
-        `error: ${error.message}\naction: inspect ${ledger} before any rerun\n`,
-      );
-    }
-    return handled(0, [`logged ${event} (${text(flags, "--repo")}) -> ${ledger}`]);
+    const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, ref, role) : [];
+    write(real, ledger, rowOf(flags, ts, event, ref, prior, tail), env);
+    return handled(0, [...warnings, `logged ${event} (${repo}) -> ${ledger}`]);
   });
 }

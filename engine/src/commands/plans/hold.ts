@@ -18,7 +18,7 @@ import {
 import { holdOf, readRecords, recordLine, scopeOf, withoutMd, type Records } from "./records.ts";
 
 const SAFE = pythonRegex(String.raw`^[\x01-\x7f]*\Z`);
-const RULES: Rules = {
+export const RULES: Rules = {
   token: (token) => {
     if (!SAFE.test(token)) deferNow("non-ASCII or NUL argument");
   },
@@ -37,7 +37,7 @@ const spec = (command: string, names: string[]): Spec => ({
 });
 
 /** `shlex.quote`, for the `--plans-dir` value the oracle echoes. */
-const quoted = (text: string): string =>
+export const quoted = (text: string): string =>
   SHELL_SAFE.test(text) ? text : `'${text.replaceAll("'", `'"'"'`)}'`;
 
 const same = (left: Records, right: Records): boolean =>
@@ -124,6 +124,6 @@ export function runPlansHold(
     requireSandbox(env, false);
     const path = locate(env, name);
     if (path === undefined) return (command === "pause" ? runPause : runResume)(argv, env);
-    return editPlan(path, (plan) => decide(command, name, String(reason ?? ""), plan));
+    return editPlan(env, path, (plan) => decide(command, name, String(reason ?? ""), plan));
   });
 }

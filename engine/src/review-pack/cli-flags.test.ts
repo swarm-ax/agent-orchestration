@@ -53,9 +53,6 @@ function harness(t: TestContext) {
 }
 
 const rules = (findings: readonly Finding[]) => findings.map(({ rule }) => rule);
-const unavailableLineage = pythonRegex(
-  String.raw`^lineage flags need the review-pack lineage section \(not available in this build\); action: see review-pack --help$`,
-);
 
 void test("review-pack --generated-globs exempts matching production files from sieve heuristics", (t) => {
   const { diff, run, sieve } = harness(t);
@@ -287,7 +284,7 @@ void test("review-pack rejects C0, C1 and Unicode line separators in every sieve
   }
 });
 
-void test("review-pack validates lineage flags with exit 2 and keeps the sieve exit code", (t) => {
+void test("review-pack validates lineage flags and degrades visibly without a Git range", (t) => {
   const { diff, run, sieve } = harness(t);
   const clean = diff(change("src/file.ts", "export const added = 2;"));
   const blocked = diff(change("src/file.ts", "debugger;"));
@@ -311,19 +308,30 @@ void test("review-pack validates lineage flags with exit 2 and keeps the sieve e
     );
     assert.match(result.stderr, pythonRegex(String.raw`; action: see review-pack --help$`));
   }
-  // Until the lineage section exists, a valid request exits 2 instead of being ignored.
   const lineageArgs = ["--repo", "owner/repo", "--pr", "7", "--linked-issue", "617"];
-  for (const target of [clean, blocked]) {
-    const valid = run("--diff", target, ...lineageArgs, "--state-db", "state.sqlite", "--json");
-    assert.equal(valid.status, 2, valid.stdout);
-    assert.equal(valid.stdout, "");
-    assert.match(valid.stderr, unavailableLineage);
-  }
-  // The refusal comes before any input is read, so a missing diff cannot hide it.
-  const missing = run("--diff", `${clean}.missing`, "--repo", "owner/repo", "--pr", "7", "--json");
-  assert.equal(missing.status, 2, missing.stdout);
-  assert.match(missing.stderr, unavailableLineage);
-  assert.equal(sieve("--diff", blocked).status, 1);
+  const offline = sieve("--diff", clean, ...lineageArgs, "--state-db", "state.sqlite");
+  assert.equal(offline.status, 0, offline.stderr);
+  assert.equal(offline.json.pass, true);
+  assert.equal(offline.json.lineage?.status, "unavailable");
+  assert.match(offline.json.lineage.reason ?? "", pythonRegex(String.raw`Git range`));
+  assert.match(offline.json.lineage.action ?? "", pythonRegex(String.raw`--base SHA --head SHA`));
+  const stillBlocked = sieve("--diff", blocked, ...lineageArgs);
+  assert.equal(stillBlocked.status, 1, stillBlocked.stderr);
+  assert.equal(stillBlocked.json.lineage?.status, "unavailable");
+  const full = run("--diff", clean, ...lineageArgs, "--json");
+  assert.equal(full.status, 0, full.stderr);
+  const parsed = JSON.parse(full.stdout) as { sieve: Sieve; pack: object; lineage: Lineage };
+  assert.equal(parsed.sieve.pass, true);
+  assert.equal(parsed.lineage.status, "unavailable");
+  const text = run("--diff", clean, ...lineageArgs);
+  assert.equal(text.status, 0, text.stderr);
+  assert.match(
+    text.stdout,
+    pythonRegex(
+      String.raw`^Lineage unavailable: .*Git range.*; action: rerun with --base SHA --head SHA`,
+      "m",
+    ),
+  );
 });
 
 void test("review-pack checks every occurrence of the lineage flags", (t) => {
@@ -355,10 +363,8 @@ void test("review-pack checks every occurrence of the lineage flags", (t) => {
         rejected(pack(...others, ...args), JSON.stringify(args));
     }
     const repeated = pack(...others, flag, good, flag, good);
-    if (flag === "--linked-issue") {
-      rejected(repeated, `${flag} twice`);
-      assert.match(repeated.stderr, unavailableLineage);
-    } else {
+    if (flag === "--linked-issue") assert.equal(repeated.status, 0, repeated.stderr);
+    else {
       rejected(repeated, `${flag} twice`);
       assert.match(repeated.stderr, pythonRegex(`${flag} takes one value`));
     }

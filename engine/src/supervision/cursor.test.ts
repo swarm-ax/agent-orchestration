@@ -109,3 +109,94 @@ void test("a corrupt, foreign, oversized or linked cursor restarts in a new epoc
     done();
   }
 });
+
+void test("a cursor too large to read back keeps what it holds, stays stable and says it was truncated", () => {
+  const { dir, done } = scratch();
+  try {
+    const long = "t".repeat(200);
+    const rows = Array.from({ length: 90_000 }, (_, index) => ({
+      plan: `plan-${index % 100}`,
+      item: `item-${index}`,
+      thread: `${long}-${index}`,
+      classification: "stalled",
+    }));
+    const next = advanceCursor(readCursor(dir).cursor, rows, T1);
+    writeCursor(dir, next.cursor);
+    const reread = readCursor(dir);
+    assert.equal(reread.note, undefined, "a written cursor is always readable");
+    assert.equal(reread.cursor.truncated, true);
+    assert.ok(reread.cursor.keys.size < rows.length);
+    assert.ok((next.note ?? "").includes("stay unnumbered"), next.note);
+    const numbers = [...reread.cursor.keys.values()].map((entry) => entry.n).sort((a, b) => a - b);
+    assert.deepEqual(
+      [numbers[0], numbers.at(-1)],
+      [1, reread.cursor.keys.size],
+      "no number is spent on a left-out exception",
+    );
+    const again = advanceCursor(reread.cursor, rows, T2);
+    assert.equal(
+      again.changed,
+      false,
+      "a full cursor stays stable: nothing is evicted and renumbered",
+    );
+  } finally {
+    done();
+  }
+});
+
+void test("a transition number about to pass MAX_SAFE_INTEGER restarts in a new epoch with a note", () => {
+  const { dir, done } = scratch();
+  try {
+    const epoch = "0123456789abcdef";
+    const near = Number.MAX_SAFE_INTEGER - 1;
+    const stored = {
+      v: 1,
+      epoch,
+      cursor: near,
+      keys: { '["a","I1","I1-thread"]': ["failed", near, T1] },
+    };
+    writeFileSync(join(dir, ".supervision.cursor.json"), JSON.stringify(stored));
+    const read = readCursor(dir);
+    assert.equal(read.note, undefined);
+    const rows = [row("a", "I1", "quota"), row("b", "I2", "stalled"), row("c", "I3", "failed")];
+    const next = advanceCursor(read.cursor, rows, T2);
+    assert.notEqual(next.cursor.epoch, epoch);
+    assert.ok(Number.isSafeInteger(next.cursor.cursor));
+    assert.deepEqual(
+      [...next.cursor.keys.values()].map((entry) => entry.n),
+      [1, 2, 3],
+    );
+    assert.ok((next.note ?? "").includes("new epoch"), next.note);
+  } finally {
+    done();
+  }
+});
+
+void test("a cursor whose keys are a JSON array is not a cursor", () => {
+  const { dir, done } = scratch();
+  try {
+    const stored = { v: 1, epoch: "0123456789abcdef", cursor: 0, keys: [] };
+    writeFileSync(join(dir, ".supervision.cursor.json"), JSON.stringify(stored));
+    assert.ok((readCursor(dir).note ?? "").startsWith("reset the observer cursor"));
+  } finally {
+    done();
+  }
+});
+
+void test("a reset cursor is written once even on a quiet tick, then stays quiet", () => {
+  const { dir, done } = scratch();
+  try {
+    writeFileSync(join(dir, ".supervision.cursor.json"), "{nope");
+    const first = readCursor(dir);
+    assert.ok(first.note !== undefined);
+    const quiet = advanceCursor(first.cursor, [], T1);
+    assert.equal(quiet.changed, true, "the new epoch must be persisted");
+    writeCursor(dir, quiet.cursor);
+    const second = readCursor(dir);
+    assert.equal(second.note, undefined);
+    assert.equal(second.cursor.epoch, first.cursor.epoch);
+    assert.equal(advanceCursor(second.cursor, [], T2).changed, false);
+  } finally {
+    done();
+  }
+});

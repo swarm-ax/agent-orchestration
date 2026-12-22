@@ -2,21 +2,24 @@
 // back under a TypeScript-only SQLite lock. turn.process.test.ts runs the real Python command.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import {
+import fs, {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
-import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { mock, test } from "node:test";
 
 import { TurnError, acquireTurn, releaseTurn, type TurnRequest } from "./turn.ts";
 
@@ -211,7 +214,7 @@ void test("the SQLite lock: an orphan lock file is reused, a held one refuses wi
     const held = acquireTurn(request(dir));
     assert.ok("turn" in held, "an orphan lock file from a crashed run does not block");
     assert.equal(releaseTurn(held.turn, "ok", null, NOW + 1), undefined);
-    const other = new DatabaseSync(`${pathToFileURL(lock).href}?mode=rw`);
+    const other = new DatabaseSync(lock);
     try {
       other.exec("BEGIN IMMEDIATE");
       const busy = acquireTurn(request(dir, { nowMs: NOW + 2 }));
@@ -223,6 +226,199 @@ void test("the SQLite lock: an orphan lock file is reused, a held one refuses wi
       "turn" in acquireTurn(request(dir, { nowMs: NOW + 3 })),
       "the lock ends with its holder",
     );
+  } finally {
+    done();
+  }
+});
+
+/** A lease another process wrote, expiring at `expires`; returns its bytes. */
+function plant(dir: string, expires: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lease = {
+    acquired_at: "2026-12-21T09:00:00+00:00",
+    expires_at: expires,
+    fingerprint: null,
+    operation: "tick",
+    owner: "crashed",
+    token_sha256: "0".repeat(64),
+  };
+  const text = JSON.stringify(lease) + "\n";
+  writeFileSync(turnPaths(dir, RESOURCE).state, text);
+  return text;
+}
+
+const turnError = (text: string) => (error: unknown) =>
+  error instanceof TurnError && error.message.includes(text);
+
+void test("a lock file this user cannot write is refused, never opened read-only", () => {
+  if (process.getuid?.() === 0) return;
+  const { dir, done } = scratch();
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+    const { lock } = turnPaths(dir, RESOURCE);
+    writeFileSync(lock, "", { mode: 0o400 });
+    assert.throws(() => acquireTurn(request(dir)), turnError(`${lock} is not writable`));
+    assert.equal(existsSync(turnPaths(dir, RESOURCE).state), false);
+  } finally {
+    done();
+  }
+});
+
+void test("an operator-turns dir given with a trailing slash is still refused when it is a link", () => {
+  const { root, dir, done } = scratch();
+  try {
+    const real = join(root, "real");
+    mkdirSync(real);
+    symlinkSync(real, dir);
+    assert.throws(() => acquireTurn(request(`${dir}/`)), turnError("is not a directory"));
+    assert.deepEqual(readdirSync(real), [], "nothing lands in the link's target");
+  } finally {
+    done();
+  }
+});
+
+void test("an operator-turns path that is a file or a dangling link is a TurnError", () => {
+  const { root, dir, done } = scratch();
+  try {
+    writeFileSync(dir, "");
+    assert.throws(() => acquireTurn(request(dir)), turnError("is not a directory"));
+    rmSync(dir);
+    symlinkSync(join(root, "missing"), dir);
+    assert.throws(() => acquireTurn(request(dir)), turnError("is not a directory"));
+  } finally {
+    done();
+  }
+});
+
+void test("a lease whose expiry is not a real instant is unreadable, never taken over", () => {
+  const { dir, done } = scratch();
+  try {
+    for (const expires of ["2026-99-99T99:99:99Z", "2026-02-30T10:00:00+00:00"]) {
+      const text = plant(dir, expires);
+      assert.throws(() => acquireTurn(request(dir)), turnError("is unreadable"), expires);
+      assert.equal(readFileSync(turnPaths(dir, RESOURCE).state, "utf8"), text, expires);
+      assert.equal(existsSync(turnPaths(dir, RESOURCE).audit), false, expires);
+    }
+  } finally {
+    done();
+  }
+});
+
+void test("a takeover whose audit log cannot be written leaves the expired lease as it was", () => {
+  const { root, dir, done } = scratch();
+  try {
+    const { state, audit: log } = turnPaths(dir, RESOURCE);
+    const text = plant(dir, "2026-12-21T09:10:00+00:00");
+    symlinkSync(join(root, "elsewhere.jsonl"), log);
+    assert.throws(() => acquireTurn(request(dir)), turnError("not a regular file"));
+    assert.equal(readFileSync(state, "utf8"), text);
+    rmSync(log);
+    mkdirSync(log);
+    assert.throws(() => acquireTurn(request(dir)), turnError("not a regular file"));
+    assert.equal(readFileSync(state, "utf8"), text);
+  } finally {
+    done();
+  }
+});
+
+void test("releasing a turn that already expired is refused, as Python refuses it", () => {
+  const { dir, done } = scratch();
+  try {
+    const held = acquireTurn(request(dir));
+    assert.ok("turn" in held);
+    const { state, audit: log } = turnPaths(dir, RESOURCE);
+    const text = readFileSync(state, "utf8");
+    const late = NOW + 600_000;
+    assert.throws(
+      () => releaseTurn(held.turn, "ok", null, late),
+      turnError("expired at 2026-12-21T10:10:00+00:00"),
+    );
+    assert.equal(readFileSync(state, "utf8"), text, "the next run takes it over, audited");
+    assert.equal(existsSync(log), false);
+  } finally {
+    done();
+  }
+});
+
+void test("a lock file that is not a SQLite database is a TurnError naming the fix", () => {
+  const { dir, done } = scratch();
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+    const { lock } = turnPaths(dir, RESOURCE);
+    writeFileSync(lock, "this is not a sqlite db! ".repeat(8), { mode: 0o600 });
+    assert.throws(() => acquireTurn(request(dir)), turnError(`remove ${lock}`));
+  } finally {
+    done();
+  }
+});
+
+void test("an audit write that writes nothing fails the takeover and leaves the expired lease", () => {
+  const { dir, done } = scratch();
+  try {
+    const { state, audit: log } = turnPaths(dir, RESOURCE);
+    const text = plant(dir, "2026-12-21T09:10:00+00:00");
+    const writes = mock.method(fs, "writeSync", () => 0);
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => acquireTurn(request(dir)),
+        turnError(`could not write the audit log ${log}`),
+      );
+    } finally {
+      writes.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(state, "utf8"), text);
+  } finally {
+    done();
+  }
+});
+
+/** The operator-turns dir named as `form` through a link to a real dir: refused, nothing written. */
+function refusedThroughLink(form: (link: string) => string): void {
+  const { root, dir, done } = scratch();
+  try {
+    const real = join(root, "real");
+    mkdirSync(join(real, "sub"), { recursive: true });
+    symlinkSync(real, dir);
+    assert.throws(() => acquireTurn(request(form(dir))), turnError("is not a directory"));
+    assert.deepEqual(readdirSync(real), ["sub"], "nothing lands in the link's target");
+  } finally {
+    done();
+  }
+}
+
+void test("an operator-turns dir named as <link>/. is refused", () => {
+  refusedThroughLink((link) => `${link}/.`);
+});
+
+void test("an operator-turns dir named as <link>/sub/.. is refused", () => {
+  refusedThroughLink((link) => `${link}/sub/..`);
+});
+
+void test("a link among the parents of the operator-turns dir is allowed", () => {
+  const { root, done } = scratch();
+  try {
+    mkdirSync(join(root, "real"));
+    symlinkSync(join(root, "real"), join(root, "config"));
+    const held = acquireTurn(request(join(root, "config", "operator-turns")));
+    assert.ok("turn" in held, JSON.stringify(held));
+    assert.ok(existsSync(turnPaths(join(root, "real", "operator-turns"), RESOURCE).state));
+  } finally {
+    done();
+  }
+});
+
+void test("release refuses an operator-turns dir that became a link while the tick ran", () => {
+  const { root, dir, done } = scratch();
+  try {
+    const held = acquireTurn(request(dir));
+    assert.ok("turn" in held);
+    const moved = join(root, "moved");
+    renameSync(dir, moved);
+    symlinkSync(moved, dir);
+    assert.throws(() => releaseTurn(held.turn, "ok", null, NOW), turnError("is not a directory"));
+    assert.ok(existsSync(turnPaths(moved, RESOURCE).state), "the lease stays");
   } finally {
     done();
   }

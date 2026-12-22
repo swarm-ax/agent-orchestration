@@ -1,0 +1,198 @@
+import { symlinkSync, chmodSync } from "node:fs";
+import { join } from "node:path";
+
+import { close, ledger, pick, row, routes, rub } from "./builders.process.test.ts";
+import { c, checkout, d, fifo, root0, runCases, rx, type Case } from "./harness.process.test.ts";
+
+// `log --event friction`, and the state around the write of the friction, select --ref and
+// complete --ref routes, each against the real orch.py. A `d` case defers and writes nothing.
+const cases: Case[] = [
+  // friction
+  c("friction with the required flags", [rub()], {
+    has: rx`^\{"ts":"2026-01-01T00:00:00\+00:00","event":"friction","repo":"r","component":"project","ref":"item-1","category":"navigation","severity":"P2","note":"A short note","ref_identity":\{"version":1,"kind":"local","namespace":"r","local_id":"item-1"\},"host_id":"0123456789abcdef0123456789abcdef","idempotency_key":"[0-9a-f]{32}","skill_version":"\d+\.\d+\.\d+"\}\n\Z`,
+  }),
+  c("friction linked to an issue", [rub({}, "--issue", "#7")], {
+    has: rx`"note":"A short note","issue":"#7","ref_identity"`,
+  }),
+  c("friction with the largest issue number it takes", [rub({}, "--issue", "#999999999")]),
+  c("friction that is unlinked", [rub({}, "--unlinked")], {
+    has: rx`"note":"A short note","unlinked":true,"ref_identity"`,
+  }),
+  d("friction with an issue and unlinked clash", [rub({}, "--issue", "#3", "--unlinked")]),
+  c("friction with flags glued by =", [
+    [
+      "log",
+      "--event=friction",
+      "--repo=r",
+      "--ref=a.b",
+      "--note=hello there",
+      "--category=refusal",
+      "--severity=P0",
+      "--now=2026-03-04T05:06:07Z",
+      "--surface=conversation",
+    ],
+  ]),
+  ...[
+    "navigation",
+    "automated-checks",
+    "coding-standards",
+    "agents-md",
+    "tool-economy",
+    "no-ops",
+    "information-access",
+    "refusal",
+    "unknown",
+  ].map((category) => c(`friction category ${category}`, [rub({ category })])),
+  ...["P0", "P1", "P2", "P3"].map((severity) =>
+    c(`friction severity ${severity}`, [rub({ severity })]),
+  ),
+  ...[
+    "x",
+    "error: the gate failed",
+    "a=b and c=d",
+    "it's fine (really)",
+    "assistant says no",
+    'quoted "words", here; and there!',
+    "what? a_b-c",
+    "tests pass without a separator",
+    [...Array<string>(19).fill("w".repeat(7)), "w".repeat(8)].join(" "),
+    "a".repeat(39) + " " + "b".repeat(39),
+  ].map((note, index) => c(`friction note ${String(index)}`, [rub({ note })])),
+  c("friction twice appends twice", [rub(), rub()]),
+  c("friction after a select and a complete", [pick(), close(), rub()]),
+  c("friction in a ledger that lacks its final newline", [rub()], {
+    home: { "ledger.jsonl": '{"half":' },
+  }),
+  c("friction next to an existing lock file", [rub()], { home: { "ledger.jsonl.lock": "" } }),
+  c("friction by a repo that is not the checkout's", [rub({ repo: "other.repo-1" })], {
+    setup: checkout,
+  }),
+  c("friction with the named surface", [rub({ surface: "conversation" })]),
+  // friction: the refusals Python decides before it writes
+  c("friction without a ref", [rub({ ref: null })]),
+  c("friction without a note", [rub({ note: null })]),
+  c("friction without either", [rub({ ref: null, note: null })]),
+  c("friction with a blank note", [rub({ note: "   " })]),
+  c("friction with a blank ref", [rub({ ref: " " })]),
+  c("friction without a ref still needs no host identity", [rub({ ref: null })], { state: false }),
+  c("a friction refusal leaves an existing ledger alone", [rub({ note: null })], {
+    ...ledger(row({})),
+  }),
+  c("friction refusals read the ledger path no further", [rub({ note: null })], {
+    setup: (box) => fifo(join(box.home, "ledger.jsonl")),
+  }),
+  // defer: friction defaults, redaction and everything the port does not decide
+  d("friction without a category", [rub({ category: null })]),
+  d("friction without a severity", [rub({ severity: null })]),
+  d("friction without either", [rub({ category: null, severity: null })]),
+  ...["instructions", "Navigation", "nav", "other", "P2"].map((category) =>
+    d(`friction category ${category}`, [rub({ category })]),
+  ),
+  ...["P4", "p2", "high", "2", "P9"].map((severity) =>
+    d(`friction severity ${severity}`, [rub({ severity })]),
+  ),
+  ...[
+    "see /etc/passwd now",
+    "run ./build.sh",
+    "token: abc",
+    "password=hunter2 here",
+    "my session: expired",
+    "user: please do it",
+    "prompt: be brief",
+    "ghp_" + "a".repeat(12),
+    "key sk-abcdefghijkl",
+    "AKIA" + "A".repeat(12),
+    "xoxb-" + "1".repeat(12),
+    "a".repeat(40),
+    "a_b-c=" + "d".repeat(36),
+    "w".repeat(161),
+    [...Array<string>(19).fill("w".repeat(7)), "w".repeat(9)].join(" "),
+    Array<string>(40).fill("word").join(" "),
+    " leading",
+    "trailing ",
+    "two  spaces",
+    "caf\u00e9",
+    "back`tick",
+    "back\\slash",
+    "tab\tinside",
+    "curly {x}",
+    "at@sign",
+    "~tilde",
+    "100% & more",
+  ].map((note, index) => d(`friction unsafe note ${String(index)}`, [rub({ note })])),
+  ...["7", "o/r#7", "#0", "#07", "#1234567890", "#-1", "#7 ", "# 7", "issue-7", "#x"].map((issue) =>
+    d(`friction --issue ${JSON.stringify(issue)}`, [rub({}, "--issue", issue)]),
+  ),
+  d("friction without a repo", [rub({ repo: null })]),
+  ...["a/b", ".hidden", "a b", "a".repeat(81)].map((repo) =>
+    d(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
+  ),
+  ...[
+    ["--component", "project"],
+    ["--component", "skill:x"],
+    ["--complexity", "trivial"],
+    ["--outcome", "ok"],
+    ["--role", "reviewer"],
+    ["--run-id", "R"],
+    ["--repo-dir", "."],
+    ["--ledger", "l.jsonl"],
+    ["--assets", "a.yaml"],
+    ["--dry-run"],
+    ["--handback"],
+    ["--ui"],
+    ["--full"],
+    ["--failure-stage", "dispatch"],
+    ["--pr-head", "abc1234"],
+    ["--phase", "start"],
+  ].map((flags) => d(`friction with ${flags.join(" ")}`, [rub({}, ...flags)])),
+  d("friction with a note that starts with a dash", [rub({ note: "-x" })]),
+  d("friction with a value that is empty", [rub({ note: "" })]),
+  d("friction with a NUL in the note", [rub({ note: "a\u0000b" })]),
+  d("friction with a prototype name as a flag", [rub({}, "--__proto__", "x")]),
+  d("friction with an unknown category", [rub({ category: "constructor" })]),
+  d("an attempt with a friction flag", [pick({}, "--category", "navigation")]),
+  ...[
+    ["--note", "x"],
+    ["--severity", "P2"],
+    ["--issue", "#7"],
+    ["--unlinked"],
+    ["--component", "project"],
+  ].map((flags) => d(`a select with ${flags[0] ?? ""}`, [pick({}, ...flags)])),
+  d("a revert is not ported", [["log", "--event", "revert", "--ref", "x"]]),
+  d("a retro is not ported", [["log", "--event", "retro", "--repo", "r"]]),
+  // defer: state around the write, for the friction and the ref routes alike
+  ...routes.flatMap(({ name, run, more, anchored, also }) => [
+    d(`${name}: no host identity yet`, [run], { ...more, state: false }),
+    d(`${name}: a bad AO_HOST_ID`, [run], { ...more, env: () => ({ AO_HOST_ID: "a b" }) }),
+    d(`${name}: a ledger that is a dangling link`, [run], {
+      setup: (box) => symlinkSync("gone", join(box.home, "ledger.jsonl")),
+    }),
+    d(`${name}: a lock file that is a link`, [run], {
+      ...more,
+      setup: (box) => symlinkSync("gone", join(box.home, "ledger.jsonl.lock")),
+    }),
+    d(`${name}: a lock file that is a FIFO`, [run], {
+      ...more,
+      setup: (box) => fifo(join(box.home, "ledger.jsonl.lock")),
+    }),
+    d(`${name}: a read-only assets directory`, [run], {
+      ...more,
+      skip: root0,
+      setup: (box) => chmodSync(box.home, 0o555),
+    }),
+    d(`${name}: no explicit ledger location with --now`, [run], {
+      ...more,
+      unset: ["AGENT_ORCHESTRATION_ASSETS"],
+    }),
+    ...(anchored === undefined
+      ? []
+      : [
+          d(`${name}: GIT_OBJECT_DIRECTORY would be dropped`, [anchored], {
+            ...(also ?? more),
+            env: () => ({ GIT_OBJECT_DIRECTORY: "/nonexistent" }),
+          }),
+        ]),
+  ]),
+];
+
+await runCases(cases);

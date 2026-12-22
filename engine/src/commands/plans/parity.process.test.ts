@@ -3,6 +3,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   lstatSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -507,6 +508,7 @@ for (const spec of cases) {
         assetsPath: join(mine.home, "assets.yaml"),
         home: mine.home,
         repoRoot: mine.work,
+        env: { PATH: process.env.PATH },
       };
       const before = [tree(mine.home), tree(mine.work)];
       const fds = openFds();
@@ -556,6 +558,7 @@ await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, ()
       assetsPath: join(box.home, "assets.yaml"),
       home: box.home,
       repoRoot: box.work,
+      env: { PATH: process.env.PATH },
     };
     const started = Date.now();
     for (const plan of ["p.md", "/dev/zero"])
@@ -566,31 +569,53 @@ await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, ()
   }
 });
 
-// Without python3 on PATH the flock helper cannot run: the port must defer before it creates the lock.
-await test("a missing python3 defers without creating the lock file", { timeout: 10000 }, () => {
-  const box = build({ name: "path", command: "pause", args: [], files: { "p.md": plain } });
-  const path = process.env.PATH;
-  try {
-    const env: PlansEnv = {
-      cwd: box.work,
-      assetsPath: join(box.home, "assets.yaml"),
-      home: box.home,
-      repoRoot: box.work,
-    };
-    const before = [tree(box.home), tree(box.work)];
-    const fds = openFds();
-    process.env.PATH = "/nonexistent";
-    const results = [
-      runPlansPause(["--plan", "p.md", "--reason", "r"], env),
-      runPlansResume(["--plan", "p.md"], env),
-      runPlansReopen(["reopen", "p.md"], env),
-    ];
-    process.env.PATH = path;
-    for (const result of results) assert.equal(result.status, "defer", JSON.stringify(result));
-    assert.deepEqual([tree(box.home), tree(box.work)], before);
-    assert.equal(openFds(), fds);
-  } finally {
-    process.env.PATH = path;
-    release(box.dir);
-  }
-});
+// The flock helper needs a python3 on an absolute entry of the caller's PATH (not this process's):
+// anything else must defer before the lock file is created, and a stub in cwd must never run.
+await test(
+  "a caller PATH without an absolute python3 defers without creating the lock file",
+  {
+    timeout: 10000,
+  },
+  () => {
+    const box = build({ name: "path", command: "pause", args: [], files: { "p.md": plain } });
+    try {
+      const stub = join(box.work, "python3");
+      writeFileSync(stub, `#!/bin/sh\ntouch ${join(box.dir, "ran")}\n`, { mode: 0o755 });
+      mkdirSync(join(box.work, "bin"));
+      mkdirSync(join(box.dir, "dir", "python3"), { recursive: true });
+      const paths = [
+        undefined,
+        "",
+        ":",
+        ".",
+        "bin",
+        `${box.work}x:.`,
+        "/nonexistent",
+        join(box.dir, "dir"),
+      ];
+      for (const PATH of paths) {
+        const env: PlansEnv = {
+          cwd: box.work,
+          assetsPath: join(box.home, "assets.yaml"),
+          home: box.home,
+          repoRoot: box.work,
+          env: { PATH },
+        };
+        const before = [tree(box.home), tree(box.work)];
+        const fds = openFds();
+        const results = [
+          runPlansPause(["--plan", "p.md", "--reason", "r"], env),
+          runPlansResume(["--plan", "p.md"], env),
+          runPlansReopen(["reopen", "p.md"], env),
+        ];
+        for (const result of results)
+          assert.equal(result.status, "defer", `${String(PATH)}: ${JSON.stringify(result)}`);
+        assert.deepEqual([tree(box.home), tree(box.work)], before, String(PATH));
+        assert.equal(openFds(), fds);
+        assert.ok(!existsSync(join(box.dir, "ran")), "the stub in cwd never ran");
+      }
+    } finally {
+      release(box.dir);
+    }
+  },
+);

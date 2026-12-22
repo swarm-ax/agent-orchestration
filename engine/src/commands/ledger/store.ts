@@ -20,7 +20,7 @@ import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
 /** `DECISION_BYTES` in orch_ledger.py: a larger active ledger rotates, which only Python does. */
-const ROTATE_BYTES = 2 * 1024 * 1024;
+export const ROTATE_BYTES = 2 * 1024 * 1024;
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
 const WRITABLE = constants.R_OK | constants.W_OK;
 
