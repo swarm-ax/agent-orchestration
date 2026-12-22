@@ -26,7 +26,7 @@ import {
 } from "./entry.ts";
 import type { ReviewOptions, Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
-import { assertLinear } from "./turn-harness.process.test.ts";
+import { assertLinear, counted } from "./turn-harness.process.test.ts";
 
 const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
 const reference = String.raw`
@@ -416,7 +416,7 @@ void test("round rules match the Python oracle on a fresh corpus", () => {
     assert.ok(oracle.includes(text), text);
 });
 
-void test("the round rules take linear time in rows, items and --resolves values", () => {
+void test("the round rules take linear work in rows, items and --resolves values", () => {
   const options: ReviewOptions = {
     max_rounds: 3,
     stop_on_regression: true,
@@ -444,7 +444,7 @@ void test("the round rules take linear time in rows, items and --resolves values
     [
       "numbered rounds over n rows",
       (n) => {
-        const many = rows(n);
+        const many = counted(rows(n));
         return () => numberedRounds(many, options);
       },
       200_000,
@@ -456,11 +456,13 @@ void test("the round rules take linear time in rows, items and --resolves values
         return () => runKey(run);
       },
       32 * 2 ** 20,
+      // Constant: a run ID over 200 characters is rejected before any scan.
+      0,
     ],
     [
       "n contrived items",
       (n) => {
-        const many = items(n);
+        const many = counted(items(n));
         return () => projectedCounts({ finding_classes: { other: n }, items: many }, {});
       },
       200_000,
@@ -468,12 +470,12 @@ void test("the round rules take linear time in rows, items and --resolves values
     [
       "n/10 --resolves values over n rows",
       (n) => {
-        const many = rows(n);
-        const runs = Array.from({ length: n / 10 }, (_, index) => `t${index}`);
+        const many = counted(rows(n));
+        const runs = counted(Array.from({ length: n / 10 }, (_, index) => `t${index}`));
         const source = { ...many[0], run_id: "s1", result: "clean", finding_classes: {} };
         return () => checkResolutions(source, n + 1, options, runs, many, retry);
       },
-      200_000,
+      50_000,
     ],
   ]);
 });

@@ -1,6 +1,6 @@
 // Differential test for one reviewer turn against the real _record_review: its I/O steps are stubbed,
 // it stops at validate_review_evidence, and each later slice is a sentinel the port answers with
-// Defer. Then linear-time checks for the turn rules, as scale ratios of CPU time.
+// Defer. Then linear-work checks for the turn rules, by counted work.
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -22,6 +22,7 @@ import {
   D,
   assertLinear,
   compare,
+  counted,
   json,
   peerSlots,
   rarely,
@@ -269,7 +270,7 @@ void test("one reviewer turn matches the Python oracle on a fresh corpus", () =>
   ]);
 });
 
-void test("the turn rules take linear time in rows, peers and --resolves values", () => {
+void test("the turn rules take linear work in rows, peers and --resolves values", () => {
   const rows = (n: number): Row[] =>
     Array.from({ length: n }, (_, at) => ({
       ...record,
@@ -300,33 +301,32 @@ void test("the turn rules take linear time in rows, peers and --resolves values"
     [
       "a rebase over n rows with distinct bases",
       (n) => {
-        const many = rows(n);
+        const many = counted(rows(n));
         return () => turn({ rows: many, rebaseFrom: C });
       },
-      // Above about 100k rows the distinct bases outgrow the CPU caches and each row costs more.
       100_000,
     ],
     [
       "n legacy peer spellings",
       (n) => {
-        const many = peers(n);
+        const many = counted(peers(n));
         return () => movedReview(many, { ...record, run_id: "t/7" }, () => false);
       },
-      200_000,
+      50_000,
     ],
     [
       "n legacy rows with evidence",
       (n) => {
-        const many = legacy(n);
+        const many = counted(legacy(n));
         return () => historical(many, { evidence: roundEvidence });
       },
-      200_000,
+      50_000,
     ],
     [
       "n/10 --resolves values over n saved",
       (n) => {
-        const saved = runs(n, "t");
-        const explicit = runs(n / 10, "u");
+        const saved = counted(runs(n, "t"));
+        const explicit = counted(runs(n / 10, "u"));
         return () =>
           turn({
             rows: [{ ...record, resolves: saved }],
@@ -338,10 +338,10 @@ void test("the turn rules take linear time in rows, peers and --resolves values"
     [
       "a same-turn record of n fields",
       (n) => {
-        const fields = wide(n);
+        const fields = counted(wide(n));
         return () => turn({ rows: [{ ...record, ...fields }], record: { ...record, ...fields } });
       },
-      50_000,
+      25_000,
     ],
     [
       "a rebase value of n characters",
@@ -355,8 +355,8 @@ void test("the turn rules take linear time in rows, peers and --resolves values"
       "equality of n-item lists",
       (n) => {
         const saved = runs(n, "t");
-        const copy = [...saved];
-        return () => pyEquals(saved, copy);
+        const copy = counted([...saved]);
+        return () => pyEquals(counted(saved), copy);
       },
       200_000,
     ],

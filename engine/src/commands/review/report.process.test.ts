@@ -400,7 +400,7 @@ void test("--finding-class values count like _review_finding_counts", () => {
   }
 });
 
-void test("reading a review report takes linear time", () => {
+void test("reading a review report takes linear work", () => {
   const kibibyte = 2 ** 10;
   const parsed = (bytes: Buffer, kind: string) => () =>
     assert.equal(parseReviewReport(bytes).kind, kind);
