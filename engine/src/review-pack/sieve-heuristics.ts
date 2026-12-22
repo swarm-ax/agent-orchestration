@@ -59,33 +59,40 @@ function escapeRegExp(value: string): string {
   return out;
 }
 
-function globToRegExp(glob: string): RegExp {
-  let source = "^";
-  for (let i = 0; i < glob.length; i++) {
-    const ch = glob[i] ?? "";
-    if (ch === "*" && glob[i + 1] === "*") {
-      if (glob[i + 2] === "/") {
-        source += "(?:.*/)?";
-        i += 2;
-      } else {
-        source += ".*";
-        i++;
-      }
-    } else if (ch === "*") {
-      source += "[^/]*";
-    } else if (ch === "?") {
-      source += "[^/]";
-    } else {
-      source += escapeRegExp(ch);
+// The old scan's tokens: wildcards, and code points matched as by the `u` and `i` regex.
+const globWildcard = pythonRegex(String.raw`(\*\*/|\*\*|[*?])`);
+const literal = (ch: string): string | RegExp => pythonRegex(`^${escapeRegExp(ch)}$`, "i");
+const globTokens = (glob: string) =>
+  glob.split(globWildcard).flatMap((part, i) => (i % 2 === 1 ? part : Array.from(part, literal)));
+
+// Dynamic programming over (token, code point), linear where the regex could backtrack: `*` and
+// `?` stay in a segment, `**` and a `**/` before its "/" (`inner`) on one line; `$` allows "\n".
+function globMatches(glob: string, path: string): boolean {
+  const [tokens, chars] = [globTokens(glob), Array.from(path)];
+  let [next, nextInner]: [boolean[], boolean[]] = [[], []];
+  for (let i = chars.length; i >= 0; i--) {
+    const ch = chars[i];
+    const [match, inner]: [boolean[], boolean[]] = [[], []];
+    match[tokens.length] = i === chars.length || (i === chars.length - 1 && ch === "\n");
+    for (let t = tokens.length - 1; t >= 0; t--) {
+      const token = tokens[t] ?? "?";
+      const fits =
+        ch !== undefined &&
+        (token instanceof RegExp ? token.test(ch) : ch !== (token.length > 1 ? "\n" : "/"));
+      const advance = fits && next[t + 1] === true;
+      inner[t] = token === "**/" && fits && ((ch === "/" && advance) || nextInner[t] === true);
+      const loop = token === "**/" ? inner[t] === true : fits && next[t] === true;
+      match[t] = token instanceof RegExp || token === "?" ? advance : match[t + 1] === true || loop;
     }
+    [next, nextInner] = [match, inner];
   }
-  return pythonRegex(`${source}$`, "i");
+  return next[0] === true;
 }
 
 export function isGeneratedOrLockfile(path: string, generatedGlobs?: readonly string[]): boolean {
   if (standardGenerated.test(path)) return true;
   if (!generatedGlobs || generatedGlobs.length === 0) return false;
-  return generatedGlobs.some((glob) => globToRegExp(glob).test(path));
+  return generatedGlobs.some((glob) => globMatches(glob, path));
 }
 
 function isVectorFixture(path: string): boolean {
