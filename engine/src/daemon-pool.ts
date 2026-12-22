@@ -76,7 +76,10 @@ function spawnLaneWorker(durable: boolean): LaneWorker {
       try {
         child.stdin.write(frame + "\n");
         const nextLine = lines.next();
-        nextLine.catch(() => undefined);
+        nextLine.then(
+          () => undefined,
+          () => undefined,
+        );
         const reply = await Promise.race([nextLine, exitGuard]);
         if (reply.done === true) throw new Error("Lane 2 worker stopped");
         return reply.value;
@@ -130,7 +133,7 @@ export class LanePool {
   private readonly durable: boolean;
   private readonly spawnWorker: (durable: boolean) => LaneWorker;
   private readonly workers = new Set<LaneWorker>();
-  private readonly exiting = new Set<Promise<void>>();
+  private readonly exiting = new Map<LaneWorker, Promise<void>>();
   private readonly active = new Set<PendingJob>();
   private readonly queue: PendingJob[] = [];
   private closing = false;
@@ -200,10 +203,10 @@ export class LanePool {
     grace.unref();
     const wait = worker.exited.finally(() => {
       clearTimeout(grace);
-      this.exiting.delete(wait);
+      this.exiting.delete(worker);
       if (this.workers.delete(worker)) this.drain();
     });
-    this.exiting.add(wait);
+    this.exiting.set(worker, wait);
   }
 
   private failJob(job: PendingJob, code: number, message: string, retireSignal?: NodeJS.Signals) {
@@ -303,7 +306,7 @@ export class LanePool {
     }
     for (const job of this.active) this.failJob(job, -32000, "Server shutting down", "SIGTERM");
     for (const worker of this.workers) this.retire(worker, "SIGTERM");
-    this.closePromise = Promise.all(this.exiting).then(() => undefined);
+    this.closePromise = Promise.all(this.exiting.values()).then(() => undefined);
     return this.closePromise;
   }
 }

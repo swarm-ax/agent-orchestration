@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, readdirSync, unlinkSync, watch } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
 
 import {
   deadlineMs,
@@ -111,6 +111,36 @@ function responder(
   };
 }
 
+// scriptc cannot pass a Socket as a Readable. Chunks go straight through, and pausing the
+// result pauses the socket, so unread requests stay in the kernel buffer.
+function readable(socket: Socket): Readable {
+  const input = new Readable({
+    read() {
+      // The socket pushes; there is nothing to pull.
+    },
+  });
+  input.on("pause", () => {
+    socket.pause();
+  });
+  input.on("resume", () => {
+    // Node emits "resume" a tick late, so the reader may have paused again.
+    if (!input.isPaused()) socket.resume();
+  });
+  socket.on("data", (chunk: Buffer) => {
+    input.push(chunk);
+  });
+  socket.on("end", () => {
+    input.push(null);
+  });
+  socket.on("error", (error: Error) => {
+    input.destroy(error);
+  });
+  socket.on("close", () => {
+    input.destroy();
+  });
+  return input;
+}
+
 async function serve(
   socket: Socket,
   python: string | undefined,
@@ -122,7 +152,7 @@ async function serve(
   let acknowledge = false;
   const closed = new AbortController();
   socket.once("close", () => closed.abort());
-  for await (const line of df.lines(socket, df.maxRequest)) {
+  for await (const line of df.lines(readable(socket), df.maxRequest)) {
     const request = frame(line);
     if (context === undefined || request.method === "daemon.hello") {
       if (!currentEngine()) return;
@@ -150,6 +180,7 @@ export async function daemon(seconds?: string, httpPort?: string): Promise<numbe
   const { EventBus, parseMaxWaiters } = await import("./daemon-events.ts");
   const { DaemonRuntimeServices } = await import("./daemon-runtime-services.ts");
   const events = new EventBus(config.capacity, parseMaxWaiters(process.env.AO_EVENT_MAX_WAITERS));
+  const { DatabaseSync } = await import("node:sqlite");
   const path = socketPath();
   const lock = new DatabaseSync(path + ".lock.sqlite");
   try {
@@ -237,13 +268,15 @@ function watchSources(signal: AbortSignal, stop: () => void) {
   }
   for (const path of paths) {
     try {
-      watch(path, { recursive: !path.endsWith("/bridge.py"), signal }, (_, file) => {
+      const watcher = watch(path, { recursive: !path.endsWith("/bridge.py") }, (_, file) => {
         if (file !== null && file.split("/").includes("__pycache__")) return;
         const target = file === null || path.endsWith("/bridge.py") ? path : path + "/" + file;
         const stat = lstatSync(target, { throwIfNoEntry: false });
         const current = stat === undefined ? undefined : `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
         if (file === null || current !== snapshots.get(target)) changed(target);
-      }).on("error", (error) => {
+      });
+      signal.addEventListener("abort", () => watcher.close(), { once: true });
+      watcher.on("error", (error) => {
         if (signal.aborted) return;
         console.error(watchFailure(path, error).message);
         stop();
@@ -280,7 +313,7 @@ async function listen(args: ListenArgs): Promise<number> {
     timeoutMs: args.lane2TimeoutMs,
     durable: config.durable,
   });
-  const clients = new Set<Socket>();
+  const clients = new Map<number, () => void>();
   const server = createServer();
   const sources = new AbortController();
   const stop = () => {
@@ -290,7 +323,7 @@ async function listen(args: ListenArgs): Promise<number> {
     if (!server.listening) return;
     server.close();
     setImmediate(() => {
-      for (const client of clients) client.destroy();
+      for (const destroy of clients.values()) destroy();
     });
   };
   let status = 0;
@@ -322,7 +355,9 @@ async function listen(args: ListenArgs): Promise<number> {
       dispatcher.close();
       await Promise.all([
         lanePool.close(),
-        dispatcher.alive() ? once(dispatcher.child, "exit") : Promise.resolve(),
+        dispatcher.alive()
+          ? once(dispatcher.child, "exit").then(() => undefined)
+          : Promise.resolve(),
       ]);
     }
   } finally {
@@ -341,13 +376,14 @@ async function runServer(
   server: ReturnType<typeof createServer>,
   dispatcher: ReturnType<typeof workerProcess>,
   lanePool: LanePool,
-  clients: Set<Socket>,
+  clients: Map<number, () => void>,
   stop: () => void,
   signal: AbortSignal,
   args: ListenArgs,
 ) {
   const { path, idle, runtime, port } = args;
   let pending = 0;
+  let accepted = 0;
   const timer = setTimeout(() => {
     if (pending === 0) stop();
   }, idle * 1000);
@@ -380,8 +416,11 @@ async function runServer(
   }
   const respond = responder(path, dispatcher, lanePool, timer, args, dispatch);
   server.on("connection", (socket) => {
-    clients.add(socket);
-    socket.once("close", () => clients.delete(socket));
+    const id = accepted++;
+    clients.set(id, () => {
+      socket.destroy();
+    });
+    socket.once("close", () => clients.delete(id));
 
     void serve(socket, dispatcher.python, currentEngine, respond).catch((error: unknown) => {
       if (error instanceof df.FrameOverflow) {

@@ -3,7 +3,6 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
 import process from "node:process";
 
 import { record } from "./contracts.ts";
@@ -29,6 +28,12 @@ type Handle = (
 // Listen streams outlive the per-request deadline; the deadline timer skips them.
 const streams = new WeakSet<ServerResponse>();
 
+function expireAfter(res: ServerResponse, expire: () => void, ms: number): NodeJS.Timeout {
+  return setTimeout(() => {
+    if (!streams.has(res)) expire();
+  }, ms);
+}
+
 function loopback(req: IncomingMessage): boolean {
   const fields = req.headersDistinct;
   const host = fields.host?.[0];
@@ -45,16 +50,43 @@ function bearer(req: IncomingMessage, expected: Buffer): boolean {
   return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 }
 
-async function body(req: IncomingMessage): Promise<Buffer | undefined> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-    if (!Buffer.isBuffer(chunk)) throw new Error("Expected binary stream");
-    bytes += chunk.length;
-    if (bytes > maxRequest) return undefined;
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks, bytes);
+function body(req: IncomingMessage): Promise<Buffer | undefined> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    function detach() {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("close", onClose);
+    }
+    function onData(chunk: Buffer) {
+      bytes += chunk.length;
+      if (bytes <= maxRequest) {
+        chunks.push(chunk);
+        return;
+      }
+      // Leave the rest unread, so an oversized upload meets backpressure while 413 is sent.
+      detach();
+      req.pause();
+      resolve(undefined);
+    }
+    function onEnd() {
+      detach();
+      resolve(Buffer.concat(chunks, bytes));
+    }
+    function onError(error: Error) {
+      detach();
+      reject(error);
+    }
+    function onClose() {
+      onError(new Error("Request closed before its body ended"));
+    }
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("close", onClose);
+  });
 }
 
 function validReplyObject(res: unknown): boolean {
@@ -143,8 +175,8 @@ async function mcp(
     streams.add(res);
     return;
   }
-  const type = { "Content-Type": "application/json" };
-  res.writeHead(reply.status, reply.body === "" ? {} : type).end(reply.body);
+  if (reply.body === "") res.writeHead(reply.status).end();
+  else res.writeHead(reply.status, { "Content-Type": "application/json" }).end(reply.body);
 }
 
 async function answer(
@@ -218,12 +250,13 @@ export async function startHttp(
 ): Promise<void> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from("Bearer " + token);
-  const sockets = new Set<Socket>();
+  const sockets = new Map<number, () => void>();
+  let accepted = 0;
   let closing = false;
   const server = createServer(
     { headersTimeout: deadlineMs, requestTimeout: deadlineMs, connectionsCheckingInterval: 250 },
     (req, res) => {
-      const deadline = setTimeout(() => streams.has(res) || res.destroy(), deadlineMs);
+      const deadline = expireAfter(res, () => res.destroy(), deadlineMs);
       res.once("close", () => clearTimeout(deadline));
       void answer(req, res, expected, current, respond, () => closing, bus).catch(() => {
         if (!res.destroyed) res.writeHead(502, { Connection: "close" }).end();
@@ -231,8 +264,11 @@ export async function startHttp(
     },
   );
   server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
+    const id = accepted++;
+    sockets.set(id, () => {
+      socket.destroy();
+    });
+    socket.once("close", () => sockets.delete(id));
   });
   server.keepAliveTimeout = deadlineMs;
   server.setTimeout(deadlineMs);
@@ -267,7 +303,7 @@ export async function startHttp(
         server.close();
         server.closeIdleConnections();
         setImmediate(() => {
-          for (const socket of sockets) socket.destroy();
+          for (const destroy of sockets.values()) destroy();
           server.closeAllConnections();
         });
         rmSync(runtime, { force: true });
@@ -277,7 +313,7 @@ export async function startHttp(
   } catch (error) {
     closing = true;
     server.close();
-    for (const socket of sockets) socket.destroy();
+    for (const destroy of sockets.values()) destroy();
     server.closeAllConnections();
     throw error;
   } finally {
