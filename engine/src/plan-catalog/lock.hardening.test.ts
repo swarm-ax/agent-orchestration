@@ -22,6 +22,7 @@ import { holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
 import { withPlanLock } from "./lock.ts";
 
 const lockModule = new URL("./lock.ts", import.meta.url).href;
+const sharedModule = new URL("../commands/shared/lock-db.ts", import.meta.url).href;
 const openFds = (): number => readdirSync("/proc/self/fd").length;
 
 function workspace(t: TestContext): { root: string; plan: string; lock: string } {
@@ -95,43 +96,65 @@ void test("creates a private lock file under any umask and leaks no descriptor",
   tryLockDb(lock)?.release();
 });
 
-void test("AO_PLAN_LOCK_FD of a parent that no longer holds the lock takes the lock here", (t) => {
+void test("AO_PLAN_LOCK_FD of a killed parent takes the lock here", (t) => {
   const { plan, lock } = workspace(t);
-  holdLockDb(lock).release();
-  // Closed after the test: closing any descriptor of the file drops this process's locks on it.
-  const fd = openSync(lock, "r");
+  const code = `import { holdLockDb } from ${JSON.stringify(sharedModule)};
+    holdLockDb(process.argv[1]).db.exec("PRAGMA user_version=1");
+    process.kill(process.pid, "SIGKILL");`;
+  const node = ["--input-type=module", "--eval"];
+  assert.equal(spawnSync(process.execPath, [...node, code, lock]).signal, "SIGKILL");
+  const fd = openSync(lock + "-journal", "r");
   t.after(() => closeSync(fd));
-  const other = `import { tryLockDb } from ${JSON.stringify(new URL("../commands/shared/lock-db.ts", import.meta.url).href)};
+  const other = `import { tryLockDb } from ${JSON.stringify(sharedModule)};
     console.log(tryLockDb(process.argv[1]) === undefined ? "busy" : "free");`;
   const probe = (): string =>
-    spawnSync(process.execPath, ["--input-type=module", "--eval", other, lock], {
-      encoding: "utf8",
-    }).stdout.trim();
+    spawnSync(process.execPath, [...node, other, lock], { encoding: "utf8" }).stdout.trim();
   withPlanLock(plan, () => assert.equal(probe(), "busy"), { AO_PLAN_LOCK_FD: String(fd) });
+  assert.equal(existsSync(lock + "-journal"), false, "the stale journal is gone");
   assert.equal(probe(), "free");
 });
 
-void test("AO_PLAN_LOCK_FD of another file does not enter a held lock", (t) => {
-  const { root, plan, lock } = workspace(t);
-  writeFileSync(join(root, "other"), "");
-  const fd = openSync(join(root, "other"), "r");
-  t.after(() => closeSync(fd));
+/** Runs the plan lock in a child whose descriptor 3 is `file`; a child that waits is stopped. */
+function enter(plan: string, file: string, value: string): string {
   const code = `
     import { withPlanLock } from ${JSON.stringify(lockModule)};
-    withPlanLock(process.argv[1], () => { console.log("ran"); });
+    withPlanLock(process.argv[1], () => { console.log("entered"); });
   `;
+  // The shell opens it: closing a descriptor of the lock here would drop this process's lock.
+  const script = 'exec 3<"$1"; shift; exec "$@"';
+  const node = [process.execPath, "--input-type=module", "--eval", code, plan];
+  const run = spawnSync("sh", ["-c", script, "sh", file, ...node], {
+    encoding: "utf8",
+    timeout: 1000,
+    env: { ...process.env, AO_PLAN_LOCK_FD: value },
+  });
+  return run.signal === "SIGTERM" ? "waited" : run.stdout.trim() + run.stderr;
+}
+
+void test("AO_PLAN_LOCK_FD of the lock file does not enter an unrelated holder's lock", (t) => {
+  const { root, plan, lock } = workspace(t);
+  writeFileSync(join(root, "other"), "");
   const held = holdLockDb(lock);
   try {
-    for (const value of ["3", "2", "-1", "x", "", "99"]) {
-      const run = spawnSync(process.execPath, ["--input-type=module", "--eval", code, plan], {
-        encoding: "utf8",
-        timeout: 700,
-        env: { ...process.env, AO_PLAN_LOCK_FD: value },
-        stdio: ["ignore", "pipe", "pipe", fd],
-      });
-      assert.equal(run.stdout, "", `AO_PLAN_LOCK_FD=${value}`);
-      assert.equal(run.signal, "SIGTERM", "it still waits for the holder");
-    }
+    assert.equal(enter(plan, lock, "3"), "waited", "holder that lends nothing");
+    held.db.exec("PRAGMA user_version=1");
+    assert.equal(enter(plan, lock, "3"), "waited", "holder that lends to another child");
+    assert.equal(enter(plan, join(root, "other"), "3"), "waited", "another file");
+  } finally {
+    held.release();
+  }
+  assert.equal(enter(plan, lock, "3"), "entered");
+});
+
+void test("AO_PLAN_LOCK_FD must be a plain decimal descriptor", (t) => {
+  const { plan, lock } = workspace(t);
+  const held = holdLockDb(lock);
+  held.db.exec("PRAGMA user_version=1");
+  const journal = lock + "-journal";
+  try {
+    assert.equal(enter(plan, journal, "3"), "entered");
+    for (const value of [" 3 ", "0x3", "3.0", "3e0", "+3", "03", "2", "-1", "x", "", "99"])
+      assert.equal(enter(plan, journal, value), "waited", JSON.stringify(value));
   } finally {
     held.release();
   }

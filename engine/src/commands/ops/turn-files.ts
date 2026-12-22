@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { dirname, join } from "node:path";
 
 import { action, deferNow } from "../selection/types.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
+import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { textOf } from "./files.ts";
 import { finish } from "./result.ts";
 
@@ -70,14 +70,25 @@ export function readState(path: string, max: number): string | undefined {
   }
 }
 
-/** Python's `_turn_locked`: the same permanent SQLite lock file, held for one read and replace. */
-function locked<T>(lock: string, work: () => T): T {
-  let held: ReturnType<typeof holdLockDb>;
+/** Waits like Python; `busy` answers for a lock that is still held, so Python does not wait again. */
+function take(lock: string, busy: () => never): ReturnType<typeof holdLockDb> {
   try {
-    held = holdLockDb(lock);
+    return holdLockDb(lock);
   } catch {
-    return deferNow("lock is busy, a link, a special file or not private");
+    // The last attempt below tells a lock that is still held from one that cannot be used.
   }
+  let last: ReturnType<typeof tryLockDb>;
+  try {
+    last = tryLockDb(lock);
+  } catch {
+    return deferNow("lock is a link, a special file or not private");
+  }
+  return last ?? busy();
+}
+
+/** Python's `_turn_locked`: the same permanent SQLite lock file, held for one read and replace. */
+function locked<T>(lock: string, busy: () => never, work: () => T): T {
+  const held = take(lock, busy);
   try {
     return work();
   } finally {
@@ -131,7 +142,12 @@ function replaceFile(dirFd: number, path: string, text: string): void {
  * `commit`, the audit log. From the first write on nothing defers: Python would repeat a write that
  * already happened, so a failure is final.
  */
-export function withTurn<T>(state: string, resource: string, work: (turn: Turn) => T): T {
+export function withTurn<T>(
+  state: string,
+  resource: string,
+  busy: () => never,
+  work: (turn: Turn) => T,
+): T {
   const dir = dirname(state);
   makeDirs(dir, 0o700);
   let dirFd: number;
@@ -164,7 +180,7 @@ export function withTurn<T>(state: string, resource: string, work: (turn: Turn) 
     }
   };
   try {
-    return locked(`${state}.lock.sqlite`, () => work({ commit }));
+    return locked(`${state}.lock.sqlite`, busy, () => work({ commit }));
   } finally {
     closeQuietly(dirFd);
   }

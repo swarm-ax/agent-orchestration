@@ -14,3 +14,6 @@ export function comparable(path: string, body: string): string {
     ? "lock database"
     : body;
 }
+
+/** Holds the lock at `path` as another process would, and returns its release. */
+export const holdFile = (path: string): (() => void) => holdLockDb(path).release;

@@ -63,10 +63,19 @@ class SqliteLock(unittest.TestCase):
             self.assertEqual(ledger._shared_lock_fd(self.path), shared)
             subprocess.run([sys.executable, "-c", f"import os; os.close({shared})"], pass_fds=(shared,), check=True)
             self.assertEqual(self.other(), "busy")
-            self.assertTrue(os.path.samestat(os.fstat(shared), os.stat(self.path)))
+            self.assertTrue(os.path.samestat(os.fstat(shared), os.stat(self.path + "-journal")))
+            os.close(os.open(self.path + "-journal", os.O_RDONLY))
+            self.assertEqual(self.other(), "busy")
         self.assertRaises(OSError, os.fstat, shared)
         self.assertIsNone(ledger._shared_lock_fd(self.path))
+        self.assertFalse(os.path.exists(self.path + "-journal"))
         self.assertEqual(self.other(), "free")
+
+    def test_a_replaced_lock_database_is_not_lent(self):
+        with ledger._sqlite_lock(self.path):
+            os.rename(self.path, self.path + ".old")
+            os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
+            self.assertRaises(OSError, ledger._shared_lock_fd, self.path)
 
     def test_a_busy_lock_times_out_as_an_access_error(self):
         with ledger._sqlite_lock(self.path), patch.object(ledger, "_LOCK_DB_TIMEOUT_SECONDS", 0.02):

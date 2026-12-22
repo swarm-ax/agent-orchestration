@@ -13,10 +13,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { comparable, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, holdFile, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -353,5 +353,44 @@ await test("no descriptor leaks on any path", () => {
     assert.ok(state.status === "handled" && state.stdout.includes("state: free"));
   } finally {
     for (const home of [good, bad]) rmSync(home, { recursive: true, force: true });
+  }
+});
+
+await test("a turn lock that stays busy is refused as Python refuses it, without a second wait", () => {
+  const home = mkdtempSync(join(tmpdir(), "ops-busy-"));
+  const code = `import sys
+sys.path.insert(0, sys.argv[1]); sys.dont_write_bytecode = True
+import orch
+orch._ledger._LOCK_DB_TIMEOUT_SECONDS = 0.05
+sys.argv = ["orch.py", *sys.argv[2:]]
+sys.exit(orch.main())`;
+  const acquire = ["acquire", ...R, "--owner", "me", "--operation", "x"];
+  const env = { HOME: home, PATH: process.env.PATH ?? "", ...zone() };
+  let clock = 0;
+  try {
+    for (const [dir, flags, status] of [
+      [turns(home), [], "handled"],
+      [join(home, "d".repeat(150)), ["--state-dir", join(home, "d".repeat(150))], "handled"],
+      [join(home, "rel"), ["--state-dir", "rel"], "defer"],
+    ] as const) {
+      mkdirSync(dir, { recursive: true });
+      const release = holdFile(join(dir, `${STEM}.json.lock.sqlite`));
+      mock.method(performance, "now", () => (clock += 1000));
+      try {
+        const got = port(home, [...acquire, ...flags]);
+        assert.equal(got.status, status, JSON.stringify(got));
+        const theirs = ["-c", code, scripts, "operator-turn", ...acquire, ...flags];
+        const out = spawnSync("python3", theirs, { cwd: home, env, encoding: "utf8" });
+        assert.equal(out.status, 3, out.stderr);
+        if (got.status === "handled")
+          assert.deepEqual([got.exitCode, got.stdout, got.stderr], [3, out.stdout, out.stderr]);
+      } finally {
+        mock.restoreAll();
+        release();
+      }
+      assert.deepEqual(readdirSync(dir), [`${STEM}.json.lock.sqlite`]);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

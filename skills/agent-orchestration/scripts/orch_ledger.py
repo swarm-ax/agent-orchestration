@@ -115,7 +115,7 @@ def _file_lock(path, *, blocking=True):
             return
 
 
-_held_locks = {}  # lock database -> descriptors shared with children while this process holds it
+_held_locks = {}  # lock database -> connection, file and lent descriptors while this process holds it
 _LOCK_DB_TIMEOUT_SECONDS = 30
 _LOCK_DB_SCHEMA = "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1"
 _lock_db_creation = allocate_lock()
@@ -164,29 +164,41 @@ def _sqlite_lock(path):
             if "locked" not in str(exc) or time.monotonic() >= end:
                 raise OSError(errno.EIO, "lock database is unusable or busy", path) from exc
         time.sleep(random.uniform(0.001, 0.01))
-    key = os.path.abspath(path)
-    _held_locks[key] = shared = []
+    key, lent = os.path.abspath(path), []
     with closing(db):
         try:
+            _held_locks[key] = db, os.lstat(path), lent
             yield
         finally:
-            # Closing a shared descriptor drops this process's POSIX locks, so close it only as part of the
-            # release, while SQLite still makes the other threads of this process wait.
-            del _held_locks[key]
-            for fd in shared:
+            _held_locks.pop(key, None)
+            for fd in lent:
                 os.close(fd)
             with suppress(sqlite3.Error):
                 db.execute("ROLLBACK")
 
 
 def _shared_lock_fd(path):
-    """A descriptor of the lock database this process holds, for a child; None when it does not hold it."""
-    shared = _held_locks.get(os.path.abspath(path))
-    if shared is None:
+    """A descriptor that proves to a child that this process holds the lock; None when it does not hold it.
+
+    It is the rollback journal of the holder's transaction: SQLite deletes that file on release and when the next
+    holder recovers from a killed one. Closing it, unlike a descriptor of the database, keeps this process's locks.
+    """
+    import sqlite3
+    held = _held_locks.get(os.path.abspath(path))
+    if held is None:
         return None
-    if not shared:
-        shared.append(os.open(path, os.O_RDONLY | os.O_NOFOLLOW))
-    return shared[0]
+    db, locked, lent = held
+    if not lent:
+        try:
+            db.execute("PRAGMA user_version=1")  # an unchanged value still starts the journal
+        except sqlite3.Error as exc:
+            raise OSError(errno.EIO, "lock database is unusable", path) from exc
+        lent.append(os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+        if not stat.S_ISREG(os.fstat(lent[0]).st_mode):
+            raise PermissionError(errno.EPERM, "unsafe lock journal", path + "-journal")
+    if not os.path.samestat(os.lstat(path), locked):
+        raise OSError(errno.ESTALE, "lock database was replaced", path)
+    return lent[0]
 
 
 @contextmanager
