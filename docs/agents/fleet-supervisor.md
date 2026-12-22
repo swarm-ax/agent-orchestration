@@ -88,10 +88,13 @@ first-tick row.
 | `orch.py tick` output (the per-block text an LLM routine read) | 65268 | 21756 |
 | `orch.py board --json`, first 16 KB page | 16293 | 5431 |
 
+The two `orch.py` rows are one run on this host; their sizes vary with the
+temp path.
+
 What the table shows:
 
-- At the default top_k the digest is about a twelfth of the bytes of the tick
-  text that the LLM routine read and routed.
+- At the default top_k the digest is about a twelfth of the bytes of that run's
+  tick text, which the LLM routine read and routed.
 - On a quiet tick `supervise` prints nothing and appends no envelope, so it
   needs no send. A quiet hour needs no LLM turn at all only once both gaps
   under [Cutover](#cutover-from-an-llm-driven-tick) are closed.
