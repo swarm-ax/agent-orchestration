@@ -7,14 +7,15 @@
 // budget never hides one. Off switches, before any file is read: AO_SUPERVISION=0, then
 // AO_FLEET_SUPERVISOR=off; `fleet.supervisor: off` (the default) and `tick.sources` without `local`
 // print a note naming the per-plan route and write nothing. Exit codes follow tick: a problem with
-// the inputs is one `error:` line with exit 0, a usage error exits 2, a bug exits 1.
+// the inputs is one `error:` line with exit 0, a usage error exits 2, and an invalid
+// AO_FLEET_SUPERVISOR (checked before assets.yaml is read) or a bug exits 1.
 import { homedir } from "node:os";
 import process from "node:process";
 
 import { assetsPath, loadAssets, preference } from "../core/assets.ts";
 import { readDir, saveMarks, type Dir } from "./digest-dir.ts";
 import { buildDigest, type DigestRow } from "./digest.ts";
-import { fleetSettings } from "./fleet-settings.ts";
+import { fleetSettings, switchError } from "./fleet-settings.ts";
 import { claimDay, tickSettings } from "./settings.ts";
 import { readText } from "./state.ts";
 import { parseInstant } from "./text.ts";
@@ -76,10 +77,10 @@ function report(write: Write, notes: readonly string[]): number {
   return 0;
 }
 
-/** A problem with the inputs: one error line with its repair, exit 0 so a timer never flaps. */
-function fail(write: Write, action: string): number {
+/** One error line with its repair; exit 0 for the inputs, so a timer never flaps. */
+function fail(write: Write, action: string, code = 0): number {
   write("stderr", `error: 1 problem(s); action: ${action}\n`);
-  return 0;
+  return code;
 }
 
 function digest(options: Options, env: Env, home: string, write: Write): number {
@@ -90,7 +91,7 @@ function digest(options: Options, env: Env, home: string, write: Write): number 
   });
   if (!loaded.ok) return fail(write, loaded.message);
   const fleet = fleetSettings(loaded.assets, path, env, home);
-  if ("error" in fleet) return fail(write, fleet.error);
+  if ("error" in fleet) return fail(write, fleet.error, 1);
   const settings = tickSettings(loaded.assets);
   const notes = [...fleet.notes, ...settings.notes];
   if (!fleet.enabled) return report(write, [...notes, `fleet supervisor is off; ${OFF}`]);
@@ -152,10 +153,9 @@ export function runDigestCli(argv: readonly string[], env: Env, write = toProces
     return 2;
   }
   if (env.AO_SUPERVISION === "0") return report(write, ["supervision is off (AO_SUPERVISION=0)"]);
-  const forced = env.AO_FLEET_SUPERVISOR;
-  if (forced === "off")
+  const bad = switchError(env);
+  if (bad !== undefined) return fail(write, bad, 1);
+  if (env.AO_FLEET_SUPERVISOR === "off")
     return report(write, [`fleet supervisor is off (AO_FLEET_SUPERVISOR=off); ${OFF}`]);
-  if (forced !== undefined && forced !== "" && forced !== "on")
-    return fail(write, "set AO_FLEET_SUPERVISOR to on or off");
   return digest(options, env, env.HOME ?? homedir(), write);
 }

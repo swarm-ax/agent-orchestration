@@ -27,10 +27,14 @@ const MAX_DIRS = 64;
 // Python `str.isprintable()`, as `_workspace_root` checks paths.
 const PRINTABLE = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
 
-function enabled(value: YamlValue | undefined, env: Env, notes: string[]): boolean | undefined {
+/** The repair for an AO_FLEET_SUPERVISOR other than on, off or empty, checked before any read. */
+export function switchError(env: Env): string | undefined {
+  const forced = env.AO_FLEET_SUPERVISOR ?? "";
+  return ["", "on", "off"].includes(forced) ? undefined : "set AO_FLEET_SUPERVISOR to on or off";
+}
+
+function enabled(value: YamlValue | undefined, env: Env, notes: string[]): boolean {
   const forced = env.AO_FLEET_SUPERVISOR;
-  if (forced !== undefined && forced !== "" && forced !== "on" && forced !== "off")
-    return undefined;
   if (env.AO_SUPERVISION === "0") return false;
   if (forced === "on" || forced === "off") return forced === "on";
   if (value === undefined || value === null || value === "off") return false;
@@ -97,9 +101,10 @@ export function fleetSettings(
   env: Env,
   home: string,
 ): FleetSettings | { error: string } {
+  const bad = switchError(env);
+  if (bad !== undefined) return { error: bad };
   const notes: string[] = [];
   const on = enabled(preference(assets, "fleet.supervisor"), env, notes);
-  if (on === undefined) return { error: "set AO_FLEET_SUPERVISOR to on or off" };
   const fallback = join(dirname(assetsFile), "plans");
   const dirs = plansDirs(preference(assets, "fleet.supervisor_plans_dirs"), fallback, home, notes);
   return {
