@@ -12,7 +12,7 @@ import { Defer } from "./report-text.ts";
 import { REVIEW_NONBLOCKING_CLASSES } from "./report.ts";
 import { runKey, sameRun, shown } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
-import { hashKey, need, pyEquals } from "./values.ts";
+import { hashKey, need, pyEquals, PythonRaises } from "./values.ts";
 
 export interface TurnInput {
   /** The incoming review row: `event`, `run_id`, `repo`, `ref` and the recorded evidence. */
@@ -115,7 +115,7 @@ function classItems(classes: unknown): readonly unknown[] {
   if (isMap(classes)) return Object.keys(classes);
   if (Array.isArray(classes)) return classes;
   if (typeof classes === "string") return Array.from(classes);
-  throw new TypeError("finding classes are not iterable");
+  throw new PythonRaises("finding classes are not iterable");
 }
 
 function movedMessage(record: Row, original: string | undefined, prior: Row, retry: Retry) {
@@ -165,7 +165,17 @@ function ranged(
 function resolves(previous: Row, explicit: readonly string[]): [unknown[], string[]] {
   if (explicit.length === 0) return [[], []];
   const saved: unknown = truthy(previous.resolves) ? previous.resolves : [];
-  if (!Array.isArray(saved)) throw new Defer("--resolves membership outside a list");
+  if (!Array.isArray(saved)) {
+    // `key not in saved`: a number is not a container, and a string only holds string keys.
+    const unkeyed = explicit.some((run) => runKey(run) === undefined);
+    if (
+      typeof saved === "number" ||
+      typeof saved === "boolean" ||
+      (typeof saved === "string" && unkeyed)
+    )
+      throw new PythonRaises("--resolves membership outside a container");
+    throw new Defer("--resolves membership outside a list");
+  }
   const keys = new Set(saved.filter((run) => typeof run === "string"));
   const withNone = saved.some((run) => run === null);
   const added = explicit.filter((run) => {
@@ -193,7 +203,7 @@ interface Located {
 /** T1: the turn's position among the ref's rows, and the final range after a cap decision. */
 function located({ record, rows, coordinates }: TurnInput, retry: Retry): Located | string {
   for (const key of ["event", "run_id", "repo", "ref"]) need(record, key);
-  if (Array.isArray(record.repo) || isMap(record.repo)) throw new TypeError("unhashable repo");
+  if (Array.isArray(record.repo) || isMap(record.repo)) throw new PythonRaises("unhashable repo");
   if (record.event !== "review-round") throw new Defer("self-review");
   const index = rows.findIndex((row) => sameRun(row.run_id, record.run_id));
   const n = index < 0 ? rows.length + 1 : index + 1;

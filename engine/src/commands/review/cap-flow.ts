@@ -19,7 +19,7 @@ import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
 import { runKey } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
-import { need } from "./values.ts";
+import { need, PythonRaises } from "./values.ts";
 
 export const CORRECTION_DISABLED =
   "restore post_cap_fix_review to once and rerun land-check, or run review-round --cap --close-and-redesign";
@@ -102,11 +102,12 @@ export function requireCoordinates(
   row: Row,
   retry: Retry,
 ): string | undefined {
-  if (coordinates === undefined) throw new TypeError("no final range coordinates");
+  if (coordinates === undefined)
+    throw new PythonRaises("no final range coordinates", "AttributeError");
   const { base, head } = coordinates;
   // argparse gives a string or None; Python's (value or "").lower() fails on any other truthy value.
   if (head !== undefined && head !== null && typeof head !== "string")
-    throw new TypeError("head is not a string");
+    throw new PythonRaises("head is not a string", "AttributeError");
   if (!isCommitSha((head ?? "").toLowerCase())) {
     const rejected = typeof head === "string" ? pyRepr(head) : "missing";
     return `--head ${rejected}: pass --head with the full reviewed commit SHA and rerun review-round`;

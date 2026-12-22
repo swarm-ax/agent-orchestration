@@ -8,6 +8,7 @@ import {
   legacyKeys,
   movedReview,
   pyEquals,
+  PythonRaises,
   rebaseReviewRange,
   reviewTurn,
   roundEvidence,
@@ -472,4 +473,12 @@ void test("a correction turn rereads the target before any check (T5.1)", () => 
     turn({}).calls.some(([name]) => name === "sameTarget"),
     false,
   );
+});
+
+void test("an unhashable repo raises Python's TypeError before any turn rule (T1)", () => {
+  for (const repo of [["x"], { x: 1 }])
+    assert.throws(
+      () => turn({ record: { ...record, repo } }),
+      (error) => error instanceof PythonRaises && error.python === "TypeError",
+    );
 });

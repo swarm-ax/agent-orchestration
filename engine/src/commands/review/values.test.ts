@@ -8,10 +8,12 @@ import {
   checkDivergence,
   checkFinalReview,
   hasFullCoverage,
+  PythonRaises,
   recordPatch,
 } from "./entry.ts";
 import type { PatchHooks, Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
+import { asPython } from "./values.ts";
 
 const [A, B] = ["a".repeat(40), "b".repeat(40)];
 const reviewed: Row = {
@@ -123,4 +125,52 @@ void test("a symbol, function or cycle defers, and a value held twice is walked 
   assert.deepEqual(verdict({ ...reviewed, note: counts }), land);
   const classified = { ...reviewed, note: counts, result: "findings", finding_classes: counts };
   assert.throws(() => verdict(classified), Defer);
+});
+
+void test("on inexact numbers a rule raises Python's class, and anything else defers (#1620 r1 F1)", () => {
+  // Python raises on such a row whatever the float, so the port names the class it would raise.
+  const inexact = { ...clean, finding_classes: { security: 1.5 } };
+  assert.throws(
+    () => hygienic(inexact, [], "x"),
+    (error: unknown) =>
+      error instanceof Defer &&
+      error.cause instanceof PythonRaises &&
+      error.cause.python === "AttributeError",
+  );
+  // A value read from the float defers without a cause, and a hook (git, which Python would run
+  // again) defers before it runs.
+  const policy = { "Review-options": { hygiene_paths: ["docs/**"] } };
+  const calls: string[] = [];
+  const failing = () => {
+    calls.push("hygiene");
+    throw new TypeError("hook");
+  };
+  const counted: PatchHooks = {
+    patchId: (...args) => (calls.push("patchId"), hooks.patchId(...args)),
+    observe: (...args) => (calls.push("observe"), hooks.observe(...args)),
+    compare: (...args) => (calls.push("compare"), hooks.compare(...args)),
+    retry: (...args) => (calls.push("retry"), hooks.retry(...args)),
+  };
+  const bare = (error: unknown) => error instanceof Defer && error.cause === undefined;
+  assert.throws(() => hygienic(inexact, [], policy), bare);
+  assert.throws(() => annotateRound(inexact, [], policy, true, failing), bare);
+  assert.throws(
+    () => recordPatch({ ...clean, ref: "main", lineage_depth: 1.5 }, [], true, {}, counted),
+    bare,
+  );
+  assert.deepEqual(calls, []);
+  assert.throws(() => annotateRound(clean, [], policy, true, failing), TypeError);
+  assert.equal(recordPatch({ ...clean, ref: "main" }, [], true, {}, counted).kind, "patched");
+  assert.deepEqual(calls, ["hygiene", "patchId", "observe"]);
+});
+
+void test("on inexact numbers a native error defers, where exact numbers let it through", () => {
+  const broken = asPython((row: unknown) => {
+    throw new TypeError(`port bug on ${JSON.stringify(row)}`);
+  }, 1);
+  assert.throws(
+    () => broken({ lineage_depth: 1.5 }),
+    (error: unknown) => error instanceof Defer && error.cause === undefined,
+  );
+  assert.throws(() => broken({ lineage_depth: 1 }), TypeError);
 });

@@ -6,8 +6,14 @@ import { isMap } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 
-/** A TypeError where the Python rule raises (KeyError or TypeError); `asPython` defers it. */
-export class PythonRaises extends TypeError {}
+/** A TypeError where the Python rule raises; `python` names its class. `asPython` defers it. */
+export class PythonRaises extends TypeError {
+  readonly python: string;
+  constructor(message: string, python = "TypeError") {
+    super(message);
+    this.python = python;
+  }
+}
 
 const scalar = (value: unknown) =>
   value === undefined ? null : typeof value === "boolean" ? Number(value) : value;
@@ -35,7 +41,7 @@ export function pyEquals(left: unknown, right: unknown): boolean {
 
 /** `row[key]`: a missing key raises where Python raises KeyError. */
 export function need(row: Row, key: string): unknown {
-  if (!Object.hasOwn(row, key)) throw new PythonRaises(`missing ${key}`);
+  if (!Object.hasOwn(row, key)) throw new PythonRaises(`missing ${key}`, "KeyError");
   return row[key];
 }
 
@@ -66,14 +72,17 @@ function parsedSlot(value: object, keys: readonly PropertyKey[], at: number, lis
   return slot;
 }
 
-// Defers all but what JSON.parse yields: null, booleans, finite numbers (safe ints other than -0
-// unless LOOSE), strings, dense lists and string-keyed maps, at most 100 deep (so no cycle). A ROW
-// list holds rows, whose FIELDS are EXACT. A mode walks a value once; a proxy is never read, and a
-// getter reads as its slot's undefined value.
+// Defers all but what JSON.parse yields: null, booleans, finite numbers, strings, dense lists and
+// string-keyed maps, at most 100 deep (so no cycle). Unless LOOSE, a number that is -0 or no safe
+// int sets `inexact`. A ROW list holds rows, whose FIELDS are EXACT. A mode walks a value once; a
+// proxy is never read, and a getter reads as its slot's undefined value.
+let inexact = false;
 function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth: number): void {
-  const exact = Number.isSafeInteger(value) && !Object.is(value, -0);
-  const odd = typeof value === "number" && !(mode === LOOSE ? Number.isFinite(value) : exact);
-  if (odd || Object.hasOwn(NOT_JSON, typeof value) || types.isProxy(value) || depth > 100)
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Defer("not JSON");
+    if (mode !== LOOSE && (!Number.isSafeInteger(value) || Object.is(value, -0))) inexact = true;
+  }
+  if (Object.hasOwn(NOT_JSON, typeof value) || types.isProxy(value) || depth > 100)
     throw new Defer("not JSON");
   if (typeof value !== "object" || value === null || (seen.get(value) ?? 0) >= mode) return;
   const list = Array.isArray(value);
@@ -87,17 +96,34 @@ function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth
   seen.set(value, mode);
 }
 
+const unread = (): never => {
+  throw new Defer("not JSON");
+};
+// A hook argument (a function, or a map of them) whose hooks defer before they run.
+function unhooked(arg: unknown): unknown {
+  if (!isMap(arg)) return typeof arg === "function" ? unread : arg;
+  return new Proxy(arg, {
+    get: (map, key) => (typeof map[key as string] === "function" ? unread : map[key as string]),
+  });
+}
+
 // A ported rule that defers to Python where Python raises, and unless its first `json` arguments are
-// such JSON (an omitted one reads as None), walked as rows before the rule reads them.
+// such JSON (an omitted one reads as None), walked as rows before the rule reads them. On inexact
+// numbers the rule runs only to name the class Python raises: a hook (git), a value or an error defers.
 export function asPython<A extends unknown[], T>(rule: (...args: A) => T, json: number) {
   return (...args: A): T => {
     const given = args.slice(0, json).map((arg) => arg ?? null);
+    inexact = false;
     walk(given, new WeakMap(), ROW, -1);
+    const found = inexact as boolean; // walk sets it
+    const run = found ? (args.map((arg, at) => (at < json ? arg : unhooked(arg))) as A) : args;
     try {
-      return rule(...args);
+      const value = rule(...run);
+      if (!found) return value;
     } catch (error) {
-      if (error instanceof PythonRaises) throw new Defer(error.message);
-      throw error;
+      if (error instanceof PythonRaises) throw new Defer(error.message, { cause: error });
+      if (!found) throw error;
     }
+    throw new Defer("not JSON");
   };
 }

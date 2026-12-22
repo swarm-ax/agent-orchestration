@@ -8,7 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha, reviewCommit } from "./refs.ts";
 import type { Git } from "./refs.ts";
-import { need } from "./values.ts";
+import { need, PythonRaises } from "./values.ts";
 
 const STALE = "record a committed review with a new --run-id and --head COMMIT_SHA";
 const STAGE = "stage the reviewed tree and rerun review-round with its git write-tree SHA";
@@ -127,10 +127,10 @@ export function bindStaged(git: Git, record: Row, previous: Row): Row | string {
   if (parent === undefined) return STAGE;
   const staged = git(["write-tree"]);
   const head = need(record, "head");
-  if (typeof head !== "string") throw new TypeError("head is not a string");
+  if (typeof head !== "string") throw new PythonRaises("head is not a string");
   if (staged.code !== 0 || staged.text !== `${head}\n`) return STAGE;
   const base = need(record, "base");
-  if (typeof base !== "string") throw new TypeError("base is not a string");
+  if (typeof base !== "string") throw new PythonRaises("base is not a string");
   try {
     return { candidate_parent: parent, candidate_sha256: manifest(git, base, head) };
   } catch (error) {

@@ -1,20 +1,23 @@
 // The report after a review round is recorded: _report_review_round in
-// orch_review_identity_reporting.py. The compare_projection advisories read project_review, which
-// takes the action branches below, so only its attempt can disagree with the active action. The
-// gate, the identity router, the retry command and the escalation threshold (the assets parser reads
-// `5.0` as an int) are inputs.
+// orch_review_identity_reporting.py and _finish_recording in orch_review_rounds.py. The
+// compare_projection advisories read project_review, which takes the action branches below, so only
+// its attempt can disagree with the active action. The gate, the identity router, the retry command
+// and the escalation threshold (the assets parser reads `5.0` as an int) are inputs.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { optStr } from "../landing/command.ts";
 import type { LandArgs } from "../landing/command.ts";
+import { PyOSError, PyValueError } from "../landing/forge/errors.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions, ReviewOutcome } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
+import { reportRecordedCap } from "./report-cap.ts";
+import type { CapBundle, CapSnapshot } from "./report-cap.ts";
 import { ACTION, capAction, followupDisposition, projectedTotals } from "./report-lines.ts";
 import type { Print } from "./report-lines.ts";
 import * as text from "./report-lines.ts";
-import { need, pyEquals } from "./values.ts";
+import { need, pyEquals, PythonRaises } from "./values.ts";
 
 const COUNTEREXAMPLE =
   "advisory: for each reviewer-prescribed rule, add a missing counterexample test using a real " +
@@ -169,4 +172,35 @@ export function reportReviewRound(input: RoundReport, port: RoundPort): number {
   observe();
   print(ACTION + withCiFixes(ciAction ?? escalation(action)));
   return 0;
+}
+
+export interface Finish extends Omit<RoundReport, "counterexample"> {
+  readonly root: unknown;
+  readonly repo: unknown;
+  /** `_report_inputs`'s snapshot; undefined is None. */
+  readonly snapshot: CapSnapshot | undefined;
+  readonly fixRound: boolean;
+  readonly bundle: () => CapBundle | undefined;
+}
+
+/** `_finish_recording(...)`: the cap report when the row records a cap decision, else the round's. */
+export function finishRecording(input: Finish, port: RoundPort): number {
+  const { a, root, repo, ref, recorded, options, snapshot, bundle } = input;
+  const advisory = preference(input.assets, "review.counterexample_advisory");
+  const counterexample = input.fixRound && (advisory === undefined ? "warn" : advisory) === "warn";
+  let n = input.n;
+  if (!truthy(a.self_review)) {
+    if (snapshot === undefined) throw new PythonRaises("cannot unpack None");
+    try {
+      const capped = { a, root, repo, ref, n, recorded, options, snapshot, bundle };
+      const { number, handled } = reportRecordedCap(capped, port.print);
+      if (handled) return 0;
+      n = number;
+    } catch (error) {
+      if (!(error instanceof PyOSError || error instanceof PyValueError)) throw error;
+      port.print(ACTION + "restore ledger access before reading review findings");
+      return 1;
+    }
+  }
+  return reportReviewRound({ ...input, n, counterexample }, port);
 }
