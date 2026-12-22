@@ -129,8 +129,7 @@ export type Edit = { result: CommandResult; lines?: readonly string[] | undefine
 
 /**
  * `withPlanLock` runs python3 for flock(2): without a regular, executable `python3` on an absolute
- * entry of the caller's PATH nothing may be created. (The lock helper itself still resolves
- * `python3` from this process's PATH: `plan-catalog/lock.ts` is outside this check.)
+ * entry of the caller's PATH nothing may be created.
  */
 function requirePython(env: PlansEnv): void {
   if (findPython(env.env) === undefined) deferNow("python3 is not on the caller's absolute PATH");
@@ -161,24 +160,28 @@ export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit
   work(readPlan(path));
   requirePython(env);
   createLock(`${path}.items.lock`);
-  return withPlanLock(path, () => {
-    const plan = readPlan(path);
-    const edit = work(plan);
-    if (edit.lines !== undefined) {
-      const bytes = Buffer.from(edit.lines.join(""), "latin1");
-      try {
-        writePlan(plan, edit.lines);
-      } catch (error) {
-        // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
-        if (bytes.equals(plan.base.bytes) || !isWritten(path, bytes)) throw error;
-        return handled(1, [
-          `error: ${basename(path)} was updated but the update could not be confirmed`,
-          "action: read the plan and rerun the command only if the change is missing",
-        ]);
+  return withPlanLock(
+    path,
+    () => {
+      const plan = readPlan(path);
+      const edit = work(plan);
+      if (edit.lines !== undefined) {
+        const bytes = Buffer.from(edit.lines.join(""), "latin1");
+        try {
+          writePlan(plan, edit.lines);
+        } catch (error) {
+          // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
+          if (bytes.equals(plan.base.bytes) || !isWritten(path, bytes)) throw error;
+          return handled(1, [
+            `error: ${basename(path)} was updated but the update could not be confirmed`,
+            "action: read the plan and rerun the command only if the change is missing",
+          ]);
+        }
       }
-    }
-    return edit.result;
-  });
+      return edit.result;
+    },
+    env.env,
+  );
 }
 
 function isWritten(path: string, bytes: Buffer): boolean {

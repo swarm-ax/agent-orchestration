@@ -57,17 +57,22 @@ and the Slice C commands in `slice-c-native.ts` (`item`, `decide`, `plan-check`,
 `snapshot`, `check`; `slice-c-base.ts` holds the dispatch they share with
 the full table in `slice-c.ts`). The other Slice C commands (`plan`, `pause`, `resume`, `tick`, `retro-check`, `backlog`, the ledger
 writers, `usage`, `operator-turn`) run the Python bridge in the native binary, because scriptc 0.5.2
-cannot compile one site they all reach yet (it blocks `scriptc coverage --fail-on divergences`):
+reports errors and divergences on `slice-c.ts` (blocking `scriptc coverage --fail-on divergences`):
 
-- `spawnSync` with a file descriptor in `stdio` for the flock helper: `commands/ledger/store.ts`,
-  `commands/ops/turn-python.ts`, `plan-catalog/lock.ts` (SC2020).
+- `spawnSync` with a file descriptor in `stdio` for the flock helper (SC2020):
+  `commands/ledger/store.ts:125`, `commands/ops/turn-python.ts:31`, `commands/retro/lock.ts:24`,
+  `plan-catalog/lock.ts:44`.
+- `RegExpExecArray.groups` in `commands/plans/close.ts:63` (SC2020), plus an SC6001 copy warning at
+  `commands/plans/close.ts:65`.
+- `Uint8Array` where `string` is expected in `core/git-node.ts:16` (SC1090).
+- Dynamic slots (`Json` / `Extra`, SC2006/SC2009) in `commands/ops/operator-turn.ts:228,243,327`
+  and `commands/ops/turn-text.ts:13`, plus SC6001 copy warnings in
+  `commands/ops/operator-turn.ts:226,280,285`.
+- Key-order divergence warnings (SC6014) in the dispatcher wiring at `slice-router/slice-a.ts:72`
+  and `slice-router/slice-c.ts:86`.
 
-Three more sites on those commands' paths stay open but only matter once the lock helper compiles:
-`Buffer.at` in `commands/ops/usage-store.ts`, `.join()` of bigint and string arrays in
-`plan-catalog/files.ts` and dynamic keyed reads in `commands/ops/operator-turn.ts`. Closing the lock
-site and adding its commands to `slice-c-native.ts` is one small change. A compile gap in one
-command never moves the others: in the Node source all of Slice C stays on Node, and a command the
-native binary lacks runs on the Python bridge.
+A compile gap in one command never moves the others: in the Node source all of Slice C stays on
+Node, and a command the native binary lacks runs on the Python bridge.
 
 ## Slice A dispatcher
 
@@ -113,9 +118,8 @@ exitCode, stdout, stderr }` or `{ status: "defer", reason }`, and `defer` means 
   from `route.env` itself, and an explicit `assetsPath` reaches it as `AGENT_ORCHESTRATION_ASSETS`
   (an `--assets` flag still wins). A `log` row and a `retro-check --upstream` without `--now` defer unless `route.env.TZ` equals
   this process's `TZ` (unset and empty differ). `pause`, `resume`, `plan reopen` and `plan close` look for
-  `python3` on the absolute entries of `route.env.PATH`, `retro-check --upstream` looks for `flock` or
-  `python3` there, and the board asks git with `route.env`;
-  the plan lock helper in `plan-catalog/lock.ts` still resolves `python3` from this process's PATH.
+  `python3` on the absolute entries of `route.env.PATH` (including when locking the plan file),
+  `retro-check --upstream` looks for `flock` or `python3` there, and the board asks git with `route.env`.
 
 ### Slice C coverage
 
