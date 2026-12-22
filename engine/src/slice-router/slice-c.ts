@@ -16,11 +16,11 @@ import { runDecide, runItem, runPlanCheck } from "../commands-plans/entry.ts";
 import { runRetroCommand } from "../commands-retro/entry.ts";
 import { runBoard, runSnapshot, runTick } from "../commands/board/entry.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
-import { runOpsCommand } from "../commands/ops/entry.ts";
 import { runPlansPause, runPlansReopen, runPlansResume } from "../commands/plans/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { routeCommand, type Env } from "./router.ts";
 import { resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-a.ts";
+import { ops } from "./slice-ops.ts";
 
 export const SLICE_C_COMMANDS = [
   "plan",
@@ -95,10 +95,6 @@ const retro =
   (command: string): Handler =>
   (argv, scope) =>
     runRetroCommand(command, argv, scope);
-const ops =
-  (command: string): Handler =>
-  (argv, { cwd, env }) =>
-    runOpsCommand(command, argv, { cwd, env });
 
 const HANDLERS: Record<SliceCCommand, Handler> = {
   plan: runPlansReopen,

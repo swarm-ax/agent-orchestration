@@ -81,6 +81,7 @@ const dfr = (name: string, why: string, steps: Step[], extra: Extra = {}): Spec 
 
 const engine = (runtime: Record<string, unknown>): unknown => ({ preferences: { runtime } });
 const HOST = "0123456789abcdef0123456789abcdef\n";
+const TELEMETRY_ON = { "assets.yaml": "preferences:\n  ledger:\n    usage_enabled: true\n" };
 const words = (text: string): string[] => text.split(" ");
 const plan = (...state: string[]): string =>
   [
@@ -303,11 +304,19 @@ const specs: Spec[] = [
     home: { "assets.yaml": "preferences:\n  ledger:\n    usage_enabled: false\n" },
   }),
   dfr("usage --repo", "flag needs argparse", [["usage", "--from", "manual", "--repo", "r"]]),
+  // With telemetry on, a manual capture with a run id and a role is decided in `ops/usage.ts`
+  // (its own differential suites); these two have nothing to record, so they stay with Python.
   dfr(
-    "usage with telemetry on",
-    "usage capture writes the ledger",
+    "usage with telemetry on without a run identity",
+    "the run identity needs Python",
     [["usage", "--from", "manual"]],
-    { home: { "assets.yaml": "preferences:\n  ledger:\n    usage_enabled: true\n" } },
+    { home: TELEMETRY_ON },
+  ),
+  dfr(
+    "usage of another source with telemetry on",
+    "only a manual single-run capture",
+    [["usage", "--from", "claude"]],
+    { home: TELEMETRY_ON },
   ),
   dfr("full check", "catalog and assets checks", [["check"]]),
   dfr("operator-turn --json", "--json wraps the output", [

@@ -99,6 +99,17 @@ export class BurstShaper<T = unknown> {
     return true;
   }
 
+  /** Drops a still-queued request by its value; false when it already left the queue. */
+  cancel(request: Omit<BurstRequest<T>, "cost">): boolean {
+    const queues = this.#queues.get(request.priority);
+    const queued = queues?.get(request.repo)?.requests ?? [];
+    const at = queued.findIndex((entry) => entry.value === request.value);
+    if (at < 0) return false;
+    this.#pending -= queued.splice(at, 1).length;
+    if (queued.length === 0) queues?.delete(request.repo); // the repo goes with its last request
+    return true;
+  }
+
   /** Returns dispatchable requests in priority and DRR order. The caller controls wakeups. */
   drain(): BurstRequest<T>[] {
     this.#refill();
@@ -125,13 +136,17 @@ export class BurstShaper<T = unknown> {
     this.#rate = Math.min(this.#maxRate, this.#rate + this.#additiveIncrease);
   }
 
-  stats(): { tokens: number; rate: number; pending: number; retryAtMs: number } {
+  /** `repos` counts the repo queues kept, one per repo with a request still queued (R2-4). */
+  stats(): { tokens: number; rate: number; pending: number; retryAtMs: number; repos: number } {
     this.#refill();
+    let repos = 0;
+    for (const queues of this.#queues.values()) repos += queues.size;
     return {
       tokens: this.#tokens,
       rate: this.#rate,
       pending: this.#pending,
       retryAtMs: this.#retryAt,
+      repos,
     };
   }
 

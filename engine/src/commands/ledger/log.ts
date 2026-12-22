@@ -99,7 +99,10 @@ function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   const given = text(flags, "--now");
   if (given !== "" && (env.env[ASSETS_ENV] ?? "") === "")
     deferNow("--now without an explicit ledger location");
-  return given === "" ? localStamp(env.now?.() ?? new Date()) : flagStamp(given);
+  if (given !== "") return flagStamp(given);
+  // The local wall-clock offset comes from this process's zone, so the caller's `TZ` must match it.
+  if (env.env.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
+  return localStamp(env.now?.() ?? new Date());
 }
 
 /** The row in `_log_attempt_entry` key order, followed by the keys the store adds. */

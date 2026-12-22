@@ -83,6 +83,8 @@ export type ObserveOptions = {
   readonly mode?: ObserveMode;
   readonly priority?: Priority;
   readonly busy?: boolean;
+  /** One per call: it rejects at once with the signal's reason; reads no other call awaits end. */
+  readonly signal?: AbortSignal;
 };
 
 export type ObserveResult = {
@@ -189,25 +191,14 @@ export type BatchResult = { readonly entries: readonly BatchEntry[]; readonly fr
 
 export type ObservationContext = {
   readonly mode: ObserveMode;
-  aborted: boolean;
-  readonly flights: Set<BatchFlight>;
+  /** Aborted when the observation ends early; its readers then leave every read they joined. */
+  readonly abort: AbortController;
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
 
-export type BatchFlight = {
-  readonly key: string;
-  readonly waiters: Set<ObservationContext>;
-  hadAbort: boolean;
-};
-
-export function abortObservation(ctx: ObservationContext): void {
-  if (ctx.aborted) return;
-  ctx.aborted = true;
-  for (const flight of ctx.flights) {
-    flight.hadAbort = true;
-    flight.waiters.delete(ctx);
-  }
-  ctx.flights.clear();
+/** Ends the observation with `reason` as is: an explicit null, 0, "" or false is kept (R2-3). */
+export function abortObservation(ctx: ObservationContext, reason: unknown): void {
+  if (!ctx.abort.signal.aborted) ctx.abort.abort(reason);
 }
 
 export class FlightTelemetryDedup {
@@ -233,19 +224,7 @@ export class FlightTelemetryDedup {
   }
 }
 
-export function abortUnrecoverableWaiters(
-  flight: BatchFlight,
-  repo: string,
-  numbers: readonly number[],
-): void {
-  for (const waiter of flight.waiters) {
-    if (waiter.mode === "land-check" || !waiter.canRecover(repo, numbers)) {
-      abortObservation(waiter);
-    }
-  }
-}
-
-export const isAborted = (ctx: ObservationContext): boolean => ctx.aborted;
+export const isAborted = (ctx: ObservationContext): boolean => ctx.abort.signal.aborted;
 
 export function buildCursorEnvelope(
   cursor: number,

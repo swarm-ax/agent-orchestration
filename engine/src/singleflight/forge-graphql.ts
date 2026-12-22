@@ -107,6 +107,8 @@ export type ForgeGraphqlRequest<T = unknown> = {
   cacheKey?: string;
   /** Skip Singleflight TTL cache lookup while still coalescing onto any active inflight fetch. */
   bypassTtl?: boolean;
+  /** Leaves the shared read early; the request is aborted once every caller has left. */
+  signal?: AbortSignal;
   /** Optional validator run BEFORE persisting ETag or reporting a successful revalidation. */
   validate?: (data: unknown, fetchedAtMs: number, fetchSeq: number) => T;
 };
