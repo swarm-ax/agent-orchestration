@@ -13,10 +13,16 @@
  */
 import { readFileSync } from "node:fs";
 
-import { runDecide, runItem, runPlanCheck } from "../commands-plans/entry.ts";
+import { runPlanCheck } from "../commands-plans/entry.ts";
 import { runBoard, runSnapshot, runTick } from "../commands/board/entry.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
-import { runPlansPause, runPlansReopen, runPlansResume } from "../commands/plans/entry.ts";
+import {
+  runPlansDecide,
+  runPlansItem,
+  runPlansPause,
+  runPlansReopen,
+  runPlansResume,
+} from "../commands/plans/entry.ts";
 import { runRetroUpstream } from "../commands/retro/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -87,8 +93,8 @@ const retro =
 
 const HANDLERS: Record<SliceCCommand, Handler> = {
   plan: runPlansReopen,
-  item: runItem,
-  decide: runDecide,
+  item: runPlansItem,
+  decide: runPlansDecide,
   pause: runPlansPause,
   resume: runPlansResume,
   "plan-check": runPlanCheck,

@@ -12,8 +12,11 @@ import { remote, runtimePath, socketPath } from "../daemon-checkout.ts";
 // - Latency: with 1,000 listen streams open, 300 tools/call requests run through a window of 8
 //   in flight; the best round's call p95 must stay at or under 2 ms on a local host. CI runners
 //   (process.env.CI set) share few CPUs with the rest of the suite: one 4-CPU run beside the MCP
-//   suite measured a best-of-5 p95 of 3.88 ms while the others stayed at 1.7 to 1.9 ms, so CI
-//   asserts 10 ms instead. A burst of 300 simultaneous calls is printed, not asserted: one event
+//   suite measured a best-of-5 p95 of 3.88 ms while the others stayed at 1.7 to 1.9 ms. Merge
+//   queue runs on a busier host measured best-of-5 p95 of 10.7 and 11.4 ms with every round's p50
+//   at 5 to 6.5 ms (about 3x the quiet-host figure), so CI asserts 20 ms instead: still an order
+//   of magnitude above the local budget, so a per-call cost that grows with the 1,000 streams
+//   (the regression this test guards) fails it, and every round's p50 and p95 stay printed. A burst of 300 simultaneous calls is printed, not asserted: one event
 //   loop serves them in turn, so its latency percentiles are queueing delay, not per-call cost.
 // - Liveness: outside the timed rounds, once before the first and once after the last, one real
 //   ledger write must reach all 1,000 streams as a notification, so open sockets with no live
@@ -27,7 +30,7 @@ const listeners = 1000;
 const calls = 300;
 const window = 8;
 const localP95Ms = 2;
-const ciP95Ms = 10;
+const ciP95Ms = 20;
 const maxP95Ms = (process.env.CI ?? "") === "" ? localP95Ms : ciP95Ms;
 const maxRssAnonIncreaseMb = 64;
 // The test process holds every stream plus a full burst of sockets, and the daemon as many.
