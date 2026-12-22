@@ -63,6 +63,8 @@ export type Op = {
   readonly aliases: Readonly<Record<string, string>>;
   readonly candidate: string | null;
   readonly validate: boolean;
+  /** `strict=False` reads; `strict=True` when absent. */
+  readonly strict?: boolean;
 };
 
 const reference = String.raw`
@@ -75,11 +77,11 @@ snapshot = orch._sibling_module("orch_ledger_snapshot")
 
 def read(op):
     if op["mode"] == "entries":
-        rows = core._ledger.backend(op["path"]).iter_entries(strict=True, validate=op["validate"])
+        rows = core._ledger.backend(op["path"]).iter_entries(strict=op.get("strict", True), validate=op["validate"])
         return ["entries", [[pos, row] for pos, row in rows if row.get("event") == op["event"]]]
     peers = {}
     rows = rounds._review_rows(core, op["path"], op["repo"], op["ref"], event=op["event"], aliases=op["aliases"],
-                               strict=True, validate=op["validate"], names=set(op["names"]),
+                               strict=op.get("strict", True), validate=op["validate"], names=set(op["names"]),
                                candidate=op["candidate"], peers=peers)
     return ["rows", rows, [[ref, key, row] for (ref, key), row in peers.items()]]
 
@@ -129,7 +131,7 @@ export function local(op: Op): string {
   try {
     const entries = ledgerEntries(op.path, {
       events: [op.event],
-      strict: true,
+      strict: op.strict ?? true,
       validate: op.validate,
     });
     if (op.mode === "entries")

@@ -78,24 +78,62 @@ void test("layouts only Python reads defer: rollups, ordered and split streams",
 });
 
 const root = process.getuid?.() === 0;
-void test("a segment that is not a plain file defers; an unreadable one is a ledger access error", () => {
+const ACCESS = JSON.stringify(["access"]);
+/** The path answers as Python does, with a ledger access error, strict and not. */
+const unreachable = (path: string) => {
+  const ops = [rounds(path), rounds(path, { strict: false }), entries(path)];
+  same(ops);
+  for (const op of ops) assert.equal(local(op), ACCESS, JSON.stringify(op));
+};
+
+void test("a link or special file defers; a directory or an unreadable file is an access error", () => {
   const target = ledger({ active: [line("r1")] });
   const linked = join(dirname(ledger({})), "ledger.jsonl");
   symlinkSync(target, linked);
   assert.equal(local(rounds(linked)), DEFER);
   const folder = join(dirname(ledger({})), "ledger.jsonl");
   mkdirSync(folder);
-  assert.equal(local(rounds(folder)), DEFER);
+  same([rounds(folder)]);
+  assert.equal(local(rounds(folder)), ACCESS);
   const archived = ledger({ active: [line("r1")] });
   mkdirSync(`${archived}.archive-0000000000000001`);
-  assert.equal(local(rounds(archived)), DEFER);
+  same([rounds(archived), entries(archived)]);
+  assert.equal(local(rounds(archived)), ACCESS);
   if (root) return; // root reads a file whatever its mode
   const locked = ledger({ archives: [[line("r1")]], active: [line("r2")] });
   chmodSync(locked, 0o000);
   same([rounds(locked)]);
-  assert.equal(local(rounds(locked)), JSON.stringify(["access"]));
+  assert.equal(local(rounds(locked)), ACCESS);
   chmodSync(`${locked}.archive-0000000000000001`, 0o000);
   same([rounds(locked)]);
+});
+
+void test("a path the store cannot stat is an access error, strict or not, as in Python", () => {
+  const base = dirname(ledger({}));
+  writeFileSync(join(base, "file"), "x");
+  unreachable(join(base, "file", "ledger.jsonl")); // ENOTDIR
+  symlinkSync("loop-b", join(base, "loop-a"));
+  symlinkSync("loop-a", join(base, "loop-b"));
+  unreachable(join(base, "loop-a", "ledger.jsonl")); // ELOOP
+  unreachable(join(base, "n".repeat(300))); // ENAMETOOLONG
+  const named = join(base, "r".repeat(250));
+  writeFileSync(named, `${line("r1")}\n`);
+  unreachable(named); // ENAMETOOLONG on Python's rollup index probe
+  if (root) return;
+  const shut = ledger({ archives: [[line("r1")]], active: [line("r2")] });
+  chmodSync(dirname(shut), 0o600);
+  unreachable(shut); // EACCES on the segment
+  const parent = join(base, "parent");
+  mkdirSync(join(parent, "inner"), { recursive: true });
+  writeFileSync(join(parent, "inner", "ledger.jsonl"), `${line("r1")}\n`);
+  chmodSync(parent, 0o000);
+  unreachable(join(parent, "inner", "ledger.jsonl")); // EACCES resolving the folder
+  chmodSync(parent, 0o700);
+  chmodSync(dirname(shut), 0o700);
+  const unlisted = ledger({ archives: [[line("r1")]], active: [line("r2")] });
+  chmodSync(dirname(unlisted), 0o300);
+  assert.equal(local(rounds(unlisted)), DEFER); // Python reads the active file only
+  chmodSync(dirname(unlisted), 0o700);
 });
 
 void test("invalid UTF-8 is a ledger access error; under validation, or when not strict, it defers", () => {
@@ -197,6 +235,17 @@ void test("a kept row that repeats a key, or holds NaN, a float or a big integer
   defers({ active: [`{"event":"select","x":${"[".repeat(1200)}${"]".repeat(1200)}}`] });
   const ignored = ledger({ active: [`{"event":"select","a":1,"a":2}`, line("r1")] });
   same([rounds(ignored)]);
+});
+
+/** A kept row that nests `count` containers, its root object included. */
+const nested = (count: number) =>
+  line("n1", { x: "<x>" }).replace('"<x>"', `${"[".repeat(count - 1)}${"]".repeat(count - 1)}`);
+
+void test("a kept row nesting up to 200 containers reads as Python's; 201 defers", () => {
+  const path = ledger({ active: [nested(199), nested(200), line("r2")] });
+  same([rounds(path), entries(path), entries(path, true)]);
+  assert.equal(answer(entries(path)).length, 3);
+  defers({ active: [nested(201), line("r2")] });
 });
 
 void test("a rotation while reading defers; a quiet read answers as Python does", () => {
