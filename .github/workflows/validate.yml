@@ -6,7 +6,7 @@ on:
     types: [opened, reopened, synchronize, edited, ready_for_review]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && 'metadata' || 'code' }}
   cancel-in-progress: true
 
 permissions:
@@ -191,7 +191,7 @@ jobs:
         run: python3 -I tools/validation_key.py probe validate
       - name: Compute validation marker
         id: validation-key
-        if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request' && github.event.action != 'edited'
+        if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request'
         continue-on-error: true
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

@@ -8,7 +8,7 @@ import re
 import shlex
 import unittest
 
-from tools import unit_shards
+from tools import unit_shards, validation_key
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path("skills/agent-orchestration/scripts")
@@ -153,6 +153,7 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_engine_workflow.py", "src/new-module/config.json"),
             ("tests/test_engine_workflow.py", "other/settings.json"),
             ("tests/test_engine_workflow.py", "src/config.ts"),
+            ("tests/test_validation_key.py", "src/changed.ts"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store"),
             ("tests/test_slice3b2_lineage_ratchet.py", "src/state-store/lineage-pack.ts"),
@@ -177,6 +178,9 @@ class EngineUnitInputs(unittest.TestCase):
                             if not unit_shards.CLI_TESTS <= (unit_shards.engine_tests(reference) or set()):
                                 missing.add((path, reference))
             for reference in references:
+                # The CI key's Oxlint policy checks use synthetic commits in test_validation_key.py.
+                if (path, reference) == ("tools/validation_key.py", validation_key.OX_CONFIG):
+                    continue
                 if (path, reference.rstrip("/").removeprefix("engine/")) in probes:
                     continue
                 if not unit_shards.engine_reader_covered(path, reference):
@@ -291,6 +295,8 @@ class ValidationReuseWiring(unittest.TestCase):
         for name in ("typescript", "native-engine"):
             with self.subTest(workflow=name):
                 workflow = self.workflow(name)
+                paths = shlex.split(workflow.replace("\\\n", " ").split("HEAD --", 1)[1].splitlines()[0])
+                self.assertEqual(tuple(paths), validation_key.suite_paths(workflow.encode()))
                 self.assertIn("permissions:\n  contents: read\n  actions: read", workflow)
                 sparse = workflow.split("id: validation-source", 1)[1].split("- name:", 1)[0]
                 for path in (f"/.github/workflows/{name}.yml", "/.nvmrc",
@@ -357,12 +363,16 @@ class ValidationReuseWiring(unittest.TestCase):
 
     def test_validate_reuse_only_routes_gate_diff(self):
         workflow = self.workflow("validate")
+        concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertIn("github.event.action == 'edited' && 'metadata' || 'code'", concurrency)
         rules = workflow.split("\n  repo-rules-check:\n", 1)[1].split("\n  gate-fuzz:", 1)[0]
         self.assertIn("permissions:\n      actions: read\n      contents: read", rules)
         self.assertIn("run: python3 -I tools/validation_key.py probe validate", rules)
         self.assertNotIn("sparse-checkout:", rules)
         self.assertLess(rules.index("uses: actions/checkout@"), rules.index("id: gate-reuse"))
         self.assertIn("if: github.event_name == 'merge_group'", rules.split("id: gate-reuse")[1])
+        marker = rules.split("id: validation-key", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: env.METADATA_ONLY != 'true' && github.event_name == 'pull_request'\n", marker)
         self.assertEqual(workflow.count("steps.gate-reuse.outputs.verified"), 1)
         self.assertEqual(workflow.count("--skip-gate-diff"), 1)
         self.assertIn('if [ "$GATE_REUSED" = true ]; then\n              args+=(--skip-gate-diff)', rules)
