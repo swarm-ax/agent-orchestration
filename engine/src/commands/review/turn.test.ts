@@ -1,4 +1,5 @@
-// Literal cases for one reviewer turn (cases.md B4c detail: T1-T5, R3, F1-F6).
+// Literal cases for one reviewer turn (cases.md B4c detail: T1-T5, R3, F1-F6; B4e1: CO1-CO2 and the
+// candidate, merge and target hooks).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -38,6 +39,9 @@ function setup(overrides: Partial<TurnHooks> = {}) {
     implementerRuns: () => (calls.push(["implementerRuns"]), new Set<string>()),
     fullCoverage: () => (calls.push(["fullCoverage"]), true),
     shadowMatch: (_row, admitted) => admitted,
+    bindCandidate: (row, previous) => (calls.push(["bindCandidate", row, previous]), { bound: 1 }),
+    mergeRequest: (row) => (calls.push(["mergeRequest", row]), [C, D]),
+    sameTarget: () => (calls.push(["sameTarget"]), true),
     ...overrides,
   };
   return { calls, hooks };
@@ -117,7 +121,7 @@ void test("rebase ranges reject partial or unchanged heads and find the earlier 
   assert.throws(() => rebaseReviewRange(`\u00c9..${C}`, row, [], flag), Defer);
 });
 
-void test("the turn is found by run ID, and later slices defer (T1)", () => {
+void test("the turn is found by run ID, and self-review stays in Python (T1)", () => {
   const { ref: _ref, ...noRef } = record;
   assert.throws(() => turn({ record: noRef }), TypeError);
   assert.throws(() => turn({ record: { ...record, repo: ["x"] } }), TypeError);
@@ -129,10 +133,6 @@ void test("the turn is found by run ID, and later slices defer (T1)", () => {
   assert.deepEqual(found.kind === "turn" && found.earlier, [prior]);
   const spelled = turn({ rows: [{ ...record, run_id: "r%32" }] }).answer;
   assert.equal(spelled.kind === "turn" && spelled.n, 2);
-  assert.throws(() => turn({ rows: [{ ...record, cap_decision: "land" }] }), {
-    message: "coordinates",
-  });
-  assert.throws(() => turn({ record: { ...record, _candidate: true } }), { message: "candidate" });
   const dropped = turn({ record: { ...record, _candidate: 0 } }).answer;
   assert.equal(dropped.kind === "turn" && Object.hasOwn(dropped.record, "_candidate"), false);
   const checked = turn({}, { checkoutHead: () => D }).answer;
@@ -155,9 +155,6 @@ void test("rebase and merge turns keep their scope (T2, B6.4)", () => {
     message(turn({ rows, mergeFrom: "bogus" }).answer),
     "pass a distinct full old head SHA or OLD_BASE..OLD_HEAD with --merge-from",
   );
-  assert.throws(() => turn({ rows, mergeFrom: C, options: { chain_automatic_merges: true } }), {
-    message: "merge",
-  });
   const same = [...rows, { ...record, scope: "range-diff" }];
   assert.equal(
     message(turn({ rows: same, mergeFrom: C }).answer),
@@ -244,8 +241,6 @@ void test("the same turn keeps its evidence and may only add --resolves (T4, B6.
 });
 
 void test("review-round checks run in Python's order (T5)", () => {
-  assert.throws(() => turn({ options: { post_cap_fix_review: "once" } }), { message: "target" });
-  assert.throws(() => turn({ rows: [{ ...record, cap_cycle: "c1" }] }), { message: "target" });
   const fresh = turn(
     { record: { ...record, risk: "high" } },
     { historyContext: () => ({ implementer: "i1", risk: "low" }) },
@@ -383,4 +378,98 @@ void test("round evidence reads falsy values as None and the result as findings 
   assert.equal(pyEquals([1], [1, 2]), false);
   assert.equal(pyEquals([null], []), false);
   assert.equal(pyEquals({ a: null }, { b: null }), false);
+});
+
+void test("a turn after a cap decision needs the complete final range (T1.4, CO1, CO2)", () => {
+  const rows = [{ ...record, cap_decision: "land" }];
+  assert.throws(() => turn({ rows }), TypeError);
+  const full = turn({ rows, coordinates: { base: A, head: B.toUpperCase() } });
+  assert.equal(full.answer.kind, "turn");
+  const head = (value: unknown) =>
+    message(turn({ rows, coordinates: { base: A, head: value } }).answer);
+  const advice = ": pass --head with the full reviewed commit SHA and rerun review-round";
+  assert.equal(head("bogus"), `--head 'bogus'${advice}`);
+  assert.equal(head(""), `--head ''${advice}`);
+  assert.equal(head("it's\n"), `--head "it's\\n"${advice}`);
+  assert.equal(head(null), `--head missing${advice}`);
+  assert.equal(head(undefined), `--head missing${advice}`);
+  assert.equal(head(`${B}\u0130`), `--head '${B}\u0130'${advice}`);
+  assert.throws(() => turn({ rows, coordinates: { base: A, head: 7 } }), TypeError);
+  for (const base of [undefined, null, ""]) {
+    const partial = turn({ rows, coordinates: { base, head: B } });
+    assert.equal(message(partial.answer), "record the complete final range with <retry#0>");
+    assert.deepEqual(partial.calls, [["retry", rows[0], []]]);
+  }
+});
+
+void test("a staged candidate binds instead of reading the checkout head (T1.5)", () => {
+  const bound = turn({ record: { ...record, _candidate: true } });
+  const { _candidate: _dropped, ...plain } = { ...record, _candidate: true };
+  assert.deepEqual(bound.calls[0], ["bindCandidate", plain, {}]);
+  assert.equal(bound.answer.kind === "turn" && bound.answer.record.bound, 1);
+  assert.equal(bound.answer.kind === "turn" && "_candidate" in bound.answer.record, false);
+  assert.equal(
+    bound.calls.some(([name]) => name === "checkoutHead"),
+    false,
+  );
+  const stale = turn({ record: { ...record, _candidate: true } }, { bindCandidate: () => "stale" });
+  assert.equal(message(stale.answer), "stale");
+});
+
+void test("an automatic merge chain resolves the reviewed source (T2.8)", () => {
+  const rows = [{ ...prior, head: C, base: D }];
+  const options = { chain_automatic_merges: true };
+  const merged = turn({ rows, mergeFrom: C, options });
+  assert.ok(merged.answer.kind === "turn");
+  assert.deepEqual(
+    [merged.answer.record.old_base, merged.answer.record.old_head, merged.answer.requested],
+    [C, D, [A, B]],
+  );
+  const asked = merged.calls.find(([name]) => name === "mergeRequest");
+  assert.deepEqual(asked?.[1], { ...record, scope: "merge-resolution", old_base: D, old_head: C });
+  const unchained = turn({ rows, mergeFrom: C }).answer;
+  assert.equal(unchained.kind === "turn" && unchained.requested, undefined);
+  const refused = turn(
+    { rows, mergeFrom: C, options },
+    { mergeRequest: () => "review the full range" },
+  );
+  assert.equal(message(refused.answer), "review the full range");
+  const { base: _base, ...headless } = record;
+  const missing = setup();
+  assert.throws(
+    () =>
+      reviewTurn(
+        { record: headless, rows, peers: [], options, adjudicate: false, mergeFrom: C },
+        missing.hooks,
+      ),
+    TypeError,
+  );
+  assert.equal(
+    missing.calls.some(([name]) => name === "mergeRequest"),
+    false,
+  );
+});
+
+void test("a correction turn rereads the target before any check (T5.1)", () => {
+  for (const input of [
+    { options: { post_cap_fix_review: "once" } },
+    { rows: [{ ...record, cap_cycle: "c1" }] },
+  ]) {
+    const changed = turn(input, { sameTarget: () => false });
+    assert.equal(
+      message(changed.answer),
+      "target changed; fetch the current target and rerun review-round",
+    );
+    assert.equal(
+      message(turn(input, { sameTarget: () => "gather failed" }).answer),
+      "gather failed",
+    );
+    const same = turn(input);
+    assert.equal(same.answer.kind, "turn");
+    assert.ok(same.calls.some(([name]) => name === "sameTarget"));
+  }
+  assert.equal(
+    turn({}).calls.some(([name]) => name === "sameTarget"),
+    false,
+  );
 });
