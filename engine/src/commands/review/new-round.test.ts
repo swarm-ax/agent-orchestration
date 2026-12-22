@@ -533,3 +533,47 @@ void test("inputs where Python raises defer to Python (#1521 r1 F5)", () => {
   assert.throws(() => finalReview({ ...final, result: "findings", finding_classes: 1 }), Defer);
   assert.throws(() => annotate({}, [], null), Defer);
 });
+
+const parsed = (rows: Row[], base: unknown, head: unknown) =>
+  hasFullCoverage(
+    rows.map((row, at) => [at, row] as const),
+    base,
+    head,
+  );
+const ones = ["r1", "r2"].map((id) => findings({ security: 1 }, { run_id: id }));
+
+void test("a bigint count defers (#1521 r2 F1)", () => {
+  // An int in Python, but no JS number: the count would be skipped.
+  assert.throws(() => checkDivergence(findings({ security: 1n }), ones, {}), Defer);
+});
+
+void test("a list with a hole defers (#1521 r2 F2)", () => {
+  // JSON reads a hole as null, which Array.every skips.
+  const hole: unknown[] = [];
+  hole.length = 1;
+  assert.throws(() => finalReview({ ...final, base: hole }, { ...decision, base: [A] }), Defer);
+  assert.throws(() => annotate({ resolves: ["r1"] }, hole), Defer);
+});
+
+void test("a getter or a proxy defers before it is read (#1521 r2 F3)", () => {
+  // Either can answer each read differently.
+  let reads = 0;
+  const shifting = {
+    ...range(A, C),
+    get delta_from() {
+      reads++;
+      return reads > 1 ? Number.NaN : null;
+    },
+  };
+  assert.throws(() => parsed([shifting], A, C), Defer);
+  assert.equal(reads, 0);
+  assert.throws(() => parsed([new Proxy(range(A, C), {})], A, C), Defer);
+  assert.throws(() => checkDivergence(findings({ security: 2 }), new Proxy(ones, {}), {}), Defer);
+});
+
+void test("a row without a prototype is read by its decision fields only (#1521 r2 F5)", () => {
+  const bare = Object.assign(Object.create(null) as Row, { extra: Number.NaN });
+  assert.deepEqual(checkDivergence(bare, [bare], {}), {});
+  assert.deepEqual(annotate(bare, [bare]).fields, {});
+  assert.equal(parsed([bare], A, B), false);
+});
