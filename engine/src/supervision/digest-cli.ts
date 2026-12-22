@@ -76,9 +76,10 @@ function report(write: Write, notes: readonly string[]): number {
   return 0;
 }
 
-function fail(write: Write, action: string, code: number): number {
+/** A problem with the inputs: one error line with its repair, exit 0 so a timer never flaps. */
+function fail(write: Write, action: string): number {
   write("stderr", `error: 1 problem(s); action: ${action}\n`);
-  return code;
+  return 0;
 }
 
 function digest(options: Options, env: Env, home: string, write: Write): number {
@@ -87,15 +88,15 @@ function digest(options: Options, env: Env, home: string, write: Write): number 
     const text = readText(file);
     return text === undefined ? undefined : new TextEncoder().encode(text);
   });
-  if (!loaded.ok) return fail(write, loaded.message, 0);
+  if (!loaded.ok) return fail(write, loaded.message);
   const fleet = fleetSettings(loaded.assets, path, env, home);
-  if ("error" in fleet) return fail(write, fleet.error, 1);
+  if ("error" in fleet) return fail(write, fleet.error);
   const settings = tickSettings(loaded.assets);
   const notes = [...fleet.notes, ...settings.notes];
   if (!fleet.enabled) return report(write, [...notes, `fleet supervisor is off; ${OFF}`]);
   if (!settings.local) return report(write, [...notes, `tick.sources excludes local; ${OFF}`]);
   const now = parseInstant(options.now ?? new Date().toISOString());
-  if (now === undefined) return fail(write, "pass --now as an ISO timestamp", 0);
+  if (now === undefined) return fail(write, "pass --now as an ISO timestamp");
   const timer = timerMinutes(preference(loaded.assets, "tick.timer_minutes"));
   const day = claimDay(now.micros / 1000, settings.zone);
   const tick = { stall: settings.stall, statePrefixes: settings.statePrefixes };
@@ -155,6 +156,6 @@ export function runDigestCli(argv: readonly string[], env: Env, write = toProces
   if (forced === "off")
     return report(write, [`fleet supervisor is off (AO_FLEET_SUPERVISOR=off); ${OFF}`]);
   if (forced !== undefined && forced !== "" && forced !== "on")
-    return fail(write, "set AO_FLEET_SUPERVISOR to on or off", 1);
+    return fail(write, "set AO_FLEET_SUPERVISOR to on or off");
   return digest(options, env, env.HOME ?? homedir(), write);
 }
