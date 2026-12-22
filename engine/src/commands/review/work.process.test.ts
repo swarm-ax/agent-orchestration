@@ -2,19 +2,23 @@
 // caches, GC and machine load cannot change the verdict. The counter sees:
 // - every read through `counted(input)`: a get, has, key list or descriptor on an input array or
 //   plain object, at any depth;
-// - every read of an array or object that a counted primitive returns fresh (`Array.from`, `map`,
-//   `filter`, `slice`, `concat`, `flat`, `splice`, `split`, `Object.keys`, `values`, `entries` and
-//   `fromEntries`, `JSON.parse`), so a hand search over a derived copy counts too;
-// - the built-in primitives the ported code loops with, each charged its scanned length: string
-//   and array search, slicing, splitting, joining, case mapping, character reads, array, string,
-//   map and set iteration, callback methods, map and set lookups, sort (n log2 n), key lists, JSON,
-//   UTF-8 decoding, byte search and hashing.
+// - every read of an array or object that a counted primitive returns fresh (`Array.from` and
+//   `of`, each array method that returns a new array, `split`, `Object.keys`, `values`, `entries`,
+//   `fromEntries` and `getOwnPropertyNames`, `Reflect.ownKeys`, an iterator's `toArray`,
+//   `JSON.parse`, `structuredClone`), so a hand search over a derived copy counts too;
+// - the built-in primitives the ported code loops with, each charged the larger of what it scans
+//   and what it builds: string and array search, slicing, splitting, joining, flattening, splicing,
+//   replacing, case mapping, character reads, the `next` of array, string, map, set, generator,
+//   iterator-helper and regex-match iterators, callback methods (holes included), map and set
+//   lookups and set algebra, sort (n log2 n), key lists, JSON, structured clones, UTF-8 decoding,
+//   buffer search, comparison and concatenation, and hashing.
 // It is a tripwire, not a proof of linearity. It cannot see:
-// - arrays and objects the call builds with literals or spread (`[]`, `[...x]`, `{...x}`), and
-//   reads of them;
-// - indexed reads of strings and typed arrays (`text[at]`), `+` and template concatenation, `===`;
-// - the work inside one regular expression call, backtracking included;
-// - loops that call none of the counted primitives.
+// - arrays and objects the call builds with literals, spread or `Object.assign`, and reads of them;
+// - indexed reads of strings and typed arrays, typed-array, buffer and encoder methods not named
+//   above, `+` and template concatenation, `===`, and the argument list `apply` reads from an array;
+// - the work inside one regular expression call, backtracking included, and the arrays it returns;
+// - copies made by built-ins not named above (`Object.groupBy`, for one), and reads of them;
+// - loops that call none of the counted primitives, and iterators not named above.
 // The backstops: every shape must count at least `floor` units per element, and one counted call at
 // full size must stay under a coarse CPU cap (4 s). A call that passes its work budget is stopped:
 // every counted primitive after that throws before it runs, so a quadratic call fails in seconds,
@@ -22,6 +26,9 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
+import { pythonRegex } from "../../parity/regex.ts";
+
+const realOwnKeys = Reflect.ownKeys;
 let counting = false;
 let units = 0;
 let budget = Infinity;
@@ -33,6 +40,16 @@ const charge = (count: number): void => {
   if (counting) units += count;
   stop();
 };
+/** `read()` with counting paused, so working out a charge never charges. */
+function quietly(read: () => number): number {
+  const was = counting;
+  counting = false;
+  try {
+    return read();
+  } finally {
+    counting = was;
+  }
+}
 
 type Fn = (this: unknown, ...args: unknown[]) => unknown;
 type Cost = (self: unknown, args: unknown[], result: unknown) => number;
@@ -65,11 +82,45 @@ function scanned(self: unknown, [needle, from]: unknown[], result: unknown): num
   const at = Number(hit);
   return Math.max(0, (at < 0 ? size : at + Math.max(width, 1)) - start);
 }
+/** The keys of an object, or the length of anything else. */
+const keysOf = (value: unknown): number =>
+  typeof value === "object" && value !== null
+    ? Math.max(realOwnKeys(value).length, length(value))
+    : length(value);
+/** The keys of every array and plain object in `value`: what a walk over all of it reads. */
+function nodes(value: unknown): number {
+  const [pending, seen] = [[value], new WeakSet<object>()];
+  let total = 0;
+  while (pending.length > 0) {
+    const next = pending.pop();
+    if (typeof next !== "object" || next === null || seen.has(next) || !plain(next)) continue;
+    seen.add(next);
+    const keys = realOwnKeys(next);
+    total += keys.length;
+    for (let at = 0; at < keys.length; at++) pending.push(Reflect.get(next, keys[at] as string));
+  }
+  return total;
+}
+/** The elements `flat(depth)` visits: each element of every array it opens. */
+function flattened(self: unknown, [depth = 1]: unknown[]): number {
+  const pending: [unknown, number][] = [[self, 0]];
+  let total = 0;
+  for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+    const [list, level] = next;
+    if (!Array.isArray(list)) continue;
+    total += list.length;
+    if (level < Number(depth))
+      for (let at = 0; at < list.length; at++) pending.push([list[at], level + 1]);
+  }
+  return total;
+}
+// Only `made` charges the output alone, for calls that read no more than they build.
 const one: Cost = () => 1;
 const own: Cost = (self) => sizeOf(self);
-const made: Cost = (_self, _args, result) => length(result);
-const ownKeys: Cost = (_self, _args, result) =>
-  typeof result === "object" && result !== null ? Reflect.ownKeys(result).length : 0;
+const made: Cost = (_self, _args, result) => sizeOf(result);
+const both: Cost = (self, _args, result) => Math.max(sizeOf(self), sizeOf(result));
+const keyed: Cost = (_self, [input], result) => Math.max(keysOf(input), sizeOf(result));
+const walked: Cost = (_self, [input], result) => Math.max(nodes(input), length(result));
 type Fresh = (result: unknown) => unknown;
 const needle: Cost = (_self, [text]) => String(text).length;
 
@@ -79,36 +130,55 @@ function wrap(holder: object, key: PropertyKey, cost: Cost, fresh?: Fresh): void
   Reflect.set(holder, key, function (this: unknown, ...args: unknown[]) {
     stop();
     const result = method.apply(this, args);
-    charge(cost(this, args, result));
-    return fresh !== undefined && counting ? fresh(result) : result;
+    if (!counting) return result;
+    charge(quietly(() => cost(this, args, result)));
+    return fresh === undefined ? result : fresh(result);
   });
 }
-/** Charges one unit per callback call. */
-function wrapCallback(holder: object, key: PropertyKey, fresh?: Fresh): void {
+/** The elements a callback method visits, given its result and the last index it called back. */
+type Extent = (self: unknown, result: unknown, last: unknown) => number;
+const whole: Extent = (self) => sizeOf(self);
+const filled: Extent = (self, result) => Math.max(sizeOf(self), sizeOf(result));
+const until =
+  (early: boolean): Extent =>
+  (self, result, last) =>
+    result === early ? Number(last) + 1 : sizeOf(self);
+/**
+ * Charges one unit per callback call, then the elements it visited without calling back: the
+ * holes it skipped, and what it built.
+ */
+function wrapCallback(holder: object, key: PropertyKey, extent?: Extent, fresh?: Fresh): void {
   const method = Reflect.get(holder, key) as Fn;
   Reflect.set(holder, key, function (this: unknown, callback: Fn, ...rest: unknown[]) {
     stop();
+    let [calls, last]: [number, unknown] = [0, undefined];
     const result = method.call(
       this,
       function (this: unknown, ...args: unknown[]) {
         charge(1);
+        [calls, last] = [calls + 1, args[1]];
         return callback.apply(this, args);
       },
       ...rest,
     );
-    return fresh !== undefined && counting ? fresh(result) : result;
+    if (!counting) return result;
+    if (extent !== undefined)
+      charge(Math.max(0, quietly(() => extent(this, result, last)) - calls));
+    return fresh === undefined ? result : fresh(result);
   });
 }
 
 function installText(): void {
   const text = String.prototype as unknown as object;
   for (const key of ["indexOf", "includes"]) wrap(text, key, scanned);
-  for (const key of ["lastIndexOf", "join", "replace", "replaceAll", "toLowerCase"])
-    wrap(text, key, own);
-  wrap(text, "split", own, derived);
-  for (const key of ["toUpperCase", "trim", "trimStart", "trimEnd", "normalize", "localeCompare"])
-    wrap(text, key, own);
-  for (const key of ["slice", "substring", "repeat", "padStart", "padEnd", "concat"])
+  wrap(text, "lastIndexOf", own);
+  wrap(text, "split", both, derived);
+  for (const key of ["replace", "replaceAll", "normalize", "localeCompare", "toWellFormed"])
+    wrap(text, key, both);
+  for (const key of ["toLowerCase", "toUpperCase", "toLocaleLowerCase", "toLocaleUpperCase"])
+    wrap(text, key, both);
+  for (const key of ["trim", "trimStart", "trimEnd", "trimLeft", "trimRight"]) wrap(text, key, own);
+  for (const key of ["slice", "substring", "substr", "repeat", "padStart", "padEnd", "concat"])
     wrap(text, key, made);
   for (const key of ["startsWith", "endsWith"]) wrap(text, key, needle);
   for (const key of ["charCodeAt", "codePointAt", "at", "charAt"]) wrap(text, key, one);
@@ -117,19 +187,60 @@ function installText(): void {
 function installArrays(): void {
   const array = Array.prototype as unknown as object;
   for (const key of ["indexOf", "includes"]) wrap(array, key, scanned);
-  for (const key of ["lastIndexOf", "reverse", "fill", "shift", "unshift"]) wrap(array, key, own);
-  wrap(array, "splice", own, derived);
-  wrap(array, "join", made);
-  for (const key of ["slice", "concat", "flat", "toReversed", "toSpliced", "with"])
+  for (const key of ["lastIndexOf", "reverse", "fill", "shift", "unshift", "copyWithin"])
+    wrap(array, key, own);
+  wrap(array, "splice", (self, _args, result) => sizeOf(self) + sizeOf(result), derived);
+  for (const key of ["join", "toLocaleString"]) wrap(array, key, both);
+  wrap(array, "flat", flattened, derived);
+  for (const key of ["slice", "concat", "toReversed", "toSpliced", "with"])
     wrap(array, key, made, derived);
   const sorted: Cost = (self) => sizeOf(self) * Math.ceil(Math.log2(sizeOf(self) + 1));
   wrap(array, "sort", sorted);
   wrap(array, "toSorted", sorted, derived);
-  for (const key of ["find", "findIndex", "findLast", "findLastIndex", "some", "every", "forEach"])
-    wrapCallback(array, key);
-  for (const key of ["reduce", "reduceRight"]) wrapCallback(array, key);
-  for (const key of ["filter", "map", "flatMap"]) wrapCallback(array, key, derived);
+  for (const key of ["find", "findIndex", "findLast", "findLastIndex"]) wrapCallback(array, key);
+  for (const key of ["forEach", "reduce", "reduceRight"]) wrapCallback(array, key, whole);
+  wrapCallback(array, "some", until(true));
+  wrapCallback(array, "every", until(false));
+  for (const key of ["filter", "map", "flatMap"]) wrapCallback(array, key, filled, derived);
   for (const key of ["from", "of"]) wrap(Array, key, made, derived);
+}
+
+function installIterators(): void {
+  const helper = [].values().map((item) => item);
+  const generators = Object.getPrototypeOf(function* () {}) as { prototype: object };
+  const samples = [[].values(), ""[Symbol.iterator](), new Map().values(), new Set().values()];
+  for (const sample of [...samples, helper, pythonRegex("")[Symbol.matchAll]("")])
+    wrap(Object.getPrototypeOf(sample) as object, "next", one);
+  wrap(generators.prototype, "next", one);
+  wrap(Object.getPrototypeOf(Object.getPrototypeOf(helper)) as object, "toArray", made, derived);
+}
+
+function installObjects(): void {
+  for (const key of ["keys", "values", "entries", "getOwnPropertyNames"])
+    wrap(Object, key, keyed, derived);
+  wrap(Reflect, "ownKeys", keyed, derived);
+  wrap(Object, "fromEntries", (_self, _args, result) => keysOf(result), derived);
+  wrap(JSON, "stringify", walked);
+  wrap(JSON, "parse", (_self, [input]) => length(input), counted);
+  const clone = structuredClone;
+  // A structured clone cannot read a proxy, so it clones the object behind one.
+  Reflect.set(
+    globalThis,
+    "structuredClone",
+    (value: unknown, options?: StructuredSerializeOptions) =>
+      clone(
+        (typeof value === "object" && value !== null ? behind.get(value) : undefined) ?? value,
+        options,
+      ),
+  );
+  wrap(globalThis, "structuredClone", walked, counted);
+  for (const key of ["get", "set", "has", "delete"]) wrap(Map.prototype, key, one);
+  for (const key of ["add", "has", "delete"]) wrap(Set.prototype, key, one);
+  for (const holder of [Map.prototype, Set.prototype]) wrapCallback(holder, "forEach");
+  const algebra: Cost = (self, [other], result) => sizeOf(self) + sizeOf(other) + sizeOf(result);
+  for (const key of ["union", "intersection", "difference", "symmetricDifference", "isSubsetOf"])
+    wrap(Set.prototype, key, algebra);
+  for (const key of ["isSupersetOf", "isDisjointFrom"]) wrap(Set.prototype, key, algebra);
 }
 
 let installed = false;
@@ -138,27 +249,21 @@ function install(): void {
   installed = true;
   installText();
   installArrays();
-  for (const holder of [Map.prototype, Set.prototype]) wrapCallback(holder, "forEach");
-  for (const sample of [[][Symbol.iterator](), ""[Symbol.iterator](), new Map().values()])
-    wrap(Object.getPrototypeOf(sample) as object, "next", one);
-  wrap(Object.getPrototypeOf(new Set().values()) as object, "next", one);
-  for (const key of ["get", "set", "has", "delete"]) wrap(Map.prototype, key, one);
-  for (const key of ["add", "has", "delete"]) wrap(Set.prototype, key, one);
-  for (const key of ["keys", "values", "entries"]) wrap(Object, key, made, derived);
-  wrap(Object, "fromEntries", ownKeys, derived);
-  wrap(JSON, "stringify", made);
-  wrap(JSON, "parse", (_self, [input]) => length(input), counted);
+  installIterators();
+  installObjects();
   wrap(TextDecoder.prototype, "decode", (_self, [input]) => length(input));
   wrap(Uint8Array.prototype, "indexOf", scanned);
   const buffer = Reflect.getPrototypeOf(Buffer.alloc(0)) as object;
   for (const key of ["indexOf", "includes"]) wrap(buffer, key, scanned);
   for (const key of ["equals", "toString"]) wrap(buffer, key, own);
+  wrap(Buffer, "concat", (_self, [list], result) => length(list) + length(result));
   wrap(Object.getPrototypeOf(createHash("sha256")) as object, "update", (_self, [input]) =>
     length(input),
   );
 }
 
 const proxies = new WeakMap<object, object>();
+const behind = new WeakMap<object, object>();
 const plain = (value: object) =>
   Array.isArray(value) || [Object.prototype, null].includes(Reflect.getPrototypeOf(value));
 /** A proxy that counts each read of `value`; a deep one also counts reads of what it holds. */
@@ -176,7 +281,7 @@ function counter<T extends object>(value: T, deep: boolean): T {
       return Reflect.has(target, key);
     },
     ownKeys(target) {
-      const keys = Reflect.ownKeys(target);
+      const keys = realOwnKeys(target);
       charge(keys.length);
       return keys;
     },
@@ -187,6 +292,7 @@ function counter<T extends object>(value: T, deep: boolean): T {
   });
   proxies.set(value, proxy);
   proxies.set(proxy, proxy);
+  behind.set(proxy, value);
   return proxy;
 }
 /** `value` with every read of it, or of an array or plain object inside it, counted. */
