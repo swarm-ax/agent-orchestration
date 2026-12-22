@@ -227,6 +227,15 @@ const CASES: Case[] = [
     restored: true,
   },
   {
+    row: "S2b absent snapshot, no mark",
+    mark: null,
+    snapshot: null,
+    listed: [],
+    reset: false,
+    notes: [],
+    after: null,
+  },
+  {
     row: "S3 invalid snapshot",
     snapshot: "{not json",
     listed: ["snapshot-stale:true"],
