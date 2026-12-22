@@ -1,0 +1,102 @@
+// Required checks an adapter reports in the forge range and the holds they raise before a queue
+// step (cases.md F1.20-F1.23), and the manual `gh pr checks` route.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { Defer } from "../../review/report-text.ts";
+import {
+  adapterRequiredChecks,
+  checkAdapterPending,
+  FailedRequiredChecks,
+  manualCheckRoute,
+  PendingRequiredChecks,
+  pyJsonLoads,
+  PyKeyError,
+} from "./entry.ts";
+import type { PyObject } from "./entry.ts";
+
+const range = (value: unknown): PyObject => pyJsonLoads(JSON.stringify(value)) as PyObject;
+const check = (name: unknown, status: unknown, required: unknown = true) => ({
+  name,
+  status,
+  required,
+});
+
+void test("adapter_required_checks keeps required, named, printable checks by status", () => {
+  const current = range({
+    head: "abc",
+    checks: [
+      check("lint", "PENDING"),
+      check("CI", "pending"),
+      check("CI", "Pending"),
+      check("build", "timed_out"),
+      check("deploy", "Failure"),
+      check("docs", "cancelled"),
+      check("e2e", "error"),
+      check("ok", "success"),
+      check("optional", "pending", false),
+      check("truthy", "pending", "true"),
+      check("one", "pending", 1),
+      check("  ", "pending"),
+      check(5, "pending"),
+      check("tab\there", "pending"),
+      check("x\u2028", "failed"),
+      check("status", 3),
+      "not a check",
+      { name: "no status", required: true },
+    ],
+  });
+  assert.deepEqual(adapterRequiredChecks(current), [
+    ["CI", "lint"],
+    ["build", "deploy", "docs", "e2e"],
+  ]);
+  for (const checks of [undefined, "x", null, {}])
+    assert.deepEqual(adapterRequiredChecks(range({ head: "abc", checks })), [[], []]);
+  assert.throws(
+    () => adapterRequiredChecks(range({ checks: [check("CI", "pend\u0130ng")] })),
+    Defer,
+  );
+  assert.throws(
+    () => adapterRequiredChecks(range({ checks: [check("\u00e9", "pending")] })),
+    Defer,
+  );
+});
+
+void test("check_adapter_pending: the queue regime returns names, others hold (F1.20-F1.23)", () => {
+  const current = range({
+    head: "abc",
+    checks: [check("CI", "pending"), check("build", "failed")],
+  });
+  assert.deepEqual(checkAdapterPending(current, "in-queue"), ["CI"]);
+  assert.throws(() => checkAdapterPending(current, "before-enqueue"), {
+    constructor: FailedRequiredChecks,
+    message: "required checks failed on abc (failed: build)",
+  });
+  for (const regime of ["auto", "queue", undefined])
+    assert.throws(() => checkAdapterPending(current, regime), {
+      constructor: PendingRequiredChecks,
+      message: "wait for required checks on abc, then rerun this command (pending: CI)",
+    });
+  const failedOnly = range({ head: "abc", checks: [check("build", "failed")] });
+  assert.deepEqual(checkAdapterPending(failedOnly), []);
+  assert.deepEqual(checkAdapterPending(failedOnly, "in-queue"), []);
+  assert.deepEqual(checkAdapterPending(range({ checks: [] })), []);
+  // The head is read only to raise: missing is Python's KeyError, and a non-text head defers.
+  assert.throws(() => checkAdapterPending(range({ checks: [check("CI", "pending")] })), PyKeyError);
+  assert.throws(
+    () => checkAdapterPending(range({ head: 5, checks: [check("CI", "pending")] })),
+    Defer,
+  );
+});
+
+void test("_manual_check_route quotes the gh pr checks command like shlex.join", () => {
+  assert.deepEqual(manualCheckRoute("github.com", "org/repo", "7", "abc"), [
+    "gh pr checks 7 --repo github.com/org/repo --web",
+    "verify required checks on abc with gh pr checks 7 --repo github.com/org/repo --web, " +
+      "then use the repository's Land process",
+  ]);
+  assert.equal(
+    manualCheckRoute("ghe.example:8443", "o r/it's", "1 2", "abc")[0],
+    `gh pr checks '1 2' --repo 'ghe.example:8443/o r/it'"'"'s' --web`,
+  );
+});
