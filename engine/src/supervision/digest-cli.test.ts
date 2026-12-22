@@ -141,6 +141,29 @@ void test("usage errors exit 2; an unreadable assets file is one error line with
   assert.ok((lines[0] ?? "").startsWith("error: 1 problem(s); action: "));
 });
 
+void test("a flag that takes a value, then another flag or nothing, is one usage line, exit 2", () => {
+  const home = fleet();
+  for (const flag of ["--repo", "--after", "--assets", "--now"])
+    for (const argv of [
+      [flag, "--full"],
+      [flag, "--repo", "acme/web"],
+      ["--full", flag],
+    ]) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = runDigestCli(
+        ["--assets", home.assets, ...argv],
+        { HOME: home.root },
+        (stream, text) => (stream === "stdout" ? out : err).push(text),
+      );
+      assert.equal(code, 2, argv.join(" "));
+      assert.deepEqual(out, [], argv.join(" "));
+      assert.equal(err.length, 1, argv.join(" "));
+      assert.ok((err[0] ?? "").startsWith("usage: supervise digest "), err[0]);
+    }
+  assert.ok(!existsSync(join(home.plans, MARK)));
+});
+
 void test("fleet.supervisor off (the default) names the per-plan route and writes nothing", () => {
   const home = fleet("    supervisor: off\n");
   writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
@@ -227,6 +250,26 @@ void test("omitted new exceptions keep the mark below them, so the next read sti
   const second = home.run();
   assert.equal(itemOf(second.doc, 0).thread, "worker-2");
   assert.equal(itemOf(second.doc, 0).new, true);
+});
+
+void test("an omitted exception that shares a listed one's cursor number holds the mark (case B1)", () => {
+  const home = fleet("    supervisor: on\n    exception_digest_top_k: 1\n");
+  writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1", "worker-2"]));
+  home.snapshot(["worker-1", "worker-2"].map(failed));
+  const keys = {
+    '["p","I1","worker-1"]': ["failed", 1, "2026-12-21T09:56:00Z"],
+    '["p","I2","worker-2"]': ["failed", 1, "2026-12-21T09:56:00Z"],
+  } satisfies Record<string, [string, number, string]>;
+  cursor(home.plans, keys, { cursor: 2 });
+  const first = home.run();
+  assert.equal(first.doc.items.length, 1);
+  assert.equal(first.doc.omitted.new, 1);
+  assert.equal(markOf(home.plans).seen, 0, "the omitted exception holds the mark below it");
+  const paged = home.run(["--full", "--after", "1"]);
+  assert.deepEqual(
+    paged.doc.items.map((item) => item.new),
+    [true],
+  );
 });
 
 void test("unparsed plans, a full cursor and a restarted cursor show on every read", () => {
