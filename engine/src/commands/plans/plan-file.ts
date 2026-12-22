@@ -1,5 +1,4 @@
 import {
-  accessSync,
   closeSync,
   constants,
   fstatSync,
@@ -7,19 +6,20 @@ import {
   openSync,
   readSync,
   realpathSync,
-  statSync,
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
-import type { PlansEnv } from "../../commands-plans/types.ts";
+import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { withPlanLock } from "../../plan-catalog/lock.ts";
+import { findPython } from "../ops/turn-python.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
 import { isAbsent, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 
-export type { PlansEnv };
+/** The caller's `env` only supplies `PATH`, to find the `python3` that holds the plan's flock. */
+export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
 
 const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 // A bare or relative path of plain segments: no `~`, `.`, `..`, empty or hidden segment, so
@@ -127,18 +127,13 @@ function writePlan(plan: Plan, lines: readonly string[]): void {
 /** What a plan edit decided: the command's result and, when the plan changes, its new lines. */
 export type Edit = { result: CommandResult; lines?: readonly string[] | undefined };
 
-/** `withPlanLock` runs python3 for flock(2): without it on PATH nothing may be created. */
-function requirePython(): void {
-  for (const dir of (process.env.PATH ?? "").split(":")) {
-    const candidate = join(dir === "" ? "." : dir, "python3");
-    try {
-      accessSync(candidate, constants.X_OK);
-      if (statSync(candidate).isFile()) return;
-    } catch {
-      // Not here: try the next directory.
-    }
-  }
-  deferNow("python3 is not on PATH");
+/**
+ * `withPlanLock` runs python3 for flock(2): without a regular, executable `python3` on an absolute
+ * entry of the caller's PATH nothing may be created. (The lock helper itself still resolves
+ * `python3` from this process's PATH: `plan-catalog/lock.ts` is outside this check.)
+ */
+function requirePython(env: PlansEnv): void {
+  if (findPython(env.env) === undefined) deferNow("python3 is not on the caller's absolute PATH");
 }
 
 /** Python's `open(lock, "a+b")` as one atomic step: no link is followed, a FIFO or directory never opens. */
@@ -162,9 +157,9 @@ function createLock(lock: string): void {
  * Then, under the plan's Items lock (created as Python's `open(path, "a+b")` does), decides it again
  * on the locked read and replaces the plan only when `work` returned new lines.
  */
-export function editPlan(path: string, work: (plan: Plan) => Edit): CommandResult {
+export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit): CommandResult {
   work(readPlan(path));
-  requirePython();
+  requirePython(env);
   createLock(`${path}.items.lock`);
   return withPlanLock(path, () => {
     const plan = readPlan(path);

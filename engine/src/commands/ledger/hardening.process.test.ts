@@ -333,3 +333,67 @@ await test("F4: a lock helper that fails defers without a row", () => {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+await test("F2: a stamp without --now needs the caller's TZ to match this process's", () => {
+  const saved = process.env.TZ;
+  const argv = ARGV.slice(0, -2);
+  const call = (box: Sandbox, zone: string | undefined): CommandResult =>
+    runLedgerMutation("log", argv, {
+      cwd: box.dir,
+      assetsPath: join(box.dir, "assets.yaml"),
+      env: {
+        PATH: process.env.PATH,
+        HOME: box.dir,
+        AGENT_ORCHESTRATION_ASSETS: join(box.dir, "assets.yaml"),
+        AO_HOST_ID: "h",
+        TZ: zone,
+      },
+      skillVersion: "1.0.0",
+    });
+  const cases: [string | undefined, (string | undefined)[], string | undefined][] = [
+    // [process TZ, caller TZs that defer, caller TZ that matches]
+    [undefined, ["", "Asia/Kolkata"], undefined],
+    ["", [undefined, "Asia/Kolkata"], ""],
+    ["UTC", [undefined, "", "Asia/Kolkata"], "UTC"],
+  ];
+  try {
+    for (const [own, differing, same] of cases) {
+      if (own === undefined) delete process.env.TZ;
+      else process.env.TZ = own;
+      for (const zone of differing) {
+        const box = sandbox();
+        try {
+          const result = call(box, zone);
+          assert.equal(result.status, "defer", `${String(own)} vs ${String(zone)}`);
+          assert.equal(reasonOf(result), "TZ differs from process TZ");
+          assert.deepEqual(readdirSync(box.dir), [], "no ledger and no lock file");
+        } finally {
+          rmSync(box.dir, { recursive: true, force: true });
+        }
+      }
+      const box = sandbox();
+      try {
+        assert.equal(call(box, same).status, "handled", `${String(own)} matches itself`);
+        // an explicit --now never depends on the host zone
+        const other = runLedgerMutation("log", ARGV, {
+          cwd: box.dir,
+          assetsPath: join(box.dir, "assets.yaml"),
+          env: {
+            PATH: process.env.PATH,
+            HOME: box.dir,
+            AGENT_ORCHESTRATION_ASSETS: join(box.dir, "assets.yaml"),
+            AO_HOST_ID: "h",
+            TZ: "Asia/Kolkata",
+          },
+          skillVersion: "1.0.0",
+        });
+        assert.equal(other.status, "handled");
+      } finally {
+        rmSync(box.dir, { recursive: true, force: true });
+      }
+    }
+  } finally {
+    if (saved === undefined) delete process.env.TZ;
+    else process.env.TZ = saved;
+  }
+});

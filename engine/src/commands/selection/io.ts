@@ -36,11 +36,8 @@ export function readAssets(path: string): YamlMap {
 }
 
 /** Git checkout root of `cwd`, or `cwd` itself outside a checkout (`_default_repo_dir`). */
-export function checkoutRoot(cwd: string): string {
-  const result = runGit(spawnExec, ["rev-parse", "--show-toplevel"], {
-    cwd: resolve(cwd),
-    env: process.env,
-  });
+export function checkoutRoot(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
+  const result = runGit(spawnExec, ["rev-parse", "--show-toplevel"], { cwd: resolve(cwd), env });
   const root = result.code === 0 ? result.stdout.trim() : "";
   return statSync(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve(cwd);
 }

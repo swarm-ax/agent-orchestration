@@ -9,6 +9,8 @@ import { deferNow, type SelectionEnv } from "../selection/types.ts";
 export type BoardEnv = SelectionEnv & {
   /** `$HOME`, the base of Python's `~`-relative output paths. */
   home: string;
+  /** The caller's environment for git (default: this process's). */
+  env?: NodeJS.ProcessEnv;
 };
 
 const SHOWN_MAX = 120;
@@ -45,7 +47,7 @@ export function requireQuietHost(env: BoardEnv): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("assets directory unreadable");
   }
-  const root = checkoutRoot(env.cwd);
+  const root = checkoutRoot(env.cwd, env.env);
   for (const file of [".agents/orchestration.md", "AGENTS.md"])
     if (!absent(join(root, file))) deferNow("repo policy present or unreadable");
 }

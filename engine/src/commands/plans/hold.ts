@@ -124,6 +124,6 @@ export function runPlansHold(
     requireSandbox(env, false);
     const path = locate(env, name);
     if (path === undefined) return (command === "pause" ? runPause : runResume)(argv, env);
-    return editPlan(path, (plan) => decide(command, name, String(reason ?? ""), plan));
+    return editPlan(env, path, (plan) => decide(command, name, String(reason ?? ""), plan));
   });
 }
