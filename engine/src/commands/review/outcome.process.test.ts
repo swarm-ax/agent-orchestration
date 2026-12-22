@@ -293,6 +293,31 @@ const runsArb = fc.array(fc.oneof(runId, runId, fc.constantFrom("t1", "t2")), {
   minLength: 1,
   maxLength: 3,
 });
+// Half the --resolves cases use a ready source and committed targets so later checks are reached.
+const committed = { base: sha("a"), head: sha("b"), dirty: false, role: "reviewer" };
+const ranged = [
+  "unexecuted",
+  "scope",
+  "old_base",
+  "old_head",
+  "delta_from",
+  "resolves",
+  "cap_decision",
+  "candidate_manifest_sha256",
+];
+const omit = (row: Row) =>
+  Object.fromEntries(Object.entries(row).filter(([k]) => !ranged.includes(k)));
+const resolveArb = fc
+  .tuple(rowArb, rowsArb, runsArb, optionsArb, fc.boolean(), fc.boolean(), fc.boolean())
+  .map(([row, rows, runs, options, last, ready, targeted]): Op => {
+    const result = row.result === "findings" ? "findings" : "clean";
+    const source = ready ? { ...omit(row), ...committed, run_id: "s1", result } : row;
+    const targets = rows.map((target, index) => {
+      const run = ["t1", "t2", "s1"][index % 3];
+      return targeted ? { ...omit(target), ...committed, run_id: run, result: "findings" } : target;
+    });
+    return ["resolve", source, last ? rows.length + 1 : 1, options, runs, targets];
+  });
 const sample = <T>(arb: fc.Arbitrary<T>, numRuns: number, seed: number) =>
   fc.sample(arb, { numRuns, seed });
 const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -310,6 +335,22 @@ function boundaries(): Op[] {
   for (const depth of [3, 4, 5]) ops.push(["key", `%${"25".repeat(depth)}41`]);
   for (const max_rounds of [0, -1, 1, true, "3"])
     ops.push(["budget", [{ patch_id: "a" }], { ...options, max_rounds }]);
+  // A capped source with only `other` against each _resolution_issue reason of an earlier target.
+  const target = { run_id: "t1", base: sha("a"), head: sha("b"), dirty: false, result: "findings" };
+  const source = { ...target, run_id: "s1", head: sha("c"), finding_classes: { other: 1 } };
+  const priors = [
+    { ...target, finding_classes: { security: 1 } },
+    { ...target, result: "design-gap" },
+    { ...target, finding_classes: { security: 1 }, carb_decision: "redesign-required" },
+    { ...target, finding_classes: { bogus: 1 } },
+  ];
+  const capped = { ...options, max_rounds: 2, block_followups_before_cap: false };
+  for (const prior of priors) ops.push(["resolve", source, 2, capped, ["t1"], [prior]]);
+  // Python counts True as 1 and False as 0 when it moves counts.
+  const contrived = [{ finding_id: "F1", original_class: "other", original_reach: "contrived" }];
+  for (const other of [true, false, 1.5, "1", null])
+    for (const extra of [{ delta_from: sha("e") }, { items: contrived }])
+      ops.push(["projected", { finding_classes: { other, "follow-up": true }, ...extra }, {}]);
   return ops;
 }
 
@@ -338,9 +379,7 @@ void test("round rules match the Python oracle on a fresh corpus", () => {
       800,
       617_28,
     ).map(([s, t, n, o]): Op => ["issue", s, t, n, o]),
-    ...sample(fc.tuple(rowArb, rowsArb, runsArb, optionsArb, fc.boolean()), 1200, 617_29).map(
-      ([r, rows, runs, o, last]): Op => ["resolve", r, last ? rows.length + 1 : 1, o, runs, rows],
-    ),
+    ...sample(resolveArb, 1500, 617_29),
   ].map(json);
   const expected = python(ops);
   let deferred = 0;
@@ -348,10 +387,12 @@ void test("round rules match the Python oracle on a fresh corpus", () => {
     const actual = JSON.stringify(local(op));
     if (actual === '["defer"]') {
       deferred++;
-      assert.match(JSON.stringify(op), /é/, JSON.stringify(op));
+      assert.ok(JSON.stringify(op).includes("é"), JSON.stringify(op));
       continue;
     }
-    assert.equal(actual, JSON.stringify(expected[index]), JSON.stringify(op));
+    const want = expected[index];
+    const crash = Array.isArray(want) && want[0] === "crash";
+    assert.equal(actual, JSON.stringify(crash ? ["crash"] : want), JSON.stringify(op));
   }
   assert.ok(deferred < ops.length * 0.1, `${deferred} of ${ops.length} deferred`);
   // The corpus reaches every outcome and message family of the oracle.

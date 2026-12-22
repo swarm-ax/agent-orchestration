@@ -9,6 +9,7 @@ import {
   ordinaryBudget,
   projectedCounts,
   resolutionIssue,
+  resolutionSourceReady,
   resolutionTarget,
   reviewOutcome,
   reviewRowShape,
@@ -144,10 +145,10 @@ void test("B1.7 the ordinary budget caps at max_rounds and rejects a limit below
     capped: true,
   });
   assert.deepEqual(ordinaryBudget([], options), { count: 0, remaining: 3, capped: false });
-  assert.throws(
-    () => ordinaryBudget(rows, { ...options, max_rounds: 0 }),
-    /^Error: repair Review-options.max_rounds and retry$/,
-  );
+  assert.throws(() => ordinaryBudget(rows, { ...options, max_rounds: 0 }), {
+    name: "Error",
+    message: "repair Review-options.max_rounds and retry",
+  });
 });
 
 void test("B2.1-B2.10 review outcomes follow the first matching rule", () => {
@@ -239,6 +240,10 @@ void test("R2.2-R2.7 review row shapes", () => {
   assert.equal(reviewRowShape({ ...range, old_head: sha("b") }), false);
   assert.equal(reviewRowShape({ ...range, scope: "delta" }), false);
   assert.equal(reviewRowShape({ ...full, old_head: sha("d") }), false);
+  assert.equal(
+    reviewRowShape({ scope: "range-diff", old_base: sha("c"), old_head: sha("d") }),
+    false,
+  );
 });
 
 const target = { run_id: "t1", base: sha("a"), head: sha("b"), dirty: false };
@@ -283,6 +288,10 @@ void test("B5.5-B5.8, B5.10 resolution issues", () => {
     items: [item("F1", "other", "contrived")],
   };
   assert.equal(issue(contrived, security), undefined);
+  assert.equal(
+    issue({ ...findings, result: "regression" }, security),
+    "blocking findings require a clean verdict or findings with only follow-up or accepted-risk",
+  );
   assert.equal(
     issue(findings, { ...target, result: "findings", finding_classes: { hang: 1 } }),
     undefined,
@@ -351,4 +360,13 @@ void test("B5.2-B5.4, B5.9, B5.14-B5.16 --resolves checks in Python's order", ()
       [3, rows[2]],
     ],
   });
+});
+
+void test("B5.2 sources with UNEXECUTED items or an implementer role are not ready", () => {
+  const ready = (row: Row) => resolutionSourceReady(row, 1, options);
+  assert.equal(ready(source), true);
+  assert.equal(ready({ ...source, unexecuted: ["x"] }), false);
+  assert.equal(ready({ ...source, role: "implementer" }), false);
+  assert.equal(ready({ ...source, role: "orchestrator" }), true);
+  assert.equal(ready({ ...source, base: "" }), false);
 });

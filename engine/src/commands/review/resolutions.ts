@@ -1,0 +1,237 @@
+// --resolves for a review round: the run identity (orch_gate_identity_runs.py), the recorded row shape
+// (_review_row_shape), _resolution_target, _resolution_issue and _resolution_source_ready
+// (orch_review_rounds.py), and _validate_resolutions (orch_review_receipts.py) up to its empty-delta
+// and range checks, which take the returned (round, target) pairs.
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { numberedRounds, reviewOutcome, validFindingClasses } from "./outcome.ts";
+import type { ReviewOptions } from "./outcome.ts";
+import { isMap, projectedCounts, truthy } from "./projection.ts";
+import type { Row } from "./projection.ts";
+import { isCommitSha } from "./refs.ts";
+import { Defer } from "./report-text.ts";
+import {
+  REVIEW_BLOCKING_CLASSES,
+  REVIEW_NONBLOCKING_CLASSES,
+  REVIEW_RESULTS,
+  validUnexecuted,
+} from "./report.ts";
+
+export type Retry = (row: Row, runs: readonly string[]) => string;
+export type ResolutionCheck =
+  | { readonly kind: "resolutions"; readonly resolutions: readonly (readonly [number, Row])[] }
+  | { readonly kind: "invalid"; readonly message: string };
+
+const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
+const MANIFEST = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
+const HEX = pythonRegex(String.raw`^[0-9a-fA-F]{2}\Z`);
+const nonblocking = (kind: string) =>
+  (REVIEW_NONBLOCKING_CLASSES as readonly string[]).includes(kind);
+const none = (value: unknown) => value === null || value === undefined;
+const sha = (value: unknown) => typeof value === "string" && isCommitSha(value);
+
+/** One `re.sub(r"%([0-9a-fA-F]{2})", chr(int(XX, 16)))` pass, left to right without overlaps. */
+function unescaped(text: string): string {
+  let out = "";
+  for (let at = 0; at < text.length; at++) {
+    const hex = text.slice(at + 1, at + 3);
+    const escape = text[at] === "%" && HEX.test(hex);
+    out += escape ? String.fromCharCode(Number.parseInt(hex, 16)) : (text[at] ?? "");
+    if (escape) at += 2;
+  }
+  return out;
+}
+
+/**
+ * `_runs.key`: the raw spelling when it holds 1-200 characters that match the plain alphabet after up
+ * to four percent decodes. A string over 200 UTF-16 units but not over 200 code points holds an astral
+ * character, which the alphabet rejects too.
+ */
+export function runKey(value: unknown): string | undefined {
+  if (typeof value !== "string" || value === "" || value.length > 200) return undefined;
+  let text = value;
+  for (let round = 0; round < 4 && text.includes("%"); round++) text = unescaped(text);
+  return PLAIN.test(text) ? value : undefined;
+}
+
+export function sameRun(left: unknown, right: unknown): boolean {
+  const key = runKey(left);
+  return key !== undefined && key === runKey(right);
+}
+
+function rangeShape(row: Row): boolean {
+  const { scope, base, old_base: oldBase, old_head: oldHead } = row;
+  return (
+    (scope === "range-diff" || scope === "merge-resolution") &&
+    sha(oldBase) &&
+    sha(oldHead) &&
+    truthy(base) &&
+    oldBase !== base &&
+    oldBase !== oldHead &&
+    oldHead !== row.head &&
+    (scope === "range-diff" || none(row.delta_from))
+  );
+}
+
+/** `_review_row_shape`; non-ASCII UNEXECUTED items defer when the rest of the row is valid. */
+export function reviewRowShape(row: Row): boolean {
+  const manifest = row.candidate_manifest_sha256;
+  const resolves = Object.hasOwn(row, "resolves") ? row.resolves : [];
+  const ranged = ["scope", "old_base", "old_head"].some((key) => Object.hasOwn(row, key));
+  const valid =
+    (!Object.hasOwn(row, "candidate_manifest_sha256") ||
+      (typeof manifest === "string" && MANIFEST.test(manifest))) &&
+    Array.isArray(resolves) &&
+    resolves.every((run) => runKey(run) !== undefined) &&
+    (!ranged || rangeShape(row)) &&
+    (none(row.base)
+      ? none(row.delta_from)
+      : sha(row.base) &&
+        sha(row.head) &&
+        typeof row.dirty === "boolean" &&
+        (none(row.delta_from) || sha(row.delta_from)));
+  if (!valid || !Object.hasOwn(row, "unexecuted")) return valid;
+  const unexecuted = validUnexecuted(row.unexecuted);
+  if (unexecuted === undefined) throw new Defer("UNEXECUTED items need str.isprintable");
+  return unexecuted;
+}
+
+export function resolutionSourceReady(row: Row, rounds: number, options: ReviewOptions): boolean {
+  return (
+    truthy(row.base) &&
+    !Object.hasOwn(row, "unexecuted") &&
+    row.dirty === false &&
+    row.role !== "implementer" &&
+    reviewRowShape(row) &&
+    ["clean", "nonblocking"].includes(reviewOutcome(row, rounds, options))
+  );
+}
+
+export function resolutionTarget(row: Row): boolean {
+  return (
+    runKey(row.run_id) !== undefined &&
+    truthy(row.base) &&
+    row.dirty === false &&
+    ((REVIEW_RESULTS.slice(1) as unknown[]).includes(row.result) || truthy(row.unexecuted)) &&
+    reviewRowShape(row)
+  );
+}
+
+/** `_resolution_issue`: why `source` cannot resolve `target` (recorded at round `rounds`). */
+export function resolutionIssue(
+  source: Row,
+  target: Row,
+  rounds: number,
+  options: ReviewOptions,
+): string | undefined {
+  if (source.result === "clean" || (target.result === "clean" && truthy(target.unexecuted)))
+    return undefined;
+  const result = target.result;
+  if (result === "regression" || result === "design-gap")
+    return `result ${result} requires a clean independent review`;
+  if (reviewOutcome(target, rounds, options) === "redesign")
+    return "outcome redesign requires a clean independent review";
+  const counts = target.finding_classes;
+  if (!validFindingClasses(counts))
+    return "unclassified findings require a clean independent review";
+  if (!REVIEW_BLOCKING_CLASSES.some((kind) => Object.hasOwn(counts, kind))) return undefined;
+  const remaining = projectedCounts(source, options);
+  if (
+    source.result !== "findings" ||
+    !validFindingClasses(remaining) ||
+    !Object.keys(remaining).every(nonblocking)
+  )
+    return "blocking findings require a clean verdict or findings with only follow-up or accepted-risk";
+  return undefined;
+}
+
+/** `str(value)` for a JSON scalar run ID; a container would need Python's repr, so it defers. */
+function shown(value: unknown): string {
+  if (typeof value === "string" || Number.isSafeInteger(value)) return String(value);
+  if (value === null) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  throw new Defer("Python repr");
+}
+
+const points = (text: string) => Array.from(text, (char) => char.codePointAt(0) ?? 0);
+/** Python's `sorted` string order: by code point, not by UTF-16 unit. */
+function codePointOrder(left: string, right: string): number {
+  const [a, b] = [points(left), points(right)];
+  const at = a.findIndex((point, index) => point !== b[index]);
+  return at < 0 ? a.length - b.length : (a[at] ?? 0) - (b[at] ?? -1);
+}
+
+function notReady(
+  row: Row,
+  round: number,
+  options: ReviewOptions,
+  runs: readonly string[],
+): string {
+  const reasons: string[] = [];
+  const classes = row.finding_classes;
+  const open = row.result === "findings" || row.result === "clean";
+  if (
+    options.block_followups_before_cap === true &&
+    round < options.max_rounds &&
+    open &&
+    truthy(classes)
+  )
+    reasons.push("block_followups_before_cap is enabled");
+  const blocking = isMap(classes) ? Object.keys(classes).filter((kind) => !nonblocking(kind)) : [];
+  if (blocking.length > 0)
+    reasons.push(`remaining findings: ${blocking.sort(codePointOrder).join(", ")}`);
+  const policy = reasons.length > 0 ? ` (${reasons.join("; ")})` : "";
+  return (
+    `review ${shown(row.run_id)} needs a clean or non-blocking result on a committed range${policy} ` +
+    `to record --resolves for ${runs.join(", ")}`
+  );
+}
+
+/**
+ * `_validate_resolutions` for the review `row` at ledger position `n` (1-based) over the ref's `rows`:
+ * the source check, then each --resolves value in order. The caller still runs the empty-delta and
+ * range checks on the returned pairs.
+ */
+export function checkResolutions(
+  row: Row,
+  n: number,
+  options: ReviewOptions,
+  runs: readonly string[],
+  rows: readonly Row[],
+  retry: Retry,
+): ResolutionCheck {
+  if (!Object.hasOwn(row, "run_id")) throw new TypeError("a resolving review needs a run_id");
+  const runId = row.run_id;
+  const invalid = (message: string): ResolutionCheck => ({ kind: "invalid", message });
+  const counts = numberedRounds([...rows.slice(0, n - 1), row], options);
+  const round = counts.at(-1) ?? 0;
+  if (!resolutionSourceReady(row, round, options))
+    return invalid(
+      `${notReady(row, round, options, runs)}; record this report with ${retry(row, [])} and follow its action`,
+    );
+  const targets = new Map<unknown, [number, Row]>();
+  for (const [index, target] of rows.entries())
+    if (resolutionTarget(target)) targets.set(target.run_id, [index + 1, target]);
+  const resolutions: [number, Row][] = [];
+  for (const run of runs) {
+    const flag = `--resolves ${shellQuote(run)}`;
+    const found = runKey(run) === undefined ? undefined : targets.get(run);
+    if (found === undefined || sameRun(run, runId)) {
+      const others = runs.filter((value) => !sameRun(value, run));
+      return invalid(
+        `${flag} requires an earlier findings run for this item; find the recorded ID and add it to ${retry(row, others)}`,
+      );
+    }
+    const [m, prior] = found;
+    if (m >= n)
+      return invalid(
+        `${run} was recorded after review ${shown(runId)}; request a later review and record it with ${retry(row, runs)}`,
+      );
+    const recorded = counts[m - 1] ?? 0;
+    const issue = resolutionIssue(row, prior, recorded, options);
+    if (issue !== undefined)
+      return invalid(`${flag}: ${issue}; record the qualifying review with ${retry(row, runs)}`);
+    resolutions.push([recorded, prior]);
+  }
+  return { kind: "resolutions", resolutions };
+}
