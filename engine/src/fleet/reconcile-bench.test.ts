@@ -257,12 +257,16 @@ void test("P3: during a backoff the deadline keeps the aged ref of a repo still 
   assert.deepEqual(value.missing, { "org/a": [2] });
 });
 
-// A1 review R3 (cases.md P4): the P0 reserve leaves a 1-token bucket nothing for the board.
-void test("P4: observer capacity starts at 2, the smallest that answers a 1-ref board", async (t) => {
-  assert.throws(
-    () => resolveFleetConfig({ AO_FLEET_OBSERVER_CAPACITY: "1" }),
-    (error: Error) => error.message.includes("AO_FLEET_OBSERVER_CAPACITY to an integer from 2 to"),
+// A1 review R3 (cases.md P4): the P0 reserve leaves a 1-token bucket nothing for the board, so
+// capacity 1 answers fallback without a read (#1515 review F2) and capacity 2 answers a 1-ref board.
+void test("P4: a 1-token observer answers fallback, a 2-token one answers a 1-ref board", async (t) => {
+  const one = new FakeForge({ latencyMs: 10 });
+  const { deps: small } = fleet(t, one, resolveFleetConfig({ AO_FLEET_OBSERVER_CAPACITY: "1" }));
+  const { value: fallback } = await virtualTime(t, () =>
+    reconcileFleet(small, { "org/a": [1] }, 1_000),
   );
+  assert.deepEqual([fallback, one.calls], [{ fallback: true, reason: "observer-capacity" }, 0]);
+  t.mock.timers.reset();
   const forge = new FakeForge({ latencyMs: 10 });
   const { deps } = fleet(t, forge, resolveFleetConfig({ AO_FLEET_OBSERVER_CAPACITY: "2" }));
   const { value } = await virtualTime(t, () => reconcileFleet(deps, { "org/a": [1] }, 1_000));

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { createServer, type Socket } from "node:net";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
+import { join } from "node:path";
 import process from "node:process";
 import test, { type TestContext } from "node:test";
 
@@ -80,4 +82,110 @@ void test("an in-flight reconcile holds the daemon's idle timer until it replies
     timedOut: true,
   });
   assert.ok(sockets.size > 0, "the forge read went through the proxy");
+});
+
+/**
+ * A daemon whose forge reads hang until aborted. A preloaded fetch records each read and each
+ * abort, since Node's fetch keeps a pending socket open after an abort and a hung proxy would
+ * hide whether the daemon aborted the read at all.
+ */
+async function daemonWith(t: TestContext, env: Record<string, string | undefined>, idle = "60") {
+  const { dir, start } = isolate(t);
+  const log = join(dir, "forge.log");
+  const preload = join(dir, "held-fetch.mjs");
+  writeFileSync(
+    preload,
+    [
+      'import { appendFileSync } from "node:fs";',
+      "globalThis.fetch = (_, init) => {",
+      `  appendFileSync(${JSON.stringify(log)}, "sent\\n");`,
+      "  return new Promise((_, reject) => {",
+      '    init.signal.addEventListener("abort", () => {',
+      `      appendFileSync(${JSON.stringify(log)}, "aborted\\n");`,
+      "      reject(init.signal.reason);",
+      "    });",
+      "  });",
+      "};",
+    ].join("\n"),
+  );
+  process.env = {
+    ...process.env,
+    GH_TOKEN: "test-token",
+    GITHUB_TOKEN: undefined,
+    NODE_OPTIONS: `--import=${preload}`,
+    ...env,
+  };
+  const { remote } = await client(dir);
+  const child = start(idle);
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(10_000) });
+  const seen = () => {
+    const lines = existsSync(log) ? readFileSync(log, "utf8").split("\n") : [];
+    return {
+      sent: lines.filter((line) => line === "sent").length,
+      aborted: lines.filter((line) => line === "aborted").length,
+    };
+  };
+  const reconcile = (repo: string, timeoutMs: number, leaveAfterMs?: number) =>
+    remote(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "daemon.fleet.reconcile",
+        params: { wanted: { [repo]: [1] }, timeoutMs },
+      }),
+      leaveAfterMs === undefined
+        ? undefined
+        : (path) => {
+            const socket = connect(path);
+            setTimeout(() => socket.destroy(), leaveAfterMs);
+            return socket;
+          },
+    ).catch(() => undefined);
+  return { child, reconcile, seen };
+}
+
+// #1515 review F2: AO_FLEET_OBSERVER_CAPACITY=1 is valid, so the daemon starts and idles out (0).
+void test("a 1-token observer setting never stops the daemon from starting", async (t) => {
+  const { child } = await daemonWith(
+    t,
+    { AO_FLEET_OBSERVER: "off", AO_FLEET_OBSERVER_CAPACITY: "1" },
+    "1",
+  );
+  const [code] = (await once(child, "close", { signal: AbortSignal.timeout(10_000) })) as [number];
+  assert.equal(code, 0, child.errors);
+});
+
+void test("with the observer on, a 1-token observer answers reconcile with fallback", async (t) => {
+  const reply = await reconcileThroughDaemon(t, {
+    GH_TOKEN: "test-token",
+    AO_FLEET_OBSERVER_CAPACITY: "1",
+  });
+  assert.deepEqual(reply.result, { fallback: true, reason: "observer-capacity" });
+});
+
+// #1515 review F1: with one read in flight at a time, a client that disconnects gives the slot to
+// the next client at once, so the next client's read is sent within its own 300 ms.
+void test("a client that disconnects frees its read for the next client", async (t) => {
+  const { reconcile, seen } = await daemonWith(t, { AO_FLEET_OBSERVER_CONCURRENCY: "1" });
+  await reconcile("o/a", 2_500, 350);
+  // The daemon sees the close a moment after the client: wait up to 1 s, well before A's 2.5 s.
+  for (let waited = 0; seen().aborted === 0 && waited < 1_000; waited += 20)
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(seen(), { sent: 1, aborted: 1 }, "A's read is aborted when A leaves");
+  await reconcile("o/b", 300);
+  assert.deepEqual(seen(), { sent: 2, aborted: 2 }, "B's read is sent, then ends at B's deadline");
+});
+
+// #1515 review F1: SIGTERM stops an in-flight reconcile, so the daemon exits without waiting
+// for the reconcile's 4.5 s deadline.
+void test("SIGTERM ends an in-flight reconcile at once", async (t) => {
+  const { child, reconcile, seen } = await daemonWith(t, {});
+  void reconcile("o/a", 4_500);
+  while (seen().sent === 0) await new Promise((resolve) => setTimeout(resolve, 20));
+  const killedAt = Date.now();
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10_000) });
+  child.kill("SIGTERM");
+  await closed;
+  assert.ok(Date.now() - killedAt < 2_000, `exited ${Date.now() - killedAt} ms after SIGTERM`);
+  assert.deepEqual(seen(), { sent: 1, aborted: 1 });
 });

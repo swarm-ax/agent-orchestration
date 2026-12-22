@@ -83,7 +83,6 @@ void test("invalid values name the variable and the action", () => {
     ["AO_FLEET_OWNER_DIGEST_DAILY_CAP", "-1"],
     ["AO_FLEET_OWNER_DIGEST_DAILY_CAP", "1001"],
     ["AO_FLEET_OBSERVER_CAPACITY", "0"],
-    ["AO_FLEET_OBSERVER_CAPACITY", "1"],
     ["AO_FLEET_OBSERVER_CAPACITY", "4097"],
     ["AO_FLEET_OBSERVER_MAX_RATE", "0"],
     ["AO_FLEET_OBSERVER_MAX_RATE", "1001"],
