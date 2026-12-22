@@ -12,7 +12,7 @@ const spawns = pythonRegex(String.raw`\bchild_process\b|\b(?:runGit|spawnExec|sp
 
 /** Non-test TypeScript sources under DIR that can spawn git, except the helper itself. */
 function spawners(dir: string, helper: string): string[] {
-  return readdirSync(dir)
+  return readdirSync(dir, { recursive: true, encoding: "utf8" })
     .filter((file) => file.endsWith(".ts") && !file.includes(".test."))
     .map((file) => join(dir, file))
     .filter((file) => file !== helper && spawns.test(readFileSync(file, "utf8")));

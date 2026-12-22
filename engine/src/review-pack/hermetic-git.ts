@@ -3,7 +3,9 @@
 // replace objects, grafts and the caller's environment cannot change what they read; the knob
 // matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
 import { Buffer } from "node:buffer";
-import { isAbsolute, resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 
 import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
@@ -50,8 +52,9 @@ const EMPTY_TREE = {
 const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
 
 /** The argv and environment of every decision-feeding git call. */
-function command(args: readonly string[], context: GitContext) {
-  const env: Record<string, string> = { ...FIXED_ENV };
+function command(args: readonly string[], context: GitContext, home: string) {
+  // An empty HOME: `~/` in include paths expands, and no personal file is read.
+  const env: Record<string, string> = { ...FIXED_ENV, HOME: home };
   for (const name of KEEP) {
     const value = context.env[name];
     // Absolute, so `-C <cdup>` cannot move a relative GIT_DIR or GIT_WORK_TREE.
@@ -68,11 +71,16 @@ function git(
   input: Uint8Array = new Uint8Array(),
   silent = "no output",
 ): GitResult {
-  const { args: argv, ...options } = command(args, context);
-  const result = runGit(spawnExec, argv, { ...options, input });
-  if (result.code !== 0)
-    throw new Error(`git ${args.join(" ")} failed: ${result.text.trim() || silent}`);
-  return result;
+  const home = mkdtempSync(join(tmpdir(), "ao-git-home-"));
+  const { args: argv, ...options } = command(args, context, home);
+  try {
+    const result = runGit(spawnExec, argv, { ...options, input });
+    if (result.code !== 0)
+      throw new Error(`git ${args.join(" ")} failed: ${result.text.trim() || silent}`);
+    return result;
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }
 
 /** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
