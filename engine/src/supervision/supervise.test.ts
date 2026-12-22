@@ -11,6 +11,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -179,16 +180,26 @@ void test("two dirs, two owners: each crossing reaches only its plan's owner, as
   }
 });
 
-void test("a quiet hour: 12 ticks rewrite no supervised file and add none; only the turn files churn", () => {
+void test("a quiet hour: after one settle pass for an edit, 12 ticks rewrite no supervised file", () => {
   const f = fleet();
   try {
     const [a = ""] = f.dirs;
-    writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
-    const hourAgo = new Date(Date.now() - 3_600_000);
-    utimesSync(join(a, "alpha.md"), hourAgo, hourAgo);
+    const alpha = join(a, "alpha.md");
+    writeFileSync(alpha, plan("alpha", "owner-a", [["I1", "worker-1"]]));
     f.snapshot(a, [done("worker-1")]);
     assert.equal(fleetOk(runFleetTick(f.options(T0), "tick")).envelopes.length, 1);
-    fleetOk(runFleetTick(f.options(at(1)), "tick"));
+    // An edit that keeps the plan's items, aged 3 s with utimes instead of a sleep: past the
+    // index's 2 s racy window, so the next pass need not read the plan again to trust its stamp.
+    writeFileSync(alpha, plan("alpha", "owner-a", [["I1", "worker-1"]]) + "\n");
+    const aged = new Date(Date.now() - 3000);
+    utimesSync(alpha, aged, aged);
+    const index = join(a, ".supervision.index.json");
+    const stale = statSync(index, { bigint: true }).ino;
+    // The settle pass: the index takes the edited plan's new stamp once, by design (the
+    // racy-timestamp rewrite); nothing else is written and nobody is woken.
+    const settle = fleetOk(runFleetTick(f.options(at(1)), "tick"));
+    assert.deepEqual([settle.envelopes, settle.errors, settle.stats.read], [[], [], 1]);
+    assert.notEqual(statSync(index, { bigint: true }).ino, stale, "the index settles once");
     const before = supervised(f.dirs);
     assert.deepEqual(
       [...before.keys()].filter((path) => path.startsWith(a + "/")),
@@ -204,7 +215,7 @@ void test("a quiet hour: 12 ticks rewrite no supervised file and add none; only 
     for (let tick = 1; tick <= 12; tick += 1) {
       const quiet = fleetOk(runFleetTick(f.options(at(1 + tick * 5)), "tick"));
       assert.deepEqual([quiet.envelopes, quiet.errors, quiet.notes], [[], [], []]);
-      assert.equal(quiet.stats.parsed, 0);
+      assert.deepEqual([quiet.stats.read, quiet.stats.parsed], [0, 0]);
       // The operator turn's lease and SQLite lock under operator-turns/ change on every tick by
       // design, so only the supervised state is held still: no envelope, outbox, cursor,
       // snapshot, claim state or plan index rewrite, and no new file.
@@ -291,6 +302,54 @@ void test("a plans dir that fails is one error naming it; the dirs after it stil
     );
     assert.equal(existsSync(join(f.root, "elsewhere.json")), false, "the link is never followed");
     assert.ok(existsSync(join(b, ".supervision.cursor.json")));
+  } finally {
+    f.done();
+  }
+});
+
+void test("a linked Python claim state is that dir's error: its claimed notice is not sent again", () => {
+  const f = fleet();
+  try {
+    const [a = "", b = ""] = f.dirs;
+    writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
+    f.snapshot(a, [done("worker-1")]);
+    assert.equal(fleetOk(runFleetTick(f.options(T0), "tick")).envelopes.length, 1);
+    // Today's claim now lives only in Python's state, a link to a file shared with orch.py tick.
+    const shared = join(f.root, "shared.tick.json");
+    renameSync(join(a, ".conversations.local.json"), shared);
+    symlinkSync(shared, join(a, ".conversations.tick.json"));
+    writeFileSync(join(b, "beta.md"), plan("beta", "owner-b", [["I2", "worker-2"]]));
+    f.snapshot(b, [failed("worker-2")]);
+    const result = fleetOk(runFleetTick(f.options(at(5)), "tick"));
+    assert.deepEqual(result.errors, [
+      `${a}: restore access to valid plan and conversation tick state`,
+    ]);
+    assert.deepEqual(
+      result.envelopes.map((envelope) => envelope.recipient),
+      ["owner-b"],
+      "a's notice, claimed today, is not sent again",
+    );
+    assert.equal(existsSync(join(a, ".conversations.local.json")), false, "nothing claimed in a");
+  } finally {
+    f.done();
+  }
+});
+
+void test("a dir that fails twice reports its first failure only", () => {
+  const f = fleet();
+  try {
+    const [a = "", b = ""] = f.dirs;
+    writeFileSync(join(a, ".conversations.snapshot.json"), "{");
+    // The failed turn's release then cannot append its audit row.
+    mkdirSync(turnFile(f, a, ".audit.jsonl"), { recursive: true });
+    writeFileSync(join(b, "beta.md"), plan("beta", "owner-b", [["I2", "worker-2"]]));
+    f.snapshot(b, [failed("worker-2")]);
+    const result = fleetOk(runFleetTick(f.options(T0), "tick"));
+    assert.deepEqual(result.errors, [`${a}: provide readable conversation snapshot JSON`]);
+    assert.deepEqual(
+      result.envelopes.map((envelope) => envelope.recipient),
+      ["owner-b"],
+    );
   } finally {
     f.done();
   }
