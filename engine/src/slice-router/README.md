@@ -47,9 +47,9 @@ loads, so a host that sets neither `preferences.runtime.engine` nor `AO_ENGINE` 
 it ran before. `AO_ENGINE=ts` or `hybrid` (or the assets preference) opts in; an explicit `python`
 in either place wins.
 
-| Entry                           | Runner                             | Commands            | Hosting                       |
-| ------------------------------- | ---------------------------------- | ------------------- | ----------------------------- |
-| `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C | `native: false`, `node: true` |
+| Entry                           | Runner                             | Commands                             | Hosting                       |
+| ------------------------------- | ---------------------------------- | ------------------------------------ | ----------------------------- |
+| `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C                  | `native: false`, `node: true` |
 | `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A and the Slice C subset below | `native: true`, `node: false` |
 
 Both runners load the handlers lazily, after the settings opt in. The native binary carries Slice A
