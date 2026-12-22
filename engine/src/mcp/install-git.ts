@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 // The repository guard for `orch mcp --install`: a target inside a git worktree or tracked by
 // git is refused, both at the path given and at the path its symlinks resolve to. A `.git`
@@ -43,7 +43,19 @@ function gitAncestor(path: string): string | undefined {
   }
 }
 
-export const gitProbe: GitProbe = (dir, file, env) => {
+// `git -C dir` resolves relative GIT_DIR / GIT_WORK_TREE from `dir`, not from where the user
+// set them, so they are made absolute first.
+function absoluteGitEnv(env: Env): Env {
+  const out = { ...env };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) {
+    const value = out[key];
+    if (value !== undefined && value !== "") out[key] = resolve(value);
+  }
+  return out;
+}
+
+export const gitProbe: GitProbe = (dir, file, rawEnv) => {
+  const env = absoluteGitEnv(rawEnv);
   const run = (args: string[]) =>
     spawnSync("git", ["-C", dir, ...args], {
       env,

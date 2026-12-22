@@ -27,10 +27,11 @@ function sandbox(t: test.TestContext) {
     },
   );
   const env = { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: runtimeDir };
-  const orch = (args: string[], extra: NodeJS.ProcessEnv = {}) =>
+  const orch = (args: string[], extra: NodeJS.ProcessEnv = {}, cwd?: string) =>
     spawnSync(process.execPath, [cli, "mcp", ...args], {
       encoding: "utf8",
       env: { ...env, ...extra },
+      ...(cwd === undefined ? {} : { cwd }),
     });
   return { dir, home, env, orch };
 }
@@ -83,6 +84,15 @@ await test("a config tracked by a repository that git finds through GIT_DIR is r
   const run = box.orch([...install, "claude"], repo);
   assert.equal(run.status, 1);
   assert.ok(run.stderr.includes("tracked by git"), run.stderr);
+  assert.equal(readFileSync(join(box.home, ".claude.json"), "utf8"), "{}\n");
+  // The same repository named by paths relative to the caller's directory.
+  const relative = box.orch(
+    [...install, "claude"],
+    { GIT_DIR: "dotfiles.git", GIT_WORK_TREE: "home" },
+    box.dir,
+  );
+  assert.equal(relative.status, 1);
+  assert.ok(relative.stderr.includes("tracked by git"), relative.stderr);
   assert.equal(readFileSync(join(box.home, ".claude.json"), "utf8"), "{}\n");
 });
 
