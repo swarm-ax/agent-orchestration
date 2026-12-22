@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
-import { openStateStore } from "../../../state-store/entry.ts";
+import { openStateStore, SchemaVersionError } from "../../../state-store/entry.ts";
 import type { StateStore } from "../../../state-store/entry.ts";
 import type { LineageWriter } from "../../review/entry.ts";
 import type { MergedClosing } from "../ports.ts";
@@ -89,32 +89,116 @@ void test("the closing records review-pack's effective LOC and files when no fil
   assert.deepEqual([row?.prod_files_json, row?.prod_loc], ['["docs/x.md"]', 4]);
 });
 
-void test("a refused, broken or failing store is a note, never a throw (CRA #1329 P1-1)", (t) => {
+const NOTE = (cause: string) => `note: PR lineage not recorded (${cause}); ${TAIL}`;
+const raise = (value: unknown) => (): never => {
+  throw value;
+};
+const sqliteError = (errcode: number) =>
+  Object.assign(new Error("/abs/state.sqlite\n"), { errcode });
+/** A store whose transaction throws `value` (the write stage). */
+const failingTx = (path: string, value: unknown) => (): LineageWriter => {
+  const store = openStateStore(path, { nowMs: 1 });
+  return { ok: true, store: { ...store, tx: raise(value) } };
+};
+
+void test("a refused, broken or failing store is a note naming a fixed cause, never a throw", (t) => {
   const path = storePath(t);
-  const refused: LineageWriter = { ok: false, reason: "AO_NO_DAEMON=1", detail: "no store" };
-  const off = ports(path, { writer: () => refused });
-  assert.equal(
-    mergedLineage(off.ports).record(CLOSING),
-    `note: PR lineage not recorded (AO_NO_DAEMON=1: no store); ${TAIL}`,
-  );
-  assert.deepEqual(off.seen.metrics, []);
+  const refused = (reason: string): LineageWriter => ({
+    ok: false,
+    reason,
+    detail: "/abs\n\u001b",
+  });
   const cases: [Partial<MergedLineagePorts>, string][] = [
-    [{ writer: () => assert.fail("unreadable store") }, "unreadable store"],
-    [{ metrics: () => undefined }, "a changed path that is not UTF-8"],
-    [{ metrics: () => assert.fail("git failed") }, "git failed"],
-    [{ nowMs: () => assert.fail("no clock") }, "no clock"],
+    [{ writer: () => refused("daemon-disabled") }, "AO_NO_DAEMON=1 turns lineage off"],
+    [{ writer: () => refused("python-engine") }, "AO_ENGINE=python turns lineage off"],
+    [{ writer: () => refused("no-state-store") }, "no state store is configured"],
+    [
+      { writer: () => refused("state-store-outdated") },
+      "the state store predates the lineage tables",
+    ],
+    [
+      { writer: () => refused("state-store-unsupported") },
+      "the state store has a newer or unknown schema",
+    ],
+    [{ writer: () => refused("state-store-unavailable") }, "the state store cannot be opened"],
+    [{ writer: () => refused("state-store-error") }, "the state store failed"],
+    [{ writer: () => refused("x\n/abs\u001b") }, "lineage is off"],
+    [{ writer: () => refused("constructor") }, "lineage is off"],
+    [{ writer: () => assert.fail("unreadable /abs/store") }, "the state store cannot be opened"],
+    [
+      { writer: raise(new SchemaVersionError(5, 4)) },
+      "the state store has a newer or unknown schema",
+    ],
+    [{ writer: raise(sqliteError(5)) }, "the state store is locked"],
+    [{ writer: raise(sqliteError(6)) }, "the state store is locked"],
+    [{ writer: raise(sqliteError(517)) }, "the state store is locked"],
+    [{ writer: raise(sqliteError(14)) }, "the state store cannot be opened"],
+    [{ metrics: () => undefined }, "a changed path is not UTF-8"],
+    [{ metrics: () => assert.fail("git failed: /abs\nx") }, "the git range failed"],
+    [{ metrics: raise(sqliteError(5)) }, "the git range failed"],
+    [{ metrics: raise(new SchemaVersionError(5, 4)) }, "the git range failed"],
+    [{ nowMs: () => assert.fail("no clock") }, "the clock failed"],
+    [{ nowMs: raise(sqliteError(5)) }, "the clock failed"],
+    [{ writer: failingTx(path, new Error("disk full: /abs")) }, "the state store write failed"],
+    [{ writer: failingTx(path, sqliteError(5)) }, "the state store is locked"],
+    [{ writer: failingTx(path, sqliteError(13)) }, "the state store write failed"],
+    [
+      { writer: failingTx(path, new SchemaVersionError(5, 4)) },
+      "the state store has a newer or unknown schema",
+    ],
   ];
   for (const [overrides, cause] of cases) {
     const run = ports(path, overrides);
-    const note = mergedLineage(run.ports).record(CLOSING);
-    assert.equal(note, `note: PR lineage not recorded (${cause}); ${TAIL}`);
+    assert.equal(mergedLineage(run.ports).record(CLOSING), NOTE(cause));
     assert.equal(run.seen.closed, run.seen.opened, cause);
   }
-  const short = ports(path);
-  const note = mergedLineage(short.ports).record({ ...CLOSING, head: "abc" });
-  const shortHead = "closedHeadSha must be a full lowercase hex object id";
-  assert.ok(note?.includes(shortHead) === true, note);
-  assert.deepEqual([short.seen.opened, short.seen.closed], [1, 1]);
+  assert.deepEqual(rows(path), []);
+});
+
+void test("a merged head that is not a full object id is a note before the store opens", (t) => {
+  const path = storePath(t);
+  for (const head of ["abc", "A".repeat(40), `${HEAD}\n`, "a".repeat(41)]) {
+    const run = ports(path);
+    const note = mergedLineage(run.ports).record({ ...CLOSING, head });
+    assert.equal(note, NOTE("the merged head is not a full object id"), head);
+    assert.deepEqual([run.seen.opened, run.seen.metrics], [0, []], head);
+  }
+  const sha256 = ports(path);
+  assert.equal(mergedLineage(sha256.ports).record({ ...CLOSING, head: "e".repeat(64) }), undefined);
+  assert.equal(rows(path).length, 1);
+});
+
+// A thrown value that is not an Error, or one whose every trap throws, still names its stage.
+const boom = () => {
+  throw new Error("/abs/trap\n");
+};
+const HOSTILE: readonly unknown[] = [
+  Object.create(null),
+  { toString: "oops" },
+  { toString: boom, message: "/abs\n" },
+  new Proxy({}, { get: boom, has: boom, getPrototypeOf: boom, ownKeys: boom }),
+  Symbol("/abs\n"),
+  "/abs\n\u001b[31m",
+  undefined,
+];
+
+void test("a hostile thrown value is the stage's fixed note, never a throw (#1604 R2)", (t) => {
+  const path = storePath(t);
+  for (const [index, value] of HOSTILE.entries()) {
+    const stages: [Partial<MergedLineagePorts>, string][] = [
+      [{ writer: raise(value) }, "the state store cannot be opened"],
+      [{ metrics: raise(value) }, "the git range failed"],
+      [{ nowMs: raise(value) }, "the clock failed"],
+      [{ writer: failingTx(path, value) }, "the state store write failed"],
+    ];
+    for (const [overrides, cause] of stages) {
+      const run = ports(path, overrides);
+      assert.equal(mergedLineage(run.ports).record(CLOSING), NOTE(cause), `${index}: ${cause}`);
+    }
+  }
+  const trapped = new Proxy({ ok: true }, { get: boom });
+  const run = ports(path, { writer: () => trapped as unknown as LineageWriter });
+  assert.equal(mergedLineage(run.ports).record(CLOSING), NOTE("the state store cannot be opened"));
   assert.deepEqual(rows(path), []);
 });
 

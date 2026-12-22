@@ -5,7 +5,9 @@
 // its own row's keys, the closing records under the accepted round's keys, and Python reads the
 // store back. A seeded run checks the best-effort contract (CRA #1329 P1-1) over 3,000 closings.
 import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import {
@@ -18,6 +20,7 @@ import { closingKeys, mergedLineage, rangeMetrics } from "./entry.ts";
 import type { MergedLineagePorts } from "./entry.ts";
 import { generator } from "./gh-harness.process.test.ts";
 import {
+  assertNote,
   certify,
   gitEnv,
   ISSUES,
@@ -29,7 +32,7 @@ import {
   reviewRow,
   temp,
 } from "./merged-lineage-harness.process.test.ts";
-import type { Keys, Stored } from "./merged-lineage-harness.process.test.ts";
+import type { Checkout, Keys, Stored } from "./merged-lineage-harness.process.test.ts";
 
 const closer = (stateDb: string, cwd: string, nowMs = 3) =>
   mergedLineage({
@@ -174,8 +177,7 @@ void test("a store write that fails is a note, records nothing and leaves the ce
     head,
     linkedIssues: [],
   });
-  const refused = "note: PR lineage not recorded (disk full); the merge stands";
-  assert.ok(note?.startsWith(refused) === true, note);
+  assertNote(note, "the state store write failed");
   const stored = python<Stored>({ op: "store", db: stateDb });
   assert.deepEqual(stored.lineage, []);
   assert.deepEqual(
@@ -184,16 +186,146 @@ void test("a store write that fails is a note, records nothing and leaves the ce
   );
 });
 
+// Git's diagnostics name absolute paths and changed file names verbatim; the note names only its
+// fixed cause, and nothing is recorded (#1604 R1).
+type HostileGit = {
+  readonly name: string;
+  /** Changes the checkout before the head commit. */
+  readonly change: (checkout: Checkout) => void;
+  /** Changes the repository after the head commit. */
+  readonly after: (cwd: string) => void;
+  readonly cause: string;
+};
+
+const diffAll = (cwd: string) => {
+  mkdirSync(join(cwd, ".git/info"), { recursive: true });
+  writeFileSync(join(cwd, ".git/info/attributes"), "* diff\n");
+};
+const badInclude = (cwd: string) => {
+  const bad = join(temp, "bad-include.config");
+  writeFileSync(bad, "[[[ not a config\n");
+  appendFileSync(join(cwd, ".git/config"), `[include]\n\tpath = ${bad}\n`);
+};
+const latin1 = ({ cwd }: Checkout) => {
+  mkdirSync(join(cwd, "src"), { recursive: true });
+  writeFileSync(
+    Buffer.concat([Buffer.from(join(cwd, "src/")), Buffer.from([0xe9, 0x2e, 0x74])]),
+    "x",
+  );
+};
+const RANGE_FAILED = "the git range failed";
+const HOSTILE_GIT: readonly HostileGit[] = [
+  {
+    name: "include",
+    change: ({ write }) => write("src/a.ts", "export const a = 1;\n"),
+    after: badInclude,
+    cause: RANGE_FAILED,
+  },
+  {
+    name: "newline",
+    change: ({ write }) => write("a\nsecond-line.ts", "x\n"),
+    after: diffAll,
+    cause: RANGE_FAILED,
+  },
+  {
+    name: "escape",
+    change: ({ write }) => write("src/\u001b[31m.ts", "x\n"),
+    after: diffAll,
+    cause: RANGE_FAILED,
+  },
+  { name: "latin1", change: latin1, after: () => undefined, cause: "a changed path is not UTF-8" },
+  { name: "latin1-diff", change: latin1, after: diffAll, cause: RANGE_FAILED },
+];
+
+void test("git's absolute paths, newlines, ESC and non-UTF-8 names never reach the note (#1604 R1)", () => {
+  const stateDb = join(temp, "hostile-git.sqlite");
+  for (const { name, change, after, cause } of HOSTILE_GIT) {
+    const checkout = repository(`git-${name}`);
+    checkout.write("README.md", "# r\n");
+    const base = checkout.commit("base");
+    change(checkout);
+    const head = checkout.commit("PR 12");
+    after(checkout.cwd);
+    const closing = { repo: "r", prRef: name, base, head, linkedIssues: [] };
+    assertNote(closer(stateDb, checkout.cwd).record(closing), cause, name);
+  }
+  assert.deepEqual(python<Stored>({ op: "store", db: stateDb }).lineage, []);
+});
+
+void test("a newer, locked or unopenable store names its fixed cause and records nothing (#1604 R1)", () => {
+  const { cwd, write, commit } = repository("store-failures");
+  write("README.md", "# r\n");
+  const base = commit("base");
+  write("src/a.ts", "export const a = 1;\n");
+  const head = commit("PR 12");
+  const range = rangeMetrics({ cwd, env: gitEnv });
+  const record = (stateDb: string, overrides: Partial<MergedLineagePorts> = {}) =>
+    mergedLineage({
+      writer: () => ({ ok: true, store: openStateStore(stateDb, { nowMs: 1, busyTimeoutMs: 10 }) }),
+      metrics: range,
+      nowMs: () => 3,
+      ...overrides,
+    }).record({ repo: "r", prRef: "12", base, head, linkedIssues: [] });
+  const newer = join(temp, "newer.sqlite");
+  const locked = join(temp, "locked.sqlite");
+  for (const stateDb of [newer, locked]) openStateStore(stateDb, { nowMs: 1 }).close();
+  const raw = new DatabaseSync(newer);
+  raw.exec("UPDATE meta SET schema_version = 5 WHERE singleton = 1");
+  raw.close();
+  assertNote(record(newer), "the state store has a newer or unknown schema");
+  const holder = new DatabaseSync(locked);
+  try {
+    holder.exec("BEGIN EXCLUSIVE");
+    assertNote(record(locked), "the state store is locked", "locked at open");
+    holder.exec("ROLLBACK");
+    // The lock is taken after the writer opened, so the write itself is refused.
+    const lockFirst = (from: string, to: string) => {
+      holder.exec("BEGIN EXCLUSIVE");
+      return range(from, to);
+    };
+    assertNote(record(locked, { metrics: lockFirst }), "the state store is locked", "at write");
+    holder.exec("ROLLBACK");
+  } finally {
+    holder.close();
+  }
+  const directory = join(temp, "store\n\u001b[31m");
+  mkdirSync(directory);
+  assertNote(record(directory), "the state store cannot be opened");
+  for (const stateDb of [newer, locked])
+    assert.deepEqual(python<Stored>({ op: "store", db: stateDb }).lineage, [], stateDb);
+});
+
 // The best-effort contract over seeded closings: each failure is a note and changes no row, a
 // success writes exactly the closing's fields, and a replay of a recorded head writes nothing.
 const HEADS = ["1", "2", "3"].map((digit) => digit.repeat(40));
 const REFS = ["12", "PR-12", "https:-github.com-o-r-pull-12", "github.com/o/r#13"];
 const FILESETS = [["src/a.ts"], ["src/a.ts", "lib/b.ts"], []];
 const FAILURES = ["refuse", "open", "metrics", "utf8", "clock", "short", "tx", "close"] as const;
+// The fixed cause each failure names, whatever value its port throws (#1604 R1, R2).
+const CAUSES = {
+  refuse: "AO_NO_DAEMON=1 turns lineage off",
+  open: "the state store cannot be opened",
+  metrics: RANGE_FAILED,
+  utf8: "a changed path is not UTF-8",
+  clock: "the clock failed",
+  short: "the merged head is not a full object id",
+  tx: "the state store write failed",
+} as const;
+const trap = () => {
+  throw new Error("/abs/trap\n");
+};
+const THROWN: readonly unknown[] = [
+  new Error("/abs/state.sqlite\n\u001b[31m"),
+  Object.create(null),
+  { toString: "oops" },
+  new Proxy({}, { get: trap, has: trap, getPrototypeOf: trap }),
+  "/abs\n",
+];
 
 type Failure = (typeof FAILURES)[number] | undefined;
 type Seeded = {
   readonly failure: Failure;
+  readonly thrown: unknown;
   readonly prodFiles: readonly string[];
   readonly loc: number;
   readonly closing: {
@@ -216,34 +348,34 @@ function seeded(gen: ReturnType<typeof generator>): Seeded {
     head: failure === "short" ? "abc" : gen.pick(HEADS),
     linkedIssues: gen.pick([[], ISSUES, ["github.com/o/r#5", "github.com/o/r#6"]]),
   };
-  return { failure, prodFiles, loc, closing };
+  return { failure, thrown: gen.pick(THROWN), prodFiles, loc, closing };
 }
 
 /** Ports over the shared store that fail where `failure` says, counting closes. */
-function failingPorts({ failure, prodFiles, loc }: Seeded, shared: StateStore, nowMs: number) {
+function failingPorts(pick: Seeded, shared: StateStore, nowMs: number) {
+  const { failure, thrown, prodFiles, loc } = pick;
   const seen = { closed: 0 };
+  const fail = (): never => {
+    throw thrown;
+  };
   const store: StateStore = {
     ...shared,
-    tx: (fn) => (failure === "tx" ? assert.fail("disk full") : shared.tx(fn)),
+    tx: (fn) => (failure === "tx" ? fail() : shared.tx(fn)),
     close: () => {
       seen.closed += 1;
       if (failure === "close") throw new Error("close failed");
     },
   };
-  const refused = { ok: false, reason: "AO_NO_DAEMON=1", detail: "off" } as const;
+  const refused = { ok: false, reason: "daemon-disabled", detail: "/abs\n" } as const;
   const metrics = { prodFiles, allFiles: ["docs/x.md", ...prodFiles], prodLoc: loc };
   const ports: MergedLineagePorts = {
     writer: () =>
-      failure === "refuse"
-        ? refused
-        : failure === "open"
-          ? assert.fail("unreadable")
-          : { ok: true, store },
+      failure === "refuse" ? refused : failure === "open" ? fail() : { ok: true, store },
     metrics: () => {
-      if (failure === "metrics") throw new Error("git failed");
+      if (failure === "metrics") fail();
       return failure === "utf8" ? undefined : { ...metrics, effectiveLoc: loc + 1 };
     },
-    nowMs: () => (failure === "clock" ? assert.fail("no clock") : nowMs),
+    nowMs: () => (failure === "clock" ? fail() : nowMs),
   };
   return { seen, ports };
 }
@@ -294,10 +426,10 @@ void test("3,000 seeded closings keep the best-effort contract and replay nothin
       const later = dump(shared);
       const outcome = failure === undefined || failure === "close" ? "ok" : failure;
       count(outcome);
-      assert.equal(seen.closed, failure === "refuse" || failure === "open" ? 0 : 1, `op ${op}`);
+      const unopened = failure === "refuse" || failure === "open" || failure === "short";
+      assert.equal(seen.closed, unopened ? 0 : 1, `op ${op}`);
       if (outcome !== "ok") {
-        const failed = note?.startsWith("note: PR lineage not recorded (") === true;
-        assert.ok(failed, `op ${op}: ${note ?? ""}`);
+        assertNote(note, CAUSES[outcome], `op ${op}`);
         assert.deepEqual(later, before, `op ${op}`);
         continue;
       }

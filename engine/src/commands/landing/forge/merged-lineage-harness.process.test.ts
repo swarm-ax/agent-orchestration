@@ -121,6 +121,14 @@ export const LABELS = [
 ];
 export const paths = ["lib/b.ts", "src/a.ts"];
 
+/** The note names exactly `cause`: no temp path, no line break and no control byte (#1604 R1). */
+export function assertNote(note: string | undefined, cause: string, label = cause): void {
+  const tail = "the merge stands; a follow-up PR starts without this lineage";
+  assert.equal(note, `note: PR lineage not recorded (${cause}); ${tail}`, label);
+  const printable = [...(note ?? "")].every((ch) => ch >= " " && (ch < "\u007f" || ch > "\u009f"));
+  assert.ok(printable && note?.includes(temp) === false, label);
+}
+
 /** The row a clean, clean-tree full review of base..head records under these keys. */
 export const reviewRow = (repo: string, ref: string, base: string, head: string): Row => ({
   event: "review-round",
