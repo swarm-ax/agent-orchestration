@@ -18,6 +18,7 @@ export function parseArgs(
   switches: readonly string[],
   paths: readonly string[] = [],
 ): Parsed {
+  if (argv.some((token) => token.includes("\0"))) deferNow("NUL byte cannot come from a shell");
   const tokens: string[] = [];
   const positionals: string[] = [];
   const seen = new Set<string>();
