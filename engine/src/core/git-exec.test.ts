@@ -1,15 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import {
-  GIT_NONINTERACTIVE_ENV,
-  decodeOutput,
-  gitEnv,
-  runGit,
-  spawnExec,
-  spawnOutcome,
-} from "./entry.ts";
+import { GIT_NONINTERACTIVE_ENV, decodeOutput, gitEnv, runGit, spawnOutcome } from "./entry.ts";
 import type { ExecOutcome, ExecRequest } from "./entry.ts";
+import { spawnExec } from "./git-node.ts";
+import { spawnTextExec } from "./git-text.ts";
 
 type SpawnResult = Parameters<typeof spawnOutcome>[0];
 
@@ -164,4 +159,16 @@ void test("spawnExec never throws on arguments spawnSync rejects", () => {
     const outcome = spawnExec({ ...request, timeoutMs: undefined, ...extra });
     assert.equal(outcome.kind, "error");
   }
+});
+
+await test("the text-only runner refuses input instead of altering it", () => {
+  const outcome = spawnTextExec({
+    file: "git",
+    args: ["--version"],
+    cwd: ".",
+    env: {},
+    timeoutMs: 1000,
+    input: Uint8Array.of(0xff),
+  });
+  assert.equal(outcome.kind, "error");
 });

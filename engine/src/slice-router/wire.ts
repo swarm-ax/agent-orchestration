@@ -55,6 +55,15 @@ function readFile(path: string): Uint8Array | undefined {
   }
 }
 
+/** The assets, or `undefined` when they cannot be parsed at all (the bridge then decides). */
+function tryLoad(path: string, read: ReadBytes): ReturnType<typeof loadAssets> | undefined {
+  try {
+    return loadAssets(path, read);
+  } catch {
+    return undefined;
+  }
+}
+
 /** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
 function plain(value: YamlValue): unknown {
   if (value instanceof Map)
@@ -85,8 +94,8 @@ export async function runPorted(
   if (lossyEnvironment()) return undefined; // the bridge refuses this environment with its own message
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
-  const loaded = loadAssets(assetsPath(env, home), options.read ?? readFile);
-  if (!loaded.ok) return undefined;
+  const loaded = tryLoad(assetsPath(env, home), options.read ?? readFile);
+  if (loaded === undefined || !loaded.ok) return undefined;
   const assets = plain(loaded.assets);
   const settings = runtimeSettings(assets, env);
   if (settings.error !== null || settings.engine === "python") return undefined;

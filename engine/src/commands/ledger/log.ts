@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { parseFlags, text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
 import { refuse, type LedgerEnv } from "../../commands-ledger/types.ts";
-import { ASSETS_ENV, gitEnv, runGit, spawnExec } from "../../core/entry.ts";
+import { ASSETS_ENV, gitEnv, runGit, spawnTextExec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -74,7 +74,7 @@ function checkoutHead(env: LedgerMutationEnv): string | undefined {
     "--end-of-options",
     "HEAD^{commit}",
   ];
-  const head = runGit(spawnExec, argv, { cwd: env.cwd, env: env.env });
+  const head = runGit(spawnTextExec, argv, { cwd: env.cwd, env: env.env });
   return head.code === 0 && COMMIT.test(head.stdout.trim()) ? head.stdout.trim() : undefined;
 }
 
