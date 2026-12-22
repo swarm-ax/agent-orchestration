@@ -1,0 +1,363 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
+
+// `usage` with telemetry on, decided here for `--from manual` single runs. Every scenario runs the
+// real `orch.py` and the port in two identical sandboxes and compares the exit code, both streams
+// and the whole tree (type, mode, exact bytes). The only masked bytes are the random
+// `idempotency_key` (checked for shape) and, without `--now`, the wall-clock part of `ts`.
+const root = new URL("../../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+const HEX = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
+const CLOCK = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`);
+
+type Layout = {
+  files?: Record<string, string | Uint8Array>;
+  links?: Record<string, string>;
+  git?: string;
+};
+type Scenario = Layout & {
+  name: string;
+  steps: string[][];
+  umask?: number;
+  env?: Record<string, string>;
+  cwd?: string;
+  /** Where the ledger ends up, below the sandbox; the default ledger when absent. */
+  read?: string;
+};
+
+const CFG = "home/.config/agent-orchestration/";
+const STATE = "home/.local/state/agent-orchestration/";
+const LEDGER = `${CFG}ledger.jsonl`;
+const ENABLED = "preferences:\n  ledger:\n    usage_enabled: true\n";
+const ID = ["--from", "manual", "--run-id", "r1", "--role", "implementer"];
+const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
+const U = (...more: string[]): string[] => [...ID, ...NOW, ...more];
+const run = (id: string, ...more: string[]): string[] => [
+  "--from",
+  "manual",
+  "--run-id",
+  id,
+  "--role",
+  "reviewer",
+  ...NOW,
+  ...more,
+];
+const keyOf = (id: string): string =>
+  createHash("sha256")
+    .update(`["manual", ${JSON.stringify(id)}]`)
+    .digest("hex");
+const row = (event: string, id: string): string =>
+  JSON.stringify({ event, run_key: keyOf(id), source: "manual", role: "reviewer", ts: "x" }) + "\n";
+const ledger = (text: string): Layout => ({ files: { [LEDGER]: text } });
+/** A usage row whose `run_key` is spelled with a JSON escape for its first character. */
+const escaped = (id: string): string => {
+  const key = keyOf(id);
+  const first = key.charCodeAt(0).toString(16).padStart(4, "0");
+  return `{"event":"usage","run_key":"\\u${first}${key.slice(1)}"}\n`;
+};
+const ok = (name: string, steps: string[][], more: Partial<Scenario> = {}): Scenario => ({
+  name,
+  steps,
+  ...more,
+});
+const each = <T>(items: T[], make: (item: T) => Scenario): Scenario[] => items.map(make);
+
+const handled: Scenario[] = [
+  ok("a first capture", [U()]),
+  ok("the same capture twice is recorded once", [U(), U()]),
+  ok("two runs, then the first again", [U(), run("r2"), run("r1")]),
+  ...each(["orchestrator", "reviewer", "implementer"], (role) =>
+    ok(`role ${role}`, [[...ID.slice(0, 5), role, ...NOW]]),
+  ),
+  ok("--full is accepted", [U("--full")]),
+  ok("glued flags", [["--from=manual", "--run-id=r1", "--role=reviewer", ...NOW]]),
+  ...each(["#12", "PR-5", "a b", "a  b", " lead ", "/abs/dir/x/", "../up/name", "./here"], (ref) =>
+    ok(`ref ${JSON.stringify(ref)}`, [U("--ref", ref)]),
+  ),
+  ...each(["C:\\p\\q", "~/home/x", "~", "/", "a:b#c", "x".repeat(70), "a\tb\nc", "   "], (ref) =>
+    ok(`ref ${JSON.stringify(ref).slice(0, 24)}`, [U("--ref", ref)]),
+  ),
+  ok("a ref cut at 64 characters keeps an inner dash", [U("--ref", "a-" + "b".repeat(62) + "-c")]),
+  ok("a blank ref is dropped", [U("--ref", "")]),
+  ...each(
+    ["input_tokens=100", "output_tokens=0", "cached_input_tokens=7", "cache_write_input_tokens=1"],
+    (estimate) => ok(`estimate ${estimate}`, [U("--estimate", estimate)]),
+  ),
+  ...each(
+    ["duration_ms=5", "context_input_tokens=1", "context_cached_input_tokens=1"],
+    (estimate) => ok(`estimate ${estimate}`, [U("--estimate", estimate)]),
+  ),
+  ...each(["input_tokens=0000000007", "input_tokens=9007199254740991"], (estimate) =>
+    ok(`estimate ${estimate}`, [U("--estimate", estimate)]),
+  ),
+  ok("an explicit ledger", [U("--ledger", "out/l.jsonl")], {
+    files: { "work/out/x": "" },
+    read: "work/out/l.jsonl",
+  }),
+  ok("an absolute ledger", [U("--ledger", "%S/home/other.jsonl")], { read: "home/other.jsonl" }),
+  ok("a ledger path with dots", [U("--ledger", "o/../o/l.jsonl")], {
+    files: { "work/o/x": "" },
+    read: "work/o/l.jsonl",
+  }),
+  ok("a linked ledger directory", [U("--ledger", "l/a.jsonl"), U("--ledger", "l/a.jsonl")], {
+    files: { "elsewhere/x": "" },
+    links: { "work/l": "../elsewhere" },
+    read: "elsewhere/a.jsonl",
+  }),
+  ok("an explicit assets file", [U("--assets", "a/assets.yaml")], {
+    files: { "work/a/assets.yaml": ENABLED },
+    read: "work/a/ledger.jsonl",
+  }),
+  ok("a literal tilde in the assets path", [U("--assets", "~/assets.yaml")], {
+    files: { "work/~/assets.yaml": ENABLED },
+    read: "work/~/ledger.jsonl",
+  }),
+  ok("a literal tilde in the ledger path", [U("--ledger", "~/l.jsonl")], {
+    files: { "work/~/x": "" },
+    read: "work/~/l.jsonl",
+  }),
+  ok("the assets variable", [U()], {
+    files: { "work/e/assets.yaml": ENABLED },
+    env: { AGENT_ORCHESTRATION_ASSETS: "%S/work/e/assets.yaml" },
+    read: "work/e/ledger.jsonl",
+  }),
+  ok("other preferences are ignored", [U()], {
+    files: { [`${CFG}assets.yaml`]: ENABLED + "  plans:\n    state: markdown\n" },
+  }),
+  ok("an empty ledger", [U()], ledger("")),
+  ok(
+    "other events and rows",
+    [U()],
+    ledger(row("usage", "z") + row("friction", "r1") + "[1]\n\n{bad\n"),
+  ),
+  ok("the run is already recorded", [U()], ledger(row("usage", "r1"))),
+  ok(
+    "the run is recorded early in a long ledger",
+    [U()],
+    ledger(row("usage", "r1") + row("friction", "o").repeat(400)),
+  ),
+  ok("the run is recorded with a JSON escape", [U()], ledger(escaped("r1"))),
+  ok("an old lock file", [U()], { files: { [`${LEDGER}.lock`]: "" } }),
+  ok("a repository without a policy", [U()], {
+    git: "work",
+    files: { "work/AGENTS.md": "# A\n## Orchestrations\n- Ledger: x\n" },
+  }),
+  ok("a policy heading inside a fence", [U()], {
+    git: "work",
+    files: { "work/AGENTS.md": "```\n## Orchestration\n- Ledger: x\n```\n" },
+  }),
+  ok("a subdirectory of a repository", [U()], {
+    git: "work",
+    cwd: "work/sub",
+    files: { "work/sub/x": "" },
+  }),
+  ok("unrelated plan files", [U()], {
+    files: { [`${CFG}plans/a.log.md`]: "", [`${CFG}plans/notes.txt`]: "" },
+  }),
+  ok("a custom plans directory", [U("--plans-dir", "p")], { files: { "work/p/x.txt": "" } }),
+  ...each([0o022, 0o077, 0o000, 0o027], (umask) =>
+    ok(`umask ${umask.toString(8).padStart(3, "0")}`, [U(), run("r2")], { umask }),
+  ),
+  ok("the wall clock", [ID]),
+  ok("the wall clock, TZ set", [ID], { env: { TZ: "Asia/Tokyo" } }),
+  ok("the wall clock, TZ empty", [ID], { env: { TZ: "" } }),
+  ...each(
+    ["2026-12-21T10:00:00Z", "2026-12-21T10:00:00-05:30", "1000-01-01T00:00:00+00:00"],
+    (now) => ok(`--now ${now}`, [[...ID, "--now", now]]),
+  ),
+];
+
+function sandbox(layout: Layout): string {
+  const dir = mkdtempSync(join(tmpdir(), "usage-active-"));
+  const put = (path: string, make: (full: string) => void): void => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    make(join(dir, path));
+  };
+  const files = {
+    [`${CFG}assets.yaml`]: ENABLED,
+    [`${STATE}host-id`]: "abc123\n",
+    ...layout.files,
+  };
+  for (const name of ["work", CFG, STATE]) mkdirSync(join(dir, name), { recursive: true });
+  chmodSync(join(dir, STATE), 0o700);
+  for (const [path, body] of Object.entries(files)) put(path, (full) => writeFileSync(full, body));
+  for (const [path, to] of Object.entries(layout.links ?? {}))
+    put(path, (full) => symlinkSync(to, full));
+  chmodSync(join(dir, `${STATE}host-id`), 0o600);
+  if (layout.git !== undefined)
+    assert.equal(spawnSync("git", ["init", "-q", join(dir, layout.git)]).status, 0);
+  return dir;
+}
+
+function mask(text: string, tag: string, width: number, keep = 0): string {
+  let out = "";
+  let at = 0;
+  for (let hit = text.indexOf(tag); hit >= 0; hit = text.indexOf(tag, at)) {
+    const start = hit + tag.length;
+    out += text.slice(at, start) + "~" + text.slice(start + width - keep, start + width);
+    at = start + width;
+  }
+  return out + text.slice(at);
+}
+
+/** Type, mode and exact bytes of everything below `dir`, with the random and wall-clock bytes masked. */
+function snapshot(dir: string, wall: boolean, prefix = ""): string[] {
+  return readdirSync(dir)
+    .sort()
+    .flatMap((name) => {
+      const path = join(dir, name);
+      const info = lstatSync(path);
+      const mode = (info.mode & 0o7777).toString(8);
+      if (info.isDirectory())
+        return [`${prefix}${name}/ ${mode}`, ...snapshot(path, wall, `${prefix}${name}/`)];
+      if (info.isSymbolicLink()) return [`${prefix}${name} -> ${readlinkSync(path)}`];
+      const text = readFileSync(path).toString("latin1");
+      return [
+        `${prefix}${name} ${mode} ${JSON.stringify(mask(wall ? mask(text, '"ts":"', 25, 6) : text, '"idempotency_key":"', 32))}`,
+      ];
+    });
+}
+
+const envFor = (dir: string, spec: Pick<Scenario, "env">): Record<string, string> => ({
+  HOME: join(dir, "home"),
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+  ...Object.fromEntries(
+    Object.entries(spec.env ?? {}).map(([key, value]) => [key, value.replaceAll("%S", dir)]),
+  ),
+});
+const argsFor = (dir: string, args: string[]): string[] =>
+  args.map((arg) => arg.replaceAll("%S", dir));
+const fds = (): number => readdirSync("/proc/self/fd").length;
+
+function withTz<T>(zone: string | undefined, work: () => T): T {
+  const kept = process.env.TZ;
+  if (zone === undefined) delete process.env.TZ;
+  else process.env.TZ = zone;
+  try {
+    return work();
+  } finally {
+    if (kept === undefined) delete process.env.TZ;
+    else process.env.TZ = kept;
+  }
+}
+
+const python = (dir: string, spec: Scenario, args: string[]): OpsCommandResult => {
+  const out = spawnSync(orch.file, [...orch.lead, "usage", ...argsFor(dir, args)], {
+    cwd: join(dir, spec.cwd ?? "work"),
+    env: { ...envFor(dir, spec), PYTHONDONTWRITEBYTECODE: "1" },
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  return { status: "handled", exitCode: out.status ?? -1, stdout: out.stdout, stderr: out.stderr };
+};
+const port = (dir: string, spec: Scenario, args: string[]): OpsCommandResult => {
+  const before = fds();
+  const ctx = { cwd: join(dir, spec.cwd ?? "work"), env: envFor(dir, spec) };
+  const got = withTz(spec.env?.TZ ?? process.env.TZ, () =>
+    runOpsCommand("usage", argsFor(dir, args), ctx),
+  );
+  assert.equal(fds(), before, "a descriptor leaked");
+  return got;
+};
+
+for (const spec of handled) {
+  await test(spec.name, () => {
+    const [py, ts] = [sandbox(spec), sandbox(spec)];
+    const wall = !JSON.stringify(spec.steps).includes("--now");
+    const old = process.umask(spec.umask ?? 0o022);
+    try {
+      for (const args of spec.steps) {
+        const expected = python(py, spec, args);
+        assert.deepEqual(port(ts, spec, args), expected, args.join(" "));
+        assert.deepEqual(snapshot(ts, wall), snapshot(py, wall), `tree after ${args.join(" ")}`);
+      }
+      const text = readFileSync(join(ts, spec.read ?? LEDGER), "latin1");
+      const keys = text
+        .split('"idempotency_key":"')
+        .slice(1)
+        .map((part) => part.slice(0, 32));
+      assert.ok(keys.every((key) => HEX.test(key)) && new Set(keys).size === keys.length);
+      const stamp = text.slice(text.indexOf('"ts":"') + 6).slice(0, 25);
+      if (wall)
+        assert.ok(
+          CLOCK.test(stamp.slice(0, 19)) && Math.abs(Date.parse(stamp) - Date.now()) < 120000,
+        );
+    } finally {
+      process.umask(old);
+      rmSync(py, { recursive: true, force: true });
+      rmSync(ts, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("the engines read each other's rows and never repeat a run", () => {
+  const dir = sandbox({});
+  const spec: Scenario = { name: "", steps: [] };
+  const ours = (id: string): OpsCommandResult => port(dir, spec, run(id));
+  const theirs = (id: string): OpsCommandResult => python(dir, spec, run(id));
+  const said = (text: string): OpsCommandResult => ({
+    status: "handled",
+    exitCode: 0,
+    stdout: text,
+    stderr: "",
+  });
+  try {
+    assert.deepEqual(ours("a"), said("ok: usage recorded\n"));
+    assert.deepEqual(theirs("a"), said("ok: usage already recorded\n"));
+    assert.deepEqual(theirs("b"), said("ok: usage recorded\n"));
+    assert.deepEqual(ours("b"), said("ok: usage already recorded\n"));
+    assert.deepEqual(ours("c"), said("ok: usage recorded\n"));
+    assert.equal(readFileSync(join(dir, LEDGER), "utf8").split("\n").length, 4);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("a writer that holds the lock makes the port look again before it appends", async () => {
+  const dir = sandbox({});
+  const script = [
+    "import fcntl, time",
+    `f = open(${JSON.stringify(join(dir, LEDGER + ".lock"))}, 'a+b'); fcntl.flock(f, fcntl.LOCK_EX)`,
+    "print('held', flush=True); time.sleep(0.6)",
+    `open(${JSON.stringify(join(dir, LEDGER))}, 'a').write(${JSON.stringify(row("usage", "r1"))})`,
+  ].join("\n");
+  const holder = spawn("python3", ["-c", script], { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise<void>((done) => holder.stdout.once("data", () => done()));
+    const got = port(dir, { name: "", steps: [] }, U());
+    assert.deepEqual(got, {
+      status: "handled",
+      exitCode: 0,
+      stdout: "ok: usage already recorded\n",
+      stderr: "",
+    });
+    assert.equal(readFileSync(join(dir, LEDGER), "utf8"), row("usage", "r1"));
+  } finally {
+    holder.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

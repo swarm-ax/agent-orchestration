@@ -1,0 +1,398 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs, {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test, { mock } from "node:test";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
+
+// What the port must not decide: each case defers (so Python runs) and leaves the sandbox exactly
+// as it was, with no lock file and no host identity created. A failure after the first byte of
+// the row is the opposite: it is final and loud, never a defer, because a rerun would repeat it.
+const SYNC = pythonRegex(String.raw`\b(?:l?statSync|existsSync|accessSync)\(`);
+const root0 = typeof process.getuid === "function" && process.getuid() === 0;
+const CFG = "home/.config/agent-orchestration/";
+const STATE = "home/.local/state/agent-orchestration/";
+const LEDGER = `${CFG}ledger.jsonl`;
+const ID = ["--from", "manual", "--run-id", "r1", "--role", "reviewer"];
+const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
+const U = (...more: string[]): string[] => [...ID, ...NOW, ...more];
+const key = createHash("sha256").update('["manual", "r1"]').digest("hex");
+const row = (event: string): string => JSON.stringify({ event, run_key: key }) + "\n";
+const policy = "## Orchestration\n- Ledger: x\n";
+const limits = (...lines: string[]): string =>
+  `preferences:\n  ledger:\n    usage_enabled: true\n${lines.join("\n")}\n`;
+
+type Layout = {
+  files?: Record<string, string | Uint8Array>;
+  links?: Record<string, string>;
+  fifos?: string[];
+  modes?: Record<string, number>;
+  git?: string;
+  cwd?: string;
+  env?: Record<string, string | undefined>;
+  bare?: boolean;
+};
+type Case = Layout & { name: string; args: string[] };
+const no = (name: string, args: string[], layout: Layout = {}): Case => ({ name, args, ...layout });
+const files = (body: Record<string, string | Uint8Array>): Layout => ({ files: body });
+const each = <T>(items: T[], make: (item: T) => Case): Case[] => items.map(make);
+
+const deferred: Case[] = [
+  no("a linked ledger", U(), {
+    files: { "work/real": "" },
+    links: { [LEDGER]: "../../../work/real" },
+  }),
+  no("a dangling linked ledger", U(), { links: { [LEDGER]: "gone" } }),
+  no("a FIFO ledger", U(), { fifos: [LEDGER] }),
+  no("a ledger that is a directory", U(), files({ [`${LEDGER}/x`]: "" })),
+  no("a linked lock", U(), { links: { [`${LEDGER}.lock`]: "elsewhere" } }),
+  no("a FIFO lock", U(), { fifos: [`${LEDGER}.lock`] }),
+  no("a lock that is a directory", U(), files({ [`${LEDGER}.lock/x`]: "" })),
+  no("/dev/zero as the ledger", U("--ledger", "/dev/zero")),
+  no("a ledger below a file", U("--ledger", "f/l.jsonl"), files({ "work/f": "x" })),
+  no("a ledger directory that is missing", U("--ledger", "nowhere/l.jsonl")),
+  ...each(["..", "."], (name) => no(`a ledger named ${name}`, U("--ledger", name))),
+  no("no host identity yet", U(), { bare: true }),
+  no("a host identity with spaces", U(), files({ [`${STATE}host-id`]: "a b\n" })),
+  no("an empty host identity", U(), files({ [`${STATE}host-id`]: "\n" })),
+  ...each([".order", ".usage.jsonl", ".archive-0000000000000001", ".rollup", ".x"], (tail) =>
+    no(`a ledger layout with ${tail}`, U(), files({ [`${LEDGER}${tail}`]: "" })),
+  ),
+  no("a ledger without a final newline", U(), files({ [LEDGER]: row("usage").trimEnd() })),
+  no("a ledger that is not UTF-8", U(), files({ [LEDGER]: Uint8Array.from([0x7b, 0xff, 0x0a]) })),
+  no("a ledger with carriage returns", U(), files({ [LEDGER]: row("x").replace("\n", "\r\n") })),
+  no("a ledger past 1 MiB", U(), files({ [LEDGER]: row("friction").repeat(14000) })),
+  no("a ledger past 5000 lines", U(), files({ [LEDGER]: "\n".repeat(5001) })),
+  no("a broken row that names the run", U(), files({ [LEDGER]: `{"run_key":"${key}",NaN}\n` })),
+  no("a broken row with an escape", U(), files({ [LEDGER]: '{"a":\\u0041,\n' })),
+  ...each(["layout: single", "layout: split", "rotate_bytes: 100", "usage_max_rows: 1"], (line) =>
+    no(`ledger preference ${line}`, U(), files({ [`${CFG}assets.yaml`]: limits(`    ${line}`) })),
+  ),
+  no(
+    "repo aliases",
+    U(),
+    files({ [`${CFG}assets.yaml`]: limits("    repo_aliases:", "      a: b") }),
+  ),
+  no("a plan file", U(), files({ [`${CFG}plans/a.md`]: "# x\n" })),
+  no("a thread snapshot", U(), files({ [`${CFG}plans/a.threads.json`]: "{}" })),
+  no("a plans option that is a plan", U("--plans-dir", "p"), files({ "work/p/a.md": "" })),
+  no("a plans option that is a file", U("--plans-dir", "p"), files({ "work/p": "" })),
+  no("a plans option under ~", U("--plans-dir", "~/p")),
+  no("an assets option with two leading slashes", U("--assets", "/%S/work/e/assets.yaml"), {
+    files: { "work/e/assets.yaml": limits() },
+  }),
+  no("an agents policy", U(), { git: "work", ...files({ "work/AGENTS.md": policy }) }),
+  no("an agents policy above the directory", U(), {
+    git: "work",
+    cwd: "work/sub",
+    files: { "work/AGENTS.md": policy, "work/sub/x": "" },
+  }),
+  no("a dotted policy", U(), files({ "work/.agents/orchestration.md": "- Ledger: x\n" })),
+  no("a policy that is not UTF-8", U(), files({ "work/AGENTS.md": Uint8Array.from([0xff, 0xfe]) })),
+  no("a policy that is a link", U(), {
+    files: { "work/real": "x" },
+    links: { "work/AGENTS.md": "real" },
+  }),
+  no("a policy that is a FIFO", U(), { fifos: ["work/AGENTS.md"] }),
+  no("a GIT variable", U(), { env: { GIT_DIR: "/nonexistent" } }),
+  no("another time zone than this process", ID, { env: { TZ: "Asia/Tokyo" } }),
+  no("no python3 on PATH", U(), { env: { PATH: "/nonexistent" } }),
+  no("no PATH", U(), { env: { PATH: undefined } }),
+  ...each(["", "2026-12-21T10:00:00", "2026-12-21", "2026-12-21T10:00:00.5Z", "x"], (now) =>
+    no(`--now ${JSON.stringify(now)}`, [...ID, "--now", now]),
+  ),
+  ...each(
+    [["--model", "m"], ["--quality", "rework=1"], ["--refresh"], ["--refresh-from", "codex:x"]],
+    (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
+  ),
+  ...each(
+    [
+      ["--input", "f"],
+      ["--sessions", "d"],
+      ["--since", "2026-01-01T00:00:00Z"],
+    ],
+    (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
+  ),
+  ...each(
+    [["--catalog", "c"], ["--skip-incomplete"], ["--repo", "."], ["--help"], ["--run", "x"]],
+    (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
+  ),
+  ...each([["--map-from", "t3", "x"], ["--idempotency-key", "k"], ["extra"]], (flags) =>
+    no(`unsupported ${flags.join(" ")}`, U(...flags)),
+  ),
+  ...each(["claude", "codex", "t3"], (from) =>
+    no(`source ${from}`, ["--from", from, "--run-id", "r1", "--role", "reviewer", ...NOW]),
+  ),
+  no("no run id", ["--from", "manual", "--role", "reviewer", ...NOW]),
+  no("no role", ["--from", "manual", "--run-id", "r1", ...NOW]),
+  no("a bad role", ["--from", "manual", "--run-id", "r1", "--role", "boss", ...NOW]),
+  ...each(["", "a b", "%41", "x".repeat(201), "a\\b", "é"], (id) =>
+    no(`run id ${JSON.stringify(id).slice(0, 20)}`, [
+      "--from",
+      "manual",
+      "--run-id",
+      id,
+      "--role",
+      "reviewer",
+      ...NOW,
+    ]),
+  ),
+  ...each(
+    ["bogus=1", "input_tokens=-1", "input_tokens=", "input_tokens", "input_tokens=1.5", "=5"],
+    (estimate) => no(`estimate ${estimate}`, U("--estimate", estimate)),
+  ),
+  ...each(
+    [
+      "input_tokens=12345678901234567890",
+      "input_tokens=9007199254740993",
+      "usd=3",
+      "context_window=9",
+      "usd=1e3",
+    ],
+    (estimate) => no(`estimate ${estimate}`, U("--estimate", estimate)),
+  ),
+  no("a repeated estimate", U("--estimate", "input_tokens=1", "--estimate", "output_tokens=2")),
+  no("a ref that looks like a flag", U("--ref", "-x")),
+  no("a ref that is not ASCII", U("--ref", "é")),
+];
+const locked: Case[] = [
+  no("an unreadable ledger", U(), { files: { [LEDGER]: row("x") }, modes: { [LEDGER]: 0 } }),
+  no("a read-only ledger", U(), { files: { [LEDGER]: row("x") }, modes: { [LEDGER]: 0o444 } }),
+  no("an unreadable lock", U(), {
+    files: { [`${LEDGER}.lock`]: "" },
+    modes: { [`${LEDGER}.lock`]: 0 },
+  }),
+  no("a read-only config directory", U(), { modes: { [CFG.slice(0, -1)]: 0o555 } }),
+];
+
+function build(layout: Layout): string {
+  const dir = mkdtempSync(join(tmpdir(), "usage-defer-"));
+  const where = (path: string): string => {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    return join(dir, path);
+  };
+  const body: Record<string, string | Uint8Array> = {
+    [`${CFG}assets.yaml`]: limits(),
+    ...(layout.bare === true ? {} : { [`${STATE}host-id`]: "abc123\n" }),
+    ...layout.files,
+  };
+  mkdirSync(where("work/x"));
+  for (const [path, text] of Object.entries(body)) writeFileSync(where(path), text);
+  for (const [path, target] of Object.entries(layout.links ?? {})) symlinkSync(target, where(path));
+  for (const path of layout.fifos ?? []) assert.equal(spawnSync("mkfifo", [where(path)]).status, 0);
+  if (layout.git !== undefined)
+    assert.equal(spawnSync("git", ["init", "-q", join(dir, layout.git)]).status, 0);
+  for (const [path, mode] of Object.entries(layout.modes ?? {})) chmodSync(join(dir, path), mode);
+  return dir;
+}
+
+function tree(dir: string): string[] {
+  const entries = readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
+  return entries.map((name) => {
+    const info = lstatSync(join(dir, name));
+    const mode = (info.mode & 0o7777).toString(8);
+    if (info.isSymbolicLink()) return `${name} -> ${readlinkSync(join(dir, name))}`;
+    if (!info.isFile()) return `${name} ${info.isDirectory() ? "dir" : "special"} ${mode}`;
+    let bytes = Buffer.alloc(0);
+    try {
+      bytes = readFileSync(join(dir, name));
+    } catch {
+      // A mode-000 file: its mode already tells the story.
+    }
+    return `${name} ${mode} ${createHash("sha256").update(bytes).digest("hex")}`;
+  });
+}
+
+const fds = (): number => readdirSync("/proc/self/fd").length;
+const envOf = (dir: string, extra: Layout["env"] = {}): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries({ HOME: join(dir, "home"), PATH: process.env.PATH, ...extra }).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
+  );
+const call = (dir: string, args: string[], layout: Layout = {}): OpsCommandResult => {
+  const before = fds();
+  const ctx = { cwd: join(dir, layout.cwd ?? "work"), env: envOf(dir, layout.env) };
+  const got = runOpsCommand("usage", args, ctx);
+  assert.equal(fds(), before, "a descriptor leaked");
+  return got;
+};
+
+for (const [group, cases] of [
+  ["deferred", deferred],
+  ["locked down", locked],
+] as const) {
+  for (const spec of cases) {
+    await test(`${group}: ${spec.name} defers and writes nothing`, () => {
+      if (group === "locked down" && root0) return;
+      const dir = build(spec);
+      try {
+        const before = tree(dir);
+        const got = call(
+          dir,
+          spec.args.map((arg) => arg.replaceAll("%S", dir)),
+          spec,
+        );
+        assert.equal(got.status, "defer", `${spec.args.join(" ")} gave ${JSON.stringify(got)}`);
+        assert.deepEqual(tree(dir), before);
+      } finally {
+        for (const path of Object.keys(spec.modes ?? {})) chmodSync(join(dir, path), 0o755);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+}
+
+await test("python3 is not looked up through a relative or empty PATH entry", () => {
+  const dir = build({});
+  const marker = join(dir, "ran");
+  for (const place of ["relbin", "."]) {
+    mkdirSync(join(dir, "work", place), { recursive: true });
+    writeFileSync(join(dir, "work", place, "python3"), `#!/bin/sh\n: > ${marker}\nexit 0\n`, {
+      mode: 0o755,
+    });
+  }
+  const home = process.cwd();
+  process.chdir(join(dir, "work"));
+  try {
+    for (const path of ["relbin", ".", ":/nonexistent", "/nonexistent:relbin"]) {
+      const before = tree(dir);
+      assert.equal(call(dir, U(), { env: { PATH: path } }).status, "defer", path);
+      assert.deepEqual(tree(dir), before, path);
+    }
+    assert.throws(() => readFileSync(marker));
+  } finally {
+    process.chdir(home);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("descriptors never leak, whatever the ledger is", () => {
+  const dir = build({});
+  try {
+    const open = fds();
+    for (const ledger of ["/dev/zero", "work", "missing/x", join(dir, "work/ok.jsonl")])
+      for (let round = 0; round < 30; round++) call(dir, U("--ledger", ledger));
+    assert.equal(fds(), open);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+type Call = (...args: unknown[]) => unknown;
+type Wrap = (original: Call, ...args: unknown[]) => unknown;
+function failing<T>(name: "writeSync" | "fsyncSync" | "closeSync", wrap: Wrap, body: () => T): T {
+  const host = fs as unknown as Record<string, Call>;
+  const original = host[name] as Call;
+  mock.method(host, name, (...args: unknown[]) => wrap(original, ...args));
+  syncBuiltinESMExports();
+  try {
+    return body();
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+}
+const eio = (): never => {
+  throw Object.assign(new Error("injected"), { code: "EIO" });
+};
+const RETRY = "action: restore catalog, plans and ledger access, then retry usage\n";
+
+for (const [label, name, wrap, rowLeft] of [
+  ["the first write fails", "writeSync", eio, false],
+  ["the sync fails", "fsyncSync", eio, true],
+] as const) {
+  await test(`${label}: a failure after the first byte is loud and final, never a defer`, () => {
+    const dir = build({});
+    try {
+      const got = failing(name, wrap, () => call(dir, U()));
+      assert.ok(
+        got.status === "handled" &&
+          got.exitCode === 1 &&
+          got.stdout === RETRY &&
+          got.stderr.includes("EIO"),
+      );
+      assert.equal(readFileSync(join(dir, LEDGER), "utf8") !== "", rowLeft);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("short writes are completed and the row is whole", () => {
+  const dir = build({});
+  try {
+    const got = failing(
+      "writeSync",
+      (original, ...args) => original(args[0], args[1], args[2], 1),
+      () => call(dir, U()),
+    );
+    assert.deepEqual(got, {
+      status: "handled",
+      exitCode: 0,
+      stdout: "ok: usage recorded\n",
+      stderr: "",
+    });
+    const text = readFileSync(join(dir, LEDGER), "utf8");
+    assert.ok(
+      text.startsWith('{"event":"usage"') && text.endsWith('"}\n') && text.split("\n").length === 2,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("a close that fails after the row is on disk does not undo it", () => {
+  const dir = build({});
+  try {
+    let wrote = false;
+    const got = failing(
+      "writeSync",
+      (original, ...args) => {
+        wrote = true;
+        return original(...args);
+      },
+      () =>
+        failing(
+          "closeSync",
+          (original, ...args) => {
+            original(...args);
+            return wrote ? eio() : undefined;
+          },
+          () => call(dir, U()),
+        ),
+    );
+    assert.deepEqual(got, {
+      status: "handled",
+      exitCode: 0,
+      stdout: "ok: usage recorded\n",
+      stderr: "",
+    });
+    assert.equal(readFileSync(join(dir, LEDGER), "utf8").split("\n").length, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("the code opens each path once and never stats it first", () => {
+  const source = (file: string): string => readFileSync(new URL(file, import.meta.url), "utf8");
+  for (const file of ["usage.ts", "usage-store.ts"]) assert.doesNotMatch(source(file), SYNC, file);
+  const store = source("usage-store.ts");
+  assert.ok(store.includes("O_NOFOLLOW | O_NONBLOCK") && store.includes("fsyncSync(fd)"));
+});
