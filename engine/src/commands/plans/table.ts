@@ -188,7 +188,8 @@ export function itemsLayout(plan: Plan): Layout | undefined {
  * marker and note first in Current state.
  */
 function buildHead(layout: Layout, opts?: RenderOpts) {
-  const columns = new Map<string, number>([...layout.columns, ...(opts?.extra ?? [])]);
+  const columns = new Map<string, number>(layout.columns);
+  if (opts?.extra !== undefined) for (const [k, v] of opts.extra) columns.set(k, v);
   const head = [...layout.head];
   for (const k of opts?.addColumns ?? [])
     if (!columns.has(k)) {

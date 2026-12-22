@@ -57,7 +57,8 @@ function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
   const std =
     !MODES.has(slug) &&
     !slug.startsWith("-") &&
-    resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`) === plan.path;
+    (resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`) === plan.path ||
+      resolve(env.cwd, slug) === plan.path);
   const rel = relative(env.cwd, plan.path);
   const target = std ? slug : rel === basename(rel) || rel.startsWith("-") ? `./${rel}` : rel;
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
@@ -111,7 +112,7 @@ function applyItem(env: PlansEnv, sel: string, changes: Map<string, string>, sta
     if (plan.span === undefined || isClosed(plan))
       return { result: handled(1, ["action: use an open plan with a Current state section"]) };
     const layout = itemsLayout(plan);
-    if (layout === undefined || layout.rows.some((r) => !r.wide))
+    if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
       deferNow("unsupported Items table");
     const c = validateItem(plan, layout, sel, changes);
     if (c.result !== undefined) return { result: c.result };
@@ -161,9 +162,6 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     requireSandbox(env, true);
     const path = locate(env, name);
     if (path === undefined) return runItem(argv, env);
-    const item = pyStrip(sel);
-    if (item === "" || !isPrintable(sel))
-      return handled(1, ["action: give the item a single-line title or ID"]);
     const changes = new Map<string, string>();
     for (const k of ["state", "note", "ref"] as const)
       if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
@@ -171,6 +169,9 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if ([...changes.values()].some((v) => v !== "" && !isPrintable(v)))
       return handled(1, ["action: use single-line item values"]);
     for (const [k, v] of changes) changes.set(k, pyStrip(v));
+    const item = pyStrip(sel);
+    if (item === "" || !isPrintable(sel))
+      return handled(1, ["action: give the item a single-line title or ID"]);
     try {
       return editPlan(env, path, applyItem(env, item, changes, stamp));
     } catch (error) {

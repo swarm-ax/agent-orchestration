@@ -12,16 +12,18 @@ const FIELD = pythonRegex(
   String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?([a-z][a-z /_-]*?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)\Z`,
   "i",
 );
+const LIST_ITEM = pythonRegex(String.raw`^\s*[-*]\s+(.+)\Z`);
 const SPACE_OR_SEP = pythonRegex(String.raw`[\s,|]`);
 const EXTRA_COLS: ReadonlyArray<readonly [string, RegExp]> = [
   ["threads", pythonRegex(String.raw`\b(?:^threads?$)\b`)],
   ["decisions", pythonRegex(String.raw`\b(?:^decisions$)\b`)],
 ];
 const NOW = pythonRegex(
-  String.raw`^(?P<y>\d{4})-(?P<mo>\d\d)-(?P<d>\d\d)T(?P<h>\d\d):(?P<mi>\d\d):(?P<s>\d\d)(?:\.(?P<f>\d{1,6}))?(?:Z|(?P<sign>[+-])(?P<oh>\d\d):(?P<om>\d\d))\Z`,
+  String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d{1,6}))?(?:Z|([+-])(\d\d):(\d\d))\Z`,
 );
 
-export type DecisionEntry = { at: string; text: string; source: string | null; question?: string };
+type Opt = string | undefined;
+export type DecisionEntry = { at: string; text: string; source: string | null; question: Opt };
 export const shown = (name: string, n = 80): string =>
   name.length <= n ? name : `${name.slice(0, n - 1)}\u2026`;
 export const isThreadId = (v: string): boolean =>
@@ -46,35 +48,48 @@ export function parseNow(
     const iso = new Date().toISOString();
     return { stamp: `${iso.slice(0, 19)}+00:00`, micro: `${iso.slice(0, 23)}000+00:00` };
   }
-  const f = typeof text === "string" ? NOW.exec(text)?.groups : undefined;
-  if (f === undefined) return deferNow("--now needs the oracle");
-  const [y, mo, d] = [num(f.y), num(f.mo), num(f.d)];
-  const [h, mi, s] = [num(f.h), num(f.mi), num(f.s)];
-  const [oh, om] = [num(f.oh), num(f.om)];
+  const f = typeof text === "string" ? NOW.exec(text) : null;
+  if (f === null) return deferNow("--now needs the oracle");
+  const [y, mo, d] = [num(f[1]), num(f[2]), num(f[3])];
+  const [h, mi, s] = [num(f[4]), num(f[5]), num(f[6])];
+  const [oh, om] = [num(f[9]), num(f[10])];
   const date = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
   if (y < 1000 || y > 9999 || oh > 23 || om > 59 || !validParts(date, mo, d, h, mi, s))
     return deferNow("--now is not a valid time");
-  const utc = new Date(date.getTime() - (f.sign === "-" ? -1 : 1) * (oh * 60 + om) * 60_000);
+  const utc = new Date(date.getTime() - (f[8] === "-" ? -1 : 1) * (oh * 60 + om) * 60_000);
   if (utc.getUTCFullYear() < 1000 || utc.getUTCFullYear() > 9999)
     return deferNow("--now UTC year out of range");
   const base = utc.toISOString().slice(0, 19);
-  return { stamp: `${base}+00:00`, micro: `${base}.${(f.f ?? "").padEnd(6, "0")}+00:00` };
+  return { stamp: `${base}+00:00`, micro: `${base}.${(f[7] ?? "").padEnd(6, "0")}+00:00` };
+}
+
+function ownerLines(lines: readonly string[]): string[] {
+  const values: string[] = [];
+  let indent = -1;
+  for (const line of lines) {
+    const h = HEADING.exec(line);
+    if (h !== null) {
+      if ((h[2] ?? "").toLowerCase() === "owner thread") deferNow("multiline Owner thread");
+      indent = -1;
+      continue;
+    }
+    const depth = line.length - pyStrip(line, false).length;
+    const f = FIELD.exec(line);
+    if (f !== null && (f[1] ?? "").toLowerCase() === "owner thread") {
+      indent = depth;
+      const body = pyStrip(f[2] ?? "");
+      values.push(body !== "" ? body : deferNow("multiline Owner thread"));
+    } else if (indent >= 0 && depth > indent && LIST_ITEM.test(line))
+      deferNow("nested Owner thread bullet");
+    else if (pyStrip(line) !== "" && depth <= indent) indent = -1;
+  }
+  return values;
 }
 
 /** `orch_plans._owning_thread(plan, {}, 200)` for single-line `Owner thread:` fields; defers multi-line/list forms. */
 export function findPlanOwner(plan: Plan): string | undefined {
   if (plan.span === undefined) return undefined;
-  const values: string[] = [];
-  for (const line of plan.plain.slice(0, plan.span[1])) {
-    const h = HEADING.exec(line);
-    if (h !== null && (h[2] ?? "").toLowerCase() === "owner thread")
-      deferNow("multiline Owner thread heading");
-    const f = FIELD.exec(line);
-    if (f === null || (f[1] ?? "").toLowerCase() !== "owner thread") continue;
-    const body = pyStrip(f[2] ?? "");
-    if (body === "") deferNow("multiline Owner thread field");
-    values.push(body);
-  }
+  const values = ownerLines(plan.plain.slice(0, plan.span[1]));
   let cleaned = values.length === 1 ? (values[0] ?? "") : "";
   while (cleaned.startsWith("`")) cleaned = cleaned.slice(1);
   while (cleaned.endsWith("`")) cleaned = cleaned.slice(0, -1);
@@ -93,10 +108,8 @@ export function extraColumns(layout: Layout): Map<string, number> {
   return extra;
 }
 
-export const cellOf = (row: Row, cols: ReadonlyMap<string, number>, key: string): string => {
-  const idx = cols.get(key);
-  return idx === undefined ? "" : unescape(row.cells[idx] ?? "");
-};
+export const cellOf = (row: Row, cols: ReadonlyMap<string, number>, key: string): string =>
+  cols.has(key) ? unescape(row.cells[cols.get(key) ?? -1] ?? "") : "";
 
 const isOptStr = (v: unknown, allowNull: boolean): v is string | null | undefined =>
   (allowNull && v === null) || v === undefined || (typeof v === "string" && isPrintable(v));
@@ -104,25 +117,16 @@ const isOptStr = (v: unknown, allowNull: boolean): v is string | null | undefine
 function toDecision(item: unknown): DecisionEntry {
   if (typeof item !== "object" || item === null || Array.isArray(item))
     deferNow("invalid Decisions cell");
-  const fields = new Map<string, unknown>(Object.entries(item));
-  const k = [...fields.keys()];
-  const ordered =
-    k[0] === "at" &&
-    k[1] === "text" &&
-    k[2] === "source" &&
-    (k.length === 3 || (k.length === 4 && k[3] === "question"));
-  if (!ordered) deferNow("extended or reordered Decisions entry");
-  const [at, text, src, q] = [
-    fields.get("at"),
-    fields.get("text"),
-    fields.get("source"),
-    fields.get("question"),
-  ];
-  if (typeof at !== "string" || typeof text !== "string" || !isPrintable(at) || !isPrintable(text))
+  const f = new Map<string, unknown>(Object.entries(item));
+  const key = JSON.stringify([...f.keys()]);
+  if (key !== '["at","text","source"]' && key !== '["at","text","source","question"]')
+    deferNow("extended or reordered Decisions entry");
+  const [at, tx, sr, q] = [f.get("at"), f.get("text"), f.get("source"), f.get("question")];
+  if (typeof at !== "string" || typeof tx !== "string" || !isPrintable(at) || !isPrintable(tx))
     deferNow("invalid Decisions entry");
-  if (src === undefined || !isOptStr(src, true) || !isOptStr(q, false) || q === null)
+  if (sr === undefined || !isOptStr(sr, true) || !isOptStr(q, false) || q === null)
     deferNow("invalid Decisions entry");
-  return q === undefined ? { at, text, source: src } : { at, text, source: src, question: q };
+  return { at, text: tx, source: sr, question: q };
 }
 
 export function parseDecisions(raw: string): DecisionEntry[] {

@@ -73,10 +73,7 @@ function deciding(
     const [question, sourceVal] = [match[2], source ?? null];
     let lines: readonly string[] | undefined;
     if (question !== undefined || latest?.text !== text || latest.source !== sourceVal) {
-      const entry =
-        question === undefined
-          ? { at: micro, text, source: sourceVal }
-          : { at: micro, text, source: sourceVal, question };
+      const entry: meta.DecisionEntry = { at: micro, text, source: sourceVal, question };
       const changes = new Map([
         ["owner", "no"],
         ["decisions", meta.dumpDecisions([...decisions, entry])],

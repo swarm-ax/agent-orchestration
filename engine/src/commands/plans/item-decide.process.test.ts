@@ -124,6 +124,68 @@ const cases: Case[] = [
     files: { "p.md": plan([openRow], { tail: false }) },
   }),
   item("idempotent note update still writes stamp", ["p.md", "a", "--note", "old", ...NOW]),
+  // F1: valid Items tables without an ID column defer to Python legacy ID derivation
+  item("no ID column 1-row defers", ["p.md", "First", "--note", "x", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan(["| First | pending | #1 | no | old |  |  |"], {
+        head: "| Item | State | PR / issue | Needs owner | Note | After | Updated |",
+        sep: "| --- | --- | --- | --- | --- | --- | --- |",
+      }),
+    },
+  }),
+  item("no ID column 2-row defers", ["p.md", "First", "--note", "x", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan(
+        ["| First | pending | #1 | no | old |  |  |", "| Second | pending | #2 | no | old |  |  |"],
+        {
+          head: "| Item | State | PR / issue | Needs owner | Note | After | Updated |",
+          sep: "| --- | --- | --- | --- | --- | --- | --- |",
+        },
+      ),
+    },
+  }),
+  // F2: nested bullet under single-line Owner thread defers (blank line does not end field)
+  item("nested bullet under Owner thread defers", ["p.md", "a", "--note", "x", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "  - since monday"] }),
+    },
+  }),
+  item(
+    "nested bullet after blank line under Owner thread defers",
+    ["p.md", "a", "--note", "x", ...NOW],
+    {
+      defers: true,
+      files: {
+        "p.md": plan([openRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
+      },
+    },
+  ),
+  // F3: bare plan file without .md in cwd uses bare slug in in-progress action
+  item(
+    "in-progress action for bare plan file without .md",
+    ["plan", "b", "--no-needs-owner", "--state", "in progress", ...NOW],
+    {
+      files: { plan: base },
+    },
+  ),
+  // F4: invalid value is checked before invalid selector
+  item("invalid selector and invalid value checks value first", [
+    "p.md",
+    "a\tb",
+    "--note",
+    "x\ty",
+    ...NOW,
+  ]),
+  item("blank selector and invalid value checks value first", [
+    "p.md",
+    "   ",
+    "--note",
+    "x\ty",
+    ...NOW,
+  ]),
   // --- item refusals ---
   item("closed plan refused", ["p.md", "a", "--note", "x", ...NOW], {
     files: { "p.md": plan([openRow], { extra: ["Owner thread: t-1", closedMark] }) },
@@ -299,6 +361,19 @@ const cases: Case[] = [
   }),
   decide("UTC year > 9999 defers", ["p.md", "b", "go", "--now", "9999-12-31T23:59:59-01:00"], {
     defers: true,
+  }),
+  // F2: nested bullet under single-line Owner thread defers (records decision-owner hold in Python)
+  decide("nested bullet under Owner thread defers", ["p.md", "b", "go", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan([askRow], { extra: ["- Owner thread: t-1", "  - since monday"] }),
+    },
+  }),
+  decide("nested bullet after blank line under Owner thread defers", ["p.md", "b", "go", ...NOW], {
+    defers: true,
+    files: {
+      "p.md": plan([askRow], { extra: ["- Owner thread: t-1", "", "  - since monday"] }),
+    },
   }),
 ];
 
