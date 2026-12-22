@@ -1,18 +1,27 @@
-// The PATH search for gh against real files (cases.md F2.2, review r1 F2). Python execs each PATH
-// entry in turn and skips one the kernel cannot run, where node hands an executable without a
-// known header to /bin/sh. `probeGh` sorts each candidate, and each PATH below runs through
-// Python's real `_gh` and the port's: the two agree, or the port defers. A timeout of zero shows
-// why the port defers it (review r1 F1): CPython's outcome depends on whether gh starts.
+// The PATH search for gh against real files (cases.md F2.2, review r1 F2, r2 R2a) and the input
+// files gh reads (r2 R2b). Python execs each PATH entry in turn and skips one the kernel cannot
+// run, where node hands an executable without a known header to /bin/sh. `probeGh` sorts each
+// candidate, and each PATH below runs through Python's real `_gh` and the port's: the two agree,
+// or the port defers. A timeout of zero shows why the port defers it (review r1 F1): CPython's
+// outcome depends on whether gh starts.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { spawnExec } from "../../../core/git-node.ts";
 import { Defer } from "../../review/report-text.ts";
-import { gh, probeGh } from "./entry.ts";
+import { gh, plainFile, probeGh } from "./entry.ts";
 import { raised } from "./gh-harness.process.test.ts";
 
 const root = resolve(import.meta.dirname, "../../../../..");
@@ -63,6 +72,18 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
   const macho = place("macho", Uint8Array.from([0xcf, 0xfa, 0xed, 0xfe, 7]));
   const fat = place("fat", Uint8Array.from([0xca, 0xfe, 0xba, 0xbe, 0]));
   const notdir = join(script, "gh");
+  // r2 R2a: a shebang runs only through a native interpreter it names, as the kernel parses it.
+  const bare = place("bare", "#!\necho '{}'\n");
+  const comment = place("comment", "# /bin/sh\necho '{}'\n");
+  const ghost = place("ghost", "#!/nonexistent/sh\necho '{}'\n");
+  const crlf = place("crlf", "#!/bin/sh\r\necho '{}'\n");
+  const spaced = place("spaced", "#! \t/bin/sh -e\necho '{}'\n");
+  const long = place("long", `#!${"/".repeat(150)}bin/sh\necho '{}'\n`);
+  const padded = place("padded", `#!/bin/sh${" ".repeat(130)}\necho '{}'\n`);
+  const nested = place("nested", `#!${join(script, "gh")}\necho '{}'\n`);
+  const nul = place("nul", "#!/bin/sh\0x\necho '{}'\n");
+  const viaElf = place("via-elf", `#!${join(elf, "gh")}\n`);
+  const viaMacho = place("via-macho", `#!${join(macho, "gh")}\n`);
   chmodSync(locked, 0);
   try {
     const kinds = Object.fromEntries(
@@ -77,6 +98,15 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
         native,
         loop,
         notdir,
+        bare,
+        comment,
+        ghost,
+        crlf,
+        spaced,
+        long,
+        padded,
+        nested,
+        nul,
       })
         .concat(
           asRoot
@@ -99,18 +129,27 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
       native: "runs",
       loop: "unsure",
       notdir: "missing",
+      bare: "unsure",
+      comment: "unsure",
+      ghost: "unsure",
+      crlf: "unsure",
+      spaced: "runs",
+      long: "unsure",
+      padded: "unsure",
+      nested: "unsure",
+      nul: "runs",
       ...(asRoot ? {} : { unreadable: "unsure", locked: "denied" }),
     });
     assert.equal(probeGh("script/gh", dir), "runs", "a relative candidate resolves against cwd");
     assert.equal(probeGh("gh", script), "runs");
-    const darwin = [macho, fat, script, elf, plain].map((at) =>
+    const darwin = [macho, fat, viaMacho, elf, plain, viaElf].map((at) =>
       probeGh(join(at, "gh"), "/", "darwin"),
     );
-    assert.deepEqual(darwin, ["runs", "runs", "runs", "unsure", "unsure"]);
-    const linux = [macho, script, elf].map((at) => probeGh(join(at, "gh"), "/", "linux"));
-    assert.deepEqual(linux, ["unsure", "runs", "runs"]);
-    const other = [elf, script].map((at) => probeGh(join(at, "gh"), "/", "freebsd"));
-    assert.deepEqual(other, ["unsure", "runs"]);
+    assert.deepEqual(darwin, ["runs", "runs", "runs", "unsure", "unsure", "unsure"]);
+    const linux = [macho, viaElf, elf, viaMacho].map((at) => probeGh(join(at, "gh"), "/", "linux"));
+    assert.deepEqual(linux, ["unsure", "runs", "runs", "unsure"]);
+    const other = [elf, viaElf].map((at) => probeGh(join(at, "gh"), "/", "freebsd"));
+    assert.deepEqual(other, ["unsure", "unsure"]);
 
     const rows: [string[], number][] = [
       [[script], 10],
@@ -126,6 +165,9 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
       [["script"], 10],
       [[script], 0],
       [[missing], 0],
+      [[bare], 10],
+      [[ghost, plain], 10],
+      [[spaced], 10],
       ...(asRoot
         ? []
         : ([
@@ -143,7 +185,8 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
     assert.equal(result.status, 0, result.stderr);
     const python = JSON.parse(result.stdout) as unknown[];
     const port = runs.map(([path, timeout]) => {
-      const ctx = { exec: spawnExec, clock: { monotonic: () => 0 }, probe: probeGh, cwd: dir };
+      const clock = { monotonic: () => 0 };
+      const ctx = { exec: spawnExec, clock, probe: probeGh, plain: plainFile, cwd: dir };
       try {
         return [
           "ok",
@@ -167,6 +210,8 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
         `${at("loop")}:${script} 10`,
         `${script} 0`,
         `${missing} 0`,
+        `${at("bare")} 10`,
+        `${at("ghost")}:${plain} 10`,
         ...(asRoot ? [] : [`${at("unreadable")} 10`]),
       ],
       "the port defers a gh without a known header, and a timeout of zero",
@@ -175,10 +220,44 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
     assert.deepEqual(python[2], ["ok", {}], "Python skips the plain gh and runs the next one");
     assert.deepEqual(python[11], ["TimeoutExpired", null], "CPython starts gh, then times out");
     assert.deepEqual(python[12], ["OSError", "No such file or directory"], "or cannot start it");
+    assert.deepEqual(python[13], ["OSError", "Exec format error"], "an empty interpreter");
+    assert.deepEqual(python[14], ["OSError", "Exec format error"], "a missing one, then plain gh");
     for (const [index, run] of runs.entries())
       if (port[index] !== "defer") assert.deepEqual(port[index], python[index], run.join(" "));
   } finally {
     chmodSync(locked, 0o755);
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("plainFile admits only a regular file outside /dev and /proc (r2 R2b)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "gh-input-"));
+  const shm = existsSync("/dev/shm") ? mkdtempSync("/dev/shm/gh-input-") : undefined;
+  try {
+    writeFileSync(join(dir, "body.json"), "{}");
+    symlinkSync(join(dir, "body.json"), join(dir, "link"));
+    symlinkSync("/dev/stdin", join(dir, "stdin"));
+    symlinkSync("/proc/self", join(dir, "self"));
+    mkdirSync(join(dir, "sub"));
+    const rows: [string, boolean][] = [
+      ["body.json", true],
+      [join(dir, "body.json"), true],
+      ["link", false],
+      ["stdin", false],
+      ["self/environ", false],
+      ["/proc/self/environ", false],
+      ["/dev/null", false],
+      ["/dev/stdin", false],
+      ["sub", false],
+      ["missing", false],
+    ];
+    if (shm !== undefined) {
+      writeFileSync(join(shm, "body.json"), "{}");
+      rows.push([join(shm, "body.json"), false]);
+    }
+    for (const [path, expected] of rows) assert.equal(plainFile(path, dir), expected, path);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    if (shm !== undefined) rmSync(shm, { recursive: true, force: true });
   }
 });
