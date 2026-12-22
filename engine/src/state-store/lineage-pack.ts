@@ -105,8 +105,11 @@ export function computeDepsFingerprint(
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
-// A path Git can check out: no NUL, and no empty, ".", ".." or ".git" segment, so neither absolute
-// nor traversing. Colons, backslashes, quotes and controls are valid names on Linux and macOS.
+// The lexical part of Git's checkout rule: no NUL, and no empty, ".", ".." or ".git" segment (in
+// any ASCII letter case), so neither absolute nor traversing. Only that: names Git also refuses by
+// default through core.protectNTFS (".git ", ".git.", "git~1") or, on macOS, core.protectHFS
+// (".g\u200cit") still get a group, which only affects split suggestions. Colons, backslashes,
+// quotes and controls are valid names on Linux and macOS.
 function isCheckoutPath(filePath: string): boolean {
   const refused = (part: string) => ["", ".", ".."].includes(part) || GIT_SEGMENT_RE.test(part);
   return !filePath.includes("\0") && !filePath.split("/").some(refused);
