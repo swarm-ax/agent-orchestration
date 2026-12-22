@@ -6,7 +6,7 @@
 // bytes, or a missing or unexecutable gh).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,7 +154,7 @@ const instant = (value: PyJson | undefined): number | undefined => {
   return given instanceof PyFloat ? given.value : given;
 };
 const bytes = (value: PyJson | undefined): Uint8Array => Buffer.from(str(value), "base64");
-const unrunnable = join(mkdtempSync(join(tmpdir(), "gh-process-")), "gh");
+const unrunnable = join(mkdtempSync(join(realpathSync.native(tmpdir()), "gh-process-")), "gh");
 writeFileSync(unrunnable, "", { mode: 0o644 });
 
 /** The fake `Exec`: each run pops the next scripted outcome; a real op runs a real process. */
