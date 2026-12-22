@@ -9,23 +9,16 @@ import { test } from "node:test";
 import fc from "fast-check";
 
 import { PyFloat } from "./entry.ts";
-import { b64, differential, dumps, live, replay, teed } from "./gh-harness.process.test.ts";
-
-/** A small seeded generator; fast-check supplies the seeds. */
-function generator(seed: number) {
-  let state = seed >>> 0;
-  const next = () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-  const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T;
-  const maybe = <T>(odds: number, value: () => T): T | undefined =>
-    next() < odds ? value() : undefined;
-  return { next, pick, maybe };
-}
-type Gen = ReturnType<typeof generator>;
+import {
+  b64,
+  differential,
+  dumps,
+  generator,
+  live,
+  replay,
+  teed,
+} from "./gh-harness.process.test.ts";
+import type { Gen } from "./gh-harness.process.test.ts";
 
 const f = (value: number) => new PyFloat(value);
 const HEAD = "0123456789abcdef0123456789abcdef01234567";

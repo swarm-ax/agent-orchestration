@@ -1,8 +1,8 @@
-// Shared harness for the gh transport differential tests (cases.md F2, F3, Q4, Q10, Q16, Q23): the
-// Python oracle, the TS runner and the comparison. Both sides replace the process and the clock:
-// Python's `subprocess.run` by a fake that decodes with CPython's own `Popen._translate_newlines`
-// and raises what `run(check=True)` raises, the TS `Exec` port by a fake that returns the same
-// bytes. Ops marked `real` run real processes on both sides instead (a child that prints the
+// Shared harness for the gh transport and status snapshot differential tests (cases.md F2-F5,
+// Q4, Q10, Q15, Q16, Q23): the Python oracle, the TS runner and the comparison. Both sides replace
+// the process and the clock: Python's `subprocess.run` by a fake that decodes with CPython's own
+// `Popen._translate_newlines` and raises what `run(check=True)` raises, the TS `Exec` port by a
+// fake that returns the same bytes. Ops marked `real` run real processes on both sides instead (a child that prints the
 // bytes, or a missing or unexecutable gh).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -15,17 +15,23 @@ import type { Exec } from "../../../core/git-exec.ts";
 import { spawnExec } from "../../../core/git-node.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
+  baseTipOidFromGraphql,
   CalledProcessError,
+  checkContexts,
   DupKeyError,
   get,
   gh,
   githubCheckEvidence,
+  githubClosingIssues,
   graphql,
   GraphQLRejection,
   isDict,
   isList,
   JsonDecodeError,
+  LandingRetry,
   normalizeChecks,
+  policyBlobOidFromGraphql,
+  PyAttributeError,
   PyFloat,
   pyJsonLoads,
   PyKeyError,
@@ -34,6 +40,7 @@ import {
   PyUnicodeError,
   PyValueError,
   QueueOutcomeUnknown,
+  statusSnapshot,
   TimeoutExpired,
   UnknownRequiredChecks,
 } from "./entry.ts";
@@ -51,6 +58,7 @@ import base64, errno, json, math, os, subprocess, sys, tempfile, types
 sys.path.insert(0, "skills/agent-orchestration/scripts")
 import orch
 landing = orch._sibling_module("orch_landing")
+base = orch._sibling_module("orch_landing_base")
 REAL, CHILD, BASE = subprocess.run, sys.argv[1], dict(os.environ)
 UNRUNNABLE = os.path.join(tempfile.mkdtemp(), "gh")
 open(UNRUNNABLE, "w").close()
@@ -93,6 +101,15 @@ FNS = {
     "github_check_evidence": lambda s: landing.github_check_evidence(
         types.SimpleNamespace(item_id=s["item"][0], repo=s["item"][1]), s["head"], deadline=s.get("deadline")),
     "_normalize_checks": lambda s: landing._normalize_checks(json.loads(s["runs_json"]), require_is_required=s["require"]),
+    "_status_snapshot": lambda s: landing._status_snapshot(
+        s["host"], s["slug"], s["number"], s.get("cursor"), include_checks=s["checks"], policy_ref=s.get("policy"),
+        timeout=s.get("timeout"), deadline=s.get("deadline")),
+    "github_closing_issues": lambda s: landing.github_closing_issues(
+        s["target"], expected_head=s.get("head"), expected_base_ref=s.get("base"),
+        timeout=s.get("timeout"), deadline=s.get("deadline")),
+    "_check_contexts": lambda s: landing._check_contexts(json.loads(s["pull_json"])),
+    "policy_blob_oid_from_graphql": lambda s: base.policy_blob_oid_from_graphql(json.loads(s["repo_json"])),
+    "base_tip_oid_from_graphql": lambda s: base.base_tip_oid_from_graphql(json.loads(s["repo_json"])),
 }
 
 def enc(v):
@@ -154,6 +171,11 @@ const instant = (value: PyJson | undefined): number | undefined => {
   return given instanceof PyFloat ? given.value : given;
 };
 const bytes = (value: PyJson | undefined): Uint8Array => Buffer.from(str(value), "base64");
+const timing = (s: PyObject) => ({
+  timeout: seconds(get(s, "timeout")),
+  deadline: instant(get(s, "deadline")),
+});
+const loaded = (s: PyObject, key: string): PyJson => pyJsonLoads(str(get(s, key)));
 const unrunnable = join(mkdtempSync(join(realpathSync.native(tmpdir()), "gh-process-")), "gh");
 writeFileSync(unrunnable, "", { mode: 0o644 });
 
@@ -227,6 +249,32 @@ const FNS = new Map<string, (spec: PyObject, ctx: GhContext) => unknown>([
     "_normalize_checks",
     (s) => normalizeChecks(pyJsonLoads(str(get(s, "runs_json"))), get(s, "require") === true),
   ],
+  [
+    "_status_snapshot",
+    (s, ctx) => {
+      const policy = get(s, "policy");
+      return statusSnapshot(ctx, str(get(s, "host")), str(get(s, "slug")), str(get(s, "number")), {
+        ...timing(s),
+        cursor: get(s, "cursor") ?? null,
+        includeChecks: get(s, "checks") === true,
+        policyRef: typeof policy === "string" ? policy : null,
+      });
+    },
+  ],
+  [
+    "github_closing_issues",
+    (s, ctx) =>
+      githubClosingIssues(
+        ctx,
+        str(get(s, "target")),
+        get(s, "head") ?? null,
+        get(s, "base") ?? null,
+        timing(s),
+      ),
+  ],
+  ["_check_contexts", (s) => checkContexts(loaded(s, "pull_json"))],
+  ["policy_blob_oid_from_graphql", (s) => policyBlobOidFromGraphql(loaded(s, "repo_json"))],
+  ["base_tip_oid_from_graphql", (s) => baseTipOidFromGraphql(loaded(s, "repo_json"))],
 ]);
 
 function encode(value: unknown): unknown {
@@ -256,6 +304,7 @@ export function raised(error: unknown): unknown[] {
   if (error instanceof UnknownRequiredChecks)
     return ["UnknownRequiredChecks", error.message, encode(error.command)];
   const names: [new (...args: never[]) => Error, string][] = [
+    [LandingRetry, "LandingRetry"],
     [QueueOutcomeUnknown, "QueueOutcomeUnknown"],
     [DupKeyError, "_DupKeyError"],
     [JsonDecodeError, "JSONDecodeError"],
@@ -263,6 +312,7 @@ export function raised(error: unknown): unknown[] {
     [PyValueError, "ValueError"],
     [PyKeyError, "KeyError"],
     [PyTypeError, "TypeError"],
+    [PyAttributeError, "AttributeError"],
   ];
   const name = names.find(([kind]) => error instanceof kind)?.[1];
   return name === undefined
@@ -303,8 +353,9 @@ function local(op: readonly PyJson[]): unknown[] {
   return [...result, calls, clockCalls, runs.length];
 }
 
-// Texts that are the port's to match; other TypeError texts change between Python versions, and
-// the decode texts are not shown (every caller prints a fixed text for them, cases.md D4).
+// Texts that are the port's to match; other TypeError and AttributeError texts name Python's types
+// or change between versions, and the decode texts are not shown (every caller prints a fixed text
+// for them, cases.md D4).
 const DELIBERATE = ["expected a GitHub JSON object", "expected a GitHub check list"];
 const TEXT_FREE = [
   "CalledProcessError",
@@ -312,6 +363,7 @@ const TEXT_FREE = [
   "OSError",
   "UnicodeDecodeError",
   "JSONDecodeError",
+  "AttributeError",
 ];
 function comparable(outcome: unknown[]): string {
   const shown = [...outcome];
@@ -335,6 +387,26 @@ export function dumps(value: unknown): string {
       .map(([key, item]) => `${JSON.stringify(key)}:${dumps(item)}`)
       .join(",")}}`;
   return JSON.stringify(value);
+}
+
+/** A small seeded generator; fast-check supplies the seeds. */
+export interface Gen {
+  next: () => number;
+  pick: <T>(items: readonly T[]) => T;
+  maybe: <T>(odds: number, value: () => T) => T | undefined;
+}
+export function generator(seed: number): Gen {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)] as T;
+  const maybe = <T>(odds: number, value: () => T): T | undefined =>
+    next() < odds ? value() : undefined;
+  return { next, pick, maybe };
 }
 
 export const b64 = (text: string | Uint8Array): string => Buffer.from(text).toString("base64");
