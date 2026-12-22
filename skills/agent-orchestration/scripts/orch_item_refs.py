@@ -445,7 +445,7 @@ def _sync_items(core, a, plan, options, ap, now):
     if (a.apply and lagging) or a.receipt:
         observed = {(r["id"], r["state"], r["ref"], frozenset(r["forge_refs"])) for r in lagging}
         # Reconcile again under the Items lock and apply only the observations still current.
-        with core._file_lock(plan["path"] + ".items.lock"):
+        with core._sqlite_lock(plan["path"] + ".items.lock.sqlite"):
             current = core._read_plan(plan["path"], strict=True)
             if current["closed"]:
                 core._action("none; plan closed")

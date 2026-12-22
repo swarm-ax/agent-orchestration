@@ -1,99 +1,56 @@
-import { spawnSync } from "node:child_process";
-import {
-  accessSync,
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  openSync,
-  statSync,
-} from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { fstatSync, lstatSync } from "node:fs";
 import process from "node:process";
 
-// Python writers take flock(2) on the same path in orch_ledger._file_lock. A flock belongs to
-// the open file description, so after the helper locks the shared descriptor and exits, this
-// process holds the lock until it closes the descriptor, and the kernel releases it on exit.
-const helper = "import fcntl; fcntl.flock(0, fcntl.LOCK_EX)";
-const lockOpenFlags =
-  constants.O_RDWR |
-  constants.O_APPEND |
-  constants.O_CREAT |
-  constants.O_NOFOLLOW |
-  constants.O_NONBLOCK;
+import { holdLockDb, tryLockDb } from "../commands/shared/lock-db.ts";
+import { pythonRegex } from "../parity/regex.ts";
 
-type ResolvedPython = { exe: string; path: string };
+const DESCRIPTOR = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
-function findPython(env: NodeJS.ProcessEnv): ResolvedPython | undefined {
-  const dirs = (env.PATH ?? "").split(delimiter).filter((dir) => isAbsolute(dir));
-  for (const dir of dirs) {
-    const exe = join(dir, "python3");
-    try {
-      if (!statSync(exe).isFile()) continue;
-      accessSync(exe, constants.X_OK);
-      return { exe, path: dirs.join(delimiter) };
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
+type Env = Readonly<Record<string, string | undefined>>;
 
-function lockDescriptor(python: ResolvedPython, fd: number, lockPath: string): void {
-  const result = spawnSync(python.exe, ["-I", "-S", "-c", helper], {
-    stdio: [fd, "ignore", "ignore"],
-    env: { PATH: python.path },
-  });
-  if (result.error !== undefined || result.status !== 0)
-    throw new Error(`Cannot lock ${lockPath}; action: put python3 on PATH and retry`);
-}
-
-function sameFile(fd: number, path: string): boolean {
-  const opened = fstatSync(fd);
-  const current = lstatSync(path, { throwIfNoEntry: false });
-  return (
-    opened.isFile() &&
-    current !== undefined &&
-    current.isFile() &&
-    opened.dev === current.dev &&
-    opened.ino === current.ino
-  );
-}
-
-// A Python writer that already holds the lock passes its descriptor in AO_PLAN_LOCK_FD.
-function inherited(lockPath: string, env: NodeJS.ProcessEnv): number | undefined {
-  const fd = Number(env.AO_PLAN_LOCK_FD);
+/**
+ * Whether the current holder lent its lock to this process. A lending Python writer
+ * (orch_plan_state.write) starts a rollback journal and passes its descriptor in AO_PLAN_LOCK_FD.
+ * SQLite deletes that file on release, or when the next holder recovers from a killed one, so the
+ * descriptor matches the path only while the writer that opened it holds the lock.
+ */
+function lentByHolder(lockPath: string, env: Env): boolean {
+  const text = env.AO_PLAN_LOCK_FD ?? "";
+  const fd = Number(text);
+  if (!DESCRIPTOR.test(text) || !Number.isSafeInteger(fd) || fd <= 2) return false;
   try {
-    return Number.isSafeInteger(fd) && fd > 2 && sameFile(fd, lockPath) ? fd : undefined;
+    const opened = fstatSync(fd);
+    const current = lstatSync(lockPath + "-journal");
+    return current.isFile() && opened.dev === current.dev && opened.ino === current.ino;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
-export function withPlanLock<T>(
-  planPath: string,
-  operation: () => T,
-  env: NodeJS.ProcessEnv = process.env,
-): T {
-  const lockPath = `${planPath}.items.lock`;
-  const python = findPython(env);
-  if (python === undefined)
-    throw new Error(`Cannot lock ${lockPath}; action: put python3 on PATH and retry`);
-  const shared = inherited(lockPath, env);
-  if (shared !== undefined) {
-    lockDescriptor(python, shared, lockPath);
-    return operation();
-  }
-  for (;;) {
-    const fd = openSync(lockPath, lockOpenFlags, 0o666);
-    try {
-      if (!fstatSync(fd).isFile())
-        throw new Error(`Cannot lock ${lockPath}; action: replace it with a regular file`);
-      lockDescriptor(python, fd, lockPath);
-      // Match Python: retry when the lock file was replaced while this process waited.
-      if (sameFile(fd, lockPath)) return operation();
-    } finally {
-      closeSync(fd);
+/** Takes the plan's Items lock, shared with Python, and returns its release. */
+export function holdPlanLock(planPath: string, env: Env = process.env): () => void {
+  const lockPath = `${planPath}.items.lock.sqlite`;
+  try {
+    if (lentByHolder(lockPath, env)) {
+      // A free lock means that the parent is gone: take it here. Then check again who is busy.
+      const own = tryLockDb(lockPath);
+      if (own !== undefined) return own.release;
+      if (lentByHolder(lockPath, env)) return () => undefined;
     }
+    return holdLockDb(lockPath).release;
+  } catch (cause) {
+    throw new Error(
+      `Cannot lock ${lockPath}; action: retry when no other writer holds it, and keep it a regular file with mode 0600`,
+      { cause },
+    );
+  }
+}
+
+export function withPlanLock<T>(planPath: string, operation: () => T, env?: Env): T {
+  const release = holdPlanLock(planPath, env);
+  try {
+    return operation();
+  } finally {
+    release();
   }
 }

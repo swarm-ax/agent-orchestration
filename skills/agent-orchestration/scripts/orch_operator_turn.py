@@ -3,7 +3,7 @@
 The OS lock covers only one read-modify-replace of the lease file; it is never held while the caller works.
 """
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta
 import hashlib
 import hmac
@@ -132,7 +132,13 @@ def _audit(path, event, resource, now, lease=None, **extra):
 @contextmanager
 def _turn_locked(core, state):
     os.makedirs(os.path.dirname(state), mode=0o700, exist_ok=True)
-    with core._file_lock(state + ".lock"):
+    path = state + ".lock.sqlite"
+    with ExitStack() as held:
+        try:
+            held.enter_context(core._sqlite_lock(path))
+        except OSError:
+            raise Refused("turn lock is busy or not a private file",
+                          f"retry the command; if it repeats, keep {core._shown(path, 160)} a regular file with mode 0600") from None
         yield
 
 

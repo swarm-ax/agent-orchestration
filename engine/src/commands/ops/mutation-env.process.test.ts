@@ -16,7 +16,7 @@ import test from "node:test";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 // The port must read the environment the way Python does, and decide that before it creates
-// anything: the time zone (TZ unset is the host zone, TZ="" is UTC) and the python3 it runs.
+// anything: the time zone (TZ unset is the host zone, TZ="" is UTC). It runs no python3.
 const TOKEN = "tok_en-Secret0123456789abcdef";
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 const STEM = sha("ci-runners").slice(0, 32);
@@ -112,7 +112,7 @@ for (const [verb, args] of verbs) {
   });
 }
 
-// A stub python3 that exits 0 would pass the probe and then take no lock at all.
+// The lock is SQLite in this process, so PATH decides nothing and no python3 runs.
 const stubs = (dir: string, marker: string): void => {
   for (const place of ["relbin", "."]) {
     mkdirSync(join(dir, place), { recursive: true });
@@ -125,11 +125,12 @@ const lookups: [string, string | undefined][] = [
   ["a relative entry", "relbin"],
   ["the current directory", "."],
   ["an empty entry before a missing one", ":/nonexistent"],
+  ["a missing directory", "/nonexistent"],
   ["a relative entry after an absolute one", "/nonexistent:relbin"],
   ["no PATH at all", undefined],
 ];
 for (const [label, path] of lookups) {
-  await test(`python3 is not looked up through ${label}`, () => {
+  await test(`the turn is taken without python3 through ${label}`, () => {
     inHome((home) => {
       const marker = join(home, "ran");
       const cwd = join(home, "cwd");
@@ -139,23 +140,11 @@ for (const [label, path] of lookups) {
       process.chdir(cwd);
       try {
         const got = run(home, ACQ, path === undefined ? {} : { PATH: path });
-        assert.ok(isDefer(got), JSON.stringify(got));
+        assert.ok(got.status === "handled" && got.exitCode === 0, JSON.stringify(got));
       } finally {
         process.chdir(before);
       }
       assert.ok(!existsSync(marker), "a python3 from the working directory ran");
-      assert.deepEqual(readdirSync(home).sort(), ["cwd"], "something was created");
     });
   });
 }
-
-await test("the first python3 on PATH is the one that is probed, never a later one", () => {
-  inHome((home) => {
-    const first = join(home, "first");
-    mkdirSync(first);
-    writeFileSync(join(first, "python3"), "not a program\n", { mode: 0o755 });
-    const got = run(home, ACQ, { PATH: `${first}:${realPath}` });
-    assert.ok(isDefer(got), JSON.stringify(got));
-    assert.deepEqual(readdirSync(home), ["first"], "something was created");
-  });
-});

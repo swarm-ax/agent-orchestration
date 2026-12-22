@@ -7,6 +7,8 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { tryLockDb } from "../commands/shared/lock-db.ts";
+
 const orch = fileURLToPath(
   new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
 );
@@ -100,9 +102,9 @@ async function typescript(t: TestContext, code: string, args: string[], env: Nod
 }
 
 function lockedByAnother(file: string): boolean {
-  const probe =
-    "import fcntl, sys\nf = open(sys.argv[1], 'a+b')\ntry:\n    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n    sys.exit(3)";
-  return spawnSync("python3", ["-I", "-c", probe, `${file}.items.lock`]).status === 3;
+  const held = tryLockDb(`${file}.items.lock.sqlite`);
+  held?.release();
+  return held === undefined;
 }
 
 function sync(file: string, env: NodeJS.ProcessEnv): Result {

@@ -1,8 +1,8 @@
 /**
- * The Slice C commands the native binary carries: the ones whose code scriptc compiles. The rest
- * (the plan mutations, the ledger writers, `tick` (its claim takes a lock), `retro-check` and `backlog` (the upstream lock), `usage` and `operator-turn`) lock through a numeric descriptor in
- * `spawnSync`, which scriptc cannot lower yet, so they stay on the Node source and the Python
- * bridge (the slice router README lists the gaps).
+ * The Slice C commands the native binary carries. The rest (the plan mutations, the ledger writers,
+ * `tick`, `retro-check`, `backlog`, `usage` and `operator-turn`) are reached through `slice-c.ts`,
+ * which scriptc cannot compile while the `<ledger>.lock` helpers pass a descriptor to `spawnSync`.
+ * They stay on the Node source and the Python bridge (the slice router README lists the gaps).
  */
 import { runDecide, runItem, runPlanCheck } from "../commands-plans/entry.ts";
 import { runBoard, runSnapshot } from "../commands/board/read-entry.ts";

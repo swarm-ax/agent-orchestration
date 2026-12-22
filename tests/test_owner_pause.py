@@ -44,7 +44,7 @@ class OwnerPause(PlanItemsFixture, unittest.TestCase):
                 self.assertNotIn("orch:paused", self.plan.read_text())
 
     def test_failed_pause_and_resume_retries_use_sanitized_argv(self):
-        self.plan.with_name("sample.md.items.lock").mkdir()
+        self.plan.with_name("sample.md.items.lock.sqlite").mkdir()
         raw = "https://FAKE-TOKEN@github.com/team/example/pull/7?private_token=FAKE-TOKEN"
         clean = "https://github.com/team/example/pull/7"
         for command, args in (("pause", ("--reason", "Await approval")), ("resume", ())):

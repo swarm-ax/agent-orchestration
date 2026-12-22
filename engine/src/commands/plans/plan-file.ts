@@ -13,12 +13,11 @@ import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
-import { withPlanLock } from "../../plan-catalog/lock.ts";
-import { findPython } from "../ops/turn-python.ts";
+import { holdPlanLock } from "../../plan-catalog/lock.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 
-/** The caller's `env` only supplies `PATH`, to find the `python3` that holds the plan's flock. */
+/** The caller's `env` supplies `PATH` and the `AO_PLAN_LOCK_FD` of a parent that holds the plan's lock. */
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
 
 const MAX_PLAN_BYTES = 4 * 1024 * 1024;
@@ -128,60 +127,38 @@ function writePlan(plan: Plan, lines: readonly string[]): void {
 export type Edit = { result: CommandResult; lines?: readonly string[] | undefined };
 
 /**
- * `withPlanLock` runs python3 for flock(2): without a regular, executable `python3` on an absolute
- * entry of the caller's PATH nothing may be created.
- */
-function requirePython(env: PlansEnv): void {
-  if (findPython(env.env) === undefined) deferNow("python3 is not on the caller's absolute PATH");
-}
-
-/** Python's `open(lock, "a+b")` as one atomic step: no link is followed, a FIFO or directory never opens. */
-function createLock(lock: string): void {
-  const flags = constants.O_RDWR | constants.O_APPEND | constants.O_CREAT;
-  let fd: number;
-  try {
-    fd = openSync(lock, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o666);
-  } catch {
-    return deferNow("lock is a link, a special file or not writable");
-  }
-  try {
-    if (!fstatSync(fd).isFile()) deferNow("lock is not a plain file");
-  } finally {
-    closeSync(fd);
-  }
-}
-
-/**
  * Decides `work` on an unlocked read first, so every deferral happens before anything is written.
- * Then, under the plan's Items lock (created as Python's `open(path, "a+b")` does), decides it again
+ * Then, under the plan's Items lock (the SQLite file Python takes too), decides it again
  * on the locked read and replaces the plan only when `work` returned new lines.
  */
 export function editPlan(env: PlansEnv, path: string, work: (plan: Plan) => Edit): CommandResult {
   work(readPlan(path));
-  requirePython(env);
-  createLock(`${path}.items.lock`);
-  return withPlanLock(
-    path,
-    () => {
-      const plan = readPlan(path);
-      const edit = work(plan);
-      if (edit.lines !== undefined) {
-        const bytes = Buffer.from(edit.lines.join(""), "latin1");
-        try {
-          writePlan(plan, edit.lines);
-        } catch (error) {
-          // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
-          if (bytes.equals(plan.base.bytes) || !isWritten(path, bytes)) throw error;
-          return handled(1, [
-            `error: ${basename(path)} was updated but the update could not be confirmed`,
-            "action: read the plan and rerun the command only if the change is missing",
-          ]);
-        }
+  let release: () => void;
+  try {
+    release = holdPlanLock(path, env.env);
+  } catch {
+    return deferNow("plan lock is busy, a link, a special file or not private");
+  }
+  try {
+    const plan = readPlan(path);
+    const edit = work(plan);
+    if (edit.lines !== undefined) {
+      const bytes = Buffer.from(edit.lines.join(""), "latin1");
+      try {
+        writePlan(plan, edit.lines);
+      } catch (error) {
+        // A failure once the new plan is in place must not defer: Python would redo an edit that landed.
+        if (bytes.equals(plan.base.bytes) || !isWritten(path, bytes)) throw error;
+        return handled(1, [
+          `error: ${basename(path)} was updated but the update could not be confirmed`,
+          "action: read the plan and rerun the command only if the change is missing",
+        ]);
       }
-      return edit.result;
-    },
-    env.env,
-  );
+    }
+    return edit.result;
+  } finally {
+    release();
+  }
 }
 
 function isWritten(path: string, bytes: Buffer): boolean {

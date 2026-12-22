@@ -144,21 +144,22 @@ class LockMetrics:
     @contextmanager
     def measure(self):
         ledger = orch._ledger
-        lock = ledger._file_lock
         lines = ledger._ledger_lines
         fsync = os.fsync
 
-        @contextmanager
-        def measured_lock(path):
-            start = perf_counter()
-            with lock(path):
-                acquired = perf_counter()
-                self.acquired.append((sys._getframe(2).f_code.co_name, path))
-                try:
-                    yield
-                finally:
-                    self.acquired.pop()
-                    self.samples.append((Path(path).name, acquired - start, perf_counter() - acquired))
+        def measured(lock):
+            @contextmanager
+            def measured_lock(path):
+                start = perf_counter()
+                with lock(path):
+                    acquired = perf_counter()
+                    self.acquired.append((sys._getframe(2).f_code.co_name, path))
+                    try:
+                        yield
+                    finally:
+                        self.acquired.pop()
+                        self.samples.append((Path(path).name, acquired - start, perf_counter() - acquired))
+            return measured_lock
 
         def measured_lines(path):
             for line in lines(path):
@@ -172,8 +173,10 @@ class LockMetrics:
                 self.syncs += 1
             fsync(fd)
 
-        with (patch.object(ledger, "_file_lock", measured_lock),
-              patch.object(orch, "_file_lock", measured_lock),
+        file_lock, sqlite_lock = measured(ledger._file_lock), measured(ledger._sqlite_lock)
+        with (patch.object(ledger, "_file_lock", file_lock),
+              patch.object(orch, "_file_lock", file_lock),
+              patch.object(orch, "_sqlite_lock", sqlite_lock),
               patch.object(ledger, "_ledger_lines", measured_lines),
               patch.object(os, "fsync", measured_fsync)):
             yield
