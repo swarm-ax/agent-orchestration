@@ -265,22 +265,6 @@ export function validateObserverConfig(
   if (freshTtlMs < 0 || staleTtlMs < 0) throw new RangeError("Cache TTLs must be nonnegative");
 }
 
-export function buildAgedFallback(
-  cache: ReadonlyMap<string, ObservedItem>,
-  repo: string,
-  numbers: readonly number[],
-  now: number,
-  maxAgeMs: number,
-): ObservedItem[] | undefined {
-  const out: ObservedItem[] = [];
-  for (const num of numbers) {
-    const cached = cache.get(`${repo}#${num}`);
-    if (cached !== undefined && Math.max(0, now - cached.fetchedAtMs) < maxAgeMs)
-      out.push({ ...cached, stale: true });
-  }
-  return out.length > 0 ? out : undefined;
-}
-
 export function collectCachedPullRequests(
   cache: ReadonlyMap<string, ObservedItem>,
   repo?: string,

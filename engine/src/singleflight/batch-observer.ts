@@ -2,7 +2,6 @@ import {
   abortObservation,
   BatchCancelledError,
   BatchSemaphore,
-  buildAgedFallback,
   buildBatchedRepoQuery,
   buildBatchGraphqlDocument,
   buildCursorEnvelope,
@@ -57,6 +56,12 @@ const batchKey = (repo: string, numbers: readonly number[]) => `batch:${repo}:${
 function itemKey(repo: string, number: number): string {
   return `${repo}#${number}`;
 }
+
+const withTarget = (item: ObservedItem, target: ObserveTarget | undefined): ObservedItem => ({
+  ...item,
+  ...(target?.runId === undefined ? {} : { runId: target.runId }),
+  ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
+});
 
 export class BatchObserver {
   readonly #client: ForgeClient;
@@ -114,39 +119,47 @@ export class BatchObserver {
     const now = this.#nowMs();
     const rateLimited = this.#shaper !== undefined && this.#shaper.stats().retryAtMs > now;
     const preferStale = mode === "board" && (options.busy === true || rateLimited);
-    const { items, batches } = partitionObserveTargets(targets, this.#maxBatchSize, (target) =>
+    const { batches } = partitionObserveTargets(targets, this.#maxBatchSize, (target) =>
       mode === "board" ? this.#readBoardCache(target, now, preferStale) : undefined,
     );
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
-    const fetched = await this.#runBounded(batches, mode, priority, options);
-    options.signal?.throwIfAborted(); // even a cache answer rejects once its caller left (R1-3)
-    for (const { seq, item: rawItem } of fetched) {
-      const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
-      const item: ObservedItem = {
-        ...rawItem,
-        ...(target?.runId === undefined ? {} : { runId: target.runId }),
-        ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
-      };
-      if (item.stale) {
-        items.push(item);
-        continue;
-      }
+    const { entries, read } = await this.#runBounded(batches, mode, priority, options);
+    // Checked once nothing is awaited any more, so no path answers a caller that left (R1, A1).
+    options.signal?.throwIfAborted();
+    if (mode === "land-check") options.deadline?.throwIfAborted(); // never answers late (R2)
+    for (const { seq, item: rawItem } of entries) {
+      const item = withTarget(rawItem, targetMeta.get(itemKey(rawItem.repo, rawItem.number)));
       const key = itemKey(item.repo, item.number);
       const prev = this.#appliedSeq.get(key);
-      if (prev !== undefined && (prev.seq > seq || prev.fetchedAtMs > item.fetchedAtMs)) {
-        items.push({ ...item, stale: true });
-        continue;
-      }
+      if (prev !== undefined && (prev.seq > seq || prev.fetchedAtMs > item.fetchedAtMs)) continue;
       this.#appliedSeq.set(key, { seq, fetchedAtMs: item.fetchedAtMs });
       this.#cache.set(key, { ...item });
-      items.push(item);
       const res = this.#advanceFromItem(item);
       if (res.envelope !== null) envelopes.push(res.envelope);
     }
+    // R6: each ref gets the newest observation known now, by its age now; a ref whose read
+    // answered is never answered from before that read (a deleted ref stays missing).
+    const items: ObservedItem[] = [];
+    for (const [key, target] of targetMeta) {
+      const item = this.known(target.repo, target.number, read.get(key));
+      if (item === undefined) continue;
+      if (item.stale) this.#staleServed++;
+      items.push(withTarget(item, target));
+    }
     items.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
     return { items, envelopes, cursor: this.#cursor, telemetry: this.telemetry() };
+  }
+
+  /** The newest observation of `repo#number` unless older than `sinceMs`, stale from freshTtlMs
+   * old and gone past the stale window (R6). */
+  known(repo: string, number: number, sinceMs = -Infinity): ObservedItem | undefined {
+    const cached = this.#cache.get(itemKey(repo, number));
+    if (cached === undefined || cached.fetchedAtMs < sinceMs) return undefined;
+    const age = Math.max(0, this.#nowMs() - cached.fetchedAtMs);
+    if (age >= this.#freshTtlMs + this.#staleTtlMs) return undefined;
+    return { ...cached, stale: age >= this.#freshTtlMs };
   }
 
   #advanceFromItem(item: ObservedItem): ObserverCursorResult {
@@ -173,11 +186,7 @@ export class BatchObserver {
       this.#cacheHits++;
       return { ...cached, stale: false };
     }
-    if (preferStale && age < this.#freshTtlMs + this.#staleTtlMs) {
-      this.#staleServed++;
-      return { ...cached, stale: true };
-    }
-    return undefined;
+    return preferStale && age < this.#freshTtlMs + this.#staleTtlMs ? cached : undefined;
   }
 
   async #runBounded(
@@ -185,9 +194,10 @@ export class BatchObserver {
     mode: ObserveMode,
     priority: Priority,
     { signal, deadline }: ObserveOptions,
-  ): Promise<BatchEntry[]> {
+  ): Promise<{ entries: BatchEntry[]; read: Map<string, number> }> {
     if (signal?.aborted === true) throw abortReason(signal);
-    if (batches.length === 0) return [];
+    const read = new Map<string, number>(); // each ref whose read answered, and when
+    if (batches.length === 0) return { entries: [], read };
     const ctx: ObservationContext = { mode, abort: new AbortController() };
     const off = new AbortController(); // removes both listeners when the call settles
     for (const source of [signal, deadline]) {
@@ -195,23 +205,22 @@ export class BatchObserver {
       if (source?.aborted === true) stop();
       source?.addEventListener("abort", stop, { once: true, signal: off.signal });
     }
-    // Board answers past a failed batch or its deadline with its aged cache (R3, R4-1); the
-    // caller's own abort rejects.
-    const keep = (error: unknown, { repo, numbers }: BatchWork): BatchEntry[] => {
+    // Board answers past a failed batch or its deadline with what it knows (R3); the caller's own
+    // abort rejects.
+    const keep = (error: unknown): BatchEntry[] => {
       if (signal?.aborted === true) throw abortReason(signal);
       if (mode !== "board") throw error;
-      return (this.#agedFallback(repo, numbers) ?? []).map((item) => ({ seq: 0, item }));
+      return [];
     };
-    const jobs = batches.map((batch) =>
-      this.#fetchBatch(
-        batch.repo,
-        batch.numbers,
-        ctx,
-        priority,
-        batchKey(batch.repo, batch.numbers),
-      ).catch((error: unknown) => keep(error, batch)),
+    const jobs = batches.map(({ repo, numbers }) =>
+      this.#fetchBatch(repo, numbers, ctx, priority, batchKey(repo, numbers)).then((entries) => {
+        const atMs = entries[0]?.item.fetchedAtMs ?? this.#nowMs();
+        for (const number of numbers) read.set(itemKey(repo, number), atMs);
+        return entries;
+      }, keep),
     );
-    return (await Promise.all(jobs).finally(() => off.abort())).flat();
+    const entries = (await Promise.all(jobs).finally(() => off.abort())).flat();
+    return { entries, read };
   }
 
   async #fetchLiveBatch(
@@ -312,18 +321,6 @@ export class BatchObserver {
       if (ctx.mode === "land-check") abortObservation(ctx, error);
       throw error;
     }
-  }
-
-  #agedFallback(repo: string, numbers: readonly number[]): ObservedItem[] | undefined {
-    const out = buildAgedFallback(
-      this.#cache,
-      repo,
-      numbers,
-      this.#nowMs(),
-      this.#freshTtlMs + this.#staleTtlMs,
-    );
-    if (out !== undefined) this.#staleServed += out.length;
-    return out;
   }
 
   advanceCursor(input: CursorAdvanceInput): ObserverCursorResult {
