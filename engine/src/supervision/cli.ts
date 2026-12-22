@@ -7,9 +7,11 @@
 // an invalid AO_FLEET_SUPERVISOR and an unexpected failure (a bug) exit 1, still as one line,
 // never a stack trace. The supervisor prints one `error: <dir>: <repair>` line per failing plans
 // dir, exit 0. `entry.ts timer ...` installs the per-user timer that runs `tick` (see
-// timer-cli.ts), under the same one-line rule.
+// timer-cli.ts), and `entry.ts supervise digest ...` prints the fleet exception digest
+// (digest-cli.ts), under the same one-line rule.
 import { homedir } from "node:os";
 
+import { runDigestCli } from "./digest-cli.ts";
 import { runFleetTick, type FleetOptions } from "./supervise.ts";
 import { runTimerCli } from "./timer-cli.ts";
 
@@ -66,6 +68,7 @@ function tickCli(argv: readonly string[], env: Env): number {
 /** Every failure is one stderr line: an unexpected one (a bug) exits 1, never a stack trace. */
 export function runSupervisionCli(argv: readonly string[], env: Env): number {
   try {
+    if (argv[0] === "supervise" && argv[1] === "digest") return runDigestCli(argv.slice(2), env);
     return argv[0] === "timer" ? runTimerCli(argv.slice(1), env) : tickCli(argv, env);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);

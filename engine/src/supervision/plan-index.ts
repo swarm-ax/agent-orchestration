@@ -42,6 +42,8 @@ export interface IndexOptions {
   home: string;
   /** Ignore the stored index and read every plan (`supervise --rebuild-index`). */
   rebuild?: boolean;
+  /** false: never write the index (the digest reads without the supervisor turn). */
+  write?: boolean;
   clock?: () => number;
 }
 
@@ -49,6 +51,8 @@ export interface PlanIndex {
   plans: PlanInput[];
   notes: string[];
   unparsed: string[];
+  /** The unparsed plans whose file could not be read at all. */
+  unreadable: string[];
   /** Plan files read this tick. */
   read: number;
   /** Plan files parsed this tick; a read whose hash did not change keeps its parse. */
@@ -89,8 +93,12 @@ function storedPlan(value: unknown, slug: string): PlanInput | undefined {
   if (!isRecord(value) || value.slug !== slug || !Array.isArray(value.items)) return undefined;
   const { owner, holds, repo } = value;
   if (!nullable(owner) || !nullable(repo) || !strings(holds)) return undefined;
-  const items = value.items.map(storedItem);
-  if (!items.every((item) => item !== undefined)) return undefined;
+  const items: PlanItemInput[] = [];
+  for (const raw of value.items as unknown[]) {
+    const item = storedItem(raw);
+    if (item === undefined) return undefined;
+    items.push(item);
+  }
   return { slug, owner, holds, items, repo };
 }
 
@@ -244,12 +252,15 @@ export function indexPlans(dir: string, options: IndexOptions): PlanIndex {
     plans: [],
     notes: [],
     unparsed: [],
+    unreadable: [],
     read: 0,
     parsed: 0,
     written: false,
   };
   const loaded = options.rebuild === true ? { reason: "" } : load(path, settings);
-  if ("reason" in loaded && loaded.reason !== "")
+  const missing =
+    options.write === false && "reason" in loaded && loaded.reason === "it did not exist";
+  if ("reason" in loaded && loaded.reason !== "" && !missing)
     result.notes.push(`rebuilt the plan index ${label}: ${loaded.reason}`);
   const stored = "reason" in loaded ? { entries: new Map<string, Entry>(), writtenAt: 0 } : loaded;
   const tick: Tick = { stored, now: (options.clock ?? Date.now)(), options, result };
@@ -263,8 +274,10 @@ export function indexPlans(dir: string, options: IndexOptions): PlanIndex {
     if (found.entry.plan !== undefined) result.plans.push(found.entry.plan);
     if (found.entry.note === undefined) continue;
     result.unparsed.push(slug);
+    if (found.entry.hash === null) result.unreadable.push(slug);
     result.notes.push(found.entry.note);
   }
-  if (dirty || entries.size !== stored.entries.size) save(path, label, tick, settings, entries);
+  const stale = dirty || entries.size !== stored.entries.size;
+  if (stale && options.write !== false) save(path, label, tick, settings, entries);
   return result;
 }

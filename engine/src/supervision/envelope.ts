@@ -29,7 +29,7 @@ export function envelopes(
   for (const block of evaluation.selected) {
     owners.set(block.owner, [...(owners.get(block.owner) ?? []), block]);
   }
-  return [...owners].map(([recipient, blocks]) => {
+  return [...owners].map(([recipient, blocks]): SupervisionEnvelope => {
     const crossings = blocks.flatMap((block) => block.assignments);
     const plans = [...new Set(crossings.map((row) => row.plan))];
     const digest = createHash("sha256")
