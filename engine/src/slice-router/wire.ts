@@ -1,0 +1,130 @@
+/**
+ * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
+ * settings opt in, and returns `undefined` (run the Python bridge) in every other case. The default
+ * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
+ * nothing past the assets file is read, no handler module is loaded and nothing is written.
+ */
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
+import process from "node:process";
+
+import {
+  ASSETS_ENV,
+  assetsPath,
+  loadAssets,
+  type ReadBytes,
+  type YamlValue,
+} from "../core/entry.ts";
+import { lossy, lossyEnvironment } from "../dispatcher.ts";
+import { PORTED_COMMANDS, runtimeSettings, type Env, type RouteContext } from "./router.ts";
+
+/** What the running executable is: the native binary has no Node, the Node source has no native. */
+interface Hosting {
+  native: boolean;
+  node: boolean;
+}
+
+/** A dispatcher result, the shape Slice A and Slice C share. */
+type Dispatched =
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { status: "defer"; reason: string };
+export type Dispatch = (
+  command: string,
+  argv: readonly string[],
+  ctx: { route: RouteContext; cwd: string },
+) => Dispatched;
+
+export interface WireOptions extends Hosting {
+  /** Loads the handlers once the settings opt in; the default engine never calls it. */
+  load: () => Promise<Dispatch>;
+  env?: Env;
+  cwd?: string;
+  /** Reads the assets file: bytes, `undefined` when it does not exist, a throw when unreadable. */
+  read?: ReadBytes;
+  stdout?: (text: string) => void;
+  stderr?: (text: string) => void;
+}
+
+const ported = new Set<string>(PORTED_COMMANDS);
+
+function readFile(path: string): Uint8Array | undefined {
+  let fd = -1;
+  try {
+    // Only a regular file is read here: a pipe or device (`/dev/stdin`, a FIFO) is the bridge's to
+    // consume. The descriptor is checked again after a non-blocking open, in case the path changed.
+    // The path is checked first and never opened when it is not a regular file: opening a FIFO, even
+    // without blocking, would release a waiting writer before the bridge could read it.
+    if (!statSync(path).isFile()) throw new Error("the assets path is not a regular file");
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error("the assets path is not a regular file");
+    const bytes = Buffer.alloc(info.size);
+    let size = 0;
+    for (let got = 1; got > 0 && size < bytes.length; size += got)
+      got = readSync(fd, bytes, size, bytes.length - size, size);
+    return bytes.subarray(0, size);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  } finally {
+    if (fd !== -1) closeSync(fd);
+  }
+}
+
+/** The assets as plain objects, or `undefined` when they cannot be parsed at all (the bridge decides). */
+function tryLoad(path: string, read: ReadBytes): { assets: unknown } | undefined {
+  try {
+    const loaded = loadAssets(path, read);
+    return loaded.ok ? { assets: plain(loaded.assets) } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
+function plain(value: YamlValue): unknown {
+  if (value instanceof Map)
+    return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
+  return Array.isArray(value) ? value.map(plain) : value;
+}
+
+function write(
+  sink: ((text: string) => void) | undefined,
+  stream: NodeJS.WriteStream,
+  text: string,
+) {
+  if (sink === undefined) stream.write(text);
+  else sink(text);
+}
+
+/**
+ * The exit code of a command the TypeScript engine handled (its output is already written), or
+ * `undefined` when the Python bridge must run it.
+ */
+export async function runPorted(
+  argv: readonly string[],
+  options: WireOptions,
+): Promise<number | undefined> {
+  const command = argv[0];
+  const env = options.env ?? process.env;
+  if (command === undefined || !ported.has(command) || argv.some(lossy)) return undefined;
+  if (lossyEnvironment()) return undefined; // the bridge refuses this environment with its own message
+  const home = env.HOME ?? "";
+  if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
+  const loaded = tryLoad(assetsPath(env, home), options.read ?? readFile);
+  if (loaded === undefined) return undefined;
+  const assets = loaded.assets;
+  const settings = runtimeSettings(assets, env);
+  if (settings.error !== null || settings.engine === "python") return undefined;
+  const route: RouteContext = {
+    assets,
+    env,
+    nativeAvailable: options.native,
+    nodeAvailable: options.node,
+  };
+  const ctx = { route, cwd: options.cwd ?? process.cwd() };
+  const result = (await options.load())(command, argv.slice(1), ctx);
+  if (result.status === "defer") return undefined;
+  if (result.stdout !== "") write(options.stdout, process.stdout, result.stdout);
+  if (result.stderr !== "") write(options.stderr, process.stderr, result.stderr);
+  return result.exitCode;
+}

@@ -62,7 +62,7 @@ async function nodeMain(): Promise<number | undefined> {
     console.log(await planCatalogStream());
     return 0;
   }
-  return main();
+  return main(async (argv) => (await import("./slice-router/wire-node.ts")).runNodePorted(argv));
 }
 
 process.exitCode = await nodeMain();

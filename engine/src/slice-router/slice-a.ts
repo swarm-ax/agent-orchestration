@@ -22,7 +22,7 @@ import {
   GIT_TIMEOUT_CODE,
   assetsPath,
   runGit,
-  spawnExec,
+  spawnTextExec,
   type Exec,
 } from "../core/entry.ts";
 import { routeCommand, type RouteContext } from "./router.ts";
@@ -78,7 +78,7 @@ const defer = (reason: string): SliceAResult => ({ status: "defer", reason });
 /** `git rev-parse --show-toplevel`, or `cwd` outside a checkout (`_default_repo_dir`); undefined if git cannot run. */
 function checkoutRoot(ctx: SliceAContext): string | undefined {
   const cwd = resolve(ctx.cwd);
-  const git = runGit(ctx.exec ?? spawnExec, ["rev-parse", "--show-toplevel"], {
+  const git = runGit(ctx.exec ?? spawnTextExec, ["rev-parse", "--show-toplevel"], {
     cwd,
     env: ctx.route.env,
   });

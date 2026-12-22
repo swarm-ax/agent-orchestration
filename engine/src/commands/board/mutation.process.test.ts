@@ -469,16 +469,6 @@ cases.push(
     ...state('{"threads": [], "n": 1.5}'),
     defers: true,
   }),
-  tick("snapshot with an empty plans folder", ["--snapshot", "s.json", "--plans-dir", "p"], {
-    ...state(threadsOnly),
-    dirs: ["p"],
-    defers: true,
-  }),
-  tick("T3 listing with an empty plans folder", ["--from", "t3", "l.json", "--plans-dir", "p"], {
-    ...files(one),
-    dirs: ["p"],
-    defers: true,
-  }),
   tick("snapshot with a plans file", ["--snapshot", "s.json", "--plans-dir", "p"], {
     files: { "s.json": threadsOnly, p: "x" },
     defers: true,

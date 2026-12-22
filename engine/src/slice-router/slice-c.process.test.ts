@@ -328,7 +328,7 @@ const specs: Spec[] = [
   dfr("handback of a report", "report present", [["handback", "--ref", "x", "--report", "r.md"]], {
     work: { "r.md": "text\n" },
   }),
-  // Board: snapshot --from t3 is the one writer; board and tick without a plans folder are refusals.
+  // Board: snapshot --from t3 and a batch tick over a plans folder write; board is a read.
   ro("snapshot --from t3 prints", [["snapshot", "--from", "t3", "l.json"]], { work: L }),
   mut("snapshot --from t3 --out", [["snapshot", "--from", "t3", "l.json", "--out", "s.json"]], {
     work: L,
@@ -337,13 +337,30 @@ const specs: Spec[] = [
   ro("board without a plans folder", [["board"]]),
   ro("tick of a missing snapshot", [["tick", "none.json"]]),
   ro("tick of a listing without a plans folder", [["tick", "--from", "t3", "l.json"]], { work: L }),
-  dfr("board with a plans folder", "plans or ledger present", [["board"]], {
-    home: { "plans/p.md": plan() },
+  ro("board with a plans folder holding no plan", [["board"]], {
+    home: { "plans/notes.txt": "x\n" },
   }),
-  dfr("tick with a plans folder", "plans or ledger present", [["tick", "--from", "t3", "l.json"]], {
-    work: L,
-    home: { "plans/p.md": plan() },
-  }),
+  dfr(
+    "board with a plan in the plans folder",
+    "plans folder holds plans, snapshots or conversation state",
+    [["board"]],
+    { home: { "plans/p.md": plan() } },
+  ),
+  mut(
+    "tick of a listing over a plans folder",
+    [["tick", "--from", "t3", "l.json", ...words("--now 2026-03-04T05:06:07Z")]],
+    {
+      work: L,
+      home: { "plans/p.md": plan() },
+      wrote: '"observed_at": "2026-03-04T05:06:07+00:00"',
+    },
+  ),
+  dfr(
+    "tick --mine over a plan",
+    "child health and legacy owners need Python",
+    [["tick", "--from", "t3", "l.json", ...words("--now 2026-03-04T05:06:07Z --mine owner-1")]],
+    { work: L, home: { "plans/p.md": plan() } },
+  ),
   ro("board --all without --models", [["board", "--all"]]),
   ro("board --nudge with --publish", [["board", "--publish", "b.md", "--nudge"]]),
   dfr("board --publish", "board publish writes a file", [["board", "--publish", "b.md"]]),

@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, opendirSync, readdirSync, type Dir } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
@@ -34,12 +34,14 @@ const plain = (path: string): string => {
 /**
  * The oracle reads assets.yaml, the repo policy, the plans directory, the ledger and the worktree
  * summary before it validates anything. Only a host where none of them exists has one fixed
- * outcome, so anything else (present, dangling, unreadable) defers.
+ * outcome, so anything else (present, dangling, unreadable) defers. The plans folder the caller
+ * will list itself (`plans`) may exist: `plansEntries` decides what is inside it.
  */
-export function requireQuietHost(env: BoardEnv): void {
+export function requireQuietHost(env: BoardEnv, plans?: string): void {
   const assets = resolve(env.cwd, plain(env.assetsPath));
   const dir = dirname(assets);
-  for (const path of [assets, join(dir, "plans"), join(dir, "ledger.jsonl")])
+  const folder = join(dir, "plans");
+  for (const path of [assets, ...(folder === plans ? [] : [folder]), join(dir, "ledger.jsonl")])
     if (!absent(path)) deferNow("assets, plans or ledger present or unreadable");
   try {
     if (readdirSync(dir).some((name) => name.startsWith(".worktrees-")))
@@ -56,6 +58,34 @@ export function requireQuietHost(env: BoardEnv): void {
 export function plansDir(env: BoardEnv, flag: string | undefined): string {
   const assets = resolve(env.cwd, plain(env.assetsPath));
   return resolve(env.cwd, flag === undefined ? join(dirname(assets), "plans") : plain(flag));
+}
+
+/** `_board_paths`: a plan is `<slug>.md` (not `.log.md`); a lone `.threads.json` is a legacy snapshot. */
+export const planFile = (name: string): boolean =>
+  name.endsWith(".md") && !name.endsWith(".log.md");
+export const legacySnapshot = (name: string): boolean => name.endsWith(".threads.json");
+
+/**
+ * The names in an existing plans folder, as `os.listdir` sees them; undefined when it is cleanly
+ * absent. A link that leads nowhere, a file, a folder that cannot be read: the open decides.
+ */
+export function plansEntries(path: string): string[] | undefined {
+  let dir: Dir;
+  try {
+    dir = opendirSync(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && absent(path)) return undefined;
+    return deferNow("plans folder is not a readable directory");
+  }
+  try {
+    const names: string[] = [];
+    for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) names.push(entry.name);
+    return names;
+  } catch {
+    return deferNow("plans folder cannot be listed");
+  } finally {
+    dir.closeSync();
+  }
 }
 
 function trimSlashes(text: string): string {
