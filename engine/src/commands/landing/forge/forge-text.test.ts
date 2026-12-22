@@ -17,6 +17,7 @@ import {
   PyOSError,
   PyUnicodeError,
   PyValueError,
+  redactSecretValues,
   regexSafe,
   singleLine,
   TimeoutExpired,
@@ -65,6 +66,28 @@ void test("_forge_message drops escapes, blanks unprintables, collapses spaces, 
   assert.equal(forgeMessage("token  hunter2\n", redact), "token <redacted>");
   assert.equal(forgeMessage(`${"x".repeat(395)} hunter2`, redact).length, 400);
   assert.throws(() => forgeMessage("caf\u00e9"), Defer);
+});
+
+void test("_forge_message stops early only where no secret runs across the space", () => {
+  const x = (count: number) => "x".repeat(count);
+  const lead = `token=${"A".repeat(20)}`;
+  // Python's texts, where stopping before the space would show 400 different characters.
+  const rows: [string, string][] = [
+    [`${x(393)} token" =abc def`, `${x(393)} token=`],
+    [`${x(393)} token: abc def`, `${x(393)} token=`],
+    [`${x(392)} token"= abc def`, `${x(392)} token=<`],
+    [`${lead} ${x(365)} token="ab\\ cd" tail`, `token=<redacted> ${x(365)} token=<redacted> tail`],
+    [
+      `${lead} ${x(361)} ://u:token="abc def"@h/ tail`,
+      `token=<redacted> ${x(361)} ://u:<redacted>@h/ tail`,
+    ],
+  ];
+  for (const [message, shown] of rows)
+    assert.equal(forgeMessage(message, redactSecretValues), shown.slice(0, 400), message);
+  // Text past the 400 characters is never read, so its characters cannot defer.
+  const long = `${"w ".repeat(300)}caf\u00e9`;
+  assert.equal(forgeMessage(long), "w ".repeat(200));
+  assert.equal(forgeMessage(long, redactSecretValues), "w ".repeat(200));
 });
 
 void test("_command_error names the failure the way Python prints it", () => {
