@@ -26,9 +26,10 @@ function editJson(text: string, name: string, entry: Record<string, string>): Ed
   const existing = servers[name];
   if (existing !== undefined && !(record(existing) && existing.type === "http"))
     return { ok: false, reason: `\`mcpServers.${name}\` is not an HTTP entry; ${otherName}` };
-  if (JSON.stringify(existing) === JSON.stringify(entry))
+  const merged = { ...(record(existing) ? existing : {}), ...entry };
+  if (JSON.stringify(existing) === JSON.stringify(merged))
     return { ok: true, next: text, changed: false };
-  servers[name] = entry;
+  servers[name] = merged;
   doc.mcpServers = servers;
   const indent = text.includes('\n\t"') ? "\t" : 2;
   return { ok: true, next: JSON.stringify(doc, null, indent) + "\n", changed: true };
@@ -77,7 +78,7 @@ function findBlock(lines: readonly string[], own: string): Block {
       continue;
     }
     if (inlineConflict(table, line, own)) return `inline \`${own}\` definition; edit it by hand`;
-    if (table === own && line.startsWith("command"))
+    if (table === own && unquote(line.slice(0, Math.max(line.indexOf("="), 0))) === "command")
       return `\`[${own}]\` is a stdio entry; ${otherName}`;
   }
   while (start !== -1 && end > start + 1 && (lines[end - 1] ?? "").trim() === "") end -= 1;
@@ -100,8 +101,16 @@ function editToml(text: string, name: string, url: string, envVar: string): Edit
     return { ok: true, next: text + gap + block.join("\n") + "\n", changed: true };
   }
   const current = lines.slice(found.start, found.end);
-  if (current.join("\n") === block.join("\n")) return { ok: true, next: text, changed: false };
-  lines.splice(found.start, found.end - found.start, ...block);
+  const ours = new Map<string, string>([
+    ["url", block[2] ?? ""],
+    ["bearer_token_env_var", block[3] ?? ""],
+  ]);
+  const kept = current.slice(1).filter((line) => !line.includes(MARKER));
+  const keyOf = (line: string): string => unquote(line.slice(0, Math.max(line.indexOf("="), 0)));
+  const rest = kept.filter((line) => !ours.has(keyOf(line)));
+  const merged = [block[0] ?? "", block[1] ?? "", ...ours.values(), ...rest];
+  if (current.join("\n") === merged.join("\n")) return { ok: true, next: text, changed: false };
+  lines.splice(found.start, found.end - found.start, ...merged);
   return { ok: true, next: lines.join("\n"), changed: true };
 }
 

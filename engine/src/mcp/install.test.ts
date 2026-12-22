@@ -219,3 +219,66 @@ await test("the token helper prints the bearer only from a private runtime file"
   assert.equal(open.code, 1);
   assert.ok(open.err.includes("unsafe runtime file"));
 });
+
+await test("an update keeps the user's own options and never prints a literal bearer", (t) => {
+  const box = sandbox(t);
+  mkdirSync(join(box.home, ".codex"));
+  writeFileSync(
+    box.codex,
+    '[mcp_servers.agent-orchestration]\nurl = "http://127.0.0.1:1/mcp"\nenabled = false\ntool_timeout_sec = 30\n',
+  );
+  assert.equal(box.run("codex").status, "changed");
+  const toml = readFileSync(box.codex, "utf8");
+  assert.ok(toml.includes("enabled = false") && toml.includes("tool_timeout_sec = 30"), toml);
+  assert.ok(toml.includes(`url = "${url}"`) && toml.includes("bearer_token_env_var"), toml);
+  assert.equal(box.run("codex").status, "unchanged");
+  const secret = "s3cret-bearer-value";
+  writeFileSync(
+    box.claude,
+    JSON.stringify({
+      mcpServers: {
+        "agent-orchestration": {
+          type: "http",
+          url: "http://127.0.0.1:1/mcp",
+          headers: { Authorization: `Bearer ${secret}` },
+        },
+      },
+    }),
+  );
+  const result = box.run("claude", { dryRun: true });
+  assert.equal(result.status, "changed");
+  assert.equal(result.diff.includes(secret), false, result.diff);
+  assert.equal(box.run("claude").status, "changed");
+  assert.ok(readFileSync(box.claude, "utf8").includes(secret));
+});
+
+await test("a quoted command key is a stdio entry and port 80 is a valid loopback URL", (t) => {
+  const box = sandbox(t);
+  mkdirSync(join(box.home, ".codex"));
+  const stdio = '[mcp_servers.agent-orchestration]\n"command" = "orch"\nargs = ["mcp"]\n';
+  writeFileSync(box.codex, stdio);
+  assert.equal(box.run("codex").status, "refused");
+  assert.equal(readFileSync(box.codex, "utf8"), stdio);
+  assert.equal(box.run("claude", { url: "http://localhost:80/mcp" }).status, "changed");
+});
+
+await test("a dry run without a daemon does not create the runtime directory", (t) => {
+  const box = sandbox(t);
+  const xdg = join(box.dir, "xdg");
+  mkdirSync(xdg, { mode: 0o700 });
+  const saved = process.env.XDG_RUNTIME_DIR;
+  process.env.XDG_RUNTIME_DIR = xdg;
+  t.after(() => {
+    if (saved === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = saved;
+  });
+  const result = installMcp({
+    harness: "claude",
+    env: { HOME: box.home },
+    probe: clean,
+    engineDir: "/opt/ao/engine",
+    dryRun: true,
+  });
+  assert.equal(result.status, "refused");
+  assert.equal(existsSync(join(xdg, "ao")), false);
+});
