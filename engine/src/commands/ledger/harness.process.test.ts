@@ -17,6 +17,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
 
 export const rx = (source: TemplateStringsArray): RegExp => pythonRegex(source.raw.join(""));
@@ -44,7 +45,7 @@ export type Run = string[];
 export type Case = {
   name: string;
   runs: Run[];
-  /** Files below the assets directory (`ledger.jsonl`, `ledger.jsonl.lock`, ...). */
+  /** Files below the assets directory (`ledger.jsonl`, `ledger.jsonl.write.lock.sqlite`, ...). */
   home?: Record<string, string>;
   /** Files below the working directory. */
   work?: Record<string, string>;
@@ -136,7 +137,7 @@ export const checkout = (box: Box): void => {
 const lay = (dir: string, files: Record<string, string>): void => {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), content);
+    putFile(join(dir, name), content);
   }
 };
 export const fifo = (path: string): void => void execFileSync("mkfifo", [path]);
@@ -194,7 +195,7 @@ export function tree(dir: string): Record<string, string> {
     else if (info.isFile() && name.endsWith(".git/index")) found[name] = `file ${mode} (stat data)`;
     else if (info.isFile())
       found[name] =
-        `file ${mode} ${info.mode & 0o444 ? readFileSync(path).toString("latin1") : "(unreadable)"}`;
+        `file ${mode} ${info.mode & 0o444 ? comparable(path, readFileSync(path).toString("latin1")) : "(unreadable)"}`;
     else found[name] = `special ${mode}`;
   };
   visit(dir, ".");

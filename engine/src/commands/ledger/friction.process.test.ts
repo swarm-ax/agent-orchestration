@@ -63,7 +63,9 @@ const cases: Case[] = [
   c("friction in a ledger that lacks its final newline", [rub()], {
     home: { "ledger.jsonl": '{"half":' },
   }),
-  c("friction next to an existing lock file", [rub()], { home: { "ledger.jsonl.lock": "" } }),
+  c("friction next to an existing lock file", [rub()], {
+    home: { "ledger.jsonl.write.lock.sqlite": "" },
+  }),
   c("friction by a repo that is not the checkout's", [rub({ repo: "other.repo-1" })], {
     setup: checkout,
   }),
@@ -169,11 +171,11 @@ const cases: Case[] = [
     }),
     d(`${name}: a lock file that is a link`, [run], {
       ...more,
-      setup: (box) => symlinkSync("gone", join(box.home, "ledger.jsonl.lock")),
+      setup: (box) => symlinkSync("gone", join(box.home, "ledger.jsonl.write.lock.sqlite")),
     }),
     d(`${name}: a lock file that is a FIFO`, [run], {
       ...more,
-      setup: (box) => fifo(join(box.home, "ledger.jsonl.lock")),
+      setup: (box) => fifo(join(box.home, "ledger.jsonl.write.lock.sqlite")),
     }),
     d(`${name}: a read-only assets directory`, [run], {
       ...more,

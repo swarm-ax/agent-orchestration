@@ -180,12 +180,13 @@ def _fixture_checkout_template(path_env, git_env, hook_change, seed_policy):
 
 
 def _snapshot_checkout(checkout):
-    """Zip a checkout without the policy seed or transient `*.lock` files that Git may remove mid-listing."""
+    """Zip a checkout without the policy seed or lock files: Git may remove one mid-listing, and a
+    restored lock database would lose its private mode."""
     archive = BytesIO()
     with ZipFile(archive, "w") as template:
         for path in sorted(checkout.rglob("*")):
             relative = path.relative_to(checkout)
-            if relative != FIXTURE_POLICY and path.suffix != ".lock":
+            if relative != FIXTURE_POLICY and not path.name.endswith((".lock", ".lock.sqlite")):
                 template.write(path, relative)
     return archive.getvalue()
 

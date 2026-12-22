@@ -403,7 +403,7 @@ sys.setprofile(rotate)""")
             close, self.home / "plans/work.tick.json")
         self.assertEqual((first.returncode, first.stdout), (0, "action: none\n"))
 
-    @unittest.skipUnless(os.name == "posix", "flock")
+    @unittest.skipUnless(os.name == "posix", "POSIX locks")
     def test_replay_keeps_lock_through_order_receipt_and_folder(self):
         self.assets("preferences:\n  ledger:\n    layout: split\n")
         request = self.log("a", "KA")
@@ -411,14 +411,16 @@ sys.setprofile(rotate)""")
         receipt = next((self.home / ".idempotency").glob("*.json"))
         order = Path(str(self.ledger) + ".order")
         self.synced()
-        tracer = TRACER.replace("    real(fd)", f"""    import fcntl
-    with open({str(self.ledger) + '.lock'!r}, 'rb') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            pass
-        else:
-            raise AssertionError('sync outside lock')
+        tracer = TRACER.replace("    real(fd)", f"""    import sqlite3
+    lock = sqlite3.connect('file:' + {str(self.ledger) + '.write.lock.sqlite'!r} + '?mode=rw', uri=True, timeout=0)
+    try:
+        lock.execute('BEGIN IMMEDIATE')
+    except sqlite3.OperationalError:
+        pass
+    else:
+        raise AssertionError('sync outside lock')
+    finally:
+        lock.close()
     real(fd)""")
         (self.home / "tracer.py").write_text(tracer)
         self.assertEqual(self.serve(request)[0], first)

@@ -2,18 +2,14 @@ import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { hostId } from "../ledger/store.ts";
+import { hostId, LEDGER_LOCK, withLedgerLock } from "../ledger/store.ts";
 import { deferNow } from "../selection/types.ts";
 import type { Env } from "./turn-files.ts";
-import { findPython, runPython, type Python } from "./turn-python.ts";
 
-const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY } =
-  fs.constants;
-// Python takes `fcntl.flock` on `<ledger>.lock` (orch_ledger._file_lock); the helper locks the open
-// file description it inherits as stdin, so the lock outlives the helper and ends with our fd.
-const FLOCK = "import fcntl; fcntl.flock(0, fcntl.LOCK_EX)";
+const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 const MAX_BYTES = 1 << 20;
 const MAX_LINES = 5000;
+const PARTIAL = "the ledger ends in a partial row";
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 const SKILL = new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
@@ -121,12 +117,13 @@ function isRecorded(line: string, key: string): boolean {
 
 /**
  * What Python's `append_usage` looks at before it decides: is this `run_key` already a usage row?
- * Only a plain, small, newline-terminated UTF-8 ledger is read the way Python reads it.
+ * Only a plain, small, newline-terminated UTF-8 ledger is read the way Python reads it; `undefined`
+ * is a ledger that ends in a partial row.
  */
-function scan(path: string, key: string): { found: boolean; fresh: boolean } {
+function scan(path: string, key: string): { found: boolean; fresh: boolean } | undefined {
   const bytes = readPlain(path);
   if (bytes === undefined || bytes.length === 0) return { found: false, fresh: true };
-  if (bytes[bytes.length - 1] !== 0x0a) return deferNow("the ledger ends in a partial row");
+  if (bytes[bytes.length - 1] !== 0x0a) return undefined;
   let text = "";
   try {
     text = utf8.decode(bytes);
@@ -139,7 +136,7 @@ function scan(path: string, key: string): { found: boolean; fresh: boolean } {
 }
 
 /** The ledger path Python's store uses (`realpath`), when the directory holds no other layout. */
-function resolveLedger(ledger: string): string {
+function resolveLedger(ledger: string): { real: string; locked: boolean } {
   const name = basename(ledger);
   if (name === "" || name === "." || name === "..") return deferNow("ledger name needs Python");
   let folder = "";
@@ -150,32 +147,15 @@ function resolveLedger(ledger: string): string {
   } catch {
     return deferNow("the ledger directory is missing or unreadable");
   }
-  if (names.some((entry) => entry.startsWith(`${name}.`) && entry !== `${name}.lock`))
+  // Python also takes the usage stream's lock on a single ledger, when its optimistic attempts run
+  // out, so that lock says nothing about the layout. `.lock` is the lock file of earlier releases;
+  // a journal exists while a first writer makes the lock.
+  const own = [name, `${name}.usage.jsonl`].flatMap((stream) =>
+    [".lock", LEDGER_LOCK, `${LEDGER_LOCK}-journal`].map((suffix) => stream + suffix),
+  );
+  if (names.some((entry) => entry.startsWith(`${name}.`) && !own.includes(entry)))
     return deferNow("split, ordered or rotated ledger");
-  return join(folder, name);
-}
-
-/** `_file_lock`: take the lock, and start over when the lock file was replaced while we waited. */
-function lockFile(path: string, python: Python): number {
-  for (;;) {
-    const fd = openPlain(path, O_RDWR | O_APPEND | O_CREAT, 0o666) ?? deferNow("lock vanished");
-    let kept = false;
-    try {
-      if (!runPython(python, FLOCK, fd)) deferNow("flock failed");
-      const current = openPlain(path, O_RDONLY);
-      if (current !== undefined) {
-        try {
-          const [mine, theirs] = [fs.fstatSync(fd), fs.fstatSync(current)];
-          kept = mine.dev === theirs.dev && mine.ino === theirs.ino;
-        } finally {
-          closeQuietly(current);
-        }
-      }
-      if (kept) return fd;
-    } finally {
-      if (!kept) closeQuietly(fd);
-    }
-  }
+  return { real: join(folder, name), locked: names.includes(name + LEDGER_LOCK) };
 }
 
 function writeAll(fd: number, text: string): void {
@@ -211,8 +191,8 @@ function appendRow(path: string, line: string, fresh: boolean): void {
 
 /**
  * Appends one usage row unless its `run_key` is already recorded; `true` when it was written.
- * Everything that may defer happens before the lock file exists: the layout, the host identity and
- * the absolute `python3` that holds the lock. The ledger is then read again under the lock.
+ * The layout, the host identity and the ledger are checked before the lock file exists. The ledger
+ * is then read again under the lock.
  */
 export function appendUsage(
   ledger: string,
@@ -220,22 +200,18 @@ export function appendUsage(
   key: string,
   makeLine: (host: string) => string,
 ): boolean {
-  const real = resolveLedger(ledger);
+  const { real } = resolveLedger(ledger);
   const host = hostId(env);
-  const python = findPython(env);
-  if (python === undefined || !runPython(python, "import fcntl", "ignore"))
-    deferNow("python3 with flock is not available");
   const line = makeLine(host);
-  scan(real, key);
+  // A writer makes the lock before it appends, so a partial row beside a lock may be one in progress.
+  if (scan(real, key) === undefined && !resolveLedger(ledger).locked) deferNow(PARTIAL);
   const writable = openPlain(real, O_WRONLY | O_APPEND);
   if (writable !== undefined) closeQuietly(writable);
-  const lock = lockFile(`${real}.lock`, python);
-  try {
-    const seen = scan(real, key);
+  return withLedgerLock(real, () => {
+    resolveLedger(real); // the layout may have changed while this writer waited
+    const seen = scan(real, key) ?? deferNow(PARTIAL);
     if (seen.found) return false;
     appendRow(real, line, seen.fresh);
     return true;
-  } finally {
-    closeQuietly(lock);
-  }
+  });
 }

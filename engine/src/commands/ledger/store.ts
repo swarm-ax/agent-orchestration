@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   accessSync,
   closeSync,
@@ -9,13 +8,14 @@ import {
   openSync,
   readSync,
   realpathSync,
-  statSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
+import type { LockDbHandle } from "../../index-store/locks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readBounded, textOf } from "../ops/files.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
@@ -33,12 +33,9 @@ const OPEN =
   constants.O_NONBLOCK;
 
 type Env = Readonly<Record<string, string | undefined>>;
-type Locker = readonly [file: string, args: readonly string[]];
-/** Python writers take `flock(2)`; either helper locks the descriptor it inherits as stdin. */
-const LOCKERS: readonly Locker[] = [
-  ["flock", ["-x", "0"]],
-  ["python3", ["-I", "-S", "-c", "import fcntl; fcntl.flock(0, fcntl.LOCK_EX)"]],
-];
+/** The permanent lock database Python's writers hold beside the ledger they append to. The index
+ *  store takes `<ledger>.lock.sqlite` while a Python writer holds this one, so the names differ. */
+export const LEDGER_LOCK = ".write.lock.sqlite";
 
 /** A failure after the first byte was attempted: the row may exist, so it is never a `defer`. */
 export class AppendFailed extends Error {}
@@ -81,25 +78,10 @@ export function ledgerPath(ledger: string): string {
   if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
     deferNow("ledger needs rotation");
   if (found) allow(real, WRITABLE);
-  const locked = exists(real + ".lock");
-  if (locked) allow(real + ".lock", WRITABLE);
+  const locked = exists(real + LEDGER_LOCK);
+  if (locked) allow(real + LEDGER_LOCK, WRITABLE);
   if (!found || !locked) allow(folder, constants.R_OK | constants.W_OK | constants.X_OK);
   return real;
-}
-
-/** The first lock helper that is executable on the caller's PATH, found without touching disk. */
-function findLocker(path: string | undefined): Locker {
-  for (const locker of LOCKERS)
-    for (const dir of (path ?? "").split(":")) {
-      const file = join(dir, locker[0]);
-      try {
-        accessSync(file, constants.X_OK);
-        if (isAbsolute(file) && statSync(file).isFile()) return [file, locker[1]];
-      } catch {
-        // not here: try the next directory
-      }
-    }
-  return deferNow("no flock or python3 on PATH");
 }
 
 /** Opens `path` once and keeps it only if that very descriptor is a regular file. */
@@ -115,21 +97,24 @@ function openPlain(path: string): number {
   return deferNow("ledger path is not a plain file");
 }
 
-/** `_file_lock`: lock, then retry when the lock file was replaced while this writer waited. */
-function lockFile(path: string, locker: Locker, env: Env): number {
-  for (;;) {
-    const fd = openPlain(path);
-    let held = false;
+/**
+ * Runs `work` under the writers' lock of `real`. A lock that is unusable or busy defers before any
+ * write, and a release that fails is ignored: the row may be on disk, so it cannot end in a retry.
+ */
+export function withLedgerLock<T>(real: string, work: () => T): T {
+  let held: LockDbHandle;
+  try {
+    held = holdLockDb(real + LEDGER_LOCK);
+  } catch {
+    return deferNow("ledger lock is unusable or busy");
+  }
+  try {
+    return work();
+  } finally {
     try {
-      const [file, args] = locker;
-      const run = spawnSync(file, args, { stdio: [fd, "ignore", "ignore"], env });
-      if (run.error !== undefined || run.status !== 0) deferNow("lock helper failed");
-      const current = lstatSync(path, { throwIfNoEntry: false });
-      const opened = fstatSync(fd);
-      held = current?.ino === opened.ino && current.dev === opened.dev;
-      if (held) return fd;
-    } finally {
-      if (!held) closeSync(fd);
+      held.release();
+    } catch {
+      // closing the connection dropped the lock
     }
   }
 }
@@ -191,19 +176,17 @@ const release = (fd: number): void => {
  * the journal commit while each still returns only once its own row is on stable storage. Before
  * the first byte every failure defers; after it, `AppendFailed` is thrown instead.
  */
-export function appendLine(real: string, line: string, env: Env, durable: boolean): void {
-  const locker = findLocker(env.PATH);
-  const lock = lockFile(real + ".lock", locker, env);
-  let fd = -1;
-  try {
-    fd = openLedger(real, durable);
-    writeRow(fd, line);
-  } catch (error) {
-    if (fd >= 0) release(fd);
-    throw error;
-  } finally {
-    release(lock);
-  }
+export function appendLine(real: string, line: string, durable: boolean): void {
+  const fd = withLedgerLock(real, () => {
+    const opened = openLedger(real, durable);
+    try {
+      writeRow(opened, line);
+      return opened;
+    } catch (error) {
+      release(opened);
+      throw error;
+    }
+  });
   try {
     if (durable) fsyncSync(fd);
   } catch (error) {

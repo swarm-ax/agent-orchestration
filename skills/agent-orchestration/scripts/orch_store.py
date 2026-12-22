@@ -357,7 +357,7 @@ class JsonlStore(StorageBackend):
 
     @contextmanager
     def both_locks(self):
-        with self.ledger._file_lock(self.path + ".lock"), self.ledger._file_lock(self.usage + ".lock"):
+        with self.ledger._sqlite_lock(self.path + ".write.lock.sqlite"), self.ledger._sqlite_lock(self.usage + ".write.lock.sqlite"):
             try:
                 self._locked_scan = self._fallback
                 yield
@@ -431,7 +431,7 @@ class JsonlStore(StorageBackend):
                 revision = self.revision(paths) if scan and not snapshot else None
                 rows, result = prepare()
                 keyed = explicit_identity() if callable(explicit_identity) else explicit_identity
-                locks = self.both_locks() if keyed else self.ledger._file_lock(target + ".lock")
+                locks = self.both_locks() if keyed else self.ledger._sqlite_lock(target + ".write.lock.sqlite")
                 with locks:
                     mode = self._mode()
                     if (mode or b"M") != desired:

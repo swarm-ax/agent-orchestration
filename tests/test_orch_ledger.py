@@ -539,15 +539,13 @@ class TestRetroLoop(unittest.TestCase):
         self.assertNotIn("before claim", out)
         self.assertTrue(self.last(out).startswith("action: run retro for example (1 new friction row(s), 1 P0/P1)"), out)
 
-    def test_windows_lock_failure_reports_one_decision_and_keeps_the_ledger(self):
+    def test_lock_failure_reports_one_decision_and_keeps_the_ledger(self):
         args = orch.build_parser().parse_args(["log", "--event", "retro", "--repo", "example", "--phase", "start",
                                                "--ledger", self.ledger])
-        msvcrt = mock.Mock(LK_LOCK=1)
-        msvcrt.locking.side_effect = OSError("lock unavailable")
-        with mock.patch.object(orch.os, "name", "nt"), mock.patch.dict(sys.modules, {"msvcrt": msvcrt}):
-            rc, out = _run(orch.log_cmd, args)
+        os.mkdir(self.ledger + ".write.lock.sqlite")
+        rc, out = _run(orch.log_cmd, args)
         self.assertEqual(rc, 1, out)
-        self.assertIn("lock unavailable", out)
+        self.assertIn("unsafe lock database", out)
         self.assertTrue(self.last(out).startswith("error: 1 problem(s); action: "), out)
         self.assertFalse(os.path.exists(self.ledger))
 

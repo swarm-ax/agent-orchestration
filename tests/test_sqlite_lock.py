@@ -76,11 +76,72 @@ class SqliteLock(unittest.TestCase):
             os.rename(self.path, self.path + ".old")
             os.close(os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600))
             self.assertRaises(OSError, ledger._shared_lock_fd, self.path)
+            self.assertFalse(os.path.exists(self.path + "-journal"), "the check comes before the journal")
 
     def test_a_busy_lock_times_out_as_an_access_error(self):
         with ledger._sqlite_lock(self.path), patch.object(ledger, "_LOCK_DB_TIMEOUT_SECONDS", 0.02):
             with self.assertRaises(OSError), ledger._sqlite_lock(self.path):
                 self.fail("the lock was granted twice")
+
+    def test_a_nonblocking_attempt_reports_the_holder_and_refuses_an_unsafe_file(self):
+        with ledger._sqlite_lock(self.path, blocking=False) as first:
+            self.assertIs(first, True)
+            with patch.object(ledger, "_LOCK_DB_TIMEOUT_SECONDS", 0), ledger._sqlite_lock(self.path, blocking=False) as second:
+                self.assertIs(second, False)
+            self.assertEqual(self.other(), "busy")
+        self.assertEqual(self.other(), "free")
+        os.chmod(self.path, 0o644)
+        with self.assertRaises(OSError), ledger._sqlite_lock(self.path, blocking=False):
+            self.fail("an unsafe lock database was granted")
+
+    def test_an_unsafe_journal_is_neither_lent_nor_left_open(self):
+        with ledger._sqlite_lock(self.path):
+            held = []  # SQLite opens its own journal descriptor on the first attempt
+            for fault in (patch.object(ledger.stat, "S_ISREG", return_value=False),
+                          patch.object(ledger.os, "fstat", side_effect=PermissionError),
+                          patch.object(ledger.stat, "S_ISREG", return_value=False)):
+                with fault:
+                    self.assertRaises(PermissionError, ledger._shared_lock_fd, self.path)
+                held.append(len(os.listdir("/dev/fd")))
+            self.assertEqual(len(set(held)), 1)
+            self.assertIsNotNone(ledger._shared_lock_fd(self.path))
+        self.assertEqual(self.other(), "free")
+
+    def test_waiting_threads_queue_without_reopening_the_database(self):
+        opened = []
+        real_open = ledger._open_lock_db
+
+        def counting_open(connect, path):
+            opened.append(1)
+            return real_open(connect, path)
+
+        key = os.path.abspath(self.path)
+        entered = threading.Event()
+        done = []
+
+        def worker():
+            entered.wait()
+            with ledger._sqlite_lock(self.path):
+                done.append(1)
+
+        with patch.object(ledger, "_open_lock_db", side_effect=counting_open):
+            threads = [threading.Thread(target=worker) for _ in range(8)]
+            with ledger._sqlite_lock(self.path):
+                for thread in threads:
+                    thread.start()
+                entered.set()
+                for _ in range(5000):
+                    if ledger._local_locks[key][1] == 9:
+                        break
+                    threading.Event().wait(0.001)
+                self.assertEqual(ledger._local_locks[key][1], 9)
+                self.assertEqual(self.other(), "busy")
+                self.assertEqual(len(opened), 1)
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(len(done), 8)
+        self.assertEqual(len(opened), 9)
+        self.assertEqual(ledger._local_locks, {})
 
 
 if __name__ == "__main__":
