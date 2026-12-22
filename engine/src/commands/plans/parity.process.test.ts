@@ -1,0 +1,596 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
+
+// Differential parity for the mutating plan commands: every case lays the same files into two
+// sandboxes, runs the real orch.py in one and the TypeScript port in the other, and compares exit
+// code, stdout, stderr and the whole file tree (content and mode). A `defers` case must hand over
+// to Python, write nothing and leak no descriptor; the oracle is not run for it.
+const root = new URL("../../../../", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+
+type Command = "pause" | "resume" | "plan";
+type Case = {
+  name: string;
+  command: Command;
+  args: string[];
+  /** Files below the working directory. */
+  files?: Record<string, string | Buffer>;
+  /** Files below the assets directory (`HOME`). */
+  home?: Record<string, string>;
+  /** Symbolic links below the working directory: path -> target. */
+  links?: Record<string, string>;
+  /** Extra preparation of the working directory (FIFOs, modes, large files). */
+  setup?: (work: string) => void;
+  defers?: boolean;
+};
+
+const WORK = "<work>";
+const state = (extra: string[] = [], head = "## Current state"): string =>
+  [
+    "# Plan",
+    "",
+    head,
+    ...extra,
+    "",
+    "| ID | Item | State | Needs owner |",
+    "| --- | --- | --- | --- |",
+    "| a | First | pending | no |",
+    "",
+    "## History",
+    "",
+    "- started",
+    "",
+  ].join("\n");
+const mark = (records: string): string => `<!-- orch:paused ${records} -->`;
+const closed = "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->";
+const plain = state();
+const paused = state([mark('{"plan": "waiting"}')]);
+
+const pause = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: `pause ${name}`,
+  command: "pause",
+  args,
+  files: { "p.md": plain },
+  ...extra,
+});
+const resume = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: `resume ${name}`,
+  command: "resume",
+  args,
+  files: { "p.md": paused },
+  ...extra,
+});
+const reopen = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: `plan reopen ${name}`,
+  command: "plan",
+  args: ["reopen", ...args],
+  files: { "p.md": plain },
+  ...extra,
+});
+const P = ["--plan", "p.md"];
+const withReason = (...reason: string[]): string[] => [...P, ...reason];
+
+const cases: Case[] = [
+  pause("a plan", withReason("--reason", "because")),
+  pause("flags in any order with =", ["--reason=because", "--plan=p.md"]),
+  pause("a plan named without .md", ["--plan", "p", "--reason", "x"], { files: { p: plain } }),
+  pause("a plan in a directory", ["--plan", "d/p.md", "--reason", "x"], {
+    files: { "d/p.md": plain },
+  }),
+  pause("an absolute plan path", ["--plan", `${WORK}/p.md`, "--reason", "x"]),
+  pause("the same reason twice", withReason("--reason", "waiting"), { files: { "p.md": paused } }),
+  pause("a new reason", withReason("--reason", "later"), { files: { "p.md": paused } }),
+  pause("a padded reason", withReason("--reason", "  spaced out  ")),
+  pause("quotes, backslash and dashes", withReason("--reason", 'say "hi" \\ a--b---c')),
+  pause("a tab in the reason", withReason("--reason", "a\tb")),
+  pause("a control character in the reason", withReason("--reason", "a\x01b")),
+  pause("a DEL in the reason", withReason("--reason", "a\x7fb")),
+  pause("a blank reason", withReason("--reason", "   ")),
+  pause("an empty reason", withReason("--reason=")),
+  pause("beside an item pause", withReason("--reason", "all"), {
+    files: { "p.md": state([mark('{"item a": "one"}')]) },
+  }),
+  pause("beside a ref pause", withReason("--reason", "all"), {
+    files: { "p.md": state([mark('{"ref #4": "one", "item a": "two"}')]) },
+  }),
+  pause("with an escaped dash record", withReason("--reason", "r"), {
+    files: { "p.md": state([mark('{"item a": "x\\u002d\\u002dy \\u00e9 \\ud83d\\ude00"}')]) },
+  }),
+  pause("a CRLF plan", withReason("--reason", "r"), {
+    files: { "p.md": plain.replaceAll("\n", "\r\n") },
+  }),
+  pause("a CR plan", withReason("--reason", "r"), {
+    files: { "p.md": plain.replaceAll("\n", "\r") },
+  }),
+  pause("a CRLF plan with a record", withReason("--reason", "r"), {
+    files: { "p.md": paused.replaceAll("\n", "\r\n") },
+  }),
+  pause("a heading on the last line", withReason("--reason", "r"), {
+    files: { "p.md": "# Plan\n## Current state" },
+  }),
+  pause("a record on the last line", withReason("--reason", "r2"), {
+    files: { "p.md": `# Plan\n## Current state\n${mark('{"plan": "r"}')}` },
+  }),
+  pause("a record with trailing spaces", withReason("--reason", "r"), {
+    files: { "p.md": state([mark('{"plan": "old"}') + "  \t"]) },
+  }),
+  pause("a record inside a code fence", withReason("--reason", "r"), {
+    files: { "p.md": state(["```", mark('{"plan": "fenced"}'), "```"]) },
+  }),
+  pause("a record in another section", withReason("--reason", "r"), {
+    files: { "p.md": plain + mark('{"plan": "later"}') + "\n" },
+  }),
+  pause("a heading with a suffix", withReason("--reason", "r"), {
+    files: { "p.md": state([], "### Current State (rewrite in place):") },
+  }),
+  pause("a plan without Current state", withReason("--reason", "r"), {
+    files: { "p.md": "# Plan\n\ntext\n" },
+  }),
+  pause("an empty plan", withReason("--reason", "r"), { files: { "p.md": "" } }),
+  pause("a missing plan", ["--plan", "q", "--reason", "r"], { files: {} }),
+  pause("a missing plan path", ["--plan", "q.md", "--reason", "r"], { files: {} }),
+  pause("a read-only plan keeps its mode", withReason("--reason", "r"), {
+    setup: (work) => chmodSync(join(work, "p.md"), 0o640),
+  }),
+  pause("an existing lock file", withReason("--reason", "r"), { files: { "p.md.items.lock": "" } }),
+
+  resume("a plan", P),
+  resume("with = form", ["--plan=p.md"]),
+  resume("a plan that is not paused", P, { files: { "p.md": plain } }),
+  resume("leaving an item pause", P, {
+    files: { "p.md": state([mark('{"item a": "one", "plan": "all", "item b c": "two"}')]) },
+  }),
+  resume("with an escaped record", P, {
+    files: { "p.md": state([mark('{"plan": "a\\u002d\\u002db", "item x": "\\u00e9"}')]) },
+  }),
+  resume("the last record on the last line", P, {
+    files: { "p.md": `# Plan\n## Current state\n${mark('{"plan": "r"}')}` },
+  }),
+  resume("a CRLF plan", P, { files: { "p.md": paused.replaceAll("\n", "\r\n") } }),
+  resume("beside a thread snapshot", P, { files: { "p.threads.json": "{}", "p.md": paused } }),
+  resume("a plan with a Threads column", P, {
+    files: { "p.md": paused.replace("| Needs owner |", "| Needs owner | Threads |") },
+  }),
+  resume("a plan without Current state", P, { files: { "p.md": "# Plan\n" } }),
+  resume("a missing plan", ["--plan", "q"], { files: {} }),
+
+  reopen("a closed plan", ["p.md"], { files: { "p.md": state([closed, "- Closure note: done"]) } }),
+  reopen("a plan that is open", ["p.md"]),
+  reopen("two closure markers", ["p.md"], { files: { "p.md": state([closed, closed]) } }),
+  reopen("a CRLF plan", ["p.md"], { files: { "p.md": state([closed]).replaceAll("\n", "\r\n") } }),
+  reopen("a marker with trailing text", ["p.md"], { files: { "p.md": state([closed + " "]) } }),
+  reopen("a marker in a code fence", ["p.md"], {
+    files: { "p.md": state(["```", closed, "```"]) },
+  }),
+  reopen("a marker in another section", ["p.md"], { files: { "p.md": plain + closed + "\n" } }),
+  reopen("a plan without Current state", ["p.md"], { files: { "p.md": "# Plan\n" } }),
+  reopen("a missing plan", ["q"], { files: {} }),
+  reopen("a missing plan path", ["q.md"], { files: {} }),
+  reopen("with a note", ["p.md", "--note", "x"], { defers: true }),
+  {
+    ...reopen("close", ["p.md"]),
+    name: "plan close defers",
+    args: ["close", "p.md", "--note", "x"],
+    defers: true,
+  },
+];
+
+// Everything the oracle reads or does that the port does not decide hands over to Python.
+const unusable: Array<[string, Partial<Case>]> = [
+  ["assets file present", { home: { "assets.yaml": "providers: []\n" } }],
+  ["plans directory present", { home: { "plans/other.md": "x\n" } }],
+  ["ledger present", { home: { "ledger.jsonl": "" } }],
+  ["ledger segment present", { home: { "ledger.1.jsonl": "" } }],
+  [
+    "dangling assets.yaml",
+    { setup: (work) => symlinkSync("x", join(dirname(work), "home/assets.yaml")) },
+  ],
+];
+for (const [what, extra] of unusable) {
+  cases.push(
+    pause(what, withReason("--reason", "r"), { ...extra, defers: true }),
+    resume(what, P, { ...extra, defers: true }),
+    reopen(what, ["p.md"], { ...extra, defers: true }),
+  );
+}
+cases.push(
+  reopen("repository policy", ["p.md"], {
+    files: { "p.md": plain, "AGENTS.md": "# rules\n" },
+    defers: true,
+  }),
+  reopen("orchestration policy", ["p.md"], {
+    files: { "p.md": plain, ".agents/orchestration.md": "x\n" },
+    defers: true,
+  }),
+  pause("a thread snapshot", withReason("--reason", "r"), {
+    files: { "p.md": plain, "p.threads.json": "{}" },
+    defers: true,
+  }),
+  pause("a Threads column", withReason("--reason", "r"), {
+    files: { "p.md": plain.replace("| Needs owner |", "| Needs owner | Threads |") },
+    defers: true,
+  }),
+  pause("a non-ASCII plan", withReason("--reason", "r"), {
+    files: { "p.md": plain + "caf\u00e9\n" },
+    defers: true,
+  }),
+  pause("a non-UTF-8 plan", withReason("--reason", "r"), {
+    files: { "p.md": Buffer.from([...Buffer.from(plain), 0xff, 0x0a]) },
+    defers: true,
+  }),
+  pause("a non-ASCII reason", withReason("--reason", "caf\u00e9"), { defers: true }),
+  pause("a NUL in the reason", withReason("--reason", "a\0b"), { defers: true }),
+  pause("a NUL in the plan", ["--plan", "p\0.md", "--reason", "r"], { defers: true }),
+);
+for (const [what, record] of [
+  ["two records", `${mark('{"plan": "a"}')}\n${mark('{"plan": "b"}')}`],
+  ["bad JSON", mark("{nope")],
+  ["a list", mark("[]")],
+  ["a bad key", mark('{"other": "x"}')],
+  ["a non-string reason", mark('{"plan": 1}')],
+  ["a record without its end", "<!-- orch:paused {}"],
+] as const)
+  cases.push(
+    pause(`invalid record: ${what}`, withReason("--reason", "r"), {
+      files: { "p.md": state([record]) },
+      defers: true,
+    }),
+    resume(`invalid record: ${what}`, P, { files: { "p.md": state([record]) }, defers: true }),
+  );
+cases.push(
+  resume("another scope is paused", P, {
+    files: { "p.md": state([mark('{"item a": "x"}')]) },
+    defers: true,
+  }),
+  resume("leaving a ref pause", P, {
+    files: { "p.md": state([mark('{"plan": "x", "ref #4": "y"}')]) },
+    defers: true,
+  }),
+);
+for (const args of [
+  [...P, "--reason", "r", "--item", "a"],
+  [...P, "--reason", "r", "--ref", "#4"],
+  [...P, "--reason", "r", "--plans-dir", "d"],
+  [...P, "--reason", "r", "--assets", "x"],
+  [...P, "--reason", "r", "--now", "2026-01-01"],
+  [...P, "--reason", "r", "--full"],
+  [...P, "--reason", "r", "--available", "x"],
+  [...P, "--reason", "r", "--harness", "codex"],
+  ["--pla", "p.md", "--reason", "r"],
+  [...P, "--reason", "r", "extra"],
+  [...P, "--reason", "-r"],
+  [...P, "--reason", "r", "--reason", "s"],
+  [...P, "--plan", "q", "--reason", "r"],
+  [...P],
+  ["--reason", "r"],
+  [],
+  ["--plan"],
+  ["--help"],
+])
+  cases.push(pause(`flags ${JSON.stringify(args)}`, args, { defers: true }));
+for (const args of [
+  [...P, "--reason", "r"],
+  [...P, "--item", "a"],
+  [...P, "--ref", "#4"],
+  [...P, "--plans-dir", "d"],
+  ["--plan", "p.md", "--plan", "p.md"],
+  [],
+])
+  cases.push(resume(`flags ${JSON.stringify(args)}`, args, { defers: true }));
+for (const args of [
+  ["reopen"],
+  ["reopen", "p.md", "x"],
+  ["reopen", "-x"],
+  ["reopen", "p.md", "--outcome", "done"],
+  ["reopen", "~/p.md"],
+  ["close", "p.md", "--note", "done"],
+  [],
+])
+  cases.push({ ...reopen("args", []), name: `plan ${JSON.stringify(args)}`, args, defers: true });
+
+const special: Array<[string, Partial<Case>, string]> = [
+  [
+    "a symlink",
+    {
+      files: { "target.md": plain },
+      setup: (work) => symlinkSync("target.md", join(work, "p.md")),
+    },
+    "p.md",
+  ],
+  [
+    "a symlink to a missing file",
+    { files: {}, setup: (work) => symlinkSync("gone.md", join(work, "p.md")) },
+    "p.md",
+  ],
+  ["a directory", { files: {}, setup: (work) => mkdirSync(join(work, "p.md")) }, "p.md"],
+  ["a FIFO", { files: {}, setup: (work) => execFileSync("mkfifo", [join(work, "p.md")]) }, "p.md"],
+  ["a plan below a file (ENOTDIR)", {}, "p.md/x"],
+  [
+    "a lock that is a directory",
+    { setup: (work) => mkdirSync(join(work, "p.md.items.lock")) },
+    "p.md",
+  ],
+  [
+    "a lock that is a FIFO",
+    { setup: (work) => execFileSync("mkfifo", [join(work, "p.md.items.lock")]) },
+    "p.md",
+  ],
+  [
+    "a lock that is a symlink",
+    {
+      files: { "p.md": plain, "outside.txt": "keep\n" },
+      setup: (work) => symlinkSync("outside.txt", join(work, "p.md.items.lock")),
+    },
+    "p.md",
+  ],
+  [
+    "a lock that is a symlink to a missing file",
+    { setup: (work) => symlinkSync("gone.lock", join(work, "p.md.items.lock")) },
+    "p.md",
+  ],
+  [
+    "a plan that is a symlink to a FIFO",
+    {
+      files: {},
+      setup: (work) => {
+        execFileSync("mkfifo", [join(work, "queue")]);
+        symlinkSync("queue", join(work, "p.md"));
+      },
+    },
+    "p.md",
+  ],
+  ["an unreadable plan", { setup: (work) => chmodSync(join(work, "p.md"), 0o000) }, "p.md"],
+  [
+    "a file over the size bound",
+    {
+      files: { "p.md": "" },
+      setup: (work) => truncateSync(join(work, "p.md"), 4 * 1024 * 1024 + 1),
+    },
+    "p.md",
+  ],
+];
+for (const [what, extra, target] of special)
+  cases.push(
+    pause(what, ["--plan", target, "--reason", "r"], { ...extra, defers: true }),
+    resume(what, ["--plan", target], { ...extra, defers: true }),
+    reopen(what, [target], { ...extra, defers: true }),
+  );
+// Only a pause reads the thread snapshot: a link or a directory in its place defers without writing.
+const snapshots: Array<[string, Partial<Case>]> = [
+  [
+    "a dangling thread snapshot",
+    { setup: (work) => symlinkSync("gone", join(work, "p.threads.json")) },
+  ],
+  ["a thread snapshot directory", { setup: (work) => mkdirSync(join(work, "p.threads.json")) }],
+];
+for (const [what, extra] of snapshots)
+  cases.push(pause(what, withReason("--reason", "r"), { ...extra, defers: true }));
+// Keys named like Object.prototype members are plain keys, never members of the records.
+const protos =
+  '{"item __proto__": "a", "item constructor": "b", "ref toString": "c", "item hasOwnProperty": "d"}';
+cases.push(
+  pause("beside prototype-named records", withReason("--reason", "r"), {
+    files: { "p.md": state([mark(protos)]) },
+  }),
+  resume("leaving prototype-named items", P, {
+    files: { "p.md": state([mark(protos.replace("{", '{"plan": "x", '))]) },
+    defers: true,
+  }),
+  resume("leaving only prototype-named items", P, {
+    files: {
+      "p.md": state([mark('{"plan": "x", "item __proto__": "a", "item constructor": "b"}')]),
+    },
+  }),
+  pause("a __proto__ key defers", withReason("--reason", "r"), {
+    files: { "p.md": state([mark('{"__proto__": "a"}')]) },
+    defers: true,
+  }),
+  pause("an item named constructor", withReason("--reason", "r"), {
+    files: { "p.md": plain.replace("| a |", "| constructor |") },
+  }),
+);
+// The plan could be edited but the directory cannot take the staged copy: nothing may be written.
+const readOnly = (text: string): Partial<Case> => ({
+  files: { "p.md": text, "p.md.items.lock": "" },
+  setup: (work) => chmodSync(work, 0o555),
+  defers: true,
+});
+cases.push(
+  pause("a read-only directory", withReason("--reason", "r"), readOnly(plain)),
+  resume("a read-only directory", P, readOnly(paused)),
+  reopen("a read-only directory", ["p.md"], readOnly(state([closed]))),
+);
+// A link in the directory part resolves like Python's realpath: the plan is the real file.
+const linked: Partial<Case> = { setup: (work) => symlinkSync(".", join(work, "d")) };
+cases.push(
+  pause("a symlinked directory", ["--plan", "d/p.md", "--reason", "r"], linked),
+  resume("a symlinked directory", ["--plan", "d/p.md"], { ...linked, files: { "p.md": paused } }),
+  reopen("a symlinked directory", ["d/p.md"], { ...linked, files: { "p.md": state([closed]) } }),
+);
+cases.push(
+  pause("/dev/zero", ["--plan", "/dev/zero", "--reason", "r"], { files: {}, defers: true }),
+  resume("/dev/zero", ["--plan", "/dev/zero"], { files: {}, defers: true }),
+  reopen("/dev/zero", ["/dev/zero"], { files: {}, defers: true }),
+);
+
+type Tree = Record<string, string>;
+
+function content(path: string): string {
+  try {
+    return readFileSync(path).toString("latin1");
+  } catch {
+    return "<unreadable>";
+  }
+}
+
+/** Every entry below `dir`: kind, mode and content (or link target), so any stray write shows. */
+function tree(dir: string): Tree {
+  const taken: Tree = {};
+  for (const name of readdirSync(dir, { recursive: true }).map(String).sort()) {
+    const info = lstatSync(join(dir, name));
+    const mode = (info.mode & 0o7777).toString(8);
+    if (info.isSymbolicLink()) taken[name] = `link ${readlinkSync(join(dir, name))}`;
+    else if (info.isDirectory()) taken[name] = `dir ${mode}`;
+    else if (info.isFile()) taken[name] = `file ${mode} ${content(join(dir, name))}`;
+    else taken[name] = "special";
+  }
+  return taken;
+}
+
+function build(spec: Case): { dir: string; home: string; work: string } {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "plans-mut-")));
+  const home = join(dir, "home");
+  const work = join(dir, "work");
+  mkdirSync(home);
+  mkdirSync(work);
+  for (const [base, files] of [
+    [home, spec.home ?? {}],
+    [work, spec.files ?? {}],
+  ] as const)
+    for (const [name, body] of Object.entries(files)) {
+      mkdirSync(dirname(join(base, name)), { recursive: true });
+      writeFileSync(join(base, name), body);
+    }
+  for (const [path, target] of Object.entries(spec.links ?? {}))
+    symlinkSync(target, join(work, path));
+  spec.setup?.(work);
+  return { dir, home, work };
+}
+
+function release(dir: string): void {
+  for (const name of [...readdirSync(dir, { recursive: true }).map(String), ""]) {
+    try {
+      chmodSync(join(dir, name), 0o755);
+    } catch {
+      // Not every entry can change mode (links, special files); removal below decides.
+    }
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+const runners = { pause: runPlansPause, resume: runPlansResume, plan: runPlansReopen };
+const openFds = (): number => readdirSync("/proc/self/fd").length;
+
+for (const spec of cases) {
+  await test(spec.name, { timeout: 20000 }, () => {
+    const mine = build(spec);
+    const theirs = build(spec);
+    try {
+      const swap = (text: string, from: string): string => text.replaceAll(from, "<sandbox>");
+      const args = (box: { work: string }): string[] =>
+        spec.args.map((arg) => arg.replaceAll(WORK, box.work));
+      const env: PlansEnv = {
+        cwd: mine.work,
+        assetsPath: join(mine.home, "assets.yaml"),
+        home: mine.home,
+        repoRoot: mine.work,
+      };
+      const before = [tree(mine.home), tree(mine.work)];
+      const fds = openFds();
+      const actual = runners[spec.command](args(mine), env);
+      assert.equal(openFds(), fds, "must not leak a descriptor");
+      if (spec.defers === true) {
+        assert.equal(actual.status, "defer", JSON.stringify(actual));
+        assert.deepEqual([tree(mine.home), tree(mine.work)], before, "a deferral must not write");
+        return;
+      }
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...args(theirs)], {
+        cwd: theirs.work,
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: theirs.home,
+          AGENT_ORCHESTRATION_ASSETS: join(theirs.home, "assets.yaml"),
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+        },
+      });
+      assert.equal(swap(actual.stdout, mine.dir), swap(expected.stdout, theirs.dir));
+      assert.equal(swap(actual.stderr, mine.dir), swap(expected.stderr, theirs.dir));
+      assert.equal(actual.exitCode, expected.status);
+      assert.deepEqual(tree(mine.home), tree(theirs.home));
+      assert.deepEqual(tree(mine.work), tree(theirs.work));
+    } finally {
+      release(mine.dir);
+      release(theirs.dir);
+    }
+  });
+}
+
+// /dev/zero and a FIFO must never block the caller.
+await test("the port never blocks on a FIFO or /dev/zero", { timeout: 5000 }, () => {
+  const box = build({
+    name: "fifo",
+    command: "pause",
+    args: [],
+    files: {},
+    setup: (work) => execFileSync("mkfifo", [join(work, "p.md")]),
+  });
+  try {
+    const env: PlansEnv = {
+      cwd: box.work,
+      assetsPath: join(box.home, "assets.yaml"),
+      home: box.home,
+      repoRoot: box.work,
+    };
+    const started = Date.now();
+    for (const plan of ["p.md", "/dev/zero"])
+      assert.equal(runPlansPause(["--plan", plan, "--reason", "r"], env).status, "defer");
+    assert.ok(Date.now() - started < 1000);
+  } finally {
+    release(box.dir);
+  }
+});
+
+// Without python3 on PATH the flock helper cannot run: the port must defer before it creates the lock.
+await test("a missing python3 defers without creating the lock file", { timeout: 10000 }, () => {
+  const box = build({ name: "path", command: "pause", args: [], files: { "p.md": plain } });
+  const path = process.env.PATH;
+  try {
+    const env: PlansEnv = {
+      cwd: box.work,
+      assetsPath: join(box.home, "assets.yaml"),
+      home: box.home,
+      repoRoot: box.work,
+    };
+    const before = [tree(box.home), tree(box.work)];
+    const fds = openFds();
+    process.env.PATH = "/nonexistent";
+    const results = [
+      runPlansPause(["--plan", "p.md", "--reason", "r"], env),
+      runPlansResume(["--plan", "p.md"], env),
+      runPlansReopen(["reopen", "p.md"], env),
+    ];
+    process.env.PATH = path;
+    for (const result of results) assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.deepEqual([tree(box.home), tree(box.work)], before);
+    assert.equal(openFds(), fds);
+  } finally {
+    process.env.PATH = path;
+    release(box.dir);
+  }
+});
