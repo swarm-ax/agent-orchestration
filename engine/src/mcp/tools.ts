@@ -40,8 +40,11 @@ function properties(tool: ToolName): Record<string, unknown> {
     if (op.tool === tool) allowed(op, tool !== "orch_query").forEach((name) => names.add(name));
   }
   const inline = tool === "orch_query" ? Object.keys(localOps) : [];
-  for (const param of inline.flatMap((name) => localOps[name as keyof typeof localOps]))
-    names.add(param);
+  if (tool === "orch_query") {
+    for (const params of Object.values(localOps)) {
+      for (const param of params) names.add(param);
+    }
+  }
   const schema: Record<string, unknown> = {};
   for (const name of names) {
     if (name === "op")

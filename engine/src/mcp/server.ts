@@ -1,5 +1,6 @@
+import type process from "node:process";
 import { createInterface } from "node:readline";
-import type { Readable, Writable } from "node:stream";
+import type { Readable } from "node:stream";
 
 import { record } from "../contracts.ts";
 import { guideScheme, guideTopics, readGuide } from "./guides.ts";
@@ -164,8 +165,8 @@ export function createHandler(
 
 export async function serveStdio(
   handle: (line: string) => Promise<string | undefined>,
-  input: Readable,
-  output: Writable,
+  input: Readable | typeof process.stdin,
+  output: NodeJS.WritableStream,
 ): Promise<void> {
   const pending = new Set<Promise<void>>();
   const lines = createInterface({ input, crlfDelay: Infinity });
@@ -178,5 +179,5 @@ export async function serveStdio(
     void work.finally(() => pending.delete(work));
   });
   await new Promise<void>((resolve) => lines.once("close", resolve));
-  await Promise.allSettled(pending);
+  await Promise.allSettled(Array.from(pending));
 }
