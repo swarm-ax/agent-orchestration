@@ -1,0 +1,64 @@
+// `_exposed_review_models` and `_resolve_offer_model` (orch_dispatch_reviewer.py,
+// orch_assets_models.py), over the effective assets map. Python reads the provider through the
+// harness view, which only changes the answer for provider aliases and rejects duplicate pool IDs;
+// both leave the call to Python.
+import type { YamlMap } from "../core/yaml.ts";
+import type { Catalog, CatalogModel } from "./catalog.ts";
+import { resolver } from "./resolve.ts";
+import { Defer, casefold } from "./text.ts";
+
+function pools(assets: YamlMap): YamlMap[] {
+  const list = assets.get("providers");
+  const out: YamlMap[] = [];
+  if (!Array.isArray(list)) return out;
+  for (const item of list) if (item instanceof Map) out.push(item);
+  return out;
+}
+
+/** The pool rows the harness view reads, refused where it would alias or reject them. */
+function checkPools(rows: readonly YamlMap[]): void {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const id = row.get("id");
+    if (typeof id !== "string" || id === "") continue;
+    if (row.has("aliases"))
+      throw new Defer("reviewer selection: provider aliases need the harness view");
+    const key = casefold(id);
+    if (seen.has(key)) throw new Defer("reviewer selection: duplicate provider ID");
+    seen.add(key);
+  }
+}
+
+/** `_provider_config(assets, provider)`: the first pool whose ID matches case-insensitively. */
+function providerConfig(rows: readonly YamlMap[], provider: string): YamlMap | undefined {
+  for (const row of rows) {
+    const id = row.get("id");
+    if (typeof id === "string" && casefold(id) === casefold(provider)) return row;
+  }
+  return undefined;
+}
+
+/** `_exposed_review_models`: the catalog model of each offered `provider:model` pair; undefined without offers. */
+export function exposedModels(
+  catalog: Catalog,
+  assets: YamlMap,
+  available: readonly string[] | undefined,
+): readonly CatalogModel[] | undefined {
+  const rows = pools(assets);
+  checkPools(rows);
+  if (available === undefined) return undefined;
+  const resolve = resolver(catalog);
+  const models: CatalogModel[] = [];
+  for (const pair of available) {
+    if (typeof pair !== "string") throw new Defer("reviewer selection: an offer is not a string");
+    const colon = pair.indexOf(":");
+    const provider = colon < 0 ? pair : pair.slice(0, colon);
+    const mid = colon < 0 ? "" : pair.slice(colon + 1);
+    const [model] = resolve(mid, true, true);
+    // A suffix-only match needs a configured pool before it can be dispatched.
+    const suffixOnly = model !== undefined && resolve(mid, false, true)[0] === undefined;
+    if (model !== undefined && !(suffixOnly && providerConfig(rows, provider) === undefined))
+      models.push(model);
+  }
+  return models;
+}
