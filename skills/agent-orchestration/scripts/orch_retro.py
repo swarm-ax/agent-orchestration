@@ -142,7 +142,7 @@ def _retro_running(core, started):
 
 def _retro_lock(core, path):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    return core._file_lock(os.path.realpath(path) + ".retro.lock")
+    return core._sqlite_lock(os.path.realpath(path) + ".retro.lock.sqlite")
 
 
 def _friction_line_ids(raw):

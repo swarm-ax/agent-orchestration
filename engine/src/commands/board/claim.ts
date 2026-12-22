@@ -1,8 +1,8 @@
-import { closeSync, lstatSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
-import { acquire, findLocker } from "../retro/lock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import type { Parsed } from "./args.ts";
 import { report } from "./evaluation.ts";
 import type { Rows } from "./input.ts";
@@ -27,16 +27,15 @@ export function claim(
   const when = clock(parsed, vars);
   const lines = report(env, parsed, pdir, names, input, when);
   const state = join(pdir, STATE);
-  const lock = state + ".lock";
+  const lock = state + ".lock.sqlite";
   try {
     nextState(state, when);
   } catch {
     deferNow("conversation state needs Python");
   }
-  const locker = findLocker(vars);
-  let held: number;
+  let held: ReturnType<typeof holdLockDb>;
   try {
-    held = acquire(lock, locker);
+    held = holdLockDb(lock);
   } catch {
     const found = lstatSync(lock, { throwIfNoEntry: false });
     if (found !== undefined && !found.isFile()) return deferNow("lock path is not a regular file");
@@ -47,11 +46,7 @@ export function claim(
   } catch {
     return failed(RESTORE);
   } finally {
-    try {
-      closeSync(held);
-    } catch {
-      // The lock goes with the process.
-    }
+    held.release();
   }
   return handled(0, lines);
 }

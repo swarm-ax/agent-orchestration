@@ -99,8 +99,13 @@ const cases: Case[] = [
     retro("--repo", "demo-app", "--claim", "c", "--upstream", TRACKER),
     { workName: "demo-app" },
   ),
-  c("lock already there", via(), { home: { "ledger.jsonl.retro.lock": "" } }),
-  c("lock with content", via(), { home: { "ledger.jsonl.retro.lock": "kept" } }),
+  c("lock already there", via(), { home: { "ledger.jsonl.retro.lock.sqlite": "" } }),
+  c("private empty lock already there", via(), {
+    home: { "ledger.jsonl.retro.lock.sqlite": "" },
+    prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0o600),
+  }),
+  c("lock file of an earlier release", via(), { home: { "ledger.jsonl.retro.lock": "" } }),
+  c("lock with content", via(), { home: { "ledger.jsonl.retro.lock.sqlite": "kept" } }),
   c("linked home", via(), { linkedHome: true }),
   c("linked home with a ledger", timed(), tracked(BOUND, { linkedHome: true })),
   c(
@@ -133,13 +138,13 @@ const cases: Case[] = [
   c("umask 027 with a ledger", via(), { umask: 0o027, ledger: BOUND, ...live }),
   c("ledger without a trailing newline", via(), { ledger: JSON.stringify(start()) }),
   c("lock is read-only", via(), {
-    home: { "ledger.jsonl.retro.lock": "" },
-    prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock"), 0o400),
+    home: { "ledger.jsonl.retro.lock.sqlite": "" },
+    prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0o400),
   }),
   c("lock without access", via(), {
     needsUser: true,
-    home: { "ledger.jsonl.retro.lock": "" },
-    prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock"), 0),
+    home: { "ledger.jsonl.retro.lock.sqlite": "" },
+    prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0),
   }),
   c("directory without write access", via(), {
     needsUser: true,
@@ -287,12 +292,15 @@ const cases: Case[] = [
   }),
   c("other ledger names", via(), { ...later, home: { "ledger.txt": "" } }),
   c("plans present", via(), { ...later, home: { "plans/p.md": "x" } }),
-  c("lock link", via(), { ...later, links: { home: { "ledger.jsonl.retro.lock": "elsewhere" } } }),
-  c("lock directory", via(), { ...later, home: { "ledger.jsonl.retro.lock/x": "" } }),
+  c("lock link", via(), {
+    ...later,
+    links: { home: { "ledger.jsonl.retro.lock.sqlite": "elsewhere" } },
+  }),
+  c("lock directory", via(), { ...later, home: { "ledger.jsonl.retro.lock.sqlite/x": "" } }),
   c("lock FIFO", via(), {
     ...later,
     emptyAssetsDir: true,
-    prepare: (box) => void spawnSync("mkfifo", [join(box.adir, "ledger.jsonl.retro.lock")]),
+    prepare: (box) => void spawnSync("mkfifo", [join(box.adir, "ledger.jsonl.retro.lock.sqlite")]),
   }),
   c("ledger directory is a link", via(), {
     ...later,
@@ -311,8 +319,6 @@ const cases: Case[] = [
   c("git variable", via(), { ...later, env: { GIT_DIR: "/x" } }),
   c("engine variable", via(), { ...later, env: { AO_ENGINE: "node" } }),
   c("orchestration variable", via(), { ...later, env: { AGENT_ORCHESTRATION_HARNESS: "codex" } }),
-  c("no PATH", via(), { ...later, env: { PATH: "" } }),
-  c("relative PATH", via(), { ...later, env: { PATH: "bin:." } }),
   c(
     "TZ differs from the process",
     via("--now", "2026-12-21T11:00:00Z"),

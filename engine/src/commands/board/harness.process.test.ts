@@ -95,6 +95,12 @@ const contents = (path: string): string => {
   }
 };
 
+/** A lock database records the SQLite version that wrote it, so only its kind is compared. */
+const lockDb = (path: string): string => {
+  const bytes = contents(path);
+  return bytes.startsWith("SQLite format 3") ? "lock database" : bytes;
+};
+
 const MARK = '"observed_at": "';
 const STAMP = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?[+-][0-9]{2}:[0-9]{2}\Z`,
@@ -136,7 +142,9 @@ function tree(dir: string, base = dir): Record<string, string> {
       found[key] = "dir:" + mode;
       Object.assign(found, tree(path, base));
     } else if (info.isSymbolicLink()) found[key] = "link:" + readlinkSync(path);
-    else if (info.isFile()) found[key] = `file:${mode}:` + contents(path);
+    else if (info.isFile())
+      found[key] =
+        `file:${mode}:` + (name.endsWith(".lock.sqlite") ? lockDb(path) : contents(path));
     else found[key] = "special";
   }
   return found;

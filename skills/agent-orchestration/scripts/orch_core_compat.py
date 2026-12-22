@@ -17,6 +17,7 @@ _EXPORTS = (
         '_SECRETISH',
         '_PATHISH',
         '_file_lock',
+        '_sqlite_lock',
         '_clean_ref',
         '_ledger_ref_key',
         '_append_ledger',

@@ -1,4 +1,4 @@
-import { closeSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 
 import {
   guarded,
@@ -6,10 +6,10 @@ import {
   type RetroCommandResult,
   type RetroEnv,
 } from "../../commands-retro/types.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { parseUpstream, requestOf } from "./args.ts";
 import { readLedger } from "./ledger.ts";
-import { acquire, findLocker, type Locker } from "./lock.ts";
 import { quietSpot, type Spot } from "./quiet.ts";
 import { decide, type Request } from "./route.ts";
 
@@ -32,14 +32,14 @@ function decidedAgain(spot: Spot, request: Request, vars: Vars): CommandResult {
   }
 }
 
-function writeThenDecide(spot: Spot, request: Request, vars: Vars, locker: Locker): CommandResult {
+function writeThenDecide(spot: Spot, request: Request, vars: Vars): CommandResult {
   try {
     mkdirSync(spot.dir, { recursive: true });
-    const fd = acquire(spot.lock, locker);
+    const lock = holdLockDb(spot.lock);
     try {
       return decidedAgain(spot, request, vars);
     } finally {
-      closeSync(fd);
+      lock.release();
     }
   } catch {
     return handled(1, [RESTORE]);
@@ -58,8 +58,7 @@ export function runUpstream(argv: readonly string[], env: RetroEnv): RetroComman
     const spot = quietSpot(env);
     const request = requestOf(flags);
     const vars = env.env ?? {};
-    const locker = findLocker(vars);
     decided(spot, request, vars);
-    return writeThenDecide(spot, request, vars, locker);
+    return writeThenDecide(spot, request, vars);
   });
 }

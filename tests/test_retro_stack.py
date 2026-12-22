@@ -484,7 +484,8 @@ class LedgerAndSupervisionTests(RetroWorkspace):
         self.assertIn("quiet tick limit reached", self.orch("tick", path, now="2026-11-20T21:10:00Z")[1])
         self.snapshot([{**thread, "state": "closed"}])
         self.assertIn("all items closed", self.orch("tick", path, now="2026-11-20T21:11:00Z")[1])
-        self.assertFalse((self.plans / "work.tick.json.lock").exists())
+        self.assertFalse((self.plans / "work.tick.json").exists())
+        self.assertTrue((self.plans / "work.tick.json.lock.sqlite").exists())
 
     def test_tick_reacts_inside_the_interval_and_deduplicates_quiet_credit(self):
         self.assets.write_text("preferences: {tick: {max_quiet_ticks: 2}}\n")
@@ -504,7 +505,7 @@ class LedgerAndSupervisionTests(RetroWorkspace):
         self.assertIn("action: wake orchestrator for 1", self.orch("tick", snapshot, now="2026-11-20T21:30:08Z")[1])
         missing = self.plans / "missing.threads.json"
         self.assertEqual(self.orch("tick", missing)[0], 1)
-        self.assertFalse((self.plans / "missing.tick.json.lock").exists())
+        self.assertFalse((self.plans / "missing.tick.json.lock.sqlite").exists())
 
     def test_check_validates_all_supervision_settings(self):
         self.assets.write_text('''preferences:
