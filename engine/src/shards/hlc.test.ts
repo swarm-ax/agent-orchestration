@@ -16,6 +16,7 @@ const stamp = fc.record({
   node,
 });
 const bytes = (text: string) => Buffer.from(text, "utf8");
+const exhausted = (value: Hlc) => value.wall === 2 ** 48 - 1 && value.counter === 0xffff;
 
 void test("encoding round-trips and sorts bytewise like compare", () => {
   fc.assert(
@@ -58,10 +59,23 @@ void test("receive merges commutatively, associatively and idempotently", () => 
       assert.deepEqual(merge(start, shuffled ?? seen), once);
       assert.deepEqual(merge(start, [...seen, ...seen]), once);
       assert.equal(once.node, "local");
+      // The merge is the latest input, so the exhausted branch cannot hide a wrong receive().
+      const top = [start, ...seen].reduce(join);
+      assert.deepEqual([once.wall, once.counter], [top.wall, top.counter]);
+      // The last stamp of the domain has no successor: send() refuses it instead of wrapping.
+      if (exhausted(once)) return assert.throws(() => send(once, 0), RangeError);
       const next = send(once, 0);
       for (const remote of [start, ...seen]) assert.equal(compare(next, remote), 1);
     }),
   );
+  // Found by fast-check (seed -1963247595): the merge lands on the last stamp of the domain.
+  const last = { wall: 2 ** 48 - 1, counter: 0xffff, node: "0" };
+  const atEnd = receive({ wall: 0, counter: 0, node: "0" }, last, 0, 2 ** 48);
+  assert.deepEqual(atEnd, last);
+  assert.throws(() => send(atEnd, 0), hint("Invalid HLC"));
+  const before = { ...last, counter: 0xfffe };
+  assert.deepEqual(receive(zero("0"), before, 0, 2 ** 48), before);
+  assert.deepEqual(send(before, 0), last);
   fc.assert(
     fc.property(stamp, stamp, stamp, (a, b, c) => {
       assert.deepEqual(join(a, b), join(b, a));
