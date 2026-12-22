@@ -30,3 +30,4 @@ export {
 export type { Exec, ExecOutcome, ExecRequest, GitOptions, GitResult } from "./git-exec.ts";
 export { spawnOutcome } from "./git-outcome.ts";
 export { spawnTextExec } from "./git-text.ts";
+export { spawnExec } from "./git-node.ts";

@@ -8,9 +8,8 @@ import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { gitEnv, loadPolicy } from "../../core/entry.ts";
+import { gitEnv, loadPolicy, spawnExec } from "../../core/entry.ts";
 import type { PolicyFile } from "../../core/entry.ts";
-import { spawnExec } from "../../core/git-node.ts";
 import {
   changedPaths,
   classifyHighRisk,

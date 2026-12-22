@@ -6,8 +6,7 @@ import { Buffer } from "node:buffer";
 import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
-import { runGit, type GitResult } from "../core/entry.ts";
-import { spawnExec } from "../core/git-node.ts";
+import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 /** Where git runs; tests pass hostile environments. */

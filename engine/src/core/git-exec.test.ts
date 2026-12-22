@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { GIT_NONINTERACTIVE_ENV, decodeOutput, gitEnv, runGit, spawnOutcome } from "./entry.ts";
+import {
+  GIT_NONINTERACTIVE_ENV,
+  decodeOutput,
+  gitEnv,
+  runGit,
+  spawnExec,
+  spawnOutcome,
+  spawnTextExec,
+} from "./entry.ts";
 import type { ExecOutcome, ExecRequest } from "./entry.ts";
-import { spawnExec } from "./git-node.ts";
-import { spawnTextExec } from "./git-text.ts";
 
 type SpawnResult = Parameters<typeof spawnOutcome>[0];
 
