@@ -5,7 +5,7 @@ import { Defer } from "../review/report-text.ts";
 import { receiptPreflight } from "./args.ts";
 import { given, oneCall, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
-import type { JsonObject, PreflightFacts, Prepared } from "./ports.ts";
+import type { JsonObject, PreflightFacts, Prepared, ReadJson } from "./ports.ts";
 import { LandingError } from "./stop.ts";
 
 const AUTHORITY = pythonRegex(String.raw`\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?\Z`);
@@ -68,16 +68,17 @@ function inside(root: string, path: string): boolean {
 }
 
 /**
- * P9: the receipt `--receipt` names, read and shape-checked. `readJson` cannot tell `1.0` from `1`;
- * Python refuses a float version (receipts are written by land-check, always with an int).
+ * P9: the receipt `--receipt` names, read and shape-checked. A `Defer` from the reader (a `~name`
+ * path, or a `1.0` that Python reads as a float) goes through; any other failure is an unreadable
+ * receipt.
  */
-function savedReceipt(a: LandArgs, readJson: (path: string) => unknown): JsonObject | null {
+function savedReceipt(a: LandArgs, readJson: ReadJson): JsonObject | null {
   if (!given(a, "receipt")) return null;
   let saved: unknown;
   try {
     saved = readJson(String(a["receipt"]));
   } catch (error) {
-    if (error instanceof TypeError) throw error;
+    if (error instanceof TypeError || error instanceof Defer) throw error;
     throw new LandingError(
       "restore a readable landing receipt or rerun land-check --write-receipt",
     );
@@ -95,7 +96,7 @@ export type PreflightArgs = {
   readonly a: LandArgs;
   readonly repoDir: string;
   readonly ledgerRealpath: string;
-  readonly readJson: (path: string) => unknown;
+  readonly readJson: ReadJson;
   readonly facts: PreflightFacts;
 };
 

@@ -6,7 +6,7 @@ import type { YamlMap } from "../../core/yaml.ts";
 import { correctionEnabled } from "../review/outcome.ts";
 import { given, landCheckCommand, named, optStr, usesLandingForge } from "./command.ts";
 import type { LandArgs } from "./command.ts";
-import type { JsonObject, PreflightFacts, Prepared, Target } from "./ports.ts";
+import type { JsonObject, PreflightFacts, Prepared, ReadJson, Target } from "./ports.ts";
 import { prepareLanding } from "./preflight-args.ts";
 import { HOLD, hold, LandingError, LandingTimeout } from "./stop.ts";
 import type { LandingStop } from "./stop.ts";
@@ -18,7 +18,7 @@ export type PreflightInput = {
   readonly ledgerRealpath: string;
   /** The asset view. */
   readonly assets: YamlMap;
-  readonly readJson: (path: string) => unknown;
+  readonly readJson: ReadJson;
   readonly emit: (line: string) => void;
   readonly facts: PreflightFacts;
 };

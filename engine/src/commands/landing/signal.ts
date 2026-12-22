@@ -6,7 +6,7 @@ import { Defer, isAscii } from "../review/report-text.ts";
 import { landCheckCommand, optStr } from "./command.ts";
 import type { LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
-import type { ForgeRange, Json, JsonObject, LandingAdapter, Prepared } from "./ports.ts";
+import type { ForgeRange, Json, JsonObject, LandingAdapter, Prepared, ReadJson } from "./ports.ts";
 import { HOLD, hold, LandingError } from "./stop.ts";
 import type { LandingStop } from "./stop.ts";
 
@@ -50,10 +50,7 @@ const isObject = (value: unknown): value is JsonObject =>
  * which reads as no attestation. A `Defer` (a path only Python can expand, or an attestation only Python
  * reads exactly) and a `TypeError` propagate.
  */
-export function readReviewAttestation(
-  a: LandArgs,
-  readJson: (path: string) => unknown,
-): JsonObject {
+export function readReviewAttestation(a: LandArgs, readJson: ReadJson): JsonObject {
   const path = optStr(a, "attestation");
   if (path === undefined || path === "") return {};
   try {
@@ -137,7 +134,7 @@ export type SignalInput = {
   readonly policy: PolicyFields;
   readonly prepared: Prepared | null;
   readonly adapter: LandingAdapter | null;
-  readonly readJson: (path: string) => unknown;
+  readonly readJson: ReadJson;
 };
 export type Signal = {
   readonly signal: string;

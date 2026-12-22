@@ -15,6 +15,15 @@ export type Json =
   | { readonly [key: string]: Json };
 export type JsonObject = { readonly [key: string]: Json };
 
+/**
+ * Reads the JSON file at a path as Python's `json.loads` of `os.path.expanduser(path)` does. It throws
+ * when the file cannot be read or parsed. It throws `Defer` when it cannot answer as Python would: a
+ * `~name` path needs the password database, and the text may hold what `JSON.parse` drops but
+ * `json.loads` sees (a duplicate key, an integer literal longer than 15 digits, or an integral number
+ * written with a fraction or an exponent, which Python reads as a float). Callers let `Defer` through.
+ */
+export type ReadJson = (path: string) => unknown;
+
 /** A validated live range (`_landing_forge_call(a, "read")` after its shape checks). */
 export type ForgeRange = {
   readonly repo: string;
