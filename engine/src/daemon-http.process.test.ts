@@ -572,6 +572,8 @@ async function listenStream(data: Runtime) {
   return res;
 }
 
+// Guards the deadline behaviour under Node only: the scriptc WeakSet crash this flag
+// replaced does not reproduce here and needs a run of the native binary.
 await test("a listen stream outlives the request deadline", async (t) => {
   const { dir, start } = isolate(t);
   const source = dir + "/engine/src/daemon-http.ts";
@@ -590,18 +592,27 @@ await test("a listen stream outlives the request deadline", async (t) => {
 await test("a failure after the reply started cuts it and keeps the daemon up", async (t) => {
   const { dir, start } = isolate(t);
   const source = dir + "/engine/src/daemon-http.ts";
-  const patched = readFileSync(source, "utf8").replace(
-    "stream.open = true;",
-    // Let the headers reach the client before the failure.
-    'await new Promise((done) => setTimeout(done, 250)); throw new Error("late");',
-  );
+  const patched = readFileSync(source, "utf8")
+    .replace(
+      "stream.open = true;",
+      // Let the headers reach the client before the failure.
+      'await new Promise((done) => setTimeout(done, 250)); throw new Error("late");',
+    )
+    // Out of reach, so only the failure handler can close the reply in time.
+    .replace("res.destroy(), deadlineMs", "res.destroy(), 60000");
   assert.ok(patched.includes('throw new Error("late")'));
+  assert.ok(patched.includes("res.destroy(), 60000"));
   writeFileSync(source, patched);
   const child = start("60", "0");
   const data = await ready(child);
   const res = await listenStream(data);
   // The cut reply surfaces as "error" too, which events.once would reject on.
-  if (!res.closed) await new Promise((done) => res.once("close", done));
+  const signal = AbortSignal.timeout(3000);
+  if (!res.closed)
+    await new Promise((resolve, reject) => {
+      res.once("close", resolve);
+      signal.addEventListener("abort", () => reject(new Error("the started reply stayed open")));
+    });
   assert.equal((await send(data)).status, 200, child.errors);
   await stop(child);
 });

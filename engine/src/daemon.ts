@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, lstatSync, readdirSync, unlinkSync, watch } from "node:fs";
-import { createServer, type Socket } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { Readable } from "node:stream";
 
 import {
@@ -153,6 +153,36 @@ function spawned(child: import("node:child_process").ChildProcess): Promise<void
     }
     child.once("spawn", done);
     child.once("error", fail);
+  });
+}
+
+function exited(child: import("node:child_process").ChildProcess): Promise<void> {
+  return new Promise((resolve, reject) => {
+    function done() {
+      child.off("error", fail);
+      resolve();
+    }
+    function fail(error: Error) {
+      child.off("exit", done);
+      reject(error);
+    }
+    child.once("exit", done);
+    child.once("error", fail);
+  });
+}
+
+function closing(server: Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    function done() {
+      server.off("error", fail);
+      resolve();
+    }
+    function fail(error: Error) {
+      server.off("close", done);
+      reject(error);
+    }
+    server.once("close", done);
+    server.once("error", fail);
   });
 }
 
@@ -370,12 +400,7 @@ async function listen(args: ListenArgs): Promise<number> {
       dispatcher.close();
       await Promise.all([
         lanePool.close(),
-        dispatcher.alive()
-          ? new Promise<void>((resolve, reject) => {
-              dispatcher.child.once("exit", () => resolve());
-              dispatcher.child.once("error", reject);
-            })
-          : Promise.resolve(),
+        dispatcher.alive() ? exited(dispatcher.child) : Promise.resolve(),
       ]);
     }
   } finally {
@@ -451,10 +476,7 @@ async function runServer(
     server.listen(path);
     await df.listening(server);
     chmodSync(path, 0o600);
-    const closed = new Promise<void>((resolve, reject) => {
-      server.once("close", () => resolve());
-      server.once("error", reject);
-    });
+    const closed = closing(server);
     if (port !== undefined) {
       const { startHttp } = await import("./daemon-http.ts");
       if (!signal.aborted)
