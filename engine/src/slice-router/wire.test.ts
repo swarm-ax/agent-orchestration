@@ -76,6 +76,9 @@ await test("the default engine, a python pin and bad settings never load a handl
       },
     },
     "assets nested too deeply to parse": { read: assets("[".repeat(6000)) },
+    "assets nested as mappings 2,500 levels deep": {
+      read: assets(Array.from({ length: 2500 }, (_, level) => `${" ".repeat(level)}k:\n`).join("")),
+    },
     "assets that are not a mapping": { read: assets("- a\n- b\n") },
     "no home and no assets path": { env: { PATH: "" } },
   };

@@ -16,6 +16,7 @@ const orch =
   oracle !== ""
     ? { file: oracle, lead: [] as string[] }
     : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+const bridgePath = new URL("../../bridge.py", import.meta.url).pathname;
 const bridgeFailure = "Cannot run Python dispatcher";
 const recorder = `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done > "$RECORD.args"\necho bridge-ran\n`;
 const rubric = [
@@ -83,7 +84,7 @@ function expectBridge(args: string[], env: Record<string, string>, assets?: stri
     const received = readFileSync(`${record}.args`, "utf8").split("\n").slice(0, -1);
     assert.equal(received.length, args.length + 3, received.join(" "));
     assert.deepEqual(received.slice(0, 1), ["-I"]);
-    assert.equal(received[1]?.endsWith("bridge.py"), true, received.join(" "));
+    assert.equal(received[1], bridgePath, received.join(" "));
     assert.deepEqual(received.slice(2), ["--cli", ...args]);
   } finally {
     dir.done();

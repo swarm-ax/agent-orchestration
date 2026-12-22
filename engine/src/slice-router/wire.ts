@@ -55,10 +55,11 @@ function readFile(path: string): Uint8Array | undefined {
   }
 }
 
-/** The assets, or `undefined` when they cannot be parsed at all (the bridge then decides). */
-function tryLoad(path: string, read: ReadBytes): ReturnType<typeof loadAssets> | undefined {
+/** The assets as plain objects, or `undefined` when they cannot be parsed at all (the bridge decides). */
+function tryLoad(path: string, read: ReadBytes): { assets: unknown } | undefined {
   try {
-    return loadAssets(path, read);
+    const loaded = loadAssets(path, read);
+    return loaded.ok ? { assets: plain(loaded.assets) } : undefined;
   } catch {
     return undefined;
   }
@@ -95,8 +96,8 @@ export async function runPorted(
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
   const loaded = tryLoad(assetsPath(env, home), options.read ?? readFile);
-  if (loaded === undefined || !loaded.ok) return undefined;
-  const assets = plain(loaded.assets);
+  if (loaded === undefined) return undefined;
+  const assets = loaded.assets;
   const settings = runtimeSettings(assets, env);
   if (settings.error !== null || settings.engine === "python") return undefined;
   const route: RouteContext = {
