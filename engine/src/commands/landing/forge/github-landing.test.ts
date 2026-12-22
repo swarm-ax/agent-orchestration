@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { Defer } from "../../review/report-text.ts";
 import { LandingRetry, PyKeyError, PyTypeError, PyValueError } from "./entry.ts";
 import type { PyJson, PyObject } from "./entry.ts";
 import {
@@ -62,15 +63,8 @@ void test("the canonical repository and number, and the read of a merged PR (F6.
     land([ok(JSON.stringify(pull()).replace('"number":7', `"number":${number}`))], request());
   for (const number of ["7.0", "true", '"07"'])
     raises(numbered(number).result, PyValueError, canonical);
-  // A list or dict prints with brackets, which the target never holds (#861 R2).
-  for (const number of ['["7"]', '{"7":1}'])
-    raises(numbered(number).result, PyValueError, canonical);
-  for (const name of [["o/r"], { "o/r": 1 }])
-    raises(
-      land([ok(pull({}, { repo: { full_name: name } }))], request()).result,
-      PyValueError,
-      canonical,
-    );
+  // A list prints with Python's repr (`['7']`), which only Python decides.
+  raises(numbered('["7"]').result, Defer);
   raises(
     land([ok(pull({}, { repo: { full_name: "O/R" } }))], request()).result,
     PyValueError,

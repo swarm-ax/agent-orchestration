@@ -14,7 +14,6 @@ import { commandError } from "./forge-text.ts";
 import { gh } from "./gh.ts";
 import type { GhContext } from "./gh.ts";
 import { githubStatus } from "./github-status.ts";
-import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import { TARGET, unreadable } from "./snapshot.ts";
@@ -40,22 +39,6 @@ function quote(text: string): string {
   return quoted;
 }
 
-/** `str(value)` in the canonical check; a list or dict prints as "", since neither its `repr`
- * brackets nor an empty name match the target. */
-const printed = (value: PyJson): string => (isList(value) || isDict(value) ? "" : pyStr(value));
-
-/** The base repository and `HOST/OWNER/REPO` as the forge names them; a pull for another target
- * is a `ValueError`. */
-function canonicalRepo(where: Target, pull: PyObject, base: PyJson): [string, string] {
-  const baseRepo = printed(at(at(base, "repo"), "full_name"));
-  const canonical = `${where.host.toLowerCase()}/${baseRepo}`;
-  if (`${canonical}#${printed(at(pull, "number"))}` !== where.target)
-    throw new PyValueError(
-      "use the canonical GitHub repository and pull number returned by the forge",
-    );
-  return [baseRepo, canonical];
-}
-
 /** The read, queue and merge operations after the target check; `step` names the read in flight. */
 function landing(
   ctx: GhContext,
@@ -68,7 +51,12 @@ function landing(
   const timing = { timeout: options.timeout, deadline: options.deadline };
   const pull = gh(ctx, where.host, [`repos/${where.slug}/pulls/${where.number}`], timing);
   const base = at(pull, "base");
-  const [baseRepo, canonical] = canonicalRepo(where, pull, base);
+  const baseRepo = pyStr(at(at(base, "repo"), "full_name"));
+  const canonical = `${where.host.toLowerCase()}/${baseRepo}`;
+  if (`${canonical}#${pyStr(at(pull, "number"))}` !== where.target)
+    throw new PyValueError(
+      "use the canonical GitHub repository and pull number returned by the forge",
+    );
   const branch = at(base, "ref");
   const range = (tip: PyJson) =>
     new Map<string, PyJson>([
