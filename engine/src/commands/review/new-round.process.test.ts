@@ -1,7 +1,6 @@
 // Differential test against the Python oracle for annotate_round, check_divergence,
 // _has_full_coverage and record_patch (its git and version reads stubbed). Then linear-time checks for
-// the new-round rules.
-import assert from "node:assert/strict";
+// the new-round rules, as scale ratios of CPU time.
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -20,6 +19,7 @@ import {
   B,
   C,
   D,
+  assertLinear,
   classes,
   compare,
   json,
@@ -458,20 +458,21 @@ void test("the new-round rules match the Python oracle", () => {
 });
 
 void test("the new-round rules take linear time in earlier rows", () => {
-  const many = 200_000;
-  const rounds: Row[] = Array.from({ length: many }, (_, at) => ({
-    run_id: `r${at}`,
-    result: "findings",
-    finding_classes: { security: (at % 3) + 1 },
-    patch_id: `p${at % 1000}`,
-    lineage_depth: at % 5,
-    base: A,
-    head: B,
-  }));
-  const chain: [number, Row][] = Array.from({ length: many }, (_, at) => [
-    at,
-    { base: A, head: `h${at + 1}`, dirty: false, ...(at > 0 ? { delta_from: `h${at}` } : {}) },
-  ]);
+  const rounds = (n: number): Row[] =>
+    Array.from({ length: n }, (_, at) => ({
+      run_id: `r${at}`,
+      result: "findings",
+      finding_classes: { security: (at % 3) + 1 },
+      patch_id: `p${at % 1000}`,
+      lineage_depth: at % 5,
+      base: A,
+      head: B,
+    }));
+  const chain = (n: number): [number, Row][] =>
+    Array.from({ length: n }, (_, at) => [
+      at,
+      { base: A, head: `h${at + 1}`, dirty: false, ...(at > 0 ? { delta_from: `h${at}` } : {}) },
+    ]);
   const row = {
     run_id: "new",
     result: "findings",
@@ -486,26 +487,49 @@ void test("the new-round rules take linear time in earlier rows", () => {
     compare: () => ({ kind: "same-patch" }),
     retry: hooks.retry,
   };
-  const shapes: [string, () => unknown][] = [
-    ["lineage over 200k rounds", () => annotateRound(row, rounds, {}, true, () => false)],
-    ["divergence over 200k rounds", () => checkDivergence(row, rounds, {})],
-    ["a 200k delta chain", () => hasFullCoverage(chain, A, `h${many}`)],
+  assertLinear([
     [
-      "a patch over 200k cap rows",
-      () =>
-        recordPatch(
-          { ...row, ref: "main", base: A, head: B, dirty: false },
-          [rounds[0] ?? {}, ...rounds.map((prior) => ({ ...prior, cap_decision: "land" }))],
-          true,
-          {},
-          patchHooks,
-        ),
+      "lineage over n rounds",
+      (n) => {
+        const earlier = rounds(n);
+        return () => annotateRound(row, earlier, {}, true, () => false);
+      },
+      200_000,
     ],
-  ];
-  for (const [name, run] of shapes) {
-    const started = performance.now();
-    run();
-    const elapsed = performance.now() - started;
-    assert.ok(elapsed < 1000, `${name}: ${Math.round(elapsed)} ms`);
-  }
+    [
+      "divergence over n rounds",
+      (n) => {
+        const earlier = rounds(n);
+        return () => checkDivergence(row, earlier, {});
+      },
+      200_000,
+    ],
+    [
+      "a delta chain of n rows",
+      (n) => {
+        const rows = chain(n);
+        return () => hasFullCoverage(rows, A, `h${n}`);
+      },
+      200_000,
+    ],
+    [
+      "a patch over n cap rows",
+      (n) => {
+        const earlier = rounds(n);
+        const capped = [
+          earlier[0] ?? {},
+          ...earlier.map((prior) => ({ ...prior, cap_decision: "land" })),
+        ];
+        return () =>
+          recordPatch(
+            { ...row, ref: "main", base: A, head: B, dirty: false },
+            capped,
+            true,
+            {},
+            patchHooks,
+          );
+      },
+      200_000,
+    ],
+  ]);
 });
