@@ -303,3 +303,19 @@ await test("the printed entry never shows neighbouring servers, and CRLF or mult
   assert.equal(box.run("codex").status, "refused");
   assert.equal(readFileSync(box.codex, "utf8"), multi);
 });
+
+await test("an update keeps a comment on the table header", (t) => {
+  const box = sandbox(t);
+  mkdirSync(join(box.home, ".codex"));
+  writeFileSync(
+    box.codex,
+    '[mcp_servers.agent-orchestration] # maintained by the platform team\nurl = "http://127.0.0.1:1/mcp"\n',
+  );
+  assert.equal(box.run("codex").status, "changed");
+  assert.ok(
+    readFileSync(box.codex, "utf8").startsWith(
+      "[mcp_servers.agent-orchestration] # maintained by the platform team\n",
+    ),
+  );
+  assert.equal(box.run("codex").status, "unchanged");
+});
