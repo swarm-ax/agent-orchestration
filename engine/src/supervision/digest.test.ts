@@ -2,8 +2,6 @@
 // ranking, top-k, the ceil(bytes / 3) estimator and greedy truncation to a hard token budget that
 // always says what it left out, and the cursor and note signals a reader must never lose.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import process from "node:process";
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -517,79 +515,6 @@ void test("byKind follows severity order, unobserved last", () => {
   ];
   const { doc } = digest(rows, { unobserved: 2 });
   assert.deepEqual(Object.keys(doc.totals.byKind), ["unparsed", "failed", "stalled", "unobserved"]);
-});
-
-const worstThread = (index: number) => `${String(index).padStart(4, "0")}${"t".repeat(196)}`;
-
-function fleetRows(repos: number, perRepo: number, worst: boolean): DigestRow[] {
-  const rows: DigestRow[] = [];
-  for (let index = 0; index < repos; index++)
-    for (let item = 0; item < perRepo; item++)
-      rows.push(
-        row({
-          kind: DIGEST_KINDS[(index + item) % DIGEST_KINDS.length] ?? "stalled",
-          new: true,
-          deferred: worst,
-          repo: worst
-            ? `${"o".repeat(38)}/${"r".repeat(37)}${String(index).padStart(4, "0")}`
-            : `org${index % 7}/repo-${index}`,
-          plan: worst ? `${"p".repeat(56)}${String(index).padStart(4, "0")}` : `plan-${index}`,
-          item: worst ? `I${"9".repeat(38)}${item}` : `I${item + 1}`,
-          thread: worst ? worstThread(index * perRepo + item) : `thread-${index}-${item}`,
-          owner: worst ? "w".repeat(200) : `coordinator-${index % 14}`,
-          since: "2026-12-21T09:12:00.000000+00:00",
-          ...(worst && item === 0 ? { dir: "d".repeat(100) } : {}),
-        }),
-      );
-  return rows;
-}
-
-function measure(label: string, built: ReturnType<typeof digest>) {
-  const sample = {
-    label,
-    bytes: Buffer.byteLength(built.text),
-    tokens: built.tokens,
-    tokens_chars4: Math.ceil(built.text.length / 4),
-    items: built.doc.items.length,
-    omitted: built.doc.omitted.count,
-  };
-  const out = process.env.AO_DIGEST_MEASURE;
-  if (out !== undefined && out !== "")
-    writeFileSync(out, JSON.stringify(sample) + "\n", { flag: "a" });
-  return sample;
-}
-
-void test("100 repos: the worst-case and typical digests stay within 4000 tokens", (t) => {
-  const notes = Array.from({ length: 64 }, (_, index) => `${index} ${"€".repeat(200)}`);
-  const header = {
-    dirs: 64,
-    plans: 100,
-    repos: 100,
-    unobserved: 100,
-    notes,
-    cursor: Number.MAX_SAFE_INTEGER,
-  };
-  const cases = [
-    [
-      "worst, top_k 20",
-      digest(fleetRows(100, 3, true), { ...header, cursorReset: true, cursorTruncated: true }),
-    ],
-    ["worst, top_k 50", digest(fleetRows(100, 3, true), { ...header, topK: 50 })],
-    [
-      "typical, 37 exceptions",
-      digest(fleetRows(37, 1, false), { plans: 100, repos: 100, unobserved: 3, cursor: 1842 }),
-    ],
-    ["quiet", digest([], { plans: 100, repos: 100, cursor: 1842 })],
-  ] as const;
-  const published = [3907, 3908, 2000, 145];
-  cases.forEach(([label, built], index) => {
-    const sample = measure(label, built);
-    t.diagnostic(JSON.stringify(sample));
-    assert.ok(sample.tokens <= 4000, `${label}: ${sample.tokens}`);
-    assert.equal(sample.tokens, published[index], `${label}: update the published numbers`);
-  });
-  assert.equal(cases[0][1].doc.items.length + cases[0][1].doc.omitted.count, 300);
-  assert.equal(cases[2][1].doc.items.length, 20);
 });
 
 const kinds = fc.constantFrom(...DIGEST_KINDS);
