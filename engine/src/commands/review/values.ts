@@ -99,12 +99,11 @@ function walk(value: unknown, seen: WeakMap<object, number>, mode: number, depth
 const unread = (): never => {
   throw new Defer("not JSON");
 };
-// A hook argument (a function, or a map of them) whose hooks defer before they run.
+// A hook argument (a function, or a map or list of them), replaced whole by hooks that defer and
+// never read the original.
 function unhooked(arg: unknown): unknown {
-  if (!isMap(arg)) return typeof arg === "function" ? unread : arg;
-  return new Proxy(arg, {
-    get: (map, key) => (typeof map[key as string] === "function" ? unread : map[key as string]),
-  });
+  if (typeof arg === "function") return unread;
+  return typeof arg === "object" && arg !== null ? new Proxy({}, { get: () => unread }) : arg;
 }
 
 // A ported rule that defers to Python where Python raises, and unless its first `json` arguments are
