@@ -1,9 +1,13 @@
-// RED BASELINE (replaced by the fix commit): main's gitDiff patch and #1475's numstat and
-// `check-attr diff`, so the knob matrix shows which knobs reach the decisions today.
-import { execFileSync } from "node:child_process";
+// The one way review-pack runs git for a decision (#1500): the residue check, the sieve patch,
+// numstat and the calls they need all go through `command`. Repository config, attribute files,
+// replace objects, grafts and the caller's environment cannot change what they read; the knob
+// matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
+import { Buffer } from "node:buffer";
+import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
 
 import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 
 /** Where git runs; tests pass hostile environments. */
 export type GitContext = {
@@ -12,73 +16,97 @@ export type GitContext = {
 };
 type HermeticRange = { readonly patch: () => string; readonly numstat: () => Uint8Array };
 
-const here = (): GitContext => ({ cwd: process.cwd(), env: process.env });
+/** Caller variables kept: which repository and which git; the rest of the environment is dropped. */
+const KEEP = ["PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] as const;
+/** No system or global config and attributes, replace objects, grafts, lazy fetches or locks. */
+const FIXED_ENV = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_ATTR_NOSYSTEM: "1",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_GRAFT_FILE: "/dev/null",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_OPTIONAL_LOCKS: "0",
+};
+/** Repository config that tree-to-tree diffs still read, pinned to Git's defaults (`-c` wins). */
+const OVERRIDES = [
+  "core.attributesFile=/dev/null",
+  "core.bigFileThreshold=512m",
+  "core.quotePath=true",
+  "core.abbrev=auto",
+  "core.commitGraph=false",
+  "diff.default.binary=auto",
+  "advice.graftFileDeprecated=false",
+];
+const PREFIX = ["--no-pager", "--no-replace-objects", ...OVERRIDES.flatMap((key) => ["-c", key])];
+const DIFF = ["diff-tree", "-r", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative"];
+const LINES = ["--ignore-submodules=none", "--diff-algorithm=myers", "--indent-heuristic"];
+const PATCH = ["-p", "-M", "-l1000", "-U3", "--inter-hunk-context=0", "--submodule=short"];
+const PREFIXES = ["--src-prefix=a/", "--dst-prefix=b/"];
+const EMPTY_TREE = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
+const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
+
+/** The argv and environment of every decision-feeding git call. */
+function command(args: readonly string[], context: GitContext) {
+  const env: Record<string, string> = { ...FIXED_ENV };
+  for (const name of KEEP) {
+    const value = context.env[name];
+    // Absolute, so `-C <cdup>` cannot move a relative GIT_DIR or GIT_WORK_TREE.
+    if (value !== undefined)
+      env[name] =
+        name === "GIT_DIR" || name === "GIT_WORK_TREE" ? resolve(context.cwd, value) : value;
+  }
+  return { args: [...PREFIX, ...args], cwd: context.cwd, env, keepEnv: Object.keys(env) };
+}
 
 function git(
   context: GitContext,
   args: readonly string[],
   input: Uint8Array = new Uint8Array(),
+  silent = "no output",
 ): GitResult {
-  const result = runGit(spawnExec, args, { ...context, timeoutMs: 10_000, input });
-  if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.text.trim()}`);
+  const { args: argv, ...options } = command(args, context);
+  const result = runGit(spawnExec, argv, { ...options, input });
+  if (result.code !== 0)
+    throw new Error(`git ${args.join(" ")} failed: ${result.text.trim() || silent}`);
   return result;
 }
 
-/** The three decision-feeding git calls for BASE...HEAD. */
+/** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
 export function hermeticRange(
   base: string,
   head: string,
-  context: GitContext = here(),
+  context: GitContext = { cwd: process.cwd(), env: process.env },
 ): HermeticRange {
-  const range = `${base}...${head}`;
-  const top = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
-  const empty = git(context, ["hash-object", "-t", "tree", "/dev/null"]).stdout.trim();
-  const options = ["-c", "core.attributesFile=/dev/null", `--attr-source=${empty}`];
-  const names = ["diff", "--name-only", "-z", "--no-relative", "--no-renames", range, "--"];
-  const check = ["-C", top, ...options, "check-attr", "-z", "--stdin", "diff"];
-  const fields = git(context, check, git(context, [...options, ...names]).stdoutBytes).stdout;
-  const split = fields.split("\0");
-  for (let at = 0; at + 2 < split.length; at += 3)
-    if (split[at + 2] !== "unspecified")
-      throw new Error(`$GIT_DIR/info/attributes or the system file sets diff for ${split[at]}`);
-  const patchArgs = [
-    "diff",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
-    "--no-relative",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "--output-indicator-new=+",
-    "--output-indicator-old=-",
-    "--output-indicator-context= ",
-    range,
-    "--",
-  ];
-  const numstatArgs = [
-    "--no-replace-objects",
-    "-c",
-    "core.bigFileThreshold=512m",
-    "diff",
-    "--numstat",
-    "-z",
-    "--no-relative",
-    "--no-renames",
-    "--ignore-submodules=none",
-    "--diff-algorithm=myers",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--no-color",
-  ];
+  const [found = "", major = "0", minor = "0"] =
+    version.exec(git(context, ["version"]).stdout) ?? [];
+  if (Number(major) * 1000 + Number(minor) < 2040)
+    throw new Error(
+      `review-pack --base/--head needs git >= 2.40 (found ${found}); upgrade git or pass --diff FILE`,
+    );
+  const merge = git(context, ["merge-base", base, head], undefined, "no merge base").stdout.trim();
+  const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
+  const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
+  const changed = git(context, [...names, merge, head]).stdoutBytes;
+  // check-attr reads paths from its working directory; outside the work tree they start at the top.
+  const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
+  const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
+  const check = [...top, attrs, "check-attr", "-z", "--stdin", "--all"];
+  const fields = git(context, check, changed).stdout.split("\0");
+  // Only $GIT_DIR/info/attributes is left; any diff tuple (even "unspecified") can change the diff.
+  for (let at = 0; at + 2 < fields.length; at += 3)
+    if (fields[at + 1] === "diff")
+      throw new Error(`$GIT_DIR/info/attributes sets diff for ${fields[at]}`);
+  const diff = (extra: readonly string[]) =>
+    git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, head]).stdoutBytes;
   return {
-    patch: () =>
-      execFileSync("git", patchArgs, {
-        cwd: context.cwd,
-        env: context.env,
-        encoding: "utf8",
-        maxBuffer: 32 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-      }),
-    numstat: () => git(context, [...options, ...numstatArgs, range, "--"]).stdoutBytes,
+    patch: () => {
+      const bytes = diff([...PATCH, ...PREFIXES]);
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
+    },
+    numstat: () => diff(["-z", "--numstat", "--no-renames"]),
   };
 }
