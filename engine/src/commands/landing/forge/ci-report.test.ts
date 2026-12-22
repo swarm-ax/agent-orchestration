@@ -172,10 +172,11 @@ void test("a forge state under another user's home defers", () => {
   );
 });
 
-void test("a cache limit below 1 keeps the newest 500 fingerprints, not every one", () => {
+void test("a cache limit below 1 or int() cannot read keeps the newest 500 fingerprints", () => {
   const written: string[] = [];
   const cached = Array.from({ length: 501 }, (_, index) => `d${index}`);
-  for (const limit of ["0", "-1", undefined]) {
+  // int() strips no \x1c, which str.strip would.
+  for (const limit of ["0", "-1", undefined, "\x1c1"]) {
     const ports = cachePorts([], false, []);
     const counted: CiPorts = {
       ...ports,
@@ -192,4 +193,11 @@ void test("a cache limit below 1 keeps the newest 500 fingerprints, not every on
     assert.equal(kept.length, 500, String(limit));
     assert.deepEqual(kept.slice(0, 2), ["d2", "d3"]);
   }
+  // Past 4,300 digits, PYTHONINTMAXSTRDIGITS decides.
+  const env = { AGENT_ORCHESTRATION_CI_ADVISORY_CACHE_LIMIT: `${"0".repeat(4300)}1` };
+  const long = { ...cachePorts([], false, []), env };
+  assert.throws(
+    () => newCiAdvisories(long, "/l/ledger.jsonl", state([]), new Map([["m", "x"]])),
+    Defer,
+  );
 });

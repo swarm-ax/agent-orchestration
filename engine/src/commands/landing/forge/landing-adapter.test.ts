@@ -125,6 +125,14 @@ void test("read defers an attestation key a JavaScript object reorders", () => {
   }
   const kept = read(executable, [ok({ ...RANGE, attestation: { "02": 1 } })], ITEM, { "02": 1 });
   assert.deepEqual(kept.result, RANGE);
+  // An array index is below 2**32 - 1; a larger integer key keeps its place.
+  for (const key of ["4294967295", "4294967296"]) {
+    const attestation = { b: 1, [key]: 1 };
+    const big = read(executable, [ok({ ...RANGE, attestation })], ITEM, attestation);
+    assert.deepEqual(big.result, RANGE, key);
+  }
+  const last = read(executable, [ok(RANGE)], ITEM, { b: 1, "4294967294": 1 });
+  assert.ok(last.result instanceof Defer, String(last.result));
 });
 
 void test("read keeps the read's queue, issues and body, and defers a body that is not text", () => {
