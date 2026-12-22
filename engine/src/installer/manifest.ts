@@ -10,16 +10,19 @@ export type Manifest = {
   provenance: string | undefined;
   assets: ReadonlyMap<string, Asset>;
 };
-export type Reason =
-  | "blocked"
-  | "error"
-  | "lock_busy"
-  | "offline"
-  | "provenance"
-  | "sandbox"
-  | "sha_mismatch"
-  | "skew"
-  | "unsupported";
+const REASONS = [
+  "blocked",
+  "error",
+  "lock_busy",
+  "offline",
+  "pin_mismatch",
+  "provenance",
+  "sandbox",
+  "sha_mismatch",
+  "skew",
+  "unsupported",
+] as const;
+export type Reason = (typeof REASONS)[number];
 
 export class InstallError extends Error {
   readonly reason: Reason;
@@ -35,9 +38,15 @@ const VERSION = pythonRegex(`\\A${NUMBER}\\.${NUMBER}\\.${NUMBER}${PRERELEASE}\\
 const SHA256 = pythonRegex("\\A[0-9a-f]{64}\\Z");
 const GIT_TREE = pythonRegex("\\A(?:[0-9a-f]{40}|[0-9a-f]{64})\\Z");
 const PROVENANCE = pythonRegex("\\A[!-~]{1,512}\\Z");
+const TRAILING_SLASHES = pythonRegex("/+\\Z");
 const MAX_BYTES = 256 * 1024 * 1024;
 
-export const isVersion = (value: string): boolean => VERSION.test(value);
+const matches = (value: unknown, pattern: RegExp): value is string =>
+  typeof value === "string" && pattern.test(value);
+export const isVersion = (value: unknown): value is string => matches(value, VERSION);
+export const isSha256 = (value: unknown): value is string => matches(value, SHA256);
+export const isTarget = (value: unknown): value is string => TARGETS.some((name) => name === value);
+export const isReason = (value: unknown): value is Reason => REASONS.some((name) => name === value);
 
 function invalid(field: string): never {
   throw new InstallError("error", `Invalid manifest field: ${field}`);
@@ -49,7 +58,7 @@ function record(value: unknown, field: string): Record<string, unknown> {
 }
 
 function text(value: unknown, field: string, pattern: RegExp): string {
-  return typeof value === "string" && pattern.test(value) ? value : invalid(field);
+  return matches(value, pattern) ? value : invalid(field);
 }
 
 function parseAsset(value: unknown, field: string): Asset {
@@ -74,6 +83,22 @@ export function parseManifest(value: unknown): Manifest {
   const provenance =
     raw.provenance === undefined ? undefined : text(raw.provenance, "provenance", PROVENANCE);
   return { version, sourceTree, provenance, assets };
+}
+
+/** The pinned URL, or the same file on the `AO_RELEASE_BASE_URL` mirror: `<base>/<tag>/<name>`. */
+export function assetUrl(asset: Asset, version: string, base: string | undefined): string {
+  if (base === undefined || base === "") return asset.url;
+  const mirror = URL.parse(base);
+  const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(mirror?.hostname ?? "");
+  const secure = mirror?.protocol === "https:" || (mirror?.protocol === "http:" && loopback);
+  if (mirror === null || !secure || mirror.href !== mirror.origin + mirror.pathname)
+    throw new InstallError(
+      "error",
+      "AO_RELEASE_BASE_URL is not an https URL without credentials, query or fragment",
+    );
+  const { pathname } = new URL(asset.url);
+  const name = pathname.slice(pathname.lastIndexOf("/") + 1);
+  return `${mirror.href.replace(TRAILING_SLASHES, "")}/engine-v${version}/${name}`;
 }
 
 export function hostInfo(): Host {

@@ -5,6 +5,7 @@ import {
   chmodSync,
   copyFileSync,
   mkdtempSync,
+  existsSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -15,6 +16,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 const targets = {
   "linux-x64-gnu": "x86_64-linux-gnu.2.34",
@@ -168,13 +170,21 @@ const versionPattern = new RegExp(
 );
 const gitTreePattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
+function commitTree(root: string): string {
+  const git = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" });
+  if (git.status === 0) return git.stdout.trim();
+  throw new Error(
+    `Cannot read the source tree of ${root}: ${git.error?.message ?? git.stderr.trim()}; action: correct the git checkout or set AO_BUILD_SOURCE_TREE`,
+  );
+}
+
 function stampDefines(fallbackTree: string): string[] {
   const rawVersion = process.env.AO_BUILD_ENGINE_VERSION;
   const skillPath = new URL("../../skills/agent-orchestration/SKILL.md", import.meta.url);
   const frontMatter =
     /^---\r?\n([\s\S]*?)\r?\n---/u.exec(readFileSync(skillPath, "utf8"))?.[1] ?? "";
   const engineVersion =
-    rawVersion ?? /^\s*version:\s*["']?([^"'\r\n]+?)["']?\s*$/mu.exec(frontMatter)?.[1] ?? "";
+    rawVersion ?? /^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*$/mu.exec(frontMatter)?.[1] ?? "";
   if (!versionPattern.test(engineVersion)) {
     throw new Error(`Invalid AO_BUILD_ENGINE_VERSION: ${JSON.stringify(engineVersion)}`);
   }
@@ -183,8 +193,8 @@ function stampDefines(fallbackTree: string): string[] {
   if (rawTree !== undefined) {
     sourceTree = rawTree;
   } else {
-    const git = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" });
-    sourceTree = git.status === 0 ? git.stdout.trim() : fallbackTree;
+    const root = fileURLToPath(new URL("../..", import.meta.url));
+    sourceTree = existsSync(join(root, ".git")) ? commitTree(root) : fallbackTree;
   }
   if (!gitTreePattern.test(sourceTree)) {
     throw new Error(`Invalid AO_BUILD_SOURCE_TREE: ${JSON.stringify(sourceTree)}`);

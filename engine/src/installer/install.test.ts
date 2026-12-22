@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { install } from "./install.ts";
+import { InstallError } from "./manifest.ts";
 
 type Options = NonNullable<Parameters<typeof install>[1]>;
 const TREE = "c".repeat(40);
@@ -174,7 +175,17 @@ await test("the marker is written only after the rename and the directory fsync"
   });
   failAt = 3;
   rejected(await box.run("one"), "error");
-  assert.deepEqual(events, ["fsync file marked=false", "rename orch", "fsync dir marked=false"]);
+  const health = (marked: boolean) => [
+    `fsync file marked=${marked}`,
+    "rename native.health.json",
+    `fsync dir marked=${marked}`,
+  ];
+  assert.deepEqual(events, [
+    "fsync file marked=false",
+    "rename orch",
+    "fsync dir marked=false",
+    ...health(false),
+  ]);
   assert.ok(!box.files().some((name) => name.endsWith(".verified") || name === "current"));
   events.length = 0;
   failAt = -1;
@@ -189,6 +200,7 @@ await test("the marker is written only after the rename and the directory fsync"
     "fsync dir marked=true",
     "rename current",
     "fsync dir marked=true",
+    ...health(true),
   ]);
 });
 
@@ -242,6 +254,72 @@ await test("a corrupt cached binary is never kept and is downloaded again", asyn
   assert.ok(!fs.existsSync(first.path));
   assert.equal((await box.run("one")).status, "installed");
   assert.equal(fs.readFileSync(first.path, "utf8"), "one");
+});
+
+await test("AO_RELEASE_BASE_URL replaces the host of the download, not its pin", async (t) => {
+  const box = sandbox(t);
+  const seen: string[] = [];
+  const from = (AO_RELEASE_BASE_URL: string, body = "one"): Options => ({
+    env: { AO_BIN_CACHE_DIR: box.cache, AO_RELEASE_BASE_URL },
+    fetch: (url) => {
+      seen.push(url);
+      return Promise.resolve(redirectedTo(url, body));
+    },
+  });
+  for (const base of [
+    "http://mirror.test",
+    "https://user:pw@mirror.test",
+    "https://mirror.test/?token=x",
+    "https://mirror.test/#x",
+    "file:///srv",
+    "mirror",
+  ]) {
+    const { detail } = rejected(await box.run("one", "1.0.0", from(base)), "error");
+    assert.ok(!detail.includes(base), detail);
+  }
+  assert.deepEqual(seen, []);
+  rejected(await box.run("one", "1.0.0", from("https://mirror.test/ao//", "evil")), "sha_mismatch");
+  assert.equal((await box.run("one", "1.0.0", from("http://127.0.0.1:9/"))).status, "installed");
+  assert.deepEqual(seen, [
+    "https://mirror.test/ao/engine-v1.0.0/orch",
+    "http://127.0.0.1:9/engine-v1.0.0/orch",
+  ]);
+});
+
+await test("an oversized download stops at the pinned size", async (t) => {
+  const box = sandbox(t);
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull: (controller) => {
+        pulls++;
+        controller.enqueue(new Uint8Array(2));
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const change = { fetch: () => Promise.resolve(new Response(body)) };
+  rejected(await box.run("one", "1.0.0", change), "sha_mismatch");
+  assert.equal(pulls, 2);
+});
+
+await test("a directory at current.blocked does not stop a demotion or an activation", async (t) => {
+  const box = sandbox(t);
+  await box.run("one");
+  const active = box.current();
+  const blocked = join(box.cache, "current.blocked");
+  const refuse = {
+    selfCheck: () => {
+      throw new InstallError("blocked", "refused");
+    },
+  };
+  fs.mkdirSync(join(blocked, "inner"), { recursive: true });
+  rejected(await box.run("one", "1.0.0", refuse), "blocked");
+  assert.equal(fs.readlinkSync(blocked), active);
+  fs.rmSync(blocked);
+  fs.mkdirSync(join(blocked, "inner"), { recursive: true });
+  assert.equal((await box.run("one")).status, "cached");
+  assert.ok(!fs.existsSync(blocked));
 });
 
 await test("a link inside the cache is never written through", async (t) => {

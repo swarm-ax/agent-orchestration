@@ -1,5 +1,7 @@
 const routes: Record<string, (args: string[]) => Promise<number>> = {
   doctor: async (args) => (await import("./doctor-cli.ts")).runDoctor(args),
+  gc: async (args) => (await import("./installer/entry.ts")).runGc(args),
+  install: async (args) => (await import("./installer/entry.ts")).runInstall(args),
   mcp: async (args) =>
     args.length === 0
       ? (await import("./mcp/entry.ts")).runMcp()

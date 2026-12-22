@@ -149,6 +149,64 @@ await test("every reason to skip the native binary is reported before Node runs"
   fellBack(box.run(), "blocked: ");
 });
 
+await test("engine.txt beside the launcher must pin the digest in the marker", (t) => {
+  const box = sandbox(t);
+  const marker = join(box.native(), "orch.verified");
+  const pins = join(box.orch, "..", "engine.txt");
+  const digest = "b".repeat(64);
+  const line = `1.0.0 linux-x64-gnu ${digest}\n`;
+  writeFileSync(marker, `${digest}\n`);
+  symlinkSync(box.orch, join(box.root, "link"));
+  const outcomes = (expected: number) => {
+    for (const path of [box.orch, join(box.root, "link")]) {
+      const result = box.run({}, [], path);
+      assert.equal(result.status, expected, result.stderr);
+      if (expected === 0) fellBack(result, "skew: ");
+    }
+  };
+  for (const text of [line, `1.0.0 linux-x64-musl ${"c".repeat(64)}\n${line}`]) {
+    writeFileSync(pins, text);
+    outcomes(7);
+  }
+  for (const text of ["", line.replace(digest, "c".repeat(64)), "1.0.0 linux-x64-gnu\n"]) {
+    writeFileSync(pins, text);
+    outcomes(0);
+  }
+  writeFileSync(marker, "\n");
+  outcomes(0);
+  rmSync(pins);
+  mkdirSync(pins);
+  outcomes(0);
+});
+
+await test("AO_NATIVE=require refuses every fallback except install and gc", (t) => {
+  const box = sandbox(t);
+  const env = { AO_NATIVE: "require" };
+  for (const extra of [{}, { AO_OFFLINE: "1" }, { AO_ENGINE: "node" }]) {
+    const result = box.run({ ...env, ...extra });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.includes("AO_NATIVE=require, but"), result.stderr);
+  }
+  const entry = box.native();
+  assert.equal(box.run(env).status, 7);
+  for (const command of ["install", "gc"]) fellBack(box.run(env, [command]), "node-only: ");
+  rmSync(join(entry, "orch.verified"));
+  assert.equal(box.run(env).status, 1);
+});
+
+await test("a loop of launcher links ends with an error", (t) => {
+  const box = sandbox(t);
+  symlinkSync("b", join(box.root, "a"));
+  symlinkSync("a", join(box.root, "b"));
+  const source = readFileSync(launcher, "utf8");
+  const loop = join(box.root, "a");
+  const env = { PATH: "/usr/bin:/bin", HOME: box.root };
+  const run = spawnSync("sh", ["-c", source, loop], { encoding: "utf8", env });
+  assert.equal(run.status, 1);
+  assert.equal(run.stderr, `orch: cannot resolve ${loop}: more than 40 links\n`);
+});
+
 await test("the launcher finds its checkout through relative links", (t) => {
   const box = sandbox(t);
   symlinkSync("repo with space/bin/orch", join(box.root, "first"));

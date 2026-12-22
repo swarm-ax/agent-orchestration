@@ -2,9 +2,9 @@ import { lstatSync, readdirSync, readlinkSync, rmSync, utimesSync } from "node:f
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { STAGE_PREFIX } from "./files.ts";
 import { isVersion } from "./manifest.ts";
 
-export const STAGE_PREFIX = "orch.tmp.";
 const HOUR_MS = 3_600_000;
 const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
@@ -21,19 +21,24 @@ export function currentLink(cache: string): string | undefined {
   throw new Error(`${current} is not a link this installer wrote; move it away and rerun`);
 }
 
-function sweepStaged(dir: string, now: number, removed: string[]): void {
+const isStale = (name: string, modified: number, now: number): boolean =>
+  name.startsWith(STAGE_PREFIX) && now - modified > HOUR_MS;
+
+function sweepStaged(dir: string, now: number, dryRun: boolean, removed: string[]): void {
   const { atime, mtime } = lstatSync(dir);
-  for (const name of readdirSync(dir).filter((item) => item.startsWith(STAGE_PREFIX))) {
+  for (const name of readdirSync(dir)) {
     const path = join(dir, name);
     const found = lstatSync(path);
-    if (found.isDirectory() || now - found.mtimeMs <= HOUR_MS) continue;
+    if (found.isDirectory() || !isStale(name, found.mtimeMs, now)) continue;
+    removed.push(path);
+    if (dryRun) continue;
     rmSync(path);
     utimesSync(dir, atime, mtime);
-    removed.push(path);
   }
 }
 
-function inspectRelease(dir: string): number {
+/** The last change of a release (stale staged files do not count), or `NaN` for a foreign one. */
+function inspectRelease(dir: string, now: number): number {
   let modified = lstatSync(dir).mtimeMs;
   for (const name of readdirSync(dir)) {
     const entry = join(dir, name);
@@ -43,24 +48,23 @@ function inspectRelease(dir: string): number {
       const found = lstatSync(join(entry, file));
       const known = file === "orch" || file === "orch.verified" || file.startsWith(STAGE_PREFIX);
       if (!known || !found.isFile()) return Number.NaN;
-      modified = Math.max(modified, found.mtimeMs);
+      if (!isStale(file, found.mtimeMs, now)) modified = Math.max(modified, found.mtimeMs);
     }
   }
   return modified;
 }
 
-export function collectGarbage(cache: string, now: number): GcReport {
+export function collectGarbage(cache: string, now: number, dryRun = false): GcReport {
   const report: GcReport = { removed: [], kept: [], ignored: [] };
   const active = currentLink(cache)?.split("/")[0];
-  sweepStaged(cache, now, report.removed);
+  sweepStaged(cache, now, dryRun, report.removed);
   const releases: { name: string; modified: number }[] = [];
   for (const name of readdirSync(cache).filter(isVersion)) {
     const dir = join(cache, name);
-    let modified = lstatSync(dir).isDirectory() ? inspectRelease(dir) : Number.NaN;
-    if (!Number.isNaN(modified)) {
-      for (const entry of readdirSync(dir)) sweepStaged(join(dir, entry), now, report.removed);
-      modified = inspectRelease(dir);
-    }
+    const modified = lstatSync(dir).isDirectory() ? inspectRelease(dir, now) : Number.NaN;
+    if (!Number.isNaN(modified))
+      for (const entry of readdirSync(dir))
+        sweepStaged(join(dir, entry), now, dryRun, report.removed);
     if (name === active) report.kept.push(name);
     else if (Number.isNaN(modified)) report.ignored.push(name);
     else releases.push({ name, modified });
@@ -71,7 +75,7 @@ export function collectGarbage(cache: string, now: number): GcReport {
       report.kept.push(name);
       continue;
     }
-    rmSync(join(cache, name), { recursive: true });
+    if (!dryRun) rmSync(join(cache, name), { recursive: true });
     report.removed.push(join(cache, name));
   }
   return report;

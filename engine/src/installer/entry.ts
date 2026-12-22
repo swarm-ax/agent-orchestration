@@ -1,2 +1,2 @@
-export { collectGarbage } from "./gc.ts";
-export { install } from "./install.ts";
+export { runGc, runInstall } from "./cli.ts";
+export { readHealth } from "./health.ts";
