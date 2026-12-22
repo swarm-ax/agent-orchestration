@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -184,22 +184,108 @@ await test("a harness that fails is rejected with an action line, not graded", a
   );
 });
 
-await test("SIGTERM stops the harness and removes the sandbox", async () => {
-  const marker = join(scratch, "sleeper.mjs");
+const alive = (pid: string): boolean => {
+  try {
+    process.kill(Number(pid), 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+async function waitFor(path: string): Promise<string> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (existsSync(path)) return readFileSync(path, "utf8");
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`${path} never appeared`);
+}
+
+// A harness that leaves a descendant behind (same process group) and reports where it runs.
+function sleeper(name: string, exitAfter: boolean): string {
+  const script = join(scratch, `${name}.mjs`);
+  const ready = join(scratch, `${name}.ready`);
   writeFileSync(
-    marker,
-    'console.error("ready " + process.cwd() + " " + process.pid); setInterval(() => undefined, 1000);',
+    script,
+    `import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const helper = spawn("sleep", ["60"], { stdio: "ignore" });
+writeFileSync(${JSON.stringify(ready)}, process.cwd() + " " + process.pid + " " + helper.pid);
+if (${String(exitAfter)}) process.exit(0);
+setInterval(() => undefined, 1000);
+`,
   );
-  process.env.AO_EVALS_HARNESS = `${process.execPath} ${marker}`;
-  const child = spawn(process.execPath, [adapter], { stdio: ["pipe", "ignore", "pipe"] });
+  process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
+  return ready;
+}
+
+function adapterGroup(): ChildProcess {
+  // The runner starts the adapter detached, as the leader of its own process group.
+  const child = spawn(process.execPath, [adapter], {
+    stdio: ["pipe", "ignore", "pipe"],
+    detached: true,
+  });
   child.stdin.end(JSON.stringify({ scenario: "board-json", mode: "cli", prompt: "p", trial: 1 }));
-  let line = "";
-  while (!line.endsWith("\n")) line += String(((await once(child.stderr, "data")) as [Buffer])[0]);
-  const [, cwd = "", pid = ""] = line.trim().split(" ");
+  return child;
+}
+
+await test("SIGTERM stops the harness and its descendants and removes the sandbox", async () => {
+  const ready = sleeper("sigterm", false);
+  const child = adapterGroup();
+  const [cwd = "", pid = "", helper = ""] = (await waitFor(ready)).split(" ");
   assert.ok(existsSync(cwd));
   child.kill("SIGTERM");
   const [code] = (await once(child, "exit")) as [number | null];
   assert.notEqual(code, 0);
   assert.equal(existsSync(cwd), false);
-  assert.throws(() => process.kill(Number(pid), 0));
+  assert.equal(alive(pid), false);
+  assert.equal(alive(helper), false);
+});
+
+await test("a harness that exits leaves no descendant running", async () => {
+  const ready = sleeper("leftover", true);
+  const child = adapterGroup();
+  let err = "";
+  child.stderr?.on("data", (chunk: Buffer) => (err += String(chunk)));
+  const [code] = (await once(child, "exit")) as [number | null];
+  assert.equal(code, 0, err);
+  const [cwd = "", , helper = ""] = (await waitFor(ready)).split(" ");
+  assert.equal(existsSync(cwd), false);
+  assert.equal(alive(helper), false);
+});
+
+await test("a failing harness does not leak its stderr (it may print its environment)", async () => {
+  const script = join(scratch, "noisy.mjs");
+  writeFileSync(script, 'console.error("TOKEN=" + "s3cr3t-value"); process.exit(4);');
+  process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
+  const child = adapterGroup();
+  let err = "";
+  child.stderr?.on("data", (chunk: Buffer) => (err += String(chunk)));
+  const [code] = (await once(child, "exit")) as [number | null];
+  assert.equal(code, 1);
+  assert.ok(err.includes("action: "), err);
+  assert.equal(err.includes("s3cr3t-value"), false, err);
+});
+
+await test("the recording proxy exits when its server exits, with the client still connected", async () => {
+  const config = join(scratch, "proxy.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      log: join(scratch, "proxy.log"),
+      env: {},
+      orch: [],
+      server: [process.execPath, "-e", "process.exit(2)"],
+      cwd: scratch,
+    }),
+  );
+  const proxy = spawn(process.execPath, [join(import.meta.dirname, "mcp-record.ts"), config], {
+    stdio: ["pipe", "ignore", "ignore"],
+  });
+  const done = once(proxy, "exit");
+  const timer = setTimeout(() => proxy.kill("SIGKILL"), 8000);
+  const [code, signal] = (await done) as [number | null, string | null];
+  clearTimeout(timer);
+  assert.equal(signal, null, "the proxy had to be killed: it stayed open");
+  assert.equal(code, 2);
 });
