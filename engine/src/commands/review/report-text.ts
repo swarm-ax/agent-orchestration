@@ -104,12 +104,14 @@ export function* textLines(bytes: Uint8Array): Generator<string> {
 }
 
 /**
- * `os.path.expanduser` for `~` and `~/...` with HOME set; other spellings defer. Python also drops
- * trailing slashes from HOME, which names the same file.
+ * `os.path.expanduser` for `~` and `~/...` with HOME set; other spellings defer. Like Python it drops
+ * HOME's trailing slashes and falls back to `/`: the path names a checkout, not only a file.
  */
 export function expandUser(path: string, home: string | undefined): string {
   if (!path.startsWith("~")) return path;
   if ((path.length > 1 && path[1] !== "/") || home === undefined)
     throw new Defer("expanduser needs the password database");
-  return home + path.slice(1);
+  let user = home;
+  while (user.endsWith("/")) user = user.slice(0, -1);
+  return user + path.slice(1) || "/";
 }

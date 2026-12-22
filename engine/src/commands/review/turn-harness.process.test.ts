@@ -96,10 +96,15 @@ function mirrored(error: unknown): string | undefined {
 
 /** A native error's class and the first line of its own message, with local roots elided. */
 function nativeText(error: unknown): string {
-  if (!(error instanceof Error)) return typeof error;
-  const message: unknown = Reflect.getOwnPropertyDescriptor(error, "message")?.value;
-  const line = typeof message === "string" ? (message.split("\n", 1)[0] ?? "") : typeof message;
-  return `${error.constructor.name}: ${line.replaceAll(root, "<root>").replaceAll(tmpdir(), "<tmp>")}`;
+  try {
+    if (!(error instanceof Error)) return typeof error;
+    const message: unknown = Reflect.getOwnPropertyDescriptor(error, "message")?.value;
+    const line = typeof message === "string" ? (message.split("\n", 1)[0] ?? "") : typeof message;
+    return `${error.constructor.name}: ${line.replaceAll(root, "<root>").replaceAll(tmpdir(), "<tmp>")}`;
+  } catch {
+    // A getter or a proxy trap threw: the error still never matches.
+    return "an error the diagnostic cannot read";
+  }
 }
 
 /** The port's answer: its value, the Python class it raises, a defer, or a native error. */

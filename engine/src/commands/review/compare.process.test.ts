@@ -98,3 +98,24 @@ void test("a native error reads as its class and first line, without a getter or
         !raised.message.includes("stack frame"),
     );
 });
+
+void test("a native error whose constructor or descriptor read throws still mismatches (#1620 r2 F6)", () => {
+  const constructed = Object.defineProperty(new TypeError("x"), "constructor", {
+    get: () => {
+      throw new Error("constructor");
+    },
+  });
+  const described = new Proxy(new TypeError("x"), {
+    getOwnPropertyDescriptor: () => {
+      throw new Error("descriptor");
+    },
+  });
+  for (const error of [constructed, described])
+    assert.throws(
+      () =>
+        missing(() => {
+          throw error;
+        }),
+      AssertionError,
+    );
+});
