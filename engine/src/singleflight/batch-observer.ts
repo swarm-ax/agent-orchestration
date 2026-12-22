@@ -56,8 +56,12 @@ function itemKey(repo: string, number: number): string {
   return `${repo}#${number}`;
 }
 
-const withTarget = (item: ObservedItem, target: ObserveTarget | undefined): ObservedItem => ({
-  ...item,
+/** The forge's data with the recipient's own run metadata only, never another caller's (R3B-1). */
+const withTarget = (
+  { runId: _run, attempt: _attempt, ...data }: ObservedItem,
+  target: ObserveTarget | undefined,
+): ObservedItem => ({
+  ...data,
   ...(target?.runId === undefined ? {} : { runId: target.runId }),
   ...(target?.attempt === undefined ? {} : { attempt: target.attempt }),
 });
@@ -74,6 +78,8 @@ export class BatchObserver {
   readonly #cache = new Map<string, ObservedItem>();
   /** The send order of the read each ref's known state (present or absent) came from (O1). */
   readonly #appliedSeq = new Map<string, number>();
+  /** Refs whose recorded answer no call has delivered yet: the next one to deliver it announces it. */
+  readonly #unannounced = new Set<string>();
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
   readonly #telemetryDedup = new FlightTelemetryDedup();
   readonly #semaphore: BatchSemaphore;
@@ -106,7 +112,7 @@ export class BatchObserver {
 
   seedCache(entries: readonly ObservedItem[]): void {
     for (const entry of entries) {
-      this.#cache.set(itemKey(entry.repo, entry.number), { ...entry });
+      this.#cache.set(itemKey(entry.repo, entry.number), withTarget(entry, undefined));
     }
   }
 
@@ -125,22 +131,19 @@ export class BatchObserver {
     const envelopes: ObserverEnvelope[] = [];
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
+    const answered = new Set<string>(); // the refs this call's own reads answered
     // O4: each answer is recorded as it arrives, whatever then happens to this call.
     const record = (repo: string, numbers: readonly number[], { seq, items }: BatchResult) => {
       const found = new Map(items.map((item) => [item.number, item]));
       for (const number of numbers) {
         const key = itemKey(repo, number);
+        answered.add(key);
         if ((this.#appliedSeq.get(key) ?? -Infinity) > seq) continue; // a later read answered (O1)
         this.#appliedSeq.set(key, seq);
-        const raw = found.get(number);
-        if (raw === undefined) {
-          this.#cache.delete(key); // absent: nothing older comes back (O2)
-          continue;
-        }
-        const item = withTarget(raw, targetMeta.get(key));
-        this.#cache.set(key, { ...item });
-        const res = this.#advanceFromItem(item);
-        if (res.envelope !== null) envelopes.push(res.envelope);
+        const item = found.get(number);
+        if (item === undefined) this.#cache.delete(key); // absent: nothing older comes back (O2)
+        else this.#cache.set(key, withTarget(item, undefined));
+        this.#unannounced.add(key);
       }
     };
     await this.#runBounded(batches, mode, priority, options, record);
@@ -149,11 +152,17 @@ export class BatchObserver {
     if (mode === "land-check") options.deadline?.throwIfAborted(); // never answers late (R2)
     // R6, O5: each ref gets the newest observation known now, by its age now.
     const items: ObservedItem[] = [];
-    for (const target of targetMeta.values()) {
-      const item = this.known(target.repo, target.number);
-      if (item === undefined) continue;
+    for (const [key, target] of targetMeta) {
+      const unannounced = this.#unannounced.delete(key);
+      const known = this.known(target.repo, target.number);
+      if (known === undefined) continue;
+      const item = withTarget(known, target);
       if (item.stale) this.#staleServed++;
-      items.push(withTarget(item, target));
+      items.push(item);
+      // E1: an answer becomes an event only in a call that delivers it, once per caller key (R3B-2).
+      if (!unannounced && !answered.has(key)) continue;
+      const { envelope } = this.#advanceFromItem(item);
+      if (envelope !== null) envelopes.push(envelope);
     }
     items.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.number - b.number));
     return { items, envelopes, cursor: this.#cursor, telemetry: this.telemetry() };
