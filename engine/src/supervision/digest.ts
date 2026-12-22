@@ -190,13 +190,16 @@ function tallyRows(entries: readonly Entry[]) {
   return { kinds, fresh: entries.filter(({ row }) => row.new).length, total: entries.length };
 }
 
+/** Counts per full repository name, cut only for display, so names that cut alike stay apart. */
 function repoCounts(entries: readonly Entry[]): [string, number][] {
   const counts = new Map<string, number>();
   for (const { row } of entries) {
-    const repo = cut(row.repo ?? UNKNOWN_REPO, 80) ?? "";
+    const repo = row.repo ?? UNKNOWN_REPO;
     counts.set(repo, (counts.get(repo) ?? 0) + 1);
   }
-  return [...counts].sort((a, b) => b[1] - a[1] || Buffer.compare(points(a[0]), points(b[0])));
+  return [...counts]
+    .sort((a, b) => b[1] - a[1] || Buffer.compare(points(a[0]), points(b[0])))
+    .map(([repo, count]): [string, number] => [shown(repo, 80), count]);
 }
 
 const STUCK =
