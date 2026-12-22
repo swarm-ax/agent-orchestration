@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 
 import type { YamlValue } from "../../core/yaml.ts";
-import { Defer } from "../review/report-text.ts";
+import { Defer, expandUser } from "../review/report-text.ts";
 import {
   forgeRef,
   LandingError,
@@ -30,6 +30,8 @@ import type {
 } from "./entry.ts";
 
 const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
+/** Both sides expand `~/` against this home; `~user/` is Python's alone. */
+const HOME = "/home/u";
 const reference = String.raw`
 import argparse, contextlib, io, json, sys
 sys.path.insert(0, "skills/agent-orchestration/scripts")
@@ -90,7 +92,10 @@ def signal_op(argv, assets, parsed, prepared, read, files, extra={}):
     item = core.ForgeItem(prepared["item"]["repo"], prepared["item"]["itemId"]) if prepared else None
     landing = core.LandingPreflight(item, prepared["state"], {}, None) if prepared else None
     preflight = argparse.Namespace(gate=gate, item=item, loaded={"parsed": parsed}, prepared=landing, replay=copy(ns))
+    calls = []
     def forge_call(a, operation, attestation=None):
+        # The port takes "" for no --target.
+        calls.append([operation, a.target or "", attestation])
         if read is None:
             raise AssertionError("unexpected adapter read")
         if read[0] == "error":
@@ -99,7 +104,7 @@ def signal_op(argv, assets, parsed, prepared, read, files, extra={}):
     with patched(orch, _landing_forge_call=forge_call, _read_json=reader(files)):
         result = policy._live_signal(core, a, preflight, assets)
     outcome = ["hold", result, gate.calls] if isinstance(result, int) else ["signal", list(result)]
-    return ["ns", plain(ns), outcome]
+    return ["ns", plain(ns), outcome, calls]
 
 def item_op(text):
     item = core.ForgeItem.parse(text)
@@ -126,7 +131,7 @@ function python(ops: readonly unknown[]): unknown[] {
   const result = spawnSync("python3", ["-c", reference], {
     cwd: root,
     encoding: "utf8",
-    env: { PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
+    env: { PATH: process.env.PATH ?? "", HOME, AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
     input: JSON.stringify(ops),
     maxBuffer: 256 * 1024 * 1024,
   });
@@ -156,12 +161,13 @@ const stopCalls = (held: LandingStop) => [[held.lastReason, held.action, held.re
 type Read = readonly ["state", ForgeRange] | readonly ["error", string] | null;
 type PreparedJson = { item: { repo: string; itemId: string }; state: ForgeRange } | null;
 
-function adapterFor(read: Read): LandingAdapter {
+function adapterFor(read: Read, calls: unknown[]): LandingAdapter {
   const unused = () => {
     throw new Error("unused");
   };
   return {
-    read: () => {
+    read: (target, attestation) => {
+      calls.push(["read", target, attestation ?? null]);
       if (read === null) throw new Error("unexpected adapter read");
       if (read[0] === "error") throw new LandingError(read[1]);
       return read[1];
@@ -171,7 +177,7 @@ function adapterFor(read: Read): LandingAdapter {
   };
 }
 
-function signalOutcome(ns: LandArgs, args: readonly unknown[]): unknown {
+function signalOutcome(ns: LandArgs, args: readonly unknown[]): unknown[] {
   const [assets, parsed, prepared, read, files] = args as [
     unknown,
     JsonObject,
@@ -179,22 +185,26 @@ function signalOutcome(ns: LandArgs, args: readonly unknown[]): unknown {
     Read,
     Record<string, Json>,
   ];
+  const calls: unknown[] = [];
   const result = liveSignal({
     a: ns,
     replay: ns,
     assets: toYaml(assets) as Map<string, YamlValue>,
     policy: parsed,
     prepared,
-    adapter: adapterFor(read),
+    adapter: adapterFor(read, calls),
     readJson: (path) => {
-      if (!(path in files)) throw new Error(path);
-      if (files[path] === "<invalid>") throw new Error(path);
-      return files[path];
+      const full = expandUser(path, HOME);
+      if (!(full in files)) throw new Error(full);
+      if (files[full] === "<invalid>") throw new SyntaxError(full);
+      return files[full];
     },
   });
-  return "rc" in result
-    ? ["hold", result.rc, stopCalls(result)]
-    : ["signal", [result.signal, result.attestation, result.adapterAttestation]];
+  const outcome =
+    "rc" in result
+      ? ["hold", result.rc, stopCalls(result)]
+      : ["signal", [result.signal, result.attestation, result.adapterAttestation]];
+  return [outcome, calls];
 }
 
 type Op = readonly [string, ...unknown[]];
@@ -215,7 +225,7 @@ function local(op: Op, want: unknown): unknown {
       const answer = (want as unknown[])[1] as unknown[];
       if (answer[0] !== "ns") return ["ok", answer];
       const ns = answer[1] as LandArgs;
-      return ["ok", ["ns", ns, signalOutcome(ns, op.slice(2))]];
+      return ["ok", ["ns", ns, ...signalOutcome(ns, op.slice(2))]];
     }
     return ["ok", LOCAL[op[0]]?.(...op.slice(1))];
   } catch (error) {
@@ -247,7 +257,15 @@ const argv = (options: Argv): string[] => [
 
 const argvArb: fc.Arbitrary<Argv> = fc.record({
   harness: pick(undefined, undefined, "codex"),
-  attestation: pick(undefined, "att.json", "missing.json", "bad.json", "list.json"),
+  attestation: pick(
+    undefined,
+    "att.json",
+    "missing.json",
+    "bad.json",
+    "list.json",
+    "~/att.json",
+    "~root/att.json",
+  ),
   source: pick(
     [],
     [],
@@ -283,12 +301,29 @@ const preferenceArb = fc.oneof(
   })),
 );
 const itemIdArb = pick("12", "12", "7", "012", "abc");
-const readArb = pick<Read>(
-  null,
-  ["state", STATE],
-  ["state", { ...STATE, head: sha("b") }],
-  ["state", { ...STATE, merge_queue: true }],
-  ["error", "adapter read failed"],
+/** The prepared range with one effect coordinate changed. */
+const MOVED: readonly ForgeRange[] = [
+  { ...STATE, repo: "github.com/o/s" },
+  { ...STATE, target: "github.com/o/r#13" },
+  { ...STATE, base: sha("d") },
+  { ...STATE, base_ref: "stack/parent" },
+  { ...STATE, head: sha("b") },
+  { ...STATE, merge_queue: true },
+  { ...STATE, merge_queue: false },
+  { ...STATE, linked_issues: ["github.com/o/r#1"] },
+  { ...STATE, linked_issues: [] },
+  { ...STATE, draft: true },
+  { ...STATE, draft: false },
+];
+/** Reads Python counts as the prepared range: extra fields and a null draft. */
+const SAME: readonly ForgeRange[] = [
+  STATE,
+  { ...STATE, checks: [{ name: "ci" }], body: "text" },
+  { ...STATE, draft: null },
+];
+const readArb = fc.oneof(
+  pick<Read>(null, ["error", "adapter read failed"]),
+  pick(...SAME, ...MOVED).map((state): Read => ["state", state]),
 );
 const attestationArb = fc.record(
   {
@@ -326,7 +361,7 @@ const signalArb = fc
     parsed,
     (options.source?.length ?? 0) > 0 ? { item: { repo: STATE.repo, itemId }, state: STATE } : null,
     read,
-    { ...FILES, "att.json": attestation },
+    { ...FILES, "att.json": attestation, [`${HOME}/att.json`]: attestation },
     extra,
   ]);
 
@@ -338,6 +373,8 @@ const ATTESTED = {
 };
 type SignalCase = {
   options?: Argv | undefined;
+  /** The prepared range; STATE by default. */
+  state?: JsonObject | undefined;
   assets?: unknown;
   parsed?: JsonObject | undefined;
   itemId?: string | null | undefined;
@@ -383,6 +420,24 @@ function signalBoundaries(): Op[] {
     { ...label, attestation: labelAttested, read: ["state", { ...STATE, draft: true }] },
     { ...label, attestation: labelAttested, options: status.options },
     { ...label, parsed: { "Review-signal": "none" } },
+    ...[...SAME, ...MOVED].map((state) => ({
+      ...label,
+      attestation: labelAttested,
+      read: ["state", state] as const,
+    })),
+    ...DRAFTS.map(([prepared, read]) => ({
+      ...label,
+      attestation: labelAttested,
+      state: { ...STATE, draft: prepared },
+      read: ["state", { ...STATE, draft: read }] as Read,
+    })),
+    { ...label, attestation: labelAttested, options: { ...adapter, attestation: "~/att.json" } },
+    {
+      ...label,
+      attestation: labelAttested,
+      options: { ...adapter, attestation: "~root/att.json" },
+    },
+    { ...status, options: { ...status.options, attestation: "~/att.json" } },
   ];
   return cases.map((c): Op => [
     "signal",
@@ -390,10 +445,14 @@ function signalBoundaries(): Op[] {
     c.assets ?? {},
     c.parsed ?? {},
     typeof c.itemId === "string"
-      ? { item: { repo: STATE.repo, itemId: c.itemId }, state: STATE }
+      ? { item: { repo: STATE.repo, itemId: c.itemId }, state: c.state ?? STATE }
       : null,
     c.read ?? null,
-    { ...FILES, "att.json": (c.attestation ?? {}) as Json },
+    {
+      ...FILES,
+      "att.json": (c.attestation ?? {}) as Json,
+      [`${HOME}/att.json`]: (c.attestation ?? {}) as Json,
+    },
   ]);
 }
 
@@ -436,20 +495,51 @@ const itemText = fc.oneof(
   ),
   fc.string({ unit: pick("a", "/", "#", ":", "4", "3", ".", "G", "~", "_", "é"), maxLength: 14 }),
 );
+/** Draft pairs Python compares as equal or not: `True == 1`, `False == 0`, `0 != None`. */
+const DRAFTS: readonly (readonly [Json, Json])[] = [
+  [true, 1],
+  [false, 0],
+  [0, null],
+  [1, 2],
+  [
+    { a: 1, b: [true] },
+    { b: [1], a: 1 },
+  ],
+  [{ a: 1 }, { a: 1, b: 2 }],
+  [[1], { 0: 1 }],
+  [[1], { 0: 1, length: 1 }],
+  [{ a: null }, { b: null }],
+  [{ a: 1 }, { a: 2 }],
+  ["false", false],
+];
+const ISSUES = ["github.com/o/r#1", "github.com/o/r#2"];
 const rangeArb = fc.record({
   repo: pick(STATE.repo, "github.com/o/s"),
-  target: fc.constant(STATE.target),
+  target: pick(STATE.target, "github.com/o/r#13"),
   base: pick(STATE.base, sha("d")),
-  base_ref: fc.constant(STATE.base_ref),
+  base_ref: pick(STATE.base_ref, "stack/parent"),
   head: pick(sha("a"), sha("b")),
-  draft: pick(undefined, true, false),
+  draft: pick<Json | undefined>(undefined, true, false, null, 1, 0, { a: 1 }),
   merge_queue: pick(undefined, true, false),
-  linked_issues: pick(undefined, [], ["#1"], ["#1", "#2"]),
+  linked_issues: pick(undefined, [], ISSUES.slice(0, 1), ISSUES, ISSUES.toReversed()),
   checks: pick(undefined, [], [{ name: "ci" }]),
 });
+/** One coordinate changed at a time, both ways round, and the pairs Python counts as equal. */
+const samePairs = (): Op[] => [
+  ...[...SAME, ...MOVED].flatMap((state): Op[] => [
+    ["same", STATE, state],
+    ["same", state, STATE],
+  ]),
+  ...DRAFTS.map(([left, right]): Op => [
+    "same",
+    { ...STATE, draft: left },
+    { ...STATE, draft: right },
+  ]),
+];
 
 const unusual = (text: string) =>
   Array.from(text).some((char) => (char.codePointAt(0) ?? 0) > 0x7f) ||
+  text.includes("~root/") ||
   text.includes("1.5") ||
   text.includes("9007199254740992");
 const sample = <T>(arb: fc.Arbitrary<T>, numRuns: number, seed: number) =>
@@ -458,6 +548,7 @@ const sample = <T>(arb: fc.Arbitrary<T>, numRuns: number, seed: number) =>
 void test("the live review signal matches the Python oracle on a fresh corpus", () => {
   const ops: Op[] = [
     ...signalBoundaries(),
+    ...samePairs(),
     ...sample(signalArb, 1500, 617_52),
     ...sample(signalText, 400, 617_53).map((value): Op => ["review_signal", value]),
     ...sample(itemText, 400, 617_54).map((text): Op => ["item", text]),
@@ -483,8 +574,12 @@ void test("the live review signal matches the Python oracle on a fresh corpus", 
   for (const marker of [
     '["signal",["label:approved",{',
     '["signal",["status:review/cross-family/12",{',
+    '[["read","github.com/o/r#12",{"signal":"label:approved",',
   ])
     assert.ok(oracle.includes(marker), marker);
+  // A `~/` attestation is read from HOME on both sides: the status case passes with it.
+  const home = ops.findIndex((op) => JSON.stringify(op).includes('"~/att.json","--forge-state"'));
+  assert.ok(canon(expected[home]).includes('["signal",["status:review/cross-family/12",{'), "~/");
   // The corpus reaches every hold of the decision.
   for (const text of [
     "repair preferences.review.signal",
