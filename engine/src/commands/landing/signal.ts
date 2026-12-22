@@ -47,7 +47,8 @@ const isObject = (value: unknown): value is JsonObject =>
 
 /**
  * `_read_review_attestation`: `readJson` expands `~` and throws when the file is unreadable or not JSON,
- * which reads as no attestation. A `Defer` (a path only Python can expand) and a `TypeError` propagate.
+ * which reads as no attestation. A `Defer` (a path only Python can expand, or an attestation only Python
+ * reads exactly) and a `TypeError` propagate.
  */
 export function readReviewAttestation(
   a: LandArgs,
@@ -57,7 +58,9 @@ export function readReviewAttestation(
   if (path === undefined || path === "") return {};
   try {
     const value = readJson(path);
-    return isObject(value) ? value : {};
+    if (!isObject(value)) return {};
+    requireExact(value);
+    return value;
   } catch (error) {
     if (error instanceof TypeError || error instanceof Defer) throw error;
     return {};
@@ -78,23 +81,46 @@ const COORDINATES = [
 const isNumeric = (value: Json): value is boolean | number =>
   typeof value === "boolean" || typeof value === "number";
 
+/** JSON nested deeper than this defers long before the stack runs out. */
+const MAX_DEPTH = 100;
+
+/**
+ * Defers on a value only Python reads exactly: a number past 2**53 - 1 that `JSON.parse` may have
+ * rounded, an infinity or NaN (`json.loads` keeps them all), or nesting past `MAX_DEPTH`.
+ */
+function requireExact(value: Json, depth = 0): void {
+  if (depth > MAX_DEPTH) throw new Defer(`JSON nested more than ${MAX_DEPTH} levels`);
+  if (typeof value === "number" && !(Math.abs(value) <= Number.MAX_SAFE_INTEGER))
+    throw new Defer("a JSON number JSON.parse may have rounded");
+  if (Array.isArray(value))
+    for (const entry of value as readonly Json[]) requireExact(entry, depth + 1);
+  else if (typeof value === "object" && value !== null) {
+    const object = value as JsonObject;
+    for (const key of Object.keys(object)) requireExact(object[key] ?? null, depth + 1);
+  }
+}
+
 /** Python `==` on JSON values: `True == 1 == 1.0`, `False == 0`, and dicts in any key order. */
 export function pyEquals(left: Json, right: Json): boolean {
+  requireExact(left);
+  requireExact(right);
+  return equal(left, right);
+}
+
+function equal(left: Json, right: Json): boolean {
   if (isNumeric(left)) return isNumeric(right) && Number(left) === Number(right);
   if (typeof left !== "object" || left === null || typeof right !== "object" || right === null)
     return left === right;
   if (Array.isArray(left) || Array.isArray(right)) {
     if (!Array.isArray(left) || !Array.isArray(right)) return false;
     const [xs, ys] = [left as readonly Json[], right as readonly Json[]];
-    return (
-      xs.length === ys.length && xs.every((value, index) => pyEquals(value, ys[index] ?? null))
-    );
+    return xs.length === ys.length && xs.every((value, index) => equal(value, ys[index] ?? null));
   }
   const [mine, theirs] = [left as JsonObject, right as JsonObject];
   const keys = Object.keys(mine);
   if (keys.length !== Object.keys(theirs).length) return false;
   return keys.every(
-    (key) => Object.hasOwn(theirs, key) && pyEquals(mine[key] ?? null, theirs[key] ?? null),
+    (key) => Object.hasOwn(theirs, key) && equal(mine[key] ?? null, theirs[key] ?? null),
   );
 }
 
