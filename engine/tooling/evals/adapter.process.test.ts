@@ -291,3 +291,20 @@ await test("the recording proxy exits when its server exits, with the client sti
   assert.equal(signal, null, "the proxy had to be killed: it stayed open");
   assert.equal(code, 2);
 });
+
+await test("a helper in another session that holds stdout does not keep the adapter alive", async () => {
+  const script = join(scratch, "detached-helper.mjs");
+  writeFileSync(
+    script,
+    `import { spawn } from "node:child_process";
+spawn("sleep", ["4"], { detached: true, stdio: ["ignore", "inherit", "ignore"] }).unref();
+process.exit(0);
+`,
+  );
+  process.env.AO_EVALS_HARNESS = `${process.execPath} ${script}`;
+  const child = adapterGroup();
+  const started = Date.now();
+  const [code] = (await once(child, "exit")) as [number | null];
+  assert.equal(code, 0);
+  assert.ok(Date.now() - started < 3000, "the adapter waited for the helper's stdout");
+});

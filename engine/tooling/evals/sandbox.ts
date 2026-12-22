@@ -76,14 +76,16 @@ export function shimScript(command: string[]): string {
   return `#!/bin/sh\n''''exec ${sh} "$@" #'''\nimport os, sys\nos.execv(${JSON.stringify(command[0] ?? "")}, [${py}] + sys.argv[1:])\n`;
 }
 
-// The owner's own orchestration settings and daemon never reach a trial.
+// The owner's own orchestration settings, daemon and git repository (GIT_DIR, GIT_WORK_TREE and
+// the other GIT_* variables name one explicitly) never reach a trial.
 export function childEnv(
   base: NodeJS.ProcessEnv,
   extra: Record<string, string>,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(base))
-    if (!key.startsWith("AO_") && !key.startsWith("AGENT_ORCHESTRATION_")) env[key] = value;
+    if (!["AO_", "AGENT_ORCHESTRATION_", "GIT_"].some((dropped) => key.startsWith(dropped)))
+      env[key] = value;
   return { ...env, ...extra };
 }
 
