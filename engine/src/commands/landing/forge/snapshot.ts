@@ -19,10 +19,10 @@ import { graphql } from "./gh.ts";
 import type { GhContext, GhOptions, Variables } from "./gh.ts";
 import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
-import { at, dictGet, iterate, pyEq, pyStr, pyTruthy, seenIn, sortedText } from "./py-value.ts";
+import { at, dictGet, iterate, nextCursor, pyEq, pyStr, pyTruthy, sortedText } from "./py-value.ts";
 
 // `_TARGET` (`re.ASCII`, so `\w` is `[a-zA-Z0-9_]`), matched in full.
-const TARGET = pythonRegex(
+export const TARGET = pythonRegex(
   String.raw`^([a-zA-Z0-9][a-zA-Z0-9.-]*)/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)#([1-9][0-9]*)\Z`,
 );
 const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
@@ -38,9 +38,9 @@ const CLOSING_QUERY = `
             }
           }
         }`;
-/** What `github_closing_issues` turns into its access error (no step here can raise the
- * `AttributeError` Python also lists). */
-const unreadable = (error: unknown): boolean =>
+/** What `github_closing_issues` and `github_landing_state` turn into their access error (no step
+ * here can raise the `AttributeError` Python also lists). */
+export const unreadable = (error: unknown): boolean =>
   error instanceof PyOSError ||
   error instanceof SubprocessError ||
   error instanceof PyKeyError ||
@@ -56,7 +56,7 @@ const issueRefs = (host: string, nodes: readonly PyJson[]): string[] =>
   );
 
 /** `int(number)` for the digits a caller passes (`pyStr` defers past 2**53); other texts defer. */
-function intOf(number: string): number {
+export function intOf(number: string): number {
   if (!DIGITS.test(number)) throw new Defer("Python's int() decides this number");
   return Number(number);
 }
@@ -65,6 +65,15 @@ interface ClosingPage {
   refs: string[];
   next: boolean;
   cursor: PyJson | undefined;
+}
+
+/** A `closingIssuesReferences` connection: its refs, whether a page follows, and the cursor. */
+export function closingLinks(host: string, links: PyJson): ClosingPage {
+  const page = isDict(links) ? links.get("pageInfo") : null;
+  if (!isDict(page) || typeof page.get("hasNextPage") !== "boolean")
+    throw new PyValueError("GitHub returned incomplete closing reference pagination");
+  const refs = issueRefs(host, iterate(at(links, "nodes")));
+  return { refs, next: page.get("hasNextPage") === true, cursor: page.get("endCursor") };
 }
 
 /** One page of closing references, read at the exact head and base ref. */
@@ -79,12 +88,7 @@ function closingPage(
   const pull = at(at(data, "repository"), "pullRequest");
   if (!pyEq(at(pull, "headRefOid"), expected[0]) || !pyEq(at(pull, "baseRefName"), expected[1]))
     throw new LandingRetry("forge range changed before execution");
-  const links = at(pull, "closingIssuesReferences");
-  const page = isDict(links) ? links.get("pageInfo") : null;
-  if (!isDict(page) || typeof page.get("hasNextPage") !== "boolean")
-    throw new PyValueError("GitHub returned incomplete closing reference pagination");
-  const refs = issueRefs(host, iterate(at(links, "nodes")));
-  return { refs, next: page.get("hasNextPage") === true, cursor: page.get("endCursor") };
+  return closingLinks(host, at(pull, "closingIssuesReferences"));
 }
 
 /** `github_closing_issues`: the sorted closing references of a PR at an exact head and base ref. */
@@ -109,13 +113,10 @@ export function githubClosingIssues(
   try {
     for (;;) {
       const page = closingPage(ctx, host, variables, [expectedHead, expectedBaseRef], options);
-      issues.push(...page.refs);
+      for (const ref of page.refs) issues.push(ref);
       if (!page.next) return sortedText(new Set(issues));
-      const { cursor = null } = page;
-      if (!pyTruthy(cursor) || seenIn(cursor, cursors))
-        throw new PyValueError("GitHub returned an invalid closing reference cursor");
-      cursors.push(cursor);
-      variables = [...first, ["cursor", cursor]];
+      const invalid = "GitHub returned an invalid closing reference cursor";
+      variables = [...first, ["cursor", nextCursor(page.cursor, cursors, invalid)]];
     }
   } catch (error) {
     if (unreadable(error))
@@ -223,6 +224,9 @@ export function statusSnapshot(
           )
         : sortedText(new Set(issueRefs(host, nodes))),
     );
+  // A `_linked_issues` list GitHub sent would stay, and Python tells it from the tuple it reads.
+  if (!meta.has("_linked_issues") && (pull as PyObject).has("_linked_issues"))
+    throw new Defer("Python tells GitHub's _linked_issues list from a tuple");
   return new Map([...(pull as PyObject), ...meta]);
 }
 

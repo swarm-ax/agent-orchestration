@@ -4,7 +4,7 @@
 import { isAscii } from "../../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../../core/policy-text.ts";
 import { Defer } from "../../review/report-text.ts";
-import { PyAttributeError, PyKeyError, PyTypeError } from "./errors.ts";
+import { PyAttributeError, PyKeyError, PyTypeError, PyValueError } from "./errors.ts";
 import { floatRepr, isDict, isList, PyFloat } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
 
@@ -82,14 +82,42 @@ export function pyEq(left: Value, right: Value): boolean {
   return (left ?? null) === (right ?? null);
 }
 
+const isNanFloat = (value: Value): boolean => value instanceof PyFloat && Number.isNaN(value.value);
+
+/** `left == right` where Python compares items (of a tuple, list, dict or set): identity comes
+ * first, and `json.loads` returns one NaN object, so a decoded NaN equals another. */
+export function sameItem(left: Value, right: Value): boolean {
+  if (isNanFloat(left) && isNanFloat(right)) return true;
+  if (isList(left) && isList(right))
+    return (
+      left.length === right.length && left.every((item, index) => sameItem(item, right[index]))
+    );
+  return pyEq(left, right);
+}
+
 /** `value in seen`, for the values a set holds; a list or dict is unhashable. */
 export function seenIn(value: Value, seen: readonly Value[]): boolean {
   if (isList(value) || isDict(value)) throw new PyTypeError("unhashable type");
-  return seen.some((earlier) => pyEq(earlier, value));
+  return seen.some((earlier) => sameItem(earlier, value));
+}
+
+/** A page's next cursor: one that is empty or `in cursors` raises `invalid`, else it joins them. */
+export function nextCursor(cursor: Value, cursors: PyJson[], invalid: string): PyJson {
+  const next = cursor ?? null;
+  if (!pyTruthy(next) || seenIn(next, cursors)) throw new PyValueError(invalid);
+  cursors.push(next);
+  return next;
 }
 
 /** Whether a text holds an astral character: without one, each code unit is its code point. */
 const hasAstral = (text: string): boolean => Array.from(text).length !== text.length;
+
+/** `left > right` for two texts; an astral character defers, as in `sortedText`. */
+export function textAbove(left: string, right: string): boolean {
+  if (hasAstral(left) || hasAstral(right))
+    throw new Defer("Python compares astral characters by code point");
+  return left > right;
+}
 
 /** `sorted(texts)`; an astral character defers, since code unit order is not Python's then. */
 export function sortedText(texts: Iterable<string>): string[] {
