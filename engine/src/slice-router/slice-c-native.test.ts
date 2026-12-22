@@ -12,7 +12,6 @@ const ARGV: Record<string, string[]> = {
   decide: ["gone", "a", "--reject"],
   "plan-check": ["gone.md"],
   board: [],
-  tick: ["none.json"],
   snapshot: [],
   "retro-check": [],
   backlog: [],
@@ -35,7 +34,7 @@ void test("the native subset names real Slice C commands and leaves the locking 
     assert.ok((SLICE_C_COMMANDS as readonly string[]).includes(command), command);
     assert.ok(command in ARGV, `${command} has no sample arguments`);
   }
-  for (const out of ["plan", "pause", "resume", "log", "usage", "operator-turn"])
+  for (const out of ["plan", "pause", "resume", "log", "tick", "usage", "operator-turn"])
     assert.equal(SLICE_C_NATIVE_COMMANDS.includes(out), false, out);
 });
 
@@ -54,7 +53,7 @@ void test("each native command decides exactly what the full dispatcher decides"
 
 void test("a command the native subset does not carry is deferred", () => {
   inSandbox((ctx) => {
-    for (const command of ["plan", "log", "usage", "operator-turn", "nope"]) {
+    for (const command of ["plan", "log", "tick", "usage", "operator-turn", "nope"]) {
       const result = dispatchSliceCNative(command, [], ctx);
       assert.equal(result.status, "defer", command);
     }
