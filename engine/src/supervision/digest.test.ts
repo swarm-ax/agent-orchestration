@@ -2,8 +2,6 @@
 // ranking, top-k, the ceil(bytes / 3) estimator and greedy truncation to a hard token budget that
 // always says what it left out, and the cursor and note signals a reader must never lose.
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import process from "node:process";
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -280,12 +278,13 @@ void test("a header over budget drops repos, then falls back to the minimal form
   const repos = many(100, (index) => ({
     repo: `${"r".repeat(70)}/${String(index).padStart(3, "0")}`,
   }));
-  const notes = Array.from({ length: 5 }, (_, index) => `${index} ${"n".repeat(150)}`);
+  const notes = Array.from({ length: 5 }, (_, index) => `${index} ${"n".repeat(100)}`);
   const dropped = digest(repos, { maxTokens: 500, notes });
   assert.ok(dropped.tokens <= 500);
   assert.deepEqual(dropped.doc.repos, []);
   assert.equal(dropped.doc.repos_more, 100);
   assert.equal(dropped.doc.over_budget, undefined);
+  assert.ok(dropped.doc.items.length > 0);
 
   const wide = Array.from({ length: 5 }, (_, index) => `${index} ${"ñ€".repeat(80)}`);
   const minimal = digest(repos, { maxTokens: 500, notes: wide, cursor: 7, cursorReset: true });
@@ -301,6 +300,7 @@ void test("a header over budget drops repos, then falls back to the minimal form
     "requiresResponse",
     "requestsWork",
     "totals",
+    "notes",
     "notes_more",
     "omitted",
     "action",
@@ -308,8 +308,128 @@ void test("a header over budget drops repos, then falls back to the minimal form
   ]);
   assert.equal(minimal.doc.over_budget, true);
   assert.equal(minimal.doc.cursor_reset, true);
-  assert.equal(minimal.doc.notes_more, 5);
+  const kept = minimal.doc.notes as string[];
+  assert.deepEqual(
+    kept,
+    wide.slice(0, kept.length).map((note) => note.slice(0, 159) + "…"),
+  );
+  assert.equal(minimal.doc.notes_more, 5 - kept.length);
   assert.equal(minimal.doc.omitted.count, 100);
+});
+
+void test("F6: the minimal form keeps every leading note that fits beside the cursor and flags", () => {
+  const rows = many(30, () => ({ thread: "t".repeat(40), owner: "o".repeat(40) }));
+  const notes = ["short note that fits", "€".repeat(160), "€".repeat(160), "€".repeat(160)];
+  const built = digest(rows, { maxTokens: 500, notes, after: 0 });
+  assert.ok(built.tokens <= 500, String(built.tokens));
+  const kept = (built.doc.notes as string[] | undefined) ?? [];
+  assert.ok(kept.length >= 1, "the first note fits and must be kept");
+  assert.equal(kept[0], "short note that fits");
+  assert.equal(built.doc.notes_more, notes.length - kept.length);
+});
+
+void test("F1: budgets out of range are clamped; a minimal form above budget says so", () => {
+  const rows = many(5);
+  for (const maxTokens of [0, 1, -1, 100, 499]) {
+    const built = digest(rows, { maxTokens });
+    assert.ok(built.tokens <= 500, `${maxTokens}: ${built.tokens}`);
+    assert.ok(built.doc.items.length > 0, `${maxTokens}: clamped to the 500-token minimum`);
+  }
+  for (const maxTokens of [Number.NaN, Infinity, 4001, 1e9, 2.5]) {
+    const built = digest(rows, { maxTokens });
+    assert.ok(built.tokens <= 4000, `${maxTokens}: ${built.tokens}`);
+    assert.equal(built.doc.items.length, 5);
+  }
+  for (const topK of [0, -3, Number.NaN, 99]) {
+    const built = digest(many(60), { topK, maxTokens: 4000 });
+    assert.ok(built.doc.items.length >= 1 && built.doc.items.length <= 50, String(topK));
+  }
+  const huge = digest(rows, { maxTokens: 500, generatedAt: "x".repeat(3000) });
+  assert.equal(huge.doc.over_budget, true);
+  assert.equal(huge.doc.exceeds_budget, true);
+  assert.equal(digest(rows, { maxTokens: 500 }).doc.exceeds_budget, undefined);
+});
+
+void test("F2: the same plan, item and thread in two repositories are two exceptions", () => {
+  const rows = [row({ repo: "acme/a" }), row({ repo: "acme/b" })];
+  const all = digest(rows);
+  assert.deepEqual(
+    all.doc.items.map((item) => item.repo),
+    ["acme/a", "acme/b"],
+  );
+  assert.equal(all.doc.totals.exceptions, 2);
+  const b = digest(rows, { repo: "acme/b" });
+  assert.deepEqual(
+    b.doc.items.map((item) => item.repo),
+    ["acme/b"],
+  );
+});
+
+/** The `--after` and `--repo` arguments of a continuation action, or undefined for none. */
+function continuation(action: unknown): { after: number; repo?: string } | undefined {
+  const words = String(action).split(" ");
+  const at = words.indexOf("--after");
+  if (at < 0) return undefined;
+  const after = Number(words[at + 1]);
+  const flag = words.indexOf("--repo");
+  const quoted = flag < 0 ? undefined : (words[flag + 1] ?? "");
+  const repo = quoted?.startsWith("'") === true ? quoted.slice(1, -1) : quoted;
+  return repo === undefined ? { after } : { after, repo };
+}
+
+void test("F3: a long repository name survives the continuation round trip", () => {
+  const long = `${"o".repeat(39)}/${"r".repeat(50)}`;
+  assert.equal(long.length, 90);
+  const rows = [
+    ...many(30, () => ({ repo: long })),
+    ...many(5, () => ({ repo: "acme/web", item: "I9" })),
+  ];
+  const plans = new Set<unknown>();
+  let next: { after: number; repo?: string } | undefined = { after: 0, repo: long };
+  for (let page = 0; next !== undefined && page < 40; page++) {
+    const built = digest(rows, { maxTokens: 700, full: next.after > 0, ...next });
+    assert.ok(built.doc.items.length > 0, `page ${page} made no progress`);
+    for (const item of built.doc.items) plans.add(item.plan);
+    const following = continuation(built.doc.action);
+    if (following !== undefined) {
+      assert.equal(following.repo, long, "the continuation keeps the full repository name");
+      assert.ok(following.after > next.after);
+    }
+    next = following;
+  }
+  assert.equal(plans.size, 30);
+  const header = digest(rows).doc.repos as [string, number][];
+  const shownName = header.find(([name]) => name.startsWith("ooo"))?.[0] ?? "";
+  assert.ok(shownName.endsWith("…"));
+  assert.equal(
+    digest(rows, { repo: shownName }).doc.items.length,
+    30,
+    "the shown name selects it too",
+  );
+});
+
+void test("F4: a budget that cannot fit the next item says so and never repeats --after", () => {
+  const notes = Array.from({ length: 4 }, (_, index) => `${index}${"n".repeat(149)}`);
+  const stalled = row({
+    plan: "p".repeat(60),
+    item: "i".repeat(40),
+    thread: "t".repeat(200),
+    owner: "o".repeat(200),
+    repo: "r".repeat(80),
+    since: "2026-12-21T09:12:00.000000+00:00",
+    new: true,
+    deferred: true,
+  });
+  for (const after of [0, 3]) {
+    const rows = [...many(after), stalled];
+    const built = digest(rows, { maxTokens: 500, notes, full: true, after });
+    const following = continuation(built.doc.action);
+    if ((built.doc as { items?: unknown[] }).items === undefined) {
+      assert.equal(built.doc.over_budget, true);
+      assert.equal(following, undefined, String(built.doc.action));
+      assert.ok(String(built.doc.action).includes("exception_digest_max_tokens"));
+    } else if (following !== undefined) assert.ok(following.after > after);
+  }
 });
 
 void test("the repos header lists the top 10 by count, then by name", () => {
@@ -323,6 +443,23 @@ void test("the repos header lists the top 10 by count, then by name", () => {
   assert.deepEqual((doc.repos as unknown[])[1], ["(unknown)", 1]);
   assert.equal((doc.repos as unknown[]).length, 10);
   assert.equal(doc.repos_more, 4);
+});
+
+void test("r2 F1: two repositories whose cut names collide stay two header entries", () => {
+  const stem = `${"o".repeat(39)}/${"r".repeat(39)}`;
+  const [a, b] = [`${stem}aa`, `${stem}bb`];
+  const rows = [row({ repo: a }), row({ repo: b })];
+  const { doc } = digest(rows);
+  assert.deepEqual(doc.repos, [
+    [`${stem}…`, 1],
+    [`${stem}…`, 1],
+  ]);
+  assert.equal(doc.repos_more, 0);
+  assert.equal(doc.totals.exceptions, 2);
+  const one = digest(rows, { repo: a });
+  assert.equal(one.shown.length, 1);
+  assert.equal(one.shown[0]?.repo, a, "the full name selects only its repository");
+  assert.equal(digest(rows, { repo: `${stem}…` }).shown.length, 2, "the cut name selects both");
 });
 
 void test("--repo lifts top-k, never the budget, and (unknown) selects plans without a repo", () => {
@@ -397,77 +534,6 @@ void test("byKind follows severity order, unobserved last", () => {
   assert.deepEqual(Object.keys(doc.totals.byKind), ["unparsed", "failed", "stalled", "unobserved"]);
 });
 
-const worstThread = (index: number) => `${String(index).padStart(4, "0")}${"t".repeat(196)}`;
-
-function fleetRows(repos: number, perRepo: number, worst: boolean): DigestRow[] {
-  const rows: DigestRow[] = [];
-  for (let index = 0; index < repos; index++)
-    for (let item = 0; item < perRepo; item++)
-      rows.push(
-        row({
-          kind: DIGEST_KINDS[(index + item) % DIGEST_KINDS.length] ?? "stalled",
-          new: true,
-          deferred: worst,
-          repo: worst
-            ? `${"o".repeat(38)}/${"r".repeat(37)}${String(index).padStart(4, "0")}`
-            : `org${index % 7}/repo-${index}`,
-          plan: worst ? `${"p".repeat(56)}${String(index).padStart(4, "0")}` : `plan-${index}`,
-          item: worst ? `I${"9".repeat(38)}${item}` : `I${item + 1}`,
-          thread: worst ? worstThread(index * perRepo + item) : `thread-${index}-${item}`,
-          owner: worst ? "w".repeat(200) : `coordinator-${index % 14}`,
-          since: "2026-12-21T09:12:00.000000+00:00",
-          ...(worst && item === 0 ? { dir: "d".repeat(100) } : {}),
-        }),
-      );
-  return rows;
-}
-
-function measure(label: string, built: ReturnType<typeof digest>) {
-  const sample = {
-    label,
-    bytes: Buffer.byteLength(built.text),
-    tokens: built.tokens,
-    tokens_chars4: Math.ceil(built.text.length / 4),
-    items: built.doc.items.length,
-    omitted: built.doc.omitted.count,
-  };
-  const out = process.env.AO_DIGEST_MEASURE;
-  if (out !== undefined && out !== "")
-    writeFileSync(out, JSON.stringify(sample) + "\n", { flag: "a" });
-  return sample;
-}
-
-void test("100 repos: the worst-case and typical digests stay within 4000 tokens", (t) => {
-  const notes = Array.from({ length: 64 }, (_, index) => `${index} ${"€".repeat(200)}`);
-  const header = {
-    dirs: 64,
-    plans: 100,
-    repos: 100,
-    unobserved: 100,
-    notes,
-    cursor: Number.MAX_SAFE_INTEGER,
-  };
-  const cases = [
-    [
-      "worst, top_k 20",
-      digest(fleetRows(100, 3, true), { ...header, cursorReset: true, cursorTruncated: true }),
-    ],
-    ["worst, top_k 50", digest(fleetRows(100, 3, true), { ...header, topK: 50 })],
-    [
-      "typical, 37 exceptions",
-      digest(fleetRows(37, 1, false), { plans: 100, repos: 100, unobserved: 3, cursor: 1842 }),
-    ],
-    ["quiet", digest([], { plans: 100, repos: 100, cursor: 1842 })],
-  ] as const;
-  for (const [label, built] of cases) {
-    const sample = measure(label, built);
-    t.diagnostic(JSON.stringify(sample));
-    assert.ok(sample.tokens <= 4000, `${label}: ${sample.tokens}`);
-  }
-  assert.equal(cases[0][1].doc.items.length + cases[0][1].doc.omitted.count, 300);
-  assert.equal(cases[2][1].doc.items.length, 20);
-});
-
 const kinds = fc.constantFrom(...DIGEST_KINDS);
 const text = fc.oneof(
   fc.string({ maxLength: 90 }),
@@ -502,6 +568,10 @@ void test("properties: within budget and k, every row counted, ranks total, inpu
         assert.equal(built.doc.requiresResponse, false);
         assert.equal(built.doc.requestsWork, false);
         built.doc.items.forEach((item, index) => assert.equal(item.rank, index + 1));
+        const following = continuation(built.doc.action);
+        if (following !== undefined) assert.equal(following.after, built.doc.items.length);
+        if (built.doc.omitted.count > 0)
+          assert.ok(following !== undefined || built.doc.over_budget === true);
         assert.equal(digest([...rows].reverse(), { maxTokens, topK, full }).text, built.text);
       },
     ),

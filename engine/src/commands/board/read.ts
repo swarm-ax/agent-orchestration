@@ -19,11 +19,12 @@ function exactNumbers(_key: string, value: unknown, context?: { source?: string 
  * no-follow so a FIFO cannot hang the open and a swapped link is refused, and only a regular file
  * below the size cap is read. The descriptor is always closed.
  */
-function readText(path: string): string {
+function readText(path: string, missing?: string): string {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-  } catch {
+  } catch (error) {
+    if (missing !== undefined && (error as NodeJS.ErrnoException).code === "ENOENT") return missing;
     return deferNow("input cannot be opened");
   }
   try {
@@ -43,9 +44,12 @@ function readText(path: string): string {
   }
 }
 
-/** Plain UTF-8 JSON that Python's `json.load` would read the same way; anything else defers. */
-export function readJson(path: string): unknown {
-  const text = readText(path);
+/**
+ * Plain UTF-8 JSON that Python's `json.load` would read the same way; anything else defers. A
+ * file that is not there reads as the `missing` text, decided by the open itself.
+ */
+export function readJson(path: string, missing?: string): unknown {
+  const text = readText(path, missing);
   try {
     return JSON.parse(text, exactNumbers);
   } catch (error) {

@@ -63,7 +63,10 @@ function useDaemonClient(): boolean {
   );
 }
 
-export async function main(): Promise<number | undefined> {
+/** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
+export async function main(
+  ported?: (argv: string[]) => Promise<number | undefined>,
+): Promise<number | undefined> {
   if (process.platform === "win32") {
     console.error("Windows is not supported; supported platforms are Linux and macOS");
     return 2;
@@ -104,7 +107,8 @@ export async function main(): Promise<number | undefined> {
     return rpcDispatch();
   }
   if (process.argv[2] !== "hook") {
-    return dispatch(process.argv.slice(2));
+    const argv = process.argv.slice(2);
+    return (await ported?.(argv)) ?? dispatch(argv);
   }
   return hook();
 }

@@ -25,10 +25,10 @@ const CONVERSATION_OUTCOMES = new Set([...new Set(OUTCOMES.values()), "unknown",
 const WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
 const workType = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
 
-const isMap = (value: unknown): value is Json =>
+export const isMap = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const map = (value: unknown): Json => (isMap(value) ? value : {});
-const own = (from: Json, key: string): unknown =>
+export const own = (from: Json, key: string): unknown =>
   Object.hasOwn(from, key) ? from[key] : undefined;
 const isInt = (value: unknown): value is number => Number.isInteger(value);
 
