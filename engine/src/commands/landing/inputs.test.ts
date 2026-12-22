@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fingerprint, preflightArgumentsStop, queueConfirmationStop } from "./entry.ts";
+import { fingerprint, oneCall, preflightArgumentsStop, queueConfirmationStop } from "./entry.ts";
 import type { LandArgs } from "./entry.ts";
 
 const SHA = "a".repeat(40);
@@ -63,4 +63,11 @@ void test("L1.1-L1.4 hold in _landing_inputs order", () => {
     undefined,
   ]);
   assert.equal(reasons(base), undefined);
+});
+
+void test("_one_call: an empty receipt list is no receipt flag", () => {
+  assert.equal(oneCall({ operation: "merge", receipt: [] }), true);
+  assert.equal(oneCall({ operation: "merge", write_receipt: [] }), true);
+  assert.equal(oneCall({ operation: "merge", receipt: ["r"] }), false);
+  assert.equal(oneCall({ operation: "queue", receipt: [] }), false);
 });

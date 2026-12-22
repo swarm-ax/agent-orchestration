@@ -29,3 +29,12 @@ export const stop = (action: string, rc = 3): LandingStop => ({
   recorded: null,
   lastReason: null,
 });
+
+/** A Python `ValueError` whose text the caller turns into a hold; `recovery` is `a._landing_recovery`. */
+export class LandingError extends Error {
+  readonly recovery: string | undefined;
+  constructor(message: string, recovery?: string) {
+    super(message);
+    this.recovery = recovery;
+  }
+}
