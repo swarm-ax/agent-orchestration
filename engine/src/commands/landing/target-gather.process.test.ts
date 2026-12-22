@@ -271,6 +271,8 @@ const REMOTE_FLIPS: Op[] = [
   gather({ git: { remote: [0, "\n\n"] } }),
   gather({ git: { remote: [128, "fatal\n"] } }),
   gather({ git: { remote: [127, "No such file"] } }),
+  gather({ git: { remote: [124, "git timed out"] } }),
+  gather({ git: { remote: [1, ""] }, assets: { preferences: { prod_remote: "up" } } }),
   gather({ git: { remote: "<undecodable>" } }),
   gather({ git: { remote: [0, "origin\r\nup\r\n"], ...UP } }),
   gather({ git: { remote: [0, "origin\rup\r"], ...UP } }),
@@ -389,6 +391,12 @@ const tolerated = (op: Op, expected: unknown) => {
   );
 };
 
+/** A failed or timed-out `git remote` must defer: Python reads it as no remotes, with no deadline. */
+const remoteFails = ([, cell]: Op) => {
+  const answer = cell.git["remote"];
+  return Array.isArray(answer) && answer[0] !== 0;
+};
+
 void test("the gate target fact reader matches the Python oracle", () => {
   const ops: Op[] = [
     ...HEAD_FLIPS,
@@ -403,6 +411,10 @@ void test("the gate target fact reader matches the Python oracle", () => {
   let deferred = 0;
   for (const [index, op] of ops.entries()) {
     const actual = local(op);
+    if (remoteFails(op)) {
+      assert.equal(canon(actual), '["defer"]', JSON.stringify(op));
+      continue;
+    }
     if (canon(actual) === '["defer"]') {
       deferred++;
       assert.ok(tolerated(op, expected[index]), JSON.stringify(op));

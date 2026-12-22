@@ -62,13 +62,19 @@ const input = (answers: GitAnswers = {}, ports: Partial<TargetPorts> = {}): Gath
 });
 const range = { head: H, base: null, baseRef: null, authority: null, detail: false };
 
-void test("T-G4: git remote lines, nothing when Git fails, and a defer for bytes that are not UTF-8", () => {
+void test("T-G4: git remote lines; a failed or timed-out read and bytes that are not UTF-8 defer", () => {
   assert.deepEqual(remoteNames(fakeGit({ remote: [0, "origin\r\nup\n\nfork\r"] }, [])), [
     "origin",
     "up",
     "fork",
   ]);
-  assert.deepEqual(remoteNames(fakeGit({ remote: [128, "origin\n"] }, [])), []);
+  // Python runs `git remote` without a deadline; an unreadable list is never an empty one.
+  const failed = (code: number, text: string) => () =>
+    remoteNames(fakeGit({ remote: [code, text] }, []));
+  assert.throws(failed(128, "origin\n"), { message: "git remote exited 128" });
+  assert.throws(failed(127, "No such file"), Defer);
+  assert.throws(failed(124, "git timed out"), { message: "git remote timed out" });
+  assert.throws(failed(124, "git timed out"), Defer);
   assert.throws(() => remoteNames(fakeGit({ remote: "<undecodable>" }, [])), Defer);
 });
 
