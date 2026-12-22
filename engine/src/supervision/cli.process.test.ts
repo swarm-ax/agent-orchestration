@@ -1,7 +1,7 @@
 // `node src/supervision/entry.ts tick`: the command a per-user timer runs.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -64,6 +64,64 @@ void test("tick prints one informational envelope per crossing, then stays silen
     const usage = run(root, ["tick", "--bogus"]);
     assert.equal(usage.status, 2);
     assert.ok(usage.stderr.startsWith("usage: tick "), usage.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+function runAsync(
+  root: string,
+  args: string[],
+): Promise<{ status: number | null; stdout: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [entry, ...args], {
+      env: { PATH: process.env.PATH ?? "", HOME: root },
+      cwd: root,
+    });
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    child.on("close", (status) => resolve({ status, stdout }));
+  });
+}
+
+void test("two concurrent ticks send one envelope; operational errors exit 0 with an error line", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orch-supervision-cli-"));
+  try {
+    const plans = join(root, ".config", "agent-orchestration", "plans");
+    mkdirSync(plans, { recursive: true });
+    writeFileSync(
+      join(root, ".config", "agent-orchestration", "assets.yaml"),
+      "preferences:\n  tick:\n    sources: local\n",
+    );
+    writeFileSync(join(plans, "sample.md"), PLAN);
+    const row = {
+      id: "worker-1",
+      status: "idle",
+      last_run_outcome: "completed",
+      last_activity_at: "2026-11-20T20:55:00Z",
+    };
+    writeFileSync(join(plans, ".conversations.snapshot.json"), JSON.stringify({ threads: [row] }));
+    const args = ["tick", "--now", "2026-11-20T21:00:00Z"];
+    const both = await Promise.all([runAsync(root, args), runAsync(root, args)]);
+    assert.deepEqual(
+      both.map((one) => one.status),
+      [0, 0],
+    );
+    const printed = both
+      .map((one) => one.stdout)
+      .join("")
+      .trimEnd()
+      .split("\n");
+    assert.equal(printed.length, 1, JSON.stringify(both));
+    const outbox = readFileSync(join(plans, ".supervision.envelopes.jsonl"), "utf8");
+    assert.equal(outbox.trimEnd().split("\n").length, 1);
+    writeFileSync(join(plans, ".conversations.snapshot.json"), "{");
+    const broken = run(root, ["tick"]);
+    assert.equal(broken.status, 0);
+    assert.equal(
+      broken.stderr,
+      "error: 1 problem(s); action: provide readable conversation snapshot JSON\n",
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
