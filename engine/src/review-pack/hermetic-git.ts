@@ -71,6 +71,9 @@ const EMPTY_TREE = {
   sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 };
 const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
+/** Bytes one tree listing may hold (about 600k entries). core's spawn adapter buffers all of git's
+ * output, so this bounds the parse and its maps, not the capture. */
+const LISTING_CAP_BYTES = 64 * 1024 * 1024;
 const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
@@ -113,11 +116,13 @@ function commits(context: GitContext, revisions: readonly string[]): string[] {
   });
 }
 
-/** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
+/** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. `listingCap`
+ * is the most bytes `trees()` accepts per listing; it throws on a larger one. */
 export function hermeticRange(
   base: string,
   head: string,
   context: GitContext = { cwd: process.cwd(), env: process.env },
+  listingCap = LISTING_CAP_BYTES,
 ): HermeticRange {
   const [found = "", major = "0", minor = "0"] =
     version.exec(git(context, ["version"]).stdout) ?? [];
@@ -151,8 +156,12 @@ export function hermeticRange(
     trees: () => {
       const baseRoot = git(context, ["rev-parse", `${merge}^{tree}`]).stdout.trim();
       // Whole trees from the top whatever the working directory; tree-ishes, no pathspecs.
-      const list = (tree: string) =>
-        git(context, ["ls-tree", "-r", "-t", "-z", "--full-tree", tree]).stdoutBytes;
+      const list = (tree: string) => {
+        const bytes = git(context, ["ls-tree", "-r", "-t", "-z", "--full-tree", tree]).stdoutBytes;
+        if (bytes.length <= listingCap) return bytes;
+        const size = `${bytes.length} bytes, more than the ${listingCap}-byte cap`;
+        throw new Error(`git ls-tree of ${tree} lists ${size}`);
+      };
       return { head: to, baseRoot, headTree: list(to), baseTree: list(merge) };
     },
     blobsPresent: (oids) => {

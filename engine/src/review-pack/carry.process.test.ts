@@ -29,7 +29,13 @@ import { observeBlobs } from "./observed-blobs.ts";
 const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const repo = "owner/repo";
 type Carried = { path: string; donorPrRef: string; verifiedHeadSha: string };
-type Carry = { status: string; certified?: Carried[]; leftOut?: unknown[]; reason?: string };
+type Carry = {
+  status: string;
+  certified?: Carried[];
+  leftOut?: unknown[];
+  reason?: string;
+  action?: string;
+};
 type Collapsed = { path: string; reason: string; certifiedBy?: { prRef: string; headSha: string } };
 type Output = {
   pack?: { sections: { production: { path: string }[]; collapsed: Collapsed[] } };
@@ -236,6 +242,7 @@ void test("a failing collector or store leaves the pack whole and says why (C19,
   const reason = carry.reason ?? "";
   assert.ok(reason.startsWith("certified blobs unreadable: git ls-tree "), reason);
   assert.ok(reason.endsWith("failed: shim refuses ls-tree"), reason);
+  assert.equal(carry.action, "review the pack as is: no file is collapsed as certified");
   assert.deepEqual(collapsed(failing.json), []);
   assert.ok(failing.text.some((line) => line.startsWith("Lineage carry unavailable: ")));
   rmSync(log);

@@ -175,7 +175,11 @@ function carryOf(
     return { status: "checked", certified: result.carried, leftOut };
   } catch (error) {
     const reason = `certified blobs unreadable: ${message(error)}`;
-    return { status: "unavailable", reason, action: "check that --head names a local commit" };
+    return {
+      status: "unavailable",
+      reason,
+      action: "review the pack as is: no file is collapsed as certified",
+    };
   }
 }
 
