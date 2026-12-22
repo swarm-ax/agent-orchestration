@@ -300,12 +300,14 @@ void test("a branch that moves mid-run never changes the commits the pack and th
   move(donor);
   assert.ok(range.patch().includes("+unreviewed"), "the patch read the moved branch");
   assert.equal(range.trees().head, head);
-  // cat-file reads one name per line: "no commit here^{commit} missing" must not parse as a commit.
-  for (const [name, message] of [
-    ["no commit here", "no commit here names no commit in this repository"],
-    ["dead\nbee", "a revision name cannot contain a newline"],
-  ] as const)
+  // cat-file answers "NAME missing" and stops a name at NUL: "<head> commit fake^{commit} missing"
+  // must not read as the commit <head>, nor "HEAD\0bad" as HEAD.
+  const message = "a revision name cannot contain whitespace or NUL";
+  for (const name of ["no commit here", `${head} commit fake`, "HEAD\0bad", "dead\nbee"])
     assert.throws(() => hermeticRange(base, name, { cwd, env: process.env }), { message });
+  assert.throws(() => hermeticRange(base, "f".repeat(40), { cwd, env: process.env }), {
+    message: `${"f".repeat(40)} names no commit in this repository`,
+  });
   // End to end: a git shim moves the branch to the donor right after review-pack reads the patch.
   move(head);
   const shim = join(root, "shim");
