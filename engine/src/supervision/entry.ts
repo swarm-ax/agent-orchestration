@@ -6,6 +6,8 @@ export * from "./classify.ts";
 export * from "./evaluate.ts";
 export * from "./model.ts";
 export type { SupervisionEnvelope } from "./envelope.ts";
+export { fleetSettings, type FleetSettings } from "./fleet-settings.ts";
+export { indexPlans, type IndexOptions, type PlanIndex } from "./plan-index.ts";
 export { readBounded, readPlans } from "./plans.ts";
 export { runLocalTick, type TickOptions, type TickResult } from "./run.ts";
 export { readSnapshot, type Snapshot } from "./snapshot.ts";

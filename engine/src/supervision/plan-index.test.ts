@@ -25,6 +25,7 @@ import { indexPlans, readPlans } from "./entry.ts";
 
 const INDEX = ".supervision.index.json";
 const HOUR_AGO = new Date(Date.now() - 3_600_000);
+// chmod does not keep root out, so the access cases return early as root.
 const isRoot = process.getuid?.() === 0;
 
 function withDir(run: (dir: string) => void): void {
@@ -119,7 +120,7 @@ void test("a cold index reads every plan once and gives readPlans' output plus t
     assert.deepEqual(
       Object.entries(index.entries)
         .map(([name, entry]) => [name, entry.kind])
-        .sort(),
+        .sort(([a], [b]) => (a === b ? 0 : (a ?? "") < (b ?? "") ? -1 : 1)),
       [
         ["__proto__.md", "plan"],
         ["bad.md", "unparsed"],
@@ -176,14 +177,10 @@ void test("changed and new plans are re-read and deleted ones leave the index", 
     const index = JSON.parse(readFileSync(join(dir, INDEX), "utf8")) as {
       entries: Record<string, unknown>;
     };
-    assert.deepEqual(Object.keys(index.entries).sort(), [
-      "__proto__.md",
-      "bad.md",
-      "brief.md",
-      "new.md",
-      "one.md",
-      "utf.md",
-    ]);
+    assert.deepEqual(
+      Object.keys(index.entries).sort((a, b) => (a < b ? -1 : 1)),
+      ["__proto__.md", "bad.md", "brief.md", "new.md", "one.md", "utf.md"],
+    );
   });
 });
 
@@ -294,47 +291,41 @@ void test("the index is never read or written through a symlink", () => {
   });
 });
 
-void test(
-  "an unreadable plan is reported on every tick and read again once access returns",
-  { skip: isRoot },
-  () => {
-    withDir((dir) => {
-      put(dir, {
-        "one.md": plan("one", ["- Owner thread: own-1"], [row("a")]),
-        "two.md": plan("two", [], [row("b")]),
-      });
-      chmodSync(join(dir, "two.md"), 0o000);
-      const note =
-        "unreadable pause state in ~/two.md; restore file access or repair its pause record";
-      const first = indexPlans(dir, options(dir));
-      assert.deepEqual([first.unparsed, first.notes], [["two"], [BUILT, note]]);
-      const second = indexPlans(dir, options(dir));
-      assert.deepEqual([second.unparsed, second.notes], [["two"], [note]]);
-      assert.deepEqual([second.read, second.written], [1, false]);
-      chmodSync(join(dir, "two.md"), 0o644);
-      const fixed = indexPlans(dir, options(dir));
-      assert.deepEqual([fixed.unparsed, fixed.notes, fixed.plans.length], [[], [], 2]);
+void test("an unreadable plan is reported on every tick and read again once access returns", () => {
+  if (isRoot) return;
+  withDir((dir) => {
+    put(dir, {
+      "one.md": plan("one", ["- Owner thread: own-1"], [row("a")]),
+      "two.md": plan("two", [], [row("b")]),
     });
-  },
-);
+    chmodSync(join(dir, "two.md"), 0o000);
+    const note =
+      "unreadable pause state in ~/two.md; restore file access or repair its pause record";
+    const first = indexPlans(dir, options(dir));
+    assert.deepEqual([first.unparsed, first.notes], [["two"], [BUILT, note]]);
+    const second = indexPlans(dir, options(dir));
+    assert.deepEqual([second.unparsed, second.notes], [["two"], [note]]);
+    assert.deepEqual([second.read, second.written], [1, false]);
+    chmodSync(join(dir, "two.md"), 0o644);
+    const fixed = indexPlans(dir, options(dir));
+    assert.deepEqual([fixed.unparsed, fixed.notes, fixed.plans.length], [[], [], 2]);
+  });
+});
 
-void test(
-  "a plans dir the index cannot be written to still gives the plans and a repair note",
-  { skip: isRoot },
-  () => {
-    withDir((dir) => {
-      put(dir, { "one.md": plan("one", ["- Owner thread: own-1"], [row("a")]) });
-      chmodSync(dir, 0o555);
-      const result = indexPlans(dir, options(dir));
-      assert.deepEqual(result.notes, [
-        BUILT,
-        "could not write the plan index ~/.supervision.index.json; make it a regular file in a writable plans dir",
-      ]);
-      assert.deepEqual([result.plans.length, result.written], [1, false]);
-      assert.deepEqual(readdirSync(dir), ["one.md"]);
-    });
-  },
-);
+void test("a plans dir the index cannot be written to still gives the plans and a repair note", () => {
+  if (isRoot) return;
+  withDir((dir) => {
+    put(dir, { "one.md": plan("one", ["- Owner thread: own-1"], [row("a")]) });
+    chmodSync(dir, 0o555);
+    const result = indexPlans(dir, options(dir));
+    assert.deepEqual(result.notes, [
+      BUILT,
+      "could not write the plan index ~/.supervision.index.json; make it a regular file in a writable plans dir",
+    ]);
+    assert.deepEqual([result.plans.length, result.written], [1, false]);
+    assert.deepEqual(readdirSync(dir), ["one.md"]);
+  });
+});
 
 void test("the repository comes from Current state Repo or Repository as owner/name", () => {
   withDir((dir) => {

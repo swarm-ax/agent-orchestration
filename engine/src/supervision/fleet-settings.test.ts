@@ -51,12 +51,18 @@ void test("overrides: on, ~/ and absolute plans dirs once each, and lower digest
   });
 });
 
+function enabled(fleet: string, env: Record<string, string>): boolean {
+  const read = settings(fleet, env);
+  assert.ok("enabled" in read);
+  return read.enabled;
+}
+
 void test("kill switches: AO_FLEET_SUPERVISOR overrides the key both ways, AO_SUPERVISION=0 wins", () => {
-  assert.equal(settings("    supervisor: on\n", { AO_FLEET_SUPERVISOR: "off" }).enabled, false);
-  assert.equal(settings("    supervisor: off\n", { AO_FLEET_SUPERVISOR: "on" }).enabled, true);
-  assert.equal(settings("    supervisor: on\n", { AO_FLEET_SUPERVISOR: "" }).enabled, true);
+  assert.equal(enabled("    supervisor: on\n", { AO_FLEET_SUPERVISOR: "off" }), false);
+  assert.equal(enabled("    supervisor: off\n", { AO_FLEET_SUPERVISOR: "on" }), true);
+  assert.equal(enabled("    supervisor: on\n", { AO_FLEET_SUPERVISOR: "" }), true);
   const env = { AO_FLEET_SUPERVISOR: "on", AO_SUPERVISION: "0" };
-  assert.equal(settings("    supervisor: on\n", env).enabled, false);
+  assert.equal(enabled("    supervisor: on\n", env), false);
   for (const value of ["bogus", "ON", "1", "true"])
     assert.deepEqual(settings("    supervisor: on\n", { AO_FLEET_SUPERVISOR: value }), {
       error: "set AO_FLEET_SUPERVISOR to on or off",

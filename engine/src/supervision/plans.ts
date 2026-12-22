@@ -6,7 +6,9 @@
 // `unparsed` slug, and the tick defers to the LLM; this covers the layouts where the parser and
 // Python's `_items_layout` differ. Plans are read only
 // from regular files up to 8 MiB, never through a symlink or from a FIFO or device. The owner
-// comes only from `Owner thread:`, not from a legacy `<slug>.threads.json`.
+// comes only from `Owner thread:`, not from a legacy `<slug>.threads.json`; the repository only
+// from Current state `Repo:` / `Repository:` (digest grouping, never a decision). The plan index
+// (plan-index.ts) reuses the per-file reader.
 import { Buffer } from "node:buffer";
 import {
   closeSync,
@@ -24,12 +26,10 @@ import { heldItems, pauseView } from "../plan-catalog/pauses.ts";
 import { blankIndentedHeadings } from "../plan-catalog/queries.ts";
 import { headerDrift } from "./columns.ts";
 import type { PlanInput } from "./model.ts";
-import { hold, items, owner, refState } from "./plan-fields.ts";
+import { hold, items, owner, refState, repo } from "./plan-fields.ts";
 import { shown } from "./text.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-class SkippedPlan extends Error {}
 
 /** `_safe_path`: `~`-relative under the home folder, else the last path segment. */
 function safePath(path: string, home: string): string {
@@ -66,14 +66,13 @@ export function readBounded(
 }
 
 /** Regular files only, opened without following a symlink or blocking on a FIFO or device. */
-function readRegular(path: string): { text: string } | { skip: string } {
+export function readRegular(path: string, max: number): { bytes: Buffer } | { skip: string } {
   if (!lstatSync(path).isFile()) return { skip: NOT_REGULAR };
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!fstatSync(fd).isFile()) return { skip: NOT_REGULAR };
-    const bytes = readBounded(fd, MAX_PLAN_BYTES);
-    if (bytes === undefined) return { skip: `larger than ${MAX_PLAN_BYTES} bytes; split the plan` };
-    return { text: utf8.decode(bytes) };
+    const bytes = readBounded(fd, max);
+    return bytes === undefined ? { skip: `larger than ${max} bytes` } : { bytes };
   } finally {
     closeSync(fd);
   }
@@ -99,21 +98,69 @@ function itemsTable(text: string): { table?: Table; problem?: string } {
   return skipped === 0 ? { table } : { table, problem: rows };
 }
 
-function readPlan(text: string, slug: string, maxChars: number, table: Table | undefined) {
+function planOf(text: string, slug: string, maxChars: number, table: Table | undefined) {
   const view = pauseView(text);
   const keys = view.keys.includes("plan") ? ["plan"] : view.keys;
   const order = table === undefined ? [] : [...table.rows.keys()];
   const held = heldItems(text, table === undefined ? {} : refState(table), order);
   const rows = table === undefined ? [] : items(table, held);
   if (rows.length === 0 && keys.length === 0) return undefined;
-  const end = view.span?.[1];
+  const span = view.span;
   return {
     slug,
-    owner: end === undefined ? null : owner(view.plain, end, maxChars),
+    owner: span === undefined ? null : owner(view.plain, span[1], maxChars),
     holds: keys.map((key) => hold(slug, key)),
     items: rows,
+    repo: span === undefined ? null : repo(view.plain, span),
   };
 }
+
+/** One plan file: its plan, if any, and the note that marks it unparsed. */
+export interface PlanFile {
+  plan?: PlanInput;
+  note?: string;
+}
+
+const DEFER = "the local tick defers to the LLM tick until it is repaired";
+const unreadable = (file: string) =>
+  `unreadable pause state in ${file}; restore file access or repair its pause record`;
+
+/** How notes name a plan file: `~`-relative under the home folder, at most 100 code points. */
+export const planLabel = (path: string, home: string): string => shown(safePath(path, home), 100);
+
+/** A plan file's bytes, or the note that marks it unparsed when it cannot be read safely. */
+export function planBytes(path: string, file: string): { bytes: Buffer } | PlanFile {
+  try {
+    const read = readRegular(path, MAX_PLAN_BYTES);
+    if ("bytes" in read) return { bytes: read.bytes };
+    const why = read.skip === NOT_REGULAR ? NOT_REGULAR : `${read.skip}; split the plan`;
+    return { note: `skipped ${file}: ${why}` };
+  } catch {
+    return { note: unreadable(file) };
+  }
+}
+
+/** One plan from its bytes; a table read only in part still gives the rows that were read. */
+export function readPlan(bytes: Buffer, slug: string, maxChars: number, file: string): PlanFile {
+  try {
+    const text = utf8.decode(bytes);
+    const { table, problem } = itemsTable(text);
+    const plan = planOf(text, slug, maxChars, table);
+    const read: PlanFile = plan === undefined ? {} : { plan };
+    if (problem !== undefined)
+      read.note = `could not read the Items table in ${file} (${problem}); ${DEFER}`;
+    return read;
+  } catch {
+    return { note: unreadable(file) };
+  }
+}
+
+/** The plan slugs of a plans dir listing, sorted: `<slug>.md` files, not `.log.md`. */
+export const planSlugs = (names: readonly string[]): string[] =>
+  names
+    .filter((name) => name.endsWith(".md") && !name.endsWith(".log.md"))
+    .map((name) => name.slice(0, -3))
+    .sort();
 
 interface ReadPlans {
   plans: PlanInput[];
@@ -122,8 +169,6 @@ interface ReadPlans {
   unparsed: string[];
 }
 
-const DEFER = "the local tick defers to the LLM tick until it is repaired";
-
 /**
  * Plans in slug order. Each plan that is not a regular file, is unreadable (`pause_read_note`) or
  * whose Items table cannot be parsed in full becomes a note and an `unparsed` slug; a plan with
@@ -131,29 +176,15 @@ const DEFER = "the local tick defers to the LLM tick until it is repaired";
  */
 export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
   const read: ReadPlans = { plans: [], notes: [], unparsed: [] };
-  const slugs = readdirSync(dir)
-    .filter((name) => name.endsWith(".md") && !name.endsWith(".log.md"))
-    .map((name) => name.slice(0, -3))
-    .sort();
-  for (const slug of slugs) {
+  for (const slug of planSlugs(readdirSync(dir))) {
     const path = join(dir, `${slug}.md`);
-    const file = shown(safePath(path, home), 100);
-    try {
-      const opened = readRegular(path);
-      if ("skip" in opened) throw new SkippedPlan(`skipped ${file}: ${opened.skip}`);
-      const { table, problem } = itemsTable(opened.text);
-      const plan = readPlan(opened.text, slug, maxChars, table);
-      if (plan !== undefined) read.plans.push(plan);
-      if (problem !== undefined)
-        throw new SkippedPlan(`could not read the Items table in ${file} (${problem}); ${DEFER}`);
-    } catch (error) {
-      read.unparsed.push(slug);
-      read.notes.push(
-        error instanceof SkippedPlan
-          ? error.message
-          : `unreadable pause state in ${file}; restore file access or repair its pause record`,
-      );
-    }
+    const file = planLabel(path, home);
+    const got = planBytes(path, file);
+    const plan = "bytes" in got ? readPlan(got.bytes, slug, maxChars, file) : got;
+    if (plan.plan !== undefined) read.plans.push(plan.plan);
+    if (plan.note === undefined) continue;
+    read.unparsed.push(slug);
+    read.notes.push(plan.note);
   }
   return read;
 }

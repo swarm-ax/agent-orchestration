@@ -54,6 +54,8 @@ export interface PlanInput {
   /** Texts of the plan's pause holds (`plan_holds`). */
   holds?: readonly string[];
   items: readonly PlanItemInput[];
+  /** The Current state `Repo:` as owner/name, or null: digest grouping only, never a decision. */
+  repo?: string | null;
 }
 
 export interface StallLimits {
