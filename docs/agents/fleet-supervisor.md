@@ -149,8 +149,7 @@ output. Install the timer only where something forwards the outbox.
    producer can meet: 30 minutes gives an hourly producer a 60-minute window.
 2. **Dry run.** The real `assets.yaml` still has the pre-migration values.
    Leave it unchanged until the comparison passes.
-   - Create two empty dirs, `<copy-a>` and `<copy-b>`, and copy only the plan
-     files (`*.md`) and the snapshot into each, so no claim state comes along.
+   - Copy the plans dir twice, to `<copy-a>` and `<copy-b>`.
    - Copy `assets.yaml` to `<assets-copy>`. In the copy only, set
      `preferences.tick.sources: local` and `preferences.fleet.supervisor: on`.
    - Run both evaluators on the same snapshot:
@@ -217,7 +216,7 @@ output. Install the timer only where something forwards the outbox.
 
      | Scheduler | Listing |
      | --- | --- |
-     | systemd | `systemctl --user list-timers --all --full --no-pager ao-supervision.timer` |
+     | systemd | `systemctl --user list-timers --all ao-supervision.timer` |
      | cron | `crontab -l` |
      | launchd | `launchctl list` |
    - Set `fleet.supervisor: off`, restore `tick.sources`, and restore the
