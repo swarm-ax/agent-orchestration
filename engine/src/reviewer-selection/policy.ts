@@ -103,13 +103,12 @@ function pendingKeys(raw: string): Set<string> {
   return keys;
 }
 
-/** `model_avoid_match(assets, resolve)`; undefined when no entry is configured. */
-export function avoidMatch(assets: YamlMap, resolve: Resolve): Avoid | undefined {
+/** `model_avoid_match(assets, resolve)`; with no entry it matches nothing, as the missing lookup does. */
+export function avoidMatch(assets: YamlMap, resolve: Resolve): Avoid {
   const listed = preference(assets, "models.avoid");
   const entries = Array.isArray(listed)
     ? listed.filter((item): item is string => typeof item === "string" && strip(item) !== "")
     : [];
-  if (entries.length === 0) return undefined;
   const known = new Set<CatalogModel>();
   const pending = new Set<string>();
   for (const entry of entries) {
@@ -147,10 +146,10 @@ export function modelPolicy(
   mid: string | undefined,
   model: CatalogModel | undefined,
   group: YamlMap | undefined,
-  avoid: Avoid | undefined,
+  avoid: Avoid,
 ): string {
   const named = mid !== undefined && mid !== "";
-  if (named && avoid !== undefined && avoid(mid)) return "avoid";
+  if (named && avoid(mid)) return "avoid";
   const covering = named ? coveringGroups(pool, modelKeys(mid, model)) : [];
   if (group !== undefined) covering.push(group);
   const policies =

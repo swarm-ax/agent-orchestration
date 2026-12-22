@@ -239,6 +239,28 @@ void test("parse_time matches Python", () => {
   }
 });
 
+/** Every combination of two sampled windows with a scope-level lock and reset (the order matters). */
+function scopeGrid(): Case[] {
+  const instants: (string | undefined)[] = [undefined, at(-30), at(0), at(90)];
+  const windows: Case[] = [];
+  for (const status of ["exhausted", "low", "ok"])
+    for (const reset of instants)
+      windows.push(reset === undefined ? { status } : { status, resets_at: reset });
+  const lists: Case[][] = [[], ...windows.map((one) => [one])];
+  for (const first of windows) for (const second of windows) lists.push([first, second]);
+  const grid: Case[] = [];
+  for (const list of lists)
+    for (const lock of instants)
+      for (const reset of instants.slice(0, 3)) {
+        const scope: Case = { status: "exhausted" };
+        if (list.length > 0) scope.windows = list;
+        if (lock !== undefined) scope.exhausted_until = lock;
+        if (reset !== undefined) scope.resets_at = reset;
+        grid.push(scope);
+      }
+  return grid;
+}
+
 const scopes = (): Case[] => {
   const past = at(-30);
   const future = at(90);
@@ -304,6 +326,7 @@ const scopes = (): Case[] => {
     exhausted({ windows: [5, "x", { status: "exhausted", resets_at: past }] }),
     exhausted({ exhausted_until: past, windows: [{ status: "exhausted", resets_at: at(-60) }] }),
     exhausted({ exhausted_until: 5 }),
+    ...scopeGrid(),
   ];
 };
 
@@ -355,6 +378,20 @@ void test("the scope and provider state match Python", () => {
   );
 });
 
+/** Lock end times around `now` for one or two spellings of a model, in both key orders. */
+function lockGrid(): Case[] {
+  const ends = [at(-30), at(0), at(90), "soon"];
+  const grid: Case[] = [];
+  for (const first of ends) {
+    grid.push({ exhausted_models: { "strong-1": first } });
+    for (const second of ends) {
+      grid.push({ exhausted_models: { "strong-1": first, strong: second } });
+      grid.push({ exhausted_models: { strong: first, "strong-1": second } });
+    }
+  }
+  return grid;
+}
+
 void test("model locks match Python", () => {
   const { path, assets, catalog } = catalogAt("lock", models);
   const found = (id: unknown): CatalogModel | undefined =>
@@ -372,6 +409,7 @@ void test("model locks match Python", () => {
     { exhausted_models: { "strong-1": at(-10), strong: at(-20) } },
     { exhausted_models: { "Fancy Name": at(5), other: at(5) } },
     { exhausted_models: { "lab/routed-12": at(5) } },
+    ...lockGrid(),
   ];
   const mids = ["strong-1", "strong", "STRONG", "weak-2", "unknown", "Fancy-Name", "routed-12", ""];
   const cases = withClocks(
@@ -401,6 +439,7 @@ const mids = [
   "strong-1",
   "strong",
   "STRONG-1",
+  "  strong ",
   "weak-2",
   "routed-12",
   "lab/routed-12",
@@ -511,6 +550,28 @@ void test("model groups and policies match Python", () => {
   );
 });
 
+/** Override maps listing two or three spellings of one model in every key order. */
+function overrideGrid(): Case[] {
+  const keys = ["strong-1", "strong", "STRONG-1", "acme/strong-1"];
+  const values = [["low"], ["high"], ["medium"]];
+  const grid: Case[] = [];
+  const build = (order: string[], rotate: number): Case => {
+    const entries: Record<string, string[]> = {};
+    for (const [at, key] of order.entries()) entries[key] = values[(at + rotate) % 3] as string[];
+    return { model_efforts: entries };
+  };
+  for (const first of keys)
+    for (const second of keys) {
+      if (second === first) continue;
+      for (const rotate of [0, 1, 2]) grid.push(build([first, second], rotate));
+      for (const third of keys) {
+        if (third === first || third === second) continue;
+        for (const rotate of [0, 1]) grid.push(build([first, second, third], rotate));
+      }
+    }
+  return grid;
+}
+
 void test("per-model effort overrides match Python", () => {
   const { path, assets, catalog } = catalogAt("efforts", models);
   const found = (id: unknown): CatalogModel | undefined =>
@@ -531,6 +592,7 @@ void test("per-model effort overrides match Python", () => {
     { model_efforts: { unknown: ["low"], routed: ["low"] } },
     { model_efforts: { "routed-12": ["low"] } },
     { model_efforts: { "lab/routed-12": [], strong: ["x"] } },
+    ...overrideGrid(),
   ];
   const cases = overrides.flatMap((pool) =>
     mids.flatMap((mid) => modelIds.slice(1).map((model) => ({ pool, mid, model }))),

@@ -89,7 +89,6 @@ export function parseTime(value: YamlValue | undefined, now: Now): number | unde
   if (value === undefined || value === null) return undefined;
   if (typeof value !== "string") return defer("a timestamp is not text");
   let text = strip(value);
-  if (text === "") return undefined;
   if (!isAscii(text)) return defer("a timestamp has non-ASCII text");
   if (text.endsWith("Z")) text = `${text.slice(0, -1)}+00:00`;
   if (!dateShape(text))
