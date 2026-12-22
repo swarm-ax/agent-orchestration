@@ -154,6 +154,7 @@ const models = `models:
     aliases: [shared]
   - id: named-15
     name: Fancy Name
+    aliases: [fancy]
   - id: nonesuch-16
     aliases: [none]
 `;
@@ -199,6 +200,7 @@ void test("parse_time matches Python", () => {
     "2026-12-22T10:00:00.1234Z",
     "2026-12-22T25:00:00Z",
     "2026-12-22T10:61:00Z",
+    "2026-12-22T11:59:60Z",
     "2026-12-22T10:00:00+0200",
     "2026-12-22T10:00:00+25:00",
     "20261222",
@@ -216,6 +218,7 @@ void test("parse_time matches Python", () => {
     "2026-12-22T10:00:00.1234Z",
     "2026-12-22T25:00:00Z",
     "2026-12-22T10:61:00Z",
+    "2026-12-22T11:59:60Z",
     "2026-12-22T10:00:00+0200",
     "2026-12-22T10:00:00+25:00",
     "20261222",
@@ -241,7 +244,8 @@ void test("parse_time matches Python", () => {
 
 /** Every combination of two sampled windows with a scope-level lock and reset (the order matters). */
 function scopeGrid(): Case[] {
-  const instants: (string | undefined)[] = [undefined, at(-30), at(0), at(90)];
+  const instants: (string | null | undefined)[] = [undefined, at(-30), at(0), at(90)];
+  const locks: (string | null | undefined)[] = [...instants, "soon", null, ""];
   const windows: Case[] = [];
   for (const status of ["exhausted", "low", "ok"])
     for (const reset of instants)
@@ -250,7 +254,7 @@ function scopeGrid(): Case[] {
   for (const first of windows) for (const second of windows) lists.push([first, second]);
   const grid: Case[] = [];
   for (const list of lists)
-    for (const lock of instants)
+    for (const lock of locks)
       for (const reset of instants.slice(0, 3)) {
         const scope: Case = { status: "exhausted" };
         if (list.length > 0) scope.windows = list;
@@ -326,6 +330,9 @@ const scopes = (): Case[] => {
     exhausted({ windows: [5, "x", { status: "exhausted", resets_at: past }] }),
     exhausted({ exhausted_until: past, windows: [{ status: "exhausted", resets_at: at(-60) }] }),
     exhausted({ exhausted_until: 5 }),
+    { status: "EXHAUSTED", exhausted_until: past },
+    { status: "Exhausted", resets_at: past },
+    { status: "LOW" },
     ...scopeGrid(),
   ];
 };
@@ -389,6 +396,10 @@ function lockGrid(): Case[] {
       grid.push({ exhausted_models: { strong: first, "strong-1": second } });
     }
   }
+  for (const first of ends)
+    for (const second of ends)
+      for (const third of ends)
+        grid.push({ exhausted_models: { "named-15": first, fancy: second, "Fancy Name": third } });
   return grid;
 }
 
@@ -490,7 +501,35 @@ const pools = (): Case[] => [
   { policy: "normal", groups: [{ name: "strong-1", policy: "weird" }] },
   { groups: [{ models: [], policy: "preserve" }, { name: "weak-2" }] },
   { groups: [{ name: "g", models: ["strong"], policy: 5 }] },
+  ...policyGrid(),
 ];
+
+const POLICIES: unknown[] = [
+  undefined,
+  "ending",
+  "spend-first",
+  "normal",
+  "preserve",
+  "avoid",
+  "weird",
+  "AVOID",
+  "Preserve",
+  5,
+  null,
+];
+
+/** Every pool policy against every policy of a group that covers the model. */
+function policyGrid(): Case[] {
+  const grid: Case[] = [];
+  for (const own of POLICIES)
+    for (const covering of POLICIES) {
+      const pool: Case = { groups: [{ name: "g", models: ["strong"] }] };
+      if (own !== undefined) pool.policy = own;
+      if (covering !== undefined) (pool.groups as Case[])[0]!.policy = covering;
+      grid.push(pool);
+    }
+  return grid;
+}
 
 void test("model groups and policies match Python", () => {
   const { path, assets, catalog } = catalogAt("policy", models);
