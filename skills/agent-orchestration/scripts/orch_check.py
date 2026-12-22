@@ -6,6 +6,7 @@ from datetime import timedelta, timezone
 
 STALE_INSTALL_DAYS = 7
 ENGINE_CLI_SOURCES = (
+    "cli-routes.ts",
     "cli.ts",
     "contracts.ts",
     "dispatcher.ts",
