@@ -10,5 +10,8 @@ export { readBounded, readPlans } from "./plans.ts";
 export { runLocalTick, type TickOptions, type TickResult } from "./run.ts";
 export { readSnapshot, type Snapshot } from "./snapshot.ts";
 export * from "./sources.ts";
+export { installGuard, type GuardOptions } from "./timer-cli.ts";
+export { detectScheduler, planTimer, type Runner, type TimerOptions } from "./timer-install.ts";
+export { timerMinutes, type Scheduler } from "./timer-units.ts";
 
 if (import.meta.main) process.exitCode = runSupervisionCli(process.argv.slice(2), process.env);

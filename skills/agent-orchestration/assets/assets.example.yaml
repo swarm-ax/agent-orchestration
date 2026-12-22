@@ -173,6 +173,10 @@ preferences:
     # auto: local with LLM fallback. A list of llm and local also works. Read by the engine.
     sources: llm
     outbox_max_bytes: 1048576  # the local tick's envelope outbox rotates to .1 at this size (at least 4096)
+    # Cadence of the per-user timer that runs the local tick, an integer from 2 to 60. Install it with
+    # `node engine/src/supervision/entry.ts timer install [--scheduler systemd|launchd|cron] [--apply]`
+    # (a dry run without --apply); AO_SUPERVISION=0 makes each tick a no-op. Read by the engine.
+    timer_minutes: 5
     # String argv lists with numeric arguments quoted. Exit 0 is clear, 1 tripped, others failed.
     signals: {}  # e.g. {memory: [memory-guard, status, "32"]}
   supervision:
