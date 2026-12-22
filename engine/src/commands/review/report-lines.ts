@@ -182,8 +182,10 @@ export interface Totals {
   readonly issues: number;
 }
 
-export function projectedTotals(row: Row, options: Row): Totals {
-  const counts = projectedCounts(row, options);
+/** `projected(row, options)`, or `projected(row, options) or {}` when `fallback` is set. */
+export function projectedTotals(row: Row, options: Row, fallback = false): Totals {
+  const projected = projectedCounts(row, options);
+  const counts = fallback && !truthy(projected) ? {} : projected;
   if (!isMap(counts)) throw new PythonRaises("finding counts are not a map");
   const accepts = acceptsRisk(options);
   const accepted = accepts ? tally(counts["accepted-risk"] ?? 0) : 0;
