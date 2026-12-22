@@ -173,6 +173,20 @@ void test("only a clean, clean-tree, fully covered first-time round at a full he
     ],
   ];
   for (const [change, why] of cases) assert.equal(uncertified({ ...clean, ...change }), why, why);
+  // The caller's coverage evidence decides: an invalid review, and an unverified range-diff.
+  assert.equal(uncertified({ ...clean, coverage: { errors: [0] } }), "partial coverage");
+  const full = { ...row, head: sha("c") };
+  const moved = { ...row, scope: "range-diff", old_base: sha("d"), old_head: sha("e") };
+  const rebased = {
+    ...clean,
+    row: moved,
+    rows: [
+      [0, full],
+      [1, moved],
+    ] as const,
+  };
+  assert.equal(uncertified(rebased), "partial coverage");
+  assert.equal(uncertified({ ...rebased, coverage: { verifiedRangeDiffs: true } }), undefined);
 });
 
 const blob = (path: string, char: string): ObservedBlob => ({
