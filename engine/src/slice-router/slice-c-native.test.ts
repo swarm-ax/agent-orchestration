@@ -5,15 +5,29 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { SLICE_C_COMMANDS, dispatchSliceC, type SliceCContext } from "./entry.ts";
-import { SLICE_C_NATIVE_COMMANDS, dispatchSliceCNative } from "./slice-c-native.ts";
+import { dispatchSliceCNative, isSliceCNative } from "./slice-c-native.ts";
 
 const ARGV: Record<string, string[]> = {
+  plan: ["reopen", "gone.md"],
   item: ["gone", "a"],
   decide: ["gone", "a", "--reject"],
+  pause: ["--plan", "gone.md", "--reason", "hold"],
+  resume: ["--plan", "gone.md"],
   "plan-check": ["gone.md"],
+  log: ["--event", "friction"],
+  history: [],
+  report: [],
+  "ledger-check": [],
+  handback: ["--ref", "missing", "--query", "summary"],
+  digest: ["--from", "t3", "--source", "missing.json"],
   board: [],
+  tick: [],
   snapshot: [],
+  "retro-check": ["--repo", "owner/repo"],
+  backlog: [],
+  usage: [],
   check: ["--available", "@missing.json"],
+  "operator-turn": ["status"],
 };
 
 function inSandbox(run: (ctx: SliceCContext) => void): void {
@@ -27,28 +41,17 @@ function inSandbox(run: (ctx: SliceCContext) => void): void {
   }
 }
 
-void test("the native subset names real Slice C commands and leaves the locking ones out", () => {
-  for (const command of SLICE_C_NATIVE_COMMANDS) {
-    assert.ok((SLICE_C_COMMANDS as readonly string[]).includes(command), command);
+void test("the native binary carries all 20 Slice C commands", () => {
+  assert.equal(SLICE_C_COMMANDS.length, 20);
+  for (const command of SLICE_C_COMMANDS) {
+    assert.equal(isSliceCNative(command), true, command);
     assert.ok(command in ARGV, `${command} has no sample arguments`);
   }
-  for (const out of [
-    "plan",
-    "pause",
-    "resume",
-    "log",
-    "tick",
-    "retro-check",
-    "backlog",
-    "usage",
-    "operator-turn",
-  ])
-    assert.equal(SLICE_C_NATIVE_COMMANDS.includes(out), false, out);
 });
 
 void test("each native command decides exactly what the full dispatcher decides", () => {
   inSandbox((ctx) => {
-    for (const command of SLICE_C_NATIVE_COMMANDS) {
+    for (const command of SLICE_C_COMMANDS) {
       const argv = ARGV[command] ?? [];
       assert.deepEqual(
         dispatchSliceCNative(command, argv, ctx),
@@ -59,19 +62,9 @@ void test("each native command decides exactly what the full dispatcher decides"
   });
 });
 
-void test("a command the native subset does not carry is deferred", () => {
+void test("an unknown command is deferred", () => {
   inSandbox((ctx) => {
-    for (const command of [
-      "plan",
-      "log",
-      "tick",
-      "retro-check",
-      "usage",
-      "operator-turn",
-      "nope",
-    ]) {
-      const result = dispatchSliceCNative(command, [], ctx);
-      assert.equal(result.status, "defer", command);
-    }
+    assert.equal(isSliceCNative("nope"), false);
+    assert.equal(dispatchSliceCNative("nope", [], ctx).status, "defer");
   });
 });

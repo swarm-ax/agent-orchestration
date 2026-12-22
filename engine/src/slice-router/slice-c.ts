@@ -58,6 +58,12 @@ export const SLICE_C_COMMANDS = [
 ] as const;
 export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];
 
+/** Is `command` one of the Slice C commands? (Compares each name: a tuple has no native `Set` form.) */
+export function isSliceC(command: string): boolean {
+  for (const name of SLICE_C_COMMANDS) if (name === command) return true;
+  return false;
+}
+
 export type { SliceCContext, SliceCResult } from "./slice-c-base.ts";
 const SKILL = new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
@@ -84,12 +90,21 @@ const ledger =
     const skillVersion = ctx.skillVersion ?? installedVersion();
     return skillVersion === undefined
       ? defer("skill version unknown")
-      : runLedgerMutation(command, argv, { ...scope, skillVersion });
+      : runLedgerMutation(command, argv, {
+          cwd: scope.cwd,
+          assetsPath: scope.assetsPath,
+          env: scope.env,
+          skillVersion,
+        });
   };
 const retro =
   (command: string): Handler =>
   (argv, scope) =>
-    runRetroUpstream(command, argv, scope);
+    runRetroUpstream(command, argv, {
+      cwd: scope.cwd,
+      assetsPath: scope.assetsPath,
+      env: scope.env,
+    });
 
 const HANDLERS: Record<SliceCCommand, Handler> = {
   plan: runPlansReopen,

@@ -2,7 +2,7 @@ import { routeCommand, type Env } from "./router.ts";
 /**
  * What every Slice C dispatcher shares: the result and context types, the resolved scope, and the
  * dispatch itself over a table of handlers. `slice-c.ts` holds the full table; `slice-c-native.ts`
- * the subset the native binary can compile (see the README).
+ * re-exports it for the native binary.
  */
 import { resolveEnv, type SliceAContext, type SliceAEnv } from "./slice-a.ts";
 
