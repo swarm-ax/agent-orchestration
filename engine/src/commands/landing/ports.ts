@@ -16,11 +16,13 @@ export type Json =
 export type JsonObject = { readonly [key: string]: Json };
 
 /**
- * Reads the JSON file at a path as Python's `json.loads` of `os.path.expanduser(path)` does. It throws
- * when the file cannot be read or parsed. It throws `Defer` when it cannot answer as Python would: a
- * `~name` path needs the password database, and the text may hold what `JSON.parse` drops but
- * `json.loads` sees (a duplicate key, an integer literal longer than 15 digits, or an integral number
- * written with a fraction or an exponent, which Python reads as a float). Callers let `Defer` through.
+ * Reads the JSON file at a path as Python's `json.load(open(os.path.expanduser(path), encoding="utf-8"))`
+ * does. It throws, never a `TypeError`, when the file cannot be read or parsed, bytes that are not UTF-8
+ * and a BOM included. It throws `Defer` when it cannot answer as Python would: a `~name` path needs the
+ * password database, and the text may hold what `JSON.parse` reads unlike `json.loads`: `NaN` or an
+ * infinity, a repeated key, an integer past 2**53, an integral number written with a fraction or an
+ * exponent (a float to Python), or nesting deep enough for Python's RecursionError. `pyJsonLoads`
+ * (`forge/py-json.ts`) reads the text as Python does. Callers let `Defer` through.
  */
 export type ReadJson = (path: string) => unknown;
 
@@ -127,6 +129,7 @@ export type TipPolicy = {
   readonly sourceRel: string | null;
   /** The raw bullet values. */
   readonly fields: Readonly<Record<string, string>>;
+  /** JSON values; like `ReadJson`, the reader defers on a value `JSON.parse` would read otherwise. */
   readonly parsed: JsonObject;
   /** `diagnostics(core, root, loaded)`: the compatibility warnings and the skill hold. */
   readonly warnings: readonly string[];
@@ -139,8 +142,8 @@ export type TargetPorts = {
   readonly lsRemote: (remote: string) => string | null;
   /** The tip's policy; null for the reader's ValueError (a missing tree or file). Throws `LandingTimeout`. */
   readonly tipPolicy: (tip: string) => TipPolicy | null;
-  /** `_read_json(os.path.expanduser(path))`; undefined for its ValueError, OSError or RecursionError. */
-  readonly readState: (path: string) => unknown;
+  /** `_read_json(os.path.expanduser(path))`, the `--forge-state` file. */
+  readonly readState: ReadJson;
   /** `_checkout_forge_remotes(root, repo, "\n".join(names))`: the remotes whose fetch URL names `repo`. */
   readonly forgeRemotes: (repo: string, names: readonly string[]) => readonly string[];
 };

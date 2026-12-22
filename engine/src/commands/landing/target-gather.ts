@@ -39,7 +39,15 @@ const isMap = (value: unknown): value is State =>
 function reviewState(input: GatherInput, head: string | null, ref: string): State {
   const path = optStr(input.a, "forge_state");
   if (path === undefined || path === "") return {};
-  const data = input.ports.readState(path);
+  let data: unknown;
+  try {
+    data = input.ports.readState(path);
+  } catch (error) {
+    // Python's `except (ValueError, OSError, RecursionError)`: no state. Its TypeError reaches
+    // `gather`'s unknown target, and a `Defer` propagates.
+    if (error instanceof Defer || error instanceof TypeError) throw error;
+    return {};
+  }
   if (!isMap(data) || (data["head"] ?? null) !== head || data["target"] !== ref) return {};
   const baseRef = data["base_ref"];
   return typeof baseRef === "string" && baseRef !== "" ? data : {};
