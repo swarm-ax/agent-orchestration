@@ -47,24 +47,19 @@ loads, so a host that sets neither `preferences.runtime.engine` nor `AO_ENGINE` 
 it ran before. `AO_ENGINE=ts` or `hybrid` (or the assets preference) opts in; an explicit `python`
 in either place wins.
 
-| Entry                           | Runner                             | Commands                             | Hosting                       |
-| ------------------------------- | ---------------------------------- | ------------------------------------ | ----------------------------- |
-| `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C                  | `native: false`, `node: true` |
-| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A and the Slice C subset below | `native: true`, `node: false` |
+| Entry                           | Runner                             | Commands                            | Hosting                       |
+| ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |
+| `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C                 | `native: false`, `node: true` |
+| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A and all 20 Slice C commands | `native: true`, `node: false` |
 
 Both runners load the handlers lazily, after the settings opt in. The native binary carries Slice A
-and the Slice C commands in `slice-c-native.ts` (`item`, `decide`, `plan-check`, `board`,
-`snapshot`, `check`; `slice-c-base.ts` holds the dispatch they share with
-the full table in `slice-c.ts`). In the native binary, `item` and `decide` still carry the
-refusal-only `commands-plans` handlers, so mutations run through Node or the Python bridge.
-The other Slice C commands (`plan`, `pause`, `resume`, `tick`, `retro-check`, `backlog`, the ledger
-writers, `usage`, `operator-turn`) also run the Python bridge in the native binary. No compile error
-blocks them any more: every lock they share with Python is a SQLite file (`#618`), and the ledger
-writers and `usage` take `<ledger>.write.lock.sqlite`. scriptc 0.5.2 reports no errors on
-`slice-c.ts`, but `scriptc coverage --fail-on divergences` still fails on two key-order warnings
-(SC6014) in the dispatcher wiring, at `slice-router/slice-a.ts:72` and `slice-router/slice-c.ts:92`.
-It also prints a performance warning (SC6101) for untyped values at `supervision/snapshot.ts:55`.
-`slice-c-native.ts` does not carry these commands yet.
+and all 20 Slice C commands: `slice-c-native.ts` re-exports `dispatchSliceC` and `isSliceC` from
+`slice-c.ts` (sharing `slice-c-base.ts`). Every lock Slice C shares with Python
+is a SQLite file (`#618`), and the ledger writers and `usage` take `<ledger>.write.lock.sqlite`.
+Under scriptc 0.5.2, `coverage src/native.ts --node-islands off --fail-on divergences` reports
+`11,012/11,012` statements static (100%), `0` errors, and `0` Slice A/C divergence warnings; one
+unrelated `SC6014` warning remains at `fleet/digest.ts:190`, plus performance warnings (`SC6101`
+and `SC6104`).
 
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.
