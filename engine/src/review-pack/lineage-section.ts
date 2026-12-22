@@ -3,7 +3,6 @@ import { Buffer } from "node:buffer";
 import { realpathSync, statSync } from "node:fs";
 import process from "node:process";
 
-import { runGit, spawnExec } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   evaluateConvergence,
@@ -16,7 +15,9 @@ import {
   isStandardGeneratedFile,
   openStateReader,
   type LineageGuardResult,
+  type LineageInference,
 } from "../state-store/entry.ts";
+import { attributeFreeGit, git } from "./git-attributes.ts";
 
 export type LineageRequest = {
   readonly repo: string;
@@ -25,49 +26,33 @@ export type LineageRequest = {
   readonly stateDb?: string;
 };
 
-type LineageMetrics = {
-  readonly prodFiles: readonly string[];
-  readonly allFiles: readonly string[];
-  readonly prodLoc: number;
-  readonly effectiveLoc: number;
-};
+type LineageMetrics = NonNullable<ReturnType<typeof collectMetrics>>;
 
 export type LineageSection =
   | { readonly status: "unavailable"; readonly reason: string; readonly action: string }
-  | {
+  | (Omit<LineageInference, "parent"> & {
       readonly status: "inferred";
-      readonly lineageId: string;
-      readonly depth: number;
-      readonly epoch: number;
       readonly parentPrRef: string | null;
       readonly parentProdLoc: number | null;
-      readonly similarity: number;
-      readonly sharedIssues: readonly string[];
-      readonly resetBySimplification: boolean;
       readonly metrics: LineageMetrics;
       readonly guard: LineageGuardResult;
       readonly convergence: ConvergenceDecision | null;
-    };
+    });
 
-// Mirrors orch_review_lineage._NON_PROD_PATH_RE and its 10 s Git timeout.
+// Mirrors orch_review_lineage._NON_PROD_PATH_RE.
 const nonProdPath = pythonRegex(
   String.raw`(?:^|/)(?:docs?|tests?|__tests__|specs?)(?:/|$)|(?:^|/)test_[^/]*\.py$|(?:_test|\.(?:test|spec))\.[^/]+$|\.(?:md|rst|txt)$`,
   "i",
 );
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
-const gitTimeoutMs = 10_000;
-// Pins the Git settings that change numstat counts (diff.relative, diff.renames, diff.algorithm,
-// diff.ignoreSubmodules, submodule.*.ignore, core.bigFileThreshold); ext-diff, textconv and color
-// are defensive. Count-neutral: -z never quotes paths; context, prefixes, indent heuristic and
-// orderFile only shape patches. Binary files follow gitattributes, as in Python.
+// Pins the settings that change numstat counts (diff.relative/renames/algorithm/ignoreSubmodules,
+// submodule.*.ignore, core.bigFileThreshold; ext-diff, textconv, color defensive). -z never quotes
+// paths; context, prefixes and indent heuristic only shape patches. gitattributes: git-attributes.ts.
 const numstatArgs = `--no-replace-objects -c core.bigFileThreshold=512m diff --numstat -z
   --no-relative --no-renames --ignore-submodules=none --diff-algorithm=myers
   --no-ext-diff --no-textconv --no-color`.split(pythonRegex(String.raw`\s+`));
 // Same switches as orch_review_lineage.is_degraded().
-const degradedModes = [
-  ["AO_NO_DAEMON", "1"],
-  ["AO_ENGINE", "python"],
-] as const;
+const degradedEnv = { AO_NO_DAEMON: "1", AO_ENGINE: "python" } as const;
 // A blocked guard is a lineage v3 monolith; that budget event does not depend on round state.
 const monolithProbe: ConvergenceInput = {
   state: "ordinary",
@@ -90,8 +75,6 @@ const unavailable = (reason: string, action: string): LineageSection => ({
   action,
 });
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const byCodePoint = (left: string, right: string) =>
-  Buffer.compare(Buffer.from(left), Buffer.from(right));
 
 function count(field: string): number {
   if (field === "-") return 0;
@@ -100,14 +83,9 @@ function count(field: string): number {
 }
 
 /** Port of `collect_lineage_metrics` over the pack's own `base...head` range. */
-function collectMetrics(base: string, head: string): LineageMetrics | undefined {
+function collectMetrics(base: string, head: string) {
   const range = `${base}...${head}`;
-  const result = runGit(spawnExec, [...numstatArgs, range, "--"], {
-    cwd: process.cwd(),
-    env: process.env,
-    timeoutMs: gitTimeoutMs,
-  });
-  if (result.code !== 0) throw new Error(`cannot compute lineage diff for ${range}`);
+  const result = git([...attributeFreeGit(range), ...numstatArgs, range, "--"]);
   const loc = new Map<string, number>();
   const output = Buffer.from(result.stdoutBytes).toString("utf8");
   // A non-UTF-8 path would decode to U+FFFD and merge distinct identities.
@@ -122,7 +100,7 @@ function collectMetrics(base: string, head: string): LineageMetrics | undefined 
     const changed = count(record.slice(0, first)) + count(record.slice(first + 1, second));
     loc.set(path, (loc.get(path) ?? 0) + changed);
   }
-  const all = [...loc.keys()].sort(byCodePoint);
+  const all = [...loc.keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   const allFiles = all.filter((path) => !isStandardGeneratedFile(path));
   const prodFiles = allFiles.filter((path) => !nonProdPath.test(path));
   const sum = (paths: readonly string[]) =>
@@ -142,30 +120,19 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
   const reader = openStateReader(stateDb);
   try {
-    const inference = inferLineage(reader, {
-      repo: request.repo,
-      prRef: request.prRef,
-      prodFiles: metrics.prodFiles,
-      allFiles: metrics.allFiles,
-      prodLoc: metrics.effectiveLoc,
-      linkedIssues: request.linkedIssues,
-    });
-    const parentProdLoc = inference.parent?.prodLoc;
+    const prodLoc = metrics.effectiveLoc;
+    const { parent, ...inference } = inferLineage(reader, { ...request, ...metrics, prodLoc });
+    const parentProdLoc = parent?.prodLoc;
     const guard = evaluateLineageGuard({
       depth: inference.depth,
-      prodLoc: metrics.effectiveLoc,
+      prodLoc,
       ...(parentProdLoc === undefined ? {} : { parentProdLoc }),
     });
     return {
       status: "inferred",
-      lineageId: inference.lineageId,
-      depth: inference.depth,
-      epoch: inference.epoch,
-      parentPrRef: inference.parent?.prRef ?? null,
+      ...inference,
+      parentPrRef: parent?.prRef ?? null,
       parentProdLoc: parentProdLoc ?? null,
-      similarity: inference.similarity,
-      sharedIssues: inference.sharedIssues,
-      resetBySimplification: inference.resetBySimplification,
       metrics,
       guard,
       convergence: guard.allow ? null : evaluateConvergence(monolithProbe),
@@ -185,7 +152,7 @@ export function readLineage(
       "lineage needs a Git range, not a --diff file",
       "rerun with --base SHA --head SHA",
     );
-  const degraded = degradedModes.find(([name, value]) => process.env[name] === value);
+  const degraded = Object.entries(degradedEnv).find(([name, value]) => process.env[name] === value);
   if (degraded !== undefined)
     return unavailable(
       `degraded mode (${degraded.join("=")}) skips state-store reads`,
@@ -207,7 +174,11 @@ export function readLineage(
       "rename the path to valid UTF-8 or review without lineage",
     );
   try {
-    return infer(request, realpathSync.native(request.stateDb), metrics);
+    const stateDb = realpathSync.native(request.stateDb, { encoding: "buffer" }).toString();
+    // A lossy UTF-8 decode (of argv or of the real path) always yields U+FFFD and names another file.
+    if (`${request.stateDb}${stateDb}`.includes("\uFFFD"))
+      return unavailable("--state-db is not valid UTF-8", "move the state store to a UTF-8 path");
+    return infer(request, stateDb, metrics);
   } catch (error) {
     return unavailable(
       `state store unreadable: ${message(error)}`,
@@ -219,12 +190,9 @@ export function readLineage(
 export function formatLineage(section: LineageSection): string {
   if (section.status === "unavailable")
     return `Lineage unavailable: ${section.reason}; action: ${section.action}`;
-  const parent =
-    section.parentPrRef === null
-      ? ""
-      : ` (parent ${section.parentPrRef}, ${section.parentProdLoc} LOC)`;
-  const { prodLoc, effectiveLoc } = section.metrics;
-  const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${prodLoc} production LOC, ${effectiveLoc} effective LOC${parent}.`;
+  const { parentPrRef, parentProdLoc, metrics } = section;
+  const parent = parentPrRef === null ? "" : ` (parent ${parentPrRef}, ${parentProdLoc} LOC)`;
+  const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${metrics.prodLoc} production LOC, ${metrics.effectiveLoc} effective LOC${parent}.`;
   if (section.convergence === null) return summary;
   const { action, reason } = section.convergence;
   return `${summary}\nLineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;

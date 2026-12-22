@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 
 import { pythonRegex } from "./parity/regex.ts";
 import type { ReviewFile, ReviewLine } from "./review-pack/entry.ts";
+import { attributeFreeGit } from "./review-pack/git-attributes.ts";
 
 type File = { path: string; previousPath?: string; similarity?: number; hunks: Hunk[] };
 type Hunk = { header: string; lines: ReviewLine[] };
@@ -152,6 +153,7 @@ export function gitDiff(base: string, head: string): string {
   return execFileSync(
     "git",
     [
+      ...attributeFreeGit(`${base}...${head}`),
       "diff",
       "--no-ext-diff",
       "--no-textconv",
