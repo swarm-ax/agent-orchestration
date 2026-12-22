@@ -124,3 +124,29 @@ void test("a FIFO at the lock or lease path is a visible error, never a hang", (
     done();
   }
 });
+
+void test("a FIFO at the audit log stops a takeover before the expired lease is replaced", () => {
+  const { dir, done } = scratch();
+  try {
+    mkdirSync(dir, { mode: 0o700 });
+    const { state, audit } = turnPaths(dir, RESOURCE);
+    const lease = {
+      acquired_at: "2026-12-21T09:00:00+00:00",
+      expires_at: "2026-12-21T09:10:00+00:00",
+      fingerprint: null,
+      operation: "tick",
+      owner: "crashed",
+      token_sha256: "0".repeat(64),
+    };
+    writeFileSync(state, JSON.stringify(lease) + "\n");
+    execFileSync("mkfifo", [audit]);
+    assert.throws(
+      () => acquireTurn(request(dir)),
+      (error: unknown) =>
+        error instanceof Error && error.message === `${audit} is not a regular file; remove it`,
+    );
+    assert.equal(readFileSync(state, "utf8"), JSON.stringify(lease) + "\n");
+  } finally {
+    done();
+  }
+});
