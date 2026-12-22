@@ -131,13 +131,14 @@ export function hermeticRange(
     throw new Error(
       `review-pack --base/--head needs git >= 2.41 (found ${found}); upgrade git or pass --diff FILE`,
     );
+  // check-attr reads paths from its working directory; outside the work tree they start at the top.
+  // Before any stdin call: config git rejects fails here with git's message, not a write's EPIPE.
+  const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
   const [from = "", to = ""] = commits(context, [base, head]);
   const merge = git(context, ["merge-base", from, to], undefined, "no merge base").stdout.trim();
   const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
   const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
   const changed = git(context, [...names, merge, to]).stdoutBytes;
-  // check-attr reads paths from its working directory; outside the work tree they start at the top.
-  const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
   const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
   const check = [...top, attrs, "check-attr", "-z", "--stdin", "--all"];
   const fields = git(context, check, changed).stdout.split("\0");
