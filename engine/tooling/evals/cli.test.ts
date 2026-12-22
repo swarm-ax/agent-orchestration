@@ -89,8 +89,14 @@ await test("a baseline run names flips and whether the difference is within one 
 });
 
 await test("the monthly cap stops a run before any trial starts", async () => {
-  const { io } = rig(solving(), { AO_EVALS_MONTHLY_TRIALS: "10" });
+  let calls = 0;
+  const counting: Agent = (request) => {
+    calls += 1;
+    return solving()(request);
+  };
+  const { io } = rig(counting, { AO_EVALS_MONTHLY_TRIALS: "10" });
   assert.equal(await main([], io), 1);
+  assert.equal(calls, 0);
 });
 
 await test("a missing agent command or a bad option exits 2 with the next action", async () => {
@@ -237,4 +243,11 @@ await test("a baseline from another split is refused before any trial, and a fai
   );
   const cliRun = rig(solving());
   assert.equal(await main(["--k", "1", "--mode", "cli", "--baseline", mcpOnly], cliRun.io), 2);
+});
+
+await test("a report path that is the budget file is refused before any reservation", async () => {
+  const { io, dir } = rig(solving());
+  const budget = join(dir, "agent-orchestration/evals/budget.json");
+  mkdirSync(join(dir, "agent-orchestration/evals"), { recursive: true });
+  assert.equal(await main(["--out", budget], io), 2);
 });

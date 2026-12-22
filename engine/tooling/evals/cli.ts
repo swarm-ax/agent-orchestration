@@ -1,5 +1,13 @@
-import { accessSync, constants, lstatSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import {
+  accessSync,
+  constants,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
 import process from "node:process";
 import { parseArgs } from "node:util";
 
@@ -70,6 +78,8 @@ function wellFormed(report: unknown): report is Report {
 function loadBaseline(path: string, k: number, modes: Mode[], split: string): Report {
   let report: unknown;
   try {
+    // A named pipe or device would block the read: only a regular file is a report.
+    if (!statSync(path).isFile()) throw new Error("not a file");
     report = JSON.parse(readFileSync(path, "utf8"));
   } catch {
     report = undefined;
@@ -129,12 +139,27 @@ function options(argv: string[]) {
   }
 }
 
-function outFault(out: string): string | undefined {
+// The budget file is created by the reservation, so a report path that resolves to it would only
+// fail after every trial had run.
+function isBudgetPath(out: string, budget: string): boolean {
+  try {
+    return (
+      join(realpathSync(dirname(out)), basename(out)) ===
+      join(realpathSync(dirname(budget)), basename(budget))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function outFault(out: string, budget: string): string | undefined {
   if (out === "" || out.endsWith("/"))
     return `action: pass a new report file path to --out, not ${out === "" ? "an empty value" : out}`;
   try {
     if (lstatSync(out, { throwIfNoEntry: false }) !== undefined)
       return `action: pass a new report file path to --out; ${out} already exists`;
+    if (isBudgetPath(out, budget))
+      return `action: pass a report path other than the trial budget file ${budget}`;
     accessSync(dirname(out), constants.W_OK);
     return undefined;
   } catch {
@@ -187,7 +212,7 @@ export async function main(argv: string[], io: Io): Promise<number> {
     console.error(error instanceof Error ? error.message : String(error));
     return 2;
   }
-  const unusable = values.out === undefined ? undefined : outFault(values.out);
+  const unusable = values.out === undefined ? undefined : outFault(values.out, budgetFile(io.env));
   if (unusable !== undefined) {
     console.error(unusable);
     return 2;
