@@ -363,8 +363,14 @@ class ValidationReuseWiring(unittest.TestCase):
 
     def test_validate_reuse_only_routes_gate_diff(self):
         workflow = self.workflow("validate")
-        concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("github.event.action == 'edited' && 'metadata' || 'code'", concurrency)
+        concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(
+            concurrency,
+            "  group: ${{ github.workflow }}-${{ github.event_name }}-"
+            "${{ github.event.pull_request.number || github.ref }}-"
+            "${{ github.event.action == 'edited' && github.event.changes.base == null && 'metadata' || 'code' }}\n"
+            "  cancel-in-progress: true",
+        )
         rules = workflow.split("\n  repo-rules-check:\n", 1)[1].split("\n  gate-fuzz:", 1)[0]
         self.assertIn("permissions:\n      actions: read\n      contents: read", rules)
         self.assertIn("run: python3 -I tools/validation_key.py probe validate", rules)

@@ -21,9 +21,16 @@ def workflow(name):
 class ValidateRouting(unittest.TestCase):
     def test_edits_share_cancellation_and_body_check_dependencies(self):
         text = workflow("validate")
-        self.assertIn("  group: ${{ github.workflow }}-${{ github.event_name }}-"
-                      "${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: true", text)
-        self.assertIn("github.event.action == 'edited' && github.event.changes.base == null", text)
+        concurrency = text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(
+            concurrency,
+            "  group: ${{ github.workflow }}-${{ github.event_name }}-"
+            "${{ github.event.pull_request.number || github.ref }}-"
+            "${{ github.event.action == 'edited' && github.event.changes.base == null && 'metadata' || 'code' }}\n"
+            "  cancel-in-progress: true",
+        )
+        metadata = text.split("\n  edited-metadata:\n", 1)[1].split("\n  repo-rules-check:", 1)[0]
+        self.assertIn("github.event.action == 'edited' && github.event.changes.base == null", metadata)
         rules = text.split("\n  repo-rules-check:\n")[1].split("\n  gate-fuzz:")[0]
         before = rules.split("python3 -I tools/repo.py check-pr --base")[0]
         self.assertNotEqual(before, rules)
