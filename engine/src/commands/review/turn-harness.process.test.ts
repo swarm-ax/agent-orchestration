@@ -123,6 +123,12 @@ export { assertLinear, counted } from "./work.process.test.ts";
 export type { Shape } from "./work.process.test.ts";
 
 export const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+/** Mostly `value`, sometimes one of `others`. */
+export const mostly = <T>(value: T, ...others: T[]): fc.Arbitrary<T> =>
+  fc.oneof(
+    { weight: 14, arbitrary: fc.constant(value) },
+    { weight: 2, arbitrary: fc.constantFrom(...others) },
+  );
 export const sample = <T>(arb: fc.Arbitrary<T>, size: number, seed: number): T[] =>
   fc.sample(arb, { numRuns: size, seed });
 export const sha = (char: string): string => char.repeat(40);
