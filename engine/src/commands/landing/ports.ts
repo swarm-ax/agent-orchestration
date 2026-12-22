@@ -46,6 +46,21 @@ export type ForgeRange = {
 /** `LandingPreflight`'s item and live range: present only with `--adapter` or `--forge-state`. */
 export type Prepared = { readonly item: ForgeItem; readonly state: ForgeRange };
 
+/** D5: a merged PR under the keys of the review round land-check accepted at its head. */
+export type MergedClosing = {
+  readonly repo: string;
+  readonly prRef: string;
+  readonly base: string;
+  readonly head: string;
+  /** The receipt's canonical `linked_issues`. */
+  readonly linkedIssues: readonly string[];
+};
+
+/** D5: records a merged PR's lineage; the note to print when it does not, and it never throws. */
+export interface LineageRecorder {
+  record(closing: MergedClosing): string | undefined;
+}
+
 /** The forge behind `--adapter`; B6 adds the effects (enqueue, merge) and their receipts. */
 export interface LandingAdapter {
   /** The live range; with an attestation the trusted adapter verifies it. Throws `LandingError`. */

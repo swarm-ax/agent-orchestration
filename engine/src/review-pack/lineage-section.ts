@@ -34,7 +34,13 @@ export type LineageRequest = {
   readonly stateDb?: string;
 };
 
-type LineageMetrics = NonNullable<ReturnType<typeof collectMetrics>>;
+/** `collect_lineage_metrics` of a range: its production and non-generated files and their LOC. */
+export type LineageMetrics = {
+  readonly prodFiles: readonly string[];
+  readonly allFiles: readonly string[];
+  readonly prodLoc: number;
+  readonly effectiveLoc: number;
+};
 type Started = Extract<LineageStart, { readonly status: "lineage" }>;
 type LeftOut = { readonly files: number; readonly reason: string };
 /** The first MAX_SPLIT_GROUPS groups, and a count with a reason for each file they leave out. */
@@ -125,7 +131,7 @@ function count(field: string): number {
 }
 
 /** Port of `collect_lineage_metrics` over the pack's own `base...head` range (hermetic numstat). */
-function collectMetrics(range: HermeticRange) {
+export function collectMetrics(range: HermeticRange): LineageMetrics | undefined {
   const numstat = range.numstat();
   const loc = new Map<string, number>();
   const output = Buffer.from(numstat).toString("utf8");
