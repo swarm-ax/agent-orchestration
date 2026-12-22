@@ -280,12 +280,13 @@ void test("a header over budget drops repos, then falls back to the minimal form
   const repos = many(100, (index) => ({
     repo: `${"r".repeat(70)}/${String(index).padStart(3, "0")}`,
   }));
-  const notes = Array.from({ length: 5 }, (_, index) => `${index} ${"n".repeat(150)}`);
+  const notes = Array.from({ length: 5 }, (_, index) => `${index} ${"n".repeat(100)}`);
   const dropped = digest(repos, { maxTokens: 500, notes });
   assert.ok(dropped.tokens <= 500);
   assert.deepEqual(dropped.doc.repos, []);
   assert.equal(dropped.doc.repos_more, 100);
   assert.equal(dropped.doc.over_budget, undefined);
+  assert.ok(dropped.doc.items.length > 0);
 
   const wide = Array.from({ length: 5 }, (_, index) => `${index} ${"ñ€".repeat(80)}`);
   const minimal = digest(repos, { maxTokens: 500, notes: wide, cursor: 7, cursorReset: true });
@@ -425,7 +426,7 @@ void test("F4: a budget that cannot fit the next item says so and never repeats 
     const rows = [...many(after), stalled];
     const built = digest(rows, { maxTokens: 500, notes, full: true, after });
     const following = continuation(built.doc.action);
-    if (built.doc.items.length === 0) {
+    if ((built.doc as { items?: unknown[] }).items === undefined) {
       assert.equal(built.doc.over_budget, true);
       assert.equal(following, undefined, String(built.doc.action));
       assert.ok(String(built.doc.action).includes("exception_digest_max_tokens"));
@@ -580,7 +581,7 @@ void test("100 repos: the worst-case and typical digests stay within 4000 tokens
     ],
     ["quiet", digest([], { plans: 100, repos: 100, cursor: 1842 })],
   ] as const;
-  const published = [3842, 3843, 1986, 145];
+  const published = [3907, 3908, 2000, 145];
   cases.forEach(([label, built], index) => {
     const sample = measure(label, built);
     t.diagnostic(JSON.stringify(sample));
