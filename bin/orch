@@ -1,0 +1,81 @@
+#!/bin/sh
+fail() {
+  printf 'orch: %s\n' "$1" >&2
+  exit "$2"
+}
+
+usable() {
+  [ -f "$1" ] && [ -x "$1" ] && [ -s "$1" ]
+}
+
+os=$(uname -s 2>/dev/null) || os=unknown
+case $os in
+  Linux | Darwin) ;;
+  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
+    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
+  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
+esac
+
+if [ -n "${AO_BIN_CACHE_DIR:-}" ]; then
+  cache=$AO_BIN_CACHE_DIR
+elif [ -n "${XDG_CACHE_HOME:-}" ]; then
+  cache=$XDG_CACHE_HOME/agent-orchestration/bin
+elif [ -z "${HOME:-}" ]; then
+  cache=
+elif [ "$os" = Darwin ]; then
+  cache=$HOME/Library/Caches/agent-orchestration/bin
+else
+  cache=$HOME/.cache/agent-orchestration/bin
+fi
+
+native=$cache/current/orch
+if [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
+  reason="override: AO_ENGINE=$AO_ENGINE"
+elif [ "${AO_NATIVE:-}" = 0 ]; then
+  reason='disabled: AO_NATIVE=0'
+elif [ -n "${AO_BIN_PATH:-}" ]; then
+  [ "${AO_BIN_PATH#-}" = "$AO_BIN_PATH" ] && [ "${AO_BIN_PATH#*/}" != "$AO_BIN_PATH" ] && usable "$AO_BIN_PATH" && exec "$AO_BIN_PATH" "$@"
+  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file path that has a / and no leading -"
+elif [ -z "$cache" ]; then
+  reason='absent: HOME is unset; set HOME or AO_BIN_CACHE_DIR'
+elif [ -h "$cache/current.blocked" ]; then
+  reason="blocked: the host refused to run the binary in $cache/current.blocked"
+elif usable "$native" && [ ! -h "$native" ] &&
+  [ -f "$native.verified" ] && [ ! -h "$native.verified" ] && [ -s "$native.verified" ]; then
+  exec "$native" "$@"
+elif [ -e "$cache/current" ] || [ -h "$cache/current" ]; then
+  reason="invalid: $native is missing or not a verified executable file"
+elif [ "${AO_OFFLINE:-}" = 1 ]; then
+  reason="offline: no binary at $native"
+elif [ -d "$cache" ] && [ ! -w "$cache" ]; then
+  reason="sandbox: no binary at $native and the cache is read-only"
+else
+  reason="absent: no binary at $native"
+fi
+
+self=$0
+while [ -h "$self" ]; do
+  link=$(readlink "$self") || fail "cannot resolve $self" 1
+  case $link in
+    /*) self=$link ;;
+    *) self=$(dirname -- "$self")/$link ;;
+  esac
+done
+root=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P) || fail "cannot resolve $self" 1
+cli=$root/engine/src/cli.ts
+python=$root/skills/agent-orchestration/scripts/orch.py
+
+version=$(node --version 2>/dev/null) || version=none
+major=${version#v}
+major=${major%%.*}
+if [ -f "$cli" ] && [ "$major" -ge 26 ] 2>/dev/null; then
+  printf 'orch: native engine not used (%s); running on Node %s\n' "$reason" "$version" >&2
+  [ "${AO_ENGINE:-}" != node ] || export AO_ENGINE=ts
+  exec node "$cli" "$@"
+fi
+if [ "${AO_ENGINE:-}" = python ] && [ -f "$python" ] && command -v python3 >/dev/null; then
+  printf 'orch: native engine not used (%s); running on Python\n' "$reason" >&2
+  exec python3 "$python" "$@"
+fi
+[ -f "$cli" ] || fail "native engine not used ($reason) and $cli is missing; action: run bin/orch from a full checkout or set AO_BIN_PATH" 1
+fail "native engine not used ($reason) and Node 26+ is not on PATH (found: $version); action: install Node 26 or set AO_ENGINE=python" 1

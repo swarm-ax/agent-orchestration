@@ -1,0 +1,302 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { tryLockDb } from "../commands/shared/lock-db.ts";
+import { install } from "./install.ts";
+import { hostInfo, detectTarget } from "./manifest.ts";
+
+const launcher = new URL("../../../bin/orch", import.meta.url).pathname;
+const TREE = "c".repeat(40);
+
+function script(path: string, body: string): void {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+function sandbox(t: TestContext) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "orch-launcher-")));
+  const cache = join(root, "cache");
+  t.after(() => {
+    if (existsSync(cache)) chmodSync(cache, 0o700);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const shims = join(root, "shims");
+  const orch = join(root, "repo with space", "bin", "orch");
+  const engine = join(root, "repo with space", "engine", "src");
+  const python = join(root, "repo with space", "skills", "agent-orchestration", "scripts");
+  for (const dir of [shims, join(orch, ".."), engine, python]) mkdirSync(dir, { recursive: true });
+  copyFileSync(launcher, orch);
+  writeFileSync(
+    join(engine, "cli.ts"),
+    'console.log(["node", process.env.AO_ENGINE ?? "", ...process.argv.slice(2)].join("|"));',
+  );
+  writeFileSync(join(python, "orch.py"), "");
+  symlinkSync(process.execPath, join(shims, "node"));
+  script(join(shims, "python3"), 'shift; printf "python|%s\\n" "$*"');
+  const run = (env: Record<string, string> = {}, args = ["a b", ""], path = orch, cwd = root) => {
+    const result = spawnSync(path, args, {
+      cwd,
+      encoding: "utf8",
+      env: { PATH: `${shims}:/usr/bin:/bin`, HOME: root, AO_BIN_CACHE_DIR: cache, ...env },
+    });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  const native = (dir = cache) => {
+    const entry = join(dir, "1.0.0", "linux-x64-gnu-aaaaaaaaaaaa");
+    mkdirSync(entry, { recursive: true });
+    script(join(entry, "orch"), 'printf "native|%s|%s\\n" "$1" "$#"; exit 7');
+    writeFileSync(join(entry, "orch.verified"), "digest\n");
+    symlinkSync("1.0.0/linux-x64-gnu-aaaaaaaaaaaa", join(dir, "current"));
+    return entry;
+  };
+  return { root, cache, shims, orch, run, native };
+}
+
+function fellBack(result: { status: number | null; stdout: string; stderr: string }, why: string) {
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(result.stdout.startsWith("node|"), result.stdout);
+  assert.ok(result.stderr.includes(`not used (${why}`), result.stderr);
+}
+
+await test("bin/orch is an executable POSIX script and runs the real engine", (t) => {
+  assert.equal(lstatSync(launcher).mode & 0o111, 0o111);
+  assert.equal(spawnSync("sh", ["-n", launcher]).status, 0);
+  const { shims, cache } = sandbox(t);
+  const env = { PATH: `${shims}:/usr/bin:/bin`, AO_BIN_CACHE_DIR: cache };
+  const run = spawnSync(launcher, ["hook", "probe"], { input: "{}", encoding: "utf8", env });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stderr.includes("(absent: "), run.stderr);
+});
+
+await test("dispatches current/orch with its arguments and exit status", (t) => {
+  const box = sandbox(t);
+  box.native();
+  const expected = { status: 7, stdout: "native|a b|2\n", stderr: "" };
+  assert.deepEqual(box.run(), expected);
+  assert.deepEqual(box.run({ PATH: "/usr/bin:/bin" }), expected);
+  const pinned = join(box.root, "pinned");
+  script(pinned, "echo pinned");
+  assert.equal(box.run({ AO_BIN_PATH: pinned }).stdout, "pinned\n");
+  for (const [env, dir] of [
+    [{ XDG_CACHE_HOME: join(box.root, "xdg") }, "xdg"],
+    [{}, process.platform === "darwin" ? "Library/Caches" : ".cache"],
+  ] as const) {
+    box.native(join(box.root, dir, "agent-orchestration", "bin"));
+    assert.deepEqual(box.run({ AO_BIN_CACHE_DIR: "", ...env }), expected);
+  }
+});
+
+await test("every reason to skip the native binary is reported before Node runs", (t) => {
+  const box = sandbox(t);
+  fellBack(box.run(), "absent: ");
+  fellBack(box.run({ AO_OFFLINE: "1" }), "offline: ");
+  mkdirSync(box.cache);
+  chmodSync(box.cache, 0o555);
+  fellBack(box.run(), "sandbox: ");
+  chmodSync(box.cache, 0o700);
+  const entry = box.native();
+  const binary = join(entry, "orch");
+  fellBack(box.run({ AO_NATIVE: "0" }), "disabled: ");
+  fellBack(box.run({ AO_BIN_PATH: entry }), "invalid: AO_BIN_PATH=");
+  assert.equal(box.run({ AO_ENGINE: "node" }).stdout, "node|ts|a b|\n");
+  fellBack(box.run({ AO_ENGINE: "node" }), "override: AO_ENGINE=node");
+  assert.equal(box.run({ AO_ENGINE: "python" }).stdout, "node|python|a b|\n");
+  chmodSync(binary, 0o644);
+  fellBack(box.run(), "invalid: ");
+  chmodSync(binary, 0o755);
+  rmSync(join(entry, "orch.verified"));
+  fellBack(box.run(), "invalid: ");
+  writeFileSync(join(entry, "orch.verified"), "digest\n");
+  writeFileSync(binary, "");
+  fellBack(box.run(), "invalid: ");
+  for (const path of [binary, `${binary}.verified`]) {
+    script(binary, "echo unverified");
+    writeFileSync(`${binary}.verified`, "digest\n");
+    renameSync(path, join(box.root, "moved"));
+    symlinkSync(join(box.root, "moved"), path);
+    fellBack(box.run(), "invalid: ");
+    rmSync(path);
+    mkdirSync(path);
+    fellBack(box.run(), "invalid: ");
+    rmSync(path, { recursive: true });
+  }
+  fellBack(box.run(), "invalid: ");
+  rmSync(join(box.cache, "1.0.0"), { recursive: true });
+  fellBack(box.run(), "invalid: ");
+  rmSync(join(box.cache, "current"));
+  mkdirSync(join(box.cache, "current"));
+  fellBack(box.run(), "invalid: ");
+  renameSync(join(box.cache, "current"), join(box.root, "directory"));
+  symlinkSync("1.0.0/gone", join(box.cache, "current.blocked"));
+  fellBack(box.run(), "blocked: ");
+});
+
+await test("the launcher finds its checkout through relative links", (t) => {
+  const box = sandbox(t);
+  symlinkSync("repo with space/bin/orch", join(box.root, "first"));
+  symlinkSync("first", join(box.root, "second"));
+  fellBack(box.run({}, [], join(box.root, "second")), "absent: ");
+  symlinkSync("repo with space/bin", join(box.root, "linked"));
+  fellBack(box.run({}, [], join(box.root, "linked", "orch")), "absent: ");
+});
+
+await test("without HOME no cache path is probed, and AO_BIN_PATH still works", (t) => {
+  const box = sandbox(t);
+  for (const HOME of ["", undefined]) {
+    const env = { AO_BIN_CACHE_DIR: "", HOME } as Record<string, string>;
+    const result = box.run(env);
+    fellBack(result, "absent: HOME is unset");
+    assert.ok(!result.stderr.includes("/.cache"), result.stderr);
+  }
+  for (const name of ["-dash", "orch"]) script(join(box.shims, name), "echo dash");
+  assert.equal(box.run({ HOME: "", AO_BIN_PATH: join(box.shims, "-dash") }).stdout, "dash\n");
+  mkdirSync(join(box.shims, "-dashdir"));
+  script(join(box.shims, "-dashdir", "bin"), "echo dash");
+  for (const AO_BIN_PATH of ["-dash", "orch", "-dashdir/bin"])
+    fellBack(box.run({ AO_BIN_PATH }, [], undefined, box.shims), "invalid: AO_BIN_PATH=");
+});
+
+await test("without Node 26 it names the fix, and only an explicit override runs Python", (t) => {
+  const box = sandbox(t);
+  rmSync(join(box.shims, "node"));
+  for (const [body, found] of [
+    ["echo v24.17.0", "v24.17.0"],
+    ["exit 127", "none"],
+  ] as const) {
+    script(join(box.shims, "node"), body);
+    const result = box.run();
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.includes(`(found: ${found}); action: install Node 26`), result.stderr);
+  }
+  const python = box.run({ AO_ENGINE: "python" });
+  assert.equal(python.stdout, "python|a b \n");
+  assert.ok(python.stderr.includes("running on Python"), python.stderr);
+});
+
+await test("Windows and other non-POSIX hosts fail before anything runs", (t) => {
+  const box = sandbox(t);
+  box.native();
+  for (const [name, message] of [
+    ["MINGW64_NT-10.0", "Windows is not supported; supported platforms are Linux and macOS"],
+    ["MSYS_NT-10.0", "Windows is not supported; supported platforms are Linux and macOS"],
+    ["CYGWIN_NT-10.0", "Windows is not supported; supported platforms are Linux and macOS"],
+    ["Plan9", "unsupported platform Plan9; supported platforms are Linux and macOS"],
+  ] as const) {
+    script(join(box.shims, "uname"), `echo ${name}`);
+    assert.deepEqual(box.run(), { status: 2, stdout: "", stderr: `orch: ${message}\n` });
+  }
+});
+
+function release(cache: string, body: string) {
+  const sha256 = createHash("sha256").update(body).digest("hex");
+  const asset = { url: "https://example.test/orch", sha256, bytes: Buffer.byteLength(body) };
+  const manifest = {
+    engine_version: "1.0.0",
+    release_tag: "engine-v1.0.0",
+    source_tree: TREE,
+    assets: { [detectTarget(hostInfo())]: asset },
+  };
+  const options = {
+    env: { AO_BIN_CACHE_DIR: cache },
+    fetch: () => Promise.resolve(new Response(body)),
+  };
+  return { manifest, options };
+}
+
+await test("an installed binary passes its own self-check, runs from bin/orch and is demoted when blocked", async (t) => {
+  const box = sandbox(t);
+  const build = JSON.stringify({ engine_version: "1.0.0", source_tree: TREE });
+  const good = release(
+    box.cache,
+    `#!/bin/sh\nif [ "$1" = --self-check ]; then echo '${build}'; else echo real; fi\n`,
+  );
+  const result = await install(good.manifest, good.options);
+  assert.equal(result.status, "installed", JSON.stringify(result));
+  assert.deepEqual(box.run(), { status: 0, stdout: "real\n", stderr: "" });
+
+  const before = readlinkSync(join(box.cache, "current"));
+  const reasons = { "exit 3": "skew", "echo text": "skew", "kill -9 $$": "blocked" };
+  for (const [body, reason] of Object.entries(reasons)) {
+    const bad = release(box.cache, `#!/bin/sh\n${body}\n`);
+    const failed = await install(bad.manifest, bad.options);
+    assert.equal(failed.status === "fallback" && failed.reason, reason, JSON.stringify(failed));
+    assert.equal(readlinkSync(join(box.cache, "current")), before);
+  }
+
+  const { InstallError } = await import("./manifest.ts");
+  const refuse = () => {
+    throw new InstallError("blocked", "refused");
+  };
+  await install(good.manifest, { ...good.options, selfCheck: refuse });
+  fellBack(box.run(), "blocked: ");
+  assert.equal((await install(good.manifest, good.options)).status, "cached");
+  assert.equal(box.run().stdout, "real\n");
+});
+
+await test("racing processes download once and none reports a half-installed binary", async (t) => {
+  const { cache, root } = sandbox(t);
+  const { manifest } = release(cache, "binary");
+  const log = join(root, "downloads");
+  writeFileSync(log, "");
+  mkdirSync(cache, { mode: 0o700 });
+  tryLockDb(join(cache, "install.lock.sqlite"))?.release();
+  const code = `import { appendFileSync } from "node:fs";
+import { install } from ${JSON.stringify(new URL("./install.ts", import.meta.url).href)};
+process.stdout.write("ready\\n");
+process.stdin.once("data", async () => {
+  const result = await install(${JSON.stringify(manifest)}, {
+    env: { AO_BIN_CACHE_DIR: ${JSON.stringify(cache)} },
+    fetch: async () => { appendFileSync(${JSON.stringify(log)}, "x"); return new Response("binary"); },
+    selfCheck: () => ({ engine_version: "1.0.0", source_tree: "${TREE}" }),
+  });
+  process.stdout.write(result.reason ?? result.status);
+  process.stdin.destroy();
+});`;
+  const racers = Array.from({ length: 6 }, () => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", code], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    let output = "";
+    const ready = Promise.withResolvers<void>();
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+      if (output.includes("ready\n")) ready.resolve();
+    });
+    const done = new Promise<string>((resolve, reject) =>
+      child.once("error", reject).once("close", () => {
+        ready.resolve();
+        resolve(output.replace("ready\n", ""));
+      }),
+    );
+    return { child, ready: ready.promise, done };
+  });
+  await Promise.all(racers.map(({ ready }) => ready));
+  for (const { child } of racers) child.stdin.write("go");
+  const outcomes = await Promise.all(racers.map(({ done }) => done));
+  assert.equal(outcomes.filter((outcome) => outcome === "installed").length, 1, outcomes.join());
+  assert.ok(
+    outcomes.every((outcome) => ["installed", "cached", "lock_busy"].includes(outcome)),
+    outcomes.join(),
+  );
+  assert.equal(readFileSync(log, "utf8"), "x");
+  assert.equal(readFileSync(join(cache, "current", "orch"), "utf8"), "binary");
+});
