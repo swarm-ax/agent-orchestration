@@ -1,5 +1,6 @@
 // The gh transport (cases.md F2.1-F2.7, Q4, Q10, Q15) and the Python value operations it uses:
-// what reaches the `Exec` port, how output decodes, and the exception each failure raises.
+// what reaches the `Exec` port, how output decodes, the exception each failure raises, and where
+// the port defers because node would start a different program or feed it different input.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -28,15 +29,17 @@ import {
   TimeoutExpired,
   at,
 } from "./entry.ts";
-import type { GhContext } from "./entry.ts";
+import type { GhContext, Launch } from "./entry.ts";
 
 const bytes = (text: string | Uint8Array) =>
   typeof text === "string" ? new TextEncoder().encode(text) : text;
 const exit = (stdout: string | Uint8Array, status = 0, stderr: string | Uint8Array = "") =>
   ({ kind: "exit", status, stdout: bytes(stdout), stderr: bytes(stderr) }) as const;
 
-/** A context whose `Exec` pops scripted outcomes and records each request. */
-function context(outcomes: ExecOutcome[], ticks: number[] = [0]) {
+const runs: GhContext["probe"] = () => "runs";
+
+/** A context whose `Exec` pops scripted outcomes and records each request; gh runs from PATH. */
+function context(outcomes: ExecOutcome[], ticks: number[] = [0], probe = runs) {
   const seen: ExecRequest[] = [];
   let reads = 0;
   const exec: Exec = (request) => {
@@ -46,7 +49,7 @@ function context(outcomes: ExecOutcome[], ticks: number[] = [0]) {
     return outcome;
   };
   const clock = { monotonic: () => ticks[Math.min(reads++, ticks.length - 1)] ?? 0 };
-  const ctx: GhContext = { exec, clock, cwd: "/repo", env: { PATH: "/bin" } };
+  const ctx: GhContext = { exec, clock, probe, cwd: "/repo", env: { PATH: "/bin" } };
   return { ctx, seen, reads: () => reads };
 }
 
@@ -82,6 +85,10 @@ void test("Python value operations: subscripts, truthiness, str, repr and order"
   assert.throws(() => pyStr([]), Defer);
   assert.throws(() => pyStr(new Map()), Defer);
   assert.deepEqual(["x", "a'b", 'q"', 1, true].map(keyRepr), ["'x'", `"a'b"`, `'q"'`, "1", "True"]);
+  const safe = [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, -0].map(pyStr);
+  assert.deepEqual(safe, ["9007199254740991", "-9007199254740991", "0"]);
+  for (const unsafe of [2 ** 53, 2 ** 53 + 2, -(2 ** 53), 1.5, Number.NaN, Infinity])
+    assert.throws(() => pyStr(unsafe), Defer, "a number Python's int would print another way");
   assert.throws(() => keyRepr("\u00e9"), Defer);
   const order = ["b", "_", "a", "B", "\u2014", "ab", ""];
   assert.deepEqual(order.sort(byCodePoint), ["", "B", "_", "a", "ab", "b", "\u2014"]);
@@ -101,17 +108,20 @@ void test("run decodes like a Python text pipe and raises what subprocess.run ra
   const bom = context([exit(Uint8Array.from([0xef, 0xbb, 0xbf, 0x7b]))]);
   assert.equal(run(bom.ctx, ["x"], undefined), "\ufeff{");
   assert.equal(bom.seen[0]?.timeoutMs, undefined);
-  const ms = [new PyFloat(0.0001), 0, new PyFloat(2.5), new PyFloat(1.0005)].map((timeout) => {
+  const ms = [new PyFloat(0.0001), new PyFloat(2.5), new PyFloat(1.0005)].map((timeout) => {
     const { ctx: timed, seen: calls } = context([exit("")]);
     run(timed, ["x"], timeout);
     return calls[0]?.timeoutMs;
   });
-  assert.deepEqual(ms, [1, 1, 2500, 1001]);
+  assert.deepEqual(ms, [1, 2500, 1001]);
   const failed = thrown(() => run(context([exit("out\r\n", 4, "gh: no\r\n")]).ctx, ["x"], 1));
   assert.ok(failed instanceof CalledProcessError);
   assert.deepEqual([failed.returncode, failed.stdout, failed.stderr], [4, "out\n", "gh: no\n"]);
   const killed = thrown(() => run(context([exit("", -9)]).ctx, ["x"], 1));
   assert.equal((killed as CalledProcessError).returncode, -9);
+  // A signal node has no number for (SIGRTMIN) gives NaN; Python's returncode is -34 (F3).
+  for (const outcome of [exit("{}", Number.NaN), exit(Uint8Array.from([0xff]), Number.NaN)])
+    assert.throws(() => run(context([outcome]).ctx, ["x"], 1), Defer);
   for (const outcome of [exit(Uint8Array.from([0xff]), 1), exit("{}", 1, Uint8Array.from([0xc0]))])
     assert.ok(thrown(() => run(context([outcome]).ctx, ["x"], 1)) instanceof PyUnicodeError);
 });
@@ -143,6 +153,98 @@ void test("run maps timeouts, spawn errors and arguments Python cannot pass", ()
   assert.throws(() => run(nul.ctx, ["\ud800", "a\0b"], 1), Defer);
   assert.equal(nul.seen.length, 0);
   assert.equal(run(context([exit("ok")]).ctx, ["\u{1f600}"], 1), "ok");
+});
+
+void test("run defers a timeout of zero or less without starting gh (F1)", () => {
+  // CPython starts gh, then raises TimeoutExpired before it reads the output, or OSError when gh
+  // cannot start; only a spawn tells the two apart (gh-path.process.test.ts runs both).
+  for (const timeout of [0, new PyFloat(0), -1, new PyFloat(-0.5)]) {
+    const none = context([]);
+    assert.throws(() => run(none.ctx, ["x"], timeout), Defer);
+    assert.equal(none.seen.length, 0);
+  }
+  assert.ok(thrown(() => run(context([]).ctx, ["a\0b"], 0)) instanceof PyValueError);
+  const small = context([exit("{}")]);
+  assert.equal(run(small.ctx, ["x"], new PyFloat(5e-324)), "{}");
+  assert.equal(small.seen[0]?.timeoutMs, 1);
+});
+
+void test("run defers an argument that makes gh read the stdin Python lets it inherit (F6)", () => {
+  const reads = [
+    ["--input", "-"],
+    ["--input=-"],
+    ["-F", "body=@-"],
+    ["-Fbody=@-"],
+    ["--input", "/dev/stdin"],
+    ["-F", "b=@/dev/fd/0"],
+    ["--input=/proc/self/fd/0"],
+  ];
+  for (const args of reads) {
+    const none = context([]);
+    assert.throws(() => run(none.ctx, ["api", ...args], 1), Defer, args.join(" "));
+    assert.equal(none.seen.length, 0);
+  }
+  const plain = [
+    ["--"],
+    ["a-"],
+    ["x=--"],
+    ["-f", "x=a-b"],
+    ["--input", "body.json"],
+    ["/dev/stdin2"],
+  ];
+  for (const args of plain) assert.equal(run(context([exit("ok")]).ctx, args, 1), "ok");
+});
+
+void test("run defers a gh on PATH that node would hand to /bin/sh and Python would skip (F2)", () => {
+  const probing = (kinds: Record<string, Launch>, env: Record<string, string>) => {
+    const asked: string[][] = [];
+    const probe = (path: string, cwd: string): Launch => {
+      asked.push([path, cwd]);
+      return kinds[path] ?? "missing";
+    };
+    const { ctx, seen } = context([exit("ok")], [0], probe);
+    let result: unknown;
+    try {
+      result = run({ ...ctx, env }, ["x"], 1);
+    } catch (error) {
+      result = error instanceof Defer ? "defer" : error;
+    }
+    return [
+      result,
+      asked.map(([path, cwd]) => (cwd === "/repo" ? path : `${path} in ${cwd}`)),
+      seen.length,
+    ];
+  };
+  const path = { PATH: "/a:/b/::rel" };
+  const every = ["/a/gh", "/b/gh", "gh", "rel/gh"];
+  assert.deepEqual(probing({ "/a/gh": "runs", "/b/gh": "unsure" }, path), ["ok", ["/a/gh"], 1]);
+  assert.deepEqual(probing({ "/a/gh": "denied", "/b/gh": "runs" }, path), [
+    "ok",
+    every.slice(0, 2),
+    1,
+  ]);
+  assert.deepEqual(probing({ "/a/gh": "unsure", "/b/gh": "runs" }, path), ["defer", ["/a/gh"], 0]);
+  assert.deepEqual(probing({ "/a/gh": "denied", gh: "unsure" }, path), [
+    "defer",
+    every.slice(0, 3),
+    0,
+  ]);
+  assert.deepEqual(probing({ "rel/gh": "runs" }, path), ["ok", every, 1]);
+  assert.deepEqual(
+    probing({ "/a/gh": "denied" }, path),
+    ["ok", every, 1],
+    "exec reports the error",
+  );
+  assert.deepEqual(probing({ gh: "runs" }, { PATH: "" }), ["ok", ["gh"], 1]);
+  assert.deepEqual(probing({}, {}), ["defer", [], 0], "node and Python search other default paths");
+  const asked: string[] = [];
+  const probe = (file: string): Launch => {
+    asked.push(file);
+    return "runs";
+  };
+  const ctx = context([exit("ok")], [0], probe).ctx;
+  run(ctx, ["x"], 1, { PATH: "/other" });
+  assert.deepEqual(asked, ["/other/gh"]);
 });
 
 void test("capped is Python's min(left, timeout): the deadline wins a tie", () => {
@@ -209,6 +311,11 @@ void test("_graphql sends typed variables and returns data", () => {
     "n=None",
   ]);
   assert.equal(ask('{"data":null}'), null);
+  for (const value of [2 ** 53, 2 ** 53 + 2, 1.5]) {
+    const none = context([]);
+    assert.throws(() => graphql(none.ctx, "h", "Q", [["number", value]]), Defer, "F7");
+    assert.equal(none.seen.length, 0);
+  }
   assert.equal((thrown(() => ask("{}")) as PyKeyError).message, "'data'");
 });
 

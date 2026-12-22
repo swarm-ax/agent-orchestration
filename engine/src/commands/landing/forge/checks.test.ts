@@ -14,9 +14,12 @@ import {
   PyValueError,
   UnknownRequiredChecks,
 } from "./entry.ts";
-import type { GhContext } from "./entry.ts";
+import type { GhContext, Launch } from "./entry.ts";
 
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
+// gh runs from PATH (gh.test.ts covers the PATH search).
+const probe = (): Launch => "runs";
+const env = { PATH: "/bin" };
 const read = (value: unknown) => pyJsonLoads(JSON.stringify(value));
 const normalized = (runs: unknown, require = false) => normalizeChecks(read(runs), require);
 const thrown = (action: () => unknown): Error => {
@@ -164,7 +167,7 @@ function evidence(outcome: ExecOutcome | undefined, now = 0, deadline?: number) 
       return now;
     },
   };
-  const ctx: GhContext = { exec, clock, cwd: "/repo", env: { PATH: "/bin" } };
+  const ctx: GhContext = { exec, clock, probe, cwd: "/repo", env: { PATH: "/bin" } };
   const item = { itemId: "7", repo: "github.com/o/r" };
   return { result: githubCheckEvidence(ctx, item, HEAD, deadline), seen, reads };
 }
@@ -223,7 +226,7 @@ void test("github_check_evidence names each failure without raising", () => {
     `stale head ${other}`,
   ]);
   const fresh: Exec = () => rollup({ headRefOid: HEAD, statusCheckRollup: [] });
-  const upper: GhContext = { exec: fresh, clock: { monotonic: () => 0 }, cwd: "/repo", env: {} };
+  const upper: GhContext = { exec: fresh, clock: { monotonic: () => 0 }, probe, cwd: "/repo", env };
   const item = { itemId: "7", repo: "github.com/o/r" };
   const asked = githubCheckEvidence(upper, item, HEAD.toUpperCase());
   assert.deepEqual(asked, [[], `stale head ${HEAD}`]);
@@ -242,7 +245,13 @@ void test("github_check_evidence names each failure without raising", () => {
   for (const outcome of invalid)
     assert.deepEqual(reason(outcome), [[], "invalid gh check response"]);
   const exec: Exec = () => assert.fail("a NUL argument never reaches gh");
-  const ctx: GhContext = { exec, clock: { monotonic: () => 0 }, cwd: "/repo", env: {} };
+  const ctx: GhContext = { exec, clock: { monotonic: () => 0 }, probe, cwd: "/repo", env };
   const nul = githubCheckEvidence(ctx, { itemId: "7\0", repo: "github.com/o/r" }, HEAD);
   assert.deepEqual(nul, [[], "invalid gh check response"]);
+  // Python reports `cannot run gh: Exec format error`; a run the port cannot match defers.
+  const unsure: GhContext = { ...ctx, env, probe: () => "unsure" };
+  assert.throws(
+    () => githubCheckEvidence(unsure, { itemId: "7", repo: "github.com/o/r" }, HEAD),
+    Defer,
+  );
 });

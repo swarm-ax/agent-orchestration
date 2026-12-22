@@ -69,7 +69,7 @@ class Gh:
         for arg in argv:  # fork_exec converts each argument before it spawns: fsencode, NUL check
             if b"\0" in os.fsencode(arg):
                 raise ValueError("embedded null byte")
-        self.calls.append([list(argv), None if t is None else max(1, math.ceil(t * 1000)), diff])
+        self.calls.append([list(argv), None if t is None else math.ceil(t * 1000), diff])
         out = self.runs.pop(0)
         if "timeout" in out:
             raise subprocess.TimeoutExpired(argv, t)
@@ -241,7 +241,7 @@ function encode(value: unknown): unknown {
 }
 
 /** The Python class name and attributes the oracle prints, for each exception the port raises. */
-function raised(error: unknown): unknown[] {
+export function raised(error: unknown): unknown[] {
   if (error instanceof CalledProcessError)
     return [
       "CalledProcessError",
@@ -286,6 +286,7 @@ function local(op: readonly PyJson[]): unknown[] {
   const ctx: GhContext = {
     exec: fakeExec(runs, get(spec, "real") === true, calls),
     clock,
+    probe: () => "runs",
     cwd: root,
     env: BASE_ENV,
   };
