@@ -262,8 +262,7 @@ export async function isSecondaryRateLimit(
   return text.includes("secondary rate limit") || text.includes("abuse detection");
 }
 
-/** `remaining` counts waiting callers; the read is aborted when the last one leaves. */
-export type GqlFlight = { remaining: number; rejected: boolean; abort: AbortController };
+export type GqlFlight = { remaining: number; rejected: boolean };
 
 export type GqlRaw = {
   rawData: unknown;

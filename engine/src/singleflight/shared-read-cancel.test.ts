@@ -194,15 +194,19 @@ void test("C10: leaving after the read resolved changes nothing", async (t) => {
 });
 
 void test("C13: an abandoned read that settles late never fills the TTL cache", async () => {
-  // R5-1: TTL 30 s; the first read is forgotten, a retry is pending, then the first one settles.
+  // R5-1: TTL 30 s; the first read's last reader leaves, a retry is pending, then the first settles.
   const flights = new Singleflight<string>({ freshTtlMs: 30_000 });
   let settleOld = (_value: string) => {};
-  const old = flights.run("k", () => new Promise<string>((settle) => (settleOld = settle)));
+  const leaving = new AbortController();
+  const old = flights.run("k", () => new Promise<string>((settle) => (settleOld = settle)), {
+    signal: leaving.signal,
+  });
   await ticks();
-  flights.forget("k", old);
+  leaving.abort(new Error("leave"));
+  await assert.rejects(old, { message: "leave" });
   const retry = watch(flights.run("k", () => new Promise<string>(() => {})));
   settleOld("old");
-  assert.equal(await old, "old");
+  await ticks();
   const third = watch(flights.run("k", () => "unexpected"));
   await ticks();
   assert.deepEqual([retry.status, third.status], ["pending", "pending"], "joins the retry");
@@ -419,6 +423,8 @@ for (const row of exits) {
     }
     await ticks();
     assert.equal(retry.status, "ok");
+    const { requests } = obs.telemetry();
+    assert.equal(requests, forge.requests.length, "telemetry counts only the requests sent");
   });
 }
 

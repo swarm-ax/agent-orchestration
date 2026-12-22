@@ -1,6 +1,5 @@
 import {
   abortObservation,
-  abortUnrecoverableWaiters,
   BatchCancelledError,
   BatchSemaphore,
   buildAgedFallback,
@@ -17,7 +16,6 @@ import {
   splitRepo,
   validateObserverConfig,
   type BatchEntry,
-  type BatchFlight,
   type BatchObserverOptions,
   type BatchResult,
   type BatchWork,
@@ -36,7 +34,7 @@ import {
 import type { BurstShaper, Priority } from "./burst-shaper.ts";
 import { ForgeRateLimitError, type ForgeClient } from "./forge-client.ts";
 import { detectPrOverlaps, type CachedPrEntry, type PrOverlapReport } from "./overlap.ts";
-import { abortable, abortReason, Singleflight } from "./singleflight.ts";
+import { abortReason, Singleflight } from "./singleflight.ts";
 
 export {
   buildBatchedRepoQuery,
@@ -73,7 +71,6 @@ export class BatchObserver {
   readonly #cache = new Map<string, ObservedItem>();
   readonly #appliedSeq = new Map<string, { seq: number; fetchedAtMs: number }>();
   readonly #cursorEntries = new Map<string, ObserverEnvelope>();
-  readonly #batchFlights = new Map<string, BatchFlight>();
   readonly #telemetryDedup = new FlightTelemetryDedup();
   readonly #semaphore: BatchSemaphore;
   #cursor = 0;
@@ -125,6 +122,7 @@ export class BatchObserver {
     const targetMeta = new Map<string, ObserveTarget>();
     for (const target of targets) targetMeta.set(itemKey(target.repo, target.number), target);
     const fetched = await this.#runBounded(batches, mode, priority, options.signal);
+    options.signal?.throwIfAborted(); // even a cache answer rejects once its caller left (R1-3)
     for (const { seq, item: rawItem } of fetched) {
       const target = targetMeta.get(itemKey(rawItem.repo, rawItem.number));
       const item: ObservedItem = {
@@ -194,7 +192,6 @@ export class BatchObserver {
     const ctx: ObservationContext = {
       mode,
       abort: new AbortController(),
-      flights: new Set(),
       canRecover: (repo, numbers) => this.#hasAgedCache(repo, numbers),
     };
     const jobs = batches.map((batch) =>
@@ -245,18 +242,8 @@ export class BatchObserver {
     }
   }
 
-  #joinFlight(key: string, ctx: ObservationContext): BatchFlight {
-    let flight = this.#batchFlights.get(key);
-    if (flight === undefined) {
-      flight = { key, waiters: new Set(), hadAbort: false, abort: new AbortController() };
-      this.#batchFlights.set(key, flight);
-    }
-    flight.waiters.add(ctx);
-    ctx.flights.add(flight);
-    return flight;
-  }
-
-  async #runFlight(
+  /** Readers join the Singleflight entry for `key`, shared with every other observer on it. */
+  #runFlight(
     key: string,
     ctx: ObservationContext,
     repo: string,
@@ -265,38 +252,28 @@ export class BatchObserver {
     cacheKey: string,
     bypassTtl: boolean,
   ): Promise<BatchResult> {
-    const flight = this.#joinFlight(key, ctx);
-    try {
-      const shared = this.#singleflight.run(
-        key,
-        async () => {
-          await this.#semaphore.acquire();
-          try {
-            if (flight.hadAbort && flight.waiters.size === 0) throw new BatchCancelledError();
-            const { signal } = flight.abort;
-            return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl, signal);
-          } catch (error) {
-            if (!(error instanceof BatchCancelledError)) {
-              abortUnrecoverableWaiters(flight, repo, numbers, error);
-            }
-            throw error;
-          } finally {
-            if (this.#batchFlights.get(key) === flight) this.#batchFlights.delete(key);
-            this.#semaphore.release();
-          }
-        },
-        bypassTtl ? { bypassTtl: true } : undefined,
-      );
-      flight.abort.signal.onabort ??= () => {
-        // the last reader left: free both keys now (R3-1)
-        if (this.#batchFlights.get(key) === flight) this.#batchFlights.delete(key);
-        this.#singleflight.forget(key, shared);
-      };
-      return (await abortable(shared, ctx.abort.signal)) as BatchResult;
-    } finally {
-      flight.waiters.delete(ctx);
-      ctx.flights.delete(flight);
-    }
+    // A failed read ends each observation that cannot recover from it before its slot frees, so
+    // that observation's queued batches are never sent.
+    const onFail = (error: unknown) => {
+      if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx, error);
+    };
+    return this.#singleflight.run(
+      key,
+      async (flight) => {
+        await this.#semaphore.acquire();
+        try {
+          const { signal } = flight;
+          if (signal.aborted) throw new BatchCancelledError(); // every reader left while it queued
+          return await this.#fetchLiveBatch(repo, numbers, priority, cacheKey, bypassTtl, signal);
+        } catch (error) {
+          if (!(error instanceof BatchCancelledError)) flight.fail(error);
+          throw error;
+        } finally {
+          this.#semaphore.release();
+        }
+      },
+      { bypassTtl, signal: ctx.abort.signal, onFail },
+    ) as Promise<BatchResult>;
   }
 
   async #fetchBatch(
@@ -307,36 +284,33 @@ export class BatchObserver {
     cacheKey: string,
   ): Promise<readonly BatchEntry[]> {
     const bypassTtl = ctx.mode === "land-check";
-    for (;;) {
-      if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
-      try {
-        const result = await this.#runFlight(
-          cacheKey,
-          ctx,
-          repo,
-          numbers,
-          priority,
-          cacheKey,
-          bypassTtl,
-        );
-        if (bypassTtl && result.fromTtl) {
-          if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
-          return (
-            await this.#runFlight(`live:${cacheKey}`, ctx, repo, numbers, priority, cacheKey, true)
-          ).entries;
-        }
-        return result.entries;
-      } catch (error) {
-        if (isAborted(ctx)) throw error;
-        if (error instanceof BatchCancelledError) continue;
-        if (ctx.mode === "board") {
-          const fallback = this.#agedFallback(repo, numbers);
-          if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
-        }
-        if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers))
-          abortObservation(ctx, error);
-        throw error;
+    // A reader never sees BatchCancelledError: a read is cancelled only once all its readers left.
+    if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
+    try {
+      const result = await this.#runFlight(
+        cacheKey,
+        ctx,
+        repo,
+        numbers,
+        priority,
+        cacheKey,
+        bypassTtl,
+      );
+      if (bypassTtl && result.fromTtl) {
+        if (isAborted(ctx)) throw abortReason(ctx.abort.signal);
+        return (
+          await this.#runFlight(`live:${cacheKey}`, ctx, repo, numbers, priority, cacheKey, true)
+        ).entries;
       }
+      return result.entries;
+    } catch (error) {
+      if (isAborted(ctx)) throw error;
+      if (ctx.mode === "board") {
+        const fallback = this.#agedFallback(repo, numbers);
+        if (fallback !== undefined) return fallback.map((item) => ({ seq: 0, item }));
+      }
+      if (ctx.mode === "land-check" || !ctx.canRecover(repo, numbers)) abortObservation(ctx, error);
+      throw error;
     }
   }
 

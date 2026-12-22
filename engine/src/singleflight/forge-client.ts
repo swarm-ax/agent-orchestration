@@ -32,7 +32,7 @@ import {
   type ReadOnlyGraphqlQuery,
   type SafeAttempt,
 } from "./forge-graphql.ts";
-import { abortable, abortReason, Singleflight } from "./singleflight.ts";
+import { abortReason, Singleflight, type Flight } from "./singleflight.ts";
 export {
   ForgeAmbiguousWriteError,
   ForgeRateLimitError,
@@ -124,32 +124,21 @@ export class ForgeClient {
     );
     const keyTag = cacheKey === undefined ? "none" : "k:" + cacheKey;
     const key = JSON.stringify([this.#clientId, "GQL", repo, keyTag, payload]);
-    const started: GqlFlight = { remaining: 0, rejected: false, abort: new AbortController() };
+    const started: GqlFlight = { remaining: 0, rejected: false };
     const shared = this.#singleflight.run(
       key,
-      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, started),
-      request.bypassTtl === true ? { bypassTtl: true } : undefined,
+      ({ signal: end }: Flight) =>
+        this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, started, end),
+      { ...(request.bypassTtl === true ? { bypassTtl: true } : {}), ...(signal ? { signal } : {}) },
     );
-    this.#adopt(this.#singleflight.inflight(key), started);
-    let tracked = this.#gqlFlights.get(shared);
-    if (tracked === undefined) {
-      tracked = { remaining: 0, rejected: false, abort: new AbortController() };
-      this.#gqlFlights.set(shared, tracked);
-    }
-    tracked.remaining++;
-    let flight = tracked;
-    let left = false as boolean;
-    const leave = () => {
-      left = true;
-      if (--flight.remaining > 0) return;
-      flight.abort.abort(abortReason(signal)); // the last waiter ends the read
-      this.#singleflight.forget(key, shared); // and a retry starts a new one
-    };
+    let flight = this.#gqlFlight(key, started);
+    flight.remaining++;
     let raw: GqlRaw;
     try {
-      raw = (await abortable(shared, signal, leave)) as GqlRaw;
+      raw = (await shared) as GqlRaw;
+      signal?.throwIfAborted(); // even a cache answer rejects once its caller left (R1-3)
     } catch (error) {
-      if (!left) flight.remaining--;
+      flight.remaining--;
       throw error;
     }
     // On a Singleflight TTL hit, `shared` is a new resolved Promise wrapping the original `GqlRaw`.
@@ -193,14 +182,22 @@ export class ForgeClient {
       }
     }
   }
+  /** `remaining` counts the callers validating one GqlRaw. The read in flight for `key` (the one
+   * this call joined or started, or the refresh its cache hit started) is known by its promise. */
+  #gqlFlight(key: string, started: GqlFlight): GqlFlight {
+    const inflight = this.#singleflight.inflight(key);
+    if (inflight === undefined) return started;
+    if (!this.#gqlFlights.has(inflight)) this.#gqlFlights.set(inflight, started);
+    return this.#gqlFlights.get(inflight) ?? started;
+  }
   async #fetchGraphqlRaw(
     repo: string,
     priority: Priority,
     payload: string,
     cacheKey: string | undefined,
     flight: GqlFlight,
+    signal: AbortSignal,
   ): Promise<GqlRaw> {
-    const { signal } = flight.abort;
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const init = {
       method: "POST",
@@ -385,21 +382,19 @@ export class ForgeClient {
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
   }
-  /** A stale hit answers from cache; its background refresh `p` is a flight its caller never joins. */
-  #adopt(p: Promise<unknown> | undefined, started: GqlFlight): void {
-    if (p !== undefined && !this.#gqlFlights.has(p)) this.#gqlFlights.set(p, started);
-  }
-  /** An abort before admission leaves the shaper queue, so nothing is sent later. */
+  /** An abort before admission leaves the shaper queue, so nothing is sent later. `signal` is the
+   * read's own: it aborts only once every reader left, so no caller sees this rejection. */
   #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((admit, reject) => {
+      const cancelled = () => new Error("Forge request cancelled", { cause: signal?.reason });
       const drop = () => {
         if (!this.#shaper.cancel({ ...scope, value: admit })) return;
-        reject(abortReason(signal));
+        reject(cancelled());
         if (this.#shaper.stats().pending > 0) return;
         clearTimeout(this.#wake); // nothing is left to wake for
         this.#wake = undefined;
       };
-      if (signal?.aborted === true) reject(abortReason(signal));
+      if (signal?.aborted === true) reject(cancelled());
       else if (!this.#shaper.enqueue({ ...scope, cost: 1, value: admit }))
         reject(new Error("Forge request queue is full"));
       else {

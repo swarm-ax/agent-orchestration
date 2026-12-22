@@ -12,8 +12,32 @@ export type SingleflightOptions = {
 
 type Cached<T> = { value: T; storedAt: number };
 
+/** What a load sees of its read: aborted once every reader left; `fail` runs readers' `onFail` now. */
+export type Flight = { readonly signal: AbortSignal; fail(error: unknown): void };
+export type RunOptions = {
+  bypassTtl?: boolean;
+  /** Leaves the read early: rejects with the signal's reason; the last reader to leave ends it. */
+  signal?: AbortSignal;
+  /** Runs synchronously when the load calls `flight.fail`, before the read settles. */
+  onFail?: (error: unknown) => void;
+};
+type Reader<T> = {
+  settle(value: T): void;
+  reject(error: unknown): void;
+  onFail: ((error: unknown) => void) | undefined;
+  detach(): void;
+};
+/** The readers of one in-flight read, shared by every consumer of its key (review R1-R3). */
+type Entry<T> = {
+  readonly promise: Promise<T>;
+  readonly readers: Set<Reader<T>>;
+  readonly controller: AbortController;
+  /** Readers with no signal: they never leave. */
+  anchored: number;
+};
+
 export class Singleflight<T> {
-  readonly #inflight = new Map<string, Promise<T>>();
+  readonly #inflight = new Map<string, Entry<T>>();
   readonly #cache = new Map<string, Cached<T>>();
   readonly #freshTtlMs: number;
   readonly #staleTtlMs: number;
@@ -33,41 +57,74 @@ export class Singleflight<T> {
     }
   }
 
-  run(key: string, load: () => T | PromiseLike<T>, options?: { bypassTtl?: boolean }): Promise<T> {
-    if (options?.bypassTtl !== true) {
+  /** A cached answer is never a reader: it does not join, hold or end the read in flight. */
+  run(
+    key: string,
+    load: (flight: Flight) => T | PromiseLike<T>,
+    options: RunOptions = {},
+  ): Promise<T> {
+    const { signal } = options;
+    if (signal?.aborted === true) return rejectWith<T>(signal);
+    if (options.bypassTtl !== true) {
       const cached = this.#cache.get(key);
       if (cached !== undefined) {
         const age = Math.max(0, this.#nowMs() - cached.storedAt);
         if (age < this.#freshTtlMs) return Promise.resolve(cached.value);
         if (age - this.#freshTtlMs < this.#staleTtlMs) {
-          if (!this.#inflight.has(key)) void this.#load(key, load).catch(() => undefined);
+          // The refresh starts with no reader; only readers that join it can end it (C14, C15).
+          if (!this.#inflight.has(key)) this.#start(key, load);
           return Promise.resolve(cached.value);
         }
         this.#cache.delete(key);
       }
     }
-    return this.#load(key, load);
+    const entry = this.#inflight.get(key) ?? this.#start(key, load);
+    if (signal === undefined && options.onFail === undefined) {
+      entry.anchored++;
+      return entry.promise;
+    }
+    const { promise, resolve: settle, reject } = Promise.withResolvers<T>();
+    const leave = () => {
+      if (!entry.readers.delete(reader)) return;
+      reject(abortReason(signal));
+      if (entry.readers.size > 0 || entry.anchored > 0) return;
+      entry.controller.abort(abortReason(signal)); // the last reader ends the read
+      this.#forget(key, entry); // and a retry starts a new one
+    };
+    const detach = () => signal?.removeEventListener("abort", leave);
+    const reader: Reader<T> = { settle, reject, onFail: options.onFail, detach };
+    entry.readers.add(reader);
+    signal?.addEventListener("abort", leave, { once: true });
+    return promise;
   }
 
-  readonly inflight = (key: string): Promise<T> | undefined => this.#inflight.get(key);
+  readonly inflight = (key: string): Promise<T> | undefined => this.#inflight.get(key)?.promise;
 
-  /** Drops `key`'s in-flight entry if it is still `pending`: the next run starts fresh work. */
-  forget(key: string, pending: Promise<T>): void {
-    if (this.#inflight.get(key) === pending) this.#inflight.delete(key);
-  }
+  /** Readers with a signal still in `key`'s read; a reader that left is not counted or kept. */
+  readonly readers = (key: string): number => this.#inflight.get(key)?.readers.size ?? 0;
 
   /** Delete `key` from the TTL cache only if its stored value is strictly `value`. */
   evictValue(key: string, value: T): void {
     if (this.#cache.get(key)?.value === value) this.#cache.delete(key);
   }
 
-  #load(key: string, load: () => T | PromiseLike<T>): Promise<T> {
-    const existing = this.#inflight.get(key);
-    if (existing !== undefined) return existing;
-    const pending = Promise.resolve()
-      .then(load)
+  #forget(key: string, entry: Entry<T>): void {
+    if (this.#inflight.get(key) === entry) this.#inflight.delete(key);
+  }
+
+  #start(key: string, load: (flight: Flight) => T | PromiseLike<T>): Entry<T> {
+    const controller = new AbortController();
+    const readers = new Set<Reader<T>>();
+    const flight: Flight = {
+      signal: controller.signal,
+      fail: (error) => {
+        for (const reader of readers) reader.onFail?.(error);
+      },
+    };
+    const promise = Promise.resolve()
+      .then(() => load(flight))
       .then((value) => {
-        if (this.#inflight.get(key) !== pending) return value; // forgotten: never cache it (R5-1)
+        if (this.#inflight.get(key) !== entry) return value; // abandoned: never cache it (R5-1)
         if (this.#maxEntries > 0 && (this.#freshTtlMs > 0 || this.#staleTtlMs > 0)) {
           this.#cache.delete(key);
           this.#cache.set(key, { value, storedAt: this.#nowMs() });
@@ -77,32 +134,33 @@ export class Singleflight<T> {
           }
         }
         return value;
-      })
-      .finally(() => this.forget(key, pending));
-    this.#inflight.set(key, pending);
-    return pending;
+      });
+    const entry: Entry<T> = { promise, readers, controller, anchored: 0 };
+    const settle = (deliver: (reader: Reader<T>) => void) => {
+      this.#forget(key, entry);
+      for (const reader of readers) {
+        reader.detach();
+        deliver(reader);
+      }
+      readers.clear();
+    };
+    promise.then(
+      (value) => settle((reader) => reader.settle(value)),
+      (error: unknown) => settle((reader) => reader.reject(error)),
+    );
+    this.#inflight.set(key, entry);
+    return entry;
   }
 }
 
-export const abortReason = (signal?: AbortSignal): Error =>
-  signal?.reason instanceof Error ? signal.reason : new Error("Operation aborted");
+/** A caller's own abort rejects with its signal's reason, verbatim, whatever its type (R1-4). */
+export const abortReason = (signal?: AbortSignal): unknown =>
+  signal === undefined ? new Error("Operation aborted") : signal.reason;
 
-/** Like `promise`, but a signal abort first rejects at once and runs `onLeave`; no listener stays. */
-export function abortable<T>(
-  promise: Promise<T>,
-  signal?: AbortSignal,
-  onLeave?: () => void,
-): Promise<T> {
-  if (signal === undefined) return promise;
-  return new Promise<T>((settle, reject) => {
-    const leave = () => {
-      reject(abortReason(signal));
-      onLeave?.();
-    };
-    void promise.finally(() => signal.removeEventListener("abort", leave)).then(settle, reject);
-    if (signal.aborted) leave();
-    else signal.addEventListener("abort", leave, { once: true });
-  });
+function rejectWith<T>(signal: AbortSignal): Promise<T> {
+  const { promise, reject } = Promise.withResolvers<T>();
+  reject(signal.reason);
+  return promise;
 }
 
 export function inflightLockPath(dir: string, key: string): string {
