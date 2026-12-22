@@ -166,6 +166,16 @@ class UnitShards(unittest.TestCase):
             self.assertEqual(unit_shards.run_selection(self.root, None), 0)
         return json.loads(out.getvalue()), err.getvalue()
 
+    def test_engine_added_comments_allowlists_select_only_their_tests(self):
+        self.ids = ["test_added_comments.AddedComments.test_example", "test_beta.Beta.test_second"]
+        self.write("tools/suite-weights.json", json.dumps({self.ids[0]: 2, self.ids[1]: 1}))
+        path = "tools/added-comments/engine/src/supervision/x.ts.json"
+        self.assertEqual(self.selected(path), ["1/3"])
+        for other in ("tools/added-comments/other.json", "tools/added-comments/engine-x/y.json"):
+            with self.subTest(path=other):
+                self.assertEqual(self.selected(other), self.all_shards)
+        self.assertEqual(self.selected(path, "unknown.data"), self.all_shards)
+
     def test_count_increases_when_weight_crosses_a_target_multiple(self):
         self.assertEqual(self.full_matrix(), (self.all_shards, ""))
         self.write("tools/suite-weights.json", json.dumps({**self.weights, self.ids[0]: 2.01}))
