@@ -15,7 +15,8 @@ type Entry = { readonly type: string; readonly oid: string };
 /** Directory → its entries by name; an ambiguous (duplicate) name maps to null. */
 type Listing = { readonly dirs: Map<string, Map<string, Entry | null>>; readonly bad: Set<string> };
 
-const utf8 = new TextDecoder("utf-8", { fatal: true });
+// ignoreBOM keeps a leading U+FEFF: stripped, "\uFEFFa.ts" would read as a.ts (Python keeps it).
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function decode(bytes: Uint8Array): string | undefined {
   try {
