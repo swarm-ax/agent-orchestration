@@ -1,5 +1,6 @@
 // review-pack CLI flags for the sieve and the read-only lineage section, plus the command flow.
 import { pythonRegex } from "../parity/regex.ts";
+import type { HermeticRange } from "./hermetic-git.ts";
 import {
   formatLineage,
   printable,
@@ -29,8 +30,8 @@ type ReviewPackFlags = { sieve: SieveFlags; lineage?: LineageRequest };
 type RunOptions = {
   readonly json: boolean;
   readonly sieveOnly: boolean;
-  /** True when base and head name a Git range rather than a --diff file. */
-  readonly gitRange: boolean;
+  /** The range base and head name, pinned when the patch was read; undefined for a --diff file. */
+  readonly gitRange: HermeticRange | undefined;
   /** Read only when the pack is built, so --sieve-only never opens the range-diff file. */
   readonly rangeDiff?: () => readonly string[];
 };
@@ -188,7 +189,8 @@ export function runReviewPack(
 ): { output: string; status: 0 | 1 } {
   const { base, head, files } = input;
   const sieve = runReviewSieve({ base, head, files, ...flags.sieve });
-  const range = options.gitRange ? { base, head } : undefined;
+  const git = options.gitRange;
+  const range = git === undefined ? undefined : { base, head, git };
   const paths = options.sieveOnly ? undefined : files.map((file) => file.path);
   const lineage = readLineage(flags.lineage, range, paths);
   const carry = lineage?.status === "inferred" ? lineage.carry : null;

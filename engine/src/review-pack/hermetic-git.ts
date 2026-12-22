@@ -2,6 +2,8 @@
 // numstat, the tree listings for certified blobs and the calls they need all go through `command`. Repository config, attribute files,
 // replace objects, grafts and the caller's environment cannot change what they read; the knob
 // matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
+// Base and head resolve to commit ids once, before merge-base, so a ref that moves mid-run
+// changes nothing that any later call reads.
 import { Buffer } from "node:buffer";
 import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
@@ -69,6 +71,7 @@ const EMPTY_TREE = {
   sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 };
 const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
+const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
 function command(args: readonly string[], context: GitContext) {
@@ -96,6 +99,20 @@ function git(
   return result;
 }
 
+/** The full commit id of each revision, read in one call (names on stdin: no option syntax). */
+function commits(context: GitContext, revisions: readonly string[]): string[] {
+  if (revisions.some((revision) => revision.includes("\n")))
+    throw new Error("a revision name cannot contain a newline");
+  const query = Buffer.from(revisions.map((revision) => `${revision}^{commit}\n`).join(""));
+  const lines = git(context, ["cat-file", "--batch-check"], query).stdout.split("\n");
+  return revisions.map((revision, at) => {
+    const [oid = "", type] = (lines[at] ?? "").split(" ");
+    if (type !== "commit" || !objectId.test(oid))
+      throw new Error(`${revision} names no commit in this repository`);
+    return oid;
+  });
+}
+
 /** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
 export function hermeticRange(
   base: string,
@@ -109,10 +126,11 @@ export function hermeticRange(
     throw new Error(
       `review-pack --base/--head needs git >= 2.41 (found ${found}); upgrade git or pass --diff FILE`,
     );
-  const merge = git(context, ["merge-base", base, head], undefined, "no merge base").stdout.trim();
+  const [from = "", to = ""] = commits(context, [base, head]);
+  const merge = git(context, ["merge-base", from, to], undefined, "no merge base").stdout.trim();
   const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
   const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
-  const changed = git(context, [...names, merge, head]).stdoutBytes;
+  const changed = git(context, [...names, merge, to]).stdoutBytes;
   // check-attr reads paths from its working directory; outside the work tree they start at the top.
   const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
   const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
@@ -123,7 +141,7 @@ export function hermeticRange(
     if (fields[at + 1] === "diff")
       throw new Error(`$GIT_DIR/info/attributes sets diff for ${fields[at]}`);
   const diff = (extra: readonly string[]) =>
-    git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, head]).stdoutBytes;
+    git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, to]).stdoutBytes;
   return {
     patch: () => {
       const bytes = diff([...PATCH, ...PREFIXES]);
@@ -131,13 +149,11 @@ export function hermeticRange(
     },
     numstat: () => diff(["-z", "--numstat", "--no-renames"]),
     trees: () => {
-      // merge-base already refused a head that is not a revision.
-      const pins = ["rev-parse", `${head}^{commit}`, `${merge}^{tree}`];
-      const [pinned = "", baseRoot = ""] = git(context, pins).stdout.trim().split("\n");
+      const baseRoot = git(context, ["rev-parse", `${merge}^{tree}`]).stdout.trim();
       // Whole trees from the top whatever the working directory; tree-ishes, no pathspecs.
       const list = (tree: string) =>
         git(context, ["ls-tree", "-r", "-t", "-z", "--full-tree", tree]).stdoutBytes;
-      return { head: pinned, baseRoot, headTree: list(pinned), baseTree: list(merge) };
+      return { head: to, baseRoot, headTree: list(to), baseTree: list(merge) };
     },
     blobsPresent: (oids) => {
       if (oids.length === 0) return new Set();

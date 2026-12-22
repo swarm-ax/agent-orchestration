@@ -24,7 +24,7 @@ import {
   type SplitGroup,
 } from "../state-store/entry.ts";
 import { openStateSnapshot } from "../state-store/snapshot.ts";
-import { hermeticRange, type HermeticRange } from "./hermetic-git.ts";
+import type { HermeticRange } from "./hermetic-git.ts";
 import { observeBlobs } from "./observed-blobs.ts";
 
 export type LineageRequest = {
@@ -223,10 +223,11 @@ function infer(
   }
 }
 
-/** `paths` are the pack's files, for the certified-blob carry; undefined without a pack. */
+/** `range.git` is the pinned range the pack's patch came from; `paths` are the pack's files, for
+ * the certified-blob carry (undefined without a pack). */
 export function readLineage(
   request: LineageRequest | undefined,
-  range: { readonly base: string; readonly head: string } | undefined,
+  range: { readonly base: string; readonly head: string; readonly git: HermeticRange } | undefined,
   paths?: readonly string[],
 ): LineageSection | undefined {
   if (request === undefined) return undefined;
@@ -243,10 +244,8 @@ export function readLineage(
     );
   if (request.stateDb === undefined) return unavailable("no state store", "pass --state-db PATH");
   let metrics: LineageMetrics | undefined;
-  let git: HermeticRange;
   try {
-    git = hermeticRange(range.base, range.head);
-    metrics = collectMetrics(git);
+    metrics = collectMetrics(range.git);
   } catch (error) {
     return unavailable(
       `lineage metrics unavailable: ${message(error)}`,
@@ -267,7 +266,7 @@ export function readLineage(
       request,
       stateDb,
       metrics,
-      paths === undefined ? undefined : { range: git, paths },
+      paths === undefined ? undefined : { range: range.git, paths },
     );
   } catch (error) {
     return unavailable(`state store unreadable: ${message(error)}`, storeAction);

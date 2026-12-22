@@ -23,7 +23,7 @@ import {
   formatRuleCard,
   lookupRuleCard,
 } from "./rule-cards/entry.ts";
-import { gitDiff, parseUnifiedDiff } from "./tools-cli-diff.ts";
+import { gitRange, parseUnifiedDiff } from "./tools-cli-diff.ts";
 import { readDagSpec } from "./tools-cli-spec.ts";
 
 const refsDir = fileURLToPath(
@@ -176,12 +176,13 @@ function rule(args: string[]): number {
 
 function readDiff(file: string | undefined, base: string | undefined, head: string | undefined) {
   if (file !== undefined && base === undefined && head === undefined) {
-    return { patch: readFile(file, "--diff"), base: "patch-base", head: "patch-head" };
+    const patch = readFile(file, "--diff");
+    return { patch, base: "patch-base", head: "patch-head", range: undefined };
   }
   if (file !== undefined || base === undefined || head === undefined)
     throw new Error("Pass either --diff FILE or both --base SHA and --head SHA");
-  const patch = gitDiff(base, head);
-  return { patch, base, head };
+  const range = gitRange(base, head);
+  return { patch: range.patch(), base, head, range };
 }
 
 function reviewPack(args: string[]): number {
@@ -205,7 +206,7 @@ function reviewPack(args: string[]): number {
   }
   const budget = integer("maxBytes", values["max-bytes"]);
   const flags = parseReviewPackFlags(values);
-  const { patch, base, head } = readDiff(values.diff, values.base, values.head);
+  const { patch, base, head, range: git } = readDiff(values.diff, values.base, values.head);
   const range = values["range-diff"];
   const { output, status } = runReviewPack(
     {
@@ -219,7 +220,7 @@ function reviewPack(args: string[]): number {
     {
       json: values.json === true,
       sieveOnly: values["sieve-only"] === true,
-      gitRange: values.diff === undefined,
+      gitRange: git,
       ...(range === undefined
         ? {}
         : {

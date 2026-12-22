@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 
 import { pythonRegex } from "./parity/regex.ts";
 import type { ReviewFile, ReviewLine } from "./review-pack/entry.ts";
-import { hermeticRange } from "./review-pack/hermetic-git.ts";
+import { hermeticRange, type HermeticRange } from "./review-pack/hermetic-git.ts";
 
 type File = { path: string; previousPath?: string; similarity?: number; hunks: Hunk[] };
 type Hunk = { header: string; lines: ReviewLine[] };
@@ -145,9 +145,10 @@ export function parseUnifiedDiff(patch: string): ReviewFile[] {
   return files;
 }
 
-export function gitDiff(base: string, head: string): string {
+/** One pinned range for --base/--head: the patch and the lineage read the same two commits. */
+export function gitRange(base: string, head: string): HermeticRange {
   const sha = pythonRegex("^[0-9a-f]{7,64}$", "i");
   if (!sha.test(base) || !sha.test(head))
     throw new Error("--base and --head require hexadecimal commit SHAs");
-  return hermeticRange(base, head).patch();
+  return hermeticRange(base, head);
 }
