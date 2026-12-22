@@ -4,7 +4,7 @@
 import { isAscii } from "../../commands-dispatch/pycompat.ts";
 import { movedReview } from "./moved.ts";
 import type { Peer, ShadowMatch } from "./moved.ts";
-import { isMap, truthy } from "./projection.ts";
+import { isMap, put, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
 import { Defer } from "./report-text.ts";
@@ -156,9 +156,10 @@ function resolves(previous: Row, explicit: readonly string[]): [unknown[], strin
 
 function sameTurnChanged(previous: Row, record: Row, added: readonly string[]): boolean {
   const changes = Object.entries(record).filter(([key]) => !IGNORED.includes(key));
+  const prior = (key: string) => (Object.hasOwn(previous, key) ? previous[key] : undefined);
   return (
-    changes.some(([key, value]) => !none(previous[key]) && !pyEquals(previous[key], value)) ||
-    (added.length > 0 && changes.some(([key, value]) => !pyEquals(previous[key], value)))
+    changes.some(([key, value]) => !none(prior(key)) && !pyEquals(prior(key), value)) ||
+    (added.length > 0 && changes.some(([key, value]) => !pyEquals(prior(key), value)))
   );
 }
 
@@ -225,7 +226,8 @@ function authorChecks(
   { effective, explicit }: Same,
   hooks: TurnHooks,
 ): ReadonlySet<string> | string {
-  if (!truthy(previous)) Object.assign(effective, hooks.historyContext());
+  if (!truthy(previous))
+    for (const [key, value] of Object.entries(hooks.historyContext())) put(effective, key, value);
   if (record.risk === "high") effective.risk = "high";
   const implementers =
     explicit.length > 0 || input.adjudicate || hasRangeDiff(effective)
