@@ -172,6 +172,7 @@ preferences:
     # llm: an LLM tick decides crossings; local: the deterministic engine evaluator decides;
     # auto: local with LLM fallback. A list of llm and local also works. Read by the engine.
     sources: llm
+    outbox_max_bytes: 1048576  # the local tick's envelope outbox rotates to .1 at this size
     # String argv lists with numeric arguments quoted. Exit 0 is clear, 1 tripped, others failed.
     signals: {}  # e.g. {memory: [memory-guard, status, "32"]}
   supervision:

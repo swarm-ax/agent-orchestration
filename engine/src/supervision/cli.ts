@@ -1,6 +1,8 @@
 // `node engine/src/supervision/entry.ts tick [--plans-dir DIR] [--snapshot FILE] [--assets FILE]
 // [--now ISO]`: one local tick. stdout carries one JSON envelope per line and stays empty on a
-// quiet tick; notes go to stderr. Exit 0 unless the inputs are unreadable (1) or misused (2).
+// quiet tick; notes go to stderr. Exit codes never flap a timer: a problem with the inputs or
+// the state files is one `error: … action: …` line on stderr with exit 0; a usage error exits 2;
+// only an unexpected failure (a bug) exits 1, still as one line, never a stack trace.
 import { homedir } from "node:os";
 
 import { runLocalTick, type TickOptions } from "./run.ts";
@@ -33,11 +35,20 @@ export function runSupervisionCli(argv: readonly string[], env: Env): number {
     process.stderr.write(USAGE);
     return 2;
   }
-  const result = runLocalTick(options);
+  let result: ReturnType<typeof runLocalTick>;
+  try {
+    result = runLocalTick(options);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `error: 1 problem(s); action: report this local tick failure: ${reason}\n`,
+    );
+    return 1;
+  }
   if (result.status === "disabled") return 0;
   if (result.status === "error") {
     process.stderr.write(`error: 1 problem(s); action: ${result.action}\n`);
-    return 1;
+    return 0;
   }
   for (const note of result.notes) process.stderr.write(`note: ${note}\n`);
   if (result.status === "ok") {

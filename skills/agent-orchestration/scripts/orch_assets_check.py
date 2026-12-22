@@ -524,6 +524,7 @@ def _process_preference_errors(core, assets):
         ("tick.stall_minutes_by_work_type", core._preference(assets, "tick.stall_minutes_by_work_type"), core._stall_bounds,
          "map of work types to positive minutes"),
         ("tick.max_quiet_ticks", core._preference(assets, "tick.max_quiet_ticks"), core._POSITIVE_INT, "positive integer"),
+        ("tick.outbox_max_bytes", core._preference(assets, "tick.outbox_max_bytes"), core._POSITIVE_INT, "positive integer"),
         ("tick.pr_hold_hours", core._preference(assets, "tick.pr_hold_hours"), core._POSITIVE_INT, "positive integer"),
         ("tick.signal_timeout_seconds", core._preference(assets, "tick.signal_timeout_seconds"), core._POSITIVE_INT, "positive integer"),
         ("tick.signals", core._preference(assets, "tick.signals"), core._signal_map, "map of names to non-empty lists of strings"),
