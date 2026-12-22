@@ -138,7 +138,10 @@ export type TipPolicy = {
 
 /** What the X2 fact reader reads besides Git; each mirrors the named Python call. */
 export type TargetPorts = {
-  /** The stdout of `git ls-remote --symref -- R HEAD` (network, 5 s, no prompt); null when it fails. */
+  /**
+   * The stdout of `git ls-remote --symref -- R HEAD` (network, 5 s, no prompt); null when it fails or
+   * its output is not UTF-8 (Python's `except (OSError, SubprocessError, UnicodeError)`).
+   */
   readonly lsRemote: (remote: string) => string | null;
   /** The tip's policy; null for the reader's ValueError (a missing tree or file). Throws `LandingTimeout`. */
   readonly tipPolicy: (tip: string) => TipPolicy | null;

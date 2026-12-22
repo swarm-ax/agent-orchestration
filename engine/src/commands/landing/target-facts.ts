@@ -40,6 +40,31 @@ const noFacts = (remote: string, base: string | null): TargetFacts => ({
   refetch: "",
 });
 
+/** What Node passes to Git as Python's `os.fsencode` does: no NUL, which Python refuses, and no lone
+ * surrogate, which Python refuses or passes as a raw byte and Node writes as U+FFFD. */
+const passable = (text: string): boolean => !text.includes("\0") && text.isWellFormed();
+
+/**
+ * The `Git` port as Python's `_run_git` reaches Git from `root`. An argument or path Node cannot pass
+ * as Python does, and output Python's strict UTF-8 pipes cannot read, defer: Node would reach another
+ * object or read another name.
+ */
+export function faithfulGit(git: Git, root: string): Git {
+  return (args, input) => {
+    if (![root, ...args].every(passable))
+      throw new Defer("a Git argument holds NUL or a lone surrogate");
+    const result = git(args, input);
+    try {
+      utf8.decode(result.stdoutBytes);
+    } catch {
+      throw new Defer("Git output is not valid UTF-8");
+    }
+    // Only the decoded stderr is kept: a U+FFFD may stand for bytes that are not UTF-8.
+    if (result.stderr.includes("\ufffd")) throw new Defer("Git stderr may not be valid UTF-8");
+    return result;
+  };
+}
+
 /**
  * `_remote_names`: the `git remote` lines. A failed or timed-out read defers: Python runs it with no
  * deadline and reads a failure as no remotes, and an unreadable list must never pass for an empty one.

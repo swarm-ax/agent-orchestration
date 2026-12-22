@@ -11,6 +11,7 @@ import type { LandArgs } from "./command.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import type { Target } from "./ports.ts";
 import {
+  faithfulGit,
   gatherFacts,
   headShape,
   rangeError,
@@ -119,7 +120,7 @@ function resolveTarget(input: GatherInput): Target {
 /** `gather`: the target; a failure becomes an unknown target with a warning. */
 export function gatherTarget(input: GatherInput): Target {
   try {
-    return resolveTarget(input);
+    return resolveTarget({ ...input, git: faithfulGit(input.git, input.root) });
   } catch (error) {
     if (error instanceof Defer || !(error instanceof Error)) throw error;
     return unreadableTarget(error);
