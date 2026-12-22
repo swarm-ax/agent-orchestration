@@ -5,7 +5,7 @@
 // and the escalation threshold (the assets parser reads `5.0` as an int) are inputs.
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
-import { optStr } from "../landing/command.ts";
+import { commandRef, optStr } from "../landing/command.ts";
 import type { LandArgs } from "../landing/command.ts";
 import { PyOSError, PyValueError } from "../landing/forge/errors.ts";
 import { reviewOutcome } from "./outcome.ts";
@@ -124,7 +124,7 @@ export function reportReviewRound(input: RoundReport, port: RoundPort): number {
   port.observe(outcome === "clean");
   const escalation = (action: string) =>
     outcome !== "clean" && (outcome === "redesign" || total >= threshold)
-      ? action + text.escalateStep(ref, input.rung, total, threshold)
+      ? action + text.escalateStep(commandRef(a, ref), input.rung, total, threshold)
       : action;
   const withCiFixes = (action: string) =>
     (outcome === "redesign" ? [action, ...ci.fixes] : [...ci.fixes, action]).join("; ");

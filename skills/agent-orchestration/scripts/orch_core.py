@@ -352,13 +352,18 @@ def _action(text):
     print("action: " + text)
 
 
+def _command_ref(a, value):
+    original_ref = _opt_str(a, "ref")
+    if original_ref and "://" in original_ref and value == _sibling_module("orch_ledger_fields")._clean_ref(original_ref):
+        return original_ref
+    return value
+
+
 def _orch_command(a, command, *args, preserve=(), executable=("orch.py",)):
     values = [str(value) for value in args]
-    original_ref = _opt_str(a, "ref")
-    if original_ref and "://" in original_ref:
-        for index in range(1, len(values)):
-            if values[index - 1] == "--ref" and values[index] == _sibling_module("orch_ledger_fields")._clean_ref(original_ref):
-                values[index] = original_ref
+    for index in range(1, len(values)):
+        if values[index - 1] == "--ref":
+            values[index] = _command_ref(a, values[index])
     if (command == "followups" and "ledger" not in preserve
             and any(value == "--done" or value.startswith("--done=") for value in values)):
         preserve = (*preserve, "ledger")

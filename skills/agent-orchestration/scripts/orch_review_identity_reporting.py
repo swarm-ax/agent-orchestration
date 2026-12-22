@@ -186,7 +186,7 @@ def _report_review_round(core, a, self_limit, ref, n, recorded, options, gate, r
         if outcome != "clean" and (outcome == "redesign" or total >= threshold):
             quoted_rung = shlex.quote(rung) if not rung.startswith("<") else rung
             cause = f"findings --findings {total}" if total >= threshold else "rework"
-            action += (f"; run orch.py escalate --role implementer --ref {shlex.quote(ref)} "
+            action += (f"; run orch.py escalate --role implementer --ref {shlex.quote(core._command_ref(a, ref))} "
                        f"--current {quoted_rung} --cause {cause} "
                        "--available <provider:model,...> --complexity <complexity> --risk <risk>")
         return action

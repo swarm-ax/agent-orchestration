@@ -49,6 +49,7 @@ const FAMILIES = [
   "stop-and-redesign; no fix round",
   "orch.py --harness codex",
   "--ref https://github.com/o/x/pull/5",
+  "escalate --role implementer --ref https://github.com/o/x/pull/5 ",
   "orch.py escalate --role implementer",
   "--current <provider:model@effort>",
   "--current 'p:m it'",
