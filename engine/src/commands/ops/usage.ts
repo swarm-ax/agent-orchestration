@@ -158,6 +158,8 @@ function recordManual(
   if (flags.get("--from") !== "manual" || given.some((name) => UNSUPPORTED.includes(name)))
     deferNow("only a manual single-run capture is decided here");
   if (role === undefined || !RUN_ID.test(runId)) deferNow("the run identity needs Python");
+  const ref = flags.get("--ref") ?? "";
+  if (ref.includes("://")) deferNow("Python strips credentials from a URL ref or rejects it");
   const layout = preference(assets, "ledger");
   if (!(layout instanceof Map) || layout.size !== 1)
     deferNow("other ledger preferences change what is written");
@@ -169,7 +171,6 @@ function recordManual(
   if (plans?.startsWith("~") === true) deferNow("the plans path form needs Python");
   requireQuietPlans(plans === undefined ? join(beside, "plans") : fromCwd(cwd, plans));
   requireNoPolicy(ctx);
-  const ref = flags.get("--ref") ?? "";
   const key = createHash("sha256")
     .update(`["manual", ${JSON.stringify(runId)}]`)
     .digest("hex");

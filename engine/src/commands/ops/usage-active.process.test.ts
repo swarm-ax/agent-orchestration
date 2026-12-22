@@ -97,8 +97,20 @@ const handled: Scenario[] = [
   ...each(["#12", "PR-5", "a b", "a  b", " lead ", "/abs/dir/x/", "../up/name", "./here"], (ref) =>
     ok(`ref ${JSON.stringify(ref)}`, [U("--ref", ref)]),
   ),
-  ...each(["C:\\p\\q", "~/home/x", "~", "/", "a:b#c", "x".repeat(70), "a\tb\nc", "   "], (ref) =>
-    ok(`ref ${JSON.stringify(ref).slice(0, 24)}`, [U("--ref", ref)]),
+  ...each(
+    [
+      "C:\\p\\q",
+      "~/home/x",
+      "~",
+      "/",
+      "a:b#c",
+      "x".repeat(70),
+      "a\tb\nc",
+      "   ",
+      "user:pass@host/path",
+      "a@b.c",
+    ],
+    (ref) => ok(`ref ${JSON.stringify(ref).slice(0, 24)}`, [U("--ref", ref)]),
   ),
   ok("a ref cut at 64 characters keeps an inner dash", [U("--ref", "a-" + "b".repeat(62) + "-c")]),
   ok("a blank ref is dropped", [U("--ref", "")]),

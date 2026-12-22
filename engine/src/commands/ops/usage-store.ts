@@ -182,7 +182,7 @@ function writeAll(fd: number, text: string): void {
   const bytes = Buffer.from(text, "utf8");
   for (let done = 0; done < bytes.length;) {
     const count = fs.writeSync(fd, bytes, done, bytes.length - done);
-    if (count <= 0) throw new Error("short write");
+    if (count <= 0) throw Object.assign(new Error("short write"), { code: "short write" });
     done += count;
   }
 }

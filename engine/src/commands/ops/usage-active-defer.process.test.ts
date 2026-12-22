@@ -53,6 +53,21 @@ const no = (name: string, args: string[], layout: Layout = {}): Case => ({ name,
 const files = (body: Record<string, string | Uint8Array>): Layout => ({ files: body });
 const each = <T>(items: T[], make: (item: T) => Case): Case[] => items.map(make);
 
+// `orch.py` rewrites a ref that starts with `scheme://` (userinfo, forge query and fragment) or
+// rejects it with exit 2 before `usage` runs; the port cannot, so any `://` defers.
+const URL_REFS = [
+  "https://user:pass@github.com/o/r/pull/1",
+  "https://ghp_1234567890abcdef@github.com/o/r/pull/1",
+  "https://github.com/o/r/pull/1?access_token=tok",
+  "https://example.com/item?access_token=tok",
+  "https://github.com/o/r/pull/1#issuecomment-1",
+  "https://github.com/o/r/pull/1",
+  "https://[bad/pull/1",
+  " https://user:pw@github.com/o/r/pull/1",
+  "ssh://user:pass@github.com/o/r",
+  "HTTPS://github.com/o/r/pull/1",
+];
+
 const deferred: Case[] = [
   no("a linked ledger", U(), {
     files: { "work/real": "" },
@@ -168,6 +183,8 @@ const deferred: Case[] = [
     (estimate) => no(`estimate ${estimate}`, U("--estimate", estimate)),
   ),
   no("a repeated estimate", U("--estimate", "input_tokens=1", "--estimate", "output_tokens=2")),
+  ...each(URL_REFS, (ref) => no(`URL ref ${JSON.stringify(ref).slice(0, 40)}`, U("--ref", ref))),
+  no("a glued URL ref", [...U(), "--ref=https://user:pass@github.com/o/r/pull/1"]),
   no("a ref that looks like a flag", U("--ref", "-x")),
   no("a ref that is not ASCII", U("--ref", "é")),
 ];
@@ -334,6 +351,66 @@ for (const [label, name, wrap, rowLeft] of [
     }
   });
 }
+
+await test("a write that stores nothing is named in the error, not unknown", () => {
+  const dir = build({});
+  try {
+    const got = failing(
+      "writeSync",
+      () => 0,
+      () => call(dir, U()),
+    );
+    assert.ok(
+      got.status === "handled" &&
+        got.exitCode === 1 &&
+        got.stdout === RETRY &&
+        got.stderr.includes("(short write)") &&
+        !got.stderr.includes("unknown"),
+    );
+    assert.equal(readFileSync(join(dir, LEDGER), "utf8"), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("orch.py itself strips or rejects the URL refs the port leaves to it", () => {
+  const oracle = process.env.ORCH_BIN ?? "";
+  const [file, ...lead] =
+    oracle === ""
+      ? [
+          "python3",
+          new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+            .pathname,
+        ]
+      : [oracle];
+  for (const [ref, code] of [
+    ["https://user:s3cr3tpw@github.com/o/r/pull/1", 0],
+    ["https://example.com/item?access_token=s3cr3ttok", 0],
+    ["https://[bad/pull/1", 2],
+  ] as const) {
+    const dir = build({});
+    try {
+      const out = spawnSync(file, [...lead, "usage", ...U("--ref", ref)], {
+        cwd: join(dir, "work"),
+        env: { ...envOf(dir), PYTHONDONTWRITEBYTECODE: "1" },
+        encoding: "utf8",
+      });
+      assert.equal(out.status, code, ref);
+      if (code === 2)
+        assert.deepEqual(
+          tree(dir).filter((line) => line.startsWith("home/.config/agent-orchestration/ledger")),
+          [],
+        );
+      else {
+        assert.ok(out.stderr.includes("advisory: removed URL credentials"), out.stderr);
+        const text = readFileSync(join(dir, LEDGER), "utf8");
+        assert.ok(!text.includes("s3cr3t"), text);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
 
 await test("short writes are completed and the row is whole", () => {
   const dir = build({});
