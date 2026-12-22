@@ -22,6 +22,7 @@ import {
   manualQueueCheck,
   nodeStateFiles,
   pyJsonLoads,
+  PyKeyError,
   PyValueError,
   QueueOutcomeUnknown,
   queueWithExecutable,
@@ -151,6 +152,28 @@ void test("a recorded executable attempt the adapter reports pending is saved an
     assert.deepEqual(
       pyJsonLoads(readFileSync(join(dir, "receipt.json"), "utf8")),
       new Map([["decision", "queued"]]),
+    );
+  } finally {
+    release(dir);
+  }
+});
+
+void test("the reviewed base check reads the range's base when the adapter asks", () => {
+  const { dir, ports } = world((_operation, _current, options) => {
+    options.verifyBase?.("c".repeat(40), "blob");
+    return null;
+  });
+  try {
+    const bare = new Map(current());
+    bare.delete("base");
+    // Python's `old_tip=current["base"]` raises inside verify_base, out of the forge call.
+    assert.throws(
+      () =>
+        queueWithGithub(ports, args("github"), bare, bare, decision(), null, null, {
+          reviewedBase: "c".repeat(40),
+          repoDir: "/repo",
+        }),
+      (error: Error) => error instanceof PyKeyError && error.message === "'base'",
     );
   } finally {
     release(dir);
