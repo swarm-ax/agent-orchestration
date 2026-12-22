@@ -146,8 +146,9 @@ Two gaps decide who drives the supervisor:
 - **Delivery.** A run prints each envelope it claims once, on stdout. It also
   appends the envelope to the dir's `.supervision.envelopes.jsonl`. No command
   reads that outbox yet; a route adapter is future work. A run whose stdout
-  nobody forwards, such as a timer run, leaves its envelopes in the outbox and
-  the scheduler log only.
+  nobody forwards, such as a timer run, still appends its envelopes to the
+  outbox. Whether its stdout is kept anywhere else depends on the scheduler;
+  the cron entry discards it (`>/dev/null`).
 - **Snapshot.** Some harnesses list conversations only through a tool call
   inside an LLM turn. There, that turn is the only producer of fresh snapshots.
 
@@ -209,11 +210,10 @@ output. Install the timer only where something forwards the outbox.
    - the digest's `action` is `none: every exception is listed`, or
      `rerun supervise digest --full --after <rank> …` when items were omitted.
 6. **Timer**, only where the outbox is forwarded: run
-   `entry.ts timer install --scheduler <systemd|launchd|cron>`, read the unit it
-   prints, then add `--apply`. Record the scheduler: uninstall takes the same
-   `--scheduler`. Without it, each command detects one, and the detection can
-   differ between the two runs. For example, systemd is detected only while
-   `systemctl --user show-environment` succeeds; otherwise cron is picked.
+   `entry.ts timer install --scheduler <systemd|launchd|cron>`, read what it
+   prints, then add `--apply`. Pass the same `--scheduler` to
+   `timer uninstall`. Without it, each run detects a scheduler, and two runs
+   can detect different ones.
 7. **Roll back.**
    - **Stop now:** export `AO_SUPERVISION=0` where the routine or the timer
      runs. This is the global kill switch. `tick` and `supervise` then exit 0,
@@ -221,20 +221,14 @@ output. Install the timer only where something forwards the outbox.
      `note: supervision is off (AO_SUPERVISION=0)`.
    - If the timer is installed, run
      `entry.ts timer uninstall --scheduler <same as install> --apply`.
-     - Without `--apply` it prints its plan; with no timer installed, that plan
-       is `unchanged: <scheduler> timer`.
-     - Uninstall looks only at the scheduler it is given or detects. With a
-       different scheduler than install, it prints
-       `unchanged: <that scheduler> timer`, exits 0 and leaves the installed
-       timer in place.
-     - So the removal check is mandatory. Run the listing of the scheduler
-       used at install:
+   - Then confirm the removal with the listing of the scheduler used at
+     install. This check is required whatever uninstall printed:
 
-       | Scheduler | Command | Expected |
-       | --- | --- | --- |
-       | systemd | `systemctl --user list-timers --all ao-supervision.timer` | `0 timers listed.` |
-       | cron | `crontab -l \| grep -E '# ao-supervision-timer$'` | no output |
-       | launchd | `launchctl list \| grep io.github.swarm-ax.ao-supervision` | no output |
+     | Scheduler | Command | Removed when |
+     | --- | --- | --- |
+     | systemd | `systemctl --user list-timers --all ao-supervision.timer` | it prints `0 timers listed.` |
+     | cron | `crontab -l \| grep -F ao-supervision-timer` | it prints nothing |
+     | launchd | `launchctl list \| grep -F io.github.swarm-ax.ao-supervision` | it prints nothing |
    - Set `fleet.supervisor: off`, restore `tick.sources`, and restore the
      previous routine.
 
