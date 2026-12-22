@@ -40,8 +40,12 @@ await test("only paths-free segments map to a read; leases are listen-only", () 
     "orch://plans/..%2Fx/a",
     "orch://plans/o%2F/a",
     "orch://gates/o/a%2F..",
-  ])
+    "orch://gates/o/%2E%2E",
+  ]) {
+    assert.equal(parseListenUri(uri), undefined, uri);
     assert.ok("refusal" in (readCall(uri) ?? { args: {} }), uri);
+  }
+  assert.equal(readCall("file:///etc/passwd"), undefined);
   assert.deepEqual(readCall("orch://gates/o%2Fr/pr-1"), {
     args: { op: "history", ref: "pr-1", extra: ["--gates", "--repo=o/r"] },
   });

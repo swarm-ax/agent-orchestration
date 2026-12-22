@@ -60,7 +60,7 @@ function readGuideResource(uri: unknown): object {
 async function readResource(uri: unknown, options: ServerOptions): Promise<object> {
   const call = typeof uri === "string" ? readCall(uri) : undefined;
   if (call === undefined) return readGuideResource(uri);
-  if ("refusal" in call) throw new RpcError(-32002, call.refusal, { uri });
+  if ("refusal" in call) throw new RpcError(-32602, call.refusal, { uri });
   const result = options.enabled ? await callTool("orch_query", call.args, options) : disabled();
   return { uri, mimeType: "application/json", text: JSON.stringify(result.structuredContent) };
 }

@@ -369,9 +369,25 @@ await test("listen URIs read as the structuredContent of their orch_query op", a
     assert.equal(content.uri, uri);
     assert.equal(content.mimeType, "application/json");
     const viaTool = await tool("orch_query", args);
-    assert.deepEqual(JSON.parse(String(content.text)), viaTool.structured);
+    assert.equal(content.text, JSON.stringify(viaTool.structured));
     assert.deepEqual(requests.at(-2), requests.at(-1));
   }
+});
+
+await test("resources/read keeps the orch_query byte budget", async () => {
+  const budget = 1024;
+  const { result, tool, replies } = harness({ byteBudget: budget });
+  const big = "x".repeat(4 * budget);
+  replies.push(ok(0, big), ok(0, big));
+  const read = await result("resources/read", { uri: "orch://fleet/exceptions", ...listenMeta });
+  const text = String(json((read.contents as unknown[])[0]).text);
+  const viaTool = await tool("orch_query", { op: "board", exceptions: true });
+  assert.equal(text, JSON.stringify(viaTool.structured));
+  const parsed = json(JSON.parse(text));
+  assert.equal(parsed.truncated, true);
+  assert.equal(parsed.omitted_bytes, big.length - budget);
+  assert.ok(String(parsed.stdout).length <= budget);
+  assert.equal(typeof parsed.stdout_sha256, "string");
 });
 
 await test("a plan URI reads plan-check of <slug>.md next to assets.yaml", async () => {
@@ -395,10 +411,13 @@ await test("unreadable listen URIs answer an error naming why, and AO_MCP=0 hold
   const { error, requests } = harness();
   const refused: [string, string][] = [
     ["orch://leases/o%2Fr", "orch://leases/{repo} has no read-only operation"],
-    ["orch://plans/o%2Fr/a%2Fb", "action: pass {repo} as NAME or OWNER/REPO"],
-    ["orch://plans/o%2Fr/..", "action: pass {repo} as NAME or OWNER/REPO"],
-    ["orch://gates/o%2F..%2Fr/ref", "action: pass {repo} as NAME or OWNER/REPO"],
-    ["orch://gates/%2F/ref", "action: pass {repo} as NAME or OWNER/REPO"],
+    ["orch://plans/o%2Fr/a%2Fb", "Unsupported URI; action: read orch://guides/{topic} or"],
+    ["orch://plans/o%2Fr/..", "Unsupported URI; action: read orch://guides/{topic} or"],
+    ["orch://gates/o%2F..%2Fr/ref", "Unsupported URI; action: read orch://guides/{topic} or"],
+    ["orch://gates/%2F/ref", "Unsupported URI; action: read orch://guides/{topic} or"],
+    ["orch://plans/o/a%00", "Unsupported URI"],
+    ["orch://plans/o/", "Unsupported URI"],
+    ["orch://plans/o/a/b", "Unsupported URI"],
   ];
   for (const [uri, start] of refused) {
     const fault = await error(rpc(2, "resources/read", { uri, ...listenMeta }));
@@ -406,8 +425,12 @@ await test("unreadable listen URIs answer an error naming why, and AO_MCP=0 hold
     assert.ok(String(fault.message).startsWith(start), String(fault.message));
     assert.deepEqual(fault.data, { uri });
   }
-  for (const uri of ["orch://plans/o/a%00", "orch://plans/o/", "orch://plans/o/a/b"])
-    assert.equal((await error(rpc(3, "resources/read", { uri, ...listenMeta }))).code, -32602);
+  // Legacy stdio (no _meta envelope) answers the same -32602, not the guide-not-found -32002.
+  for (const [uri] of refused) {
+    const fault = await error(rpc(3, "resources/read", { uri }));
+    assert.equal(fault.code, -32602, uri);
+    assert.deepEqual(fault.data, { uri });
+  }
   assert.equal(requests.length, 0);
   const off = harness({ enabled: false });
   const read = await off.result("resources/read", {

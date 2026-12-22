@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 
 import { assets } from "../assets-path.ts";
+import { guideScheme } from "./guides.ts";
 
 const scheme = "orch://";
 const fleetUri = scheme + "fleet/exceptions";
@@ -51,9 +52,16 @@ function encodedSegment(part: string): boolean {
   return part !== "";
 }
 
+// One name: no "/" and not "." or "..", so a plan slug stays one file name in plans/.
+const single = (part: string) => !part.includes("/") && part !== "." && part !== "..";
+// A repo (NAME or OWNER/REPO) or a gate ref (refs/heads/main): every "/"-separated piece is a
+// non-empty single name.
+const pieces = (part: string) => part.split("/").every((piece) => piece !== "" && single(piece));
+
 export interface ListenUri {
   kind: "fleet" | "plans" | "leases" | "gates";
-  // The decoded variables: never empty and never holding NUL.
+  // The decoded variables: never holding NUL; {repo} and {ref} have no empty, "." or ".." piece
+  // between "/", and {slug} is one name without "/".
   parts: string[];
 }
 
@@ -69,22 +77,21 @@ export function parseListenUri(uri: string): ListenUri | undefined {
   } catch {
     return undefined;
   }
-  if (!parts.every((part) => part !== "" && !part.includes("\0"))) return undefined;
+  const [repo = "", name] = parts;
+  if (parts.some((part) => part.includes("\0")) || !pieces(repo)) return undefined;
+  if (name !== undefined && !(kind === "plans" ? single(name) : pieces(name))) return undefined;
   return { kind: kind as ListenUri["kind"], parts };
 }
-
-// One name: no "/" and not "." or "..", so it stays a single file name or label.
-const single = (part: string) => !part.includes("/") && part !== "." && part !== "..";
-// A repo may be OWNER/REPO: every "/"-separated piece is a non-empty single name.
-const repoName = (part: string) => part.split("/").every((piece) => piece !== "" && single(piece));
 
 export type ReadCall = { args: Record<string, unknown> } | { refusal: string };
 
 // The orch_query arguments whose result a resources/read of `uri` returns, a refusal naming why
-// the URI has no read, or undefined when `uri` is not a listen URI.
+// the URI has no read, or undefined for a guide or a URI outside orch://.
 export function readCall(uri: string): ReadCall | undefined {
+  if (!uri.startsWith(scheme) || uri.startsWith(guideScheme)) return undefined;
   const parsed = parseListenUri(uri);
-  if (parsed === undefined) return undefined;
+  if (parsed === undefined)
+    return { refusal: `Unsupported URI; action: read orch://guides/{topic} or ${listenUris}` };
   if (parsed.kind === "fleet") return { args: { op: "board", exceptions: true } };
   if (parsed.kind === "leases")
     return {
@@ -92,10 +99,6 @@ export function readCall(uri: string): ReadCall | undefined {
         "orch://leases/{repo} has no read-only operation until path leases ship (W3-03); action: treat it as listen-only",
     };
   const [repo = "", name = ""] = parsed.parts;
-  if (!repoName(repo) || !single(name))
-    return {
-      refusal: `action: pass {repo} as NAME or OWNER/REPO and the last segment as one name without "/", "." or ".."`,
-    };
   if (parsed.kind === "plans")
     return { args: { op: "plan_check", plan: join(dirname(assets()), "plans", name + ".md") } };
   return { args: { op: "history", ref: name, extra: ["--gates", "--repo=" + repo] } };
