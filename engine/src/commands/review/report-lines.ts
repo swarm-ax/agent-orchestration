@@ -115,7 +115,8 @@ export function redesignAction(a: LandArgs, ref: string): string {
 
 /** The implementer escalation `_report_review_round` appends after rework or blocking findings. */
 export function escalateStep(ref: string, rung: unknown, total: number, threshold: number): string {
-  if (typeof rung !== "string") throw new PythonRaises("the rung is not a string");
+  if (typeof rung !== "string")
+    throw new PythonRaises("the rung is not a string", "AttributeError");
   const current = rung.startsWith("<") ? rung : shellQuote(rung);
   const cause = total >= threshold ? `findings --findings ${total}` : "rework";
   return (
@@ -186,7 +187,7 @@ export interface Totals {
 export function projectedTotals(row: Row, options: Row, fallback = false): Totals {
   const projected = projectedCounts(row, options);
   const counts = fallback && !truthy(projected) ? {} : projected;
-  if (!isMap(counts)) throw new PythonRaises("finding counts are not a map");
+  if (!isMap(counts)) throw new PythonRaises("finding counts are not a map", "AttributeError");
   const accepts = acceptsRisk(options);
   const accepted = accepts ? tally(counts["accepted-risk"] ?? 0) : 0;
   const total = Object.values(counts).reduce((sum: number, value) => sum + tally(value), 0);

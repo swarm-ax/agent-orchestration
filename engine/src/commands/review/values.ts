@@ -6,8 +6,14 @@ import { isMap } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 
-/** A TypeError where the Python rule raises (KeyError or TypeError); `asPython` defers it. */
-export class PythonRaises extends TypeError {}
+/** A TypeError where the Python rule raises; `python` names its class. `asPython` defers it. */
+export class PythonRaises extends TypeError {
+  readonly python: string;
+  constructor(message: string, python = "TypeError") {
+    super(message);
+    this.python = python;
+  }
+}
 
 const scalar = (value: unknown) =>
   value === undefined ? null : typeof value === "boolean" ? Number(value) : value;
@@ -35,7 +41,7 @@ export function pyEquals(left: unknown, right: unknown): boolean {
 
 /** `row[key]`: a missing key raises where Python raises KeyError. */
 export function need(row: Row, key: string): unknown {
-  if (!Object.hasOwn(row, key)) throw new PythonRaises(`missing ${key}`);
+  if (!Object.hasOwn(row, key)) throw new PythonRaises(`missing ${key}`, "KeyError");
   return row[key];
 }
 
@@ -96,7 +102,7 @@ export function asPython<A extends unknown[], T>(rule: (...args: A) => T, json: 
     try {
       return rule(...args);
     } catch (error) {
-      if (error instanceof PythonRaises) throw new Defer(error.message);
+      if (error instanceof PythonRaises) throw new Defer(error.message, { cause: error });
       throw error;
     }
   };

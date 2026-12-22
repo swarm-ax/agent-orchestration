@@ -60,11 +60,13 @@ function patchFields(
   if (patch) fields.patch_id = `${patch[0]}:${patch[1]}`;
   if (!ordinary) return patched();
   fields.charge_v1 = 1;
+  // Python formats the budget key before it reads row["ref"]; str() of a JSON value never raises, so
+  // reading the ref first keeps its KeyError where a container base would defer.
+  need(row, "ref");
   if (!patch) {
     fields.version_diff = diff ?? "unreadable";
     fields.budget_key = `range:${shown(row.base)}..${shown(row.head)}`;
   }
-  need(row, "ref");
   const prior = earlier.findLast((other) => !truthy(other.cap_decision)) ?? {};
   const observed = hooks.observe({ ...row, ...fields }, prior);
   if ("missing" in observed) return unavailable(observed, { ...row, ...fields }, hooks.retry);

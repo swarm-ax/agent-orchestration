@@ -9,6 +9,7 @@ import {
   REVIEW_NONBLOCKING_CLASSES,
   REVIEW_RESULTS,
 } from "./report.ts";
+import { PythonRaises } from "./values.ts";
 
 /** The `_review_options` keys these rules read. */
 export interface ReviewOptions {
@@ -73,7 +74,7 @@ export function ordinaryBudget(
   const count = numberedRounds(rows, options).at(-1) ?? 0;
   const limit: unknown = options.max_rounds;
   if (typeof limit !== "number" || !Number.isInteger(limit))
-    throw new TypeError("invalid gate fact: limit");
+    throw new PythonRaises("invalid gate fact: limit");
   if (limit < 1) throw new Error("repair Review-options.max_rounds and retry");
   const remaining = Math.max(0, limit - count);
   return { count, remaining, capped: remaining === 0 };

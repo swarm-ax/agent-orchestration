@@ -61,7 +61,7 @@ function annotate(
     const depth = lineageDepth(row, earlier);
     if (depth >= 1) fields.lineage_depth = depth;
   }
-  if (!isMap(policy)) throw new PythonRaises("the round policy is not a map");
+  if (!isMap(policy)) throw new PythonRaises("the round policy is not a map", "AttributeError");
   const options = isMap(policy["Review-options"]) ? policy["Review-options"] : {};
   const base = truthy(row.delta_from) ? row.delta_from : row.base;
   if (

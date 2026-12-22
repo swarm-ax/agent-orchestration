@@ -50,7 +50,7 @@ function rungModel(value: string): string | undefined {
 /** The sum of positive blocking finding counts in one row's `finding_classes`. */
 function blocking(row: Row): number {
   const classes = truthy(row.finding_classes) ? row.finding_classes : {};
-  if (!isMap(classes)) throw new PythonRaises("finding classes are not a map");
+  if (!isMap(classes)) throw new PythonRaises("finding classes are not a map", "AttributeError");
   let total = 0;
   for (const [kind, value] of Object.entries(classes))
     if (BLOCKING.includes(kind) && Number.isSafeInteger(value) && (value as number) > 0)
