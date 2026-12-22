@@ -21,7 +21,8 @@ Each keeps its own claim state. For every tick they must agree on:
 
 - the recipients;
 - the notice kinds per recipient;
-- quiet versus non-quiet.
+- quiet versus non-quiet;
+- the claim map each one persists (`days`).
 
 Each Python block must also appear among the TS crossings. The fixtures are:
 
@@ -65,56 +66,40 @@ route the blocks the first run held back, and their claims stay equal.
 To rerun the measurement:
 
 ```
-node engine/src/supervision/fixtures/bench.ts [--runs N] [--tokenizer DIR]
+node engine/src/supervision/fixtures/bench.ts [--runs N]
 ```
 
-The script writes the seeded fleet into a temporary home. It reports two
-things:
+The script writes the seeded fleet into a temporary home. It reports each
+output's UTF-8 bytes with the digest's own `ceil(bytes / 3)` estimate, and
+median latencies. The estimate approximates tokens from bytes; it is not a
+measured token count.
 
-- each output's UTF-8 bytes, the digest's own `ceil(bytes / 3)` estimate and,
-  with `DIR`, a byte-level BPE count;
-- median latencies.
+The fleet has 100 repositories, 100 plans and 199 items (seed 615). The figures
+are for its busiest tick, 2026-12-21T23:59:00Z, with 136 alerts, except the
+first-tick row.
 
-`DIR` holds a GPT-2-style tokenizer: `vocab.json`, `merges.txt`, and a
-`tokenizer.json` with `pre_pattern`. The numbers below used the open-weight
-Qwen 4 tokenizer files. The bench counts them with its own merge loop; that loop
-was checked on sample strings, not token by token against the reference
-library. The model that reads the digest may tokenize differently.
-
-The fleet has 100 repositories, 100 plans and 200 items (seed 615). The figures
-are for its busiest tick: 2026-12-21T23:59:00Z, with 136 alerts.
-
-| Output | Bytes | bytes/3 | BPE tokens | bytes/3 ÷ BPE |
-| --- | --- | --- | --- | --- |
-| `supervise digest` (default top_k 20) | 5620 | 1874 | 2332 | 0.80 |
-| `supervise digest --full` | 11978 | 3993 | 4955 | 0.81 |
-| synthetic worst case (8000 rows), top_k 50 | 11950 | 3984 | 4693 | 0.85 |
-| synthetic worst case, `--full` | 11950 | 3984 | 4693 | 0.85 |
-| `supervise digest`, every thread running | 971 | 324 | 344 | 0.94 |
-| `orch.py tick` output (the per-block text an LLM routine read) | 65268 | 21756 | 18428 | 1.18 |
-| `orch.py board --json`, first 16 KB page | 16293 | 5431 | 5196 | 1.05 |
-
-The last two outputs embed the run's temporary plans path, so their BPE counts
-vary by about 1 % between runs.
+| Output | Bytes | bytes/3 |
+| --- | --- | --- |
+| `supervise digest` (default top_k 20) | 5620 | 1874 |
+| `supervise digest --full` | 11978 | 3993 |
+| synthetic worst case (8000 rows), top_k 50 | 11950 | 3984 |
+| synthetic worst case, `--full` | 11950 | 3984 |
+| `supervise digest`, first tick (2026-12-21T10:00:00Z, one exception) | 716 | 239 |
+| `orch.py tick` output (the per-block text an LLM routine read) | 65268 | 21756 |
+| `orch.py board --json`, first 16 KB page | 16293 | 5431 |
 
 What the table shows:
 
-- At the default top_k the digest is about 2.3k tokens, under the 4k bound. It
-  is about an eighth of the tick text that the LLM routine read and routed.
+- At the default top_k the digest is about a twelfth of the bytes of the tick
+  text that the LLM routine read and routed.
 - On a quiet tick `supervise` prints nothing and appends no envelope, so it
   needs no send. A quiet hour needs no LLM turn at all only once both gaps
   under [Cutover](#cutover-from-an-llm-driven-tick) are closed.
-- `bytes / 3` undercounts digest JSON by 15–20 % under this tokenizer. The
-  pre-tokenizer makes every digit its own token, and the digest is dense in
-  timestamps, ranks and counts.
-- `--full` and the 8000-row worst case fill the 4000-token budget by the
-  estimate, and measure 4.7k–5.0k BPE tokens. The budget bounds the estimate,
-  not one model's count.
-- This slice changes no estimator. A follow-up decides whether to apply a
-  margin or a lower cap.
+- `--full` and the 8000-row worst case fill the 4000 budget by the estimate.
+  The budget bounds the estimate, not a model's token count.
 
-Median wall time of 7 runs. The machine had 32 logical CPUs and ran Linux x64,
-Node 24 and Python 3.14. Repeated runs on it varied by about 15 %.
+Median wall time of 7 runs, on a machine with 32 logical CPUs, Linux x64,
+Node 24 and Python 3.14. Latency varies with the machine and its load.
 
 Runs marked quiet deliver nothing. Under the default caps, a rerun at the same
 instant still routes the blocks that an earlier run held back. The bench
@@ -123,18 +108,17 @@ therefore reruns `supervise` and `orch.py tick` until a call delivers nothing
 
 | Run | Median ms |
 | --- | --- |
-| `node -e 0` (start-up floor) | 15 |
-| plan index, cold rebuild (in process) | 7 |
+| `node -e 0` (start-up floor) | 12 |
+| plan index, cold rebuild (in process) | 6 |
 | plan index, warm (in process) | 2 |
-| `supervise` (warm index, quiet) | 96 |
-| `supervise digest` | 94 |
-| `orch.py tick` (quiet) | 76 |
-| `orch.py board --json` | 87 |
+| `supervise` (warm index, quiet) | 110 |
+| `supervise digest` | 117 |
+| `orch.py tick` (quiet) | 90 |
+| `orch.py board --json` | 98 |
 
-Most of each process run is start-up and module loading. A single `supervise`
-run is not faster than `orch.py tick`. The saving is on the LLM side: the
-routine stops reading and routing the tick text, and it sends nothing on a
-quiet hour.
+A single `supervise` run is not faster than `orch.py tick`. The saving is on
+the LLM side: the routine stops reading and routing the tick text, and it sends
+nothing on a quiet hour.
 
 ## Cutover from an LLM-driven tick
 
@@ -216,19 +200,22 @@ output. Install the timer only where something forwards the outbox.
    can detect different ones.
 7. **Roll back.**
    - **Stop now:** export `AO_SUPERVISION=0` where the routine or the timer
-     runs. This is the global kill switch. `tick` and `supervise` then exit 0,
-     print nothing and write nothing. `supervise digest` prints
-     `note: supervision is off (AO_SUPERVISION=0)`.
+     runs. The engine's `tick` and `supervise` then exit 0, print nothing and
+     write nothing, and `supervise digest` prints
+     `note: supervision is off (AO_SUPERVISION=0)`. `orch.py tick` ignores it
+     and still prints its notices.
    - If the timer is installed, run
      `entry.ts timer uninstall --scheduler <same as install> --apply`.
    - Then confirm the removal with the listing of the scheduler used at
-     install. This check is required whatever uninstall printed:
+     install, whatever uninstall printed. The timer is gone when the listing
+     exits 0 and no line of its output contains `ao-supervision`. A listing
+     that fails confirms nothing.
 
-     | Scheduler | Command | Removed when |
-     | --- | --- | --- |
-     | systemd | `systemctl --user list-timers --all ao-supervision.timer` | it prints `0 timers listed.` |
-     | cron | `crontab -l \| grep -F ao-supervision-timer` | it prints nothing |
-     | launchd | `launchctl list \| grep -F io.github.swarm-ax.ao-supervision` | it prints nothing |
+     | Scheduler | Listing |
+     | --- | --- |
+     | systemd | `systemctl --user list-timers --all ao-supervision.timer` |
+     | cron | `crontab -l` |
+     | launchd | `launchctl list` |
    - Set `fleet.supervisor: off`, restore `tick.sources`, and restore the
      previous routine.
 
