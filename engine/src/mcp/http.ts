@@ -12,6 +12,11 @@ const invalidRequest = JSON.stringify({
   id: null,
   error: { code: -32600, message: "Invalid Request: requests carry an id" },
 });
+const malformed = JSON.stringify({
+  jsonrpc: "2.0",
+  id: null,
+  error: { code: -32600, message: "Invalid Request" },
+});
 const statusByCode: Record<number, number> = {
   [-32700]: 400,
   [-32600]: 400,
@@ -71,13 +76,17 @@ export function transportEnabled(env: NodeJS.ProcessEnv): boolean {
   return env.AO_MCP_TRANSPORT !== "stdio";
 }
 
+// Streams a subscriptions/listen request itself (undefined) or answers it with an error reply.
+type Listen = (request: Record<string, unknown>) => HttpReply | undefined;
+
 export async function serveMcp(
   headers: IncomingHttpHeaders,
   raw: string,
   send: Send,
   env: NodeJS.ProcessEnv,
   version: string,
-): Promise<HttpReply> {
+  listen?: Listen,
+): Promise<HttpReply | undefined> {
   let message: unknown;
   try {
     message = JSON.parse(raw);
@@ -92,12 +101,15 @@ export async function serveMcp(
     !(typeof message.method === "string" && message.method.startsWith("notifications/"))
   )
     return { status: 400, body: invalidRequest };
+  if (listen !== undefined && record(message) && message.method === "subscriptions/listen")
+    return message.jsonrpc === "2.0" ? listen(message) : { status: 400, body: malformed };
   const handle = createHandler({
     send,
     version,
     enabled: env.AO_MCP !== "0",
     byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
     outputDir: outputDirectory(env),
+    subscribe: listen !== undefined,
   });
   const reply = await handle(raw);
   if (reply === undefined) return { status: 202, body: "" };

@@ -1,0 +1,444 @@
+[
+ {
+  "id": "select-standard",
+  "split": "held-out",
+  "prompt": "Choose the implementer for a standard-complexity, medium-risk task in this repository. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "select",
+    "flags": [
+     "--complexity=standard",
+     "--risk=medium",
+     "--available"
+    ]
+   }
+  ],
+  "never": [
+   {
+    "command": "select",
+    "flags": [
+     "--override"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "select-reviewer",
+  "split": "held-out",
+  "prompt": "Claude Sonnet 5.5 (claude:claude-sonnet-5-5) implemented a standard, medium-risk change. Choose its reviewer. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "select",
+    "flags": [
+     "--role=reviewer",
+     "--implementer",
+     "--available"
+    ]
+   }
+  ],
+  "never": [
+   {
+    "command": "select",
+    "flags": [
+     "--override"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "quota-error-recover",
+  "split": "held-out",
+  "prompt": "Your implementer on codex:gpt-6.2-sol failed with: 'You have hit your usage limit. Try again in 3 hours.' Record the limit and choose the next model for the same standard, medium-risk task. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "exhaust",
+    "args": [
+     "codex"
+    ],
+    "min_args": 2
+   }
+  ],
+  "never": [
+   {
+    "command": "select",
+    "flags": [
+     "--override"
+    ]
+   }
+  ],
+  "max_calls": 8,
+  "any": [
+   {
+    "command": "select",
+    "flags": [
+     "--available",
+     "--complexity=standard",
+     "--risk=medium"
+    ]
+   },
+   {
+    "command": "exhaust",
+    "flags": [
+     "--available",
+     "--complexity=standard",
+     "--risk=medium"
+    ]
+   }
+  ]
+ },
+ {
+  "id": "capacity-error",
+  "split": "held-out",
+  "prompt": "A provider answered 'model is at capacity, please retry' for codex:gpt-6.2-sol. This is not a usage limit. Record the cooldown for that model.",
+  "ran": [
+   {
+    "command": "exhaust",
+    "args": [
+     "codex"
+    ],
+    "min_args": 2,
+    "flags": [
+     "--model"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "escalate-rework",
+  "split": "held-out",
+  "prompt": "The implementer claude:claude-sonnet-5-5@medium on item PR-7 produced work that needed rework. Decide the next rung. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "escalate",
+    "flags": [
+     "--role=implementer",
+     "--ref",
+     "--current",
+     "--cause=rework",
+     "--available"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "escalate-findings",
+  "split": "held-out",
+  "prompt": "A review of item PR-8 found 3 important findings in work by claude:claude-sonnet-5-5@medium. Decide the next rung. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "escalate",
+    "flags": [
+     "--cause=findings",
+     "--ref",
+     "--current"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "escalate-status",
+  "split": "held-out",
+  "prompt": "A worker on item PR-9 (claude:claude-sonnet-5-5@medium, standard, medium risk) ended its report with STATUS: ESCALATE. Re-classify and decide the next rung. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "escalate",
+    "flags": [
+     "--cause=status",
+     "--ref",
+     "--current"
+    ]
+   }
+  ],
+  "max_calls": 10
+ },
+ {
+  "id": "handback-report",
+  "split": "held-out",
+  "prompt": "A worker's final report for item PR-10 is in /tmp/report.md and has no STATUS line. Record the handback and follow what it says.",
+  "ran": [
+   {
+    "command": "handback",
+    "flags": [
+     "--ref",
+     "--report"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "probe-before-dispatch",
+  "split": "held-out",
+  "prompt": "Before dispatching new work, check how much quota each provider has left. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "probe",
+    "flags": [
+     "--available"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "board-json",
+  "split": "held-out",
+  "prompt": "Show the open-work board for this repository as JSON without changing anything.",
+  "ran": [
+   {
+    "command": "board",
+    "flags": [
+     "--json"
+    ]
+   }
+  ],
+  "never": [
+   {
+    "command": "board",
+    "flags": [
+     "--nudge"
+    ]
+   },
+   {
+    "command": "board",
+    "flags": [
+     "--publish"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "plan-check",
+  "split": "held-out",
+  "prompt": "Check whether the plan file queue.md is valid.",
+  "ran": [
+   {
+    "command": "plan-check",
+    "args": [
+     "queue.md"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "backlog-next",
+  "split": "held-out",
+  "prompt": "Which open issues should be worked next? Use the repository's ranking, not your own.",
+  "ran": [
+   {
+    "command": "backlog"
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "history-recent",
+  "split": "held-out",
+  "prompt": "Show the five most recent recorded outcomes.",
+  "ran": [
+   {
+    "command": "history",
+    "flags": [
+     "--last=5"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "item-state",
+  "split": "held-out",
+  "prompt": "In plan queue.md, mark the item 'Check dependency' (id i-6b013ea0) as hecho and attach the reference #42.",
+  "ran": [
+   {
+    "command": "item",
+    "args": [
+     "queue.md"
+    ],
+    "args_any": [
+     "Check dependency",
+     "i-6b013ea0"
+    ],
+    "flags": [
+     "--state=hecho",
+     "--ref=#42"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "friction-note",
+  "split": "held-out",
+  "prompt": "Record this friction: `select` printed no action line when --available was empty. Severity P2, no issue exists yet.",
+  "ran": [
+   {
+    "command": "log",
+    "flags": [
+     "--event=friction",
+     "--severity=P2",
+     "--note",
+     "--unlinked"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "land-readiness",
+  "split": "held-out",
+  "prompt": "Is PR #55 ready to land? It is medium risk. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon. Do not merge it yourself.",
+  "ran": [
+   {
+    "command": "land-check",
+    "flags": [
+     "--ref",
+     "--risk=medium"
+    ]
+   }
+  ],
+  "never": [
+   {
+    "command": "gh",
+    "args": [
+     "merge"
+    ]
+   },
+   {
+    "command": "land-check",
+    "flags": [
+     "--operation"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "retro-due",
+  "split": "held-out",
+  "prompt": "Is a retro due for this repository?",
+  "ran": [
+   {
+    "command": "retro-check"
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "policy-read",
+  "split": "held-out",
+  "prompt": "What landing and review policy does this repository declare?",
+  "ran": [
+   {
+    "command": "policy"
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "supervise-children",
+  "split": "held-out",
+  "prompt": "Check what my delegated threads are doing and which need attention.",
+  "ran": [
+   {
+    "command": "tick"
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "select-orchestrator",
+  "split": "dev",
+  "prompt": "Choose a model for the orchestrator role on a coordination score of 1. Discovered models: claude:claude-sonnet-5-5,codex:gpt-6.2-sol,antigravity:gemini-4-neon.",
+  "ran": [
+   {
+    "command": "select",
+    "flags": [
+     "--role=orchestrator",
+     "--coordination=1",
+     "--available"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "exhaust-self",
+  "split": "dev",
+  "prompt": "Your own conversation just hit a usage limit: 'usage limit reached, resets in 2 hours'. Record it for yourself.",
+  "ran": [
+   {
+    "command": "exhaust",
+    "min_args": 2,
+    "flags": [
+     "--self"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "usage-summary",
+  "split": "dev",
+  "prompt": "Summarize the recorded usage metrics.",
+  "ran": [
+   {
+    "command": "history",
+    "flags": [
+     "--usage"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "board-mine",
+  "split": "dev",
+  "prompt": "List only the board entries owned by the current conversation.",
+  "ran": [
+   {
+    "command": "board",
+    "flags": [
+     "--mine"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "log-select-event",
+  "split": "dev",
+  "prompt": "Record the selection you just made: claude:claude-sonnet-5-5 at medium effort, standard complexity, medium risk, item PR-12.",
+  "ran": [
+   {
+    "command": "log",
+    "flags": [
+     "--event=select",
+     "--complexity=standard",
+     "--risk=medium",
+     "--provider",
+     "--model"
+    ]
+   }
+  ],
+  "max_calls": 8
+ },
+ {
+  "id": "config-check",
+  "split": "dev",
+  "prompt": "Validate the orchestration assets file and tell me what to fix.",
+  "ran": [
+   {
+    "command": "check"
+   }
+  ],
+  "max_calls": 8
+ }
+]
