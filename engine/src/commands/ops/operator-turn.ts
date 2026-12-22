@@ -95,8 +95,9 @@ const unreadable = (resource: string): never =>
 
 function parseLease(data: unknown): Lease {
   const row = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  const own = (key: string): unknown => (Object.hasOwn(row, key) ? row[key] : undefined);
   const field = (key: string): string => {
-    const value = row[key];
+    const value = own(key);
     if (typeof value === "string" && NON_ASCII.test(value)) return deferNow("non-ASCII lease text");
     if (typeof value === "string" && PRINTABLE.test(value)) return value;
     throw new Unreadable("lease");
@@ -106,7 +107,7 @@ function parseLease(data: unknown): Lease {
     operation: field("operation"),
     acquired_at: field("acquired_at"),
     expires_at: field("expires_at"),
-    fingerprint: (row["fingerprint"] ?? null) === null ? null : field("fingerprint"),
+    fingerprint: (own("fingerprint") ?? null) === null ? null : field("fingerprint"),
     token_sha256: field("token_sha256"),
   };
   if (!DIGEST.test(lease.token_sha256)) throw new Unreadable("lease");
@@ -176,11 +177,13 @@ function turnTtl(call: Call): number {
 }
 
 function view(lease: View, expired: boolean): string[] {
-  const keys = ["owner", "operation", "acquired_at", "expires_at"] as const;
   const fingerprint = lease.fingerprint === null ? "None" : shown(lease.fingerprint);
   return [
     "state: held",
-    ...keys.map((key) => `${key}: ${shown(lease[key])}`),
+    `owner: ${shown(lease.owner)}`,
+    `operation: ${shown(lease.operation)}`,
+    `acquired_at: ${shown(lease.acquired_at)}`,
+    `expires_at: ${shown(lease.expires_at)}`,
     `fingerprint: ${fingerprint}`,
     `expired: ${expired ? "True" : "False"}`,
   ];
@@ -223,14 +226,26 @@ function verify(call: Call): SelectionResult {
 const FIELDS: string[] = [...KEYS, "token_sha256"];
 
 function auditRow(call: Call, event: string, lease: View | undefined, extra: Extra): string {
-  const seen = KEYS.map((key): [string, Json] => [key, lease?.[key] ?? null]);
-  const base = { ts: stamp(call.now, call.offset()), event, resource: call.resource };
-  return pyJson({ ...base, ...Object.fromEntries(seen), ...extra }, true);
+  const base = {
+    ts: stamp(call.now, call.offset()),
+    event,
+    resource: call.resource,
+    owner: lease?.owner ?? null,
+    operation: lease?.operation ?? null,
+    acquired_at: lease?.acquired_at ?? null,
+    expires_at: lease?.expires_at ?? null,
+    fingerprint: lease?.fingerprint ?? null,
+  };
+  return pyJson({ ...base, ...extra }, true);
 }
 
 /** `_turn_view` as a dict, in the order Python builds it. */
 const snapshot = (lease: Lease, now: number): Json => ({
-  ...Object.fromEntries(KEYS.map((key): [string, Json] => [key, lease[key]])),
+  owner: lease.owner,
+  operation: lease.operation,
+  acquired_at: lease.acquired_at,
+  expires_at: lease.expires_at,
+  fingerprint: lease.fingerprint,
   expired: lease.expiry <= now,
 });
 
