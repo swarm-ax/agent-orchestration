@@ -255,7 +255,7 @@ ENGINE_INPUTS = {
     "src/assets-path.ts": DAEMON_TESTS,
     "src/parity/regex.ts": CLI_TESTS | PROJECTION_TESTS,
     **{f"src/{name}.ts": CLI_TESTS for name in (
-        "cli", "contracts", "dispatcher", "encode-page", "encoding",
+        "cli", "cli-routes", "contracts", "dispatcher", "encode-page", "encoding",
         "exit-status", "main", "review-projection", "reviews",
     )},
     **{f"src/{name}.ts": DAEMON_TESTS for name in (
