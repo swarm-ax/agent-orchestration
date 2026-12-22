@@ -2,6 +2,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 import {
   formatLineage,
+  printable,
   readLineage,
   type LineageRequest,
   type LineageSection,
@@ -168,11 +169,12 @@ function render(
     );
   return [
     sieve.pass ? "Review sieve passed." : "Review sieve found blockers.",
-    ...[...sieve.blockers, ...sieve.warnings].map(
-      (finding) =>
+    ...[...sieve.blockers, ...sieve.warnings].map((finding) =>
+      printable(
         `${finding.severity} ${finding.rule}${finding.file !== undefined ? ` (${finding.file}${finding.line === undefined ? "" : `:${finding.line}`})` : ""}: ${finding.message}`,
+      ),
     ),
-    ...(lineage === undefined ? [] : [formatLineage(lineage)]),
+    ...(lineage === undefined ? [] : formatLineage(lineage)),
     ...(pack === undefined ? [] : [pack.markdown.trimEnd()]),
   ].join("\n");
 }

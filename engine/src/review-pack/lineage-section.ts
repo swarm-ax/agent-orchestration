@@ -1,7 +1,8 @@
 // Read-only, fail-open PR lineage for review-pack: Git metrics, inference, guard and budget event.
 import { Buffer } from "node:buffer";
-import { realpathSync, statSync } from "node:fs";
+import { closeSync, constants, openSync, readSync, realpathSync, statSync } from "node:fs";
 import process from "node:process";
+import { pathToFileURL } from "node:url";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -45,6 +46,8 @@ const nonProdPath = pythonRegex(
   "i",
 );
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
+// The CLI flags' control rule; a report line escapes these instead of printing them.
+const control = pythonRegex(String.raw`[\x00-\x1f\x7f-\x9f\u2028\u2029]`);
 // Same switches as orch_review_lineage.is_degraded().
 const degradedEnv = { AO_NO_DAEMON: "1", AO_ENGINE: "python" } as const;
 // A blocked guard is a lineage v3 monolith; that budget event does not depend on round state.
@@ -107,11 +110,32 @@ function collectMetrics(base: string, head: string) {
   };
 }
 
-// `stateDb` comes from realpath(3): absolute (never a `file:` URI), symlinks resolved before "..".
+// SQLite's read-only mode still writes -wal and -shm. With no WAL frames the main file holds every
+// commit (`immutable`: no locks); frames are read through the existing -shm only (`readonly_shm`).
+function snapshotUrl(stateDb: string): URL {
+  const frames = (statSync(`${stateDb}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
+  // WAL mode sets header bytes 18-19 to 2. Read first: closing an fd would drop SQLite's locks.
+  const header = Buffer.alloc(20);
+  const fd = openSync(stateDb, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    readSync(fd, header, 0, 20, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (header[18] !== 2 || header[19] !== 2) throw new Error("State reader requires WAL mode");
+  const url = pathToFileURL(stateDb);
+  url.searchParams.set(frames ? "readonly_shm" : "immutable", "1");
+  return url;
+}
+
+// `stateDb` comes from realpath(3): absolute, symlinks resolved before "..", and only then a URI.
 function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics): LineageSection {
-  if (!statSync(stateDb).isFile())
+  const stat = statSync(stateDb, { bigint: true });
+  if (!stat.isFile())
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
-  const reader = openStateReader(stateDb);
+  const url = snapshotUrl(stateDb);
+  const reader = openStateReader(url);
+  let section: LineageSection;
   try {
     const prodLoc = metrics.effectiveLoc;
     const { parent, ...inference } = inferLineage(reader, { ...request, ...metrics, prodLoc });
@@ -121,7 +145,7 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
       prodLoc,
       ...(parentProdLoc === undefined ? {} : { parentProdLoc }),
     });
-    return {
+    section = {
       status: "inferred",
       ...inference,
       parentPrRef: parent?.prRef ?? null,
@@ -133,6 +157,11 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
   } finally {
     reader.close();
   }
+  // An `immutable` read takes no lock: any write to the main file meanwhile (a checkpoint) voids it.
+  return url.searchParams.has("immutable") &&
+    statSync(stateDb, { bigint: true }).ctimeNs !== stat.ctimeNs
+    ? unavailable("the state store changed during the read", "rerun review-pack")
+    : section;
 }
 
 export function readLineage(
@@ -180,13 +209,22 @@ export function readLineage(
   }
 }
 
-export function formatLineage(section: LineageSection): string {
+/** One report line from text that argv, Git or the state store supplied: controls escaped, bounded. */
+export function printable(line: string): string {
+  const chars = Array.from(line.slice(0, 2000), (char) =>
+    control.test(char) ? `\\u{${char.codePointAt(0)?.toString(16)}}` : char,
+  );
+  return `${chars.join("")}${line.length > 2000 ? "…" : ""}`;
+}
+
+export function formatLineage(section: LineageSection): string[] {
   if (section.status === "unavailable")
-    return `Lineage unavailable: ${section.reason}; action: ${section.action}`;
+    return [printable(`Lineage unavailable: ${section.reason}; action: ${section.action}`)];
   const { parentPrRef, parentProdLoc, metrics } = section;
   const parent = parentPrRef === null ? "" : ` (parent ${parentPrRef}, ${parentProdLoc} LOC)`;
   const summary = `Lineage ${section.lineageId}: depth ${section.depth}, epoch ${section.epoch}, ${metrics.prodLoc} production LOC, ${metrics.effectiveLoc} effective LOC${parent}.`;
-  if (section.convergence === null) return summary;
+  if (section.convergence === null) return [printable(summary)];
   const { action, reason } = section.convergence;
-  return `${summary}\nLineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;
+  const split = `Lineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;
+  return [summary, split].map(printable);
 }

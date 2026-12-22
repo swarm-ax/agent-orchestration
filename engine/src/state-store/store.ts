@@ -275,7 +275,7 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
 }
 
 export function openStateReader(
-  path: string,
+  path: string | URL,
   options: Pick<StateStoreOptions, "busyTimeoutMs"> = {},
 ): StateReader {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
@@ -284,7 +284,9 @@ export function openStateReader(
     assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     const journalMode = db.prepare("PRAGMA journal_mode").get()?.journal_mode;
-    if (journalMode !== "wal")
+    // An `immutable` URI never opens the WAL, so SQLite reports "delete"; its caller checks the header.
+    const immutable = path instanceof URL && path.searchParams.has("immutable");
+    if (journalMode !== (immutable ? "delete" : "wal"))
       throw new Error(`State reader requires WAL mode (got journal_mode=${String(journalMode)})`);
     const version = readSchemaVersion(db);
     if (version !== STATE_STORE_SCHEMA_VERSION)
@@ -297,7 +299,7 @@ export function openStateReader(
   const active = { value: false };
   return {
     db,
-    path,
+    path: String(path),
     read<T>(fn: (connection: DatabaseSync) => T): T {
       return runInTransaction(db, active, "BEGIN", fn);
     },
