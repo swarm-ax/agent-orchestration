@@ -58,7 +58,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
   const [state, needs, threads, harnesses] = ["state", "needsOwner", "threads", "harnesses"].map(
     column,
   );
-  return [...table.rows].map(([id, row]) => {
+  return [...table.rows].map(([id, row]): PlanItemInput => {
     const cell = (index: number | undefined) => decode(row[index ?? -1] ?? "");
     const list = cell(threads);
     const tids = list === "" ? [] : list.split(",").map(trimNoBom);

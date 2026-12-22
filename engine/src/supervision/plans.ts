@@ -98,7 +98,12 @@ function itemsTable(text: string): { table?: Table; problem?: string } {
   return skipped === 0 ? { table } : { table, problem: rows };
 }
 
-function planOf(text: string, slug: string, maxChars: number, table: Table | undefined) {
+function planOf(
+  text: string,
+  slug: string,
+  maxChars: number,
+  table: Table | undefined,
+): PlanInput | undefined {
   const view = pauseView(text);
   const keys = view.keys.includes("plan") ? ["plan"] : view.keys;
   const order = table === undefined ? [] : [...table.rows.keys()];

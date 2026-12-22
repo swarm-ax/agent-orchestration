@@ -93,8 +93,12 @@ function storedPlan(value: unknown, slug: string): PlanInput | undefined {
   if (!isRecord(value) || value.slug !== slug || !Array.isArray(value.items)) return undefined;
   const { owner, holds, repo } = value;
   if (!nullable(owner) || !nullable(repo) || !strings(holds)) return undefined;
-  const items = value.items.map(storedItem);
-  if (!items.every((item) => item !== undefined)) return undefined;
+  const items: PlanItemInput[] = [];
+  for (const raw of value.items as unknown[]) {
+    const item = storedItem(raw);
+    if (item === undefined) return undefined;
+    items.push(item);
+  }
   return { slug, owner, holds, items, repo };
 }
 
