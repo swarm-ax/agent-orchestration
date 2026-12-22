@@ -277,6 +277,12 @@ void test("a branch that moves mid-run never changes the commits the pack and th
   move(donor);
   assert.ok(range.patch().includes("+unreviewed"), "the patch read the moved branch");
   assert.equal(range.trees().head, head);
+  // cat-file reads one name per line: "no commit here^{commit} missing" must not parse as a commit.
+  for (const [name, message] of [
+    ["no commit here", "no commit here names no commit in this repository"],
+    ["dead\nbee", "a revision name cannot contain a newline"],
+  ] as const)
+    assert.throws(() => hermeticRange(base, name, { cwd, env: process.env }), { message });
   // End to end: a git shim moves the branch to the donor right after review-pack reads the patch.
   move(head);
   const shim = join(root, "shim");
