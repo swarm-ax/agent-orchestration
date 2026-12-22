@@ -116,3 +116,23 @@ void test("an async result that cannot be serialized replies -32603", async (t) 
   const reply = await call(instance, "daemon.fleet.reconcile", { wanted: { "o/r": [1] } });
   assert.deepEqual(reply?.error, { code: -32603, message: "Daemon service failed" });
 });
+
+// R1-5 (#1494 review round 1): a repo key follows the observer's rule (splitRepo), so a malformed
+// one replies -32602 before any read instead of failing inside the reconcile.
+void test("daemon.fleet.reconcile rejects repo keys the observer cannot read", async (t) => {
+  const { instance, fake } = services(t);
+  const invalid = ["org/", "/repo", "org", "a/b/c", "org/re po", "-org/r", "org-/r", "o--r/r"];
+  invalid.push("org/.", "org/..", "org/repö", `${"o".repeat(40)}/r`, `o/${"r".repeat(101)}`);
+  const accepted: string[] = [];
+  for (const repo of invalid) {
+    const reply = await call(instance, "daemon.fleet.reconcile", { wanted: { [repo]: [1] } });
+    if ((reply?.error as { code?: number } | undefined)?.code !== -32602) accepted.push(repo);
+  }
+  assert.deepEqual(accepted, [], "every malformed key replies -32602");
+  assert.equal(fake.calls, 0, "no malformed key reaches the forge");
+  const valid = ["o/r", "o-r/r.e_p-o", `${"o".repeat(39)}/${"r".repeat(100)}`];
+  for (const repo of valid) {
+    const reply = await call(instance, "daemon.fleet.reconcile", { wanted: { [repo]: [1] } });
+    assert.partialDeepStrictEqual(reply?.result, { fallback: false }, repo);
+  }
+});
