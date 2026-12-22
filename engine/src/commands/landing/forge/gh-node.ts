@@ -1,55 +1,68 @@
-// The Node probe behind `GhContext.probe` (review r1 F2): how `execve` treats gh at one PATH
-// candidate, read from the file's type, mode and first bytes. It reads the file system, so it sits
-// apart from the transport, which tests drive with fakes.
-import { accessSync, closeSync, constants, openSync, readSync, statSync } from "node:fs";
-import type { Stats } from "node:fs";
+// The Node side of `GhContext.probe` and `plain` (reviews r1 F2, r2 R2a, R2b): how `execve` treats
+// gh at a PATH candidate, and whether gh reads one input file alike under both engines.
+import * as fs from "node:fs";
 import { resolve } from "node:path";
 
 import type { Launch } from "./gh.ts";
 
-// The first bytes of a program the kernel runs itself: a script, or the platform's own binary.
-const NATIVE = new Map([
-  ["linux", ["7f454c46"]],
-  ["darwin", ["cffaedfe", "cafebabe"]],
+const NATIVE_HEADERS = new Map([
+  ["linux", ["\x7fELF"]],
+  ["darwin", ["\xcf\xfa\xed\xfe", "\xca\xfe\xba\xbe"]],
 ]);
 
-const errno = (error: unknown): unknown =>
-  error instanceof Error && "code" in error ? error.code : undefined;
-
-/** The first four bytes of a file in hex; empty when it cannot be read. */
+/** The first 128 bytes of a file as latin1 (the smallest shebang buffer a kernel reads). */
 function head(file: string): string {
-  const bytes = Buffer.alloc(4);
+  const bytes = Buffer.alloc(128);
   let fd: number | undefined;
   try {
-    fd = openSync(file, "r");
-    readSync(fd, bytes, 0, 4, 0);
-    return bytes.toString("hex");
+    fd = fs.openSync(file, "r");
+    fs.readSync(fd, bytes);
+    return bytes.toString("latin1");
   } catch {
     return "";
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
-/** Sorts gh at `path` (relative to `cwd`) as `execve` treats it; any doubt is `unsure`. */
-export function probeGh(path: string, cwd: string, platform: string = process.platform): Launch {
-  const file = resolve(cwd, path);
-  let stats: Stats;
+/** How `execve` treats `file`; a script runs only through the native interpreter it names. */
+function sort(file: string, cwd: string, platform: string, script: boolean): Launch {
+  let stats: fs.Stats;
   try {
-    stats = statSync(file);
+    stats = fs.statSync(file);
   } catch (error) {
-    const code = errno(error);
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
     if (code === "ENOENT" || code === "ENOTDIR") return "missing";
     return code === "EACCES" ? "denied" : "unsure";
   }
   if (!stats.isFile()) return "denied";
   try {
-    accessSync(file, constants.X_OK);
+    fs.accessSync(file, fs.constants.X_OK);
   } catch {
     return "denied";
   }
-  const hex = head(file);
-  return ["2321", ...(NATIVE.get(platform) ?? [])].some((magic) => hex.startsWith(magic))
-    ? "runs"
-    : "unsure";
+  const text = head(file);
+  if ((NATIVE_HEADERS.get(platform) ?? []).some((magic) => text.startsWith(magic))) return "runs";
+  const end = text.indexOf("\n");
+  if (!script || !text.startsWith("#!") || end < 0) return "unsure";
+  // The kernel skips spaces and tabs; the interpreter ends at a space, a tab or a NUL.
+  const words = text.slice(2, end).replaceAll("\t", " ").replaceAll("\0", " ").split(" ");
+  const name = words.find((word) => word !== "");
+  if (name === undefined) return "unsure";
+  return sort(resolve(cwd, name), cwd, platform, false) === "runs" ? "runs" : "unsure";
+}
+
+/** Sorts gh at `path` (relative to `cwd`) as `execve` treats it; any doubt is `unsure`. */
+export const probeGh = (path: string, cwd: string, platform: string = process.platform): Launch =>
+  sort(resolve(cwd, path), cwd, platform, true);
+
+/** A regular file, not a link, that resolves outside /dev and /proc: gh reads it alike. */
+export function plainFile(path: string, cwd: string): boolean {
+  const file = resolve(cwd, path);
+  try {
+    const real = fs.realpathSync(file);
+    return fs.lstatSync(file).isFile() && !real.startsWith("/dev/") && !real.startsWith("/proc/");
+  } catch {
+    return false;
+  }
 }

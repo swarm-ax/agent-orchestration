@@ -1,7 +1,6 @@
-// The gh transport of the GitHub landing adapter (orch_landing `_gh`, `_graphql`): each run goes
-// through the `Exec` port, its output is decoded as a Python text-mode pipe decodes it, and each
-// failure raises the exception `subprocess.run(..., check=True)` raises. A run defers where node
-// would start another program than Python, feed it other input, or report another outcome.
+// The gh transport of the GitHub landing adapter (orch_landing `_gh`, `_graphql`) over the `Exec`
+// port: output decodes as a Python text pipe does, and each failure raises what `subprocess.run`
+// raises. A run defers where node would start another program, feed it other input, or differ.
 import type { Exec } from "../../../core/git-exec.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
@@ -26,10 +25,7 @@ export interface Clock {
   monotonic(): number;
 }
 
-/**
- * What `execve` does with gh at one PATH candidate: `unsure` is a file the kernel may refuse with
- * ENOEXEC, which Python skips and node hands to /bin/sh.
- */
+/** `execve` on gh at a PATH candidate; `unsure` may be ENOEXEC, which only node hands to sh. */
 export type Launch = "runs" | "missing" | "denied" | "unsure";
 
 /** What a gh run needs: the spawn port, the clock deadlines read, and the caller's cwd and env. */
@@ -38,6 +34,8 @@ export interface GhContext {
   clock: Clock;
   /** Sorts gh at a PATH candidate, relative to `cwd`; `probeGh` reads the file. */
   probe: (path: string, cwd: string) => Launch;
+  /** Whether gh reads an input file alike under both engines; `plainFile` checks it. */
+  plain: (path: string, cwd: string) => boolean;
   cwd: string;
   env: Readonly<Record<string, string>>;
 }
@@ -52,15 +50,13 @@ export interface GhOptions {
 }
 
 const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-// The errno names node reports for a failed spawn, and the strerror Python's OSError carries.
-// Node runs a file without a shebang through /bin/sh (execvp), so it never reports ENOEXEC.
+// The errno names node reports for a failed spawn (never ENOEXEC: it runs /bin/sh), and the
+// strerror Python's OSError carries.
 const STRERROR = new Map([
   ["ENOENT", "No such file or directory"],
   ["EACCES", "Permission denied"],
 ]);
 const SPAWN_CODE = pythonRegex(" (E[A-Z0-9]+)\\Z");
-// An argument that makes gh read stdin, which Python lets gh inherit and the port gives empty.
-const STDIN = pythonRegex(String.raw`(?:\A|[=@])(?:-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)\Z`);
 
 const secondsOf = (value: Seconds): number => (value instanceof PyFloat ? value.value : value);
 
@@ -89,6 +85,14 @@ function locate(ctx: GhContext, path: string | undefined): void {
   }
 }
 
+/** The file gh reads for an argument (`--input FILE`, `--input=FILE`, `KEY=@FILE`); `-` is stdin. */
+function operand(arg: string, previous: string | undefined): string | undefined {
+  if (previous === "--input") return arg;
+  if (arg.startsWith("--input=")) return arg.slice(8);
+  const field = arg.indexOf("=@");
+  return field < 0 ? undefined : arg.slice(field + 2);
+}
+
 /** `subprocess.run(["gh", *args], capture_output=True, check=True, encoding="utf-8", timeout=...)`. */
 export function run(
   ctx: GhContext,
@@ -100,7 +104,9 @@ export function run(
     if (!arg.isWellFormed()) throw new Defer("Python's filesystem encoding decides this argument");
     if (arg.includes("\0")) throw new PyValueError("embedded null byte");
   }
-  if (args.some((arg) => STDIN.test(arg))) throw new Defer("gh would read the stdin Python passes");
+  const files = args.map((arg, index) => operand(arg, args[index - 1]));
+  if (files.some((file) => file === "-" || (file !== undefined && !ctx.plain(file, ctx.cwd))))
+    throw new Defer("gh would read stdin (Python's, an empty pipe here) or an unstable file");
   const seconds = timeout === undefined ? undefined : secondsOf(timeout);
   // CPython starts gh and times out before reading it, or raises OSError if gh cannot start.
   if (seconds !== undefined && seconds <= 0) throw new Defer("only a spawn decides this timeout");
