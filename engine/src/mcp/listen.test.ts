@@ -273,6 +273,20 @@ await test("a client disconnect frees the stream", async () => {
   assert.equal(sink.chunks.length, 1);
 });
 
+await test("a disconnect before the scheduled flush writes nothing and re-arms no timer", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  t.after(() => mock.timers.reset());
+  const bus = new EventBus(8);
+  const { sink } = await listen(bus, [fleet], { AO_MCP_LISTEN_IDLE_SECONDS: "20" });
+  bus.publish({ repo: "a", kind: "log" });
+  sink.destroy();
+  await turn();
+  assert.equal(sink.chunks.length, 1);
+  mock.timers.tick(20_000);
+  assert.equal(sink.writableEnded, false);
+  assert.equal(bus.listenerCount, 0);
+});
+
 await test("listen keeps the header checks and needs a request id", async () => {
   const bus = new EventBus(8);
   const wrong = await listen(bus, [fleet], {}, { "mcp-protocol-version": "2025-11-25" });

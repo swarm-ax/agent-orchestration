@@ -119,7 +119,8 @@ function stream(
   };
   const flush = () => {
     scheduled = false;
-    if (blocked || pending.size === 0 || res.writableEnded) return;
+    // A client gone after setImmediate(flush) must not re-arm the idle timer.
+    if (blocked || pending.size === 0 || res.writableEnded || res.destroyed) return;
     let chunk = "";
     for (const [uri, seq] of pending) {
       const params = { _meta: { ...meta, [seqKey]: seq }, uri };
