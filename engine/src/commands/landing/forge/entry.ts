@@ -2,12 +2,15 @@
 // operations, the exception classes its callers catch, the queue rejection classifier, the texts
 // holds show, the required-check holds, the gh transport, the check evidence it reads, and the
 // status snapshot with its policy blob facts and closing references, the queue status and landing
-// state read from them, the merge queue detection, and the read, status and enqueue operations.
-// Every gh run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
+// state read from them, the merge queue detection, the read, status and enqueue operations, the
+// executable adapter run with its secret redaction, and the forge call with its range check.
+// Every gh and adapter run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
+export * from "./adapter-call.ts";
 export * from "./blobs.ts";
 export * from "./checks.ts";
 export * from "./classify.ts";
 export * from "./errors.ts";
+export * from "./executable.ts";
 export * from "./forge-text.ts";
 export * from "./gh-node.ts";
 export * from "./gh.ts";
@@ -16,5 +19,7 @@ export * from "./github-status.ts";
 export * from "./landing-state.ts";
 export * from "./py-json.ts";
 export * from "./py-value.ts";
+export * from "./range-check.ts";
+export * from "./redact.ts";
 export * from "./required-checks.ts";
 export * from "./snapshot.ts";

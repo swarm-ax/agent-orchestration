@@ -1,6 +1,7 @@
 // The gh transport of the GitHub landing adapter (orch_landing `_gh`, `_graphql`) over the `Exec`
 // port: output decodes as a Python text pipe does, and each failure raises what `subprocess.run`
-// raises. A run defers where node would start another program, feed it other input, or differ.
+// raises. A gh run defers where node would start another program, feed it other input, or
+// differ. The executable adapter shares the argv check and the run itself (`spawned`).
 import type { Exec } from "../../../core/git-exec.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
@@ -65,7 +66,7 @@ export const capped = (left: number, timeout: Seconds | undefined): Seconds =>
   timeout !== undefined && secondsOf(timeout) < left ? timeout : new PyFloat(left);
 
 /** Strict UTF-8 (a bad byte raises `UnicodeDecodeError`), then universal newlines. */
-function decode(bytes: Uint8Array): string {
+export function decode(bytes: Uint8Array): string {
   let text: string;
   try {
     text = strict.decode(bytes);
@@ -93,31 +94,30 @@ function operand(arg: string, previous: string | undefined): string | undefined 
   return field < 0 ? undefined : arg.slice(field + 2);
 }
 
-/** `subprocess.run(["gh", *args], capture_output=True, check=True, encoding="utf-8", timeout=...)`. */
-export function run(
-  ctx: GhContext,
-  args: readonly string[],
-  timeout: Seconds | undefined,
-  env: Readonly<Record<string, string>> = ctx.env,
-): string {
+/** The argv checks `fork_exec` makes before it spawns: Python's filesystem encoding, then NUL. */
+export function checkArgv(args: readonly string[]): void {
   for (const arg of args) {
     if (!arg.isWellFormed()) throw new Defer("Python's filesystem encoding decides this argument");
     if (arg.includes("\0")) throw new PyValueError("embedded null byte");
   }
-  const files = args.map((arg, index) => operand(arg, args[index - 1]));
-  if (files.some((file) => file === "-" || (file !== undefined && !ctx.plain(file, ctx.cwd))))
-    throw new Defer("gh would read stdin (Python's, an empty pipe here) or an unstable file");
+}
+
+/** `subprocess.run([file, *args], input=..., capture_output=True, check=True, encoding="utf-8",
+ * timeout=...)` once the argv passed its checks: what Python raises for the spawn's outcome. */
+export function spawned(
+  ctx: GhContext,
+  program: { file: string; args: readonly string[]; input: Uint8Array },
+  timeout: Seconds | undefined,
+  env: Readonly<Record<string, string>>,
+): string {
   const seconds = timeout === undefined ? undefined : secondsOf(timeout);
-  // CPython starts gh and times out before reading it, or raises OSError if gh cannot start.
+  // CPython starts the program and times out before reading it, or raises OSError if it cannot start.
   if (seconds !== undefined && seconds <= 0) throw new Defer("only a spawn decides this timeout");
-  locate(ctx, env["PATH"]);
   const outcome = ctx.exec({
-    file: "gh",
-    args,
+    ...program,
     cwd: ctx.cwd,
     env,
     timeoutMs: seconds === undefined ? undefined : Math.ceil(seconds * 1000),
-    input: new Uint8Array(),
   });
   if (outcome.kind === "timeout") throw new TimeoutExpired(timeout ?? 0);
   if (outcome.kind === "error") {
@@ -130,6 +130,21 @@ export function run(
   const stderr = decode(outcome.stderr);
   if (outcome.status !== 0) throw new CalledProcessError(outcome.status, stdout, stderr);
   return stdout;
+}
+
+/** `subprocess.run(["gh", *args], capture_output=True, check=True, encoding="utf-8", timeout=...)`. */
+export function run(
+  ctx: GhContext,
+  args: readonly string[],
+  timeout: Seconds | undefined,
+  env: Readonly<Record<string, string>> = ctx.env,
+): string {
+  checkArgv(args);
+  const files = args.map((arg, index) => operand(arg, args[index - 1]));
+  if (files.some((file) => file === "-" || (file !== undefined && !ctx.plain(file, ctx.cwd))))
+    throw new Defer("gh would read stdin (Python's, an empty pipe here) or an unstable file");
+  locate(ctx, env["PATH"]);
+  return spawned(ctx, { file: "gh", args, input: new Uint8Array() }, timeout, env);
 }
 
 /** `_gh`: `gh api --hostname HOST ARGS`, its stdout read as one JSON object. */

@@ -84,13 +84,19 @@ export function pyEq(left: Value, right: Value): boolean {
 
 const isNanFloat = (value: Value): boolean => value instanceof PyFloat && Number.isNaN(value.value);
 
-/** `left == right` where Python compares items (of a tuple, list, dict or set): identity comes
- * first, and `json.loads` returns one NaN object, so a decoded NaN equals another. */
+/** `left == right` where Python compares items (of a tuple, list, dict or set), lists and dicts
+ * item by item: identity comes first, and `json.loads` returns one NaN object, so a decoded NaN
+ * equals another. */
 export function sameItem(left: Value, right: Value): boolean {
   if (isNanFloat(left) && isNanFloat(right)) return true;
   if (isList(left) && isList(right))
     return (
       left.length === right.length && left.every((item, index) => sameItem(item, right[index]))
+    );
+  if (isDict(left) && isDict(right))
+    return (
+      left.size === right.size &&
+      [...left].every(([key, item]) => right.has(key) && sameItem(item, right.get(key)))
     );
   return pyEq(left, right);
 }

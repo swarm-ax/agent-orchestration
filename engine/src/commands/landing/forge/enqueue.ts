@@ -75,11 +75,12 @@ function checkLive(
   const base = status.get("base_tip_oid") ?? null;
   if (!pyTruthy(base))
     throw new LandingRetry("target base tip could not be verified before execution");
-  // Python requires the blob for a `verify_base`, a policy ref or a blob read. The snapshot reads
-  // the base tip only with the policy ref, so past the check above the blob is always required.
+  // Python requires the blob for a `verify_base`, a policy ref or a blob read. A policy ref always
+  // reads the blob, but GitHub's answer can carry a base tip without one.
+  const required = verifyBase !== undefined || status.has("policy_blob_present");
   const present = pyTruthy(status.get("policy_blob_present") ?? null);
   const blob = present ? (status.get("policy_blob_oid") ?? null) : null;
-  if (!validPolicyBlobOid(blob))
+  if (required && !validPolicyBlobOid(blob))
     throw new LandingRetry("target policy blob could not be verified before execution");
   if (verifyBase !== undefined) verifyBase(base, blob);
   else if (!pyEq(base, at(request, "expected_base"))) throw new LandingRetry(CHANGED);
