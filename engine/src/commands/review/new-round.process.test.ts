@@ -19,12 +19,15 @@ import {
   B,
   C,
   D,
+  ODD_KEYS,
   assertLinear,
   classes,
   compare,
   counted,
   json,
   mostly,
+  odd,
+  own,
   recorder,
   runId,
   sample,
@@ -169,13 +172,14 @@ const counts = fc.dictionary(
     "false-pass",
     "follow-up",
     "other",
+    ...ODD_KEYS,
   ),
   fc.constantFrom<unknown>(0, 1, 1, 2, 3, -1, true, 1.5, "1", null),
   { maxKeys: 3 },
 );
 const blocking = fc.oneof({ weight: 8, arbitrary: counts }, { weight: 1, arbitrary: classes });
 const patchArb = mostly<unknown>(undefined, "p", "q", "", null, 1, true, [1], {});
-const roundRow = fc.record(
+const plainRow = fc.record(
   {
     event: mostly<unknown>("review-round", "complete", null),
     run_id: runId,
@@ -193,6 +197,9 @@ const roundRow = fc.record(
   },
   { requiredKeys: [] },
 );
+const roundRow = fc
+  .tuple(plainRow, odd)
+  .map(([row, extra]) => (extra === undefined ? row : { ...row, ...own(...extra) }));
 const someRows = fc.oneof(
   { weight: 12, arbitrary: fc.array(roundRow, { maxLength: 6 }) },
   { weight: 1, arbitrary: fc.array(fc.oneof(roundRow, fc.constant("x")), { maxLength: 4 }) },
@@ -200,6 +207,8 @@ const someRows = fc.oneof(
 const policy = mostly<unknown>(
   { "Review-options": { hygiene_paths: ["docs/**"] } },
   {},
+  own("__proto__", { hygiene_paths: ["docs/**"] }),
+  { "Review-options": own("constructor", ["docs/**"]) },
   { "Review-options": { hygiene_paths: [] } },
   { "Review-options": [] },
   { "Review-options": null, hygiene_paths: ["x"] },
@@ -495,7 +504,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
         const earlier = counted(rounds(n));
         return () => annotateRound(row, earlier, {}, true, () => false);
       },
-      100_000,
+      50_000,
     ],
     [
       "divergence over n rounds",
@@ -503,7 +512,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
         const earlier = counted(rounds(n));
         return () => checkDivergence(row, earlier, {});
       },
-      50_000,
+      25_000,
     ],
     [
       "a delta chain of n rows",
@@ -511,7 +520,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
         const rows = counted(chain(n));
         return () => hasFullCoverage(rows, A, `h${n}`);
       },
-      100_000,
+      50_000,
     ],
     [
       "a patch over n cap rows",
@@ -530,7 +539,7 @@ void test("the new-round rules take linear work in earlier rows", () => {
             patchHooks,
           );
       },
-      200_000,
+      50_000,
     ],
   ]);
 });

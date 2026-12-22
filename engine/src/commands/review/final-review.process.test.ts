@@ -11,12 +11,14 @@ import {
   A,
   B,
   C,
+  ODD_KEYS,
   assertLinear,
   classes,
   compare,
   counted,
   json,
   mostly,
+  own,
   recorder,
   sample,
 } from "./turn-harness.process.test.ts";
@@ -121,6 +123,8 @@ function boundaries(): Op[] {
     null,
   ];
   return [
+    ...ODD_KEYS.map((key) => findings({ ...own(key, 1), "follow-up": 1 })),
+    ...ODD_KEYS.map((key) => findings([key, "security"])),
     ["final", final, { ...decided, decision: "ask" }, null],
     ["final", final, decided, { cap_decision: "land" }],
     ["final", { ...final, dirty: true }, decided, null],
