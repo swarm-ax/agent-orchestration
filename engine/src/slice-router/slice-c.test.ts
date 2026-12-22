@@ -96,7 +96,7 @@ void test("the 20 Slice C commands are unique, ported and disjoint from Slice A"
   assert.equal(SLICE_C_COMMANDS.length, 20);
   assert.equal(new Set(SLICE_C_COMMANDS).size, 20);
   for (const command of SLICE_C_COMMANDS) {
-    assert.ok((PORTED_COMMANDS as readonly string[]).includes(command), command);
+    assert.ok(PORTED_COMMANDS.includes(command), command);
     assert.ok(!(SLICE_A_COMMANDS as readonly string[]).includes(command), command);
   }
 });

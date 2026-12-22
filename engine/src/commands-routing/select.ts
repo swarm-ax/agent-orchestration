@@ -9,7 +9,7 @@ import {
   type RoutingResult,
 } from "./types.ts";
 
-const ROLES = ["implementer", "reviewer", "orchestrator"] as const;
+const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
 
 const SELECT: Spec = {
