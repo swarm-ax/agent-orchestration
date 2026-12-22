@@ -11,13 +11,13 @@ executable file with an `orch.verified` marker beside it. Otherwise it prints th
 and runs `engine/src/cli.ts` on Node 26+ from the same checkout. It exits 2 on Windows and other
 non-POSIX hosts.
 
-| Setting            | Default                                                                                       | Effect                                                                                     |
-| ------------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `AO_BIN_CACHE_DIR` | `${XDG_CACHE_HOME:-$HOME/.cache}/agent-orchestration/bin` (`$HOME/Library/Caches/…` on macOS) | Replaces `<cache>`                                                                         |
-| `AO_BIN_PATH`      | unset                                                                                         | Runs this executable (a path with a `/`) instead of the cached one, without a marker check |
-| `AO_NATIVE`        | on                                                                                            | `0` skips the native binary                                                                |
-| `AO_ENGINE`        | unset                                                                                         | `node` or `python` skips the native binary; `python` runs `orch.py` when Node is absent    |
-| `AO_OFFLINE`       | unset                                                                                         | `1` forbids downloads                                                                      |
+| Setting            | Default                                                                                       | Effect                                                                                                        |
+| ------------------ | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `AO_BIN_CACHE_DIR` | `${XDG_CACHE_HOME:-$HOME/.cache}/agent-orchestration/bin` (`$HOME/Library/Caches/…` on macOS) | Replaces `<cache>`                                                                                            |
+| `AO_BIN_PATH`      | unset                                                                                         | Runs this executable (a path with a `/` and no leading `-`) instead of the cached one, without a marker check |
+| `AO_NATIVE`        | on                                                                                            | `0` skips the native binary                                                                                   |
+| `AO_ENGINE`        | unset                                                                                         | `node` or `python` skips the native binary; `python` runs `orch.py` when Node is absent                       |
+| `AO_OFFLINE`       | unset                                                                                         | `1` forbids downloads                                                                                         |
 
 `AO_ENGINE=node` reaches the TypeScript CLI as `AO_ENGINE=ts`, because the slice router only knows
 `python`, `hybrid` and `ts`.

@@ -34,8 +34,8 @@ if [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
 elif [ "${AO_NATIVE:-}" = 0 ]; then
   reason='disabled: AO_NATIVE=0'
 elif [ -n "${AO_BIN_PATH:-}" ]; then
-  [ "${AO_BIN_PATH#*/}" != "$AO_BIN_PATH" ] && usable "$AO_BIN_PATH" && exec "$AO_BIN_PATH" "$@"
-  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file path with a /"
+  [ "${AO_BIN_PATH#-}" = "$AO_BIN_PATH" ] && [ "${AO_BIN_PATH#*/}" != "$AO_BIN_PATH" ] && usable "$AO_BIN_PATH" && exec "$AO_BIN_PATH" "$@"
+  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file path that has a / and no leading -"
 elif [ -z "$cache" ]; then
   reason='absent: HOME is unset; set HOME or AO_BIN_CACHE_DIR'
 elif [ -h "$cache/current.blocked" ]; then

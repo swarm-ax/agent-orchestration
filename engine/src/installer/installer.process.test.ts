@@ -168,7 +168,9 @@ await test("without HOME no cache path is probed, and AO_BIN_PATH still works", 
   }
   for (const name of ["-dash", "orch"]) script(join(box.shims, name), "echo dash");
   assert.equal(box.run({ HOME: "", AO_BIN_PATH: join(box.shims, "-dash") }).stdout, "dash\n");
-  for (const AO_BIN_PATH of ["-dash", "orch"])
+  mkdirSync(join(box.shims, "-dashdir"));
+  script(join(box.shims, "-dashdir", "bin"), "echo dash");
+  for (const AO_BIN_PATH of ["-dash", "orch", "-dashdir/bin"])
     fellBack(box.run({ AO_BIN_PATH }, [], undefined, box.shims), "invalid: AO_BIN_PATH=");
 });
 

@@ -32,8 +32,6 @@ type Fallback = {
 };
 type Job = { manifest: spec.Manifest; asset: spec.Asset; options: InstallOptions };
 
-const DOWNLOAD_TIMEOUT_MS = 300_000;
-const SELF_CHECK_TIMEOUT_MS = 10_000;
 const ACTIONS: Partial<Record<spec.Reason, string>> = {
   blocked: "allow the binary in the host security policy and rerun the install",
   lock_busy: "rerun after the other install ends",
@@ -92,10 +90,12 @@ async function download({ asset, options }: Job): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
+    const signal = AbortSignal.timeout(300_000);
     const response = await (options.fetch ?? fetch)(asset.url, { signal });
     if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`);
-    if (response.url.startsWith("http:")) throw new Error("the redirect left HTTPS");
+    const secure = response.url === "" || URL.parse(response.url)?.protocol === "https:";
+    if (!secure) await response.body.cancel();
+    if (!secure) throw new Error("the redirect left HTTPS");
     for await (const chunk of response.body) {
       chunks.push(chunk);
       size += chunk.length;
@@ -110,7 +110,7 @@ async function download({ asset, options }: Job): Promise<Uint8Array> {
 }
 
 function nativeSelfCheck(binary: string): unknown {
-  const timeout = SELF_CHECK_TIMEOUT_MS;
+  const timeout = 10_000;
   const run = spawnSync(binary, ["--self-check"], { encoding: "utf8", timeout });
   if (["EACCES", "EPERM"].includes(codeOf(run.error)) || run.signal === "SIGKILL")
     throw new InstallError("blocked", `The host refused to run ${binary}`);

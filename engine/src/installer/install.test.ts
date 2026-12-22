@@ -53,8 +53,8 @@ function sandbox(t: TestContext) {
   return { cache, options, run, current, files, downloads: () => downloads };
 }
 
-function redirectedTo(url: string): Response {
-  return Object.defineProperty(new Response("evil"), "url", { value: url });
+function redirectedTo(url: string, body: BodyInit = "evil"): Response {
+  return Object.defineProperty(new Response(body), "url", { value: url });
 }
 
 function rejected(result: Awaited<ReturnType<typeof install>>, reason: string) {
@@ -90,6 +90,13 @@ await test("a rejected binary leaves current alone and writes no marker", async 
   const before = box.current();
   const provenance = { provenance: "sha256:ref" };
   const seen: string[] = [];
+  const events: string[] = [];
+  const insecure = [
+    "http://a.test/orch",
+    "HTTP://a.test/orch",
+    "ftp://a.test/orch",
+    "file:///orch",
+  ];
   const cases: [string, object, Options][] = [
     ["sha_mismatch", {}, { fetch: () => Promise.resolve(new Response("eviL")) }],
     ["sha_mismatch", {}, { fetch: () => Promise.resolve(new Response("evil, and longer")) }],
@@ -107,7 +114,22 @@ await test("a rejected binary leaves current alone and writes no marker", async 
       },
     ],
     ["provenance", {}, { verifyProvenance: () => undefined }],
-    ["offline", {}, { fetch: () => Promise.resolve(redirectedTo("http://example.test/orch")) }],
+    ...insecure.map((url): [string, object, Options] => [
+      "offline",
+      {},
+      {
+        fetch: () => {
+          const body = new ReadableStream(
+            {
+              pull: () => void events.push(`read ${url}`),
+              cancel: () => void events.push(`cancel ${url}`),
+            },
+            { highWaterMark: 0 },
+          );
+          return Promise.resolve(redirectedTo(url, body));
+        },
+      },
+    ]),
     ["offline", {}, { fetch: () => Promise.reject(new TypeError("fetch failed")) }],
     ["offline", {}, { fetch: () => Promise.resolve(new Response("", { status: 503 })) }],
   ];
@@ -122,6 +144,10 @@ await test("a rejected binary leaves current alone and writes no marker", async 
     assert.deepEqual(left, [], reason);
   }
   assert.deepEqual(seen, ["sha256:ref"]);
+  assert.deepEqual(
+    events,
+    insecure.map((url) => `cancel ${url}`),
+  );
   const https = { fetch: () => Promise.resolve(redirectedTo("https://cdn.example.test/orch")) };
   assert.equal((await box.run("evil", "2.0.0", https)).status, "installed");
 });
