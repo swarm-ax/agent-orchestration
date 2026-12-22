@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 
 import { record } from "../../src/contracts.ts";
 import type { Call } from "./normalize.ts";
-import { childEnv, readConfig } from "./sandbox.ts";
+import { orchEnv, readConfig } from "./sandbox.ts";
 
 // Every `tools/call` request in one JSON-RPC line (a message or a batch) as a trial call.
 export function recordedCalls(line: string): Call[] {
@@ -33,7 +33,7 @@ export async function runProxy(configPath: string): Promise<number> {
   const [program = "", ...args] = config.server;
   const child = spawn(program, args, {
     stdio: ["pipe", "inherit", "inherit"],
-    env: childEnv(process.env, config.env),
+    env: orchEnv(process.env, config.env),
     cwd: config.cwd,
   });
   child.stdin.on("error", () => undefined);

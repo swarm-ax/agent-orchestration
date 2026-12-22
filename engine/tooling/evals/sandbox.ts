@@ -89,6 +89,17 @@ export function childEnv(
   return { ...env, ...extra };
 }
 
+const orchPassThrough = ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ"];
+
+// The real CLI and MCP server behind the shims get the sandbox settings and only these locale
+// variables: the harness's own environment (API keys, CODEX_HOME, CLAUDE_CONFIG_DIR, …) must
+// never let `probe`, `quota` or the daemon read the owner's accounts.
+export function orchEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of orchPassThrough) if (base[key] !== undefined) env[key] = base[key];
+  return { ...env, ...extra };
+}
+
 function overrides(root: string, path: string): Record<string, string> {
   const home = join(root, "home");
   return {

@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import process from "node:process";
 
-import { childEnv, readConfig } from "./sandbox.ts";
+import { orchEnv, readConfig } from "./sandbox.ts";
 
 // A recorded call keeps the name the agent ran (`orch.py`, `orch`, `gh`) as argv[0], which is
 // how the grader finds the entrypoint.
@@ -20,7 +20,7 @@ export function runShim(argv: string[]): number {
   const [program = "", ...rest] = config.orch;
   const run = spawnSync(program, [...rest, ...args], {
     stdio: "inherit",
-    env: childEnv(process.env, config.env),
+    env: orchEnv(process.env, config.env),
   });
   return run.status ?? 1;
 }

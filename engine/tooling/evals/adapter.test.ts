@@ -8,6 +8,7 @@ import { expand, parseRequest, readCalls, tokensFrom } from "./adapter.ts";
 import { recordedCalls } from "./mcp-record.ts";
 import {
   childEnv,
+  orchEnv,
   collectFiles,
   fixtures,
   makeSandbox,
@@ -188,4 +189,12 @@ await test("the trial environment drops AO_*, AGENT_ORCHESTRATION_* and every GI
     { EXTRA: "2" },
   );
   assert.deepEqual(env, { KEEP: "1", EXTRA: "2" });
+});
+
+await test("the real CLI behind the shims sees only the sandbox settings and locale variables", () => {
+  const env = orchEnv(
+    { LANG: "C", API_KEY: "k", CODEX_HOME: "/real/codex", CLAUDE_CONFIG_DIR: "/real/claude" },
+    { HOME: "/sandbox/home" },
+  );
+  assert.deepEqual(env, { LANG: "C", HOME: "/sandbox/home" });
 });
