@@ -69,6 +69,13 @@ class Model {
       return { item: this.answers.get(ref), answer: true }; // a live forge answer, absent included
     return { item: this.seeds.get(ref), answer: false };
   }
+  /** What overlaps list, whatever its age: a live answer (absent included), else the seed
+   * written after the last answer, else the expired answer. */
+  selected(ref: Ref): Seen | undefined {
+    const order = this.order.get(ref);
+    if (order !== undefined && this.now - order.at < window) return this.answers.get(ref);
+    return this.seeds.get(ref) ?? this.answers.get(ref);
+  }
   aged(item: Seen | undefined): (Seen & { stale: boolean }) | undefined {
     if (item === undefined) return undefined;
     const age = Math.max(0, this.now - item.at);
@@ -216,7 +223,7 @@ const ticks = async () => {
 const pr = ({ state, head }: Value) => ({
   pullState: state === "open" ? "OPEN" : "MERGED",
   headRefOid: head,
-  files: { nodes: [] },
+  files: { nodes: [{ path: "f.ts" }] },
 });
 
 /** Runs `steps` against the model and the real observer, comparing after every step. */
@@ -321,6 +328,7 @@ async function run(t: TestContext, steps: readonly Step[], label: string): Promi
             repo: repoOf(step.ref),
             number: numberOf(step.ref),
             kind: "pull_request",
+            files: ["f.ts"],
             state,
             headRefOid: head,
             stale: false,
@@ -360,10 +368,16 @@ async function run(t: TestContext, steps: readonly Step[], label: string): Promi
           .map((e) => `${e.repo === "org/y" ? "y" : "x"}${e.number}:${e.headRefOid}`)
           .sort(),
         refs.flatMap((ref) => {
-          const item = model.answers.get(ref) ?? model.seeds.get(ref); // forge answers win (O7)
+          const item = model.selected(ref);
           return item ? [`${ref}:${item.head}`] : [];
         }),
         `${at}: cachedPullRequests`,
+      );
+      const open = (["x1", "x2"] as const).filter((ref) => model.selected(ref)?.state === "open");
+      assert.deepEqual(
+        observer.detectOverlaps().overlaps,
+        open.length > 1 ? [{ repo: "org/x", file: "f.ts", pullRequests: [1, 2] }] : [],
+        `${at}: detectOverlaps`,
       );
       assert.equal(observer.retainedRefs(), model.retained(), `${at}: retained refs`);
       assert.deepEqual(

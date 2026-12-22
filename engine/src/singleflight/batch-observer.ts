@@ -161,13 +161,15 @@ export class BatchObserver {
     // Checked once nothing is awaited any more, so no path answers a caller that left (R1, A1).
     options.signal?.throwIfAborted();
     if (mode === "land-check") options.deadline?.throwIfAborted(); // never answers late (R2)
-    // R6, O5: each ref gets the newest observation known now, by its age now.
+    // R6, O5: each ref gets the newest observation known now, by its age now. Every row is built
+    // at one delivery time before any announcement is consumed or the cursor moves (F2).
+    const at = this.#nowMs();
+    const rows = [...targetMeta].flatMap(([key, target]) => {
+      const { item, answer } = this.#known(key, at);
+      return item ? [{ key, item: withTarget(item, target), answer }] : [];
+    });
     const items: ObservedItem[] = [];
-    for (const [key, target] of targetMeta) {
-      const { item: current, answer } = this.#current(key);
-      const known = current && this.#aged(current);
-      if (known === undefined) continue;
-      const item = withTarget(known, target);
+    for (const { key, item, answer } of rows) {
       if (item.stale) this.#staleServed++;
       items.push(item);
       // E1, E2: only a forge answer is an event, in a call that delivers it, once per caller key.
@@ -182,8 +184,7 @@ export class BatchObserver {
   /** The newest observation of `repo#number`, stale from freshTtlMs old and gone past the stale
    * window (R6); none once the forge answered it absent (O2). */
   known(repo: string, number: number): ObservedItem | undefined {
-    const { item } = this.#current(itemKey(repo, number));
-    return item && this.#aged(item);
+    return this.#known(itemKey(repo, number), this.#nowMs()).item;
   }
 
   /** How many refs the observer keeps order or announcement state for (R3C-2). */
@@ -191,18 +192,23 @@ export class BatchObserver {
     return this.#order.size + this.#unannounced.size;
   }
 
-  #aged(item: ObservedItem): ObservedItem | undefined {
-    const age = Math.max(0, this.#nowMs() - item.fetchedAtMs);
-    if (age >= this.#freshTtlMs + this.#staleTtlMs) return undefined;
-    return { ...item, stale: age >= this.#freshTtlMs };
+  /** #current aged at `now` (R6): what delivery and known() report. */
+  #known(key: string, now: number): { item: ObservedItem | undefined; answer: boolean } {
+    const { item, answer } = this.#current(key, now);
+    const age = item === undefined ? Infinity : Math.max(0, now - item.fetchedAtMs);
+    if (item === undefined || age >= this.#freshTtlMs + this.#staleTtlMs)
+      return { item: undefined, answer };
+    return { item: { ...item, stale: age >= this.#freshTtlMs }, answer };
   }
 
-  /** The forge answer while it is within the stale window (absent hides any seed), else the seed. */
-  #current(key: string): { item: ObservedItem | undefined; answer: boolean } {
+  /** The one selection per ref, for delivery, known() and overlaps (F1): the forge answer while
+   * it is in the stale window (absent hides any seed), else the seed (always newer than the
+   * last answer, which discards older seeds), else the expired answer. */
+  #current(key: string, now: number): { item: ObservedItem | undefined; answer: boolean } {
     const order = this.#order.get(key);
-    if (order !== undefined && this.#nowMs() - order.atMs < this.#freshTtlMs + this.#staleTtlMs)
+    if (order !== undefined && now - order.atMs < this.#freshTtlMs + this.#staleTtlMs)
       return { item: this.#cache.get(key), answer: true };
-    return { item: this.#seeds.get(key), answer: false };
+    return { item: this.#seeds.get(key) ?? this.#cache.get(key), answer: false };
   }
 
   /** Forgets, at most once per fresh TTL, what no call can deliver any more: announcements of
@@ -236,7 +242,7 @@ export class BatchObserver {
     now: number,
     preferStale: boolean,
   ): ObservedItem | undefined {
-    const cached = this.#current(itemKey(target.repo, target.number)).item;
+    const cached = this.#current(itemKey(target.repo, target.number), now).item;
     if (cached === undefined) return undefined;
     const age = Math.max(0, now - cached.fetchedAtMs);
     if (age < this.#freshTtlMs) {
@@ -423,8 +429,15 @@ export class BatchObserver {
       entry: key === undefined ? null : (this.#cursorEntries.get(key) ?? null),
     };
   }
+  /** Each ref's selection (#current), whatever its age: overlaps need no API call (F1). */
   cachedPullRequests(repo?: string): CachedPrEntry[] {
-    return collectCachedPullRequests(new Map([...this.#seeds, ...this.#cache]), repo);
+    const now = this.#nowMs();
+    const selected = new Map<string, ObservedItem>();
+    for (const key of new Set([...this.#seeds.keys(), ...this.#cache.keys()])) {
+      const { item } = this.#current(key, now);
+      if (item) selected.set(key, item);
+    }
+    return collectCachedPullRequests(selected, repo);
   }
   detectOverlaps(repo?: string): PrOverlapReport {
     return detectPrOverlaps(this.cachedPullRequests(repo));
