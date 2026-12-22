@@ -74,6 +74,8 @@ const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
 /** Bytes one tree listing may hold (about 600k entries). core's spawn adapter buffers all of git's
  * output, so this bounds the parse and its maps, not the capture. */
 const LISTING_CAP_BYTES = 64 * 1024 * 1024;
+// cat-file answers "NAME missing" (split on spaces) and stops a name at NUL.
+const unreadable = pythonRegex(String.raw`[\s\x00]`);
 const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
@@ -104,8 +106,8 @@ function git(
 
 /** The full commit id of each revision, read in one call (names on stdin: no option syntax). */
 function commits(context: GitContext, revisions: readonly string[]): string[] {
-  if (revisions.some((revision) => revision.includes("\n")))
-    throw new Error("a revision name cannot contain a newline");
+  if (revisions.some((revision) => unreadable.test(revision)))
+    throw new Error("a revision name cannot contain whitespace or NUL");
   const query = Buffer.from(revisions.map((revision) => `${revision}^{commit}\n`).join(""));
   const lines = git(context, ["cat-file", "--batch-check"], query).stdout.split("\n");
   return revisions.map((revision, at) => {
