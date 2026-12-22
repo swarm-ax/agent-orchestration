@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
-import { execFileSync } from "node:child_process";
 
 import { pythonRegex } from "./parity/regex.ts";
 import type { ReviewFile, ReviewLine } from "./review-pack/entry.ts";
+import { hermeticRange } from "./review-pack/hermetic-git.ts";
 
 type File = { path: string; previousPath?: string; similarity?: number; hunks: Hunk[] };
 type Hunk = { header: string; lines: ReviewLine[] };
@@ -149,22 +149,5 @@ export function gitDiff(base: string, head: string): string {
   const sha = pythonRegex("^[0-9a-f]{7,64}$", "i");
   if (!sha.test(base) || !sha.test(head))
     throw new Error("--base and --head require hexadecimal commit SHAs");
-  return execFileSync(
-    "git",
-    [
-      "diff",
-      "--no-ext-diff",
-      "--no-textconv",
-      "--no-color",
-      "--no-relative",
-      "--src-prefix=a/",
-      "--dst-prefix=b/",
-      "--output-indicator-new=+",
-      "--output-indicator-old=-",
-      "--output-indicator-context= ",
-      `${base}...${head}`,
-      "--",
-    ],
-    { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
-  );
+  return hermeticRange(base, head).patch();
 }
