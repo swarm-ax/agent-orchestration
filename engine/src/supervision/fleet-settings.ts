@@ -39,11 +39,15 @@ function enabled(value: YamlValue | undefined, env: Env, notes: string[]): boole
   return false;
 }
 
-/** An absolute or `~/` path, resolved; undefined for anything else. */
+/**
+ * An absolute or `~/` path, resolved; undefined for anything else (`~` alone, `~user/`). A `~/`
+ * path always starts under home, even with extra slashes; `..` resolves like any path, as Python's
+ * expanduser and normpath do, so a dir outside home is better listed as an absolute path.
+ */
 function expand(entry: YamlValue, home: string): string | undefined {
   if (typeof entry !== "string" || !PRINTABLE.test(entry)) return undefined;
   if (entry.startsWith("/")) return resolve(entry);
-  return entry.startsWith("~/") ? resolve(home, entry.slice(2)) : undefined;
+  return entry.startsWith("~/") ? resolve(join(home, entry.slice(2))) : undefined;
 }
 
 function plansDirs(value: YamlValue | undefined, fallback: string, home: string, notes: string[]) {
