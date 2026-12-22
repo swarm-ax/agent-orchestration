@@ -9,9 +9,9 @@ usable() {
 }
 
 pinned() {
-  [ -e "$1" ] || return 0
+  [ -e "$1" ] || [ -h "$1" ] || return 0
   IFS= read -r digest <"$native.verified" && [ -n "$digest" ] || return 1
-  while read -r _ _ sha256; do
+  while IFS=' ' read -r _ _ sha256; do
     [ "$sha256" != "$digest" ] || return 0
   done <"$1"
   return 1

@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 
 import { InstallError, isSha256, isTarget, isVersion } from "./manifest.ts";
 
@@ -10,9 +10,10 @@ function invalid(detail: string): never {
 
 /** The text of an `engine.txt`, or `undefined` when there is none. */
 export function readPins(path: string): string | undefined {
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
   const found = statSync(path, { throwIfNoEntry: false });
-  if (found === undefined) return undefined;
-  if (!found.isFile() || found.size > MAX_BYTES) return invalid("not a small regular file");
+  if (found?.isFile() !== true || found.size > MAX_BYTES)
+    return invalid("not a small regular file");
   return readFileSync(path, "utf8");
 }
 

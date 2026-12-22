@@ -54,9 +54,7 @@ function sandbox(t: TestContext) {
   return { cache, options, run, current, files, downloads: () => downloads };
 }
 
-function redirectedTo(url: string, body: BodyInit = "evil"): Response {
-  return Object.defineProperty(new Response(body), "url", { value: url });
-}
+const redirectTo = (location: string) => new Response(null, { status: 302, headers: { location } });
 
 function rejected(result: Awaited<ReturnType<typeof install>>, reason: string) {
   assert.equal(result.status, "fallback", JSON.stringify(result));
@@ -127,7 +125,8 @@ await test("a rejected binary leaves current alone and writes no marker", async 
             },
             { highWaterMark: 0 },
           );
-          return Promise.resolve(redirectedTo(url, body));
+          const moved = { status: 302, headers: { location: url } };
+          return Promise.resolve(new Response(body, moved));
         },
       },
     ]),
@@ -149,8 +148,7 @@ await test("a rejected binary leaves current alone and writes no marker", async 
     events,
     insecure.map((url) => `cancel ${url}`),
   );
-  const https = { fetch: () => Promise.resolve(redirectedTo("https://cdn.example.test/orch")) };
-  assert.equal((await box.run("evil", "2.0.0", https)).status, "installed");
+  assert.equal((await box.run("evil", "2.0.0")).status, "installed");
 });
 
 await test("the marker is written only after the rename and the directory fsync", async (t) => {
@@ -263,7 +261,7 @@ await test("AO_RELEASE_BASE_URL replaces the host of the download, not its pin",
     env: { AO_BIN_CACHE_DIR: box.cache, AO_RELEASE_BASE_URL },
     fetch: (url) => {
       seen.push(url);
-      return Promise.resolve(redirectedTo(url, body));
+      return Promise.resolve(new Response(body));
     },
   });
   for (const base of [
@@ -284,6 +282,48 @@ await test("AO_RELEASE_BASE_URL replaces the host of the download, not its pin",
     "https://mirror.test/ao/engine-v1.0.0/orch",
     "http://127.0.0.1:9/engine-v1.0.0/orch",
   ]);
+});
+
+await test("each redirect target is checked before it is requested", async (t) => {
+  const box = sandbox(t);
+  const local = "http://127.0.0.1:9";
+  const follow = async (base: string, hops: string[]) => {
+    const seen: string[] = [];
+    const result = await box.run("one", "1.0.0", {
+      env: { AO_BIN_CACHE_DIR: box.cache, AO_RELEASE_BASE_URL: base },
+      fetch: (url) => {
+        const next = hops[seen.push(url) - 1];
+        return Promise.resolve(next === undefined ? new Response("one") : redirectTo(next));
+      },
+    });
+    fs.rmSync(box.cache, { recursive: true });
+    return { result, seen: seen.slice(1) };
+  };
+  for (const [base, hops, requested] of [
+    ["", ["https://cdn.test/a", "b?c=d"], ["https://cdn.test/a", "https://cdn.test/b?c=d"]],
+    [local, ["/next", "http://[::1]:8/x"], [`${local}/next`, "http://[::1]:8/x"]],
+    [local, ["https://cdn.test/a"], ["https://cdn.test/a"]],
+  ] as const) {
+    const { result, seen } = await follow(base, [...hops]);
+    assert.equal(result.status, "installed", JSON.stringify(result));
+    assert.deepEqual(seen, requested);
+  }
+  for (const [base, hops] of [
+    ["", [`${local}/x`]],
+    [local, ["http://169.254.169.254/x?token=y"]],
+    [local, ["file:///etc/passwd"]],
+    [local, ["http://["]],
+    [local, ["https://cdn.test/a", `${local}/x`]],
+  ] as const) {
+    const { result, seen } = await follow(base, [...hops]);
+    const { detail } = rejected(result, "offline");
+    assert.deepEqual(seen, hops.slice(0, -1));
+    assert.ok(detail.includes("redirect to a disallowed URL"), detail);
+    assert.ok(!detail.includes("token="), detail);
+  }
+  const loop = await follow("", Array<string>(20).fill("https://cdn.test/a"));
+  assert.ok(rejected(loop.result, "offline").detail.includes("more than 5 redirects"));
+  assert.equal(loop.seen.length, 5);
 });
 
 await test("an oversized download stops at the pinned size", async (t) => {
@@ -328,8 +368,17 @@ await test("a link inside the cache is never written through", async (t) => {
   fs.mkdirSync(outside);
   fs.mkdirSync(box.cache, { mode: 0o700 });
   fs.symlinkSync(outside, join(box.cache, "1.0.0"));
+  const entry = `linux-x64-gnu-${digest("one").slice(0, 12)}`;
+  fs.mkdirSync(join(outside, entry));
   rejected(await box.run("one"), "error");
+  assert.deepEqual(fs.readdirSync(outside), [entry]);
+  fs.rmdirSync(join(outside, entry));
   fs.rmSync(join(box.cache, "1.0.0"));
+  fs.mkdirSync(join(box.cache, "1.0.0"));
+  fs.symlinkSync(outside, join(box.cache, "1.0.0", entry));
+  rejected(await box.run("one"), "error");
+  assert.ok(fs.lstatSync(join(box.cache, "1.0.0", entry)).isSymbolicLink());
+  fs.rmSync(join(box.cache, "1.0.0"), { recursive: true });
   fs.mkdirSync(join(box.cache, "current"));
   rejected(await box.run("one"), "error");
   assert.deepEqual(fs.readdirSync(outside), []);

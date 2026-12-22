@@ -53,14 +53,17 @@ export async function runInstall(args: string[], options: InstallOptions = {}): 
   const path = values.manifest ?? "";
   if (path === "") return failed(INSTALL_USAGE, 2);
   if (values.offline === true) env = { ...env, AO_OFFLINE: "1" };
+  const pinPath = join(dirname(path), "engine.txt");
+  let reading = path;
   let manifest: unknown;
   let pins: string | undefined;
   try {
     manifest = readManifest(path);
-    pins = readPins(join(dirname(path), "engine.txt"));
+    reading = pinPath;
+    pins = readPins(pinPath);
   } catch (error) {
     const action = "action: pass the manifest of an engine release and its engine.txt";
-    return failed(`orch install: cannot read ${path}: ${messageOf(error)}; ${action}`, 1);
+    return failed(`orch install: cannot read ${reading}: ${messageOf(error)}; ${action}`, 1);
   }
   const result = await install(manifest, { ...options, env, pins });
   print(result);

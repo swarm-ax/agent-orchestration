@@ -51,9 +51,11 @@ async function sandbox(t: TestContext) {
   const { bytes, version, tree } = releaseBinary();
   const target = detectTarget(hostInfo());
   const sha256 = createHash("sha256").update(bytes).digest("hex");
-  const served = { bytes, requests: [] as string[] };
+  const served = { bytes, requests: [] as string[], location: "" };
   const server = createServer((request, response) => {
     served.requests.push(request.url ?? "");
+    if (served.location !== "" && request.url !== served.location)
+      response.writeHead(302, { location: served.location });
     response.end(served.bytes);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -130,6 +132,18 @@ await test("orch install downloads, checks and activates a release that bin/orch
   assert.equal(box.served.requests.length, 1);
 });
 
+await test("a redirect to a disallowed host is never requested", async (t) => {
+  const box = await sandbox(t);
+  const install = ["install", "--manifest", box.manifest, "--cache-dir", box.cache];
+  box.served.location = "http://0.0.0.0:1/orch";
+  const refused = await box.run(install);
+  assert.equal(reply(refused.stdout).reason, "offline", refused.stderr);
+  assert.ok(refused.stderr.includes("redirect to a disallowed URL"), refused.stderr);
+  box.served.location = "/moved";
+  assert.equal(reply((await box.run(install)).stdout).status, "installed");
+  assert.equal(box.served.requests.at(-1), "/moved");
+});
+
 await test("a refused install fails when native is required, and otherwise only for a bad release", async (t) => {
   const box = await sandbox(t);
   const install = ["install", "--manifest", box.manifest, "--cache-dir", box.cache];
@@ -176,6 +190,20 @@ await test("orch install and orch gc explain unusable arguments and files", asyn
     assert.ok(result.stderr.includes(`cannot read ${path}`), result.stderr);
     assert.ok(!result.stderr.includes("secret text"), result.stderr);
   }
+  const pins = join(box.root, "engine.txt");
+  for (const make of [
+    () => mkdirSync(pins),
+    () => symlinkSync("missing", pins),
+    () => writeFileSync(pins, "x".repeat(4097)),
+  ]) {
+    make();
+    const result = await box.run(["install", "--manifest", box.manifest]);
+    rmSync(pins, { recursive: true });
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(`cannot read ${pins}: `), result.stderr);
+    assert.ok(!result.stderr.includes(box.manifest), result.stderr);
+  }
+  assert.deepEqual(box.served.requests, []);
 });
 
 await test("orch gc reports, collects and gives way to a running install", async (t) => {

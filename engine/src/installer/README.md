@@ -46,7 +46,8 @@ and `AO_NATIVE=require`. Both commands print one JSON line on stdout and explain
 
 One `<engine_version> <target> <sha256>` line per target, separated by single spaces and ended by a
 newline. All lines name one version and no target repeats. `orch install` reads the `engine.txt`
-beside the manifest, if there is one, and refuses a release it does not pin (`pin_mismatch`). The
+beside the manifest, if there is one, and refuses a release it does not pin (`pin_mismatch`). A
+dangling link counts as an unreadable file, not as an absent one. The
 launcher reads the one beside `bin/orch`, so keep the manifest there too.
 
 ## Cache
@@ -65,6 +66,9 @@ An install stages the download as `orch.tmp.<uuid>`, checks its size and SHA-256
 the file, syncs the directory, writes the marker and moves `current`. A failure returns
 `{ status: "fallback", engine, reason, detail, action }` and never activates the rejected binary.
 An install that finds the lock held falls back at once with `lock_busy`.
+
+A download follows at most 5 redirects and checks each target before it sends a request: `https`, or
+`http` on a loopback host when the URL that redirects is itself `http`.
 
 `native.health.json` holds `schema`, `status`, `engine`, `reason`, `version`, `target`, `sha256` and
 `updated_at`, and never the error text. It is written under the install lock. An install that never

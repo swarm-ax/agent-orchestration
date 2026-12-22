@@ -4,8 +4,8 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
+  lstatSync,
   mkdtempSync,
-  existsSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -171,7 +171,10 @@ const versionPattern = new RegExp(
 const gitTreePattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 
 function commitTree(root: string): string {
-  const git = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" });
+  // A broken .git must fail here instead of selecting a repository around this checkout.
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: dirname(root) };
+  const args = ["rev-parse", "HEAD^{tree}"];
+  const git = spawnSync("git", args, { cwd: root, encoding: "utf8", env });
   if (git.status === 0) return git.stdout.trim();
   throw new Error(
     `Cannot read the source tree of ${root}: ${git.error?.message ?? git.stderr.trim()}; action: correct the git checkout or set AO_BUILD_SOURCE_TREE`,
@@ -193,8 +196,9 @@ function stampDefines(fallbackTree: string): string[] {
   if (rawTree !== undefined) {
     sourceTree = rawTree;
   } else {
-    const root = fileURLToPath(new URL("../..", import.meta.url));
-    sourceTree = existsSync(join(root, ".git")) ? commitTree(root) : fallbackTree;
+    const root = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
+    const found = lstatSync(join(root, ".git"), { throwIfNoEntry: false });
+    sourceTree = found === undefined ? fallbackTree : commitTree(root);
   }
   if (!gitTreePattern.test(sourceTree)) {
     throw new Error(`Invalid AO_BUILD_SOURCE_TREE: ${JSON.stringify(sourceTree)}`);

@@ -177,6 +177,16 @@ await test("engine.txt beside the launcher must pin the digest in the marker", (
   rmSync(pins);
   mkdirSync(pins);
   outcomes(0);
+  rmSync(pins, { recursive: true });
+  symlinkSync("missing", pins);
+  writeFileSync(marker, `${digest}\n`);
+  outcomes(0);
+  rmSync(pins);
+  writeFileSync(pins, line);
+  const source = `IFS=:\n${readFileSync(launcher, "utf8")}`;
+  const env = { PATH: "/usr/bin:/bin", AO_BIN_CACHE_DIR: box.cache, AO_NATIVE: "require" };
+  const run = spawnSync("sh", ["-c", source, box.orch], { encoding: "utf8", env });
+  assert.equal(run.status, 7, run.stderr);
 });
 
 await test("AO_NATIVE=require refuses every fallback except install and gc", (t) => {

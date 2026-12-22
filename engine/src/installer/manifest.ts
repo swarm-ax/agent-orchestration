@@ -85,13 +85,22 @@ export function parseManifest(value: unknown): Manifest {
   return { version, sourceTree, provenance, assets };
 }
 
+/** `https`, or `http` on a loopback host where the caller allows it. */
+export const isAllowedUrl = (url: URL, loopback: boolean): boolean =>
+  url.protocol === "https:" ||
+  (loopback &&
+    url.protocol === "http:" &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname));
+
 /** The pinned URL, or the same file on the `AO_RELEASE_BASE_URL` mirror: `<base>/<tag>/<name>`. */
 export function assetUrl(asset: Asset, version: string, base: string | undefined): string {
   if (base === undefined || base === "") return asset.url;
   const mirror = URL.parse(base);
-  const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(mirror?.hostname ?? "");
-  const secure = mirror?.protocol === "https:" || (mirror?.protocol === "http:" && loopback);
-  if (mirror === null || !secure || mirror.href !== mirror.origin + mirror.pathname)
+  if (
+    mirror === null ||
+    !isAllowedUrl(mirror, true) ||
+    mirror.href !== mirror.origin + mirror.pathname
+  )
     throw new InstallError(
       "error",
       "AO_RELEASE_BASE_URL is not an https URL without credentials, query or fragment",

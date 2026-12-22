@@ -19,11 +19,12 @@ import * as spec from "./manifest.ts";
 import { checkPin } from "./pin.ts";
 
 const { InstallError } = spec;
+const MAX_REDIRECTS = 5;
 export type InstallOptions = {
   env?: NodeJS.ProcessEnv;
   host?: spec.Host;
   now?: number;
-  fetch?: (url: string, init: { signal: AbortSignal }) => Promise<Response>;
+  fetch?: (url: string, init: { signal: AbortSignal; redirect: "manual" }) => Promise<Response>;
   selfCheck?: (binary: string) => unknown;
   /** The text of the `engine.txt` that must pin the same release as the manifest. */
   pins?: string | undefined;
@@ -40,11 +41,30 @@ type Installed = {
 type Recorded = { health_error?: string };
 type Job = Release & { manifest: spec.Manifest; asset: spec.Asset; options: InstallOptions };
 
-function ownDir(path: string): void {
-  if (fs.lstatSync(path, { throwIfNoEntry: false }) === undefined) fs.mkdirSync(path, 0o700);
+function ownDir(path: string, created: string[]): void {
+  if (fs.lstatSync(path, { throwIfNoEntry: false }) === undefined) {
+    fs.mkdirSync(path, 0o700);
+    created.unshift(path);
+  }
   const found = fs.lstatSync(path);
   if (!found.isDirectory() || found.uid !== process.getuid?.())
     throw new Error(`${path} is not a directory this user owns`);
+}
+
+/** Follows redirects itself, so that a disallowed target never gets a request. */
+async function request(start: string, get: NonNullable<InstallOptions["fetch"]>) {
+  const signal = AbortSignal.timeout(300_000);
+  let url = start;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const response = await get(url, { signal, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+    await response.body?.cancel();
+    const next = URL.parse(response.headers.get("location") ?? "", url);
+    if (next === null || !spec.isAllowedUrl(next, url.startsWith("http:")))
+      throw new Error(`redirect to a disallowed URL (${next?.protocol}//${next?.host})`);
+    url = next.href;
+  }
+  throw new Error(`more than ${MAX_REDIRECTS} redirects`);
 }
 
 async function download({ asset, version, options }: Job): Promise<Uint8Array> {
@@ -54,13 +74,8 @@ async function download({ asset, version, options }: Job): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let size = 0;
   try {
-    const signal = AbortSignal.timeout(300_000);
-    const response = await (options.fetch ?? fetch)(url, { signal });
+    const response = await request(url, options.fetch ?? fetch);
     if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`);
-    const final = URL.parse(response.url === "" ? url : response.url);
-    const secure = final?.protocol === "https:" || final?.origin === URL.parse(url)?.origin;
-    if (!secure) await response.body.cancel();
-    if (!secure) throw new Error("the redirect left HTTPS");
     for await (const chunk of response.body) {
       size += chunk.length;
       if (size > asset.bytes) break;
@@ -148,9 +163,9 @@ function block(cache: string): void {
   fs.renameSync(join(cache, "current"), join(cache, "current.blocked"));
 }
 
-function dropEmpty(...dirs: string[]): void {
+function dropEmpty(dirs: string[]): void {
   try {
-    for (const dir of dirs) fs.rmdirSync(dir);
+    for (const dir of dirs) if (fs.lstatSync(dir).isDirectory()) fs.rmdirSync(dir);
   } catch {
     // A directory that still holds a release stays.
   }
@@ -164,16 +179,17 @@ async function installLocked(cache: string, job: Job): Promise<Installed> {
   const versionDir = join(cache, job.version);
   const dir = join(cache, link);
   const path = join(dir, "orch");
+  const created: string[] = [];
   let cached = false;
   try {
-    ownDir(versionDir);
-    ownDir(dir);
+    ownDir(versionDir, created);
+    ownDir(dir, created);
     cached = isVerified(path, job.sha256);
     await (cached ? verifyBinary(path, job) : place(dir, path, job));
   } catch (error) {
     if (cached && active === link && error instanceof InstallError && error.reason === "blocked")
       block(cache);
-    dropEmpty(dir, versionDir);
+    dropEmpty(created);
     throw error;
   }
   const now = job.options.now ?? Date.now();
