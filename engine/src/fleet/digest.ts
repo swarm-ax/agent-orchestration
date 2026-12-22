@@ -187,7 +187,7 @@ export class OwnerDigest {
         return true;
       })
       .toSorted((a, b) => a.atMs - b.atMs || compare(a.id, b.id))
-      .map((p) => ({ ...p, ...informational }));
+      .map((p) => ({ id: p.id, policy: p.policy, atMs: p.atMs, ...informational }));
     for (const id of policyIds) this.#remember(this.#seenPolicy, id);
     return { day, cap: this.#cap, items, policyReuses, suppressed, pushNotices: notices };
   }

@@ -57,9 +57,8 @@ and all 20 Slice C commands: `slice-c-native.ts` re-exports `dispatchSliceC` and
 `slice-c.ts` (sharing `slice-c-base.ts`). Every lock Slice C shares with Python
 is a SQLite file (`#618`), and the ledger writers and `usage` take `<ledger>.write.lock.sqlite`.
 Under scriptc 0.5.2, `coverage src/native.ts --node-islands off --fail-on divergences` reports
-`11,012/11,012` statements static (100%), `0` errors, and `0` Slice A/C divergence warnings; one
-unrelated `SC6014` warning remains at `fleet/digest.ts:190`, plus performance warnings (`SC6101`
-and `SC6104`).
+`11,012/11,012` statements static (100%), `0` errors, and `0` divergence warnings (only
+performance warnings `SC6101` and `SC6104` remain).
 
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.
