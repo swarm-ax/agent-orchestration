@@ -4,6 +4,7 @@ import type { Readable, Writable } from "node:stream";
 import { record } from "../contracts.ts";
 import { guideScheme, guideTopics, readGuide } from "./guides.ts";
 import { ToolInputError } from "./ops.ts";
+import { fleetResource, readCall, resourceTemplates } from "./resources.ts";
 import { callTool, disabled, listTools, type Send } from "./tools.ts";
 
 const legacyVersions = ["2025-11-25", "2025-06-18"];
@@ -43,7 +44,7 @@ const frame = (id: Id, body: object): string => JSON.stringify({ jsonrpc: "2.0",
 const failure = (id: Id, error: RpcError): string =>
   frame(id, { error: { code: error.code, message: error.message, data: error.data } });
 
-function readResource(uri: unknown): object {
+function readGuideResource(uri: unknown): object {
   const topic =
     typeof uri === "string" && uri.startsWith(guideScheme) ? uri.slice(guideScheme.length) : "";
   try {
@@ -52,6 +53,16 @@ function readResource(uri: unknown): object {
     if (error instanceof ToolInputError) throw new RpcError(-32002, error.message, { uri });
     throw error;
   }
+}
+
+// A listen URI reads as the structuredContent of its orch_query op, through the same kill
+// switch, dispatcher and byte budget as a tools/call; any other URI is a guide.
+async function readResource(uri: unknown, options: ServerOptions): Promise<object> {
+  const call = typeof uri === "string" ? readCall(uri) : undefined;
+  if (call === undefined) return readGuideResource(uri);
+  if ("refusal" in call) throw new RpcError(-32002, call.refusal, { uri });
+  const result = options.enabled ? await callTool("orch_query", call.args, options) : disabled();
+  return { uri, mimeType: "application/json", text: JSON.stringify(result.structuredContent) };
 }
 
 export function envelopeVersion(params: unknown): string | undefined {
@@ -89,20 +100,24 @@ export function createHandler(
         return callTool(params.name, params.arguments ?? {}, options);
       case "resources/list":
         return {
-          resources: guideTopics().map((topic) => ({
-            uri: guideScheme + topic,
-            name: topic,
-            mimeType: "text/markdown",
-          })),
+          resources: [
+            ...guideTopics().map((topic) => ({
+              uri: guideScheme + topic,
+              name: topic,
+              mimeType: "text/markdown",
+            })),
+            fleetResource,
+          ],
         };
       case "resources/templates/list":
         return {
           resourceTemplates: [
             { uriTemplate: guideScheme + "{topic}", name: "guide", mimeType: "text/markdown" },
+            ...resourceTemplates,
           ],
         };
       case "resources/read":
-        return { contents: [readResource(record(params) ? params.uri : undefined)] };
+        return { contents: [await readResource(record(params) ? params.uri : undefined, options)] };
       default:
         throw new RpcError(-32601, "Method not found");
     }

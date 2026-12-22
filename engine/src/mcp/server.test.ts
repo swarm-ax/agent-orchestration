@@ -3,6 +3,7 @@ import { Buffer } from "node:buffer";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import test from "node:test";
 
 import { record } from "../contracts.ts";
@@ -280,9 +281,13 @@ await test("guides are served as resources and through orch_query op=guide", asy
   const { result, error, tool } = harness({ byteBudget: 1_048_576 });
   const listed = (await result("resources/list")).resources as Json[];
   assert.ok(listed.some((resource) => resource.uri === "orch://guides/escalation"));
-  assert.deepEqual((await result("resources/templates/list")).resourceTemplates, [
-    { uriTemplate: "orch://guides/{topic}", name: "guide", mimeType: "text/markdown" },
-  ]);
+  const guides = listed.filter((resource) => resource.mimeType === "text/markdown");
+  const templates = (await result("resources/templates/list")).resourceTemplates as Json[];
+  assert.deepEqual(templates[0], {
+    uriTemplate: "orch://guides/{topic}",
+    name: "guide",
+    mimeType: "text/markdown",
+  });
   const read = json(
     (
       (await result("resources/read", { uri: "orch://guides/escalation" })).contents as unknown[]
@@ -292,7 +297,7 @@ await test("guides are served as resources and through orch_query op=guide", asy
   assert.equal(viaTool.structured.stdout, read.text);
   assert.deepEqual(await error(rpc(2, "resources/read", { uri: "orch://guides/nope" })), {
     code: -32002,
-    message: "action: pass topic as one of " + listed.map((resource) => resource.name).join(", "),
+    message: "action: pass topic as one of " + guides.map((resource) => resource.name).join(", "),
     data: { uri: "orch://guides/nope" },
   });
   const modern = {
@@ -332,4 +337,85 @@ await test("AO_MCP=0 serves no tools and every call says how to use the CLI", as
   assert.equal(refused.reply.isError, true);
   assert.ok(refused.text.startsWith("action: AO_MCP=0 disables this server"));
   assert.equal(requests.length, 0);
+});
+
+const listenMeta = { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } };
+
+await test("listen URIs read as the structuredContent of their orch_query op", async () => {
+  const { result, tool, requests, replies } = harness();
+  const listed = (await result("resources/list")).resources as Json[];
+  assert.ok(listed.some((resource) => resource.uri === "orch://fleet/exceptions"));
+  const templates = (await result("resources/templates/list")).resourceTemplates as Json[];
+  assert.deepEqual(
+    templates.map((template) => template.uriTemplate),
+    [
+      "orch://guides/{topic}",
+      "orch://plans/{repo}/{slug}",
+      "orch://gates/{repo}/{ref}",
+      "orch://leases/{repo}",
+    ],
+  );
+  const cases: [string, Json][] = [
+    ["orch://fleet/exceptions", { op: "board", exceptions: true }],
+    [
+      "orch://gates/agent-orchestration/%23624",
+      { op: "history", ref: "#624", extra: ["--gates", "--repo=agent-orchestration"] },
+    ],
+  ];
+  for (const [uri, args] of cases) {
+    replies.push(ok(0, '{"ok":true}'), ok(0, '{"ok":true}'));
+    const read = await result("resources/read", { uri, ...listenMeta });
+    const content = json((read.contents as unknown[])[0]);
+    assert.equal(content.uri, uri);
+    assert.equal(content.mimeType, "application/json");
+    const viaTool = await tool("orch_query", args);
+    assert.deepEqual(JSON.parse(String(content.text)), viaTool.structured);
+    assert.deepEqual(requests.at(-2), requests.at(-1));
+  }
+});
+
+await test("a plan URI reads plan-check of <slug>.md next to assets.yaml", async () => {
+  const { result, requests, replies } = harness();
+  replies.push(ok(0, "plan: 1 lines"));
+  const assets = process.env.AGENT_ORCHESTRATION_ASSETS;
+  process.env.AGENT_ORCHESTRATION_ASSETS = "/state/agent-orchestration/assets.yaml";
+  try {
+    await result("resources/read", { uri: "orch://plans/o%2Fr/queue", ...listenMeta });
+  } finally {
+    if (assets === undefined) delete process.env.AGENT_ORCHESTRATION_ASSETS;
+    else process.env.AGENT_ORCHESTRATION_ASSETS = assets;
+  }
+  assert.deepEqual(json(requests[0]).params, {
+    command: "plan-check",
+    argv: ["/state/agent-orchestration/plans/queue.md"],
+  });
+});
+
+await test("unreadable listen URIs answer an error naming why, and AO_MCP=0 holds", async () => {
+  const { error, requests } = harness();
+  const refused: [string, string][] = [
+    ["orch://leases/o%2Fr", "orch://leases/{repo} has no read-only operation"],
+    ["orch://plans/o%2Fr/a%2Fb", "action: pass {repo} as NAME or OWNER/REPO"],
+    ["orch://plans/o%2Fr/..", "action: pass {repo} as NAME or OWNER/REPO"],
+    ["orch://gates/o%2F..%2Fr/ref", "action: pass {repo} as NAME or OWNER/REPO"],
+    ["orch://gates/%2F/ref", "action: pass {repo} as NAME or OWNER/REPO"],
+  ];
+  for (const [uri, start] of refused) {
+    const fault = await error(rpc(2, "resources/read", { uri, ...listenMeta }));
+    assert.equal(fault.code, -32602, uri);
+    assert.ok(String(fault.message).startsWith(start), String(fault.message));
+    assert.deepEqual(fault.data, { uri });
+  }
+  for (const uri of ["orch://plans/o/a%00", "orch://plans/o/", "orch://plans/o/a/b"])
+    assert.equal((await error(rpc(3, "resources/read", { uri, ...listenMeta }))).code, -32602);
+  assert.equal(requests.length, 0);
+  const off = harness({ enabled: false });
+  const read = await off.result("resources/read", {
+    uri: "orch://fleet/exceptions",
+    ...listenMeta,
+  });
+  const content = json((read.contents as unknown[])[0]);
+  assert.equal(json(JSON.parse(String(content.text))).status, 1);
+  assert.ok(String(content.text).includes("AO_MCP=0 disables this server"));
+  assert.equal(off.requests.length, 0);
 });

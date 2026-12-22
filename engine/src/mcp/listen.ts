@@ -3,6 +3,7 @@ import type { ServerResponse } from "node:http";
 import { record } from "../contracts.ts";
 import type { EventBus } from "../daemon-events.ts";
 import { setting } from "./entry.ts";
+import { listenUris, parseListenUri } from "./resources.ts";
 import { envelopeVersion, modernVersions } from "./server.ts";
 
 const maxUris = 64;
@@ -12,15 +13,6 @@ const drainMs = 5000;
 const maxIdLength = 128;
 const subscriptionKey = "io.modelcontextprotocol/subscriptionId";
 const seqKey = "orch/seq";
-const scheme = "orch://";
-// Variables after the kind segment; each is one RFC 6570 simple-expanded (percent-encoded) segment.
-const templates = new Map([
-  ["plans", 2],
-  ["leases", 1],
-  ["gates", 2],
-]);
-const supported =
-  "orch://plans/{repo}/{slug}, orch://fleet/exceptions, orch://leases/{repo} or orch://gates/{repo}/{ref}";
 
 interface Reply {
   status: number;
@@ -33,42 +25,12 @@ function refuse(status: number, id: Id | null, code: number, message: string, da
   return { status, body: JSON.stringify({ jsonrpc: "2.0", id, error }) + "\n" };
 }
 
-const hex = (code: number | undefined) =>
-  code !== undefined &&
-  ((code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102));
-
-// True when `part` holds only RFC 3986 unreserved characters and %XX escapes.
-function encodedSegment(part: string): boolean {
-  for (let i = 0; i < part.length; i++) {
-    const code = part.charCodeAt(i);
-    if (code === 37) {
-      if (!hex(part.charCodeAt(i + 1)) || !hex(part.charCodeAt(i + 2))) return false;
-      i += 2;
-    } else if (
-      !(code >= 48 && code <= 57) &&
-      !(code >= 65 && code <= 90) &&
-      !(code >= 97 && code <= 122) &&
-      !"-._~".includes(part[i] ?? "")
-    )
-      return false;
-  }
-  return part !== "";
-}
-
 // The repo whose events invalidate the URI, null for the fleet view (every event), or
 // undefined for an unsupported URI.
 function scope(uri: string): string | null | undefined {
-  if (uri === scheme + "fleet/exceptions") return null;
-  if (!uri.startsWith(scheme)) return undefined;
-  const [kind = "", ...rest] = uri.slice(scheme.length).split("/");
-  if (templates.get(kind) !== rest.length || !rest.every(encodedSegment)) return undefined;
-  let parts: string[];
-  try {
-    parts = rest.map((part) => decodeURIComponent(part));
-  } catch {
-    return undefined;
-  }
-  return parts.every((part) => part !== "") ? parts[0] : undefined;
+  const parsed = parseListenUri(uri);
+  if (parsed === undefined) return undefined;
+  return parsed.kind === "fleet" ? null : parsed.parts[0];
 }
 
 function targets(params: unknown): Map<string, string | null> | string {
@@ -84,7 +46,7 @@ function targets(params: unknown): Map<string, string | null> | string {
   for (const uri of uris) {
     const repo = scope(uri);
     if (repo === undefined)
-      return `Unsupported URI ${JSON.stringify(uri)}; action: listen to ${supported}`;
+      return `Unsupported URI ${JSON.stringify(uri)}; action: listen to ${listenUris}`;
     found.set(uri, repo);
   }
   return found;
