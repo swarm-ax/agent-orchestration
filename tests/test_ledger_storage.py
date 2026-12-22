@@ -83,7 +83,7 @@ class TestStorage(unittest.TestCase):
             metrics = LockMetrics()
             with metrics.measure():
                 orch._append_ledger(self.path, row("third"))
-            self.assertEqual({name for name, _, _ in metrics.samples}, {"ledger.jsonl.lock", "ledger.jsonl.usage.jsonl.lock"})
+            self.assertEqual({name for name, _, _ in metrics.samples}, {"ledger.jsonl.write.lock.sqlite", "ledger.jsonl.usage.jsonl.write.lock.sqlite"})
             self.assertEqual(order.read_bytes(), original + b"S")
         self.assertEqual([r.get("ref", r.get("run_key")) for _, r in orch._ledger.backend(self.path).iter_entries()],
                          ["first", "second", "third"])
@@ -208,7 +208,7 @@ class TestStorage(unittest.TestCase):
         with ledger.ledger_settings(layout="split"):
             orch._append_ledger(self.path, row("seed"))
             metrics = LockMetrics()
-            lock = ledger._file_lock
+            lock = ledger._sqlite_lock
             interrupted = False
 
             @contextmanager
@@ -220,11 +220,11 @@ class TestStorage(unittest.TestCase):
                 with lock(path):
                     yield
 
-            with patch.object(ledger, "_file_lock", race), metrics.measure():
+            with patch.object(ledger, "_sqlite_lock", race), metrics.measure():
                 result = orch._append_usage(self.path, iter([(usage("late"), True)]), 1, NOW)
             self.assertEqual(result, (0, 1, 0, 0, 0, False))
             self.assertEqual(metrics.scanned, {})
-            self.assertEqual({name for name, _, _ in metrics.samples}, {"ledger.jsonl.usage.jsonl.lock"})
+            self.assertEqual({name for name, _, _ in metrics.samples}, {"ledger.jsonl.usage.jsonl.write.lock.sqlite"})
             self.assertEqual(len(list(orch._ledger.backend(self.path).iter_entries())), 2)
 
     def test_decision_writes_do_not_repeat_unkeyed_usage_preparation(self):
@@ -260,7 +260,7 @@ class TestStorage(unittest.TestCase):
         pending = {"t": dict(event="friction", failure_class="unapproved-fast-tier", thread_key="t")}
         batch = [(usage(k), False) for k in ("a", "b", "c")]
         ledger.backend(self.path)._host_id()
-        lock = ledger._file_lock
+        lock = ledger._sqlite_lock
         for writer, append in (
             ("dedup", lambda: orch._append_ledger(self.path, row("specific"), ("event", "ref"))),
             ("latest", lambda: orch._append_ledger(self.path, row("latest"), ("event", "ref"), latest_field="role")),
@@ -274,12 +274,12 @@ class TestStorage(unittest.TestCase):
             def race(path, attempts=attempts):
                 attempts.append(path)
                 if len(attempts) == 1:
-                    with patch.object(ledger, "_file_lock", lock):
+                    with patch.object(ledger, "_sqlite_lock", lock):
                         orch._append_ledger(self.path, row("unrelated"))
                 with lock(path):
                     yield
 
-            with self.subTest(writer=writer), patch.object(ledger, "_file_lock", race):
+            with self.subTest(writer=writer), patch.object(ledger, "_sqlite_lock", race):
                 append()
                 self.assertEqual(len(attempts), 1)
 

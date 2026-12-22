@@ -152,23 +152,31 @@ def _open_lock_db(connect, path):
 
 
 @contextmanager
-def _sqlite_lock(path):
-    """Exclusive lock shared with the engine (`holdLockDb`); the file is permanent, never unlink it."""
+def _sqlite_lock(path, *, blocking=True):
+    """Exclusive lock shared with the engine (`holdLockDb`); the file is permanent, never unlink it.
+
+    With `blocking=False` it yields True, or False at once while another connection holds the lock.
+    """
     import random, sqlite3, time
     end = time.monotonic() + _LOCK_DB_TIMEOUT_SECONDS
-    while True:
+    db = None
+    while db is None:
         try:
             db = _open_lock_db(sqlite3.connect, path)
-            break
         except sqlite3.Error as exc:
-            if "locked" not in str(exc) or time.monotonic() >= end:
+            if "locked" not in str(exc) or (blocking and time.monotonic() >= end):
                 raise OSError(errno.EIO, "lock database is unusable or busy", path) from exc
-        time.sleep(random.uniform(0.001, 0.01))
+            if not blocking:
+                break
+            time.sleep(random.uniform(0.001, 0.01))
+    if db is None:
+        yield False
+        return
     key, lent = os.path.abspath(path), []
     with closing(db):
         try:
             _held_locks[key] = db, os.lstat(path), lent
-            yield
+            yield None if blocking else True
         finally:
             _held_locks.pop(key, None)
             for fd in lent:
@@ -188,16 +196,18 @@ def _shared_lock_fd(path):
     if held is None:
         return None
     db, locked, lent = held
+    if not os.path.samestat(os.lstat(path), locked):
+        raise OSError(errno.ESTALE, "lock database was replaced", path)
     if not lent:
         try:
             db.execute("PRAGMA user_version=1")  # an unchanged value still starts the journal
         except sqlite3.Error as exc:
             raise OSError(errno.EIO, "lock database is unusable", path) from exc
-        lent.append(os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
-        if not stat.S_ISREG(os.fstat(lent[0]).st_mode):
+        fd = os.open(path + "-journal", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
             raise PermissionError(errno.EPERM, "unsafe lock journal", path + "-journal")
-    if not os.path.samestat(os.lstat(path), locked):
-        raise OSError(errno.ESTALE, "lock database was replaced", path)
+        lent.append(fd)
     return lent[0]
 
 
@@ -478,7 +488,7 @@ def _publish_rollup(path, folder, sources):
     index["data"] = _retention_stamp(tmp)[:3]
     _stage_index(path, index)
     _sync_directory(folder)
-    with _file_lock(path + ".lock"):
+    with _sqlite_lock(path + ".write.lock.sqlite"):
         if any(_retention_stamp(path + suffix) != stamp for suffix, stamp in sources.items()):
             raise OSError("ledger changed during rollup")
         if os.path.lexists(path + ".rollup-" + through):
@@ -557,7 +567,7 @@ def _rotate_ledger(path, limit):
     path = os.path.realpath(path)
     if not os.path.isfile(path):
         return False
-    with _file_lock(path + ".lock"):
+    with _sqlite_lock(path + ".write.lock.sqlite"):
         return _rotate_locked(path, limit)
 
 

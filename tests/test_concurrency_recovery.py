@@ -241,8 +241,8 @@ class TestConcurrencyRecovery(unittest.TestCase):
                 self.assertFalse(list(self.fixture.plans.glob(".orch-*")))
 
     def test_competing_writers_wait_at_each_storage_boundary(self):
-        files = {"ledger": ("ledger.jsonl.lock", self.fixture.root),
-                 "usage": ("ledger.jsonl.usage.jsonl.lock", self.fixture.root),
+        files = {"ledger": ("ledger.jsonl.write.lock.sqlite", self.fixture.root),
+                 "usage": ("ledger.jsonl.usage.jsonl.write.lock.sqlite", self.fixture.root),
                  "plan": ("fixture-0.md.items.lock.sqlite", self.fixture.plans),
                  "assets": ("assets.yaml.lock", self.fixture.root)}
         for resource, (name, directory) in files.items():

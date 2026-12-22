@@ -436,7 +436,7 @@ class TestEscalationCli(_OrchCliFixture):
 
     def test_unwritable_ledger_names_the_obstruction_before_switching(self):
         self.ledger = self.root / ("long-ledger-name-" * 6 + ".jsonl")
-        for path in (self.ledger.with_suffix(".jsonl.lock"), self.ledger):
+        for path in (self.ledger.with_suffix(".jsonl.write.lock.sqlite"), self.ledger):
             with self.subTest(path=path):
                 path.mkdir()
                 out = self.esc("codex:gpt-6-2-sol@medium", "codex:gpt-6-2-sol", want=1)

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs, {
   closeSync,
   constants,
@@ -26,7 +26,7 @@ import { runLedgerMutation } from "./entry.ts";
 
 // The hardening of #1501/#1522 for the routes `log --event friction` and `log --event complete
 // --ref`: the open never follows a link, a failure after the first byte is loud and final, `TZ`
-// and `PATH` are checked before any file exists, and Python writers share the lock.
+// is checked before any file exists, and Python writers share the lock.
 const NOW = ["--now", "2026-01-01T00:00:00+00:00"];
 const SEED =
   JSON.stringify({
@@ -81,7 +81,11 @@ type Call = (...args: unknown[]) => unknown;
 
 function sandbox(route: Route): Sandbox {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "ledger-ref-"));
-  const box = { dir, ledger: join(dir, "ledger.jsonl"), lock: join(dir, "ledger.jsonl.lock") };
+  const box = {
+    dir,
+    ledger: join(dir, "ledger.jsonl"),
+    lock: join(dir, "ledger.jsonl.write.lock.sqlite"),
+  };
   if (route.seed !== "") writeFileSync(box.ledger, route.seed);
   return box;
 }
@@ -253,15 +257,12 @@ for (const route of ROUTES) {
     }
   });
 
-  await test(`${route.name}: without flock and python3 on PATH nothing is created`, () => {
+  await test(`${route.name}: the lock needs no program from PATH`, () => {
     for (const path of ["/nonexistent", "", "relative/bin"]) {
       const box = sandbox(route);
-      const before = readdirSync(box.dir);
       try {
-        const result = run(box, route, { PATH: path });
-        assert.equal(result.status, "defer", path);
-        assert.match(reasonOf(result), pythonRegex(String.raw`flock or python3`));
-        assert.deepEqual(readdirSync(box.dir), before, "no lock file left behind");
+        assert.equal(run(box, route, { PATH: path }).status, "handled", path);
+        assert.equal(rows(box).length, route.seed === "" ? 1 : 2);
       } finally {
         rmSync(box.dir, { recursive: true, force: true });
       }
@@ -456,21 +457,6 @@ await test("Python and TypeScript friction and complete --ref writers share one 
     for (const row of all) assert.equal(row.host_id, "mixed-host");
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-await test("python3 alone on PATH takes the lock for a friction row", () => {
-  const route = ROUTES[0] as Route;
-  const box = sandbox(route);
-  try {
-    const bin = join(box.dir, "bin");
-    mkdirSync(bin);
-    const found = spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim();
-    symlinkSync(found, join(bin, "python3"));
-    assert.equal(run(box, route, { PATH: bin }).status, "handled");
-    assert.equal(rows(box).length, 1);
-  } finally {
-    rmSync(box.dir, { recursive: true, force: true });
   }
 });
 

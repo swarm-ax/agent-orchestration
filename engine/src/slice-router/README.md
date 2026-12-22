@@ -57,15 +57,13 @@ and the Slice C commands in `slice-c-native.ts` (`item`, `decide`, `plan-check`,
 `snapshot`, `check`; `slice-c-base.ts` holds the dispatch they share with
 the full table in `slice-c.ts`). In the native binary, `item` and `decide` still carry the
 refusal-only `commands-plans` handlers, so mutations run through Node or the Python bridge.
-`plan-catalog/lock.ts` no longer blocks them: it takes a SQLite lock (`#618`). The other Slice C commands (`plan`, `pause`, `resume`, `tick`, `retro-check`, `backlog`, the ledger
-writers, `usage`, `operator-turn`) run the Python bridge in the native binary, because scriptc 0.5.2
-reports errors and divergences on `slice-c.ts` (blocking `scriptc coverage --fail-on divergences`):
-
-- `spawnSync` with a file descriptor in `stdio` for the flock helper (SC2020):
-  `commands/ledger/store.ts:125` and `commands/ops/turn-python.ts:31`, which only
-  `commands/ops/usage-store.ts` still uses. Both take `<ledger>.lock`.
-- Key-order divergence warnings (SC6014) in the dispatcher wiring at `slice-router/slice-a.ts:72`
-  and `slice-router/slice-c.ts:92`.
+The other Slice C commands (`plan`, `pause`, `resume`, `tick`, `retro-check`, `backlog`, the ledger
+writers, `usage`, `operator-turn`) also run the Python bridge in the native binary. No compile error
+blocks them any more: every lock they share with Python is a SQLite file (`#618`), and the ledger
+writers and `usage` take `<ledger>.write.lock.sqlite`. scriptc 0.5.2 reports no errors on
+`slice-c.ts`, but `scriptc coverage --fail-on divergences` still fails on two key-order warnings
+(SC6014) in the dispatcher wiring, at `slice-router/slice-a.ts:72` and `slice-router/slice-c.ts:92`.
+`slice-c-native.ts` does not carry these commands yet.
 
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.

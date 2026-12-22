@@ -169,13 +169,14 @@ class LockMetrics:
                 yield line
 
         def measured_fsync(fd):
-            if any(Path(path).name == "ledger.jsonl.lock" for _, path in self.acquired):
+            if any(Path(path).name == "ledger.jsonl.write.lock.sqlite" for _, path in self.acquired):
                 self.syncs += 1
             fsync(fd)
 
         file_lock, sqlite_lock = measured(ledger._file_lock), measured(ledger._sqlite_lock)
         with (patch.object(ledger, "_file_lock", file_lock),
               patch.object(orch, "_file_lock", file_lock),
+              patch.object(ledger, "_sqlite_lock", sqlite_lock),
               patch.object(orch, "_sqlite_lock", sqlite_lock),
               patch.object(ledger, "_ledger_lines", measured_lines),
               patch.object(os, "fsync", measured_fsync)):

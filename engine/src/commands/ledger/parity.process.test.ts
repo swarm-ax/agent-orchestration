@@ -108,7 +108,8 @@ const cases: Case[] = [
     home: { "ledger.jsonl": "not json\n" + ledgerRow + "\n\u0000\n[1]\n" },
   }),
   c("an empty ledger file", [sel()], { home: { "ledger.jsonl": "" } }),
-  c("a lock file that already exists", [sel()], { home: { "ledger.jsonl.lock": "" } }),
+  c("a lock file that already exists", [sel()], { home: { "ledger.jsonl.write.lock.sqlite": "" } }),
+  c("a lock file of an earlier release", [sel()], { home: { "ledger.jsonl.lock": "" } }),
   c("rotated archives next to the ledger", [sel()], {
     home: { "ledger.jsonl.archive-0000000000000001": ledgerRow + "\n" },
   }),
@@ -243,10 +244,10 @@ const cases: Case[] = [
     setup: (box) => chmodSync(box.home, 0o555),
   }),
   d("a lock file that is a link", [sel()], {
-    setup: (box) => link(box, "ledger.jsonl.lock", "gone"),
+    setup: (box) => link(box, "ledger.jsonl.write.lock.sqlite", "gone"),
   }),
   d("a lock file that is a FIFO", [sel()], {
-    setup: (box) => fifo(join(box.home, "ledger.jsonl.lock")),
+    setup: (box) => fifo(join(box.home, "ledger.jsonl.write.lock.sqlite")),
   }),
   d("an order file", [sel()], { home: { "ledger.jsonl.order": "M" } }),
   d("a usage stream", [sel()], { home: { "ledger.jsonl.usage.jsonl": "" } }),

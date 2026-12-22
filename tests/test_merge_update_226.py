@@ -32,7 +32,7 @@ def _receipt_template(fixture_type, _path_env, _orch_bin):
         archive = BytesIO()
         with ZipFile(archive, "w") as template:
             for path in sorted(fixture.root.rglob("*")):
-                if path.suffix != ".lock" and not path.name.endswith("-cache.json"):
+                if not path.name.endswith((".lock", ".lock.sqlite")) and not path.name.endswith("-cache.json"):
                     template.write(path, path.relative_to(fixture.root))
         return archive.getvalue(), fixture.base, fixture.head, extra
     finally:

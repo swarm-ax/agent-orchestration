@@ -286,7 +286,7 @@ def gate_fuzz_template(path_env):
         archive = BytesIO()
         with ZipFile(archive, "w") as template:
             for path in sorted(root.rglob("*")):
-                if path.suffix != ".lock":
+                if not path.name.endswith((".lock", ".lock.sqlite")):
                     template.write(path, path.relative_to(root))
         committed = gate_diff.git(root, "archive", "--format=zip", revision, "--", str(gate_diff.SKILL))
         return archive.getvalue(), committed, revision

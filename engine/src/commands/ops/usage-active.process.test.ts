@@ -11,13 +11,13 @@ import {
   readlinkSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 // `usage` with telemetry on, decided here for `--from manual` single runs. Every scenario runs the
@@ -25,6 +25,7 @@ import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 // and the whole tree (type, mode, exact bytes). The only masked bytes are the random
 // `idempotency_key` (checked for shape) and, without `--now`, the wall-clock part of `ts`.
 const root = new URL("../../../../", import.meta.url).pathname;
+const scripts = join(root, "skills/agent-orchestration/scripts");
 const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""
@@ -173,6 +174,7 @@ const handled: Scenario[] = [
   ),
   ok("the run is recorded with a JSON escape", [U()], ledger(escaped("r1"))),
   ok("an old lock file", [U()], { files: { [`${LEDGER}.lock`]: "" } }),
+  ok("a lock database", [U()], { files: { [`${LEDGER}.write.lock.sqlite`]: "" } }),
   ok("a repository without a policy", [U()], {
     git: "work",
     files: { "work/AGENTS.md": "# A\n## Orchestrations\n- Ledger: x\n" },
@@ -215,7 +217,7 @@ function sandbox(layout: Layout): string {
   };
   for (const name of ["work", CFG, STATE]) mkdirSync(join(dir, name), { recursive: true });
   chmodSync(join(dir, STATE), 0o700);
-  for (const [path, body] of Object.entries(files)) put(path, (full) => writeFileSync(full, body));
+  for (const [path, body] of Object.entries(files)) put(path, (full) => putFile(full, body));
   for (const [path, to] of Object.entries(layout.links ?? {}))
     put(path, (full) => symlinkSync(to, full));
   chmodSync(join(dir, `${STATE}host-id`), 0o600);
@@ -246,7 +248,7 @@ function snapshot(dir: string, wall: boolean, prefix = ""): string[] {
       if (info.isDirectory())
         return [`${prefix}${name}/ ${mode}`, ...snapshot(path, wall, `${prefix}${name}/`)];
       if (info.isSymbolicLink()) return [`${prefix}${name} -> ${readlinkSync(path)}`];
-      const text = readFileSync(path).toString("latin1");
+      const text = comparable(path, readFileSync(path).toString("latin1"));
       return [
         `${prefix}${name} ${mode} ${JSON.stringify(mask(wall ? mask(text, '"ts":"', 25, 6) : text, '"idempotency_key":"', 32))}`,
       ];
@@ -352,12 +354,12 @@ await test("the engines read each other's rows and never repeat a run", () => {
 await test("a writer that holds the lock makes the port look again before it appends", async () => {
   const dir = sandbox({});
   const script = [
-    "import fcntl, time",
-    `f = open(${JSON.stringify(join(dir, LEDGER + ".lock"))}, 'a+b'); fcntl.flock(f, fcntl.LOCK_EX)`,
-    "print('held', flush=True); time.sleep(0.6)",
-    `open(${JSON.stringify(join(dir, LEDGER))}, 'a').write(${JSON.stringify(row("usage", "r1"))})`,
+    `import sys, time; sys.path.insert(0, ${JSON.stringify(scripts)}); import orch_ledger`,
+    `with orch_ledger._sqlite_lock(${JSON.stringify(join(dir, LEDGER + ".write.lock.sqlite"))}):`,
+    "    print('held', flush=True); time.sleep(0.6)",
+    `    with open(${JSON.stringify(join(dir, LEDGER))}, 'a') as f: f.write(${JSON.stringify(row("usage", "r1"))})`,
   ].join("\n");
-  const holder = spawn("python3", ["-c", script], { stdio: ["ignore", "pipe", "ignore"] });
+  const holder = spawn("python3", ["-B", "-c", script], { stdio: ["ignore", "pipe", "ignore"] });
   try {
     await new Promise<void>((done) => holder.stdout.once("data", () => done()));
     const got = port(dir, { name: "", steps: [] }, U());

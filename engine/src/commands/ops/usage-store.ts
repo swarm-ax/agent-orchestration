@@ -2,16 +2,11 @@ import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { hostId } from "../ledger/store.ts";
+import { hostId, LEDGER_LOCK, withLedgerLock } from "../ledger/store.ts";
 import { deferNow } from "../selection/types.ts";
 import type { Env } from "./turn-files.ts";
-import { findPython, runPython, type Python } from "./turn-python.ts";
 
-const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY } =
-  fs.constants;
-// Python takes `fcntl.flock` on `<ledger>.lock` (orch_ledger._file_lock); the helper locks the open
-// file description it inherits as stdin, so the lock outlives the helper and ends with our fd.
-const FLOCK = "import fcntl; fcntl.flock(0, fcntl.LOCK_EX)";
+const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 const MAX_BYTES = 1 << 20;
 const MAX_LINES = 5000;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -150,32 +145,11 @@ function resolveLedger(ledger: string): string {
   } catch {
     return deferNow("the ledger directory is missing or unreadable");
   }
-  if (names.some((entry) => entry.startsWith(`${name}.`) && entry !== `${name}.lock`))
+  // `.lock` is the lock file of earlier releases; the journal exists while a first writer makes the lock.
+  const own = [".lock", LEDGER_LOCK, `${LEDGER_LOCK}-journal`].map((suffix) => name + suffix);
+  if (names.some((entry) => entry.startsWith(`${name}.`) && !own.includes(entry)))
     return deferNow("split, ordered or rotated ledger");
   return join(folder, name);
-}
-
-/** `_file_lock`: take the lock, and start over when the lock file was replaced while we waited. */
-function lockFile(path: string, python: Python): number {
-  for (;;) {
-    const fd = openPlain(path, O_RDWR | O_APPEND | O_CREAT, 0o666) ?? deferNow("lock vanished");
-    let kept = false;
-    try {
-      if (!runPython(python, FLOCK, fd)) deferNow("flock failed");
-      const current = openPlain(path, O_RDONLY);
-      if (current !== undefined) {
-        try {
-          const [mine, theirs] = [fs.fstatSync(fd), fs.fstatSync(current)];
-          kept = mine.dev === theirs.dev && mine.ino === theirs.ino;
-        } finally {
-          closeQuietly(current);
-        }
-      }
-      if (kept) return fd;
-    } finally {
-      if (!kept) closeQuietly(fd);
-    }
-  }
 }
 
 function writeAll(fd: number, text: string): void {
@@ -211,8 +185,8 @@ function appendRow(path: string, line: string, fresh: boolean): void {
 
 /**
  * Appends one usage row unless its `run_key` is already recorded; `true` when it was written.
- * Everything that may defer happens before the lock file exists: the layout, the host identity and
- * the absolute `python3` that holds the lock. The ledger is then read again under the lock.
+ * The layout, the host identity and the ledger are checked before the lock file exists. The ledger
+ * is then read again under the lock.
  */
 export function appendUsage(
   ledger: string,
@@ -222,20 +196,14 @@ export function appendUsage(
 ): boolean {
   const real = resolveLedger(ledger);
   const host = hostId(env);
-  const python = findPython(env);
-  if (python === undefined || !runPython(python, "import fcntl", "ignore"))
-    deferNow("python3 with flock is not available");
   const line = makeLine(host);
   scan(real, key);
   const writable = openPlain(real, O_WRONLY | O_APPEND);
   if (writable !== undefined) closeQuietly(writable);
-  const lock = lockFile(`${real}.lock`, python);
-  try {
+  return withLedgerLock(real, () => {
     const seen = scan(real, key);
     if (seen.found) return false;
     appendRow(real, line, seen.fresh);
     return true;
-  } finally {
-    closeQuietly(lock);
-  }
+  });
 }

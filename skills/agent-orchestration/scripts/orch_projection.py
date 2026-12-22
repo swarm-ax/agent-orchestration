@@ -520,7 +520,7 @@ class Session:
 
     def lock(self, stack, wire):
         for path in (self.store.path, self.store.usage):
-            if not stack.enter_context(self.store.ledger._file_lock(path + ".lock", blocking=False)):
+            if not stack.enter_context(self.store.ledger._sqlite_lock(path + ".write.lock.sqlite", blocking=False)):
                 raise Fallback("Ledger busy")
         stack.callback(wire.close)
         if self.write:

@@ -1,6 +1,6 @@
 """Exercise an explicit Node or native entry with only disposable state."""
 
-import fcntl
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -8,6 +8,7 @@ import runpy
 import select
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -434,8 +435,9 @@ runpy.run_path(sys.argv[0], run_name='__main__')
             finally:
                 if parent.returncode is None:
                     os.killpg(parent.pid, signal.SIGKILL)
-        with (self.root / "ledger.jsonl.lock").open("rb") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        path = self.root / "ledger.jsonl.write.lock.sqlite"
+        with closing(sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=0)) as lock:
+            lock.execute("BEGIN IMMEDIATE")
 
     def test_interrupt_during_append(self):
         self.assertEqual(self.invoke(ENTRY, LOG, 1)[0], 0)

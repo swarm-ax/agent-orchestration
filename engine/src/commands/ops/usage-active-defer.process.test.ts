@@ -29,6 +29,7 @@ const root0 = typeof process.getuid === "function" && process.getuid() === 0;
 const CFG = "home/.config/agent-orchestration/";
 const STATE = "home/.local/state/agent-orchestration/";
 const LEDGER = `${CFG}ledger.jsonl`;
+const LOCK = `${LEDGER}.write.lock.sqlite`;
 const ID = ["--from", "manual", "--run-id", "r1", "--role", "reviewer"];
 const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
 const U = (...more: string[]): string[] => [...ID, ...NOW, ...more];
@@ -76,9 +77,9 @@ const deferred: Case[] = [
   no("a dangling linked ledger", U(), { links: { [LEDGER]: "gone" } }),
   no("a FIFO ledger", U(), { fifos: [LEDGER] }),
   no("a ledger that is a directory", U(), files({ [`${LEDGER}/x`]: "" })),
-  no("a linked lock", U(), { links: { [`${LEDGER}.lock`]: "elsewhere" } }),
-  no("a FIFO lock", U(), { fifos: [`${LEDGER}.lock`] }),
-  no("a lock that is a directory", U(), files({ [`${LEDGER}.lock/x`]: "" })),
+  no("a linked lock", U(), { links: { [LOCK]: "elsewhere" } }),
+  no("a FIFO lock", U(), { fifos: [LOCK] }),
+  no("a lock that is a directory", U(), files({ [`${LOCK}/x`]: "" })),
   no("/dev/zero as the ledger", U("--ledger", "/dev/zero")),
   no("a ledger below a file", U("--ledger", "f/l.jsonl"), files({ "work/f": "x" })),
   no("a ledger directory that is missing", U("--ledger", "nowhere/l.jsonl")),
@@ -127,8 +128,6 @@ const deferred: Case[] = [
   no("a policy that is a FIFO", U(), { fifos: ["work/AGENTS.md"] }),
   no("a GIT variable", U(), { env: { GIT_DIR: "/nonexistent" } }),
   no("another time zone than this process", ID, { env: { TZ: "Asia/Tokyo" } }),
-  no("no python3 on PATH", U(), { env: { PATH: "/nonexistent" } }),
-  no("no PATH", U(), { env: { PATH: undefined } }),
   ...each(["", "2026-12-21T10:00:00", "2026-12-21", "2026-12-21T10:00:00.5Z", "x"], (now) =>
     no(`--now ${JSON.stringify(now)}`, [...ID, "--now", now]),
   ),
@@ -192,8 +191,8 @@ const locked: Case[] = [
   no("an unreadable ledger", U(), { files: { [LEDGER]: row("x") }, modes: { [LEDGER]: 0 } }),
   no("a read-only ledger", U(), { files: { [LEDGER]: row("x") }, modes: { [LEDGER]: 0o444 } }),
   no("an unreadable lock", U(), {
-    files: { [`${LEDGER}.lock`]: "" },
-    modes: { [`${LEDGER}.lock`]: 0 },
+    files: { [LOCK]: "" },
+    modes: { [LOCK]: 0 },
   }),
   no("a read-only config directory", U(), { modes: { [CFG.slice(0, -1)]: 0o555 } }),
 ];
@@ -276,7 +275,7 @@ for (const [group, cases] of [
   }
 }
 
-await test("python3 is not looked up through a relative or empty PATH entry", () => {
+await test("the lock needs no program from PATH, and a python3 in the working directory never runs", () => {
   const dir = build({});
   const marker = join(dir, "ran");
   for (const place of ["relbin", "."]) {
@@ -288,11 +287,12 @@ await test("python3 is not looked up through a relative or empty PATH entry", ()
   const home = process.cwd();
   process.chdir(join(dir, "work"));
   try {
-    for (const path of ["relbin", ".", ":/nonexistent", "/nonexistent:relbin"]) {
-      const before = tree(dir);
-      assert.equal(call(dir, U(), { env: { PATH: path } }).status, "defer", path);
-      assert.deepEqual(tree(dir), before, path);
+    for (const [index, path] of ["relbin", ".", ":/nonexistent", undefined].entries()) {
+      const args = ["--from", "manual", "--run-id", `p${index}`, "--role", "reviewer", ...NOW];
+      const got = call(dir, args, { env: { PATH: path } });
+      assert.ok(got.status === "handled" && got.exitCode === 0, path);
     }
+    assert.equal(readFileSync(join(dir, LEDGER), "utf8").split("\n").length, 5);
     assert.throws(() => readFileSync(marker));
   } finally {
     process.chdir(home);

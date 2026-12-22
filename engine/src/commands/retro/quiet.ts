@@ -9,10 +9,13 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 /** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
 const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
-/** `ledger.jsonl.retro.lock` is the lock file of earlier releases; nothing takes it any more. */
+/** `ledger.jsonl.lock` and `ledger.jsonl.retro.lock` are lock files of earlier releases; nothing
+ *  takes them any more. */
 const OWN_FILES = new Set([
   "ledger.jsonl",
   "ledger.jsonl.lock",
+  "ledger.jsonl.write.lock.sqlite",
+  "ledger.jsonl.write.lock.sqlite-journal",
   "ledger.jsonl.retro.lock",
   "ledger.jsonl.retro.lock.sqlite",
   "ledger.jsonl.retro.lock.sqlite-journal",

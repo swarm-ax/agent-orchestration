@@ -9,7 +9,7 @@ import test from "node:test";
 import { pythonRegex } from "../../parity/regex.ts";
 import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
 
-// The #601/#621 durable burst: 128 appends through the real handler, each with its own flock and
+// The #601/#621 durable burst: 128 appends through the real handler, each with its own lock and
 // fsync, measured once one after the other and once as 128 writer processes (each a fresh `node`
 // that has already loaded the handler) released together by one byte on their stdin. The rows are
 // verified exactly. Timing is reported, never asserted, unless LEDGER_BURST_BUDGET_MS is set;
@@ -249,12 +249,12 @@ if (process.argv[2] === "writer") {
   await test("a TypeScript append waits for a Python writer that holds the ledger lock", async () => {
     const dir = fresh("held");
     try {
-      const hold = `import fcntl, sys, time
-lock = open(sys.argv[1], "a+b")
-fcntl.flock(lock, fcntl.LOCK_EX)
-print("held", flush=True)
-time.sleep(0.4)`;
-      const holder = spawn("python3", ["-I", "-c", hold, join(dir, "ledger.jsonl.lock")], {
+      const scripts = new URL("../../../../skills/agent-orchestration/scripts", import.meta.url);
+      const hold = `import sys, time; sys.path.insert(0, sys.argv[1]); import orch_ledger
+with orch_ledger._sqlite_lock(sys.argv[2]):
+    print("held", flush=True); time.sleep(0.4)`;
+      const lock = join(dir, "ledger.jsonl.write.lock.sqlite");
+      const holder = spawn("python3", ["-B", "-c", hold, scripts.pathname, lock], {
         stdio: ["ignore", "pipe", "inherit"],
       });
       const closed = new Promise<void>((resolve) => holder.on("close", () => resolve()));

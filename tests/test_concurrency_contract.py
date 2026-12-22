@@ -78,7 +78,7 @@ def report_metrics(tier, arrival, writers, scale, probe, timeout, samples):
         wait, hold = map(percentile, zip(*timings))
         commit = percentile([wait_time + hold_time for wait_time, hold_time in timings])
         # The existing ledger scan is linear in the fixture size. Other locks keep the same envelope at every scale.
-        ledger_lock = lock == "ledger.jsonl.lock"
+        ledger_lock = lock == "ledger.jsonl.write.lock.sqlite"
         limits = (4 * writers * scale, 12 * scale, 5 * writers * scale) if ledger_lock else (
             12 * writers, max(12, writers), 14 * writers)
         budgets = tuple(min(max(limit * floor, SCHEDULING_ALLOWANCE_SECONDS), deadline_budget)
@@ -150,7 +150,7 @@ class TestConcurrencyContract(unittest.TestCase):
                     self.assertEqual(scans, {})
                     for lock, wait, hold in locks:
                         samples[lock].append((wait, hold))
-                self.assertTrue({"ledger.jsonl.lock", "assets.yaml.lock", "fixture-0.md.items.lock.sqlite"} <= samples.keys())
+                self.assertTrue({"ledger.jsonl.write.lock.sqlite", "assets.yaml.lock", "fixture-0.md.items.lock.sqlite"} <= samples.keys())
                 report_metrics(tier, arrival, writers, scale, probe, timeout, samples)
                 wall = perf_counter() - start
                 print(f"concurrency {tier} {arrival}: {wall:.2f}s wall", flush=True)
