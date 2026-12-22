@@ -23,12 +23,45 @@ const PLAN = [
   "",
 ].join("\n");
 
-function run(root: string, args: string[], env: Record<string, string> = {}) {
-  return spawnSync(process.execPath, [entry, ...args], {
+/** `entry.ts args` with HOME at `root`, under the shell `limit` (a ulimit) when one is given. */
+function run(root: string, args: string[], env: Record<string, string> = {}, limit = "") {
+  const command = [process.execPath, entry, ...args];
+  const argv = limit === "" ? command : ["bash", "-c", `${limit} && exec "$@"`, "bash", ...command];
+  return spawnSync(argv[0] ?? "", argv.slice(1), {
     encoding: "utf8",
     env: { PATH: process.env.PATH ?? "", HOME: root, ...env },
     cwd: root,
+    // A run that hangs (on a FIFO, say) fails its test instead of stalling the suite.
+    timeout: 20_000,
   });
+}
+
+const NOW = "2026-11-20T21:00:00Z";
+const SNAPSHOT = JSON.stringify({
+  threads: [
+    {
+      id: "worker-1",
+      status: "idle",
+      last_run_outcome: "completed",
+      last_activity_at: "2026-11-20T20:55:00Z",
+    },
+  ],
+});
+
+const errorLines = (stderr: string): string[] =>
+  stderr.split("\n").filter((line) => line.startsWith("error:"));
+
+/** A HOME whose assets.yaml turns the fleet supervisor on over the dirs `names` under it. */
+function fleetHome(names: string[]): { root: string; dirs: string[] } {
+  const root = mkdtempSync(join(tmpdir(), "orch-supervision-cli-fleet-"));
+  const dirs = names.map((name) => join(root, name));
+  const config = join(root, ".config", "agent-orchestration");
+  mkdirSync(config, { recursive: true });
+  writeFileSync(
+    join(config, "assets.yaml"),
+    `preferences:\n  tick:\n    sources: local\n  fleet:\n    supervisor: on\n    supervisor_plans_dirs:\n${dirs.map((dir) => `      - ${dir}\n`).join("")}`,
+  );
+  return { root, dirs };
 }
 
 void test("tick prints one informational envelope per crossing, then stays silent", () => {
@@ -162,43 +195,25 @@ void test("two concurrent ticks send one envelope; operational errors exit 0 wit
 });
 
 void test("tick delegates to the fleet supervisor while it is on; supervise exit codes", () => {
-  const root = mkdtempSync(join(tmpdir(), "orch-supervision-cli-fleet-"));
+  const { root, dirs } = fleetHome(["a", "b", "c", "file/plans"]);
   try {
-    const config = join(root, ".config", "agent-orchestration");
-    const dirs = [join(root, "a"), join(root, "b"), join(root, "c")];
     for (const dir of dirs.slice(0, 2)) mkdirSync(dir, { recursive: true });
-    mkdirSync(config, { recursive: true });
-    const list = dirs.map((dir) => `      - ${dir}`).join("\n");
-    writeFileSync(
-      join(config, "assets.yaml"),
-      `preferences:\n  tick:\n    sources: local\n  fleet:\n    supervisor: on\n    supervisor_plans_dirs:\n${list}\n`,
-    );
-    const row = {
-      id: "worker-1",
-      status: "idle",
-      last_run_outcome: "completed",
-      last_activity_at: "2026-11-20T20:55:00Z",
-    };
+    writeFileSync(join(root, "file"), "");
     writeFileSync(join(dirs[0] ?? "", "sample.md"), PLAN);
-    writeFileSync(
-      join(dirs[0] ?? "", ".conversations.snapshot.json"),
-      JSON.stringify({ threads: [row] }),
-    );
+    writeFileSync(join(dirs[0] ?? "", ".conversations.snapshot.json"), SNAPSHOT);
     writeFileSync(join(dirs[1] ?? "", ".conversations.snapshot.json"), "{");
-    const first = run(root, ["tick", "--now", "2026-11-20T21:00:00Z"]);
-    assert.equal(first.status, 0);
+    const first = run(root, ["tick", "--now", NOW]);
+    assert.equal(first.status, 0, "a dir's operational error exits 0");
     assert.equal(first.stdout.trimEnd().split("\n").length, 1, first.stdout);
-    const stderr = first.stderr.trimEnd().split("\n");
     assert.ok(
-      stderr.includes(
-        `note: plans dir ${dirs[2]} does not exist; create it or remove it from preferences.fleet.supervisor_plans_dirs`,
+      first.stderr.includes(
+        `note: plans dir ${dirs[2]} does not exist; create it or remove it from preferences.fleet.supervisor_plans_dirs\n`,
       ),
     );
-    assert.equal(stderr.filter((line) => line.startsWith("error:")).length, 1, first.stderr);
-    assert.equal(
-      stderr.at(-1),
-      "error: 1 problem(s); action: provide readable conversation snapshot JSON",
-    );
+    assert.deepEqual(errorLines(first.stderr), [
+      `error: ${dirs[1]}: provide readable conversation snapshot JSON`,
+      `error: ${dirs[3]}: restore access to it and its supervisor files, or remove it from preferences.fleet.supervisor_plans_dirs (ENOTDIR)`,
+    ]);
     assert.ok(existsSync(join(dirs[0] ?? "", ".supervision.index.json")));
     const quiet = run(root, [
       "supervise",
@@ -238,3 +253,62 @@ void test("tick delegates to the fleet supervisor while it is on; supervise exit
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+void test("a FIFO as a dir's snapshot or claim state is that dir's error; it never blocks the run", () => {
+  const { root, dirs } = fleetHome(["a", "b", "c"]);
+  try {
+    const [a = "", b = "", c = ""] = dirs;
+    for (const dir of dirs) mkdirSync(dir);
+    assert.equal(spawnSync("mkfifo", [join(a, ".conversations.snapshot.json")]).status, 0);
+    writeFileSync(join(b, ".conversations.snapshot.json"), SNAPSHOT);
+    assert.equal(spawnSync("mkfifo", [join(b, ".conversations.local.json")]).status, 0);
+    writeFileSync(join(c, "sample.md"), PLAN);
+    writeFileSync(join(c, ".conversations.snapshot.json"), SNAPSHOT);
+    const ran = run(root, ["tick", "--now", NOW]);
+    assert.equal(ran.status, 0, `exit ${ran.status} (null: killed after hanging) ${ran.stderr}`);
+    assert.equal(ran.stdout.trimEnd().split("\n").length, 1, ran.stdout);
+    assert.deepEqual(errorLines(ran.stderr), [
+      `error: ${a}: provide readable conversation snapshot JSON`,
+      `error: ${b}: restore access to valid plan and conversation tick state`,
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+const ULIMIT = spawnSync("bash", ["-c", "ulimit -f 1"]).status === 0;
+
+void test(
+  "an outbox append the file size limit cuts short keeps the envelope pending and the cursor still",
+  { skip: !ULIMIT && "ulimit -f is unavailable in bash here, so this case did not run" },
+  () => {
+    const { root, dirs } = fleetHome(["a"]);
+    try {
+      const [a = ""] = dirs;
+      mkdirSync(a);
+      writeFileSync(join(a, "sample.md"), PLAN);
+      writeFileSync(join(a, ".conversations.snapshot.json"), SNAPSHOT);
+      const outbox = join(a, ".supervision.envelopes.jsonl");
+      const held = JSON.stringify({ pad: "x".repeat(989) }) + "\n";
+      writeFileSync(outbox, held);
+      // Under `ulimit -f 1` a file stops at 1024 bytes, so the envelope's append is cut short.
+      const limited = run(root, ["tick", "--now", NOW], {}, "ulimit -f 1");
+      assert.equal(limited.status, 0, limited.stderr);
+      assert.equal(limited.stdout, "", "an envelope not delivered is not printed");
+      assert.deepEqual(errorLines(limited.stderr), [
+        `error: ${a}: restore write access to regular state files in ${a}`,
+      ]);
+      assert.equal(readFileSync(outbox, "utf8"), held, "no torn line is left behind");
+      const state = JSON.parse(readFileSync(join(a, ".conversations.local.json"), "utf8")) as {
+        pending: string[];
+      };
+      assert.equal(state.pending.length, 1, "the envelope is still to deliver");
+      assert.equal(existsSync(join(a, ".supervision.cursor.json")), false, "the cursor is still");
+      const retry = run(root, ["tick", "--now", NOW]);
+      assert.equal(retry.status, 0, retry.stderr);
+      assert.equal(readFileSync(outbox, "utf8").split("\n").length, 3, "delivered once on retry");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

@@ -57,29 +57,24 @@ interface Fleet {
   dirs: string[];
   options(now: string, extra?: Partial<FleetOptions>): FleetOptions;
   snapshot(dir: string, threads: object[]): void;
-  files(): Map<string, string>;
+  /** Supervise `dirs`, in this order. */
+  list(dirs: string[]): void;
   done(): void;
 }
+
+const listed = (dirs: string[]) =>
+  `  fleet:\n    supervisor: on\n    supervisor_plans_dirs:\n${dirs.map((dir) => `      - ${dir}\n`).join("")}`;
 
 function fleet(count = 2, fleetYaml?: string, sources = "local"): Fleet {
   const root = mkdtempSync(join(tmpdir(), "orch-supervision-fleet-"));
   const dirs = Array.from({ length: count }, (_, index) => join(root, `plans-${index}`));
   for (const dir of dirs) mkdirSync(dir);
-  const list = dirs.map((dir) => `      - ${dir}`).join("\n");
-  const settings =
-    fleetYaml ?? `  fleet:\n    supervisor: on\n    supervisor_plans_dirs:\n${list}\n`;
-  writeFileSync(
-    join(root, "assets.yaml"),
-    `preferences:\n  tick:\n    sources: ${sources}\n${settings}`,
-  );
-  const walk = (dir: string, into: Map<string, string>) => {
-    for (const name of readdirSync(dir)) {
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path, into);
-      else into.set(path, `${statSync(path).mtimeMs}:${readFileSync(path, "utf8")}`);
-    }
-    return into;
-  };
+  const write = (settings: string) =>
+    writeFileSync(
+      join(root, "assets.yaml"),
+      `preferences:\n  tick:\n    sources: ${sources}\n${settings}`,
+    );
+  write(fleetYaml ?? listed(dirs));
   return {
     root,
     dirs,
@@ -92,7 +87,7 @@ function fleet(count = 2, fleetYaml?: string, sources = "local"): Fleet {
     }),
     snapshot: (dir, threads) =>
       writeFileSync(join(dir, ".conversations.snapshot.json"), JSON.stringify({ threads })),
-    files: () => walk(root, new Map()),
+    list: (order) => write(listed(order)),
     done: () => rmSync(root, { recursive: true }),
   };
 }
@@ -103,6 +98,43 @@ function fleetOk(result: FleetResult): Extract<FleetResult, { status: "fleet" }>
 }
 
 const at = (minutes: number) => new Date(Date.parse(T0) + minutes * 60_000).toISOString();
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+const resource = (dir: string) => `fleet-supervisor:${sha256(realpathSync(dir)).slice(0, 16)}`;
+const turnFile = (f: Fleet, dir: string, suffix: string) =>
+  join(f.root, "operator-turns", `${sha256(resource(dir)).slice(0, 32)}${suffix}`);
+
+/** A turn on `dir` held by `human` from T0 until T0 + 15 minutes. */
+function hold(f: Fleet, dir: string): void {
+  const held = acquireTurn({
+    dir: join(f.root, "operator-turns"),
+    resource: resource(dir),
+    owner: "human",
+    operation: "repair",
+    ttlSeconds: 900,
+    fingerprint: null,
+    nowMs: Date.parse(T0),
+  });
+  assert.ok("turn" in held);
+}
+
+const audited = (f: Fleet, dir: string): string[] =>
+  readFileSync(turnFile(f, dir, ".audit.jsonl"), "utf8")
+    .trimEnd()
+    .split("\n")
+    .map((row) => (JSON.parse(row) as { event: string }).event);
+
+/** Every file in the plans dirs by inode, mtime and content, so a rewrite or a new file shows. */
+function supervised(dirs: readonly string[]): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const dir of dirs)
+    for (const name of readdirSync(dir).sort()) {
+      const info = statSync(join(dir, name), { bigint: true });
+      const text = readFileSync(join(dir, name), "utf8");
+      files.set(join(dir, name), `${info.ino}:${info.mtimeNs}:${text}`);
+    }
+  return files;
+}
 
 void test("two dirs, two owners: each crossing reaches only its plan's owner, as S2a's tick would", () => {
   const f = fleet();
@@ -147,7 +179,7 @@ void test("two dirs, two owners: each crossing reaches only its plan's owner, as
   }
 });
 
-void test("a quiet hour: 12 ticks after the first claim write nothing, wake nobody and parse nothing", () => {
+void test("a quiet hour: 12 ticks rewrite no supervised file and add none; only the turn files churn", () => {
   const f = fleet();
   try {
     const [a = ""] = f.dirs;
@@ -156,15 +188,28 @@ void test("a quiet hour: 12 ticks after the first claim write nothing, wake nobo
     utimesSync(join(a, "alpha.md"), hourAgo, hourAgo);
     f.snapshot(a, [done("worker-1")]);
     assert.equal(fleetOk(runFleetTick(f.options(T0), "tick")).envelopes.length, 1);
-    const settledAt = at(1);
-    fleetOk(runFleetTick(f.options(settledAt), "tick"));
-    const before = f.files();
+    fleetOk(runFleetTick(f.options(at(1)), "tick"));
+    const before = supervised(f.dirs);
+    assert.deepEqual(
+      [...before.keys()].filter((path) => path.startsWith(a + "/")),
+      [
+        ".conversations.local.json",
+        ".conversations.snapshot.json",
+        ".supervision.cursor.json",
+        ".supervision.envelopes.jsonl",
+        ".supervision.index.json",
+        "alpha.md",
+      ].map((name) => join(a, name)),
+    );
     for (let tick = 1; tick <= 12; tick += 1) {
       const quiet = fleetOk(runFleetTick(f.options(at(1 + tick * 5)), "tick"));
       assert.deepEqual([quiet.envelopes, quiet.errors, quiet.notes], [[], [], []]);
       assert.equal(quiet.stats.parsed, 0);
+      // The operator turn's lease and SQLite lock under operator-turns/ change on every tick by
+      // design, so only the supervised state is held still: no envelope, outbox, cursor,
+      // snapshot, claim state or plan index rewrite, and no new file.
+      assert.deepEqual(supervised(f.dirs), before, `quiet tick ${tick}`);
     }
-    assert.deepEqual(f.files(), before, "no file in the plans dirs or operator-turns changed");
   } finally {
     f.done();
   }
@@ -221,17 +266,43 @@ void test("a missing plans dir is a note; the other dirs still run", () => {
   }
 });
 
+void test("a plans dir that fails is one error naming it; the dirs after it still run", () => {
+  const f = fleet();
+  try {
+    const [a = "", b = ""] = f.dirs;
+    writeFileSync(join(f.root, "file"), "");
+    const under = join(f.root, "file", "plans");
+    f.list([under, a, b]);
+    writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
+    f.snapshot(a, [done("worker-1")]);
+    const cursor = join(a, ".supervision.cursor.json");
+    symlinkSync(join(f.root, "elsewhere.json"), cursor);
+    writeFileSync(join(b, "beta.md"), plan("beta", "owner-b", [["I2", "worker-2"]]));
+    f.snapshot(b, [failed("worker-2")]);
+    const result = fleetOk(runFleetTick(f.options(T0), "tick"));
+    assert.deepEqual(result.errors, [
+      `${under}: restore access to it and its supervisor files, or remove it from preferences.fleet.supervisor_plans_dirs (ENOTDIR)`,
+      `${a}: ${cursor} is not a regular file; remove it`,
+    ]);
+    assert.deepEqual(
+      result.envelopes.map((envelope) => envelope.recipient),
+      ["owner-a", "owner-b"],
+      "a's claims were recorded before its cursor failed",
+    );
+    assert.equal(existsSync(join(f.root, "elsewhere.json")), false, "the link is never followed");
+    assert.ok(existsSync(join(b, ".supervision.cursor.json")));
+  } finally {
+    f.done();
+  }
+});
+
 void test("the same plans dir through a symlink runs once", () => {
   const f = fleet(1);
   try {
     const [a = ""] = f.dirs;
     const alias = join(f.root, "alias");
     symlinkSync(a, alias);
-    const both = `  fleet:\n    supervisor: on\n    supervisor_plans_dirs:\n      - ${a}\n      - ${alias}\n`;
-    writeFileSync(
-      join(f.root, "assets.yaml"),
-      `preferences:\n  tick:\n    sources: local\n${both}`,
-    );
+    f.list([a, alias]);
     writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
     f.snapshot(a, [done("worker-1")]);
     const result = fleetOk(runFleetTick(f.options(T0), "tick"));
@@ -277,17 +348,7 @@ void test("a live turn held elsewhere skips the dir with a holder note; an expir
     const [a = ""] = f.dirs;
     writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
     f.snapshot(a, [done("worker-1")]);
-    const id = createHash("sha256").update(realpathSync(a)).digest("hex").slice(0, 16);
-    const held = acquireTurn({
-      dir: join(f.root, "operator-turns"),
-      resource: `fleet-supervisor:${id}`,
-      owner: "human",
-      operation: "repair",
-      ttlSeconds: 900,
-      fingerprint: null,
-      nowMs: Date.parse(T0),
-    });
-    assert.ok("turn" in held);
+    hold(f, a);
     const skipped = fleetOk(runFleetTick(f.options(at(1)), "tick"));
     assert.deepEqual(skipped.envelopes, []);
     assert.deepEqual(skipped.notes, [
@@ -307,12 +368,10 @@ void test("a run that outlasts its turn's TTL leaves the lease to the next run, 
     const [a = ""] = f.dirs;
     writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
     f.snapshot(a, [done("worker-1")]);
-    const id = createHash("sha256").update(realpathSync(a)).digest("hex").slice(0, 16);
-    const stem = createHash("sha256").update(`fleet-supervisor:${id}`).digest("hex").slice(0, 32);
-    const lease = join(f.root, "operator-turns", `${stem}.json`);
-    let reads = 0;
-    // The run itself takes 16 minutes of wall time, past its turn's TTL, though --now is fixed.
-    const clock = (): number => (reads++ === 0 ? 0 : 16 * 60_000);
+    const lease = turnFile(f, a, ".json");
+    // Recording the claims takes 16 minutes of wall time, past the turn's TTL; --now is fixed.
+    const clock = (): number =>
+      existsSync(join(a, ".conversations.local.json")) ? 16 * 60_000 : 0;
     const slow = fleetOk(runFleetTick(f.options(T0, { clock }), "tick"));
     assert.equal(slow.envelopes.length, 1, "the run's work still counts");
     assert.deepEqual(slow.errors, []);
@@ -323,14 +382,30 @@ void test("a run that outlasts its turn's TTL leaves the lease to the next run, 
     assert.ok(existsSync(lease), "the expired lease stays for the next run");
     const next = fleetOk(runFleetTick(f.options(at(17)), "tick"));
     assert.deepEqual(next.errors, []);
-    const rows = readFileSync(join(f.root, "operator-turns", `${stem}.audit.jsonl`), "utf8");
+    assert.deepEqual(audited(f, a), ["expired-recovered"]);
+  } finally {
+    f.done();
+  }
+});
+
+void test("time spent on the earlier dirs counts when the next dir's turn is taken", () => {
+  const f = fleet();
+  try {
+    const [a = "", b = ""] = f.dirs;
+    writeFileSync(join(a, "alpha.md"), plan("alpha", "owner-a", [["I1", "worker-1"]]));
+    f.snapshot(a, [done("worker-1")]);
+    writeFileSync(join(b, "beta.md"), plan("beta", "owner-b", [["I2", "worker-2"]]));
+    f.snapshot(b, [failed("worker-2")]);
+    hold(f, b);
+    // Dir a takes 16 minutes of wall time, so b's turn, held until 10:15, has expired by then.
+    const clock = (): number =>
+      existsSync(join(a, ".conversations.local.json")) ? 16 * 60_000 : 0;
+    const result = fleetOk(runFleetTick(f.options(T0, { clock }), "tick"));
     assert.deepEqual(
-      rows
-        .trimEnd()
-        .split("\n")
-        .map((row) => (JSON.parse(row) as { event: string }).event),
-      ["expired-recovered"],
+      result.envelopes.map((envelope) => envelope.recipient),
+      ["owner-a", "owner-b"],
     );
+    assert.deepEqual(audited(f, b), ["expired-recovered"]);
   } finally {
     f.done();
   }
@@ -384,12 +459,15 @@ void test("kill switches act before any read; a bad AO_FLEET_SUPERVISOR exits 1 
     });
     const off = runFleetTick({ ...missing, env: { AO_FLEET_SUPERVISOR: "off" } }, "supervise");
     assert.equal(off.status, "skipped");
-    const bogus = runFleetTick({ ...f.options(T0), env: { AO_FLEET_SUPERVISOR: "bogus" } }, "tick");
-    assert.deepEqual(bogus, {
-      status: "error",
-      action: "set AO_FLEET_SUPERVISOR to on or off",
-      exit: 1,
-    });
+    writeFileSync(join(f.root, "broken.yaml"), new Uint8Array([0xff, 0xfe]));
+    const bad = { AO_FLEET_SUPERVISOR: "bogus" };
+    for (const assets of [join(f.root, "assets.yaml"), join(f.root, "broken.yaml")])
+      for (const verb of ["tick", "supervise"] as const)
+        assert.deepEqual(
+          runFleetTick({ ...f.options(T0), assets, env: bad }, verb),
+          { status: "error", action: "set AO_FLEET_SUPERVISOR to on or off", exit: 1 },
+          `${verb} with ${assets}: checked before assets.yaml is read`,
+        );
     assert.deepEqual(readdirSync(f.dirs[0] ?? ""), []);
   } finally {
     f.done();

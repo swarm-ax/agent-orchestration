@@ -1,0 +1,6 @@
+{
+  "path": "src/supervision/cli.process.test.ts",
+  "rule": "no-skipped-node-tests",
+  "line": 283,
+  "request": "#615"
+}
