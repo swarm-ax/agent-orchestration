@@ -84,7 +84,7 @@ void test("a GitHub queue marks the attempt pending for the mutation and clears 
   });
   try {
     assert.equal(queueWithGithub(ports, a, current(), current(), decision(), null, null), "queued");
-    assert.match(marker, /"state": "pending"/);
+    assert.ok(marker.includes('"state": "pending"'), marker);
     assert.equal(existsSync(githubMarkerPath(ports.files, a, current(), ports.context)), false);
     assert.equal(
       readFileSync(join(dir, "receipt.json"), "utf8"),
@@ -106,7 +106,8 @@ void test("a lost GitHub queue response keeps the marker and names both checks",
     assert.throws(
       () => queueWithGithub(ports, a, current(), current(), decision(), null, null),
       (error: Error) =>
-        error.constructor === PyValueError &&
+        error instanceof PyValueError &&
+        !(error instanceof QueueOutcomeUnknown) &&
         error.message ===
           `lost; queue outcome unknown; run ${statusCommand(a)}; if unavailable, ${route}`,
     );

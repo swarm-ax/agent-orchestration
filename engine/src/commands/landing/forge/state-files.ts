@@ -18,6 +18,8 @@ export interface StateFiles {
   atomicText(path: string, text: string): void;
   /** `os.unlink`. */
   unlink(path: string): void;
+  /** `os.path.exists`: links followed, any error false. */
+  exists(path: string): boolean;
   realpath(path: string): string;
   abspath(path: string): string;
   /** `os.makedirs(directory, exist_ok=True)`. */
@@ -192,6 +194,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
       }
     },
     unlink: (path) => fsCall(() => fs.unlinkSync(at(path)), path),
+    exists: (path) => fs.existsSync(at(path)),
     realpath,
     abspath,
     makedirs,

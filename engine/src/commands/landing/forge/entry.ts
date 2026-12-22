@@ -22,6 +22,8 @@ export * from "./markers.ts";
 export * from "./merged-lineage.ts";
 export * from "./py-json.ts";
 export * from "./py-value.ts";
+export type * from "./queue-ports.ts";
+export * from "./queue-receipt.ts";
 export * from "./queue-text.ts";
 export * from "./range-check.ts";
 export * from "./redact.ts";

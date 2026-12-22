@@ -167,10 +167,10 @@ def place(path, what):
 def prepare(ns, op, current):
     for path in op["dirs"]:
         os.makedirs(path, exist_ok=True)
-    for path, data in op["files"]:
-        place(path, data)
     for target, path in op["links"]:
         os.symlink(target, path)
+    for path, data in op["files"]:
+        place(path, data)
     for key, where in (("marker", lambda: qr._github_marker_path(core, ns, current)),
                        ("attempt", lambda: qr._attempt_path(ns, current))):
         if op[key] is not None:
@@ -244,8 +244,8 @@ export function prepare(
     else writeFileSync(path, Buffer.from(what, "base64"));
   };
   for (const path of op.dirs) mkdirSync(at(path), { recursive: true });
-  for (const [path, data] of op.files) place(at(path), data);
   for (const [target, path] of op.links) symlinkSync(target, at(path));
+  for (const [path, data] of op.files) place(at(path), data);
   for (const key of ["marker", "attempt"] as const) {
     const what = op[key];
     if (what === null) continue;

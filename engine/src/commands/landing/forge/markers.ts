@@ -76,7 +76,7 @@ export const attemptMarkerPath = (files: StateFiles, ledger: string, key: PyJson
   pyJoin(ledgerDirectory(files, ledger), `land-attempt.${sha256(pyDumps(key))}.json`);
 
 /** `os.path.expanduser` with `HOME`; `~user` or no `HOME` needs the password database. */
-function expandUser(path: string, env: Env): string {
+export function expandUser(path: string, env: Env): string {
   if (!path.startsWith("~")) return path;
   const end = path.includes("/") ? path.indexOf("/") : path.length;
   const home = env["HOME"];
@@ -198,7 +198,8 @@ const SPACE = new Set(
     "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
   ),
 );
-const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
+/** `core.COMMIT_SHA`: a full SHA-1 or SHA-256 object name. */
+export const COMMIT_SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 
 /** `_reported_queue_status`: the adapter's status for this range, when complete. */
 export function reportedQueueStatus(current: PyObject, result: PyJson): string | null {
