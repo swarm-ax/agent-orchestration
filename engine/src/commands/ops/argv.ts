@@ -1,6 +1,7 @@
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../selection/types.ts";
+import { usageError as usageText } from "../shared/argv.ts";
 import { finish } from "./result.ts";
 
 export const plain = pythonRegex(String.raw`^[\x01-\x1b\x20-\x7f]*\Z`);
@@ -17,8 +18,7 @@ export type Spec = {
 export type Parsed = { verb: string | undefined; flags: Map<string, string>; on: Set<string> };
 
 function usageError(spec: Spec, message: string): never {
-  const prog = `orch.py ${spec.command}`;
-  return finish(2, [], `usage: ${prog} [options]\n${prog}: error: ${message}\n`);
+  return finish(2, [], usageText(spec.command, "", message));
 }
 
 function mayBeClose(word: string, choice: string): boolean {
