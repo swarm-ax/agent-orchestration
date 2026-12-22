@@ -40,7 +40,9 @@ def release_estimates(policy, weights, test_ids=None):
 
 
 def weight_max_load(weights, shards, test_ids=None, *, policy=None):
-    _, loads = suite_weights.partition(release_estimates(policy or {}, weights, test_ids), shards)
+    policy = policy or {}
+    _, loads = suite_weights.partition(release_estimates(policy, weights, test_ids), shards,
+                                       target_seconds=suite_weights.shard_target(policy.get("unit_shards", {})))
     return max(loads)
 
 

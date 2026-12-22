@@ -105,12 +105,6 @@ class ValidateMatrix(unittest.TestCase):
         self.assertEqual(json.loads(values["shards"]), [f"{i}/24" for i in range(1, 25)])
         self.assertEqual(json.loads(values["ruff_free"]), [])
 
-    def test_shards_install_ruff_unless_selection_exempts_them(self):
-        unit = WORKFLOW.read_text(encoding="utf-8").split("\n  unit:\n", 1)[1].split("\n  python_floor:", 1)[0]
-        self.assertIn("if: ${{ !contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard) }}\n"
-                      "        run: pip install ruff==0.15.6", unit)
-
-
 class RuffDependency(unittest.TestCase):
     def test_missing_ruff_fails_the_marked_test_without_running_it(self):
         class RequiresRuff(unittest.TestCase):
@@ -360,13 +354,26 @@ class UnitShards(unittest.TestCase):
         self.assertEqual(self.selected(config), ["2/3"])
 
     def test_fragment_only_selects_repo_rule_tests(self):
-        ids = ["test_repo.Rules.test_check", "test_repo_pr_guards.Guards.test_check"]
+        ids = sorted(unit_shards.FRAGMENT_TESTS)
         self.ids = [*self.ids, *ids]
-        self.write("tools/suite-weights.json", json.dumps({**self.weights, **dict.fromkeys(ids, 1)}))
-        with patch.object(unit_shards, "FRAGMENT_TESTS", set(ids)):
-            self.assertEqual(self.selected("changes/update.md", "docs/design.md"), ["3/5", "4/5"])
-            self.assertEqual(self.selected("changes/update.md", Path("engine", "src/pipe/entry.ts").as_posix()),
-                             ["3/5", "4/5"])
+        self.policy(target_seconds=4, min_count=4)
+        self.write("tools/suite-weights.json", json.dumps({**self.weights, **dict.fromkeys(ids, 0.25)}))
+        self.assertEqual(self.selected("changes/update.md", "docs/design.md"), ["1/4"])
+        self.assertEqual(self.selected("changes/update.md", "engine/src/pipe/entry.ts"), ["1/4"])
+
+    def test_real_fragment_selection_matches_profiled_shard(self):
+        root = WORKFLOW.parents[2]
+        cases = list(performance.test_cases(unittest.defaultTestLoader.discover(str(root / "tests"))))
+        markers = {case.id(): getattr(getattr(case, case._testMethodName), "requires_ruff", False)
+                   for case in cases}
+        with patch.object(unit_shards, "discover_markers", return_value=markers):
+            estimates, count, ruff_ids = unit_shards.read_plan(root)
+        selected = unit_shards.select_shards(
+            root, {"changes/update.md", "engine/src/circuit/canary.ts"}, estimates, count, ruff_ids=ruff_ids)
+        self.assertEqual(selected, [f"1/{count}"])
+        self.assertLessEqual(unit_shards.FRAGMENT_TESTS, {
+            case.id() for case in performance.suite_shard(unittest.TestSuite(cases), 1, count)
+        })
 
     def test_docs_only_runs_no_shards(self):
         self.assertEqual(self.selected("README.md", "skills/example/references/design.md"), [])

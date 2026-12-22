@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -19,6 +20,33 @@ def workflow(name):
 
 
 class ValidateRouting(unittest.TestCase):
+    def test_only_unit_uses_shallow_checkout(self):
+        text = workflow("validate")
+        for job, depth in (("unit", 1), ("unit_selection", 0), ("repo-rules-check", 0), ("gate-fuzz", 0)):
+            with self.subTest(job=job):
+                body = re.split(r"\n  [\w-]+:\n", text.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
+                self.assertRegex(body, rf"fetch-depth: {depth}\b")
+                if job == "repo-rules-check":
+                    self.assertIn("tools/validation_key.py probe validate", body)
+                    self.assertIn("tools/validation_key.py compute validate", body)
+
+    def test_unit_caches_only_verified_ruff_wheels_for_shards_that_need_them(self):
+        unit = workflow("validate").split("\n  unit:\n", 1)[1].split("\n  python_floor:", 1)[0]
+        cache, download, install = (unit.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+                                    for name in ("Cache Ruff wheel", "Download Ruff wheel", "Install Ruff"))
+        for step in (cache, download, install):
+            self.assertIn("!contains(fromJSON(needs.unit_selection.outputs.ruff_free || '[]'), matrix.shard)", step)
+        self.assertRegex(cache, r"actions/cache@[a-f0-9]{40}")
+        self.assertIn("path: ${{ runner.temp }}/ruff-wheel", cache)
+        self.assertIn("${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ruff-ci.txt') }}", cache)
+        self.assertNotIn("restore-keys:", cache)
+        self.assertIn("steps.ruff-cache.outputs.cache-hit != 'true'", download)
+        self.assertIn("--only-binary=:all:", download)
+        self.assertIn("--no-index", install)
+        for step in (download, install):
+            self.assertIn("--require-hashes -r tools/ruff-ci.txt", step)
+        self.assertRegex((ROOT.parents[1] / "tools/ruff-ci.txt").read_text(), r"ruff==0\.15\.6 --hash=sha256:[a-f0-9]{64}")
+
     def test_edits_share_cancellation_and_body_check_dependencies(self):
         text = workflow("validate")
         concurrency = text.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
