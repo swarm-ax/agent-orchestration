@@ -182,17 +182,23 @@ function assertVersion(expected: number | undefined, current: number): void {
   if (expected !== current) throw new AdjudicationVersionMismatchError(expected, current);
 }
 
-const decisionFields = [
-  "originalClass",
-  "adjudicatedClass",
-  "reasonCode",
-  "evidenceRef",
-  "evidenceSha",
-  "note",
-  "actorRole",
-  "actorRunId",
-  "actorModel",
-] as const satisfies readonly (keyof Decision)[];
+function normalizedDecisionValue(value: string | null | undefined): string | null {
+  return value ?? null;
+}
+
+function sameDecision(input: Decision, existing: ReviewAdjudication): boolean {
+  return (
+    normalizedDecisionValue(input.originalClass) === existing.originalClass &&
+    normalizedDecisionValue(input.adjudicatedClass) === existing.adjudicatedClass &&
+    normalizedDecisionValue(input.reasonCode) === existing.reasonCode &&
+    normalizedDecisionValue(input.evidenceRef) === existing.evidenceRef &&
+    normalizedDecisionValue(input.evidenceSha) === existing.evidenceSha &&
+    normalizedDecisionValue(input.note) === existing.note &&
+    normalizedDecisionValue(input.actorRole) === existing.actorRole &&
+    normalizedDecisionValue(input.actorRunId) === existing.actorRunId &&
+    normalizedDecisionValue(input.actorModel) === existing.actorModel
+  );
+}
 
 function resolveDecision(input: UpsertAdjudicationInput, existing?: ReviewAdjudication) {
   const fencingToken = input.fencingToken;
@@ -215,7 +221,7 @@ function resolveDecision(input: UpsertAdjudicationInput, existing?: ReviewAdjudi
       fencingToken,
       auditStatus: input.adjudicatedClass === existing.adjudicatedClass ? auditStatus : "none",
     };
-  if (decisionFields.every((field) => (input[field] ?? null) === existing[field])) return existing;
+  if (sameDecision(input, existing)) return existing;
   const token = Math.max(fencingToken, existing.fencingToken);
   if (input.actorRole !== "orchestrator")
     return { decision: input, conflictFlag: false, fencingToken: token, auditStatus };

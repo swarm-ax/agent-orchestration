@@ -1,3 +1,4 @@
+import type { ShaperTask } from "../singleflight/burst-shaper.ts";
 import { BurstShaper } from "../singleflight/entry.ts";
 
 export type FleetConfig = {
@@ -89,8 +90,8 @@ export function forgeToken(env: Env): string | undefined {
 export function observerShaper(
   config: Pick<FleetConfig["observer"], "capacity" | "maxRate">,
   nowMs?: () => number,
-): BurstShaper<() => void> {
-  return new BurstShaper<() => void>({
+): BurstShaper<ShaperTask> {
+  return new BurstShaper<ShaperTask>({
     capacity: config.capacity,
     maxRate: config.maxRate,
     ...(nowMs === undefined ? {} : { nowMs }),

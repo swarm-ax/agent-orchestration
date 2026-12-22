@@ -149,8 +149,12 @@ export function openLineageReader(path: string | undefined, env: Env = process.e
   }
 }
 
+function runInline<T>(db: DatabaseSync, fn: (connection: DatabaseSync) => T): T {
+  return fn(db);
+}
+
 function inTransaction(db: DatabaseSync, path: string): StateStore {
-  const inline = <T>(fn: (connection: DatabaseSync) => T): T => fn(db);
+  const inline = runInline.bind(undefined, db) as StateStore["tx"];
   return { db, path, read: inline, tx: inline, close: () => undefined };
 }
 

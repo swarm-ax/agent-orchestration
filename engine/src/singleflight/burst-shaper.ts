@@ -1,5 +1,7 @@
 const priorities = ["P0", "P1", "P2", "P3"] as const;
 
+export type ShaperTask = () => void;
+
 export type Priority = (typeof priorities)[number];
 
 export type BurstShaperOptions = {
