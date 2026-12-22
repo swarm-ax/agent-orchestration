@@ -122,7 +122,10 @@ export function observe(context: Context): {
     if (planHolds.length > 0) append(holds, plan.owner, planHolds);
     for (const item of items) {
       if (item.held === true) continue;
-      const tids = item.threads.length > 0 ? [...new Set(item.threads)] : [null];
+      // Built at its declared type: no empty-cell null ever lands in a string-only array.
+      const tids: (string | null)[] = [];
+      for (const tid of item.threads) if (!tids.includes(tid)) tids.push(tid);
+      if (tids.length === 0) tids.push(null);
       for (const tid of tids) observations.push(assignment(context, plan, item, tid));
     }
   }

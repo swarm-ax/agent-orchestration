@@ -15,7 +15,7 @@ const engine = fileURLToPath(new URL("../..", import.meta.url));
 const entry = fileURLToPath(new URL("./entry.ts", import.meta.url));
 const scriptc = join(engine, "node_modules", ".bin", "scriptc");
 const NOW = "2026-12-21T10:00:00Z";
-const CLANG = spawnSync("clang", ["--version"]).status === 0;
+const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
 
 const PLAN = [
   "# p",
