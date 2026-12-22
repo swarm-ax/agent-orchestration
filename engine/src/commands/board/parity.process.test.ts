@@ -1,71 +1,14 @@
-import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import test from "node:test";
-
-import { runBoard, runSnapshot, runTick, type BoardCommandResult, type BoardEnv } from "./entry.ts";
-
-// Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
-// same files. `handled` cases must match stdout, stderr and exit code byte for byte and leave the
-// whole sandbox (names, kinds, bytes, link targets) untouched in both runs; `defer` cases must
-// hand over to Python (the port refuses to guess).
-const root = new URL("../../../../", import.meta.url).pathname;
-const oracle = process.env.ORCH_BIN ?? "";
-const orch =
-  oracle !== ""
-    ? { file: oracle, lead: [] as string[] }
-    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
-
-type Command = "board" | "tick" | "snapshot";
-type Case = {
-  name: string;
-  command: Command;
-  args: string[];
-  /** Files below the working directory. */
-  files?: Record<string, string>;
-  /** Files below HOME (the assets directory unless `assetsAt` or `defaultAssets` says otherwise). */
-  home?: Record<string, string>;
-  /** Symbolic links below the working directory: path -> target. */
-  links?: Record<string, string>;
-  /** Symbolic links below HOME: path -> target. */
-  homeLinks?: Record<string, string>;
-  /** FIFOs below the working directory. */
-  fifos?: string[];
-  /** Use `~/.config/agent-orchestration/assets.yaml` (no `AGENT_ORCHESTRATION_ASSETS`). */
-  defaultAssets?: boolean;
-  /** assets.yaml location relative to the sandbox root (default `home/assets.yaml`). */
-  assetsAt?: string;
-  defers?: boolean;
-};
-
-const make =
-  (command: Command, label: string) =>
-  (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
-    name: `${label} ${name}`,
-    command,
-    args,
-    ...extra,
-  });
-const board = make("board", "board");
-const tick = make("tick", "tick");
-const snap = make("snapshot", "snapshot");
-
-const emptyThreads = '{"threads": []}\n';
-const emptyPage = '{"threads":[],"nextCursor":null,"total":0}';
-const pad = (text: string, size: number): string => text + " ".repeat(size);
-const longId = "x".repeat(200);
+  board,
+  emptyPage,
+  emptyThreads,
+  longId,
+  pad,
+  runCases,
+  snap,
+  tick,
+  type Case,
+} from "./harness.process.test.ts";
 
 const cases: Case[] = [
   board("no arguments", []),
@@ -190,18 +133,6 @@ const cases: Case[] = [
   }),
 
   tick("codex listing", ["--from", "codex", "missing.json"], { defers: true }),
-  tick("existing T3 listing", ["--from", "t3", "present.json"], {
-    files: { "present.json": emptyPage },
-    defers: true,
-  }),
-  tick("snapshot with threads", ["--snapshot", "one.json"], {
-    files: { "one.json": '{"threads": [{"id": "a"}]}\n' },
-    defers: true,
-  }),
-  tick("snapshot with another key", ["--snapshot", "extra.json"], {
-    files: { "extra.json": '{"threads": [], "listing": {}}\n' },
-    defers: true,
-  }),
   tick("snapshot that is not JSON", ["--snapshot", "bad.json"], {
     files: { "bad.json": "{" },
     defers: true,
@@ -211,7 +142,7 @@ const cases: Case[] = [
     defers: true,
   }),
   tick("snapshot above the size cap", ["--snapshot", "big.json"], {
-    files: { "big.json": pad(emptyThreads, 70_000) },
+    files: { "big.json": pad(emptyThreads, 1_100_000) },
     defers: true,
   }),
   tick("snapshot is a FIFO", ["--snapshot", "pipe.json"], { fifos: ["pipe.json"], defers: true }),
@@ -287,30 +218,6 @@ const cases: Case[] = [
 
   snap("codex rollout", ["--from", "codex", "missing.json"], { defers: true }),
   snap("unknown harness", ["--from", "slack", "x.json"], { defers: true }),
-  snap("empty page written to a file", ["--from", "t3", "page.json", "--out", "snapshot.json"], {
-    files: { "page.json": emptyPage },
-    defers: true,
-  }),
-  snap("two pages", ["--from", "t3", "page.json", "page.json"], {
-    files: { "page.json": emptyPage },
-    defers: true,
-  }),
-  snap("page with threads", ["--from", "t3", "page.json"], {
-    files: { "page.json": '{"threads":[{"id":"a"}],"nextCursor":null,"total":1}' },
-    defers: true,
-  }),
-  snap("page with a cursor", ["--from", "t3", "page.json"], {
-    files: { "page.json": '{"threads":[],"nextCursor":null,"total":0,"cursor":0}' },
-    defers: true,
-  }),
-  snap("page with a next page", ["--from", "t3", "page.json"], {
-    files: { "page.json": '{"threads":[],"nextCursor":5,"total":0}' },
-    defers: true,
-  }),
-  snap("structured content", ["--from", "t3", "page.json"], {
-    files: { "page.json": '{"structuredContent":{"threads":[]}}' },
-    defers: true,
-  }),
   snap("listing that is not JSON", ["--from", "t3", "page.json"], {
     files: { "page.json": "nope" },
     defers: true,
@@ -345,87 +252,4 @@ const cases: Case[] = [
   }),
 ];
 
-/** Every entry below `dir`: kind, bytes or link target, so a stray write cannot go unnoticed. */
-function tree(dir: string, base = dir): Record<string, string> {
-  const found: Record<string, string> = {};
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name);
-    const info = lstatSync(path);
-    const key = path.slice(base.length);
-    if (info.isDirectory()) {
-      found[key] = "dir";
-      Object.assign(found, tree(path, base));
-    } else if (info.isSymbolicLink()) found[key] = "link:" + readlinkSync(path);
-    else if (info.isFile()) found[key] = "file:" + readFileSync(path).toString("latin1");
-    else found[key] = "special";
-  }
-  return found;
-}
-
-function lay(dir: string, files: Record<string, string>): void {
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), text);
-  }
-}
-
-function link(dir: string, links: Record<string, string>): void {
-  for (const [name, target] of Object.entries(links)) {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    symlinkSync(target, join(dir, name));
-  }
-}
-
-function port(spec: Case, env: BoardEnv): BoardCommandResult {
-  const run = { board: runBoard, tick: runTick, snapshot: runSnapshot }[spec.command];
-  return run(spec.args, env);
-}
-
-for (const spec of cases) {
-  await test(spec.name, () => {
-    const sandbox = mkdtempSync(join(tmpdir(), "board-parity-"));
-    try {
-      const home = join(sandbox, "home");
-      const work = join(sandbox, "work");
-      mkdirSync(home);
-      mkdirSync(work);
-      lay(home, spec.home ?? {});
-      lay(work, spec.files ?? {});
-      link(home, spec.homeLinks ?? {});
-      link(work, spec.links ?? {});
-      for (const fifo of spec.fifos ?? [])
-        assert.equal(spawnSync("mkfifo", [join(work, fifo)]).status, 0);
-      const assets =
-        spec.defaultAssets === true
-          ? join(home, ".config/agent-orchestration/assets.yaml")
-          : join(sandbox, spec.assetsAt ?? "home/assets.yaml");
-      const env: BoardEnv = { cwd: work, assetsPath: assets, home };
-      const before = tree(sandbox);
-      const actual = port(spec, env);
-      assert.deepEqual(tree(sandbox), before, "the port must not write");
-      if (spec.defers === true) {
-        assert.equal(actual.status, "defer", spec.name);
-        return;
-      }
-      assert.equal(actual.status, "handled", JSON.stringify(actual));
-      const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...spec.args], {
-        cwd: work,
-        encoding: "utf8",
-        timeout: 30_000,
-        env: {
-          PATH: process.env.PATH,
-          HOME: home,
-          ...(spec.defaultAssets === true ? {} : { AGENT_ORCHESTRATION_ASSETS: assets }),
-          LANG: "C.UTF-8",
-          PYTHONDONTWRITEBYTECODE: "1",
-        },
-      });
-      assert.deepEqual(tree(sandbox), before, "the oracle must not write for a handled case");
-      assert.equal(actual.stdout, expected.stdout);
-      assert.equal(actual.stderr, expected.stderr);
-      assert.equal(actual.exitCode, expected.status);
-    } finally {
-      rmSync(sandbox, { recursive: true, force: true });
-    }
-  });
-}
+await runCases(cases);

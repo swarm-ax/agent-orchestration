@@ -1,31 +1,57 @@
-import { resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { closeSync, constants, openSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, pathArg, pathFlag } from "./args.ts";
-import { readJson } from "./read.ts";
-import { absent, requireQuietHost, type BoardEnv } from "./sandbox.ts";
+import {
+  conversation,
+  coverage,
+  dump,
+  readPages,
+  t3Rows,
+  UNREADABLE,
+  type Json,
+} from "./listing.ts";
+import { requireQuietHost, type BoardEnv } from "./sandbox.ts";
 
 const VALUED = ["--from", "--out"];
 const PATHS = ["--out"];
 const USAGE = "usage: orch.py snapshot [options]";
+const UNWRITABLE = "provide readable harness input and a writable --out file";
+const lexical = pythonRegex(String.raw`(^|/)\.\.?(/|$)|//|/$`);
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
 
-/** A T3 listing page with no threads and no further page: `_t3_listing_coverage` is `open`. */
-function emptyPage(value: unknown): boolean {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const page = value as Record<string, unknown>;
-  const keys = Object.keys(page).sort().join();
-  return (
-    keys === "nextCursor,threads,total" &&
-    page.nextCursor === null &&
-    page.total === 0 &&
-    Array.isArray(page.threads) &&
-    page.threads.length === 0
-  );
+/**
+ * `core._atomic_text`: a private temp file beside the target, then a rename over it. The temp file
+ * is mode 0600 (as `mkstemp` makes it) and is removed when anything fails. False means an OSError.
+ */
+function writeAtomic(path: string, text: string): boolean {
+  const temp = join(dirname(path), ".orch-" + randomBytes(6).toString("hex"));
+  let fd: number | undefined;
+  try {
+    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    writeSync(fd, text);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(temp, path);
+    return true;
+  } catch {
+    if (fd !== undefined) closeSync(fd);
+    try {
+      unlinkSync(temp);
+    } catch {
+      // The temp file was never created.
+    }
+    return false;
+  }
 }
 
 /**
- * `orch.py snapshot` on a host with no assets: the argument refusals, an unreadable T3 listing, and
- * one empty T3 page printed to stdout. Anything that parses real listings or writes `--out` defers.
+ * `orch.py snapshot` on a host with no assets: the argument refusals and `--from t3` over real
+ * listings, printed or written atomically to `--out`. Codex rollouts, links, odd numbers or text
+ * and anything else Python reads differently defer.
  */
 export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, [], PATHS);
@@ -43,17 +69,28 @@ export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): Sele
     );
   if (typeof harness !== "string")
     return handled(1, [action("pass --from for a supported snapshot adapter")]);
-  const first = resolve(env.cwd, pathArg(listings[0] ?? ""));
-  if (harness === "t3" && absent(first))
-    return handled(1, [
-      "error: 1 problem(s); action: provide readable harness input and a writable --out file",
-    ]);
-  if (harness !== "t3" || out !== undefined || listings.length !== 1 || !emptyPage(readJson(first)))
-    return deferNow("listing needs the harness adapter");
-  return {
-    kind: "handled",
-    exitCode: 0,
-    stdout: '{"threads": [], "listing": {"harness": "t3", "coverage": "open"}}\n',
-    stderr: action("use the normalized JSON with tick --snapshot") + "\n",
-  };
+  if (harness !== "t3") return deferNow("Codex rollouts need the harness adapter");
+  const failed = (decision: string) => handled(1, ["error: 1 problem(s); action: " + decision]);
+  const pages = readPages(listings.map((file) => resolve(env.cwd, pathArg(file))));
+  if ("fault" in pages) return failed(pages.fault === UNREADABLE ? UNWRITABLE : pages.fault);
+  const { threads, notes } = conversation(t3Rows(pages));
+  const data: Json = { threads };
+  const reach = coverage(pages);
+  if (reach !== "open" || notes.length === 0) data.listing = { harness: "t3", coverage: reach };
+  const payload = dump(data) + "\n";
+  if (nonAscii.test(payload)) return deferNow("non-ASCII text needs Python");
+  if (out === undefined) {
+    const lines = [
+      ...notes.map((note) => "note: " + note),
+      action("use the normalized JSON with tick --snapshot"),
+    ];
+    return { kind: "handled", exitCode: 0, stdout: payload, stderr: lines.join("\n") + "\n" };
+  }
+  if (lexical.test(out)) return deferNow("path form needs Python");
+  if (!writeAtomic(resolve(env.cwd, out), payload)) return failed(UNWRITABLE);
+  const lines = [
+    ...notes.map((note) => "note: " + note),
+    action("run tick --snapshot with the saved snapshot"),
+  ];
+  return handled(0, lines);
 }
