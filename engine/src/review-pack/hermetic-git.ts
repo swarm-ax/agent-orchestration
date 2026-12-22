@@ -31,6 +31,8 @@ const FIXED_ENV = {
   // No transport at all: Git before 2.45 ignores GIT_NO_LAZY_FETCH and would fetch and write.
   GIT_ALLOW_PROTOCOL: "",
   GIT_OPTIONAL_LOCKS: "0",
+  // No index: `--attr-source` and check-attr would read a repository's index (open("") is ENOENT).
+  GIT_INDEX_FILE: "",
 };
 /** Repository config that tree-to-tree diffs still read, pinned to Git's defaults (`-c` wins). */
 const OVERRIDES = [
@@ -39,6 +41,8 @@ const OVERRIDES = [
   "core.quotePath=true",
   "core.abbrev=auto",
   "core.commitGraph=false",
+  // Reading even an empty index runs the fsmonitor hook; no other key starts a program.
+  "core.fsmonitor=false",
   "diff.default.binary=auto",
   "advice.graftFileDeprecated=false",
 ];
