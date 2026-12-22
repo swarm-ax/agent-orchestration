@@ -1,0 +1,295 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { runRetroCommand } from "../commands-retro/entry.ts";
+import { runSnapshot } from "../commands/board/entry.ts";
+import { runOpsCommand } from "../commands/ops/entry.ts";
+import { runPlansReopen, runPlansResume } from "../commands/plans/entry.ts";
+import {
+  PORTED_COMMANDS,
+  SLICE_A_COMMANDS,
+  SLICE_C_COMMANDS,
+  dispatchSliceC,
+  routeCommands,
+  type RouteContext,
+  type SliceCCommand,
+  type SliceCContext,
+} from "./entry.ts";
+
+const settings = (runtime: Record<string, unknown>): unknown => ({ preferences: { runtime } });
+const route = (over: Partial<RouteContext> = {}): RouteContext => ({
+  assets: settings({ engine: "ts" }),
+  env: { HOME: "/nonexistent-home", PATH: process.env.PATH },
+  nativeAvailable: true,
+  nodeAvailable: true,
+  ...over,
+});
+const PLANS = ["plan", "item", "decide", "pause", "resume"];
+const MORE = ["plan-check", "ledger-check", "history", "board", "retro-check", "usage", "check"];
+const ARGV: Record<SliceCCommand, string[]> = {
+  plan: ["reopen", "gone"],
+  item: ["gone", "a"],
+  decide: ["gone", "a", "--reject"],
+  pause: ["--plan", "gone.md", "--reason", "x"],
+  resume: ["--plan", "gone.md"],
+  "plan-check": ["gone.md"],
+  log: ["--event", "friction"],
+  history: [],
+  report: [],
+  "ledger-check": [],
+  handback: ["--ref", "x", "--query", "summary"],
+  digest: ["--from", "t3"],
+  board: [],
+  tick: ["none.json"],
+  snapshot: [],
+  "retro-check": [],
+  backlog: [],
+  usage: ["--from", "manual"],
+  check: ["--available", "@missing.json"],
+  "operator-turn": ["status", "--resource", "ci"],
+};
+
+type Ctx = (over?: Partial<SliceCContext>) => SliceCContext;
+
+/** A throwaway working directory that also serves as HOME and assets directory. */
+function withSandbox(run: (dir: string, ctx: Ctx) => void) {
+  const dir = mkdtempSync(join(tmpdir(), "slice-c-"));
+  try {
+    const env = { HOME: dir, PATH: process.env.PATH, AGENT_ORCHESTRATION_ASSETS: `${dir}/a.yaml` };
+    run(dir, (over = {}) => ({ route: route({ env }), cwd: dir, ...over }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+type Exec = NonNullable<SliceCContext["exec"]>;
+const exits =
+  (code: number, stdout = "", seen?: string[]): Exec =>
+  (): ReturnType<Exec> => {
+    seen?.push("git");
+    return { kind: "exit", status: code, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) };
+  };
+
+/** A context whose `skillVersion` records every read: the ledger wrapper reads it once per run. */
+function counted(base: SliceCContext, reads: string[], version = "1.2.3"): SliceCContext {
+  return {
+    ...base,
+    get skillVersion(): string {
+      reads.push("read");
+      return version;
+    },
+  };
+}
+
+void test("the 20 Slice C commands are unique, ported and disjoint from Slice A", () => {
+  assert.equal(SLICE_C_COMMANDS.length, 20);
+  assert.equal(new Set(SLICE_C_COMMANDS).size, 20);
+  for (const command of SLICE_C_COMMANDS) {
+    assert.ok((PORTED_COMMANDS as readonly string[]).includes(command), command);
+    assert.ok(!(SLICE_A_COMMANDS as readonly string[]).includes(command), command);
+  }
+});
+
+void test("the default python engine routes every command to the bridge and runs no handler", () => {
+  const names = [...SLICE_C_COMMANDS];
+  const bridged = routeCommands(names, route({ assets: {} })).routes;
+  assert.deepEqual(
+    names.map((name) => bridged[name]?.runtime),
+    names.map(() => "python-bridge"),
+  );
+  withSandbox((_, ctx) => {
+    for (const command of SLICE_C_COMMANDS) {
+      const seen: string[] = [];
+      const poisoned = counted(
+        ctx({ route: route({ assets: {} }), exec: exits(0, "", seen) }),
+        seen,
+      );
+      const result = dispatchSliceC(command, ARGV[command], poisoned);
+      assert.deepEqual(result, { status: "defer", reason: "runtime engine python" }, command);
+      assert.deepEqual(seen, [], `${command} ran a handler or git`);
+    }
+  });
+});
+
+void test("engine ts and hybrid route all commands native, node without native", () => {
+  const names = [...SLICE_C_COMMANDS];
+  const runtimes = (over: Partial<RouteContext>) =>
+    Object.values(routeCommands(names, route(over)).routes).map((r) => r.runtime);
+  const all = (runtime: string) => names.map(() => runtime);
+  assert.deepEqual(runtimes({}), all("native"));
+  assert.deepEqual(runtimes({ assets: settings({ engine: "hybrid" }) }), all("native"));
+  assert.deepEqual(runtimes({ env: { AO_NATIVE: "0" } }), all("node"));
+  assert.deepEqual(
+    runtimes({ env: { AO_NATIVE: "0" }, nodeAvailable: false }),
+    all("python-bridge"),
+  );
+});
+
+void test("prototype keys, unknown and foreign commands defer", () => {
+  const keys = ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"];
+  withSandbox((_, ctx) => {
+    for (const key of keys) {
+      const unported = { status: "defer", reason: "command not ported" };
+      assert.deepEqual(dispatchSliceC(key, [], ctx()), unported, key);
+      // Even a registry that lists the name never reaches an inherited property.
+      const listed = ctx({ route: route({ registry: keys }) });
+      const foreign = { status: "defer", reason: "not a Slice C command" };
+      assert.deepEqual(dispatchSliceC(key, [], listed), foreign, key);
+    }
+    assert.deepEqual(dispatchSliceC("probe", [], ctx()), {
+      status: "defer",
+      reason: "command not ported",
+    });
+    assert.deepEqual(dispatchSliceC("classify", ["--help"], ctx()), {
+      status: "defer",
+      reason: "not a Slice C command",
+    });
+  });
+});
+
+void test("an unresolved environment defers every command before any handler runs", () => {
+  withSandbox((dir) => {
+    for (const command of SLICE_C_COMMANDS) {
+      const seen: string[] = [];
+      const bare: SliceCContext = { route: route({ env: {} }), cwd: dir, exec: exits(0, "", seen) };
+      const result = dispatchSliceC(command, ARGV[command], counted(bare, seen));
+      assert.deepEqual(result, { status: "defer", reason: "home directory unknown" }, command);
+      assert.deepEqual(seen, [], command);
+    }
+  });
+});
+
+void test("the checkout root is resolved for the plan commands only, and fails closed", () => {
+  withSandbox((dir, ctx) => {
+    for (const command of PLANS) {
+      for (const code of [127, 124]) {
+        const result = dispatchSliceC(
+          command,
+          ARGV[command as SliceCCommand],
+          ctx({ exec: exits(code) }),
+        );
+        assert.deepEqual(result, {
+          status: "defer",
+          reason: "git unavailable for the checkout root",
+        });
+      }
+      const given = ctx({ repoRoot: dir, exec: exits(127) });
+      assert.equal(
+        dispatchSliceC(command, ARGV[command as SliceCCommand], given).status,
+        "handled",
+      );
+    }
+    const spawned: string[] = [];
+    for (const command of MORE)
+      dispatchSliceC(
+        command,
+        ARGV[command as SliceCCommand],
+        ctx({ exec: exits(127, "", spawned) }),
+      );
+    assert.deepEqual(spawned, [], "only the plan commands ask git for the checkout root");
+    const outside = ctx({ exec: exits(128, "", spawned) });
+    assert.equal(dispatchSliceC("pause", ARGV.pause, outside).status, "handled");
+    assert.deepEqual(spawned, ["git"], "one git call per dispatch");
+  });
+});
+
+void test("a throwing handler or context defers and is never turned into a result", () => {
+  withSandbox((_, ctx) => {
+    const boom = new Error("boom");
+    const throwing = ctx({
+      exec: () => {
+        throw boom;
+      },
+    });
+    assert.deepEqual(dispatchSliceC("pause", ARGV.pause, throwing), {
+      status: "defer",
+      reason: "handler failed: boom",
+    });
+    const version = {
+      ...ctx(),
+      get skillVersion(): string {
+        throw boom;
+      },
+    };
+    assert.deepEqual(dispatchSliceC("history", [], version), {
+      status: "defer",
+      reason: "handler failed: boom",
+    });
+  });
+});
+
+void test("a handled exit code passes through intact and runs exactly one handler", () => {
+  withSandbox((dir, ctx) => {
+    const env = ctx().route.env;
+    const assetsPath = `${dir}/a.yaml`;
+    const plans = { cwd: dir, assetsPath, home: dir, repoRoot: dir };
+    const direct = {
+      plan: runPlansReopen(ARGV.plan, plans),
+      resume: runPlansResume(ARGV.resume, plans),
+      snapshot: runSnapshot([], { cwd: dir, assetsPath, home: dir }),
+      retro: runRetroCommand("retro-check", [], { cwd: dir, assetsPath, env }),
+      check: runOpsCommand("check", ARGV.check, { cwd: dir, env }),
+    };
+    const reads: string[] = [];
+    const logged = {
+      status: "handled",
+      exitCode: 1,
+      stdout:
+        "error: friction requires --ref, --note\naction: rerun log --event friction with --ref, --note\n",
+      stderr: "",
+    };
+    const got = {
+      plan: dispatchSliceC("plan", ARGV.plan, ctx()),
+      resume: dispatchSliceC("resume", ARGV.resume, ctx()),
+      snapshot: dispatchSliceC("snapshot", [], ctx()),
+      retro: dispatchSliceC("retro-check", [], ctx()),
+      check: dispatchSliceC("check", ARGV.check, ctx()),
+      log: dispatchSliceC("log", ARGV.log, counted(ctx(), reads)),
+    };
+    assert.deepEqual({ ...got, log: undefined }, { ...direct, log: undefined });
+    assert.deepEqual(got.log, logged);
+    assert.deepEqual(reads, ["read"], "the ledger handler ran once");
+    const codes = Object.values(got).map((one) => (one.status === "handled" ? one.exitCode : -1));
+    assert.deepEqual(codes, [1, 1, 2, 2, 1, 1]);
+  });
+});
+
+void test("the home override reaches the plan output; HOME is the default", () => {
+  withSandbox((_, ctx) => {
+    const shown = (home: string | undefined) => {
+      const over = home === undefined ? {} : { home };
+      const result = dispatchSliceC("plan-check", ["gone.md"], ctx(over));
+      return result.status === "handled" ? result.stdout.split("\n")[0] : result;
+    };
+    assert.equal(shown(undefined), "error: plan file ~/gone.md is not readable");
+    assert.equal(shown("/elsewhere"), "error: plan file gone.md is not readable");
+  });
+});
+
+void test("ledger rows carry the given skill version, else the checkout's SKILL.md version", () => {
+  withSandbox((dir, ctx) => {
+    const state = join(dir, ".local/state/agent-orchestration");
+    mkdirSync(state, { recursive: true });
+    writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n");
+    const row = "--event select --repo r --complexity trivial --risk low --provider p --model m"
+      .concat(" --effort low --role reviewer")
+      .split(" ");
+    const skill = new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url);
+    const installed = readFileSync(skill, "utf8").split('\n  version: "')[1]?.split('"')[0];
+    assert.equal(installed?.split(".").length, 3);
+    for (const [given, version] of [
+      ["9.8.7", "9.8.7"],
+      [undefined, installed],
+    ] as const) {
+      rmSync(join(dir, "ledger.jsonl"), { force: true });
+      const over = given === undefined ? {} : { skillVersion: given };
+      const result = dispatchSliceC("log", row, ctx(over));
+      assert.equal(result.status === "handled" ? result.exitCode : result, 0);
+      const written = readFileSync(join(dir, "ledger.jsonl"), "utf8");
+      assert.ok(written.includes(`"skill_version":"${version}"`), written);
+    }
+  });
+});
