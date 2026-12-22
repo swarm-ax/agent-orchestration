@@ -2,9 +2,12 @@ import { Buffer } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
   copyFileSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -247,6 +250,25 @@ function buildOptions(args: string[], host: Target) {
   };
 }
 
+function cacheDirectory(configured: string | undefined, fallback: string): string {
+  if (configured !== undefined && configured !== "") {
+    const path = resolve(configured);
+    try {
+      mkdirSync(path, { mode: 0o700, recursive: true });
+      const entry = lstatSync(path);
+      if (entry.isDirectory()) {
+        accessSync(path, constants.W_OK | constants.X_OK);
+        if ((entry.mode & 0o7777) !== 0o700) chmodSync(path, 0o700);
+        return path;
+      }
+    } catch {
+      // An unavailable cache must not prevent an isolated build.
+    }
+  }
+  mkdirSync(fallback, { mode: 0o700 });
+  return fallback;
+}
+
 function main(): void {
   if (process.platform === "win32") {
     throw new Error("Windows is not supported; supported platforms are Linux and macOS");
@@ -263,9 +285,9 @@ function main(): void {
       SCRIPTC_CHECKER_SERVER: "0",
       SCRIPTC_CODEGEN_SERVER: "0",
       SCRIPTC_STATE_DIR: join(state, "state"),
-      SCRIPTC_CACHE_DIR: join(state, "cache"),
+      SCRIPTC_CACHE_DIR: cacheDirectory(process.env.SCRIPTC_CACHE_DIR, join(state, "cache")),
       SCRIPTC_CACHE_MAX_MB: "64",
-      ZIG_LOCAL_CACHE_DIR: join(state, "zig"),
+      ZIG_LOCAL_CACHE_DIR: cacheDirectory(process.env.ZIG_LOCAL_CACHE_DIR, join(state, "zig")),
     };
     delete env.SCRIPTC_TARGET;
     delete env.SCRIPTC_RUNTIME_PACK;

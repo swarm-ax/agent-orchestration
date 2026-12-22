@@ -332,26 +332,37 @@ class Probe(unittest.TestCase):
         self.assertFalse(self.probe())
 
     def test_push_accepts_queue_reuse_only_with_proven_path_and_pr_marker(self):
-        for workflow in ("typescript", "native-engine"):
+        layouts = {
+            "typescript": ("ts-selection", "Run pnpm test", (
+                "Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
+                "Run fast gates", "Check production dependencies", "Check added comments",
+            )),
+            "native-engine": ("native-selection", "Check native suite results", ()),
+        }
+        for workflow, (selection_job, aggregate_step, skipped_steps) in layouts.items():
             with self.subTest(workflow=workflow):
                 self.fixture(workflow)
                 self.target = "push"
                 queue_run = self.run | {"id": RUN + 1, "head_sha": HEAD, "event": "merge_group",
                                         "created_at": NOW.isoformat()}
-                queue_steps = [
+                select_steps = [
                     self.step("Probe reusable validation"),
                     self.step("Check out full suite source") | {"conclusion": "skipped"},
                     self.step("Check whether the candidate changes suite paths"),
-                    self.step("Upload validation marker") | {"conclusion": "skipped"},
-                    *(self.step(name) | {"conclusion": "skipped"} for name in keys.WORKFLOWS[workflow][1]),
                 ]
-                queue_job = self.jobs[0] | {"head_sha": HEAD, "steps": queue_steps}
+                aggregate_steps = [
+                    self.step(aggregate_step),
+                    self.step("Upload validation marker") | {"conclusion": "skipped"},
+                    *(self.step(name) | {"conclusion": "skipped"} for name in skipped_steps),
+                ]
+                queue_job = self.jobs[0] | {"head_sha": HEAD, "steps": aggregate_steps}
+                selection = queue_job | {"name": selection_job, "steps": select_steps}
 
-                def api(uri, queue_run=queue_run, queue_job=queue_job):
+                def api(uri, queue_run=queue_run, queue_job=queue_job, selection=selection):
                     if uri == self.queue_query():
                         return {"workflow_runs": [queue_run]}
                     if uri == f"actions/runs/{RUN + 1}/attempts/1/jobs?per_page=100":
-                        return {"jobs": [queue_job], "total_count": 1}
+                        return {"jobs": [queue_job, selection], "total_count": 2}
                     return self.api(uri)
 
                 self.assertTrue(self.probe(api))
@@ -360,10 +371,12 @@ class Probe(unittest.TestCase):
                                    {"head_repository": {"id": 999}}):
                     with patch.dict(queue_run, run_change):
                         self.assertFalse(self.probe(api), run_change)
-                for step in queue_steps:
+                for step in (*select_steps, *aggregate_steps):
                     with patch.dict(step, {"conclusion": "cancelled"}):
                         self.assertFalse(self.probe(api), step)
-                with patch.dict(queue_steps[1], {"conclusion": "success"}):
+                with patch.dict(select_steps[1], {"conclusion": "success"}):
+                    self.assertFalse(self.probe(api))
+                with patch.dict(selection, {"conclusion": "skipped"}):
                     self.assertFalse(self.probe(api))
                 with patch.dict(self.artifact, {"expired": True}):
                     self.assertFalse(self.probe(api))
