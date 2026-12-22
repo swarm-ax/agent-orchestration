@@ -52,6 +52,5 @@ function coverage(
 }
 export const hasFullCoverage = asPython(coverage, (rows, base, head, options?: CoverageOptions) => [
   [base, head, options?.errors],
-  rows.map(([index]) => index),
-  rows.map(([, row]) => row),
+  rows,
 ]);

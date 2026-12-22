@@ -1,5 +1,7 @@
 // Python value rules for parsed JSON rows: `==`, `dict[key]` and set membership, and when a ported
 // rule must defer to Python instead.
+import { types } from "node:util";
+
 import { isMap } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -46,40 +48,39 @@ export function hashKey(value: unknown): string {
 }
 
 // The row fields whose numbers decide a rule: ranges, patch ids, depth, classes and truthy flags.
-const DECISION_FIELDS =
-  "base head old_base old_head delta_from scope patch_id budget_key lineage_depth finding_classes cap_decision resolves _implementer_run".split(
-    " ",
-  );
+const FIELDS = new Set([
+  ..."base head old_base old_head delta_from scope patch_id budget_key lineage_depth".split(" "),
+  ..."finding_classes cap_decision resolves _implementer_run".split(" "),
+]);
 
-/** Defers a number JS cannot read as Python does, in lists and maps too: only safe ints but -0 pass. */
-function exact(value: unknown): void {
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value) || Object.is(value, -0))
-      throw new Defer("a float, a non-finite number or an integer past 2**53");
-  } else if (Array.isArray(value)) for (const item of value) exact(item);
-  else if (typeof value === "object" && value !== null) {
-    const proto: unknown = Object.getPrototypeOf(value);
-    // A reader that keeps floats apart (py-json's PyFloat) lets `1.0` defer here.
-    if (proto !== Object.prototype && proto !== null)
-      throw new Defer("a value outside parsed JSON");
-    for (const item of Object.values(value)) exact(item);
-  }
+// Defers all but parsed JSON whose numbers JS reads as Python does (safe ints but -0; plain maps and
+// lists of own data values, no holes; py-json's PyFloat defers). A list hands `fields` to its items.
+function walk(value: unknown, fields?: ReadonlySet<string>): void {
+  const odd = typeof value === "number" && (!Number.isSafeInteger(value) || Object.is(value, -0));
+  // A proxy (or a getter, below) could answer each read differently, so neither is read.
+  if (odd || typeof value === "bigint" || types.isProxy(value)) throw new Defer("not parsed JSON");
+  if (typeof value !== "object" || value === null) return;
+  const list = Array.isArray(value);
+  const proto: unknown = Object.getPrototypeOf(value);
+  const slots = Object.entries(Object.getOwnPropertyDescriptors(value));
+  const plain = list ? proto === Array.prototype : proto === Object.prototype || proto === null;
+  const holes = list && slots.length !== value.length + 1;
+  if (!plain || holes || slots.some(([, slot]) => !("value" in slot)))
+    throw new Defer("a value outside parsed JSON");
+  for (const [key, slot] of slots)
+    if (list || !fields || fields.has(key)) walk(slot.value, list ? fields : undefined);
 }
 
 /**
- * A ported rule that defers to Python when a decision field of an input row (or an input that is not
- * a row) holds a number JS cannot read as Python does, and where Python raises.
+ * A ported rule that defers to Python unless its inputs are such JSON (rows by their decision fields;
+ * `final` is walked as a row), and where Python raises.
  */
 export function asPython<A extends unknown[], T>(
   rule: (...args: A) => T,
-  inputs: (...args: A) => readonly (readonly unknown[])[],
+  inputs: (...args: A) => readonly unknown[],
 ): (...args: A) => T {
   return (...args) => {
-    for (const list of inputs(...args))
-      for (const input of list)
-        if (isMap(input) && Object.getPrototypeOf(input) === Object.prototype)
-          for (const key of DECISION_FIELDS) exact(input[key]);
-        else exact(input);
+    walk(inputs(...args), FIELDS);
     try {
       return rule(...args);
     } catch (error) {

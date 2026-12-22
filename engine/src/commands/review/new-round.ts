@@ -81,7 +81,7 @@ function annotate(
     Object.assign(fields, { hygiene_delta: true, charge_v1: 0 });
   return fields;
 }
-export const annotateRound = asPython(annotate, (row, earlier) => [[row], earlier]);
+export const annotateRound = asPython(annotate, (row, earlier) => [row, earlier]);
 
 /** `_blocking_count`: the positive integer counts of hard-blocking classes, or none without counts. */
 function blockingCount(row: Row): number | undefined {
@@ -89,10 +89,9 @@ function blockingCount(row: Row): number | undefined {
   if (!isMap(classes) || Object.keys(classes).length === 0) return undefined;
   let total = 0;
   for (const [kind, count] of Object.entries(classes))
-    if (DIVERGENCE_BLOCKING.has(kind) && isInt(count) && count > 0) {
-      total += count;
-      if (!Number.isSafeInteger(total)) throw new Defer("a blocking count past 2**53");
-    }
+    if (DIVERGENCE_BLOCKING.has(kind) && isInt(count) && count > 0) total += count;
+  // The counts are positive safe ints, so a partial sum past 2**53 leaves the total past it too.
+  if (!Number.isSafeInteger(total)) throw new Defer("a blocking count past 2**53");
   return total;
 }
 
@@ -165,4 +164,4 @@ function divergence(row: unknown, earlier: readonly unknown[], options: Row): Ro
     ? { carb_decision: "redesign-required", carb_state: decision.nextState }
     : {};
 }
-export const checkDivergence = asPython(divergence, (row, earlier) => [[row], earlier]);
+export const checkDivergence = asPython(divergence, (row, earlier) => [row, earlier]);

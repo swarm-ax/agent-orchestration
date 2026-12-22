@@ -15,7 +15,6 @@ import {
   assertLinear,
   classes,
   compare,
-  counted,
   json,
   mostly,
   own,
@@ -166,6 +165,7 @@ void test("the final review after the cap matches the Python oracle", () => {
 });
 
 void test("the final review takes linear work in its classes", () => {
+  // Plain inputs: asPython defers a proxy, so `counted()` reads cannot reach the rule (#1521 r2 F3).
   const { hooks } = recorder();
   assertLinear([
     [
@@ -174,7 +174,7 @@ void test("the final review takes linear work in its classes", () => {
         const row = {
           ...final,
           result: "findings",
-          finding_classes: counted(Array.from({ length: n }, (_, at) => `k${at}`)),
+          finding_classes: Array.from({ length: n }, (_, at) => `k${at}`),
         };
         return () => checkFinalReview(row, decided, null, () => "", hooks.retry);
       },
