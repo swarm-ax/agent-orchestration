@@ -170,7 +170,7 @@ void test("every kind has a fixed action of at most 100 characters; unreadable f
     assert.ok(action.length > 0 && action.length <= 100, kind);
   }
   const unparsed = digest([row({ kind: "unparsed", access: true })]).doc.items[0]?.action;
-  assert.match(String(unparsed), /access/);
+  assert.ok(String(unparsed).includes("access"));
   const stale = digest([row({ kind: "snapshot-stale", access: true })]).doc.items[0]?.action;
   assert.equal(stale, "provide readable conversation snapshot JSON");
   assert.equal(
@@ -191,13 +191,13 @@ void test("strings are cut: plan 60, item 40, thread and owner 40, repo 80, dir 
     }),
     row({ kind: "repo-unavailable", dir: long("d", 101), plan: null, item: null, thread: null }),
   ]);
-  const [first, second] = doc.items;
-  assert.equal(first?.plan, long("p", 59) + "…");
-  assert.equal(first?.item, long("i", 39) + "…");
-  assert.equal(first?.thread, long("t", 39) + "…");
-  assert.equal(first?.owner, long("o", 39) + "…");
-  assert.equal(first?.repo, long("r", 79) + "…");
-  assert.equal(second?.dir, long("d", 99) + "…");
+  const [first = {}, second = {}] = doc.items;
+  assert.equal(first.plan, long("p", 59) + "…");
+  assert.equal(first.item, long("i", 39) + "…");
+  assert.equal(first.thread, long("t", 39) + "…");
+  assert.equal(first.owner, long("o", 39) + "…");
+  assert.equal(first.repo, long("r", 79) + "…");
+  assert.equal(second.dir, long("d", 99) + "…");
 });
 
 void test("ranking: severity, new first, since ascending with null last, then repo, plan, item, thread", () => {
@@ -338,7 +338,8 @@ void test("--repo lifts top-k, never the budget, and (unknown) selects plans wit
   const tight = digest(rows, { repo: "acme/api", maxTokens: 800 });
   assert.ok(tight.tokens <= 800);
   assert.equal(tight.doc.items.length + tight.doc.omitted.count, 30);
-  assert.match(String(tight.doc.action), /--full --after \d+ --repo acme\/api /);
+  assert.ok(String(tight.doc.action).includes(" --repo acme/api for the "));
+  assert.ok(String(tight.doc.action).startsWith("rerun supervise digest --full --after "));
   const orphan = digest([row({ repo: null }), row({ item: "I2" })], { repo: "(unknown)" });
   assert.deepEqual(
     orphan.doc.items.map((item) => item.repo),
@@ -404,7 +405,7 @@ function fleetRows(repos: number, perRepo: number, worst: boolean): DigestRow[] 
     for (let item = 0; item < perRepo; item++)
       rows.push(
         row({
-          kind: DIGEST_KINDS[(index + item) % DIGEST_KINDS.length],
+          kind: DIGEST_KINDS[(index + item) % DIGEST_KINDS.length] ?? "stalled",
           new: true,
           deferred: worst,
           repo: worst

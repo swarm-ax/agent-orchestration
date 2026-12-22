@@ -6,6 +6,13 @@ export * from "./classify.ts";
 export * from "./evaluate.ts";
 export * from "./model.ts";
 export type { SupervisionEnvelope } from "./envelope.ts";
+export {
+  DIGEST_KINDS,
+  buildDigest,
+  digestTokens,
+  type DigestInput,
+  type DigestRow,
+} from "./digest.ts";
 export { fleetSettings, type FleetSettings } from "./fleet-settings.ts";
 export { indexPlans, type IndexOptions, type PlanIndex } from "./plan-index.ts";
 export { readBounded, readPlans } from "./plans.ts";
