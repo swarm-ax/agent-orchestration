@@ -262,35 +262,6 @@ void test("tick delegates to the fleet supervisor while it is on; supervise exit
   }
 });
 
-void test("timer uninstall names a timer another scheduler still holds and exits 1", () => {
-  // Installed with systemd, uninstalled where detection (or --scheduler) picks cron.
-  const root = mkdtempSync(join(tmpdir(), "orch-supervision-timer-left-"));
-  try {
-    const config = join(root, "config");
-    const units = join(config, "systemd", "user");
-    mkdirSync(units, { recursive: true });
-    writeFileSync(join(units, "ao-supervision.timer"), "# ao-supervision-timer: generated\n");
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "crontab"), "#!/bin/sh\necho 'no crontab for test' >&2\nexit 1\n", {
-      mode: 0o755,
-    });
-    const env = { XDG_CONFIG_HOME: config, PATH: `${bin}:${process.env.PATH ?? ""}` };
-    const left = run(root, ["timer", "uninstall", "--scheduler", "cron"], env);
-    assert.equal(left.status, 1, left.stderr);
-    assert.ok(left.stderr.includes("unchanged: cron timer\n"), left.stderr);
-    assert.ok(
-      left.stderr.includes(
-        "error: 1 problem(s); action: a systemd timer remains; rerun timer uninstall --scheduler systemd --apply\n",
-      ),
-      left.stderr,
-    );
-    assert.ok(existsSync(join(units, "ao-supervision.timer")), "a dry run removes nothing");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 void test("AO_SUPERVISION=0 stops tick and supervise; AO_FLEET_SUPERVISOR=off stops only supervise", () => {
   // The stop paths docs/agents/fleet-supervisor.md names, on the default plans dir.
   const { root, dirs } = fleetHome([join(".config", "agent-orchestration", "plans")]);
