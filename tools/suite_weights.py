@@ -132,13 +132,13 @@ def cgroup_cpus():
 
     group = CGROUP_ROOT
     try:
-        for line in Path("/proc/self/cgroup").read_text().splitlines():
+        for line in Path("/proc/self/cgroup").read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("0::/"):
                 relative = Path(line.removeprefix("0::/").lstrip("/"))
                 if ".." not in relative.parts:
                     group = CGROUP_ROOT / relative
                 break
-    except OSError:
+    except (OSError, ValueError):
         pass
     for directory in (group, *group.parents):
         if directory == CGROUP_ROOT.parent:
@@ -166,7 +166,8 @@ def worker_batches(tests, weights):
         override = int(os.environ.get("AO_SUITE_WORKERS", "0"))
     except ValueError:
         override = 0
-    slots = min(4, override if override > 0 else cgroup_cpus(), len(ordered))
+    available = override if override > 0 else max(1, cgroup_cpus() // 2)
+    slots = min(4, available, len(ordered))
     assignments, _ = partition(ordered, slots)
     batches = [[] for _ in range(slots)]
     for test in tests:

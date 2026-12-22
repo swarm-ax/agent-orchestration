@@ -43,10 +43,13 @@ class SuiteWeights(unittest.TestCase):
             (child / "cpu.max").write_text("max 100000")
             (child.parent / "cpu.max").write_text("200000 100000")
             (root / "cpu.max").write_text("400000 100000")
+            proc_cgroup = root / "proc-cgroup"
+            proc_cgroup.write_bytes(b"9:cpu:/legacy-\xff\n0::/parent/child\n")
             read_text = Path.read_text
 
-            def read_cgroup(path):
-                return "0::/parent/child\n" if path == Path("/proc/self/cgroup") else read_text(path)
+            def read_cgroup(path, **kwargs):
+                target = proc_cgroup if path == Path("/proc/self/cgroup") else path
+                return read_text(target, **kwargs)
 
             with (patch.object(os, "process_cpu_count", return_value=6, create=True),
                   patch.object(suite_weights, "CGROUP_ROOT", root),
@@ -62,9 +65,9 @@ class SuiteWeights(unittest.TestCase):
                 case.id = lambda module=module, index=index: f"{module}.{index}"
         ids = [case.id() for case in cases]
         weights = dict.fromkeys(ids, 1)
-        for available, override, expected in ((6, "", 4), (3, "", 3), (1, "", 1),
+        for available, override, expected in ((8, "", 4), (6, "", 3), (4, "", 2), (3, "", 1), (1, "", 1),
                                                 (1, "3", 3), (6, "1", 1), (6, "9", 4),
-                                                (3, "abc", 3), (3, "0", 3)):
+                                                (4, "abc", 2), (6, "0", 3)):
             with (self.subTest(available=available, override=override),
                   patch.object(suite_weights, "cgroup_cpus", return_value=available, create=True),
                   patch.dict(os.environ, {"AO_SUITE_WORKERS": override})):
