@@ -16,6 +16,7 @@ import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
 // LEDGER_BURST_DURABLE=0 drops the fsync to show what it costs (a diagnostic only).
 const WRITES = 128;
 const durable = process.env.LEDGER_BURST_DURABLE !== "0";
+const SEED = "m-1";
 const argvFor = (index: number): string[] =>
   `--event select --repo burst --complexity standard --risk low --provider p --model m${index} --effort low --role reviewer --now 2026-01-01T00:00:00+00:00`.split(
     " ",
@@ -68,13 +69,15 @@ if (process.argv[2] === "writer") {
   };
 
   /** Exactly the 128 rows, each valid, complete and written once, in a file that ends in a newline. */
-  function verify(dir: string, count = WRITES): void {
+  function verify(dir: string, count = WRITES, seeded = 0): void {
     const text = readFileSync(join(dir, "ledger.jsonl"), "utf8");
     assert.ok(text.endsWith("\n"));
-    const rows = text
+    const every = text
       .slice(0, -1)
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const rows = every.filter((row) => row.model !== SEED);
+    assert.equal(every.length - rows.length, seeded, "the seed row, once, when one was written");
     assert.equal(rows.length, count);
     assert.deepEqual(
       rows.map((row) => String(row.model)).toSorted((a, b) => a.localeCompare(b)),
@@ -149,16 +152,19 @@ if (process.argv[2] === "writer") {
     return { child, ready, done: lines.then((rows) => JSON.parse(rows[1] ?? "") as Done) };
   }
 
-  async function burst(): Promise<ReturnType<typeof summary>> {
-    const dir = fresh("burst");
+  /** `existing`: the ledger already holds a row, so no writer creates it or syncs its directory. */
+  async function burst(existing: boolean): Promise<ReturnType<typeof summary>> {
+    const dir = fresh(existing ? "steady" : "burst");
     try {
+      if (existing)
+        assert.equal(runLedgerMutation("log", argvFor(-1), environment(dir)).status, "handled");
       const writers = Array.from({ length: WRITES }, (_, index) => writer(dir, index));
       await Promise.all(writers.map((one) => one.ready));
       const release = process.hrtime.bigint();
       for (const one of writers) one.child.stdin.write("go");
       const all = await Promise.all(writers.map((one) => one.done));
       assert.ok(all.every((one) => one.handled));
-      verify(dir);
+      verify(dir, WRITES, existing ? 1 : 0);
       const ends = all.map((one) => BigInt(one.end));
       const last = ends.reduce((latest, end) => (end > latest ? end : latest), release);
       return summary(
@@ -181,17 +187,16 @@ if (process.argv[2] === "writer") {
       host: { cpu: cpus()[0]?.model, threads: cpus().length, node: process.version, filesystem },
       durable,
       sequential: sequential(),
-      burst: await burst(),
+      burst: await burst(false),
+      burst_existing_ledger: await burst(true),
     };
     console.log("BURST " + JSON.stringify(report));
     if (process.env.LEDGER_BURST_REPORT !== undefined)
       writeFileSync(process.env.LEDGER_BURST_REPORT, JSON.stringify(report) + "\n");
     const budget = Number(process.env.LEDGER_BURST_BUDGET_MS ?? "");
     if (Number.isFinite(budget) && budget > 0)
-      assert.ok(
-        report.burst.total_ms <= budget,
-        `burst ${report.burst.total_ms} ms > ${budget} ms`,
-      );
+      for (const run of [report.burst, report.burst_existing_ledger])
+        assert.ok(run.total_ms <= budget, `burst ${run.total_ms} ms > ${budget} ms`);
   });
 
   /** Python and TypeScript appenders racing on one ledger must not tear, lose or repeat a row. */

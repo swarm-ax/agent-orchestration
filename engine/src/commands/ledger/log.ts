@@ -8,7 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { flagStamp, localStamp } from "./clock.ts";
-import { appendLine, hostId, ledgerPath } from "./store.ts";
+import { AppendFailed, appendLine, hostId, ledgerPath } from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -158,7 +158,16 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
       idempotency_key: randomUUID().replaceAll("-", ""),
       skill_version: env.skillVersion,
     };
-    appendLine(real, rowOf(flags, ts, event, tail), env.durable !== false);
+    try {
+      appendLine(real, rowOf(flags, ts, event, tail), env.env, env.durable !== false);
+    } catch (error) {
+      if (!(error instanceof AppendFailed)) throw error;
+      return handled(
+        1,
+        [],
+        `error: ${error.message}\naction: inspect ${ledger} before any rerun\n`,
+      );
+    }
     return handled(0, [`logged ${event} (${text(flags, "--repo")}) -> ${ledger}`]);
   });
 }
