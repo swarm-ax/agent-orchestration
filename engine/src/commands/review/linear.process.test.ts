@@ -454,3 +454,19 @@ void test("a shared value is walked once, and a cycle defers in 100 levels (#152
   ring.push(ring, ring);
   assert.throws(() => work(() => checkDivergence(counted({ note: ring }), [], {}), 100_000), Defer);
 });
+
+void test("a find is charged each callback it runs", () => {
+  // B4e1: recordedRef finds the first transferred round with find.
+  const searched: Shape = [
+    "a find up to every 16th item",
+    (m) => {
+      const list = items(m);
+      return () => {
+        linear(m);
+        for (let at = 0; at < m; at += 16) list.find((item) => item === at);
+      };
+    },
+    n,
+  ];
+  assert.throws(() => assertLinear([searched]), byCount);
+});
