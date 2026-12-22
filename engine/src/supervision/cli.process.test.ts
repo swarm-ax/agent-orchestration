@@ -1,7 +1,15 @@
 // `node src/supervision/entry.ts tick|timer`: the command a per-user timer runs, and its installer.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -249,6 +257,40 @@ void test("tick delegates to the fleet supervisor while it is on; supervise exit
       assert.ok(wrong.stderr.startsWith("usage: tick "), wrong.stderr);
       assert.ok(wrong.stderr.includes("supervise"), wrong.stderr);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("AO_SUPERVISION=0 stops tick and supervise; AO_FLEET_SUPERVISOR=off stops only supervise", () => {
+  // The stop paths docs/agents/fleet-supervisor.md names, on the default plans dir.
+  const { root, dirs } = fleetHome([join(".config", "agent-orchestration", "plans")]);
+  try {
+    const plans = dirs[0] ?? "";
+    mkdirSync(plans, { recursive: true });
+    writeFileSync(join(plans, "sample.md"), PLAN);
+    writeFileSync(join(plans, ".conversations.snapshot.json"), SNAPSHOT);
+    const stopped = { AO_SUPERVISION: "0" };
+    for (const verb of ["tick", "supervise"]) {
+      const off = run(root, [verb, "--now", NOW], stopped);
+      assert.deepEqual([off.status, off.stdout, off.stderr], [0, "", ""], verb);
+    }
+    const supervise = run(root, ["supervise", "--now", NOW], { AO_FLEET_SUPERVISOR: "off" });
+    assert.deepEqual(
+      [supervise.status, supervise.stdout, supervise.stderr],
+      [
+        0,
+        "",
+        "note: fleet supervisor is off; use orch.py board --json --exceptions or per-plan tick\n",
+      ],
+    );
+    const written = (): string[] => readdirSync(plans).sort();
+    assert.deepEqual(written(), [".conversations.snapshot.json", "sample.md"], "nothing written");
+    const tick = run(root, ["tick", "--now", NOW], { AO_FLEET_SUPERVISOR: "off" });
+    assert.equal(tick.status, 0, tick.stderr);
+    const printed = tick.stdout.trimEnd().split("\n");
+    assert.equal(printed.length, 1, "the single-dir local tick still runs");
+    assert.equal((JSON.parse(printed[0] ?? "") as { recipient: unknown }).recipient, "owner-a");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
