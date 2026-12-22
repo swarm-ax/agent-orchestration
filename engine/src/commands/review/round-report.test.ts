@@ -238,6 +238,23 @@ void test("B3.10: rework or blocking findings at the threshold escalate the impl
   );
 });
 
+void test("the escalation step names the caller's forge URL where the ref is its key (#1616)", () => {
+  const url = "https://github.com/o/x/pull/5";
+  const a = { self_review: false, run_id: "r1", repo_dir: "/w", repo: null, ref: url };
+  const found = report(
+    { a, ref: "https:-github.com-o-x-pull-5", total: 3 },
+    { result: "findings" },
+  );
+  assert.equal(
+    found.action,
+    `fix the findings and re-review the delta; run orch.py escalate --role implementer --ref ${url} ` +
+      "--current <provider:model@effort> --cause findings --findings 3 --available " +
+      "<provider:model,...> --complexity <complexity> --risk <risk>",
+  );
+  const other = report({ a, ref: "main", total: 3 }, { result: "findings" });
+  assert.equal(other.action?.includes(" --ref main --current "), true, other.action);
+});
+
 void test("self-review counts against its limit and names the review to request", () => {
   const self = { self_review: 1, run_id: "r1" };
   assert.deepEqual(report({ a: self, n: 1 }).lines, [
