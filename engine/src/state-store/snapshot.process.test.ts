@@ -113,38 +113,95 @@ void test("a state-store snapshot reads exactly what SQLite commits, through eve
     checks += 1;
   }
   assert.ok(checks >= 90 && statSync(`${path}-wal`).size > 0);
-  // Copies whose last commit frame is cut short, carries another salt (with valid checksums) or
-  // fails its checksum, or whose header is invalid, read the commit before it; big-endian
-  // checksums read the last commit.
+  // The last commit also writes page 1 (user_version), so a copy can change the WAL's page 1.
   db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   const before = truth();
+  db.exec("BEGIN; PRAGMA user_version = 7");
   insert.run("last", "z".repeat(10_000), 99);
+  db.exec("COMMIT");
   const after = truth();
   const wal = readFileSync(`${path}-wal`);
   const size = wal.readUInt32BE(8);
   assert.equal((wal.length - 32) % (24 + size), 0);
+  assert.equal(wal.readUInt32BE(32), 1);
+  const pages = wal.readUInt32BE(wal.length - 20 - size);
+  const chained = (edit: (out: Buffer, last: number) => void, bytes = wal) =>
+    rechain(bytes, false, edit);
+  const unavailable = "unavailable";
+  // One copy per field that SQLite's WAL recovery checks (walIndexRecover, walDecodeFrame), each
+  // with valid checksums unless the row says otherwise. Both readers must give the same result.
   const copies: [string, Buffer, unknown][] = [
     ["torn", wal.subarray(0, wal.length - 100), before],
+    ["salted", chained((out, last) => void (out[last + 8] = (out[last + 8] ?? 0) ^ 1)), before],
     [
-      "salted",
-      rechain(wal, false, (out, last) => void (out[last + 8] = (out[last + 8] ?? 0) ^ 1)),
+      "header-salt",
+      chained((out) => out.writeUInt32BE((out.readUInt32BE(16) ^ 1) >>> 0, 16)),
       before,
     ],
     ["corrupt", Buffer.from(wal).fill(1, wal.length - 10), before],
     // A header that fails its own checksum makes the whole WAL empty: only the main file counts.
     ["bad-header", Buffer.from(wal).fill(255, 24, 28), before],
+    ["magic", chained((out) => out.writeUInt32BE(0x377f0684, 0)), before],
     ["big-endian", rechain(wal, true), after],
+    // SQLite refuses another format version once the header checksum holds, and reads no header
+    // field of a WAL with no frame.
+    ["version", chained((out) => out.writeUInt32BE(3007001, 4)), unavailable],
+    ["version-unchecked", Buffer.from(wal).fill(1, 4, 8), before],
+    [
+      "version-no-frame",
+      chained((out) => out.writeUInt32BE(3007001, 4), wal.subarray(0, 32)),
+      before,
+    ],
+    ["checkpoint-sequence", chained((out) => out.writeUInt32BE(9, 12)), after],
+    ...[256, 1000, 8192, 131_072].map((page): [string, Buffer, unknown] => [
+      `page-size-${page}`,
+      chained((out) => out.writeUInt32BE(page, 8)),
+      before,
+    ]),
+    ["page-zero-commit", chained((out, last) => out.writeUInt32BE(0, last)), before],
+    ["page-zero-first", chained((out) => out.writeUInt32BE(0, 32)), before],
+    ["uncommitted", chained((out, last) => out.writeUInt32BE(0, last + 4)), before],
+    ["grown", chained((out, last) => out.writeUInt32BE(pages + 1, last + 4)), after],
+    ["huge", chained((out, last) => out.writeUInt32BE(0x7fffffff, last + 4)), after],
+    ["shrunk", chained((out, last) => out.writeUInt32BE(1, last + 4)), unavailable],
+    // Page 1 read from the WAL: SQLite refuses a read format above 2.
+    ["read-format", chained((out) => void (out[32 + 24 + 19] = 3)), unavailable],
   ];
-  for (const [name, bytes, expected] of copies) {
+  const both = async (name: string, bytes: Buffer, shm?: Buffer) => {
     mkdirSync(join(dir, name));
     copyFileSync(path, join(dir, name, "state.sqlite"));
     writeFileSync(join(dir, name, "state.sqlite-wal"), bytes);
-    assert.deepEqual(await read(join(dir, name, "state.sqlite")), expected, name);
-    // SQLite's own WAL recovery agrees (it may write a -shm here: this copy is the test's).
-    const sqlite = new DatabaseSync(join(dir, name, "state.sqlite"), { readOnly: true });
-    assert.deepEqual({ ...sqlite.prepare(query).get() }, expected, `${name}: SQLite`);
-    sqlite.close();
-  }
+    if (shm !== undefined) writeFileSync(join(dir, name, "state.sqlite-shm"), shm);
+    const ours = (await read(join(dir, name, "state.sqlite"))) as object;
+    // SQLite's own reader is the oracle (it may write a -shm here: this copy is the test's).
+    let sqlite: unknown;
+    try {
+      const reader = new DatabaseSync(join(dir, name, "state.sqlite"), { readOnly: true });
+      try {
+        sqlite = { ...reader.prepare(query).get() };
+      } finally {
+        reader.close();
+      }
+    } catch {
+      sqlite = unavailable;
+    }
+    return [name, "error" in ours ? unavailable : ours, sqlite];
+  };
+  const results = [];
+  for (const [name, bytes] of copies) results.push(await both(name, bytes));
+  assert.deepEqual(
+    results,
+    copies.map(([name, , expected]) => [name, expected, expected]),
+  );
+  // The -shm is never read: neither a live one whose nBackfill says the main file holds the WAL,
+  // nor garbage that makes SQLite recover the WAL.
+  db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+  const live = readFileSync(`${path}-wal`);
+  for (const [name, shm] of [
+    ["backfilled", readFileSync(`${path}-shm`)],
+    ["garbage-shm", Buffer.alloc(32_768, 0xaa)],
+  ] as const)
+    assert.deepEqual(await both(name, live, shm), [name, after, after]);
   store.close();
   assert.deepEqual(await read(path), after);
 });
