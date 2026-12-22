@@ -301,7 +301,8 @@ ENGINE_STANDALONE = {
     "tooling/guard/", "tooling/parity/",
     *{f"src/{name}/" for name in (
         "circuit", "commands", "core", "decision-projection", "escrow", "fleet", "forge-auth", "leases", "mcp", "pipe",
-        "plan-catalog", "replay", "review-pack", "routing", "rule-cards", "schedule", "selection", "session-ctx",
+        "plan-catalog", "replay", "review-pack", "reviewer-selection", "routing", "rule-cards", "schedule",
+        "selection", "session-ctx",
         "shards", "slice-router", "supervision", "webhooks",
     )},
     *{f"src/{name}.ts" for name in (
