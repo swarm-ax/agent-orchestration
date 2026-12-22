@@ -47,6 +47,9 @@ export async function runProxy(configPath: string): Promise<number> {
   });
   lines.on("close", () => child.stdin.end());
   const [code] = (await once(child, "exit")) as [number | null];
+  // The server is gone: stop reading, or an open client stdin would keep this process alive.
+  lines.close();
+  process.stdin.destroy();
   return code ?? 1;
 }
 

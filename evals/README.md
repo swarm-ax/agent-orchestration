@@ -87,7 +87,7 @@ Each trial gets a fresh temporary sandbox: `HOME`, `XDG_*`, `TMPDIR` and `XDG_RU
 - `cli` trials: `orch`, `orch.py` and `gh` shims come first on `PATH`, and `{skill}/scripts/orch.py` is the same recording shim, run as `scripts/orch.py` or `python3 scripts/orch.py`. Each call is logged as `{kind: "cli", argv}`; `orch` calls then run the real CLI, and `gh` answers with an empty success without the network. `gh` calls the CLI itself makes are not recorded.
 - `mcp` trials: `{mcp_config}` (`{"mcpServers": {"orch": ...}}`) starts `tooling/evals/mcp-record.ts`, a stdio proxy that logs every `tools/call` as `{kind: "mcp", tool, arguments}` and forwards each line to a real `orch mcp`. No shim is on `PATH` and the skill copy has no `scripts/orch.py`. **The template must disable the harness's shell tools for mcp trials**, because an agent that runs the CLI from its real path is not recorded; a trial whose log holds calls of the other route is rejected. In `cli` trials `{mcp_config}` names a config with no servers.
 
-The adapter exits `1` with an `action:` line when the harness cannot start or exits non-zero, which stops the run instead of grading a broken trial. It prints no environment variable or token.
+The adapter exits `1` with an `action:` line when the harness cannot start or exits non-zero, which stops the run instead of grading a broken trial. The harness's own stderr is not forwarded (a diagnostic could print its environment); run the template by hand to see it. At the end of every trial the adapter ends every process left in its process group, so a harness may leave helpers behind. It prints no environment variable or token.
 
 ### Weekly run
 

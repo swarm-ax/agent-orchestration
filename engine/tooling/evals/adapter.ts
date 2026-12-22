@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import process from "node:process";
 import { text } from "node:stream/consumers";
@@ -81,13 +81,35 @@ export function readCalls(log: string): Call[] {
     .map((line) => JSON.parse(line) as Call);
 }
 
+// The adapter leads its own process group (the runner starts it detached), so every other
+// member of that group is a descendant of the harness: end them all, whatever signals they trap.
+// Only the standalone entry point owns its group; imported by a test it must not touch it.
+let ownsGroup = false;
+function killDescendants(): void {
+  if (!ownsGroup) return;
+  const rows = spawnSync("ps", ["-A", "-o", "pid=,pgid="], { encoding: "utf8" }).stdout.split("\n");
+  for (const row of rows) {
+    const [pid = 0, group = 0] = row.trim().split(" ").filter(Boolean).map(Number);
+    if (group === process.pid && pid !== process.pid && pid > 0) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+}
+
 type Finished = { code: number | null; output: string; error?: string };
 
 function runHarness(command: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<Finished> {
   const [program = "", ...args] = command;
   // Same process group as the adapter: the runner's group kill on timeout reaches the harness.
-  const child = spawn(program, args, { stdio: ["ignore", "pipe", "inherit"], env, cwd });
-  const stop = () => child.kill("SIGTERM");
+  const child = spawn(program, args, { stdio: ["ignore", "pipe", "ignore"], env, cwd });
+  const stop = () => {
+    child.kill("SIGTERM");
+    killDescendants();
+  };
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, stop);
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -110,7 +132,10 @@ async function trial(request: Request, env: NodeJS.ProcessEnv): Promise<string> 
   if (!tokensFromStdout && (env.AO_EVALS_TOKENS_FROM ?? "") !== "")
     throw new Error("action: set AO_EVALS_TOKENS_FROM to stdout or unset it");
   const sandbox = makeSandbox(request.mode, request.prompt, env);
-  const cleanup = () => removeSandbox(sandbox.root);
+  const cleanup = () => {
+    killDescendants();
+    removeSandbox(sandbox.root);
+  };
   process.once("exit", cleanup);
   try {
     const values = {
@@ -123,7 +148,9 @@ async function trial(request: Request, env: NodeJS.ProcessEnv): Promise<string> 
     if (done.error !== undefined)
       throw new Error(`action: the harness did not start (${done.error}); fix AO_EVALS_HARNESS`);
     if (done.code !== 0)
-      throw new Error(`action: the harness exited ${String(done.code)}; see its stderr above`);
+      throw new Error(
+        `action: the harness exited ${String(done.code)}; run the template by hand to see its output`,
+      );
     const calls = readCalls(readFileSync(sandbox.log, "utf8"));
     if (calls.some((call) => call.kind !== request.mode))
       throw new Error(
@@ -156,4 +183,7 @@ async function runAdapter(input: string, env: NodeJS.ProcessEnv): Promise<number
   }
 }
 
-if (import.meta.main) process.exitCode = await runAdapter(await text(process.stdin), process.env);
+if (import.meta.main) {
+  ownsGroup = true;
+  process.exitCode = await runAdapter(await text(process.stdin), process.env);
+}
