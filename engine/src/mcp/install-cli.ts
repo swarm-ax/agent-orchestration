@@ -1,6 +1,7 @@
 import process from "node:process";
 import { parseArgs } from "node:util";
 
+import { harnesses } from "./install-config.ts";
 import { installMcp, tokenHelper, type InstallOptions } from "./install.ts";
 
 // `orch mcp <flags>`: `--install` (see install.ts) and the `--token-helper` the installed
@@ -37,7 +38,12 @@ export function runMcpCli(args: string[], env: Env = process.env): number {
     process.stderr.write(result.err);
     return result.code;
   }
-  if (values.install !== true || values.transport !== "http" || values.harness === undefined) {
+  if (
+    values.install !== true ||
+    values.transport !== "http" ||
+    values.harness === undefined ||
+    !Object.hasOwn(harnesses, values.harness)
+  ) {
     process.stderr.write(
       usage + "action: --install registers --transport http only; stdio keeps its registration\n",
     );

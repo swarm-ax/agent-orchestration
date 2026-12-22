@@ -106,3 +106,12 @@ await test("a config inside a git worktree is refused and stdio install is not o
   assert.equal(stdio.status, 2);
   assert.ok(stdio.stderr.includes("stdio keeps its registration"));
 });
+
+await test("an unknown harness is a usage error, not a write failure or a crash", (t) => {
+  const box = sandbox(t);
+  for (const harness of ["codxe", "constructor"]) {
+    const run = box.orch([...install, harness]);
+    assert.equal(run.status, 2, run.stderr);
+    assert.ok(run.stderr.includes("usage: orch mcp"), run.stderr);
+  }
+});

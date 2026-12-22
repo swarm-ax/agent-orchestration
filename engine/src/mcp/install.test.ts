@@ -252,14 +252,17 @@ await test("an update keeps the user's own options and never prints a literal be
   assert.ok(readFileSync(box.claude, "utf8").includes(secret));
 });
 
-await test("a quoted command key is a stdio entry and port 80 is a valid loopback URL", (t) => {
+await test("a quoted command key is a stdio entry, and the default port and an inherited harness name are refused", (t) => {
   const box = sandbox(t);
   mkdirSync(join(box.home, ".codex"));
   const stdio = '[mcp_servers.agent-orchestration]\n"command" = "orch"\nargs = ["mcp"]\n';
   writeFileSync(box.codex, stdio);
   assert.equal(box.run("codex").status, "refused");
   assert.equal(readFileSync(box.codex, "utf8"), stdio);
-  assert.equal(box.run("claude", { url: "http://localhost:80/mcp" }).status, "changed");
+  // The daemon checks `Host: localhost:<port>`, which a URL with the default port never sends.
+  assert.equal(box.run("claude", { url: "http://localhost:80/mcp" }).status, "refused");
+  assert.equal(box.run("claude", { url: "http://localhost:81/mcp" }).status, "changed");
+  assert.equal(box.run("constructor").status, "refused");
 });
 
 await test("a dry run without a daemon does not create the runtime directory", (t) => {
