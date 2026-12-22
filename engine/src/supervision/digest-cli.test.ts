@@ -272,6 +272,32 @@ void test("an omitted exception that shares a listed one's cursor number holds t
   );
 });
 
+void test("a snapshot whose every row is rejected leaves the mark, beside a listed unparsed plan (case B2)", () => {
+  const home = fleet();
+  writeFileSync(join(home.root, "bad.md"), plan("bad", "coord-a", ["worker-2"]));
+  symlinkSync(join(home.root, "bad.md"), join(home.plans, "bad.md"));
+  writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
+  home.snapshot([{ ...failed("worker-1"), status: "broken" }]);
+  cursor(home.plans, { '["bad",null,null]': ["unparsed", 1, NOW] });
+  const read = home.run();
+  assert.deepEqual(
+    read.doc.items.map((item) => [item.kind, item.plan, item.new]),
+    [["unparsed", "bad", true]],
+  );
+  assert.ok(read.err.includes("skipped 1 invalid snapshot row(s)"), read.err);
+  assert.ok(
+    !existsSync(join(home.plans, MARK)),
+    "a snapshot with no usable row never moves the mark",
+  );
+  // B2b: a cursor entry the digest no longer lists (the plan parses now) holds the mark below it.
+  const fixed = fleet();
+  writeFileSync(join(fixed.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
+  fixed.snapshot([failed("worker-1")]);
+  cursor(fixed.plans, { '["p",null,null]': ["unparsed", 1, NOW] });
+  assert.equal(itemOf(fixed.run().doc, 0).kind, "failed");
+  assert.equal(markOf(fixed.plans).seen, 0);
+});
+
 void test("unparsed plans, a full cursor and a restarted cursor show on every read", () => {
   const home = fleet();
   writeFileSync(
