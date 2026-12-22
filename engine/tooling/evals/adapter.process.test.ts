@@ -193,6 +193,16 @@ const alive = (pid: string): boolean => {
   }
 };
 
+// A killed process stays visible to kill(pid, 0) until its parent, or init after the parent is
+// gone, reaps it. Poll briefly instead of asserting at the instant the adapter exits.
+async function gone(pid: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (!alive(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
 async function waitFor(path: string): Promise<string> {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     if (existsSync(path)) return readFileSync(path, "utf8");
@@ -238,8 +248,8 @@ await test("SIGTERM stops the harness and its descendants and removes the sandbo
   const [code] = (await once(child, "exit")) as [number | null];
   assert.notEqual(code, 0);
   assert.equal(existsSync(cwd), false);
-  assert.equal(alive(pid), false);
-  assert.equal(alive(helper), false);
+  assert.equal(await gone(pid), true);
+  assert.equal(await gone(helper), true);
 });
 
 await test("a harness that exits leaves no descendant running", async () => {
@@ -253,7 +263,7 @@ await test("a harness that exits leaves no descendant running", async () => {
   assert.ok(Date.now() - started < 10_000, "the adapter waited for a helper that holds stdout");
   const [cwd = "", , helper = ""] = (await waitFor(ready)).split(" ");
   assert.equal(existsSync(cwd), false);
-  assert.equal(alive(helper), false);
+  assert.equal(await gone(helper), true);
 });
 
 await test("a failing harness does not leak its stderr (it may print its environment)", async () => {
