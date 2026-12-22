@@ -1,21 +1,28 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { dirname, resolve } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, plain, type Spec } from "./argv.ts";
-import { assetsFile, fromCwd, readBounded, readIfPresent, textOf } from "./files.ts";
+import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
+import { readState, withTurn } from "./turn-files.ts";
+import { pyJson, stamp, type Json } from "./turn-text.ts";
 
 const TOKEN_MAX = 256;
+const TTL = pythonRegex(String.raw`^[0-9]+\Z`);
+const KEYS = ["owner", "operation", "acquired_at", "expires_at", "fingerprint"] as const;
 const SPEC: Spec = {
   command: "operator-turn",
   verbs: words("status acquire renew verify release break"),
-  valued: words("--resource --token --token-file --fingerprint --state-dir --assets"),
+  valued: words(
+    "--resource --token --token-file --fingerprint --state-dir --assets --owner --operation --ttl-seconds --outcome --reason --actor --now",
+  ),
   switches: words("--json --full"),
   required: ["verb", "--resource"],
   paths: words("--token-file --state-dir --assets"),
+  choices: { "--outcome": words("ok failed aborted") },
 };
 const RESOURCE = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,128}\Z`);
 const TOKEN = pythonRegex(String.raw`^[A-Za-z0-9_-]{1,256}\Z`);
@@ -28,14 +35,24 @@ const ISO = pythonRegex(
 );
 
 type Flags = Map<string, string>;
-type Lease = Record<
-  "owner" | "operation" | "acquired_at" | "expires_at" | "token_sha256",
-  string
-> & {
+type Extra = Record<string, Json>;
+type Held = { lease: Lease; drift: boolean };
+type View = Record<"owner" | "operation" | "acquired_at" | "expires_at", string> & {
   fingerprint: string | null;
-  expiry: number;
 };
-type Call = { flags: Flags; ctx: OpsContext; resource: string; now: number };
+type Lease = View & {
+  token_sha256: string;
+  expiry: number;
+  row: Record<string, unknown>;
+};
+type Call = {
+  flags: Flags;
+  ctx: OpsContext;
+  resource: string;
+  now: number;
+  offset: () => number;
+  state: string;
+};
 
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 const shown = (text: string): string => (text.length <= 80 ? text : text.slice(0, 79) + "…");
@@ -43,6 +60,8 @@ const retry = (resource: string): string =>
   `orch.py operator-turn status --resource ${resource} and retry after expires_at`;
 const acquireAdvice = (resource: string): string =>
   `orch.py operator-turn acquire --resource ${resource} --owner NAME --operation TEXT`;
+const breakAdvice = (resource: string): string =>
+  `orch.py operator-turn break --resource ${resource} --reason TEXT --actor NAME (audited)`;
 const done = (rows: string[], advice: string): SelectionResult =>
   handled(0, [...rows, action(advice)]);
 
@@ -63,7 +82,7 @@ function epochMillis(text: string): number | undefined {
   return match === null || Number.isNaN(millis) ? undefined : millis;
 }
 
-function statePath(call: Call): string {
+function statePath(call: Omit<Call, "state">): string {
   const { flags, ctx, resource } = call;
   const name = `${sha256(resource).slice(0, 32)}.json`;
   const stateDir = flags.get("--state-dir");
@@ -73,26 +92,18 @@ function statePath(call: Call): string {
   return `${root === "/" ? "" : root}/operator-turns/${name}`;
 }
 
-const unreadable = (resource: string): never =>
-  refuse(
-    "lease file is unreadable",
-    `orch.py operator-turn break --resource ${resource} --reason TEXT --actor NAME (audited)`,
-  );
+class Unreadable extends Error {}
 
-function readLease(call: Call): Lease | undefined {
-  const text = readIfPresent(statePath(call), 65536);
-  if (text === undefined) return undefined;
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return deferNow("lease JSON needs Python");
-  }
+const unreadable = (resource: string): never =>
+  refuse("lease file is unreadable", breakAdvice(resource));
+
+function parseLease(data: unknown): Lease {
   const row = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
   const field = (key: string): string => {
     const value = row[key];
     if (typeof value === "string" && NON_ASCII.test(value)) return deferNow("non-ASCII lease text");
-    return typeof value === "string" && PRINTABLE.test(value) ? value : unreadable(call.resource);
+    if (typeof value === "string" && PRINTABLE.test(value)) return value;
+    throw new Unreadable("lease");
   };
   const lease = {
     owner: field("owner"),
@@ -102,11 +113,32 @@ function readLease(call: Call): Lease | undefined {
     fingerprint: (row["fingerprint"] ?? null) === null ? null : field("fingerprint"),
     token_sha256: field("token_sha256"),
   };
-  if (!DIGEST.test(lease.token_sha256)) return unreadable(call.resource);
+  if (!DIGEST.test(lease.token_sha256)) throw new Unreadable("lease");
   return {
     ...lease,
+    row,
     expiry: epochMillis(lease.expires_at) ?? deferNow("expiry form needs Python"),
   };
+}
+
+/** The lease on disk; `break` (`strict` off) also gets `"unreadable"` for a lease no other command may use. */
+function readLease(call: Call): Lease | undefined;
+function readLease(call: Call, strict: false): Lease | "unreadable" | undefined;
+function readLease(call: Call, strict = true): Lease | "unreadable" | undefined {
+  const text = readState(call.state, 65536);
+  if (text === undefined) return undefined;
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return deferNow("lease JSON needs Python");
+  }
+  try {
+    return parseLease(data);
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    return strict ? unreadable(call.resource) : "unreadable";
+  }
 }
 
 function tokenFromFile(path: string): string {
@@ -131,7 +163,23 @@ function turnToken(call: Call): string {
   return token;
 }
 
-function view(lease: Lease, expired: boolean): string[] {
+function turnText(call: Call, name: string, required: true): string;
+function turnText(call: Call, name: string): string | undefined;
+function turnText(call: Call, name: string, required = false): string | undefined {
+  const text = call.flags.get(`--${name}`);
+  if (text === undefined && !required) return undefined;
+  if (text === undefined || !LINE.test(text) || text.trim() === "")
+    usage(`--${name} must be one printable line of at most 200 characters`);
+  return text;
+}
+
+function turnTtl(call: Call): number {
+  const ttl = Number(call.flags.get("--ttl-seconds") ?? 900);
+  if (!(ttl >= 1 && ttl <= 86400)) usage("--ttl-seconds must be 1..86400");
+  return ttl;
+}
+
+function view(lease: View, expired: boolean): string[] {
   const keys = ["owner", "operation", "acquired_at", "expires_at"] as const;
   const fingerprint = lease.fingerprint === null ? "None" : shown(lease.fingerprint);
   return [
@@ -150,18 +198,9 @@ function status(call: Call): SelectionResult {
   return done(view(lease, expired), advice);
 }
 
-function turnFingerprint(call: Call): string | undefined {
-  const fingerprint = call.flags.get("--fingerprint");
-  if (fingerprint !== undefined && (!LINE.test(fingerprint) || fingerprint.trim() === ""))
-    usage("--fingerprint must be one printable line of at most 200 characters");
-  return fingerprint;
-}
-
-function verify(call: Call): SelectionResult {
+/** `_holder`: the lease must exist, match the token and be unexpired; `drift` is the fingerprint check. */
+function holder(call: Call, lease: Lease | undefined, token: string, fingerprint?: string): Held {
   const { resource } = call;
-  const fingerprint = turnFingerprint(call);
-  const lease = readLease(call);
-  const token = turnToken(call);
   if (lease === undefined) refuse("not held", acquireAdvice(resource));
   if (!timingSafeEqual(Buffer.from(sha256(token), "hex"), Buffer.from(lease.token_sha256, "hex")))
     refuse(
@@ -170,26 +209,150 @@ function verify(call: Call): SelectionResult {
     );
   if (lease.expiry <= call.now)
     refuse(`lease expired at ${lease.expires_at}`, `acquire again with ${acquireAdvice(resource)}`);
-  if (fingerprint !== undefined && fingerprint !== lease.fingerprint)
+  return { lease, drift: fingerprint !== undefined && fingerprint !== lease.fingerprint };
+}
+
+function verify(call: Call): SelectionResult {
+  const fingerprint = turnText(call, "fingerprint");
+  const seen = readLease(call);
+  const { lease, drift } = holder(call, seen, turnToken(call), fingerprint);
+  if (drift)
     refuse(
-      `drift: fingerprint ${pyRepr(shown(fingerprint))} differs from acquire ${pyRepr(shown(lease.fingerprint ?? ""))}`,
+      `drift: fingerprint ${pyRepr(shown(fingerprint ?? ""))} differs from acquire ${pyRepr(shown(lease.fingerprint ?? ""))}`,
       "re-inspect the resource, then release with --outcome aborted or break with a reason",
     );
   return done([...view(lease, false), "verified: True"], "proceed with the next change");
+}
+
+const FIELDS: string[] = [...KEYS, "token_sha256"];
+
+function auditRow(call: Call, event: string, lease: View | undefined, extra: Extra): string {
+  const seen = KEYS.map((key): [string, Json] => [key, lease?.[key] ?? null]);
+  const base = { ts: stamp(call.now, call.offset()), event, resource: call.resource };
+  return pyJson({ ...base, ...Object.fromEntries(seen), ...extra }, true);
+}
+
+/** `_turn_view` as a dict, in the order Python builds it. */
+const snapshot = (lease: Lease, now: number): Json => ({
+  ...Object.fromEntries(KEYS.map((key): [string, Json] => [key, lease[key]])),
+  expired: lease.expiry <= now,
+});
+
+function acquire(call: Call): SelectionResult {
+  const { resource, now } = call;
+  const owner = turnText(call, "owner", true);
+  const operation = turnText(call, "operation", true);
+  const fingerprint = turnText(call, "fingerprint") ?? null;
+  const ttl = turnTtl(call);
+  return withTurn(call.state, call.ctx.env, resource, (turn) => {
+    const old = readLease(call);
+    if (old !== undefined && old.expiry > now)
+      refuse(
+        `held by ${shown(old.owner)} for ${shown(old.operation)} until ${old.expires_at}`,
+        `${retry(resource)}; if the holder is gone: ${breakAdvice(resource)}`,
+      );
+    const token = call.ctx.token?.() ?? randomBytes(24).toString("base64url");
+    const fresh = {
+      owner,
+      operation,
+      fingerprint,
+      token_sha256: sha256(token),
+      acquired_at: stamp(now, call.offset()),
+      expires_at: stamp(now + ttl * 1000, call.offset()),
+    };
+    const rows = [auditRow(call, "acquire", fresh, { ttl_seconds: ttl })];
+    if (old !== undefined)
+      rows.unshift(auditRow(call, "expired-recovered", old, { recovered_by: owner }));
+    turn.commit({ replace: pyJson(fresh, true) + "\n", rows });
+    const keep = `keep the token private; run work, then orch.py operator-turn release --resource ${resource} --token-file FILE`;
+    return done([...view(fresh, false), `token: ${token}`], keep);
+  });
+}
+
+function renew(call: Call): SelectionResult {
+  const { resource, now } = call;
+  const token = turnToken(call);
+  const ttl = turnTtl(call);
+  return withTurn(call.state, call.ctx.env, resource, (turn) => {
+    const { lease } = holder(call, readLease(call), token);
+    if (Object.keys(lease.row).some((key) => !FIELDS.includes(key)))
+      deferNow("the lease has fields the port would not rewrite");
+    const next = { ...lease, expires_at: stamp(now + ttl * 1000, call.offset()) };
+    const text = pyJson({ ...lease.row, expires_at: next.expires_at }, true) + "\n";
+    turn.commit({ replace: text, rows: [auditRow(call, "renew", next, { ttl_seconds: ttl })] });
+    const advice = `continue the work, then release with orch.py operator-turn release --resource ${resource}`;
+    return done(view(next, false), advice);
+  });
+}
+
+function release(call: Call): SelectionResult {
+  const token = turnToken(call);
+  const fingerprint = turnText(call, "fingerprint");
+  const outcome = call.flags.get("--outcome") ?? "ok";
+  return withTurn(call.state, call.ctx.env, call.resource, (turn) => {
+    const { lease, drift } = holder(call, readLease(call), token, fingerprint);
+    const extra = { outcome, drift, released_fingerprint: fingerprint ?? null };
+    turn.commit({ rows: [auditRow(call, "release", lease, extra)], remove: true });
+    const note = drift ? "; fingerprint drifted since acquire (recorded)" : "";
+    const rows = ["state: free", `outcome: ${outcome}`, `drift: ${drift ? "True" : "False"}`];
+    return done(rows, `turn released${note}`);
+  });
+}
+
+function breakTurn(call: Call): SelectionResult {
+  const reason = turnText(call, "reason", true);
+  const actor = turnText(call, "actor") ?? "unspecified";
+  return withTurn(call.state, call.ctx.env, call.resource, (turn) => {
+    const found = readLease(call, false);
+    if (found === undefined) return done(["state: free"], "nothing to break; acquire when ready");
+    const lease = found === "unreadable" ? undefined : found;
+    turn.commit({ rows: [auditRow(call, "break", lease, { reason, actor })], remove: true });
+    const gone = lease === undefined ? { unreadable: true } : snapshot(lease, call.now);
+    const advice = "turn broken and audited; the previous holder's token is now invalid";
+    return done(["state: free", `broken: ${pyJson(gone, false)}`], advice);
+  });
+}
+
+const VERBS: Record<string, (call: Call) => SelectionResult> = {
+  status,
+  verify,
+  acquire,
+  renew,
+  release,
+  break: breakTurn,
+};
+
+/** `get_now(--now)`: only the exact `YYYY-MM-DDTHH:MM:SS` plus `Z` or `±HH:MM` form is decided here. */
+function clockOf(flags: Flags, ctx: OpsContext): Pick<Call, "now" | "offset"> {
+  const text = flags.get("--now");
+  if (text === undefined) {
+    const now = ctx.now?.() ?? Date.now();
+    return {
+      now,
+      offset: () => {
+        // Python reads the zone from its own environment: this process must see the same one.
+        if ((ctx.env.TZ ?? "") !== (process.env.TZ ?? "")) deferNow("the time zone needs Python");
+        return -new Date(now).getTimezoneOffset();
+      },
+    };
+  }
+  const iso = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
+  const now = epochMillis(iso) ?? deferNow("--now form needs Python");
+  const minutes = Number(iso.slice(20, 22)) * 60 + Number(iso.slice(23, 25));
+  return { now, offset: () => (iso[19] === "-" ? -minutes : minutes) };
 }
 
 export function runOperatorTurn(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
   return opsResult(() => {
     const { verb = "", flags, on } = parseArgs(SPEC, argv);
     if (on.has("--json")) deferNow("--json wraps the output in an envelope");
+    const ttl = flags.get("--ttl-seconds");
+    if (ttl !== undefined && !TTL.test(ttl)) deferNow("ttl form needs argparse");
     const resource = flags.get("--resource") ?? "";
     if (!RESOURCE.test(resource) || resource.includes(".."))
       usage("--resource must match [A-Za-z0-9._:/-]{1,128} without '..'");
-    const call: Call = { flags, ctx, resource, now: ctx.now?.() ?? Date.now() };
-    if (verb === "status") return status(call);
-    if (verb === "verify") return verify(call);
-    if (verb === "renew" || verb === "release") turnToken(call);
-    if (verb === "release") turnFingerprint(call);
-    return deferNow(`${verb} takes the lease lock and writes`);
+    const base = { flags, ctx, resource, ...clockOf(flags, ctx) };
+    const call: Call = { ...base, state: statePath(base) };
+    return (Object.hasOwn(VERBS, verb) ? VERBS[verb] : undefined)?.(call) ?? deferNow(verb);
   });
 }

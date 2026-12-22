@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -161,7 +160,7 @@ const cases: Case[] = [
   turn("status help", ["status", "--help"], { defers: true }),
   turn("status abbreviation", ["status", "--res", "x"], { defers: true }),
   turn("status duplicate flag", ["status", ...R, "--resource", "other"], { defers: true }),
-  turn("status --now", ["status", ...R, "--now", "2001-01-01T00:00:00+00:00"], { defers: true }),
+  turn("status --now", ["status", ...R, "--now", "3000-01-01T00:00:00Z"], { files: held() }),
   turn("status non-ASCII resource", ["status", "--resource", "ñ"], { defers: true }),
   turn("status empty home", ["status", ...R], { env: { HOME: "" } }),
   turn("status home unset", ["status", ...R], { unset: ["HOME"], defers: true }),
@@ -244,11 +243,6 @@ const cases: Case[] = [
     { files: held() },
   ),
   turn("verify token starting with dash", withToken("--token", "-abc"), { defers: true }),
-  turn("acquire", ["acquire", ...R, "--owner", "me", "--operation", "x"], { defers: true }),
-  turn("acquire over a lease", ["acquire", ...R, "--owner", "me", "--operation", "x"], {
-    files: held(),
-    defers: true,
-  }),
   turn("acquire bad resource", ["acquire", "--resource", "a..b"]),
   turn("renew without token", ["renew", ...R]),
   turn("renew with both tokens", ["renew", ...R, "--token", TOKEN, "--token-file", "tok"], {
@@ -256,11 +250,6 @@ const cases: Case[] = [
     secret: TOKEN,
   }),
   turn("renew with a directory as token file", ["renew", ...R, "--token-file", "."]),
-  turn("renew", ["renew", ...R, "--token", TOKEN], { files: held(), defers: true }),
-  turn("renew with a token file", ["renew", ...R, "--token-file", "tok"], {
-    files: { ...held(), ...tokenFile },
-    defers: true,
-  }),
   turn("release without token", ["release", ...R]),
   turn("release with bad token", ["release", ...R, "--token", "no good"]),
   turn("release with bad fingerprint", ["release", ...R, "--token", TOKEN, "--fingerprint", "\t"], {
@@ -274,8 +263,6 @@ const cases: Case[] = [
     "--fingerprint",
     "",
   ]),
-  turn("release", ["release", ...R, "--token", TOKEN], { files: held(), defers: true }),
-  turn("break", ["break", ...R, "--reason", "gone"], { files: held(), defers: true }),
   usage("no arguments", []),
   usage("source only", ["--from", "manual"]),
   usage("unknown source", ["--from", "bogus"], { defers: true }),
@@ -492,17 +479,17 @@ await test("the table covers handled and deferred cases of every command", () =>
   }
 });
 
-await test("a symlink to a regular lease is read like Python reads it", () => {
+await test("a symlinked lease defers instead of being followed", () => {
   const dir = mkdtempSync(join(tmpdir(), "ops-parity-"));
   try {
     const spec = turn("status symlinked lease", ["status", ...R], {
       files: { "work/real.json": held()[`${TURNS}${stem("ci-runners")}.json`] ?? "" },
-      links: { [`${TURNS}${stem("ci-runners")}.json`]: join(dir, "work/real.json") },
+      links: { [`${TURNS}${stem("ci-runners")}.json`]: "../../../../work/real.json" },
     });
     lay(dir, spec);
-    const { port, python } = runBoth(spec, dir);
-    assert.deepEqual(port, python);
-    assert.equal(lstatSync(join(dir, "work/real.json")).isFile(), true);
+    const before = walk(dir);
+    assert.equal(runBoth(spec, dir).port.status, "defer");
+    assert.deepEqual(walk(dir), before);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
