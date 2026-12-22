@@ -51,16 +51,19 @@ void test("overrides: on, ~/ and absolute plans dirs once each, and lower digest
   });
 });
 
-void test("~/ paths always start under home; .. resolves like any path; ~ and ~user are notes", () => {
+void test("~/ paths stay under home: one that leaves it through .., ~ and ~user are notes", () => {
   const read = settings(
-    '    supervisor_plans_dirs: [~//plans, "~///x/", ~/a/../../etc, "~", ~user/x]\n',
+    '    supervisor_plans_dirs: [~//plans, "~///x/", ~/a/../b, ~/../other, ~/a/../../b, "~", ~user/x]\n',
   );
   assert.ok("plansDirs" in read);
-  assert.deepEqual(read.plansDirs, [`${HOME}/plans`, `${HOME}/x`, "/home/etc"]);
-  assert.deepEqual(read.notes, [
-    "skipped preferences.fleet.supervisor_plans_dirs[3]: use an absolute or ~/ path",
-    "skipped preferences.fleet.supervisor_plans_dirs[4]: use an absolute or ~/ path",
-  ]);
+  assert.deepEqual(read.plansDirs, [`${HOME}/plans`, `${HOME}/x`, `${HOME}/b`]);
+  assert.deepEqual(
+    read.notes,
+    [3, 4, 5, 6].map(
+      (index) =>
+        `skipped preferences.fleet.supervisor_plans_dirs[${index}]: use an absolute path or a ~/ path under home`,
+    ),
+  );
 });
 
 function enabled(fleet: string, env: Record<string, string>): boolean {
@@ -129,7 +132,7 @@ void test("plans dirs: an empty or non-list value uses the default, bad entries 
     read.notes,
     [0, 1, 2, 3, 4].map(
       (index) =>
-        `skipped preferences.fleet.supervisor_plans_dirs[${index}]: use an absolute or ~/ path`,
+        `skipped preferences.fleet.supervisor_plans_dirs[${index}]: use an absolute path or a ~/ path under home`,
     ),
   );
   const none = settings("    supervisor_plans_dirs: [relative]\n");

@@ -82,8 +82,11 @@ function tryLoad(path: string, read: ReadBytes): { assets: unknown } | undefined
 
 /** The router reads plain objects; YAML mappings are Maps (own keys such as `__proto__` survive). */
 function plain(value: YamlValue): unknown {
-  if (value instanceof Map)
-    return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
+  if (value instanceof Map) {
+    const entries: [string, unknown][] = [];
+    for (const [key, item] of value) entries.push([key, plain(item)]);
+    return Object.fromEntries(entries);
+  }
   return Array.isArray(value) ? value.map(plain) : value;
 }
 

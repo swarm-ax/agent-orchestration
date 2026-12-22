@@ -1,0 +1,107 @@
+// The exception classes orch_landing raises and catches, so the port catches what each Python
+// `except` clause catches: every `ValueError` subclass extends `PyValueError`.
+import type { PyFloat } from "./py-json.ts";
+
+/** Python `ValueError`. */
+export class PyValueError extends Error {}
+
+/** `json.JSONDecodeError`; `_command_error` reports it as an invalid response, not by its text. */
+export class JsonDecodeError extends PyValueError {}
+
+/** `UnicodeError`, reported like `JsonDecodeError`. */
+export class PyUnicodeError extends PyValueError {}
+
+/** `_DupKeyError`: a JSON object repeats a key. */
+export class DupKeyError extends PyValueError {
+  constructor() {
+    super("duplicate key");
+  }
+}
+
+/** `LandingRetry`: retry with the same landing inputs after resolving the reported cause. */
+export class LandingRetry extends PyValueError {}
+
+/** `QueueOutcomeUnknown`: the queue operation may have committed. */
+export class QueueOutcomeUnknown extends PyValueError {}
+
+/** `_GraphQLRejection`: a definite GraphQL error response with no partial mutation data. */
+export class GraphQLRejection extends PyValueError {
+  readonly single: boolean;
+  constructor(message: string, single = true) {
+    super(message);
+    this.single = single;
+  }
+}
+
+/** `UnknownRequiredChecks`: GitHub's rollup did not identify the current head. */
+export class UnknownRequiredChecks extends PyValueError {
+  readonly command: string | null;
+  constructor(message: string, command: string | null = null) {
+    super(message);
+    this.command = command;
+  }
+}
+
+/** `PendingRequiredChecks`. */
+export class PendingRequiredChecks extends LandingRetry {
+  readonly head: string;
+  readonly names: readonly string[];
+  constructor(head: string, names: readonly string[]) {
+    super(
+      `wait for required checks on ${head}, then rerun this command (pending: ${names.join(", ")})`,
+    );
+    this.head = head;
+    this.names = [...names];
+  }
+}
+
+/** `FailedRequiredChecks`. */
+export class FailedRequiredChecks extends LandingRetry {
+  readonly head: string;
+  readonly names: readonly string[];
+  constructor(head: string, names: readonly string[]) {
+    super(`required checks failed on ${head} (failed: ${names.join(", ")})`);
+    this.head = head;
+    this.names = [...names];
+  }
+}
+
+/** `subprocess.SubprocessError`. */
+export class SubprocessError extends Error {}
+
+/** `subprocess.CalledProcessError` from a run with `text=True`. */
+export class CalledProcessError extends SubprocessError {
+  readonly returncode: number;
+  readonly stdout: string | null;
+  readonly stderr: string | null;
+  constructor(returncode: number, stdout: string | null, stderr: string | null) {
+    super(`Command returned non-zero exit status ${returncode}.`);
+    this.returncode = returncode;
+    this.stdout = stdout;
+    this.stderr = stderr;
+  }
+}
+
+/** `subprocess.TimeoutExpired`; `timeout` is a Python int (`number`) or float. */
+export class TimeoutExpired extends SubprocessError {
+  readonly timeout: number | PyFloat;
+  constructor(timeout: number | PyFloat) {
+    super(`Command timed out after ${String(timeout)} seconds`);
+    this.timeout = timeout;
+  }
+}
+
+/** `OSError`: the program could not start. */
+export class PyOSError extends Error {
+  readonly strerror: string | null;
+  constructor(strerror: string | null) {
+    super(strerror ?? "");
+    this.strerror = strerror;
+  }
+}
+
+/** `KeyError`. */
+export class PyKeyError extends Error {}
+
+/** `TypeError`. */
+export class PyTypeError extends Error {}

@@ -141,7 +141,7 @@ function alertRows(dir: string, run: Run, index: Index, numbered: Numbered, resu
   }
   let claimed: Record<string, string> = {};
   try {
-    claimed = readClaims(dir, (path) => readFile(path)).days;
+    claimed = readClaims(dir).days;
   } catch {
     result.notes.push(`could not read the claim state of ${label}; deferred flags are left out`);
   }

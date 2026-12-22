@@ -10,7 +10,6 @@ const STANDARD_GENERATED_RE = pythonRegex(
 
 const MONOREPO_ROOTS = new Set(["packages", "apps"]);
 
-const DRIVE_PREFIX_RE = pythonRegex("^[A-Za-z]:");
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 export function assertNonNegativeIntOrDefault(
@@ -104,16 +103,11 @@ export function computeDepsFingerprint(
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
-function isSafeRelativePath(filePath: string): boolean {
-  if (
-    filePath.startsWith("/") ||
-    DRIVE_PREFIX_RE.test(filePath) ||
-    filePath.includes("\0") ||
-    filePath.includes("\\")
-  ) {
-    return false;
-  }
-  return !filePath.split("/").includes("..");
+// A path Git can check out: no NUL, and no empty, "." or ".." segment, so neither absolute nor
+// traversing. Colons, backslashes, quotes and controls are valid names on Linux and macOS.
+function isCheckoutPath(filePath: string): boolean {
+  const segments = filePath.split("/");
+  return !filePath.includes("\0") && !segments.some((part) => ["", ".", ".."].includes(part));
 }
 
 function groupPrefix(filePath: string): string {
@@ -126,11 +120,12 @@ function groupPrefix(filePath: string): string {
   return first;
 }
 
-/** Groups safe relative paths by top-level directory or monorepo package prefix; skips absolute, backslash, NUL, or `..` paths. */
+/** Groups paths Git can check out by top-level directory or monorepo package prefix; skips a
+ * path with a NUL or an empty, `.` or `..` segment. */
 export function suggestSplitGroups(files: readonly string[]): SplitGroup[] {
   const buckets = new Map<string, string[]>();
   for (const file of files) {
-    if (!isSafeRelativePath(file)) continue;
+    if (!isCheckoutPath(file)) continue;
     const prefix = groupPrefix(file);
     let bucket = buckets.get(prefix);
     if (bucket === undefined) {

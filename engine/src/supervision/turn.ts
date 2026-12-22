@@ -35,6 +35,8 @@ const sleeper = new Int32Array(new SharedArrayBuffer(4));
 
 /** An operational problem with the turn files; the message is its repair. */
 export class TurnError extends Error {}
+/** The turn expired before it was released; the next run takes it over. */
+export class TurnExpired extends TurnError {}
 
 interface Lease {
   acquired_at: string;
@@ -270,7 +272,7 @@ export function releaseTurn(
     if (lease.token_sha256 !== turn.lease.token_sha256)
       return `the supervisor turn ${resource} is now held by ${shown(lease.owner, 80)}; ${status}`;
     if (stored.expires <= nowMs)
-      throw new TurnError(
+      throw new TurnExpired(
         `the supervisor turn ${resource} expired at ${lease.expires_at} before it was released; the next run takes it over, audited as expired-recovered`,
       );
     const drift = fingerprint !== null && fingerprint !== lease.fingerprint;
