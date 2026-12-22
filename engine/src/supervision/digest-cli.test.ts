@@ -290,17 +290,129 @@ void test("a missing plans dir, an ownerless plan and an unreadable or linked sn
   assert.equal(row.action, "provide readable conversation snapshot JSON");
 });
 
-void test("--repo filters the items; the digest is the same bytes for the same files", () => {
+const EPOCH = "0123456789abcdef";
+
+void test("--repo and any --after, 0 included, filter or page numbered items and leave the mark", () => {
   const home = fleet();
-  writeFileSync(join(home.plans, "a.md"), plan("a", "coord-a", ["worker-1"], "acme/api"));
+  writeFileSync(
+    join(home.plans, "a.md"),
+    plan("a", "coord-a", ["worker-1", "worker-3"], "acme/api"),
+  );
   writeFileSync(join(home.plans, "b.md"), plan("b", "coord-b", ["worker-2"], "acme/web"));
-  home.snapshot(["worker-1", "worker-2"].map(failed));
-  const api = home.run(["--repo", "Acme/API"]);
+  home.snapshot(["worker-1", "worker-2", "worker-3"].map(failed));
+  const keys: Record<string, [string, number, string]> = {
+    '["a","I1","worker-1"]': ["failed", 1, NOW],
+    '["b","I1","worker-2"]': ["failed", 2, NOW],
+  };
+  cursor(home.plans, keys);
+  const drills = [
+    ["--repo", "Acme/API"],
+    ["--after", "0"],
+    ["--full", "--after", "0"],
+  ];
+  for (const args of drills) {
+    const read = home.run(args);
+    assert.ok(read.doc.items.length > 0, args.join(" "));
+    assert.ok(!existsSync(join(home.plans, MARK)), `${args.join(" ")} leaves the mark alone`);
+  }
   assert.deepEqual(
-    api.doc.items.map((item) => item.plan),
+    home.run(["--repo", "Acme/API"]).doc.items.map((item) => item.plan),
     ["a"],
   );
+  const plain = home.run();
+  assert.deepEqual(
+    plain.doc.items.map((item) => [item.thread, item.new]),
+    [
+      ["worker-1", true],
+      ["worker-2", true],
+      ["worker-3", true],
+    ],
+  );
+  const stored = readFileSync(join(home.plans, MARK), "utf8");
+  cursor(home.plans, { ...keys, '["a","I2","worker-3"]': ["failed", 3, NOW] });
+  for (const args of drills) {
+    home.run(args);
+    assert.equal(readFileSync(join(home.plans, MARK), "utf8"), stored, args.join(" "));
+  }
+  const next = home.run();
+  assert.deepEqual(
+    next.doc.items.filter((item) => item.new).map((item) => item.thread),
+    ["worker-3"],
+  );
   assert.equal(home.run().out, home.run().out);
+});
+
+void test("an unreadable or stale snapshot keeps the read mark, so its exceptions stay new", () => {
+  const home = fleet();
+  writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
+  cursor(home.plans, { '["p","I1","worker-1"]': ["failed", 1, NOW] });
+  writeFileSync(join(home.plans, ".conversations.snapshot.json"), "{not json");
+  assert.equal(itemOf(home.run().doc, 0).kind, "snapshot-stale");
+  assert.ok(!existsSync(join(home.plans, MARK)), "an unreadable snapshot never moves the mark");
+  home.snapshot([failed("worker-1")], { observed_at: "2026-12-21T09:00:00Z" });
+  const stale = home.run();
+  assert.ok(stale.doc.items.some((item) => item.kind === "snapshot-stale"));
+  assert.ok(!existsSync(join(home.plans, MARK)), "a stale snapshot never moves the mark");
+  home.snapshot([failed("worker-1")]);
+  const seen = home.run();
+  assert.deepEqual(
+    seen.doc.items.map((item) => [item.kind, item.new]),
+    [["failed", true]],
+  );
+});
+
+void test("a mark of another version, or none, is unreadable: a note, and every exception is new", () => {
+  for (const stored of [
+    { v: 2, epoch: EPOCH, base: 1, seen: 1 },
+    { epoch: EPOCH, base: 1, seen: 1 },
+  ]) {
+    const home = fleet();
+    writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
+    home.snapshot([failed("worker-1")]);
+    cursor(home.plans, { '["p","I1","worker-1"]': ["failed", 1, NOW] });
+    writeFileSync(join(home.plans, MARK), JSON.stringify(stored));
+    const read = home.run();
+    assert.equal(itemOf(read.doc, 0).new, true, JSON.stringify(stored));
+    assert.equal(read.doc.cursor_reset, true);
+    assert.ok(read.err.includes("every exception shows as new"), read.err);
+  }
+});
+
+void test("a mark from another epoch is a reset with its note even while the cursor is empty", () => {
+  const home = fleet();
+  writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
+  home.snapshot([]);
+  cursor(home.plans, {});
+  writeFileSync(
+    join(home.plans, MARK),
+    JSON.stringify({ v: 1, epoch: "ffffffffffffffff", base: 0, seen: 0 }),
+  );
+  const read = home.run();
+  assert.equal(read.doc.cursor_reset, true);
+  assert.ok(read.err.includes("from another cursor; every exception shows as new"), read.err);
+  assert.equal(markOf(home.plans).seen, 0);
+  assert.equal(home.run().doc.cursor_reset, false, "the mark moves to the new epoch");
+});
+
+void test("a digest that cannot be written is one error line, exit 0, and leaves the mark", () => {
+  const home = fleet();
+  writeFileSync(join(home.plans, "p.md"), plan("p", "coord-a", ["worker-1"]));
+  home.snapshot([failed("worker-1")]);
+  cursor(home.plans, { '["p","I1","worker-1"]': ["failed", 1, NOW] });
+  const err: string[] = [];
+  const code = runDigestCli(
+    ["--assets", home.assets, "--now", NOW],
+    { HOME: home.root },
+    (stream, text) => {
+      if (stream === "stdout") throw Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+      err.push(text);
+    },
+  );
+  assert.equal(code, 0);
+  assert.ok(!existsSync(join(home.plans, MARK)), "an undelivered digest never moves the mark");
+  const errors = err.filter((line) => line.startsWith("error: "));
+  assert.equal(errors.length, 1);
+  assert.ok((errors[0] ?? "").includes("EPIPE"), errors[0]);
 });
 
 void test("a 90-character --repo pages to the end through the continuation the digest prints", () => {
