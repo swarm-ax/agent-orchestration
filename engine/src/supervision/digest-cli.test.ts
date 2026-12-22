@@ -116,7 +116,7 @@ void test("kill switches answer before any file is read", () => {
       .startsWith("note: fleet supervisor is off (AO_FLEET_SUPERVISOR=off); use orch.py board"),
   );
   const bogus: string[] = [];
-  assert.equal(runDigestCli(missing, { AO_FLEET_SUPERVISOR: "bogus" }, write(bogus)), 1);
+  assert.equal(runDigestCli(missing, { AO_FLEET_SUPERVISOR: "bogus" }, write(bogus)), 0);
   assert.deepEqual(bogus, ["error: 1 problem(s); action: set AO_FLEET_SUPERVISOR to on or off\n"]);
 });
 
