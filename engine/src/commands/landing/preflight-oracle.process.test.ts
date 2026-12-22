@@ -26,7 +26,7 @@ import type {
   PreflightFacts,
   Target,
 } from "./entry.ts";
-import { root } from "./policy-oracle.test.ts";
+import { root } from "./policy-oracle.process.test.ts";
 
 const reference = String.raw`
 import argparse, contextlib, io, json, os, sys, types

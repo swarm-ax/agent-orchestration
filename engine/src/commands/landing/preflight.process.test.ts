@@ -1,4 +1,4 @@
-// Differential tests for the landing preflight against the Python oracle in `preflight-oracle.test.ts`
+// Differential tests for the landing preflight against the Python oracle in `preflight-oracle.process.test.ts`
 // (cases L1.5-L1.15, P1-P10): one flip per condition, a random corpus, and the canonical target parser.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -6,7 +6,7 @@ import { test } from "node:test";
 import fc from "fast-check";
 
 import type { ForgeRange, Json, JsonObject } from "./entry.ts";
-import { canon, root } from "./policy-oracle.test.ts";
+import { canon, root } from "./policy-oracle.process.test.ts";
 import {
   BASE,
   local,
@@ -17,8 +17,8 @@ import {
   STATE,
   T,
   TARGET,
-} from "./preflight-oracle.test.ts";
-import type { AdmitCell, Cell, Op, TargetCell } from "./preflight-oracle.test.ts";
+} from "./preflight-oracle.process.test.ts";
+import type { AdmitCell, Cell, Op, TargetCell } from "./preflight-oracle.process.test.ts";
 
 const pick = <T>(...values: T[]) => fc.constantFrom(...values);
 /** `common` `weight` times in `weight + 1`, else one of `rare`. */

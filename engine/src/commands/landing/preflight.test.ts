@@ -13,7 +13,7 @@ import {
   receiptPreflight,
 } from "./entry.ts";
 import type { LandArgs, LandingStop, Target } from "./entry.ts";
-import { root } from "./policy-oracle.test.ts";
+import { root } from "./policy-oracle.process.test.ts";
 import {
   BASE,
   GATE,
@@ -24,8 +24,8 @@ import {
   T,
   TARGET,
   toYaml,
-} from "./preflight-oracle.test.ts";
-import type { Cell, TargetCell } from "./preflight-oracle.test.ts";
+} from "./preflight-oracle.process.test.ts";
+import type { Cell, TargetCell } from "./preflight-oracle.process.test.ts";
 
 const ns = (fields: Record<string, unknown> = {}): LandArgs => ({
   ref: "PR-1",
