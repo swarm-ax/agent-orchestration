@@ -171,7 +171,8 @@ class UnitShards(unittest.TestCase):
         self.write("tools/suite-weights.json", json.dumps({self.ids[0]: 2, self.ids[1]: 1}))
         path = "tools/added-comments/engine/src/supervision/x.ts.json"
         self.assertEqual(self.selected(path), ["1/3"])
-        for other in ("tools/added-comments/other.json", "tools/added-comments/engine-x/y.json"):
+        for other in ("tools/added-comments/other.json", "tools/added-comments/engine-x/y.json",
+                      "tools/added-comments/engine/foo.txt"):
             with self.subTest(path=other):
                 self.assertEqual(self.selected(other), self.all_shards)
         self.assertEqual(self.selected(path, "unknown.data"), self.all_shards)
