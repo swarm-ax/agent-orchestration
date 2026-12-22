@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { install } from "./install.ts";
 
 type Options = NonNullable<Parameters<typeof install>[1]>;
@@ -50,6 +51,10 @@ function sandbox(t: TestContext) {
       ? fs.readdirSync(cache, { recursive: true, encoding: "utf8" }).map((name) => name)
       : [];
   return { cache, options, run, current, files, downloads: () => downloads };
+}
+
+function redirectedTo(url: string): Response {
+  return Object.defineProperty(new Response("evil"), "url", { value: url });
 }
 
 function rejected(result: Awaited<ReturnType<typeof install>>, reason: string) {
@@ -101,6 +106,8 @@ await test("a rejected binary leaves current alone and writes no marker", async 
         },
       },
     ],
+    ["provenance", {}, { verifyProvenance: () => undefined }],
+    ["offline", {}, { fetch: () => Promise.resolve(redirectedTo("http://example.test/orch")) }],
     ["offline", {}, { fetch: () => Promise.reject(new TypeError("fetch failed")) }],
     ["offline", {}, { fetch: () => Promise.resolve(new Response("", { status: 503 })) }],
   ];
@@ -115,6 +122,8 @@ await test("a rejected binary leaves current alone and writes no marker", async 
     assert.deepEqual(left, [], reason);
   }
   assert.deepEqual(seen, ["sha256:ref"]);
+  const https = { fetch: () => Promise.resolve(redirectedTo("https://cdn.example.test/orch")) };
+  assert.equal((await box.run("evil", "2.0.0", https)).status, "installed");
 });
 
 await test("the marker is written only after the rename and the directory fsync", async (t) => {
@@ -181,11 +190,15 @@ await test("read-only caches, offline hosts and unsupported hosts get a visible 
   rejected(await box.run("one", "1.0.0", offline), "offline");
   assert.equal(box.downloads(), 0);
   fs.chmodSync(box.cache, 0o555);
-  rejected(await box.run("one", "1.1.0"), "sandbox");
+  const lock = join(box.cache, "install.lock.sqlite");
+  const denied = async () => rejected(await box.run("one", "1.1.0"), "sandbox").detail;
+  assert.match(await denied(), pythonRegex("EACCES.*mkdir"));
+  fs.truncateSync(lock);
+  assert.match(await denied(), pythonRegex("database"));
   fs.chmodSync(box.cache, 0o700);
-  fs.rmSync(join(box.cache, "install.lock.sqlite"));
+  fs.rmSync(lock);
   fs.chmodSync(box.cache, 0o555);
-  rejected(await box.run("one"), "sandbox");
+  assert.match(await denied(), pythonRegex("EACCES.*open"));
   const windows = { host: { platform: "win32", arch: "x64" } };
   assert.equal(rejected(await box.run("one", "1.0.0", windows), "unsupported").engine, "none");
   const musl = { host: { platform: "linux", arch: "x64" } };

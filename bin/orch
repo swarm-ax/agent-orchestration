@@ -20,10 +20,12 @@ if [ -n "${AO_BIN_CACHE_DIR:-}" ]; then
   cache=$AO_BIN_CACHE_DIR
 elif [ -n "${XDG_CACHE_HOME:-}" ]; then
   cache=$XDG_CACHE_HOME/agent-orchestration/bin
+elif [ -z "${HOME:-}" ]; then
+  cache=
 elif [ "$os" = Darwin ]; then
-  cache=${HOME:-}/Library/Caches/agent-orchestration/bin
+  cache=$HOME/Library/Caches/agent-orchestration/bin
 else
-  cache=${HOME:-}/.cache/agent-orchestration/bin
+  cache=$HOME/.cache/agent-orchestration/bin
 fi
 
 native=$cache/current/orch
@@ -32,14 +34,17 @@ if [ "${AO_ENGINE:-}" = node ] || [ "${AO_ENGINE:-}" = python ]; then
 elif [ "${AO_NATIVE:-}" = 0 ]; then
   reason='disabled: AO_NATIVE=0'
 elif [ -n "${AO_BIN_PATH:-}" ]; then
-  usable "$AO_BIN_PATH" && exec "$AO_BIN_PATH" "$@"
-  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file"
+  [ "${AO_BIN_PATH#*/}" != "$AO_BIN_PATH" ] && usable "$AO_BIN_PATH" && exec "$AO_BIN_PATH" "$@"
+  reason="invalid: AO_BIN_PATH=$AO_BIN_PATH is not an executable file path with a /"
+elif [ -z "$cache" ]; then
+  reason='absent: HOME is unset; set HOME or AO_BIN_CACHE_DIR'
 elif [ -h "$cache/current.blocked" ]; then
   reason="blocked: the host refused to run the binary in $cache/current.blocked"
-elif usable "$native" && [ -s "$native.verified" ]; then
+elif usable "$native" && [ ! -h "$native" ] &&
+  [ -f "$native.verified" ] && [ ! -h "$native.verified" ] && [ -s "$native.verified" ]; then
   exec "$native" "$@"
-elif [ -e "$native" ] || [ -h "$native" ] || [ -h "$cache/current" ]; then
-  reason="invalid: $native is a broken link or not a verified executable file"
+elif [ -e "$cache/current" ] || [ -h "$cache/current" ]; then
+  reason="invalid: $native is missing or not a verified executable file"
 elif [ "${AO_OFFLINE:-}" = 1 ]; then
   reason="offline: no binary at $native"
 elif [ -d "$cache" ] && [ ! -w "$cache" ]; then
@@ -56,7 +61,7 @@ while [ -h "$self" ]; do
     *) self=$(dirname -- "$self")/$link ;;
   esac
 done
-root=$(CDPATH='' cd -- "$(dirname -- "$self")/.." && pwd -P) || fail "cannot resolve $self" 1
+root=$(CDPATH='' cd -P -- "$(dirname -- "$self")/.." && pwd -P) || fail "cannot resolve $self" 1
 cli=$root/engine/src/cli.ts
 python=$root/skills/agent-orchestration/scripts/orch.py
 

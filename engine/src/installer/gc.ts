@@ -10,6 +10,7 @@ const RECENT_RELEASES = 2;
 const ENTRY = pythonRegex("\\A[a-z0-9]+(?:-[a-z0-9]+){1,2}-[0-9a-f]{12}\\Z");
 
 export type GcReport = { removed: string[]; kept: string[]; ignored: string[] };
+
 export function currentLink(cache: string): string | undefined {
   const current = join(cache, "current");
   const found = lstatSync(current, { throwIfNoEntry: false });
@@ -19,6 +20,7 @@ export function currentLink(cache: string): string | undefined {
   if (isVersion(version) && ENTRY.test(entry) && rest.length === 0) return link;
   throw new Error(`${current} is not a link this installer wrote; move it away and rerun`);
 }
+
 function sweepStaged(dir: string, now: number, removed: string[]): void {
   const { atime, mtime } = lstatSync(dir);
   for (const name of readdirSync(dir).filter((item) => item.startsWith(STAGE_PREFIX))) {
@@ -30,12 +32,12 @@ function sweepStaged(dir: string, now: number, removed: string[]): void {
     removed.push(path);
   }
 }
-function inspectRelease(dir: string, now: number, removed: string[]): number {
+
+function inspectRelease(dir: string): number {
   let modified = lstatSync(dir).mtimeMs;
   for (const name of readdirSync(dir)) {
     const entry = join(dir, name);
     if (!ENTRY.test(name) || !lstatSync(entry).isDirectory()) return Number.NaN;
-    sweepStaged(entry, now, removed);
     modified = Math.max(modified, lstatSync(entry).mtimeMs);
     for (const file of readdirSync(entry)) {
       const found = lstatSync(join(entry, file));
@@ -46,6 +48,7 @@ function inspectRelease(dir: string, now: number, removed: string[]): number {
   }
   return modified;
 }
+
 export function collectGarbage(cache: string, now: number): GcReport {
   const report: GcReport = { removed: [], kept: [], ignored: [] };
   const active = currentLink(cache)?.split("/")[0];
@@ -53,8 +56,11 @@ export function collectGarbage(cache: string, now: number): GcReport {
   const releases: { name: string; modified: number }[] = [];
   for (const name of readdirSync(cache).filter(isVersion)) {
     const dir = join(cache, name);
-    const real = lstatSync(dir).isDirectory();
-    const modified = real ? inspectRelease(dir, now, report.removed) : Number.NaN;
+    let modified = lstatSync(dir).isDirectory() ? inspectRelease(dir) : Number.NaN;
+    if (!Number.isNaN(modified)) {
+      for (const entry of readdirSync(dir)) sweepStaged(join(dir, entry), now, report.removed);
+      modified = inspectRelease(dir);
+    }
     if (name === active) report.kept.push(name);
     else if (Number.isNaN(modified)) report.ignored.push(name);
     else releases.push({ name, modified });

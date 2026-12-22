@@ -51,8 +51,9 @@ function sandbox(t: TestContext) {
   writeFileSync(join(python, "orch.py"), "");
   symlinkSync(process.execPath, join(shims, "node"));
   script(join(shims, "python3"), 'shift; printf "python|%s\\n" "$*"');
-  const run = (env: Record<string, string> = {}, args = ["a b", ""], path = orch) => {
+  const run = (env: Record<string, string> = {}, args = ["a b", ""], path = orch, cwd = root) => {
     const result = spawnSync(path, args, {
+      cwd,
       encoding: "utf8",
       env: { PATH: `${shims}:/usr/bin:/bin`, HOME: root, AO_BIN_CACHE_DIR: cache, ...env },
     });
@@ -126,12 +127,25 @@ await test("every reason to skip the native binary is reported before Node runs"
   writeFileSync(join(entry, "orch.verified"), "digest\n");
   writeFileSync(binary, "");
   fellBack(box.run(), "invalid: ");
-  rmSync(binary);
-  mkdirSync(binary);
+  for (const path of [binary, `${binary}.verified`]) {
+    script(binary, "echo unverified");
+    writeFileSync(`${binary}.verified`, "digest\n");
+    renameSync(path, join(box.root, "moved"));
+    symlinkSync(join(box.root, "moved"), path);
+    fellBack(box.run(), "invalid: ");
+    rmSync(path);
+    mkdirSync(path);
+    fellBack(box.run(), "invalid: ");
+    rmSync(path, { recursive: true });
+  }
   fellBack(box.run(), "invalid: ");
   rmSync(join(box.cache, "1.0.0"), { recursive: true });
   fellBack(box.run(), "invalid: ");
-  renameSync(join(box.cache, "current"), join(box.cache, "current.blocked"));
+  rmSync(join(box.cache, "current"));
+  mkdirSync(join(box.cache, "current"));
+  fellBack(box.run(), "invalid: ");
+  renameSync(join(box.cache, "current"), join(box.root, "directory"));
+  symlinkSync("1.0.0/gone", join(box.cache, "current.blocked"));
   fellBack(box.run(), "blocked: ");
 });
 
@@ -140,6 +154,22 @@ await test("the launcher finds its checkout through relative links", (t) => {
   symlinkSync("repo with space/bin/orch", join(box.root, "first"));
   symlinkSync("first", join(box.root, "second"));
   fellBack(box.run({}, [], join(box.root, "second")), "absent: ");
+  symlinkSync("repo with space/bin", join(box.root, "linked"));
+  fellBack(box.run({}, [], join(box.root, "linked", "orch")), "absent: ");
+});
+
+await test("without HOME no cache path is probed, and AO_BIN_PATH still works", (t) => {
+  const box = sandbox(t);
+  for (const HOME of ["", undefined]) {
+    const env = { AO_BIN_CACHE_DIR: "", HOME } as Record<string, string>;
+    const result = box.run(env);
+    fellBack(result, "absent: HOME is unset");
+    assert.ok(!result.stderr.includes("/.cache"), result.stderr);
+  }
+  for (const name of ["-dash", "orch"]) script(join(box.shims, name), "echo dash");
+  assert.equal(box.run({ HOME: "", AO_BIN_PATH: join(box.shims, "-dash") }).stdout, "dash\n");
+  for (const AO_BIN_PATH of ["-dash", "orch"])
+    fellBack(box.run({ AO_BIN_PATH }, [], undefined, box.shims), "invalid: AO_BIN_PATH=");
 });
 
 await test("without Node 26 it names the fix, and only an explicit override runs Python", (t) => {

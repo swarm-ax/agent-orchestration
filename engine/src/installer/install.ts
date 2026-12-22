@@ -95,6 +95,7 @@ async function download({ asset, options }: Job): Promise<Uint8Array> {
     const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
     const response = await (options.fetch ?? fetch)(asset.url, { signal });
     if (!response.ok || response.body === null) throw new Error(`HTTP ${response.status}`);
+    if (response.url.startsWith("http:")) throw new Error("the redirect left HTTPS");
     for await (const chunk of response.body) {
       chunks.push(chunk);
       size += chunk.length;
@@ -113,7 +114,7 @@ function nativeSelfCheck(binary: string): unknown {
   const run = spawnSync(binary, ["--self-check"], { encoding: "utf8", timeout });
   if (["EACCES", "EPERM"].includes(codeOf(run.error)) || run.signal === "SIGKILL")
     throw new InstallError("blocked", `The host refused to run ${binary}`);
-  if (run.status !== 0) throw new Error(`exit status ${run.status}`);
+  if (run.status !== 0) throw run.error ?? new Error(`exit status ${run.status}`);
   return JSON.parse(run.stdout);
 }
 
@@ -129,7 +130,10 @@ async function verifyBinary(binary: string, { manifest, options }: Job): Promise
   if (built?.source_tree !== sourceTree || built.engine_version !== version)
     throw new InstallError("skew", `The binary is not ${version} from source_tree ${sourceTree}`);
   try {
-    if (provenance !== undefined) await options.verifyProvenance?.(binary, provenance);
+    if (options.verifyProvenance !== undefined) {
+      if (provenance === undefined) throw new Error("The manifest has no provenance reference");
+      await options.verifyProvenance(binary, provenance);
+    }
   } catch (error) {
     throw new InstallError("provenance", messageOf(error));
   }
@@ -147,6 +151,7 @@ function isVerified(binary: string, digest: string): boolean {
     sha256(fs.readFileSync(binary)) === digest
   );
 }
+
 async function place(dir: string, binary: string, job: Job): Promise<void> {
   for (const stale of [binary + ".verified", binary]) fs.rmSync(stale, { force: true });
   const staged = stagePath(dir);

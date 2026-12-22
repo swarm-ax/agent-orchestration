@@ -119,6 +119,24 @@ await test("never follows links and leaves unexpected entries alone", (t) => {
   assert.ok(existsSync(join(outside, "9.9.9", ENTRY, "orch")));
 });
 
+await test("an ignored release keeps its stale staged files", (t) => {
+  const cache = sandbox(t);
+  const first = release(cache, "1.0.0", 900);
+  const later = join(cache, "1.0.0", ENTRY.replace("x64", "x86"));
+  mkdirSync(later);
+  writeFileSync(join(later, "notes.txt"), "mine");
+  const linked = release(cache, "1.1.0", 900);
+  symlinkSync("/nowhere", join(linked, "orch.tmp.link"));
+  const staged = join(first, "orch.tmp.stale");
+  writeFileSync(staged, "x");
+  age(staged, 2);
+  const report = collectGarbage(cache, NOW);
+  assert.deepEqual(report.removed, []);
+  assert.deepEqual(report.ignored.sort(), ["1.0.0", "1.1.0"]);
+  assert.ok(existsSync(staged));
+  assert.ok(lstatSync(join(linked, "orch.tmp.link")).isSymbolicLink());
+});
+
 await test("deletes nothing when current is not an installer link", (t) => {
   for (const link of ["/etc", "../elsewhere/x", `1.0.0/${ENTRY}/..`, undefined]) {
     const cache = sandbox(t);
