@@ -1,6 +1,5 @@
 import { Buffer } from "node:buffer";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { once } from "node:events";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import process from "node:process";
@@ -13,7 +12,7 @@ import {
   engineRoot,
   engineVersion,
 } from "./daemon-checkout.ts";
-import { maxRequest, oversizeReply } from "./daemon-frames.ts";
+import { listening, maxRequest, oversizeReply } from "./daemon-frames.ts";
 
 type EventBus = import("./daemon-events.ts").EventBus;
 type Handle = (
@@ -26,11 +25,11 @@ type Handle = (
 ) => Promise<string>;
 
 // Listen streams outlive the per-request deadline; the deadline timer skips them.
-const streams = new WeakSet<ServerResponse>();
+type Stream = { open: boolean };
 
-function expireAfter(res: ServerResponse, expire: () => void, ms: number): NodeJS.Timeout {
+function expireAfter(stream: Stream, expire: () => void, ms: number): NodeJS.Timeout {
   return setTimeout(() => {
-    if (!streams.has(res)) expire();
+    if (!stream.open) expire();
   }, ms);
 }
 
@@ -136,6 +135,7 @@ async function mcp(
   respond: Handle,
   deadline: number,
   bus: EventBus,
+  stream: Stream,
 ) {
   const { serveMcp, transportEnabled } = await import("./mcp/http.ts");
   if (!transportEnabled(process.env)) {
@@ -172,7 +172,7 @@ async function mcp(
   const listen = (request: Record<string, unknown>) => openListen(res, request, bus, process.env);
   const reply = await serveMcp(req.headers, text, send, process.env, engineVersion, listen);
   if (reply === undefined) {
-    streams.add(res);
+    stream.open = true;
     return;
   }
   if (reply.body === "") res.writeHead(reply.status).end();
@@ -187,6 +187,7 @@ async function answer(
   respond: Handle,
   isClosing: () => boolean,
   bus: EventBus,
+  stream: Stream,
 ) {
   const deadline = performance.now() + deadlineMs;
   const modern = req.headers["mcp-method"] !== undefined;
@@ -208,7 +209,7 @@ async function answer(
   }
   if (res.destroyed || !current()) return;
   if (modern) {
-    await mcp(req, res, bytes, respond, deadline, bus);
+    await mcp(req, res, bytes, respond, deadline, bus, stream);
     return;
   }
   const versions = req.headersDistinct["x-orch-client-version"];
@@ -256,10 +257,15 @@ export async function startHttp(
   const server = createServer(
     { headersTimeout: deadlineMs, requestTimeout: deadlineMs, connectionsCheckingInterval: 250 },
     (req, res) => {
-      const deadline = expireAfter(res, () => res.destroy(), deadlineMs);
+      const stream: Stream = { open: false };
+      const deadline = expireAfter(stream, () => res.destroy(), deadlineMs);
       res.once("close", () => clearTimeout(deadline));
-      void answer(req, res, expected, current, respond, () => closing, bus).catch(() => {
-        if (!res.destroyed) res.writeHead(502, { Connection: "close" }).end();
+      const serving = answer(req, res, expected, current, respond, () => closing, bus, stream);
+      void serving.catch(() => {
+        if (res.destroyed || res.writableEnded) return;
+        // A second writeHead would throw and take the daemon down, so cut a started reply.
+        if (res.headersSent) res.destroy();
+        else res.writeHead(502, { Connection: "close" }).end();
       });
     },
   );
@@ -274,7 +280,7 @@ export async function startHttp(
   server.setTimeout(deadlineMs);
   server.listen(port, "127.0.0.1");
   try {
-    await once(server, "listening");
+    await listening(server);
     if (signal.aborted) return;
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("Missing HTTP address");

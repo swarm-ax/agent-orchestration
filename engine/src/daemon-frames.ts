@@ -364,3 +364,19 @@ export function validContext(
       entry.isWellFormed(),
   );
 }
+
+// scriptc 0.5.2 rejects native emitters in events.once. An http.Server fits this too.
+export function listening(server: import("node:net").Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    function done() {
+      server.off("error", fail);
+      resolve();
+    }
+    function fail(error: Error) {
+      server.off("listening", done);
+      reject(error);
+    }
+    server.once("listening", done);
+    server.once("error", fail);
+  });
+}
