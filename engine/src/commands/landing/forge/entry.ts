@@ -18,6 +18,7 @@ export * from "./github-landing.ts";
 export * from "./github-status.ts";
 export * from "./landing-adapter.ts";
 export * from "./landing-state.ts";
+export * from "./merged-lineage.ts";
 export * from "./py-json.ts";
 export * from "./py-value.ts";
 export * from "./queue-text.ts";
