@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 
 import fc from "fast-check";
 
-import { runKey } from "./entry.ts";
+import { PyOSError, PyValueError } from "../landing/forge/errors.ts";
+import { PythonRaises, runKey } from "./entry.ts";
 import type { Row, TurnHooks } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 
@@ -71,10 +72,44 @@ export function python(body: string, ops: readonly Op[]): unknown[] {
   return JSON.parse(result.stdout) as unknown[];
 }
 
+// Python subclasses of the classes a port raise names.
+const FAMILY: Readonly<Record<string, string>> = {
+  FileNotFoundError: "OSError",
+  PermissionError: "OSError",
+  IsADirectoryError: "OSError",
+  NotADirectoryError: "OSError",
+  UnicodeError: "ValueError",
+  UnicodeDecodeError: "ValueError",
+  UnicodeEncodeError: "ValueError",
+  JSONDecodeError: "ValueError",
+};
+
+/** The Python class a port raise mirrors (a Defer's through its cause), or undefined. */
+function mirrored(error: unknown): string | undefined {
+  const raised = error instanceof Defer ? error.cause : error;
+  if (raised instanceof PythonRaises) return raised.python;
+  if (raised instanceof PyOSError) return "OSError";
+  if (raised instanceof PyValueError) return "ValueError";
+  return undefined;
+}
+
+/** The port's answer: its value, the Python class it raises, a defer, or a native error. */
+function answer(run: () => unknown): readonly unknown[] {
+  try {
+    return ["ok", run()];
+  } catch (error) {
+    const raised = mirrored(error);
+    if (raised !== undefined) return ["crash", raised];
+    if (error instanceof Defer) return ["defer"];
+    return ["native", error instanceof Error ? `${error.name}: ${error.message}` : typeof error];
+  }
+}
+
 /**
- * Compares the port with the oracle op by op (a crash matches any crash; a defer matches where the
- * oracle crashed or its arguments are inexact, and is otherwise skipped and counted) and checks that
- * the oracle's answers reach every listed message family.
+ * Compares the port with the oracle op by op. A crash must raise the class Python raises (a Defer
+ * carries it as its cause); a defer matches where the oracle's arguments are inexact, and otherwise
+ * only where the oracle returns, counted; a native error never matches. Checks that the oracle's
+ * answers reach every listed message family.
  */
 export function compare(
   ops: readonly Op[],
@@ -85,23 +120,16 @@ export function compare(
   const expected = python(body, ops);
   let deferred = 0;
   for (const [index, op] of ops.entries()) {
-    let actual: unknown;
-    try {
-      actual = ["ok", local[op[0]]?.(...op.slice(1))];
-    } catch (error) {
-      actual = error instanceof Defer ? ["defer"] : ["crash"];
-    }
+    const actual = answer(() => local[op[0]]?.(...op.slice(1)));
     const want = expected[index] as readonly unknown[];
     const crash = want[0] === "crash";
-    if (JSON.stringify(actual) === '["defer"]') {
-      if (!crash && want[2] !== "inexact") deferred++;
+    if (actual[0] === "defer" && want.at(-1) === "inexact") continue;
+    if (actual[0] === "defer" && !crash) {
+      deferred++;
       continue;
     }
-    assert.equal(
-      JSON.stringify(actual),
-      JSON.stringify(crash ? ["crash"] : want.slice(0, 2)),
-      JSON.stringify(op),
-    );
+    const wanted = crash ? ["crash", FAMILY[want[1] as string] ?? want[1]] : want.slice(0, 2);
+    assert.equal(JSON.stringify(actual), JSON.stringify(wanted), JSON.stringify(op));
   }
   assert.ok(deferred < ops.length * 0.02, `${deferred} of ${ops.length} deferred`);
   const oracle = JSON.stringify(expected);
