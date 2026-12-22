@@ -61,7 +61,7 @@ function parse(argv: readonly string[]): Options | undefined {
     index += 1;
     const value = argv[index];
     const rank = Number(value);
-    if (value === undefined || value === "") return undefined;
+    if (value === undefined || value === "" || value.startsWith("--")) return undefined;
     else if (flag === "--repo") options.repo = value.toLowerCase();
     else if (flag === "--assets") options.assets = value;
     else if (flag === "--now") options.now = value;

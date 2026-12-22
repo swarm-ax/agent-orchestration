@@ -244,21 +244,23 @@ export function readDir(dir: string, run: Run): Dir | DigestRow {
 }
 
 const listing = (row: DigestRow) => JSON.stringify([row.repo, row.plan, row.item, row.thread]);
+const cursorKey = (row: DigestRow) => JSON.stringify([row.plan, row.item, row.thread]);
 
 /**
- * Move each plain read's mark to its cursor, but never past a numbered exception this digest did
- * not list (omitted, rejected by the snapshot, or changed since the tick), and not at all for a
- * dir whose snapshot or cursor the digest could not use.
+ * Move each plain read's mark to its cursor, but never past a cursor key this digest did not list
+ * (omitted, even beside a listed key of the same number, rejected by the snapshot, or changed since
+ * the tick), and not at all for a dir whose snapshot or cursor the digest could not use.
  */
 export function saveMarks(dirs: ReadonlyMap<string, Dir>, shown: readonly DigestRow[]): string[] {
   const listed = new Set(shown.map(listing));
   const notes: string[] = [];
   for (const [path, dir] of dirs) {
     if (dir.blind) continue;
-    const covered = new Set(dir.rows.filter((row) => listed.has(listing(row))).map((row) => row.n));
+    const covered = dir.rows.filter((row) => row.n !== null && listed.has(listing(row)));
+    const keys = new Set(covered.map(cursorKey));
     let seen = dir.cursor.cursor;
-    for (const { n } of dir.cursor.keys.values())
-      if (n > dir.seen && !covered.has(n)) seen = Math.min(seen, n - 1);
+    for (const [key, { n }] of dir.cursor.keys)
+      if (n > dir.seen && !keys.has(key)) seen = Math.min(seen, n - 1);
     if (dir.stored?.[0] === dir.seen && dir.stored[1] === seen && !dir.reset) continue;
     const data = { v: 1, epoch: dir.cursor.epoch, base: dir.seen, seen };
     try {
