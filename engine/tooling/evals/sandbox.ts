@@ -1,5 +1,7 @@
 import {
+  chmodSync,
   cpSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -130,7 +132,7 @@ function sweep(): void {
   for (const name of readdirSync(tmpdir()).filter((entry) => entry.startsWith(prefix)))
     try {
       const path = join(tmpdir(), name);
-      if (statSync(path).mtimeMs < cutoff) rmSync(path, { recursive: true, force: true });
+      if (statSync(path).mtimeMs < cutoff) removeTree(path);
     } catch {
       continue;
     }
@@ -225,6 +227,23 @@ export function collectFiles(work: string, names: string[]): Record<string, stri
   return files;
 }
 
+// A harness may leave read-only directories behind (a package cache, for one); give the
+// directories we own their write bit back and retry, never following symlinks.
+function makeWritable(path: string): void {
+  if (!lstatSync(path).isDirectory()) return;
+  chmodSync(path, 0o700);
+  for (const entry of readdirSync(path)) makeWritable(join(path, entry));
+}
+
+function removeTree(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    makeWritable(path);
+    rmSync(path, { recursive: true, force: true });
+  }
+}
+
 export function removeSandbox(root: string): void {
-  rmSync(root, { recursive: true, force: true });
+  removeTree(root);
 }
