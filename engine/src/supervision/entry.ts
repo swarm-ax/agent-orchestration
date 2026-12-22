@@ -6,7 +6,7 @@ export * from "./classify.ts";
 export * from "./evaluate.ts";
 export * from "./model.ts";
 export type { SupervisionEnvelope } from "./envelope.ts";
-export { readPlans } from "./plans.ts";
+export { readBounded, readPlans } from "./plans.ts";
 export { runLocalTick, type TickOptions, type TickResult } from "./run.ts";
 export { readSnapshot, type Snapshot } from "./snapshot.ts";
 export * from "./sources.ts";
