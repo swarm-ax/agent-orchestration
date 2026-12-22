@@ -18,6 +18,7 @@ const sameEntry = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
 const stamp = (stat: BigIntStats) =>
   `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
 const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+const changed = () => new Error("the state store changed during the read; rerun review-pack");
 
 // The entry and the descriptor that is read are one regular file with a single link: no symlink,
 // hard link, FIFO, socket, device or directory, and the open neither follows nor blocks.
@@ -35,15 +36,17 @@ function openEntry(path: string): Opened | undefined {
   throw refused;
 }
 
+// Exactly `length` bytes from the start: a file that ends sooner (a checkpoint truncated it after
+// its descriptor was checked) voids the read.
 function readAll(opened: Opened | undefined, length = Number(opened?.stat.size ?? 0)): Buffer {
   const bytes = Buffer.alloc(length);
   let done = 0;
-  while (opened !== undefined && done < length) {
-    const read = readSync(opened.fd, bytes, done, length - done, done);
-    if (read === 0) break;
+  while (done < length) {
+    const read = opened === undefined ? 0 : readSync(opened.fd, bytes, done, length - done, done);
+    if (read === 0) throw changed();
     done += read;
   }
-  return bytes.subarray(0, done);
+  return bytes;
 }
 
 // WAL checksums sum pairs of 32-bit words, big-endian when the header's magic ends in 3.
@@ -123,18 +126,24 @@ export function openStateSnapshot(path: string): StateReader {
   let wal: Opened | undefined;
   try {
     wal = openEntry(`${path}-wal`);
-    const header = readAll(wal, wal === undefined ? 0 : 32);
+    // The WAL header, the main file, the whole WAL, then the WAL header again. A commit, checkpoint,
+    // WAL reset or truncation, close or swap during the reads changes a descriptor's size or
+    // timestamps, the WAL header or an entry, and voids them.
+    const header = readAll(wal, Math.min(32, Number(wal?.stat.size ?? 0)));
     const image = readAll(main);
     const log = readAll(wal);
-    // A checkpoint (the main file), a WAL restart (its header) or a close or swap (an entry)
-    // during the reads voids them.
+    const again = readAll(wal, header.length);
+    const same = (opened: Opened | undefined) =>
+      opened === undefined || stamp(fstatSync(opened.fd, { bigint: true })) === stamp(opened.stat);
     if (
-      stamp(fstatSync(main.fd, { bigint: true })) !== stamp(main.stat) ||
+      !same(main) ||
+      !same(wal) ||
       !sameEntry(entry(path), main.stat) ||
       !sameEntry(entry(`${path}-wal`), wal?.stat) ||
-      !header.equals(log.subarray(0, header.length))
+      !header.equals(log.subarray(0, header.length)) ||
+      !header.equals(again)
     )
-      throw new Error("the state store changed during the read; rerun review-pack");
+      throw changed();
     // WAL mode sets header bytes 18-19 to 2; the in-memory image reads as a rollback-journal file.
     if (image[18] !== 2 || image[19] !== 2) throw new Error("State reader requires WAL mode");
     const database = replay(image, log);
