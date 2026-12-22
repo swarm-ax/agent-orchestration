@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -160,4 +160,25 @@ void test("review-pack counts and sieves the same lines whatever the gitattribut
     assert.match(refused.stderr, pythonRegex(String.raw`info/attributes.* for `), path);
     assert.ok(refused.stderr.includes(path), refused.stderr);
   }
+});
+
+void test("review-pack names the Git it needs instead of Git's unknown-option error", (t) => {
+  const { head, file, review } = fixture(t);
+  const plain = head("# plain");
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  // A Git 2.39 stand-in: it reports that version and refuses --attr-source, as Git before 2.40 does.
+  const fake = file(
+    "git",
+    [
+      "#!/bin/sh",
+      'case "$1" in version | --version) echo "git version 2.39.5 (Apple Git-154)"; exit 0 ;; esac',
+      'for arg; do case "$arg" in --attr-source*) echo "unknown option: $arg" >&2; exit 129 ;; esac; done',
+      `exec '${real}' "$@"`,
+    ].join("\n"),
+  );
+  chmodSync(fake, 0o755);
+  const result = review(plain, { PATH: `${dirname(fake)}:${process.env.PATH ?? ""}` });
+  assert.equal(result.status, 2, result.stdout);
+  const message = String.raw`review-pack --base/--head needs git >= 2\.40 \(found 2\.39\.5\); upgrade git or pass --diff FILE`;
+  assert.match(result.stderr, pythonRegex(message));
 });
