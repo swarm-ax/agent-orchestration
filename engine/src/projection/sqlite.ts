@@ -1,6 +1,22 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
+const WAL_MIN_SQLITE_VERSION = 3051003;
+
+export type JournalMode = "wal" | "delete";
+
+export type OpenProjectionOptions = {
+  journalMode?: JournalMode;
+  sqliteVersion?: number;
+  openBusyTimeout?: number;
+};
+
+export type ProjectionConnection = {
+  db: DatabaseSync;
+  journalMode: JournalMode;
+  sqliteVersion: number;
+};
+
 export function sqliteCode(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("errcode" in error)) return undefined;
   const code = error.errcode;
@@ -17,23 +33,57 @@ export function count(value: unknown): number {
   return value;
 }
 
-export function openProjection(path: string): DatabaseSync {
+function sqliteVersionNumber(db: DatabaseSync): number {
+  const version = String(db.prepare("SELECT sqlite_version() AS version").get()?.version);
+  const parts = version.split(".");
+  if (parts.length < 3) throw new RangeError("Unsafe projection count");
+  return (
+    count(Number(parts[0])) * 1000000 + count(Number(parts[1])) * 1000 + count(Number(parts[2]))
+  );
+}
+
+function journalModeForVersion(version: number): JournalMode {
+  return count(version) >= WAL_MIN_SQLITE_VERSION ? "wal" : "delete";
+}
+
+export function openProjectionWithMode(
+  path: string,
+  options?: OpenProjectionOptions,
+): ProjectionConnection {
   const db = new DatabaseSync(path);
   try {
-    db.exec("PRAGMA busy_timeout=1000");
-    const version = String(db.prepare("SELECT sqlite_version() AS version").get()?.version);
-    const [major, minor, patch] = version.split(".").map(Number);
-    if (count(major) * 1000000 + count(minor) * 1000 + count(patch) < 3051003)
-      throw new Error("SQLite 3.51.3 required");
-    db.exec("PRAGMA synchronous=OFF; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0");
+    const openTimeout =
+      options?.openBusyTimeout === undefined ? 1000 : count(options.openBusyTimeout);
+    db.exec("PRAGMA busy_timeout=" + openTimeout);
+    const runtimeVersion = sqliteVersionNumber(db);
+    const effectiveVersion =
+      options?.sqliteVersion === undefined
+        ? runtimeVersion
+        : Math.min(count(options.sqliteVersion), runtimeVersion);
+    const targetMode: JournalMode =
+      options?.journalMode === "delete" ? "delete" : journalModeForVersion(effectiveVersion);
+    const pragmas =
+      targetMode === "wal"
+        ? "PRAGMA synchronous=OFF; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=0"
+        : "PRAGMA synchronous=OFF; PRAGMA journal_mode=DELETE; PRAGMA busy_timeout=0";
+    db.exec(pragmas);
     if (
-      db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal" ||
-      db.prepare("PRAGMA synchronous").get()?.synchronous !== 0
+      db.prepare("PRAGMA journal_mode").get()?.journal_mode !== targetMode ||
+      db.prepare("PRAGMA synchronous").get()?.synchronous !== 0 ||
+      db.prepare("PRAGMA busy_timeout").get()?.timeout !== 0
     )
-      throw new Error("Projection requires WAL and synchronous=OFF");
-    return db;
+      throw new Error(
+        targetMode === "wal"
+          ? "Projection requires WAL, synchronous=OFF, and busy_timeout=0"
+          : "Projection requires DELETE, synchronous=OFF, and busy_timeout=0",
+      );
+    return { db, journalMode: targetMode, sqliteVersion: effectiveVersion };
   } catch (error) {
     db.close();
     throw error;
   }
+}
+
+export function openProjection(path: string, options?: OpenProjectionOptions): DatabaseSync {
+  return openProjectionWithMode(path, options).db;
 }

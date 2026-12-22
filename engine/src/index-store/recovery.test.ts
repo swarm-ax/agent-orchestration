@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { test } from "node:test";
 
-import { openProjection } from "../projection/sqlite.ts";
+import { openProjection, openProjectionWithMode } from "../projection/sqlite.ts";
 import { boot } from "./boot.ts";
 import { revision } from "./cursor.ts";
-import { needsBuild } from "./generation.ts";
+import { database, needsBuild, type Session } from "./generation.ts";
 import { busy, deadline, locked, retry, transaction } from "./locks.ts";
 import { manifest } from "./wire.ts";
 
@@ -104,4 +104,36 @@ void test("revision is independent of object keys and stream interleaving", () =
   assert.equal(JSON.stringify(manifest(mixed)), JSON.stringify(ordered));
   assert.equal(revision(mixed), revision(ordered));
   assert.notEqual(revision([file, archive, usage, order]), revision(ordered));
+});
+
+void test("initial generation refuses stale journal/wal files and DELETE+OFF keeps integrity", (t) => {
+  const root = mkdtempSync(tmpdir() + "/recovery-del-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dbPath = root + "/gen.sqlite";
+  const session: Session = {
+    ledger: root + "/ledger",
+    path: dbPath,
+    generation: "00000000000000000000000000000001",
+    boot: { kind: "linux", value: "12345678-1234-1234-1234-123456789abc" },
+    limit: deadline({ timeout: 5000, min: 5, max: 50 }),
+    phase: () => {},
+  };
+
+  for (const suffix of ["-journal", "-wal", "-shm"]) {
+    writeFileSync(dbPath + suffix, "stale");
+    assert.throws(() => database(session, true, () => true), needsBuild);
+    rmSync(dbPath + suffix);
+  }
+
+  const conn = openProjectionWithMode(dbPath, { sqliteVersion: 3046001 });
+  conn.db.exec("CREATE TABLE meta(k INTEGER PRIMARY KEY); INSERT INTO meta VALUES(1);");
+  conn.db.close();
+  writeFileSync(dbPath + "-journal", "stale");
+  writeFileSync(dbPath + "-wal", "stale");
+
+  const reopened = openProjectionWithMode(dbPath, { sqliteVersion: 3046001 });
+  t.after(() => reopened.db.close());
+  assert.equal(reopened.journalMode, "delete");
+  assert.equal(reopened.db.prepare("PRAGMA integrity_check").get()?.integrity_check, "ok");
+  assert.equal(reopened.db.prepare("SELECT k FROM meta").get()?.k, 1);
 });

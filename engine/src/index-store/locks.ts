@@ -1,7 +1,12 @@
-import { lstatSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, type Stats } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
-import { sqliteCode, openProjection } from "../projection/sqlite.ts";
+import {
+  openProjection,
+  openProjectionWithMode,
+  sqliteCode,
+  type JournalMode,
+} from "../projection/sqlite.ts";
 
 export type Settings = { timeout: number; min: number; max: number };
 export type Deadline = Settings & { end: number };
@@ -34,15 +39,45 @@ export function retry<T>(limit: Deadline, operation: () => T): T {
     }
   }
 }
-function privateFile(path: string): void {
-  const s = lstatSync(path);
+function privateStat(s: Stats, allowVanished = false): void {
+  if (allowVanished && s.isFile() && s.nlink === 0) return;
   if (!s.isFile() || s.nlink !== 1 || (s.mode & 0o077) !== 0 || s.uid !== process.getuid?.())
     throw new Error("Unsafe cache entry");
 }
+function privateFile(path: string): void {
+  privateStat(lstatSync(path));
+}
+function checkSidecars(path: string): boolean {
+  let exists = false;
+  for (const suffix of ["", "-journal", "-shm", "-wal"]) {
+    const s = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (s === undefined) continue;
+    if (suffix === "") exists = true;
+    privateStat(s, suffix !== "");
+  }
+  return exists;
+}
+function ensurePrivateFile(path: string): void {
+  if (checkSidecars(path)) return;
+  let fd: number;
+  try {
+    fd = openSync(
+      path,
+      constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_RDWR,
+      0o600,
+    );
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST") {
+      privateFile(path);
+      return;
+    }
+    throw error;
+  }
+  closeSync(fd);
+  privateFile(path);
+}
 export function open(path: string): DatabaseSync {
-  for (const suffix of ["", "-journal", "-shm", "-wal"])
-    if (lstatSync(path + suffix, { throwIfNoEntry: false }) !== undefined)
-      privateFile(path + suffix);
+  checkSidecars(path);
   return openProjection(path);
 }
 export function transaction(
@@ -69,32 +104,84 @@ export function transaction(
     throw error;
   }
 }
-function acquire(path: string, limit: Deadline, election: boolean) {
-  const db = open(path);
+export type LockDbOptions = {
+  limit?: Deadline;
+  journalMode?: JournalMode;
+  election?: boolean;
+};
+export type LockDbHandle = {
+  db: DatabaseSync;
+  journalMode: JournalMode;
+  sqliteVersion: number;
+  release: () => void;
+};
+function initLockGuard(db: DatabaseSync, attempt: () => void, commit: () => void): void {
+  const version = db.prepare("PRAGMA user_version").get()?.user_version;
+  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
+    db.exec(
+      "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
+    );
+    commit();
+    attempt();
+  } else if (version !== 1) throw new Error("Invalid permanent lock schema");
+  const rows = db.prepare("SELECT id FROM guard").all();
+  if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
+}
+export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHandle {
+  ensurePrivateFile(path);
+  const limit = options?.limit;
+  const singleAttempt = options?.election === true || limit === undefined;
+  const openBusyTimeout = options?.election === true ? 1000 : 0;
+  const openConn = () =>
+    openProjectionWithMode(
+      path,
+      options?.journalMode === undefined
+        ? { openBusyTimeout }
+        : { journalMode: options.journalMode, openBusyTimeout },
+    );
+  const conn = singleAttempt ? openConn() : retry(limit, openConn);
+  const db = conn.db;
   try {
     const begin = () => db.exec("BEGIN IMMEDIATE");
-    if (election) begin();
-    else retry(limit, begin);
-    const version = db.prepare("PRAGMA user_version").get()?.user_version;
-    if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
-      db.exec(
-        "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1; COMMIT",
-      );
-      if (election) begin();
+    const runCommit = () => db.exec("COMMIT");
+    const attempt = () => {
+      if (singleAttempt) begin();
       else retry(limit, begin);
-    } else if (version !== 1) throw new Error("Invalid permanent lock schema");
-    const rows = db.prepare("SELECT id FROM guard").all();
-    if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
-    return db;
+    };
+    const commit = () => {
+      if (singleAttempt) runCommit();
+      else retry(limit, runCommit);
+    };
+    attempt();
+    initLockGuard(db, attempt, commit);
   } catch (error) {
     db.close();
     throw error;
   }
+  let closed = false;
+  return {
+    db,
+    journalMode: conn.journalMode,
+    sqliteVersion: conn.sqliteVersion,
+    release: () => {
+      if (closed) return;
+      closed = true;
+      try {
+        if (db.isTransaction) db.exec("ROLLBACK");
+      } catch {
+        // Close releases the kernel lock even if rollback fails.
+      } finally {
+        db.close();
+      }
+    },
+  };
 }
 export function locked<T>(path: string, limit: Deadline, operation: () => T, election = false): T {
-  let db: DatabaseSync;
+  let handle: LockDbHandle;
   try {
-    db = election ? acquire(path, limit, true) : retry(limit, () => acquire(path, limit, false));
+    handle = election
+      ? acquireLockDb(path, { limit, election: true })
+      : retry(limit, () => acquireLockDb(path, { limit }));
   } catch (error) {
     if (busy(error) || error instanceof IndexTimeout) throw error;
     throw new Error(
@@ -104,7 +191,7 @@ export function locked<T>(path: string, limit: Deadline, operation: () => T, ele
   try {
     return operation();
   } finally {
-    db.close();
+    handle.release();
   }
 }
 export function streams<T>(ledger: string, limit: Deadline, operation: () => T): T {
