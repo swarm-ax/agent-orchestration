@@ -54,8 +54,8 @@ in either place wins.
 
 Both runners load the handlers lazily, after the settings opt in. The native binary carries Slice A
 and the Slice C commands in `slice-c-native.ts` (`item`, `decide`, `plan-check`, `board`,
-`snapshot`, `retro-check`, `backlog`, `check`; `slice-c-base.ts` holds the dispatch they share with
-the full table in `slice-c.ts`). The other Slice C commands (`plan`, `pause`, `resume`, `tick`, the ledger
+`snapshot`, `check`; `slice-c-base.ts` holds the dispatch they share with
+the full table in `slice-c.ts`). The other Slice C commands (`plan`, `pause`, `resume`, `tick`, `retro-check`, `backlog`, the ledger
 writers, `usage`, `operator-turn`) run the Python bridge in the native binary, because scriptc 0.5.2
 cannot compile one site they all reach yet (it blocks `scriptc coverage --fail-on divergences`):
 
