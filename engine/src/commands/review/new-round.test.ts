@@ -571,11 +571,14 @@ void test("a getter or a proxy defers before it is read (#1521 r2 F3)", () => {
   assert.throws(() => checkDivergence(findings({ security: 2 }), new Proxy(ones, {}), {}), Defer);
 });
 
-void test("a row without a prototype is read by its decision fields only (#1521 r2 F5)", () => {
-  const bare = Object.assign(Object.create(null) as Row, { extra: Number.NaN });
+void test("a row without a prototype is read as any row, exact in its fields (#1521 r2 F5)", () => {
+  const bare = Object.assign(Object.create(null) as Row, { extra: 1.5 });
   assert.deepEqual(checkDivergence(bare, [bare], {}), {});
   assert.deepEqual(annotate(bare, [bare]).fields, {});
   assert.equal(parsed([bare], A, B), false);
+  // No JSON text reads as NaN, in a decision field or not (#1521 final review).
+  const nan = Object.assign(Object.create(null) as Row, { extra: Number.NaN });
+  assert.throws(() => checkDivergence(nan, [], {}), Defer);
 });
 
 void test("a NaN inside a decision list or in the coverage errors defers (#1521 r2 F7)", () => {

@@ -103,22 +103,24 @@ void test("an options map is checked before any field of it is read (#1521 r3 F3
   assert.throws(() => checkDivergence(findings("r3", 2), [findings("r1", 1)], proxy), Defer);
   assert.throws(() => recordPatch({ ...clean, ref: "main" }, [], true, proxy, hooks), Defer);
   assert.equal(reads, 0);
+  // The coverage errors are row indexes, read exactly: JS reads 2**53 + 1 as 2**53.
+  assert.throws(() => hasFullCoverage(rows, A, B, { errors: [2 ** 53] }), Defer);
 });
 
-void test("a symbol or function defers, and a value held twice is walked once (#1521 r3)", () => {
+void test("a symbol, function or cycle defers, and a value held twice is walked once (#1521 r3)", () => {
   for (const resolves of [Symbol("r1"), () => "r1"])
     assert.throws(() => annotateRound({ resolves }, [], {}, true, () => false), Defer);
-  // No JSON parse makes a cycle, but Python reads one as it is: an object equals itself.
+  // No JSON parse makes a cycle, and JSON.stringify throws on one (#1521 final review).
   const loop: unknown[] = [];
   loop.push(loop);
-  assert.deepEqual(
-    annotateRound({ resolves: loop }, [], {}, true, () => false),
-    {
-      lineage_depth: 1,
-    },
-  );
-  assert.deepEqual(verdict({ ...reviewed, base: loop }, { ...decision, base: loop }), land);
+  assert.throws(() => annotateRound({ resolves: loop }, [], {}, true, () => false), Defer);
+  assert.throws(() => verdict({ ...reviewed, base: loop }, { ...decision, base: loop }), Defer);
   // A map met first as an earlier row is walked again in full where a rule reads it as a value.
   const options = { hygiene_paths: new Proxy(["docs/**"], {}) };
   assert.throws(() => hygienic(clean, [options], { "Review-options": options }), Defer);
+  // A value met first outside the decision fields is walked again where its numbers decide.
+  const counts = { "follow-up": 1.5 };
+  assert.deepEqual(verdict({ ...reviewed, note: counts }), land);
+  const classified = { ...reviewed, note: counts, result: "findings", finding_classes: counts };
+  assert.throws(() => verdict(classified), Defer);
 });
