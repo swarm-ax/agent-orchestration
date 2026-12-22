@@ -1,6 +1,6 @@
 // The land-check decision core ported from Python: the invocation's flags, the preflight argument
 // holds, the preflight, the live review signal, the repository identity and policy, the merge-queue
-// choice, the High risk paths and the stale-target check.
+// choice, the High risk paths, the stale-target check, and the target projection and admission (X2).
 // Pure decisions over ports; nothing here reads the forge or spawns git (Git reads go through the port).
 export * from "./args.ts";
 export * from "./command.ts";
@@ -15,4 +15,6 @@ export * from "./repo-identity.ts";
 export * from "./risk.ts";
 export * from "./signal.ts";
 export * from "./stop.ts";
+export * from "./target-admit.ts";
 export * from "./target-check.ts";
+export * from "./target-project.ts";
