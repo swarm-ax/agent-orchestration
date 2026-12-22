@@ -1,0 +1,499 @@
+// Differential tests for the live review signal against the Python oracle: `ForgeItem.parse`,
+// `_review_signal`, `status_refresh`, `_same_forge_range` and `_live_signal` (cases L2.1-L2.8).
+// Python parses each argv with the real CLI parser and returns the namespace it decided on, so both
+// sides decide on the same input.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import fc from "fast-check";
+
+import type { YamlValue } from "../../core/yaml.ts";
+import { Defer } from "../review/report-text.ts";
+import {
+  forgeRef,
+  LandingError,
+  liveSignal,
+  parseForgeItem,
+  reviewSignal,
+  sameForgeRange,
+} from "./entry.ts";
+import type {
+  ForgeRange,
+  Json,
+  JsonObject,
+  LandArgs,
+  LandingAdapter,
+  LandingStop,
+} from "./entry.ts";
+
+const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
+const reference = String.raw`
+import argparse, contextlib, io, json, sys
+sys.path.insert(0, "skills/agent-orchestration/scripts")
+import orch
+core = orch._review_outcome.args[0]
+parser = orch._sibling_module("orch_cli").build_parser(core)
+policy = orch._sibling_module("orch_landing_policy")
+pre = core._landing_preflight
+
+class Gate:
+    def __init__(self, a, gate_id, ref, root=None):
+        self.key = [gate_id, ref]
+        self.calls = []
+    def hold(self, reason, action, record=True):
+        self.calls.append([reason, action, record])
+        return 3
+
+@contextlib.contextmanager
+def patched(target, **fakes):
+    saved = {name: getattr(target, name) for name in fakes}
+    for name, fake in fakes.items():
+        setattr(target, name, fake)
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            setattr(target, name, value)
+
+def parse(argv, extra):
+    try:
+        ns = parser.parse_args(argv)
+    except (SystemExit, Exception):
+        return None
+    for name, value in extra.items():
+        setattr(ns, name, value)
+    return ns
+
+def plain(ns):
+    return {k: v for k, v in vars(ns).items() if v is None or isinstance(v, (str, bool, int, list))}
+
+def copy(ns):
+    return argparse.Namespace(**vars(ns))
+
+def reader(files):
+    def read_json(path):
+        if path not in files:
+            raise OSError(path)
+        if files[path] == "<invalid>":
+            raise ValueError(path)
+        return files[path]
+    return read_json
+
+def signal_op(argv, assets, parsed, prepared, read, files, extra={}):
+    ns = parse(argv, extra)
+    if ns is None:
+        return ["argv-error"]
+    a, gate = copy(ns), Gate(ns, "land-check", None)
+    item = core.ForgeItem(prepared["item"]["repo"], prepared["item"]["itemId"]) if prepared else None
+    landing = core.LandingPreflight(item, prepared["state"], {}, None) if prepared else None
+    preflight = argparse.Namespace(gate=gate, item=item, loaded={"parsed": parsed}, prepared=landing, replay=copy(ns))
+    def forge_call(a, operation, attestation=None):
+        if read is None:
+            raise AssertionError("unexpected adapter read")
+        if read[0] == "error":
+            raise ValueError(read[1])
+        return read[1]
+    with patched(orch, _landing_forge_call=forge_call, _read_json=reader(files)):
+        result = policy._live_signal(core, a, preflight, assets)
+    outcome = ["hold", result, gate.calls] if isinstance(result, int) else ["signal", list(result)]
+    return ["ns", plain(ns), outcome]
+
+def item_op(text):
+    item = core.ForgeItem.parse(text)
+    return None if item is None else [item.repo, item.item_id, item.ref]
+
+OPS = {
+    "item": item_op,
+    "signal": signal_op,
+    "review_signal": policy._review_signal,
+    "same": pre._same_forge_range,
+}
+
+def run(op):
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return ["ok", OPS[op[0]](*op[1:])]
+    except Exception as exc:
+        return ["crash", type(exc).__name__]
+
+print(json.dumps([run(op) for op in json.load(sys.stdin)]))
+`;
+
+function python(ops: readonly unknown[]): unknown[] {
+  const result = spawnSync("python3", ["-c", reference], {
+    cwd: root,
+    encoding: "utf8",
+    env: { PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
+    input: JSON.stringify(ops),
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout) as unknown[];
+}
+
+/** JSON with sorted keys, so dict order does not matter. */
+function canon(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canon).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const entries = Object.entries(value).sort(([left], [right]) => (left < right ? -1 : 1));
+    return `{${entries.map(([key, entry]) => `${JSON.stringify(key)}:${canon(entry)}`).join(",")}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function toYaml(value: unknown): YamlValue {
+  if (Array.isArray(value)) return value.map(toYaml);
+  if (typeof value === "object" && value !== null)
+    return new Map(Object.entries(value).map(([key, entry]) => [key, toYaml(entry)]));
+  return value as YamlValue;
+}
+
+const stopCalls = (held: LandingStop) => [[held.lastReason, held.action, held.recorded !== null]];
+
+type Read = readonly ["state", ForgeRange] | readonly ["error", string] | null;
+type PreparedJson = { item: { repo: string; itemId: string }; state: ForgeRange } | null;
+
+function adapterFor(read: Read): LandingAdapter {
+  const unused = () => {
+    throw new Error("unused");
+  };
+  return {
+    read: () => {
+      if (read === null) throw new Error("unexpected adapter read");
+      if (read[0] === "error") throw new LandingError(read[1]);
+      return read[1];
+    },
+    queue: unused,
+    queueRecovery: unused,
+  };
+}
+
+function signalOutcome(ns: LandArgs, args: readonly unknown[]): unknown {
+  const [assets, parsed, prepared, read, files] = args as [
+    unknown,
+    JsonObject,
+    PreparedJson,
+    Read,
+    Record<string, Json>,
+  ];
+  const result = liveSignal({
+    a: ns,
+    replay: ns,
+    assets: toYaml(assets) as Map<string, YamlValue>,
+    policy: parsed,
+    prepared,
+    adapter: adapterFor(read),
+    readJson: (path) => {
+      if (!(path in files)) throw new Error(path);
+      if (files[path] === "<invalid>") throw new Error(path);
+      return files[path];
+    },
+  });
+  return "rc" in result
+    ? ["hold", result.rc, stopCalls(result)]
+    : ["signal", [result.signal, result.attestation, result.adapterAttestation]];
+}
+
+type Op = readonly [string, ...unknown[]];
+const LOCAL: Record<string, (...args: unknown[]) => unknown> = {
+  item: (text) => {
+    const item = parseForgeItem(text as string);
+    return item ? [item.repo, item.itemId, forgeRef(item)] : null;
+  },
+  review_signal: (value) => reviewSignal(value) ?? null,
+  same: (left, right) => sameForgeRange(left as ForgeRange, right as ForgeRange),
+};
+
+/** The local answer for one op, given the oracle's namespace for signal ops. */
+function local(op: Op, want: unknown): unknown {
+  try {
+    if (Array.isArray(want) && want[0] === "crash") return ["crash"];
+    if (op[0] === "signal") {
+      const answer = (want as unknown[])[1] as unknown[];
+      if (answer[0] !== "ns") return ["ok", answer];
+      const ns = answer[1] as LandArgs;
+      return ["ok", ["ns", ns, signalOutcome(ns, op.slice(2))]];
+    }
+    return ["ok", LOCAL[op[0]]?.(...op.slice(1))];
+  } catch (error) {
+    if (error instanceof Defer) return ["defer"];
+    return ["crash"];
+  }
+}
+
+const sha = (char: string) => char.repeat(40);
+const pick = <T>(...values: T[]) => fc.constantFrom(...values);
+const flag = (name: string, value: string | undefined) =>
+  value === undefined ? [] : [name, value];
+
+type Argv = {
+  harness?: string | undefined;
+  attestation?: string | undefined;
+  source?: readonly string[];
+  target?: string | undefined;
+};
+
+const COMMAND = ["land-check", "--ref", "PR-1", "--risk", "low", "--repo", root];
+const argv = (options: Argv): string[] => [
+  ...flag("--harness", options.harness),
+  ...COMMAND,
+  ...flag("--attestation", options.attestation),
+  ...(options.source ?? []),
+  ...flag("--target", options.target),
+];
+
+const argvArb: fc.Arbitrary<Argv> = fc.record({
+  harness: pick(undefined, undefined, "codex"),
+  attestation: pick(undefined, "att.json", "missing.json", "bad.json", "list.json"),
+  source: pick(
+    [],
+    [],
+    ["--adapter", "github"],
+    ["--adapter", "./adapter"],
+    ["--forge-state", "state.json"],
+  ),
+  target: pick(undefined, "github.com/o/r#12", "gitlab.example:8443/g/sub/r#7"),
+});
+
+const STATE: ForgeRange = {
+  repo: "github.com/o/r",
+  target: "github.com/o/r#12",
+  base: sha("c"),
+  base_ref: "main",
+  head: sha("a"),
+};
+const TEMPLATE = "status:review/cross-family/<PR>";
+const signalValue = pick("none", "label:approved", "status:ci", TEMPLATE);
+const preferenceArb = fc.oneof(
+  pick({}, { preferences: [] }, { preferences: { review: "x" } }),
+  pick(
+    null,
+    "none",
+    "label:approved",
+    "status:ci",
+    TEMPLATE,
+    "status:review/cross-family/5",
+    "label:",
+  ).map((value) => ({ preferences: { review: { signal: value } } })),
+  pick<unknown>("label: x", 5, "bogus", "status:ci\t", "label:\x7f").map((value) => ({
+    preferences: { review: { signal: value } },
+  })),
+);
+const itemIdArb = pick("12", "12", "7", "012", "abc");
+const readArb = pick<Read>(
+  null,
+  ["state", STATE],
+  ["state", { ...STATE, head: sha("b") }],
+  ["state", { ...STATE, merge_queue: true }],
+  ["error", "adapter read failed"],
+);
+const attestationArb = fc.record(
+  {
+    signal: pick<unknown>(
+      "label:approved",
+      "status:ci",
+      "status:review/cross-family/12",
+      "none",
+      3,
+    ),
+    head: pick(sha("a"), sha("b")),
+    target: pick("github.com/o/r#12", "github.com/o/r#7"),
+  },
+  { requiredKeys: [] },
+);
+// The forge range is prepared exactly when an adapter or forge state reads it.
+const signalArb = fc
+  .tuple(
+    argvArb,
+    preferenceArb,
+    fc.oneof(
+      pick({}),
+      signalValue.map((value) => ({ "Review-signal": value })),
+    ),
+    itemIdArb,
+    readArb,
+    attestationArb,
+    // The CLI refuses empty path options; namespaces built in-process can still carry them.
+    pick<Record<string, string>>({}, {}, {}, { adapter: "" }, { attestation: "" }),
+  )
+  .map(([options, assets, parsed, itemId, read, attestation, extra]): Op => [
+    "signal",
+    argv(options),
+    assets,
+    parsed,
+    (options.source?.length ?? 0) > 0 ? { item: { repo: STATE.repo, itemId }, state: STATE } : null,
+    read,
+    { ...FILES, "att.json": attestation },
+    extra,
+  ]);
+
+const FILES = { "bad.json": "<invalid>", "list.json": [1] };
+const ATTESTED = {
+  signal: "status:review/cross-family/12",
+  head: sha("a"),
+  target: "github.com/o/r#12",
+};
+type SignalCase = {
+  options?: Argv | undefined;
+  assets?: unknown;
+  parsed?: JsonObject | undefined;
+  itemId?: string | null | undefined;
+  read?: Read | undefined;
+  attestation?: unknown;
+};
+
+/** L2's passing status and label cases, and one flip per condition. */
+function signalBoundaries(): Op[] {
+  const status: SignalCase = {
+    options: {
+      attestation: "att.json",
+      source: ["--forge-state", "state.json"],
+      target: STATE.target,
+    },
+    parsed: { "Review-signal": TEMPLATE },
+    itemId: "12",
+    read: ["state", STATE],
+    attestation: ATTESTED,
+  };
+  const adapter = { ...status.options, source: ["--adapter", "./adapter"] };
+  const label = { ...status, parsed: { "Review-signal": "label:approved" }, options: adapter };
+  const labelAttested = { ...ATTESTED, signal: "label:approved" };
+  const cases: SignalCase[] = [
+    status,
+    ...[
+      { attestation: { ...ATTESTED, signal: "status:review/cross-family/7" } },
+      { attestation: { ...ATTESTED, head: sha("b") } },
+      { attestation: { ...ATTESTED, target: "github.com/o/r#7" } },
+      { options: { ...status.options, attestation: "missing.json" } },
+      { itemId: "012" },
+      { itemId: null, options: { attestation: "att.json" } },
+      { options: { ...status.options, source: ["--adapter", "github"] } },
+      { options: adapter },
+      { options: adapter, read: ["state", { ...STATE, head: sha("b") }] as const },
+      { options: adapter, read: ["error", "adapter read failed"] as const },
+      { parsed: {}, assets: { preferences: { review: { signal: TEMPLATE } } } },
+      { parsed: {}, assets: { preferences: { review: { signal: null } } } },
+    ].map((flip) => ({ ...status, ...flip })),
+    { ...label, attestation: labelAttested },
+    { ...label, attestation: ATTESTED },
+    { ...label, attestation: labelAttested, read: ["error", "adapter read failed"] },
+    { ...label, attestation: labelAttested, read: ["state", { ...STATE, draft: true }] },
+    { ...label, attestation: labelAttested, options: status.options },
+    { ...label, parsed: { "Review-signal": "none" } },
+  ];
+  return cases.map((c): Op => [
+    "signal",
+    argv(c.options ?? {}),
+    c.assets ?? {},
+    c.parsed ?? {},
+    typeof c.itemId === "string"
+      ? { item: { repo: STATE.repo, itemId: c.itemId }, state: STATE }
+      : null,
+    c.read ?? null,
+    { ...FILES, "att.json": (c.attestation ?? {}) as Json },
+  ]);
+}
+
+const signalText = fc.oneof(
+  pick(
+    "none",
+    "None",
+    "label:a ",
+    "label: a",
+    "status:ci\t",
+    TEMPLATE,
+    "status:review/cross-family/12",
+    "label:",
+    "status:",
+    "label",
+    ":x",
+  ),
+  fc
+    .tuple(
+      pick("status:", "label:", "other:", ""),
+      fc.string({ unit: pick("a", " ", "\t", "<PR>", ":", "\x7f", "é", "~"), maxLength: 5 }),
+    )
+    .map(([kind, name]) => kind + name),
+  pick<unknown>(null, 5, true, ["label:x"]),
+);
+const itemText = fc.oneof(
+  pick(
+    "github.com/o/r#12",
+    "GitHub.com/O/R#12",
+    "github.com/O/R.git#1",
+    "host:443/g/r#a.b",
+    "host:0443/g/r.git#x",
+    "host:8443/g/s/r#7",
+    "host/r#1",
+    "host/g/r#",
+    "host/g/r#-1",
+    "host/g/r#1\n",
+    "host:/g/r#1",
+    "-host/g/r#1",
+  ),
+  fc.string({ unit: pick("a", "/", "#", ":", "4", "3", ".", "G", "~", "_", "é"), maxLength: 14 }),
+);
+const rangeArb = fc.record({
+  repo: pick(STATE.repo, "github.com/o/s"),
+  target: fc.constant(STATE.target),
+  base: pick(STATE.base, sha("d")),
+  base_ref: fc.constant(STATE.base_ref),
+  head: pick(sha("a"), sha("b")),
+  draft: pick(undefined, true, false),
+  merge_queue: pick(undefined, true, false),
+  linked_issues: pick(undefined, [], ["#1"], ["#1", "#2"]),
+  checks: pick(undefined, [], [{ name: "ci" }]),
+});
+
+const unusual = (text: string) =>
+  Array.from(text).some((char) => (char.codePointAt(0) ?? 0) > 0x7f) ||
+  text.includes("1.5") ||
+  text.includes("9007199254740992");
+const sample = <T>(arb: fc.Arbitrary<T>, numRuns: number, seed: number) =>
+  fc.sample(arb, { numRuns, seed });
+
+void test("the live review signal matches the Python oracle on a fresh corpus", () => {
+  const ops: Op[] = [
+    ...signalBoundaries(),
+    ...sample(signalArb, 1500, 617_52),
+    ...sample(signalText, 400, 617_53).map((value): Op => ["review_signal", value]),
+    ...sample(itemText, 400, 617_54).map((text): Op => ["item", text]),
+    ...sample(fc.tuple(rangeArb, rangeArb), 300, 617_56).map(([l, r]): Op => ["same", l, r]),
+  ].map((op) => JSON.parse(JSON.stringify(op)) as Op);
+  const expected = python(ops);
+  let deferred = 0;
+  for (const [index, op] of ops.entries()) {
+    const want = expected[index];
+    const actual = local(op, want);
+    if (canon(actual) === '["defer"]') {
+      deferred++;
+      assert.ok(unusual(JSON.stringify(op)), JSON.stringify(op));
+      continue;
+    }
+    const crash = Array.isArray(want) && want[0] === "crash";
+    assert.equal(canon(actual), canon(crash ? ["crash"] : want), JSON.stringify(op));
+  }
+  assert.ok(deferred < ops.length * 0.1, `${deferred} of ${ops.length} deferred`);
+  const oracle = JSON.stringify(expected);
+  // Every input is one the CLI can reach, so the oracle never crashes on it.
+  assert.ok(!oracle.includes('["crash",'), "the oracle crashed");
+  for (const marker of [
+    '["signal",["label:approved",{',
+    '["signal",["status:review/cross-family/12",{',
+  ])
+    assert.ok(oracle.includes(marker), marker);
+  // The corpus reaches every hold of the decision.
+  for (const text of [
+    "repair preferences.review.signal",
+    "pass --target HOST/REPO#NUMBER",
+    "use a trusted executable adapter",
+    "refresh the live review status",
+    "supply a current review attestation",
+    "hold landing; adapter read failed",
+    "hold landing; forge range changed while verifying",
+  ])
+    assert.ok(oracle.includes(JSON.stringify(text).slice(1, -1)), text);
+});
