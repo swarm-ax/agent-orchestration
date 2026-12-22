@@ -26,3 +26,4 @@ export { evaluateReviewCascade } from "./cascade.ts";
 export type { ReviewCascadeDecision, ReviewCascadeInput } from "./cascade.ts";
 export { selectPathAntibodies } from "./antibodies.ts";
 export type { PathAntibody, PathAntibodyOptions } from "./antibodies.ts";
+export { checkoutGit } from "./hermetic-git.ts";

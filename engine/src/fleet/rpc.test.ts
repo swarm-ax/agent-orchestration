@@ -136,3 +136,98 @@ void test("daemon.fleet.reconcile rejects repo keys the observer cannot read", a
     assert.partialDeepStrictEqual(reply?.result, { fallback: false }, repo);
   }
 });
+
+void test("capacity routes claim, queue, release and report", async (t) => {
+  const { instance } = services(t, { AO_FLEET_CAPACITY_PER_REPO: "1" });
+  const first = (await call(instance, "daemon.fleet.capacity.claim", { agent: "a", repo: "o/r" }))
+    ?.result as { claimId: string };
+  assert.partialDeepStrictEqual(first, { granted: true, reason: "granted", limit: 1 });
+  assert.partialDeepStrictEqual(
+    (await call(instance, "daemon.fleet.capacity.claim", { agent: "b", repo: "o/r" }))?.result,
+    { granted: false, reason: "repo-full", position: 1 },
+  );
+  assert.deepEqual((await call(instance, "daemon.fleet.capacity.status"))?.result, {
+    enabled: true,
+    repos: [{ repo: "o/r", limit: 1, used: 1, waiting: 1 }],
+  });
+  const released = await call(instance, "daemon.fleet.capacity.release", {
+    claimId: first.claimId,
+  });
+  assert.deepEqual(released?.result, { released: true });
+  assert.deepEqual(
+    (await call(instance, "daemon.fleet.capacity.release", { claimId: first.claimId }))?.result,
+    {
+      released: false,
+    },
+  );
+  for (const [method, params] of [
+    ["daemon.fleet.capacity.claim", { agent: "", repo: "o/r" }],
+    ["daemon.fleet.capacity.claim", { agent: "a" }],
+    ["daemon.fleet.capacity.release", {}],
+    ["daemon.fleet.capacity.status", { nowMs: -1 }],
+  ] as const)
+    assert.partialDeepStrictEqual((await call(instance, method, params))?.error, { code: -32602 });
+});
+
+void test("capacity kill switch AO_FLEET_CAPACITY=off is reported by status", async (t) => {
+  const { instance } = services(t, { AO_FLEET_CAPACITY: "off" });
+  assert.partialDeepStrictEqual(
+    (await call(instance, "daemon.fleet.capacity.claim", { agent: "a", repo: "o/r" }))?.result,
+    { granted: true, reason: "unmanaged", claimId: null },
+  );
+  assert.deepEqual((await call(instance, "daemon.fleet.capacity.status"))?.result, {
+    enabled: false,
+    repos: [],
+  });
+});
+
+// R6 F2 (cases.md L2): only the daemon's clock expires claims; a client cannot send one.
+void test("a client-supplied nowMs is rejected and cannot expire another agent's claim", async (t) => {
+  const { instance } = services(t, { AO_FLEET_CAPACITY_PER_REPO: "1" });
+  const claim = (agent: string) =>
+    call(instance, "daemon.fleet.capacity.claim", { agent, repo: "o/r" });
+  assert.partialDeepStrictEqual((await claim("a"))?.result, { granted: true });
+  const hostile = Date.now() + 601_000;
+  for (const [method, params] of [
+    ["daemon.fleet.capacity.status", { nowMs: hostile }],
+    ["daemon.fleet.capacity.claim", { agent: "b", repo: "o/r", nowMs: hostile }],
+  ] as const)
+    assert.partialDeepStrictEqual((await call(instance, method, params))?.error, { code: -32602 });
+  assert.partialDeepStrictEqual((await claim("b"))?.result, {
+    granted: false,
+    reason: "repo-full",
+  });
+});
+
+// A2 r2 F2 (cases.md L8): identifiers are bounded, so retained state and replies stay small.
+void test("over-long agent, repo and claim ids are rejected before they are kept", async (t) => {
+  const { instance } = services(t);
+  const big = "x".repeat(64 * 1024);
+  for (const params of [
+    { agent: big, repo: "o/r" },
+    { agent: "a", repo: `o/${big}` },
+    { agent: "a".repeat(201), repo: "o/r" },
+    { agent: "a", repo: `o/${"İ".repeat(100)}` }, // 102 characters, 202 once lower-cased
+    ...["org/", "/repo", "a/b/c", "org/re po", "-org/r", "org/..", `o/${"r".repeat(101)}`].map(
+      (repo) => ({ agent: "a", repo }), // the observer's owner/name rule (#1494 R1-5)
+    ),
+  ])
+    assert.partialDeepStrictEqual(
+      (await call(instance, "daemon.fleet.capacity.claim", params))?.error,
+      { code: -32602 },
+    );
+  for (const [method, params] of [
+    ["daemon.fleet.capacity.release", { claimId: big }],
+    ["daemon.fleet.reconcile", { wanted: { [`o/${big}`]: [1] } }],
+  ] as const)
+    assert.partialDeepStrictEqual((await call(instance, method, params))?.error, { code: -32602 });
+  const edge = (
+    await call(instance, "daemon.fleet.capacity.claim", {
+      agent: "a".repeat(200),
+      repo: `${"o".repeat(39)}/${"r".repeat(100)}`,
+    })
+  )?.result;
+  assert.partialDeepStrictEqual(edge, { granted: true });
+  const status = await call(instance, "daemon.fleet.capacity.status");
+  assert.ok(JSON.stringify(status).length < 1_000, "nothing over-long was kept");
+});

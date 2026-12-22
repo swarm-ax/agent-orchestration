@@ -1,4 +1,5 @@
 import { BatchObserver, ForgeClient, type BurstShaper } from "../singleflight/entry.ts";
+import { CapacityLedger } from "./capacity.ts";
 import {
   fleetDefaults,
   forgeToken,
@@ -45,9 +46,10 @@ function boundedFetch(fetchImpl: typeof fetch, ms: number): typeof fetch {
   };
 }
 
-/** Daemon-side fleet state: config, digest ledger, forge access, doctor. */
+/** Daemon-side fleet state: config, digest ledger, capacity claims, forge access, doctor. */
 export class FleetRuntime {
   readonly config: FleetConfig;
+  readonly capacity: CapacityLedger;
   readonly forgeToken: string | undefined;
   readonly #digest: OwnerDigest;
   readonly #fetch: typeof fetch | undefined;
@@ -58,6 +60,7 @@ export class FleetRuntime {
     forge: FleetForge = {},
   ) {
     this.config = config;
+    this.capacity = new CapacityLedger(config.capacity);
     this.forgeToken = "token" in forge ? forge.token : forgeToken(process.env);
     this.#digest = new OwnerDigest({ cap: config.digest.dailyCap, nowMs: Date.now });
     this.#fetch = forge.fetchImpl;
@@ -74,7 +77,10 @@ export class FleetRuntime {
       fetchImpl: boundedFetch(this.#fetch ?? globalThis.fetch, this.config.observer.forgeTimeoutMs),
       ...(this.forgeToken === undefined ? {} : { token: this.forgeToken }),
     });
-    return new BatchObserver({ client, shaper, maxConcurrency: this.config.observer.concurrency });
+    const { concurrency: maxConcurrency } = this.config.observer;
+    // Capacity learns from every forge answer the daemon's observer gets, once per HTTP request.
+    const onForge = (repo: string, limited: boolean) => this.capacity.observe(repo, limited);
+    return new BatchObserver({ client, shaper, maxConcurrency, onForge });
   }
 
   reconcileDeps(observer: BatchObserver): ReconcileDeps {

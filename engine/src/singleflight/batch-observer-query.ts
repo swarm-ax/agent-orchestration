@@ -106,6 +106,8 @@ export type BatchObserverOptions = {
   readonly singleflight?: Singleflight<unknown>;
   readonly etagCache?: EtagCache;
   readonly shaper?: BurstShaper<() => void>;
+  /** Once per forge HTTP answer (200/304) or 429, however many calls and keys share it. */
+  readonly onForge?: (repo: string, rateLimited: boolean) => void;
 };
 
 export function formatObserverCursorKey(parts: {
