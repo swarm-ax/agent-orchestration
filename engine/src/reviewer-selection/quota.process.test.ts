@@ -254,6 +254,24 @@ const scopes = (): Case[] => {
     exhausted({ exhausted_until: at(0) }),
     exhausted({ resets_at: at(0) }),
     exhausted({ windows: [{ status: "exhausted", resets_at: at(0) }] }),
+    exhausted({
+      windows: [
+        { status: "exhausted", resets_at: past },
+        { status: "exhausted", resets_at: future },
+      ],
+    }),
+    exhausted({
+      windows: [
+        { status: "exhausted", resets_at: future },
+        { status: "exhausted", resets_at: past },
+      ],
+    }),
+    exhausted({
+      windows: [
+        { status: "exhausted", resets_at: past },
+        { status: "low", resets_at: at(0) },
+      ],
+    }),
     exhausted({ exhausted_until: future }),
     exhausted({ resets_at: past }),
     exhausted({ resets_at: future }),
@@ -392,6 +410,8 @@ const mids = [
   "none",
   "unknown",
   "unknown-9",
+  "acme:unknown-9",
+  "acme:unknown-9-20260101",
   "acme/unknown-9-20260101",
   "strong-1-20260101",
   "",
@@ -504,6 +524,8 @@ void test("per-model effort overrides match Python", () => {
     { model_efforts: { "STRONG-1": ["low"] } },
     { model_efforts: { "acme/strong-1": ["medium"] } },
     { model_efforts: { shared: ["low"] } },
+    { model_efforts: { "STRONG-1": ["medium"], strong: ["low"] } },
+    { model_efforts: { strong: ["low"], "STRONG-1": ["medium"] } },
     { model_efforts: { "weak-2": null, "strong-1": ["high"] } },
     { model_efforts: { "Fancy Name": ["low"], "named-15": ["high"] } },
     { model_efforts: { unknown: ["low"], routed: ["low"] } },
