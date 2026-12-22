@@ -310,7 +310,7 @@ class ValidationReuseWiring(unittest.TestCase):
         self.assertIn("NATIVE_TARGET: linux-x64-gnu", host)
         self.assertIn("name: Native engine (ubuntu-22.04)", aggregate)
         self.assertIn("needs: [native-selection, native-linux-host, native-linux-cross]", aggregate)
-        self.assertIn("if: ${{ always() }}", aggregate)
+        self.assertIn("if: ${{ !cancelled() }}", aggregate)
         self.assertEqual(workflow.count("name: Upload validation marker"), 1)
         self.assertIn("steps.results.outcome == 'success'", aggregate.split("- name: Upload validation marker")[1])
         steps = workflow.split("\n      - ")

@@ -521,7 +521,7 @@ jobs:
   native:
     name: Native engine (ubuntu-22.04)
     needs: [native-selection, native-linux-host, native-linux-cross]
-    if: ${{ always() }}
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
