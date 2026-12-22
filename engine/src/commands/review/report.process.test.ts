@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -316,7 +316,7 @@ const report = fc
   .map((lines) => Buffer.from(lines.map(([text, end]) => text + end).join(""), "utf8"));
 
 void test("review reports parse like review_report_result", () => {
-  const dir = mkdtempSync(join(tmpdir(), "review-report-"));
+  const dir = mkdtempSync(join(resolve(tmpdir()), "review-report-"));
   try {
     const cases = [
       ...literal,

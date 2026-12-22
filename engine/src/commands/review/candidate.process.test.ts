@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -307,7 +307,7 @@ OPS = {"real": real}
 `;
 
 void test("a real staged tree binds to the same parent and digest as Python", () => {
-  const root = mkdtempSync(join(tmpdir(), "ao-candidate-"));
+  const root = mkdtempSync(join(resolve(tmpdir()), "ao-candidate-"));
   const env = {
     PATH: process.env.PATH ?? "",
     HOME: root,
