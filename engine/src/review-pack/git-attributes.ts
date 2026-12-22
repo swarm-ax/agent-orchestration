@@ -5,6 +5,9 @@
 import process from "node:process";
 
 import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
+
+const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
 
 /** Runs Git with orch_review_lineage's 10 s timeout and throws unless it exits 0. */
 export function git(args: readonly string[], input: Uint8Array = new Uint8Array()): GitResult {
@@ -16,6 +19,11 @@ export function git(args: readonly string[], input: Uint8Array = new Uint8Array(
 
 /** Leading Git options for a diff of `range` that no gitattributes can change. */
 export function attributeFreeGit(range: string): string[] {
+  const [found = "", major = "0", minor = "0"] = version.exec(git(["version"]).stdout) ?? [];
+  if (Number(major) * 1000 + Number(minor) < 2040)
+    throw new Error(
+      `review-pack --base/--head needs git >= 2.40 (found ${found}); upgrade git or pass --diff FILE`,
+    );
   const top = git(["rev-parse", "--show-cdup"]).stdout.trim();
   const empty = git(["hash-object", "-t", "tree", "/dev/null"]).stdout.trim();
   const options = ["-c", "core.attributesFile=/dev/null", `--attr-source=${empty}`];
