@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+// The real entry point (`node src/cli.ts`) next to the real orch.py (`ORCH_BIN` when set). The
+// child's PATH holds no Python, so a command the TypeScript engine handled prints the oracle's exact
+// bytes; for a bridged command the PATH holds a recording `python3` that shows the exact
+// arguments the bridge received.
+const root = new URL("../../../", import.meta.url).pathname;
+const cli = new URL("../cli.ts", import.meta.url).pathname;
+const oracle = process.env.ORCH_BIN ?? "";
+const orch =
+  oracle !== ""
+    ? { file: oracle, lead: [] as string[] }
+    : { file: "python3", lead: [join(root, "skills/agent-orchestration/scripts/orch.py")] };
+const bridgePath = new URL("../../bridge.py", import.meta.url).pathname;
+const bridgeFailure = "Cannot run Python dispatcher";
+const recorder = `#!/bin/sh\nfor arg in "$@"; do printf '%s\\n' "$arg"; done > "$RECORD.args"\necho bridge-ran\n`;
+const rubric = [
+  "size",
+  "uncertainty",
+  "deps",
+  "consequences",
+  "verification",
+  "coordination",
+].flatMap((key, at) => [`--${key}`, String(at % 3)]);
+
+function sandbox(assets?: string): { home: string; cwd: string; bin: string; done: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "ao-wire-"));
+  const home = join(dir, "home");
+  const cwd = join(dir, "work");
+  mkdirSync(join(home, ".config/agent-orchestration"), { recursive: true });
+  mkdirSync(cwd);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "python3"), recorder);
+  chmodSync(join(bin, "python3"), 0o755);
+  if (assets !== undefined)
+    writeFileSync(join(home, ".config/agent-orchestration/assets.yaml"), assets);
+  return { home, cwd, bin, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+function run(
+  file: string,
+  args: string[],
+  dir: { home: string; cwd: string },
+  env = {},
+  input = "",
+) {
+  return spawnSync(file, args, {
+    cwd: dir.cwd,
+    encoding: "utf8",
+    input,
+    timeout: 60_000,
+    env: { HOME: dir.home, LANG: "C.UTF-8", PYTHONDONTWRITEBYTECODE: "1", ...env },
+  });
+}
+
+const viaCli = (args: string[], dir: { home: string; cwd: string }, env = {}, input = "") =>
+  run(process.execPath, [cli, ...args], dir, { PATH: "", ...env }, input);
+
+function expectHandled(args: string[], env: Record<string, string>, assets?: string) {
+  const dir = sandbox(assets);
+  try {
+    const expected = run(orch.file, [...orch.lead, ...args], dir, {
+      PATH: process.env.PATH ?? "",
+    });
+    const actual = viaCli(args, dir, env);
+    assert.equal(actual.stderr.includes(bridgeFailure), false, actual.stderr);
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.notEqual(actual.stdout + actual.stderr, "");
+  } finally {
+    dir.done();
+  }
+}
+
+function expectBridge(args: string[], env: Record<string, string>, assets?: string) {
+  const dir = sandbox(assets);
+  try {
+    const record = join(dir.cwd, "record");
+    const actual = viaCli(args, dir, { PATH: dir.bin, RECORD: record, ...env });
+    assert.equal(actual.status, 0, actual.stderr);
+    assert.equal(actual.stdout, "bridge-ran\n");
+    const received = readFileSync(`${record}.args`, "utf8").split("\n").slice(0, -1);
+    assert.equal(received.length, args.length + 3, received.join(" "));
+    assert.deepEqual(received.slice(0, 1), ["-I"]);
+    assert.equal(received[1], bridgePath, received.join(" "));
+    assert.deepEqual(received.slice(2), ["--cli", ...args]);
+  } finally {
+    dir.done();
+  }
+}
+
+function expectRefused(args: string[], env: Record<string, string>) {
+  const dir = sandbox();
+  try {
+    const actual = viaCli(args, dir, env);
+    assert.equal(actual.status, 2, actual.stderr);
+    assert.equal(actual.stdout, "");
+  } finally {
+    dir.done();
+  }
+}
+
+const engine = (name: string) => `preferences:\n  runtime:\n    engine: ${name}\n`;
+
+await test("AO_ENGINE=ts runs a Slice A command in TypeScript with the oracle's bytes", () => {
+  expectHandled(["classify", ...rubric], { AO_ENGINE: "ts" });
+  expectHandled(["select", "--available", "claude:claude-opus-5-5", "--role", "reviewer"], {
+    AO_ENGINE: "ts",
+  });
+});
+
+await test("preferences.runtime.engine opts in the same way", () => {
+  expectHandled(["classify", ...rubric], {}, engine("ts"));
+  expectHandled(["classify", ...rubric], {}, engine("hybrid"));
+});
+
+await test("a Slice C command is handled in TypeScript on an empty host", () => {
+  expectHandled(["ledger-check"], { AO_ENGINE: "ts" });
+  expectHandled(["plan-check", "missing.md"], { AO_ENGINE: "ts" });
+});
+
+await test("the default engine and an explicit python pin run the Python bridge", () => {
+  expectBridge(["classify", ...rubric], {});
+  expectBridge(["classify", ...rubric], {}, engine("python"));
+  expectBridge(["classify", ...rubric], { AO_ENGINE: "ts" }, engine("python"));
+  expectBridge(["classify", ...rubric], { AO_ENGINE: "python" });
+});
+
+await test("a form the TypeScript engine defers, and a command it does not port, run Python", () => {
+  expectBridge(["plan", "close", "x.md", "--note", "n"], { AO_ENGINE: "ts" });
+  expectBridge(["doctor-not-ported"], { AO_ENGINE: "ts" });
+});
+
+await test("an environment the bridge refuses is refused on the TypeScript path too", () => {
+  expectRefused(["classify", ...rubric], { AO_ENGINE: "ts", UNRELATED: "\uFFFD" });
+});
+
+await test("invalid runtime settings keep every command on the bridge", () => {
+  expectBridge(["classify", ...rubric], { AO_ENGINE: "turbo" });
+  expectBridge(["classify", ...rubric], {}, engine("turbo"));
+});
+
+await test("an assets path that is a pipe is left for Python to read", () => {
+  const tiers = 'preferences:\n  orchestrator:\n    tiers:\n      "2": T4\n';
+  const dir = sandbox();
+  try {
+    // A shell pipe (not spawnSync's socket) so that `/dev/stdin` can be opened by path.
+    const piped = (file: string, args: string[]) =>
+      spawnSync("sh", ["-c", 'printf "%s" "$TIERS" | exec "$@"', "sh", file, ...args], {
+        cwd: dir.cwd,
+        encoding: "utf8",
+        timeout: 60_000,
+        env: {
+          HOME: dir.home,
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+          PATH: process.env.PATH ?? "",
+          AGENT_ORCHESTRATION_ASSETS: "/dev/stdin",
+          TIERS: tiers,
+        },
+      });
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const actual = piped(process.execPath, [cli, "classify", ...rubric]);
+    assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
+    assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
+  } finally {
+    dir.done();
+  }
+});
+
+await test("a FIFO without a writer as the assets path does not block the default engine", () => {
+  const dir = sandbox();
+  try {
+    const fifo = join(dir.cwd, "assets.fifo");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    const record = join(dir.cwd, "record");
+    const actual = viaCli(["classify", ...rubric], dir, {
+      PATH: dir.bin,
+      RECORD: record,
+      AGENT_ORCHESTRATION_ASSETS: fifo,
+    });
+    assert.equal(actual.status, 0, actual.stderr);
+    assert.equal(actual.stdout, "bridge-ran\n");
+  } finally {
+    dir.done();
+  }
+});
+
+await test("a FIFO with a writer waiting is left for Python, which still reads it", () => {
+  const tiers = 'preferences:\n  orchestrator:\n    tiers:\n      "2": T4\n';
+  const dir = sandbox();
+  try {
+    const fifo = join(dir.cwd, "assets.fifo");
+    assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+    // The writer starts first and waits for a reader; the command must be the reader it gets.
+    const script = 'printf "%s" "$TIERS" > "$FIFO" & sleep 0.2; "$@"; code=$?; wait; exit $code';
+    const piped = (file: string, args: string[]) =>
+      spawnSync("sh", ["-c", script, "sh", file, ...args], {
+        cwd: dir.cwd,
+        encoding: "utf8",
+        timeout: 20_000,
+        env: {
+          HOME: dir.home,
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+          PATH: process.env.PATH ?? "",
+          AGENT_ORCHESTRATION_ASSETS: fifo,
+          FIFO: fifo,
+          TIERS: tiers,
+        },
+      });
+    const expected = piped(orch.file, [...orch.lead, "classify", ...rubric]);
+    const actual = piped(process.execPath, [cli, "classify", ...rubric]);
+    assert.deepEqual([actual.status, actual.stdout], [expected.status, expected.stdout]);
+    assert.ok(actual.stdout.includes("orchestrator: T4"), actual.stdout);
+  } finally {
+    dir.done();
+  }
+});
