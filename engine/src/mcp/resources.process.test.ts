@@ -65,7 +65,8 @@ await test("an invalidated listen URI re-reads as its orch_query result over HTT
   const reply = await remote(JSON.stringify(write));
   assert.ok(reply?.includes('"status":0') === true, reply);
   const deadline = Date.now() + 5000;
-  while (!updated.includes(fleet) && Date.now() < deadline)
+  // Both invalidations may arrive in separate chunks: wait for every expected URI.
+  while (!(updated.includes(fleet) && updated.includes(plan)) && Date.now() < deadline)
     await new Promise((resolve) => setTimeout(resolve, 5));
   assert.deepEqual(updated.toSorted(), [fleet, plan]);
   const pairs: [string, Record<string, unknown>][] = [
@@ -74,10 +75,12 @@ await test("an invalidated listen URI re-reads as its orch_query result over HTT
     [gates, { op: "history", ref: "sample", extra: ["--gates", "--repo=demo"] }],
   ];
   for (const [uri, args] of pairs) {
-    const read = JSON.parse(text(await sdk.readResource({ uri }))) as Record<string, unknown>;
+    const read = text(await sdk.readResource({ uri }));
     const called = await sdk.callTool({ name: "orch_query", arguments: args });
-    assert.deepEqual(read, called.structuredContent, uri);
-    assert.equal(read.status, 0, JSON.stringify(read));
+    // Byte-exact: the read's text is the serialized structuredContent, not just equal JSON.
+    assert.equal(read, JSON.stringify(called.structuredContent), uri);
+    assert.ok(record(called.structuredContent));
+    assert.equal(called.structuredContent.status, 0, read);
   }
   await assert.rejects(sdk.readResource({ uri: "orch://leases/o%2Fr" }), (error: unknown) => {
     assert.ok(error instanceof Error && error.message.includes("W3-03"), String(error));
