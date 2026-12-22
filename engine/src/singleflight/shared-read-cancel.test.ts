@@ -4,7 +4,6 @@ import { getEventListeners } from "node:events";
 import test, { type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 
-import { FakeForge, virtualTime } from "../../tooling/fake-forge.ts";
 import { BatchObserver, BurstShaper, buildBatchGraphqlDocument, ForgeClient } from "./entry.ts";
 import { Singleflight } from "./singleflight.ts";
 
@@ -336,16 +335,18 @@ void test("O2: when every observer leaves, the read is aborted and a new call st
   assert.equal(retry.status, "ok");
 });
 
-void test("O3: one signal reused across 20 calls keeps no listener", async (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1_000_000 });
-  const forge = new FakeForge({ latencyMs: 0 });
-  const obs = new BatchObserver({ client: new ForgeClient({ fetchImpl: forge.fetch }) });
+void test("O3: one signal reused across 20 calls keeps no listener", async () => {
+  let calls = 0;
+  const body = JSON.stringify({ data: { repository: { r1: { pullState: "OPEN" } } } });
+  const fetchImpl: typeof fetch = () => {
+    calls++;
+    return Promise.resolve(new Response(body, { headers: { "Content-Type": "application/json" } }));
+  };
+  const obs = new BatchObserver({ client: new ForgeClient({ fetchImpl }) });
   const controller = new AbortController();
   for (let i = 0; i < 20; i++)
-    await virtualTime(t, () =>
-      obs.observe(target, { mode: "land-check", signal: controller.signal }),
-    );
-  assert.equal(forge.calls, 20);
+    await obs.observe(target, { mode: "land-check", signal: controller.signal });
+  assert.equal(calls, 20);
   assert.equal(listeners(controller.signal), 0);
 });
 
