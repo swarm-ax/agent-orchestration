@@ -2,6 +2,7 @@
 // orch_selection_receipts.py): the lowest score a reviewer may have, from the task's tier or from
 // the author's best rated effort. The ledger read is the caller's: it passes the rows that
 // `_scope_receipts` yields for the scope, and these functions only choose among them.
+import { isAscii } from "../commands/review/report-text.ts";
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { Catalog } from "./catalog.ts";
@@ -106,6 +107,8 @@ function authorTier(
   const rated: number[] = [];
   const all: number[] = [];
   for (const [effort, value] of scores) {
+    if (typeof value === "string" && !isAscii(value))
+      throw new Defer("reviewer selection: a score has non-ASCII text Python may read as a number");
     if (typeof value !== "number") continue;
     all.push(value);
     if (!emergency.has(effort)) rated.push(value);

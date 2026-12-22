@@ -146,6 +146,8 @@ const models = `models:
     scores: {high: 49.9}
   - id: list-11
     scores: [1, 2]
+  - id: digits-12
+    scores: {high: ٥٢}
 `;
 const variants = [
   ["default", models],
@@ -172,6 +174,7 @@ const authors: unknown[] = [
   "edge-9",
   "edge-10",
   "list-11",
+  "digits-12",
   "unknown",
   "",
   { model: "strong-1" },
@@ -237,8 +240,10 @@ void test("the author and reviewer floors match Python", () => {
           item.risk as string,
           toMap(item.complexity),
         ),
-      // A boolean or text tier floor is returned or compared by Python as is; it stays in Python here.
-      (item) => ["true", '"high"'].some((needle) => JSON.stringify(item.assets).includes(needle)),
+      // A non-ASCII score, or a boolean or text tier floor, is returned or compared by Python as is; it stays in Python here.
+      (item) =>
+        ["true", '"high"'].some((needle) => JSON.stringify(item.assets).includes(needle)) ||
+        JSON.stringify(item.author).includes("digits-12"),
     );
   }
 });
@@ -318,6 +323,7 @@ void test("the offered models match Python", () => {
     { providers: [{ id: "lab", aliases: [] }] },
     { providers: [{ id: "" }, "text", 5, { name: "n" }, { id: 7 }] },
     { providers: "none" },
+    { providers: [{ id: "other" }] },
     { providers: [{ id: "" }, { id: "" }, { id: "lab" }] },
     { providers: [{ id: "caf\u00e9" }] },
   ];
