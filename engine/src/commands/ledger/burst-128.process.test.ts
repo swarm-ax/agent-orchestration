@@ -1,0 +1,268 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { cpus, tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Readable, Writable } from "node:stream";
+import test from "node:test";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { runLedgerMutation, type LedgerMutationEnv } from "./entry.ts";
+
+// The #601/#621 durable burst: 128 appends through the real handler, each with its own flock and
+// fsync, measured once one after the other and once as 128 writer processes (each a fresh `node`
+// that has already loaded the handler) released together by one byte on their stdin. The rows are
+// verified exactly. Timing is reported, never asserted, unless LEDGER_BURST_BUDGET_MS is set;
+// LEDGER_BURST_DURABLE=0 drops the fsync to show what it costs (a diagnostic only).
+const WRITES = 128;
+const durable = process.env.LEDGER_BURST_DURABLE !== "0";
+const argvFor = (index: number): string[] =>
+  `--event select --repo burst --complexity standard --risk low --provider p --model m${index} --effort low --role reviewer --now 2026-01-01T00:00:00+00:00`.split(
+    " ",
+  );
+type Done = { index: number; begin: string; end: string; handled: boolean };
+
+function environment(dir: string): LedgerMutationEnv {
+  const assetsPath = join(dir, "assets.yaml");
+  return {
+    cwd: dir,
+    assetsPath,
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      AO_HOST_ID: "burst-host",
+    },
+    skillVersion: "0.0.0",
+    durable,
+  };
+}
+
+if (process.argv[2] === "writer") {
+  const [, , , dir = "", index = "0"] = process.argv;
+  process.stdout.write("ready\n");
+  readSync(0, Buffer.alloc(1), 0, 1, null);
+  const begin = process.hrtime.bigint();
+  const result = runLedgerMutation("log", argvFor(Number(index)), environment(dir));
+  const end = process.hrtime.bigint();
+  const done: Done = {
+    index: Number(index),
+    begin: String(begin),
+    end: String(end),
+    handled: result.status === "handled",
+  };
+  process.stdout.write(JSON.stringify(done) + "\n");
+} else {
+  const ms = (nanoseconds: bigint): number => Number(nanoseconds) / 1e6;
+  const rank = (sorted: number[], quantile: number): number =>
+    sorted[Math.min(sorted.length - 1, Math.ceil(quantile * sorted.length) - 1)] ?? 0;
+  const summary = (latencies: number[], total: number) => {
+    const sorted = latencies.toSorted((a, b) => a - b);
+    const round = (value: number): number => Math.round(value * 1000) / 1000;
+    return {
+      total_ms: round(total),
+      p50_ms: round(rank(sorted, 0.5)),
+      p95_ms: round(rank(sorted, 0.95)),
+      max_ms: round(sorted.at(-1) ?? 0),
+    };
+  };
+
+  /** Exactly the 128 rows, each valid, complete and written once, in a file that ends in a newline. */
+  function verify(dir: string, count = WRITES): void {
+    const text = readFileSync(join(dir, "ledger.jsonl"), "utf8");
+    assert.ok(text.endsWith("\n"));
+    const rows = text
+      .slice(0, -1)
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.equal(rows.length, count);
+    assert.deepEqual(
+      rows.map((row) => String(row.model)).toSorted((a, b) => a.localeCompare(b)),
+      Array.from({ length: count }, (_, index) => `m${index}`).toSorted((a, b) =>
+        a.localeCompare(b),
+      ),
+    );
+    assert.equal(new Set(rows.map((row) => row.idempotency_key)).size, count);
+    for (const row of rows) {
+      assert.match(String(row.idempotency_key), pythonRegex(String.raw`^[0-9a-f]{32}\Z`));
+      assert.deepEqual(Object.keys(row).slice(0, 4), ["ts", "event", "repo", "surface"]);
+      assert.equal(row.host_id, "burst-host");
+      assert.equal(row.role, "reviewer");
+    }
+  }
+
+  function fresh(name: string): string {
+    const dir = mkdtempSync(join(tmpdir(), `ledger-burst-${name}-`));
+    mkdirSync(join(dir, "work"));
+    return dir;
+  }
+
+  function sequential(): ReturnType<typeof summary> {
+    const dir = fresh("serial");
+    try {
+      const input = environment(dir);
+      const times: number[] = [];
+      const start = performance.now();
+      for (let index = 0; index < WRITES; index++) {
+        const at = performance.now();
+        assert.equal(runLedgerMutation("log", argvFor(index), input).status, "handled");
+        times.push(performance.now() - at);
+      }
+      const total = performance.now() - start;
+      verify(dir);
+      return summary(times, total);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** Starts a `node` writer and resolves its first line ("ready"), then the line it prints last. */
+  function writer(
+    dir: string,
+    index: number,
+  ): {
+    child: ChildProcessByStdio<Writable, Readable, null>;
+    ready: Promise<void>;
+    done: Promise<Done>;
+  } {
+    const child = spawn(process.execPath, [import.meta.filename, "writer", dir, String(index)], {
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    let seen = "";
+    const lines = new Promise<string[]>((resolve, reject) => {
+      child.on("error", reject);
+      child.stdout.on("data", (chunk: Buffer) => (seen += chunk.toString("utf8")));
+      child.on("close", (code) =>
+        code === 0
+          ? resolve(seen.split("\n"))
+          : reject(new Error(`writer ${index} exited ${code}`)),
+      );
+    });
+    const ready = new Promise<void>((resolve) => {
+      const poll = (chunk: Buffer): void => {
+        if (!chunk.toString("utf8").includes("ready")) return;
+        child.stdout.off("data", poll);
+        resolve();
+      };
+      child.stdout.on("data", poll);
+    });
+    return { child, ready, done: lines.then((rows) => JSON.parse(rows[1] ?? "") as Done) };
+  }
+
+  async function burst(): Promise<ReturnType<typeof summary>> {
+    const dir = fresh("burst");
+    try {
+      const writers = Array.from({ length: WRITES }, (_, index) => writer(dir, index));
+      await Promise.all(writers.map((one) => one.ready));
+      const release = process.hrtime.bigint();
+      for (const one of writers) one.child.stdin.write("go");
+      const all = await Promise.all(writers.map((one) => one.done));
+      assert.ok(all.every((one) => one.handled));
+      verify(dir);
+      const ends = all.map((one) => BigInt(one.end));
+      const last = ends.reduce((latest, end) => (end > latest ? end : latest), release);
+      return summary(
+        ends.map((end) => ms(end - release)),
+        ms(last - release),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  await test(`128 durable appends: one after the other and as a burst of writer processes`, async () => {
+    const dir = fresh("host");
+    const filesystem = execFileSync("df", ["-T", dir], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .at(-1);
+    rmSync(dir, { recursive: true, force: true });
+    const report = {
+      host: { cpu: cpus()[0]?.model, threads: cpus().length, node: process.version, filesystem },
+      durable,
+      sequential: sequential(),
+      burst: await burst(),
+    };
+    console.log("BURST " + JSON.stringify(report));
+    if (process.env.LEDGER_BURST_REPORT !== undefined)
+      writeFileSync(process.env.LEDGER_BURST_REPORT, JSON.stringify(report) + "\n");
+    const budget = Number(process.env.LEDGER_BURST_BUDGET_MS ?? "");
+    if (Number.isFinite(budget) && budget > 0)
+      assert.ok(
+        report.burst.total_ms <= budget,
+        `burst ${report.burst.total_ms} ms > ${budget} ms`,
+      );
+  });
+
+  /** Python and TypeScript appenders racing on one ledger must not tear, lose or repeat a row. */
+  function python(dir: string, index: number): Promise<void> {
+    const orch = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+    return new Promise((resolve, reject) => {
+      const child = spawn("python3", [orch.pathname, "log", ...argvFor(index)], {
+        cwd: dir,
+        stdio: ["ignore", "pipe", "inherit"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          LANG: "C.UTF-8",
+          PYTHONDONTWRITEBYTECODE: "1",
+          AGENT_ORCHESTRATION_ASSETS: join(dir, "assets.yaml"),
+          AO_HOST_ID: "burst-host",
+        },
+      });
+      let said = "";
+      child.stdout.on("data", (chunk: Buffer) => (said += chunk.toString("utf8")));
+      child.on("error", reject);
+      child.on("close", (code) =>
+        code === 0 && said.startsWith("logged select")
+          ? resolve()
+          : reject(new Error(`python ${index}: ${code} ${said}`)),
+      );
+    });
+  }
+
+  await test("Python and TypeScript writers share one ledger without losing a row", async () => {
+    const dir = fresh("mixed");
+    try {
+      const count = 64;
+      const writers = Array.from({ length: count }, (_, index) => ({
+        index,
+        ts: index % 2 === 0 ? writer(dir, index) : undefined,
+      }));
+      const mine = writers.flatMap((one) => (one.ts === undefined ? [] : [one.ts]));
+      await Promise.all(mine.map((one) => one.ready));
+      for (const one of mine) one.child.stdin.write("go");
+      await Promise.all(
+        writers.map((one) => (one.ts === undefined ? python(dir, one.index) : one.ts.done)),
+      );
+      verify(dir, count);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await test("a TypeScript append waits for a Python writer that holds the ledger lock", async () => {
+    const dir = fresh("held");
+    try {
+      const hold = `import fcntl, sys, time
+lock = open(sys.argv[1], "a+b")
+fcntl.flock(lock, fcntl.LOCK_EX)
+print("held", flush=True)
+time.sleep(0.4)`;
+      const holder = spawn("python3", ["-I", "-c", hold, join(dir, "ledger.jsonl.lock")], {
+        stdio: ["ignore", "pipe", "inherit"],
+      });
+      const closed = new Promise<void>((resolve) => holder.on("close", () => resolve()));
+      await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+      const start = performance.now();
+      const result = runLedgerMutation("log", argvFor(0), environment(dir));
+      const waited = performance.now() - start;
+      assert.equal(result.status, "handled");
+      assert.ok(waited >= 250, `appended after ${waited} ms while the lock was held`);
+      verify(dir, 1);
+      await closed;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

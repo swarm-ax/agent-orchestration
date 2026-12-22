@@ -1,4 +1,5 @@
 export * from "./board/entry.ts";
+export * from "./ledger/entry.ts";
 export * from "./ops/entry.ts";
 export * from "./plans/entry.ts";
 export * from "./review/entry.ts";
