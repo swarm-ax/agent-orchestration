@@ -46,7 +46,8 @@ const usage = {
     "                   [--high-risk GLOB]... [--max-bytes N] [--sieve-only] [--json]",
     "                   [--generated-globs GLOB]... [--parity-pairs .py:.ts]...",
     "                   [--concurrency-layers NAME=KW[,KW]]... (custom layers replace the defaults)",
-    "Exits 1 on sieve blockers and 2 on invalid input.",
+    "                   [--repo R --pr REF [--linked-issue ID]... [--state-db PATH]]",
+    "Exits 1 on sieve blockers and 2 on invalid input. Lineage is read-only and never sets the exit.",
   ].join("\n"),
   pipe: [
     "Usage: pipe <@post-impl|@batch-dispatch|@post-review|spec.json> [--dry-run]",
@@ -218,6 +219,7 @@ function reviewPack(args: string[]): number {
     {
       json: values.json === true,
       sieveOnly: values["sieve-only"] === true,
+      gitRange: values.diff === undefined,
       ...(range === undefined
         ? {}
         : {

@@ -274,6 +274,29 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
   };
 }
 
+/** A reader over a database image in memory: SQLite opens no file, lock or side file for it. */
+export function openStateImage(image: Uint8Array): StateReader {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.deserialize(image);
+    db.exec("PRAGMA query_only = ON");
+    assertSqliteVersion(db);
+    const version = readSchemaVersion(db);
+    if (version !== STATE_STORE_SCHEMA_VERSION)
+      throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const active = { value: false };
+  return {
+    db,
+    path: ":memory:",
+    read: (fn) => runInTransaction(db, active, "BEGIN", fn),
+    close: () => db.close(),
+  };
+}
+
 export function openStateReader(
   path: string,
   options: Pick<StateStoreOptions, "busyTimeoutMs"> = {},
