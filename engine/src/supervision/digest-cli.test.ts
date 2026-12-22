@@ -102,7 +102,7 @@ function cursor(dir: string, keys: Record<string, [string, number, string]>, ext
   writeFileSync(join(dir, ".supervision.cursor.json"), JSON.stringify(data) + "\n");
 }
 
-void test("kill switches answer before any file is read", () => {
+void test("kill switches answer before any file is read; a bad AO_FLEET_SUPERVISOR exits 1", () => {
   const missing = ["--assets", "/nonexistent/assets.yaml"];
   const write = (sink: string[]) => (_: string, text: string) => void sink.push(text);
   const off: string[] = [];
@@ -115,9 +115,14 @@ void test("kill switches answer before any file is read", () => {
       .join("")
       .startsWith("note: fleet supervisor is off (AO_FLEET_SUPERVISOR=off); use orch.py board"),
   );
-  const bogus: string[] = [];
-  assert.equal(runDigestCli(missing, { AO_FLEET_SUPERVISOR: "bogus" }, write(bogus)), 0);
-  assert.deepEqual(bogus, ["error: 1 problem(s); action: set AO_FLEET_SUPERVISOR to on or off\n"]);
+  const broken = ["--assets", mkdtempSync(join(tmpdir(), "orch-supervision-digest-"))];
+  for (const argv of [missing, broken]) {
+    const bogus: string[] = [];
+    assert.equal(runDigestCli(argv, { AO_FLEET_SUPERVISOR: "bogus" }, write(bogus)), 1);
+    assert.deepEqual(bogus, [
+      "error: 1 problem(s); action: set AO_FLEET_SUPERVISOR to on or off\n",
+    ]);
+  }
 });
 
 void test("usage errors exit 2; an unreadable assets file is one error line with exit 0", () => {
