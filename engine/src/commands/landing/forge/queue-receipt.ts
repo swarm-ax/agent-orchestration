@@ -232,6 +232,18 @@ function verifiedLive(
   return live;
 }
 
+/** `core._read_json(receipt)`, whose error the action line prints: Python words a receipt that is not
+ * UTF-8 or not JSON in the words of its version (3.13 names a trailing comma), so those defer. */
+function readReceipt(files: QueuePorts["files"], path: string): PyJson {
+  try {
+    return files.readJson(path);
+  } catch (error) {
+    if (error instanceof PyValueError)
+      throw new Defer("Python's version words a receipt it cannot decode");
+    throw error;
+  }
+}
+
 /** `queue_with_executable`, under the attempt's lock: "queued; ..." or "merged; ..." and the
  * follow-up. The live read Python passes in fed only the identity observer. */
 export function queueWithExecutable(
@@ -253,7 +265,7 @@ export function queueWithExecutable(
   const save = () =>
     saveQueuedReceipt(files, out, receipt, decision, undefined, undefined, context.env);
   return ports.locks.lock(`${attempt}.lock`, () => {
-    const latest = files.readJson(real);
+    const latest = readReceipt(files, real);
     // Python reads `current["base"]` for the observer's view of a receipt that is a dict.
     if (isDict(latest)) at(current, "base");
     if (!isDict(latest) || !sameItem(latest, saved))

@@ -89,7 +89,7 @@ def kind(exc):
     return type(exc).__name__
 
 def text(exc):
-    return "*" if isinstance(exc, (json.JSONDecodeError, UnicodeError, TypeError)) else str(exc)
+    return str(exc)
 
 def record(*entry):
     STATE["calls"].append(list(entry))
@@ -139,7 +139,10 @@ def validate(_core, *, live=None):
 @contextlib.contextmanager
 def lock(path, *args, **kw):
     record("lock", path)
-    yield
+    try:
+        yield
+    finally:
+        record("unlock", path)
 
 def repo_dir(directory=None):
     record("repo", directory)

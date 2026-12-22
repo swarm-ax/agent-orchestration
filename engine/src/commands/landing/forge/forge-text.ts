@@ -37,7 +37,7 @@ function unprintable(code: number): boolean {
 }
 
 /** `char.isprintable()`; other non-ASCII characters defer to Python's tables. */
-function printable(char: string): boolean {
+export function printable(char: string): boolean {
   const code = char.charCodeAt(0);
   if (code < 0x20 || unprintable(code)) return false;
   if (code < 0x7f || PRINTABLE.includes(char)) return true;

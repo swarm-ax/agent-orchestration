@@ -207,6 +207,8 @@ function executableOp(gen: Gen): QueueOp {
   const current = range(gen, target);
   const saved = json({ version: 1, decision: "land", queue: true, target, head: SHA.a, n: 1 });
   const savedText = gen.pick([saved, saved, saved, '{"version": 1, "n": NaN}', "[]"]);
+  // A receipt Python cannot decode defers (its version words the error), so one kind per op.
+  const undecodable = gen.pick(["{", "\xff"]);
   const content = gen.pick([
     savedText,
     savedText,
@@ -215,8 +217,7 @@ function executableOp(gen: Gen): QueueOp {
     savedText.replace('"n": 1', '"n": true'),
     json({ version: 1, head: SHA.b }),
     "[]",
-    "{",
-    "\xff",
+    undecodable,
     "dir",
     "missing",
   ]);

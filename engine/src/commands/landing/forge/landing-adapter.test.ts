@@ -64,9 +64,9 @@ void test("read sends the attestation as Python's dict and returns the range as 
     l: [1, { a: null }],
     __proto__x: true,
   };
-  // `2.0` is a float inside a list, which `JSON.stringify` would write as `2`.
-  const echoed = JSON.stringify({ ...RANGE, attestation, draft: 1.5, checks: { x: [2] } });
-  const done = read(executable, [ok(echoed.replace('"x":[2]', '"x":[2.0]'))], ITEM, attestation);
+  // `2.5` is a float inside a list; an integral float defers (the test below).
+  const echoed = JSON.stringify({ ...RANGE, attestation, draft: 1.5, checks: { x: [2.5] } });
+  const done = read(executable, [ok(echoed)], ITEM, attestation);
   assert.deepEqual(done.spawns, [
     [
       ADAPTER,
@@ -75,7 +75,7 @@ void test("read sends the attestation as Python's dict and returns the range as 
     ],
   ]);
   // The echoed attestation is dropped; floats come back as numbers.
-  assert.deepEqual(done.result, { ...RANGE, draft: 1.5, checks: { x: [2] } });
+  assert.deepEqual(done.result, { ...RANGE, draft: 1.5, checks: { x: [2.5] } });
   assert.equal(Object.getPrototypeOf(done.result), Object.prototype);
   const plain = read(executable, [ok(RANGE)], ITEM);
   assert.deepEqual(plain.spawns, [[ADAPTER, `{"operation": "read", "target": "${ITEM}"}`]]);
@@ -178,4 +178,20 @@ void test("queue detects the branch's merge queue with the wait-checks deadline"
     a,
   );
   assert.equal(adapter.queueRecovery(TARGET_ITEM, "main"), queueRecovery(TARGET_ITEM, "main"));
+});
+
+void test("read defers a float or an index key the range's JSON would not give back", () => {
+  const range = JSON.stringify(RANGE).slice(0, -1);
+  for (const extra of [
+    '"checks": [{"name": "lint", "required": 1.0}]',
+    '"checks": [{"0": 1}]',
+    '"draft": -0.0',
+    '"draft": NaN',
+    '"draft": 1e16',
+  ]) {
+    const done = read(executable, [ok(`${range}, ${extra}}`)], ITEM);
+    assert.ok(done.result instanceof Defer, extra);
+  }
+  const kept = read(executable, [ok(`${range}, "checks": [{"required": 1.5}]}`)], ITEM);
+  assert.deepEqual(kept.result, { ...RANGE, checks: [{ required: 1.5 }] });
 });
