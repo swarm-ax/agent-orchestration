@@ -114,7 +114,7 @@ function editToml(text: string, name: string, url: string, envVar: string): Edit
   const kept = current.slice(1).filter((line) => !line.includes(MARKER));
   const keyOf = (line: string): string => unquote(line.slice(0, Math.max(line.indexOf("="), 0)));
   const rest = kept.filter((line) => !ours.has(keyOf(line)));
-  const merged = [block[0] ?? "", block[1] ?? "", ...ours.values(), ...rest];
+  const merged = [current[0] ?? "", block[1] ?? "", ...ours.values(), ...rest];
   if (current.join("\n") === merged.join("\n"))
     return { ok: true, next: text, changed: false, shown: [] };
   lines.splice(found.start, found.end - found.start, ...merged);
