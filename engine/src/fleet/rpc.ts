@@ -25,11 +25,12 @@ export const fleetRoutes = {
   // Async: the reply waits for the forge, at most timeoutMs (default AO_FLEET_RECONCILE_TIMEOUT_MS).
   "daemon.fleet.reconcile": route(
     { wanted, timeoutMs: optional(deadlineMs) },
-    (services: DaemonRuntimeServices, params) =>
+    (services: DaemonRuntimeServices, params, signal) =>
       reconcileFleet(
         services.fleet.reconcileDeps(services.observer),
         params.wanted,
         params.timeoutMs ?? services.fleet.config.observer.timeoutMs,
+        signal,
       ),
   ),
 };

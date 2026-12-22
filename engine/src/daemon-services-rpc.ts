@@ -174,7 +174,7 @@ const cleanLand: Shape<CleanLandInput> = {
 
 const route = <T>(
   shape: Shape<T>,
-  execute: (services: DaemonRuntimeServices, params: T) => unknown,
+  execute: (services: DaemonRuntimeServices, params: T, signal?: AbortSignal) => unknown,
 ) => serviceRoute(shape, execute);
 
 const routes = {
@@ -322,6 +322,7 @@ function validId(id: unknown): boolean {
 export function handleServiceRpc(
   services: DaemonRuntimeServices,
   request: unknown,
+  signal?: AbortSignal,
 ): string | Promise<string> | undefined {
   if (!isServiceRpc(request)) return undefined;
   const notification = !Object.hasOwn(request, "id");
@@ -337,7 +338,7 @@ export function handleServiceRpc(
     return JSON.stringify({ ...header, error: fault });
   };
   try {
-    const result = routes[request.method](services, request.params);
+    const result = routes[request.method](services, request.params, signal);
     return result instanceof Promise ? result.then(reply).catch(fail) : reply(result);
   } catch (error) {
     return fail(error);

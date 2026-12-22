@@ -52,7 +52,7 @@ for (const [row, ageMs, fails, slow, update, want] of cells) {
     observer.seedCache([
       { repo: "org/a", number: 1, state: "open", stale: false, fetchedAtMs: t0 - ageMs },
     ]);
-    const deps = { observer, enabled: true, token: "t", concurrency: 2 };
+    const deps = { observer, enabled: true, token: "t", concurrency: 2, boardAdmitted: true };
     const wanted = slow ? { "org/a": [1], "org/b": [1] } : { "org/a": [1] };
     const reply = reconcileFleet(deps, wanted, 500);
     await ticks();

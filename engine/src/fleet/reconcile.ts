@@ -14,7 +14,10 @@ type ReconcileEntry = {
   readonly stale: boolean;
 };
 export type ReconcileResult =
-  | { readonly fallback: true; readonly reason: "observer-off" | "no-forge-token" }
+  | {
+      readonly fallback: true;
+      readonly reason: "observer-off" | "no-forge-token" | "observer-capacity";
+    }
   | {
       readonly fallback: false;
       readonly states: Record<string, Record<string, ReconcileEntry>>;
@@ -32,6 +35,8 @@ export type ReconcileDeps = {
   readonly token: string | undefined;
   /** Repositories in flight at once (AO_FLEET_OBSERVER_CONCURRENCY). */
   readonly concurrency: number;
+  /** False when the P0 reserve leaves a board read no token (AO_FLEET_OBSERVER_CAPACITY=1). */
+  readonly boardAdmitted: boolean;
   readonly nowMs?: () => number;
 };
 
@@ -46,9 +51,11 @@ export async function reconcileFleet(
   deps: ReconcileDeps,
   wanted: ReconcileWanted,
   timeoutMs: number,
+  signal?: AbortSignal, // the caller left or the daemon stops: end now, like the deadline
 ): Promise<ReconcileResult> {
   if (!deps.enabled) return { fallback: true, reason: "observer-off" };
   if (deps.token === undefined) return { fallback: true, reason: "no-forge-token" };
+  if (!deps.boardAdmitted) return { fallback: true, reason: "observer-capacity" };
   const nowMs = deps.nowMs ?? Date.now;
   const startedMs = nowMs();
   const answered = new Map<string, Set<number>>(); // the refs each repo answered
@@ -71,8 +78,12 @@ export async function reconcileFleet(
       await reconcileRepo(next);
   };
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let leave = () => undefined as unknown;
   const deadline = new Promise<true>((resolve) => {
     timer = setTimeout(resolve, timeoutMs, true);
+    leave = () => resolve(true);
+    if (signal?.aborted === true) leave();
+    signal?.addEventListener("abort", leave, { once: true });
   });
   const workers = Array.from({ length: Math.min(deps.concurrency, queue.length) }, worker);
   const timedOut =
@@ -80,6 +91,7 @@ export async function reconcileFleet(
   done = true;
   stop.abort();
   clearTimeout(timer);
+  signal?.removeEventListener("abort", leave);
   // Aborted reads leave at once (microtasks): let in-flight repos keep what they already have.
   await Promise.race([Promise.all(workers), new Promise((resolve) => setImmediate(resolve))]);
   const states: Record<string, Record<string, ReconcileEntry>> = {};

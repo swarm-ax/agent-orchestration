@@ -34,10 +34,11 @@ export const timestamp: Validator<number> = (value): value is number =>
 export const positiveInt: Validator<number> = (value): value is number =>
   timestamp(value) && value >= 1;
 
+/** `signal` aborts when the caller leaves or the daemon stops; async routes stop with it. */
 export function route<S, T>(
   shape: Shape<T>,
-  execute: (services: S, params: T) => unknown,
-): (services: S, params: unknown) => unknown {
-  return (services: S, params: unknown) =>
-    execute(services, parse(params === undefined ? {} : params, shape));
+  execute: (services: S, params: T, signal?: AbortSignal) => unknown,
+): (services: S, params: unknown, signal?: AbortSignal) => unknown {
+  return (services: S, params: unknown, signal?: AbortSignal) =>
+    execute(services, parse(params === undefined ? {} : params, shape), signal);
 }

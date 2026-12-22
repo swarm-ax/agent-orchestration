@@ -15,13 +15,33 @@ export type FleetForge = { readonly fetchImpl?: typeof fetch; readonly token?: s
 
 const dayMs = 86_400_000;
 
-/** Aborts each forge request after ms (AO_FLEET_FORGE_TIMEOUT_MS), so a hung read frees its slot. */
+/** Aborts each forge request after ms (AO_FLEET_FORGE_TIMEOUT_MS), so a hung read frees its slot;
+ * the timer guards the body too and is cleared once the fetch fails or the body ends, is
+ * cancelled, or errors on an abort (the pipe then aborts the transform, which runs `cancel`). */
 function boundedFetch(fetchImpl: typeof fetch, ms: number): typeof fetch {
-  return (input, init) => {
+  return async (input, init) => {
     const abort = new AbortController();
-    setTimeout(() => abort.abort(new Error(`Forge request timed out after ${ms} ms`)), ms).unref();
+    const timer = setTimeout(() => {
+      abort.abort(new Error(`Forge request timed out after ${ms} ms`));
+    }, ms).unref();
+    const release = () => clearTimeout(timer);
     const signal = init?.signal ? AbortSignal.any([init.signal, abort.signal]) : abort.signal;
-    return fetchImpl(input, { ...init, signal });
+    try {
+      const response = await fetchImpl(input, { ...init, signal });
+      if (response.body === null) release();
+      if (response.body === null) return response;
+      // `cancel` runs when the reader drops the body; Node supports it, the DOM types lag.
+      const hooks: Transformer<Uint8Array, Uint8Array> & { cancel: () => void } = {
+        flush: release,
+        cancel: release,
+      };
+      const guard = new TransformStream<Uint8Array, Uint8Array>(hooks);
+      const { status, statusText, headers } = response;
+      return new Response(response.body.pipeThrough(guard), { status, statusText, headers });
+    } catch (error) {
+      release();
+      throw error;
+    }
   };
 }
 
@@ -31,6 +51,7 @@ export class FleetRuntime {
   readonly forgeToken: string | undefined;
   readonly #digest: OwnerDigest;
   readonly #fetch: typeof fetch | undefined;
+  #shaper: BurstShaper<() => void> | undefined;
 
   constructor(
     config: FleetConfig = resolveFleetConfig(process.env, fleetDefaults),
@@ -42,8 +63,9 @@ export class FleetRuntime {
     this.#fetch = forge.fetchImpl;
   }
 
+  /** One shaper per runtime: the observer's and the one reconcile checks admission against. */
   observerShaper(): BurstShaper<() => void> {
-    return observerShaper(this.config.observer);
+    return (this.#shaper ??= observerShaper(this.config.observer));
   }
 
   createObserver(shaper: BurstShaper<() => void>): BatchObserver {
@@ -57,7 +79,8 @@ export class FleetRuntime {
 
   reconcileDeps(observer: BatchObserver): ReconcileDeps {
     const { enabled, concurrency } = this.config.observer;
-    return { observer, enabled, token: this.forgeToken, concurrency };
+    const boardAdmitted = this.observerShaper().admits("P2");
+    return { observer, enabled, token: this.forgeToken, concurrency, boardAdmitted };
   }
 
   // Kill switch AO_FLEET_DIGEST=off: an empty digest, nothing remembered.

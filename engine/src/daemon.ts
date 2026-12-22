@@ -340,7 +340,9 @@ async function runServer(
     if (pending === 0) stop();
   }, idle * 1000);
   async function dispatch(line: string, batch: unknown, reqSignal?: AbortSignal) {
-    const serviceReply = handleServiceRpc(args.services, batch);
+    // A reconcile stops when its client disconnects or the daemon stops (#1515 review F1).
+    const rpcSignal = reqSignal === undefined ? signal : AbortSignal.any([reqSignal, signal]);
+    const serviceReply = handleServiceRpc(args.services, batch, rpcSignal);
     if (typeof serviceReply === "string") return serviceReply;
     const reply = serviceReply ?? handleLedgerRpc(args.ledger, batch);
     if (typeof reply === "string") return reply;
