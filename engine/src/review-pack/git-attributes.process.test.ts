@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -160,6 +168,51 @@ void test("review-pack counts and sieves the same lines whatever the gitattribut
     assert.match(refused.stderr, pythonRegex(String.raw`info/attributes.* for `), path);
     assert.ok(refused.stderr.includes(path), refused.stderr);
   }
+});
+
+void test("every git process of review-pack with lineage is hermetic and starts nothing", (t) => {
+  const { cwd, git, head, file, review, outcome } = fixture(t);
+  const plain = head("# plain");
+  const expected = outcome(review(plain));
+  const root = dirname(cwd);
+  const ran = join(root, "witness.log");
+  const witness = file("witness", `#!/bin/sh\necho "$0 $*" >> '${ran}'\n`);
+  chmodSync(witness, 0o755);
+  // A `git` on PATH logs HOME, GIT_INDEX_FILE and the first two options of every git process.
+  const calls = join(root, "calls.log");
+  const events = join(root, "trace2.json");
+  const real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  mkdirSync(join(root, "trap"));
+  const trap = join(root, "trap", "git");
+  writeFileSync(
+    trap,
+    `#!/bin/sh\nprintf '%s|%s|%s %s\\n' "\${HOME-unset}" "\${GIT_INDEX_FILE-unset}" "$1" "$2" >> '${calls}'\n` +
+      `GIT_TRACE2_EVENT='${events}' exec '${real}' "$@"\n`,
+  );
+  chmodSync(trap, 0o755);
+  // Repository and caller settings that would start a program or need the index.
+  for (const key of ["core.fsmonitor", "diff.external", "core.pager", "filter.x.clean"])
+    git("config", key, witness);
+  writeFileSync(join(cwd, ".git", "info", "attributes"), "* filter=x\n");
+  writeFileSync(join(cwd, ".git", "index"), "garbage");
+  const trace = join(root, "trace.txt");
+  const result = review(plain, {
+    PATH: `${dirname(trap)}:${process.env.PATH ?? ""}`,
+    GIT_EXTERNAL_DIFF: witness,
+    GIT_PAGER: witness,
+    GIT_CONFIG_PARAMETERS: `'core.fsmonitor'='${witness}'`,
+    GIT_TRACE: trace,
+  });
+  assert.deepEqual(outcome(result), expected);
+  assert.equal(existsSync(ran), false, readFileSync(calls, "utf8"));
+  assert.equal(existsSync(trace), false);
+  assert.ok(!readFileSync(events, "utf8").includes('"event":"child_start"'));
+  // Six calls each for the sieve patch and the lineage numstat, all with the hermetic prefix.
+  const lines = readFileSync(calls, "utf8").trimEnd().split("\n");
+  assert.deepEqual(
+    lines,
+    Array.from({ length: 12 }, () => "/dev/null||--no-pager --no-replace-objects"),
+  );
 });
 
 void test("review-pack names the Git it needs instead of Git's unknown-option error", (t) => {
