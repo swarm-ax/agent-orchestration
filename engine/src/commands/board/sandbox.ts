@@ -1,0 +1,75 @@
+import { lstatSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { checkoutRoot } from "../selection/io.ts";
+import { deferNow, type SelectionEnv } from "../selection/types.ts";
+
+/** Resolved once by the caller; nothing here reads the process environment except git. */
+export type BoardEnv = SelectionEnv & {
+  /** `$HOME`, the base of Python's `~`-relative output paths. */
+  home: string;
+};
+
+const SHOWN_MAX = 120;
+const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
+
+/** Only a clean ENOENT proves absence; a dangling link, ENOTDIR or a permission error is not. */
+export function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+const plain = (path: string): string => {
+  if (path.startsWith("//")) deferNow("path form needs Python");
+  return path;
+};
+
+/**
+ * The oracle reads assets.yaml, the repo policy, the plans directory, the ledger and the worktree
+ * summary before it validates anything. Only a host where none of them exists has one fixed
+ * outcome, so anything else (present, dangling, unreadable) defers.
+ */
+export function requireQuietHost(env: BoardEnv): void {
+  const assets = resolve(env.cwd, plain(env.assetsPath));
+  const dir = dirname(assets);
+  for (const path of [assets, join(dir, "plans"), join(dir, "ledger.jsonl")])
+    if (!absent(path)) deferNow("assets, plans or ledger present or unreadable");
+  try {
+    if (readdirSync(dir).some((name) => name.startsWith(".worktrees-")))
+      deferNow("worktree summary present");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("assets directory unreadable");
+  }
+  const root = checkoutRoot(env.cwd);
+  for (const file of [".agents/orchestration.md", "AGENTS.md"])
+    if (!absent(join(root, file))) deferNow("repo policy present or unreadable");
+}
+
+/** `_plans_dir`: `--plans-dir`, else `plans/` next to assets.yaml, as an absolute path. */
+export function plansDir(env: BoardEnv, flag: string | undefined): string {
+  const assets = resolve(env.cwd, plain(env.assetsPath));
+  return resolve(env.cwd, flag === undefined ? join(dirname(assets), "plans") : plain(flag));
+}
+
+function trimSlashes(text: string): string {
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "/") end--;
+  return text.slice(0, end);
+}
+
+/** `_shown(_safe_path(path), 120)`: `~`-relative under HOME, else the last segment. */
+export function safePath(env: BoardEnv, path: string): string {
+  if (!env.home.startsWith("/") || env.home.startsWith("//")) deferNow("home directory unknown");
+  const home = trimSlashes(env.home);
+  const shown =
+    path === home || path.startsWith(home + "/")
+      ? "~" + path.slice(home.length)
+      : (trimSlashes(path).split("/").pop() ?? "") || "?";
+  if (unprintable.test(shown) || shown.length > SHOWN_MAX) deferNow("path text needs Python");
+  return shown;
+}
