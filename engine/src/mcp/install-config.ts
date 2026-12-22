@@ -83,8 +83,6 @@ function findBlock(lines: readonly string[], own: string): Block {
     if (inlineConflict(table, line, own)) return `inline \`${own}\` definition; edit it by hand`;
     if (table === own && unquote(line.slice(0, Math.max(line.indexOf("="), 0))) === "command")
       return `\`[${own}]\` is a stdio entry; ${otherName}`;
-    if (table === own && (line.includes('"""') || line.includes("'''")))
-      return `\`[${own}]\` holds a multi-line string; edit it by hand`;
   }
   while (start !== -1 && end > start + 1 && (lines[end - 1] ?? "").trim() === "") end -= 1;
   return { start, end };
@@ -98,7 +96,10 @@ function editToml(text: string, name: string, url: string, envVar: string): Edit
     `url = ${JSON.stringify(url)}`,
     `bearer_token_env_var = ${JSON.stringify(envVar)}`,
   ];
-  if (text.includes("\r")) return { ok: false, reason: "the TOML file has CRLF line endings" };
+  // A multi-line string can hold text that looks like a table header, so any file with one
+  // (or with CRLF endings) is left to the user.
+  if (text.includes("\r") || text.includes('"""') || text.includes("'''"))
+    return { ok: false, reason: "the TOML file has CRLF endings or a multi-line string" };
   const lines = text.split("\n");
   const found = findBlock(lines, own);
   if (typeof found === "string") return { ok: false, reason: found };

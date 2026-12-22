@@ -332,3 +332,13 @@ await test("an update drops only our generated comment, not a user line that men
   assert.ok(readFileSync(box.codex, "utf8").includes(mine));
   assert.equal(box.run("codex").status, "unchanged");
 });
+
+await test("a multi-line string elsewhere in the TOML file is refused, not parsed as tables", (t) => {
+  const box = sandbox(t);
+  mkdirSync(join(box.home, ".codex"));
+  const text =
+    'developer_instructions = """\n[Testing]\nRun unit tests.\n"""\nmcp_servers = { docs = { url = "https://example.org/mcp" } }\n';
+  writeFileSync(box.codex, text);
+  assert.equal(box.run("codex").status, "refused");
+  assert.equal(readFileSync(box.codex, "utf8"), text);
+});
