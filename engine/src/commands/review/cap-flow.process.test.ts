@@ -2,6 +2,7 @@
 // annotate_round, check_divergence, check_result, require_coordinates and the budget run unchanged;
 // the ledger history, the correction cycle, the identity router, git and the cap commands are
 // recording stubs. Then a check, by counted work, that the cap step stays linear.
+import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -508,7 +509,11 @@ void test("the cap step takes linear work in rounds", () => {
           ...hooks,
           history: () => ({ rounds: many, decision: {}, final: {}, snapshots: [] }),
         };
-        return () => validateNewRound(row, options, { base: A, head: C }, fast);
+        return () => {
+          // n fresh patches spend the budget, so the round is refused at the cap through recordedRef.
+          const step = validateNewRound(row, options, { base: A, head: C }, fast);
+          assert.ok(step.kind === "invalid" && step.message.startsWith("<capAction#"));
+        };
       },
       100_000,
     ],
