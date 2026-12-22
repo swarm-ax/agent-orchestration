@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { checkDivergence } from "./entry.ts";
+import { Defer } from "./report-text.ts";
 import { RATIO, assertLinear, counted, work } from "./work.process.test.ts";
 import type { Shape } from "./work.process.test.ts";
 
@@ -422,4 +424,13 @@ void test("a findLast is charged each callback it runs", () => {
     n,
   ];
   assert.throws(() => assertLinear([searched]), byCount);
+});
+
+void test("the counter's own proxies pass the JSON guard while it counts only (#1521 r3 DN8)", () => {
+  // asPython defers a proxy; within `work` it walks a counted one as the values it forwards to.
+  const row = { run_id: "r3", result: "findings", finding_classes: { security: 2 } };
+  const answer = work(() => assert.deepEqual(checkDivergence(row, counted([row]), {}), {}));
+  assert.equal(answer.stopped, false);
+  assert.throws(() => work(() => checkDivergence(row, new Proxy([row], {}), {})), Defer);
+  assert.throws(() => checkDivergence(row, counted([row]), {}), Defer);
 });

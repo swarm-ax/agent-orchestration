@@ -1,0 +1,124 @@
+// The asPython guard: a ported rule reads its JSON arguments only once they are known to be parsed
+// JSON, and defers to Python otherwise (#1521 r3).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  annotateRound,
+  checkDivergence,
+  checkFinalReview,
+  hasFullCoverage,
+  recordPatch,
+} from "./entry.ts";
+import type { PatchHooks, Row } from "./entry.ts";
+import { Defer } from "./report-text.ts";
+
+const [A, B] = ["a".repeat(40), "b".repeat(40)];
+const reviewed: Row = {
+  run_id: "w1",
+  repo: "x",
+  ref: "main",
+  base: A,
+  head: B,
+  dirty: false,
+  role: "reviewer",
+  provider: "p",
+  model: "m",
+  effort: "high",
+  result: "clean",
+};
+const decision: Row = { decision: "final-review", worker_run: "w1", base: A, head: B };
+const verdict = (row: Row, decided: Row = decision) =>
+  checkFinalReview(
+    row,
+    decided,
+    null,
+    () => "cap",
+    () => "retry",
+  );
+const land = { kind: "decided", cap_decision: "land" };
+const findings = (run: string, count: unknown): Row => ({
+  run_id: run,
+  result: "findings",
+  finding_classes: { security: count },
+});
+const hooks: PatchHooks = {
+  patchId: () => ({ patch: ["v1", "ff"] }),
+  observe: (row) => ({ source: "manual", supplied: row.base }),
+  compare: () => ({ kind: "patch-changed" }),
+  retry: () => "retry",
+};
+const clean = { dirty: false, base: A, head: B };
+const hygienic = (row: Row, earlier: unknown[], policy: unknown) =>
+  annotateRound(row, earlier, policy, true, () => true);
+
+void test("a list holds its indices and length only (#1521 r3 F2)", () => {
+  // `pyEquals` skips a hole, and the walk missed a symbol or hidden key.
+  assert.deepEqual(verdict({ ...reviewed, base: [A] }, { ...decision, base: [A] }), land);
+  const hole: unknown[] = [];
+  hole.length = 1;
+  for (const base of [
+    Object.assign(hole, { extra: 1 }),
+    Object.assign([A], { extra: 1 }),
+    Object.assign([A], { [Symbol("extra")]: 1 }),
+    Object.defineProperty([A], 0, { enumerable: false }),
+  ])
+    assert.throws(() => verdict({ ...reviewed, base }, { ...decision, base: [A] }), Defer);
+  for (const row of [
+    { ...reviewed, [Symbol("extra")]: 1 },
+    Object.defineProperty({ ...reviewed }, "extra", { value: 1 }),
+  ])
+    assert.throws(() => verdict(row), Defer);
+});
+
+void test("an options map is checked before any field of it is read (#1521 r3 F3)", () => {
+  // A getter or a proxy could answer `errors` [0] to the check and [] to the rule.
+  let reads = 0;
+  const shifting = () => (++reads === 1 ? [0] : []);
+  const rows = [[0, { base: A, head: B, dirty: false }]] as const;
+  assert.equal(hasFullCoverage(rows, A, B, { errors: [0] }), false);
+  assert.equal(hasFullCoverage(rows, A, B, {}), true);
+  for (const options of [
+    {
+      get errors() {
+        return shifting();
+      },
+    },
+    new Proxy({}, { get: shifting }),
+    {
+      get verifiedRangeDiffs() {
+        return reads++ > 0;
+      },
+    },
+  ])
+    assert.throws(() => hasFullCoverage(rows, A, B, options), Defer);
+  // The other rules' policy and options maps, and the maps inside them that the rules read.
+  const proxy = new Proxy({}, { get: () => reads++ });
+  for (const policy of [
+    proxy,
+    { "Review-options": proxy },
+    { "Review-options": { hygiene_paths: proxy } },
+  ])
+    assert.throws(() => hygienic(clean, [], policy), Defer);
+  assert.throws(() => checkDivergence(findings("r3", 2), [findings("r1", 1)], proxy), Defer);
+  assert.throws(() => recordPatch({ ...clean, ref: "main" }, [], true, proxy, hooks), Defer);
+  assert.equal(reads, 0);
+});
+
+void test("a symbol or function defers, and a value held twice is walked once (#1521 r3)", () => {
+  for (const resolves of [Symbol("r1"), () => "r1"])
+    assert.throws(() => annotateRound({ resolves }, [], {}, true, () => false), Defer);
+  // No JSON parse makes a cycle, but Python reads one as it is: an object equals itself.
+  const loop: unknown[] = [];
+  loop.push(loop);
+  assert.deepEqual(
+    annotateRound({ resolves: loop }, [], {}, true, () => false),
+    {
+      lineage_depth: 1,
+    },
+  );
+  assert.deepEqual(verdict({ ...reviewed, base: loop }, { ...decision, base: loop }), land);
+  // A map met first as an earlier row is walked again in full where a rule reads it as a value.
+  const options = { hygiene_paths: new Proxy(["docs/**"], {}) };
+  assert.throws(() => hygienic(clean, [options], { "Review-options": options }), Defer);
+});
