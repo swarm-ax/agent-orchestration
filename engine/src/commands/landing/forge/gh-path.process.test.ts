@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -46,8 +47,19 @@ const ROLLUP = `{"headRefOid":"${"a".repeat(40)}","statusCheckRollup":[]}`;
 const SCRIPT = "#!/bin/sh\necho '{}'\n";
 const asRoot = process.getuid?.() === 0;
 
+/**
+ * A fixture folder that is real, absolute, short and outside /dev (no TMPDIR is under /proc). The
+ * engine's runner may set TMPDIR under /dev/shm, where `plainFile` admits nothing, and a long
+ * TMPDIR pushes a shebang's newline past the 128 bytes the probe reads.
+ */
+function fixtures(prefix: string): string {
+  const base = realpathSync.native(tmpdir());
+  const fits = base.length <= 64 && !base.startsWith("/dev/");
+  return mkdtempSync(join(fits ? base : realpathSync.native("/tmp"), prefix));
+}
+
 void test("probeGh sorts each PATH candidate as execve treats it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gh-path-"));
+  const dir = fixtures("gh-path-");
   const place = (name: string, content: string | Uint8Array | null, mode = 0o755) => {
     const at = join(dir, name);
     mkdirSync(at);
@@ -269,7 +281,7 @@ void test("probeGh sorts each PATH candidate as execve treats it", () => {
 });
 
 void test("plainFile admits only a regular file outside /dev and /proc (r2 R2b, r3 R3a)", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gh-input-"));
+  const dir = fixtures("gh-input-");
   const shm = existsSync("/dev/shm") ? mkdtempSync("/dev/shm/gh-input-") : undefined;
   try {
     writeFileSync(join(dir, "body.json"), "{}");
