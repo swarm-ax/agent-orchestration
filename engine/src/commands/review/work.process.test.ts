@@ -109,7 +109,9 @@ const scanned: Cost = (self, [needle, from], result) => {
 const scannedBack: Cost = (self, [needle, from], result) => {
   const count = size(self);
   const text = typeof self === "string";
-  const asked = integer(from, count);
+  // A string search from NaN, or from no position, starts at the end.
+  const fromEnd = text && typeof from !== "object" && Number.isNaN(Number(from));
+  const asked = fromEnd ? count : integer(from, count);
   const first = text
     ? Math.min(Math.max(asked, 0), count)
     : Math.min(asked < 0 ? count + asked : asked, count - 1);
@@ -152,7 +154,14 @@ const one: Cost = () => 1;
 const made: Cost = (_self, _args, result) => size(result);
 const both: Cost = (self, _args, result) => Math.max(size(self), size(result));
 const keyed: Cost = (_self, [input], result) => Math.max(keysOf(input), size(result));
-const needled: Cost = (_self, [needle]) => (typeof needle === "string" ? needle.length : 1);
+/** A needle is compared only when it fits in `room` characters; else its length rejects it. */
+const fit = (needle: unknown, room: number): number =>
+  typeof needle === "string" && needle.length <= room ? Math.max(1, needle.length) : 1;
+const clamped = (at: number, count: number) => Math.min(Math.max(at, 0), count);
+const prefix: Cost = (self, [needle, position]) =>
+  fit(needle, size(self) - clamped(integer(position, 0), size(self)));
+const suffix: Cost = (self, [needle, position]) =>
+  fit(needle, clamped(integer(position, size(self)), size(self)));
 /** What a splice moves: the items it removes and adds, and the tail when their counts differ. */
 const spliced: Cost = (self, args, result) => {
   const [removed, added] = [size(result), Math.max(0, args.length - 2)];
@@ -247,7 +256,8 @@ function installText(): void {
   Reflect.set(text, "includes", textIncludes);
   wrap(text, "indexOf", scanned);
   wrap(text, "lastIndexOf", scannedBack);
-  for (const key of ["startsWith", "endsWith"]) wrap(text, key, needled);
+  wrap(text, "startsWith", prefix);
+  wrap(text, "endsWith", suffix);
   wrap(text, "split", parts, derived);
   wrap(text, "replace", replaced);
   for (const key of ["replaceAll", "toLowerCase"]) wrap(text, key, both);
@@ -271,7 +281,27 @@ function installArrays(): void {
   wrapCallback(array, "reduce", all, { index: 2 });
   for (const key of ["map", "filter"]) wrapCallback(array, key, all, { fresh: derived });
   wrapCallback(array, "flatMap", all, { built: true, fresh: derived });
-  wrap(Array, "from", made, derived);
+  installFrom();
+}
+
+/** `Array.from`, charging each map callback as it runs, so one that throws keeps what it ran. */
+function installFrom(): void {
+  const from = Reflect.get(Array, "from") as Fn;
+  Reflect.set(Array, "from", function (this: unknown, items: unknown, ...rest: unknown[]) {
+    stop();
+    const [map] = rest;
+    let calls = 0;
+    if (typeof map === "function")
+      rest[0] = function (this: unknown, ...args: unknown[]) {
+        charge(1);
+        calls++;
+        return (map as Fn).apply(this, args);
+      };
+    const result = from.call(this, items, ...rest);
+    if (!counting) return result;
+    charge(quietly(() => Math.max(0, size(result) - calls)));
+    return derived(result);
+  });
 }
 
 let installed = false;
