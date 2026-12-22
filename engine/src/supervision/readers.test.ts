@@ -8,7 +8,14 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { evaluate, parseTickSources, readPlans, readSnapshot, supervise } from "./entry.ts";
+import {
+  evaluate,
+  parseTickSources,
+  readBounded,
+  readPlans,
+  readSnapshot,
+  supervise,
+} from "./entry.ts";
 import type { ConversationRow, Evaluation, EvaluatorInput, PlanInput } from "./entry.ts";
 
 interface Recorded {
@@ -214,6 +221,65 @@ void test("a plan whose Items table the local reader cannot parse is a visible n
       [["pipe", ["b"]]],
     );
   });
+});
+
+void test("a header Python's tick aliases but the catalog does not is unparsed, and its rows are not read", () => {
+  withDir((dir) => {
+    const url = "https://github.com/o/r/pull/7";
+    const link = [
+      "# link",
+      "",
+      "## Current state",
+      "",
+      "- Owner thread: o",
+      "",
+      `<!-- orch:paused {"ref ${url}": "owner asked"} -->`,
+      "",
+      "| ID | Item | State | Needs owner | Link | Threads |",
+      "| --- | --- | --- | --- | --- | --- |",
+      `| a | a | in progress | no | ${url} | w-1 |`,
+      "",
+    ];
+    writeFileSync(join(dir, "link.md"), link.join("\n"));
+    const asked = planText("## Current state", ["| a | a | in progress | yes: pick | w-1 |"]);
+    writeFileSync(join(dir, "asked.md"), asked.replace("| Needs owner |", "| Needs owner? |"));
+    const legacy = asked.replace(
+      "| ID | Item | State | Needs owner |",
+      "| Item | What | State | Needs owner |",
+    );
+    writeFileSync(join(dir, "legacy.md"), legacy);
+    const { plans, notes, unparsed } = readPlans(dir, 200, dir);
+    assert.deepEqual(unparsed, ["asked", "link"]);
+    assert.deepEqual(notes, [
+      `could not read the Items table in ~/asked.md (no "Needs owner" column, so Python's tick finds no Items table here); ${DEFER}`,
+      `could not read the Items table in ~/link.md (column "Link" is read differently by Python's tick; rename it to "PR / issue"); ${DEFER}`,
+    ]);
+    assert.deepEqual(
+      plans.map((entry) => [entry.slug, entry.items.length]),
+      [
+        ["legacy", 1],
+        ["link", 0],
+      ],
+    );
+  });
+});
+
+void test("plan reads stop one byte past the cap even when the file grows after fstat", () => {
+  let calls = 0;
+  const growing = (_fd: number, buffer: Buffer): number => {
+    calls += 1;
+    buffer.fill(97);
+    return buffer.length;
+  };
+  assert.equal(readBounded(0, 10, growing), undefined);
+  assert.equal(calls, 1);
+  const chunks = [Buffer.from("abc"), Buffer.from("de")];
+  const finite = (_fd: number, buffer: Buffer): number => {
+    const next = chunks.shift() ?? Buffer.alloc(0);
+    buffer.set(next);
+    return next.length;
+  };
+  assert.equal(readBounded(0, 10, finite)?.toString(), "abcde");
 });
 
 void test("an unparsed plan makes the tick defer to the LLM even when sources is local only", () => {
