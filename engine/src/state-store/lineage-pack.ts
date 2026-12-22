@@ -11,6 +11,8 @@ const STANDARD_GENERATED_RE = pythonRegex(
 const MONOREPO_ROOTS = new Set(["packages", "apps"]);
 
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+// Git's verify_path refuses a ".git" segment in any ASCII letter case.
+const GIT_SEGMENT_RE = pythonRegex(String.raw`^\.[Gg][Ii][Tt]\Z`);
 
 export function assertNonNegativeIntOrDefault(
   value: number | undefined,
@@ -103,11 +105,14 @@ export function computeDepsFingerprint(
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
-// A path Git can check out: no NUL, and no empty, "." or ".." segment, so neither absolute nor
-// traversing. Colons, backslashes, quotes and controls are valid names on Linux and macOS.
+// The lexical part of Git's checkout rule: no NUL, and no empty, ".", ".." or ".git" segment (in
+// any ASCII letter case), so neither absolute nor traversing. Only that: names Git also refuses by
+// default through core.protectNTFS (".git ", ".git.", "git~1") or, on macOS, core.protectHFS
+// (".g\u200cit") still get a group, which only affects split suggestions. Colons, backslashes,
+// quotes and controls are valid names on Linux and macOS.
 function isCheckoutPath(filePath: string): boolean {
-  const segments = filePath.split("/");
-  return !filePath.includes("\0") && !segments.some((part) => ["", ".", ".."].includes(part));
+  const refused = (part: string) => ["", ".", ".."].includes(part) || GIT_SEGMENT_RE.test(part);
+  return !filePath.includes("\0") && !filePath.split("/").some(refused);
 }
 
 function groupPrefix(filePath: string): string {
@@ -121,7 +126,7 @@ function groupPrefix(filePath: string): string {
 }
 
 /** Groups paths Git can check out by top-level directory or monorepo package prefix; skips a
- * path with a NUL or an empty, `.` or `..` segment. */
+ * path with a NUL or an empty, `.`, `..` or `.git` (any case) segment. */
 export function suggestSplitGroups(files: readonly string[]): SplitGroup[] {
   const buckets = new Map<string, string[]>();
   for (const file of files) {

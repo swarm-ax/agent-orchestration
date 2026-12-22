@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 
 import { pythonRegex } from "./parity/regex.ts";
 import type { ReviewFile, ReviewLine } from "./review-pack/entry.ts";
-import { hermeticRange } from "./review-pack/hermetic-git.ts";
+import { hermeticRange, type HermeticRange } from "./review-pack/hermetic-git.ts";
 
 type File = { path: string; previousPath?: string; similarity?: number; hunks: Hunk[] };
 type Hunk = { header: string; lines: ReviewLine[] };
@@ -93,10 +93,18 @@ function updateMetadata(file: File, line: string): void {
   }
 }
 
+/** X from "a/X b/X": the one split whose halves match (their length fixes it), even when X has
+ * " b/". A binary, mode-only or empty file has no ---/+++ line to name it again. A rename has
+ * no such split; its "rename to" line names the path. */
+function samePath(names: string): string | undefined {
+  const name = names.slice(2, 2 + Math.floor((names.length - 5) / 2));
+  return names === `a/${name} b/${name}` ? name : undefined;
+}
+
 function gitFileHeader(line: string): File {
   const [, , target] = gitHeader.exec(line) ?? [];
   if (target === undefined) throw new Error("Invalid Git diff file header");
-  return { path: path(target, "b/"), hunks: [] };
+  return { path: samePath(line.slice("diff --git ".length)) ?? path(target, "b/"), hunks: [] };
 }
 
 function pairedPath(oldHeader: string, newHeader: string): string {
@@ -145,9 +153,10 @@ export function parseUnifiedDiff(patch: string): ReviewFile[] {
   return files;
 }
 
-export function gitDiff(base: string, head: string): string {
+/** One pinned range for --base/--head: the patch and the lineage read the same two commits. */
+export function gitRange(base: string, head: string): HermeticRange {
   const sha = pythonRegex("^[0-9a-f]{7,64}$", "i");
   if (!sha.test(base) || !sha.test(head))
     throw new Error("--base and --head require hexadecimal commit SHAs");
-  return hermeticRange(base, head).patch();
+  return hermeticRange(base, head);
 }

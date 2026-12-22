@@ -1,7 +1,9 @@
 // The one way review-pack runs git for a decision (#1500): the residue check, the sieve patch,
-// numstat and the calls they need all go through `command`. Repository config, attribute files,
+// numstat, the tree listings for certified blobs and the calls they need all go through `command`. Repository config, attribute files,
 // replace objects, grafts and the caller's environment cannot change what they read; the knob
 // matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
+// Base and head resolve to commit ids once, before merge-base, so a ref that moves mid-run
+// changes nothing that any later call reads.
 import { Buffer } from "node:buffer";
 import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
@@ -14,7 +16,20 @@ export type GitContext = {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
 };
-type HermeticRange = { readonly patch: () => string; readonly numstat: () => Uint8Array };
+/** The pinned head, the merge base's root tree, and `ls-tree -r -t -z` of the head and the base. */
+type RangeTrees = {
+  readonly head: string;
+  readonly baseRoot: string;
+  readonly headTree: Uint8Array;
+  readonly baseTree: Uint8Array;
+};
+export type HermeticRange = {
+  readonly patch: () => string;
+  readonly numstat: () => Uint8Array;
+  readonly trees: () => RangeTrees;
+  /** The given object ids that are blobs in the local object store; nothing is fetched. */
+  readonly blobsPresent: (oids: readonly string[]) => Set<string>;
+};
 
 /** Caller variables kept: which repository and which git; the rest of the environment is dropped. */
 const KEEP = ["PATH", "GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES"] as const;
@@ -56,6 +71,12 @@ const EMPTY_TREE = {
   sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 };
 const version = pythonRegex(String.raw`(\d+)\.(\d+)\S*`);
+/** Bytes one tree listing may hold (about 600k entries). core's spawn adapter buffers all of git's
+ * output, so this bounds the parse and its maps, not the capture. */
+const LISTING_CAP_BYTES = 64 * 1024 * 1024;
+// cat-file answers "NAME missing" (split on spaces) and stops a name at NUL.
+const unreadable = pythonRegex(String.raw`[\s\x00]`);
+const objectId = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
 /** The argv and environment of every decision-feeding git call. */
 function command(args: readonly string[], context: GitContext) {
@@ -83,11 +104,27 @@ function git(
   return result;
 }
 
-/** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. */
+/** The full commit id of each revision, read in one call (names on stdin: no option syntax). */
+function commits(context: GitContext, revisions: readonly string[]): string[] {
+  if (revisions.some((revision) => unreadable.test(revision)))
+    throw new Error("a revision name cannot contain whitespace or NUL");
+  const query = Buffer.from(revisions.map((revision) => `${revision}^{commit}\n`).join(""));
+  const lines = git(context, ["cat-file", "--batch-check"], query).stdout.split("\n");
+  return revisions.map((revision, at) => {
+    const [oid = "", type] = (lines[at] ?? "").split(" ");
+    if (type !== "commit" || !objectId.test(oid))
+      throw new Error(`${revision} names no commit in this repository`);
+    return oid;
+  });
+}
+
+/** The decision-feeding git calls for BASE...HEAD; throws (exit 2) on any residue. `listingCap`
+ * is the most bytes `trees()` accepts per listing; it throws on a larger one. */
 export function hermeticRange(
   base: string,
   head: string,
   context: GitContext = { cwd: process.cwd(), env: process.env },
+  listingCap = LISTING_CAP_BYTES,
 ): HermeticRange {
   const [found = "", major = "0", minor = "0"] =
     version.exec(git(context, ["version"]).stdout) ?? [];
@@ -96,12 +133,14 @@ export function hermeticRange(
     throw new Error(
       `review-pack --base/--head needs git >= 2.41 (found ${found}); upgrade git or pass --diff FILE`,
     );
-  const merge = git(context, ["merge-base", base, head], undefined, "no merge base").stdout.trim();
+  // check-attr reads paths from its working directory; outside the work tree they start at the top.
+  // Before any stdin call: config git rejects fails here with git's message, not a write's EPIPE.
+  const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
+  const [from = "", to = ""] = commits(context, [base, head]);
+  const merge = git(context, ["merge-base", from, to], undefined, "no merge base").stdout.trim();
   const attrs = `--attr-source=${EMPTY_TREE[merge.length === 64 ? "sha256" : "sha1"]}`;
   const names = [attrs, ...DIFF, "-z", "--name-only", "--no-renames", "--ignore-submodules=none"];
-  const changed = git(context, [...names, merge, head]).stdoutBytes;
-  // check-attr reads paths from its working directory; outside the work tree they start at the top.
-  const cdup = git(context, ["rev-parse", "--show-cdup"]).stdout.trim();
+  const changed = git(context, [...names, merge, to]).stdoutBytes;
   const top = cdup === "" || isAbsolute(cdup) ? [] : ["-C", cdup];
   const check = [...top, attrs, "check-attr", "-z", "--stdin", "--all"];
   const fields = git(context, check, changed).stdout.split("\0");
@@ -110,12 +149,30 @@ export function hermeticRange(
     if (fields[at + 1] === "diff")
       throw new Error(`$GIT_DIR/info/attributes sets diff for ${fields[at]}`);
   const diff = (extra: readonly string[]) =>
-    git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, head]).stdoutBytes;
+    git(context, [attrs, ...DIFF, ...LINES, ...extra, merge, to]).stdoutBytes;
   return {
     patch: () => {
       const bytes = diff([...PATCH, ...PREFIXES]);
       return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("utf8");
     },
     numstat: () => diff(["-z", "--numstat", "--no-renames"]),
+    trees: () => {
+      const baseRoot = git(context, ["rev-parse", `${merge}^{tree}`]).stdout.trim();
+      // Whole trees from the top whatever the working directory; tree-ishes, no pathspecs.
+      const list = (tree: string) => {
+        const bytes = git(context, ["ls-tree", "-r", "-t", "-z", "--full-tree", tree]).stdoutBytes;
+        if (bytes.length <= listingCap) return bytes;
+        const size = `${bytes.length} bytes, more than the ${listingCap}-byte cap`;
+        throw new Error(`git ls-tree of ${tree} lists ${size}`);
+      };
+      return { head: to, baseRoot, headTree: list(to), baseTree: list(merge) };
+    },
+    blobsPresent: (oids) => {
+      if (oids.length === 0) return new Set();
+      const query = Buffer.from(oids.map((oid) => `${oid}\n`).join(""));
+      const lines = git(context, ["cat-file", "--batch-check"], query).stdout.split("\n");
+      const columns = lines.map((line) => line.split(" "));
+      return new Set(columns.filter((column) => column[1] === "blob").map(([oid = ""]) => oid));
+    },
   };
 }

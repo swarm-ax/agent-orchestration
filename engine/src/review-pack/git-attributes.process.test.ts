@@ -220,11 +220,12 @@ void test("every git process of review-pack with lineage is hermetic, starts and
   assert.equal(existsSync(ran), false, readFileSync(calls, "utf8"));
   assert.equal(existsSync(trace), false);
   assert.ok(!readFileSync(events, "utf8").includes('"event":"child_start"'));
-  // Six calls each for the sieve patch and the lineage numstat, all with the hermetic prefix.
+  // One pinned range for the sieve patch and the lineage numstat: version, rev-parse, cat-file,
+  // merge-base, diff-tree --name-only, check-attr, the patch and numstat, all hermetic.
   const lines = readFileSync(calls, "utf8").trimEnd().split("\n");
   assert.deepEqual(
     lines,
-    Array.from({ length: 12 }, () => "/dev/null||--no-pager --no-replace-objects"),
+    Array.from({ length: 8 }, () => "/dev/null||--no-pager --no-replace-objects"),
   );
 });
 

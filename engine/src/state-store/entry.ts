@@ -30,7 +30,12 @@ export {
   suggestSplitGroups,
 } from "./lineage-pack.ts";
 export type { SplitGroup } from "./lineage-pack.ts";
-export { collapseCertifiedBlobs, findCertifiedBlob, recordCertifiedBlob } from "./lineage-carry.ts";
+export {
+  collapseCertifiedBlobs,
+  findCertifiedBlob,
+  isSafeRelativePath,
+  recordCertifiedBlob,
+} from "./lineage-carry.ts";
 export type {
   CarriedBlob,
   CollapseCertifiedBlobsInput,

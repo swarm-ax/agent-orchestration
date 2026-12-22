@@ -25,6 +25,7 @@ const inferred = (lineageId: string, parentPrRef: string): Inferred => ({
   guard: { allow: true },
   convergence: null,
   split: null,
+  carry: null,
 });
 
 void test("formatLineage prints each value on its own report line with controls escaped", () => {
@@ -101,4 +102,27 @@ void test("formatLineage lists each suggested split group on its own escaped, bo
   assert.equal(lines[5], `Split groups leave out 1 file: ${escaped}`);
   assert.equal(lines[6], "Split groups leave out 4 files: in 2 more groups after the first 20");
   for (const line of lines) assert.ok(!control.test(line) && line.length <= 2001);
+});
+
+void test("formatLineage reports the certified carry, what it leaves out and why it is unavailable", () => {
+  const base = inferred("owner/repo#1", "1");
+  const carried = { path: "src/a.ts", donorPrRef: "1", verifiedHeadSha: "b".repeat(40) };
+  const leftOut = [{ files: 1, reason: forged }];
+  const checked: Inferred = {
+    ...base,
+    carry: { status: "checked", certified: [carried, carried], leftOut },
+  };
+  assert.deepEqual(formatLineage(checked).slice(1), [
+    "Lineage carry: 2 certified files from earlier reviews; the pack collapses all but high-risk ones",
+    `Lineage carry leaves out 1 file: ${escaped}`,
+  ]);
+  const none: Inferred = { ...base, carry: { status: "checked", certified: [], leftOut: [] } };
+  assert.equal(formatLineage(none).length, 1);
+  const down: Inferred = {
+    ...base,
+    carry: { status: "unavailable", reason: forged, action: "rerun" },
+  };
+  assert.deepEqual(formatLineage(down).slice(1), [
+    `Lineage carry unavailable: ${escaped}; action: rerun`,
+  ]);
 });

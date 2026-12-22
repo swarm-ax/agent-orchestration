@@ -168,7 +168,8 @@ void test("paths Git cannot check out are counted with a reason, never dropped s
   git(["add", "ok/x.ts"]);
   const okTree = git(["write-tree", "--prefix=ok/"]);
   git(["reset", "-q", "--hard", base]);
-  // A crafted commit: a blob named "." at the top and a/./b.ts. Git lists both in numstat.
+  // A crafted commit: blobs named "." and ".git" at the top, a/./b.ts and a/.Git/b.ts (F2 of
+  // #1539: Git's read-tree refuses a ".git" segment in any case). Git lists all four in numstat.
   const blob = git(["hash-object", "-w", "--stdin"], Buffer.from("export const v = 1;\n"));
   const raw = (entries: [string, string, string][]) =>
     git(
@@ -180,19 +181,24 @@ void test("paths Git cannot check out are counted with a reason, never dropped s
       ),
     );
   const dot = raw([["100644", "b.ts", blob]]);
-  const a = raw([["40000", ".", dot]]);
+  const a = raw([
+    ["40000", ".", dot],
+    ["40000", ".Git", dot],
+  ]);
   const top = raw([
     ["100644", ".", blob],
+    ["100644", ".git", blob],
     ["40000", "a", a],
     ["40000", "ok", okTree],
   ]);
   const head = git(["commit-tree", top, "-p", base, "-m", "crafted"]);
-  lineage(stateDb, [".", "a/./b.ts", "ok/x.ts"], base, head);
+  lineage(stateDb, [".", ".git", "a/./b.ts", "a/.Git/b.ts", "ok/x.ts"], base, head);
   const { split, text } = pack(cwd, stateDb, base, head);
-  const reason = 'not paths Git can check out (absolute, or with an empty, "." or ".." segment)';
+  const reason =
+    'not paths Git can check out (absolute, or with an empty, ".", ".." or ".git" segment, ".git" in any letter case)';
   assert.deepEqual(split, {
     groups: [{ prefix: "ok", files: ["ok/x.ts"] }],
-    leftOut: [{ files: 2, reason }],
+    leftOut: [{ files: 4, reason }],
   });
-  assert.ok(text.includes(`Split groups leave out 2 files: ${reason}`), text.join("\n"));
+  assert.ok(text.includes(`Split groups leave out 4 files: ${reason}`), text.join("\n"));
 });

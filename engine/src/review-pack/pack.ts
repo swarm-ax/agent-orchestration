@@ -12,6 +12,8 @@ export interface PackInput extends ReviewDiff {
   rangeDiffLabels?: Readonly<Record<string, string>>;
   /** UTF-8 budget, with a floor for full high-risk names and the omission notice. */
   maxBytes?: number;
+  /** Files whose blob a lineage donor certified; the pack collapses those that are not high-risk. */
+  certified?: readonly { path: string; donorPrRef: string; verifiedHeadSha: string }[];
 }
 
 export interface PackedFile extends ReviewFile {
@@ -20,7 +22,9 @@ export interface PackedFile extends ReviewFile {
 
 export interface CollapsedFile extends Omit<ReviewFile, "hunks"> {
   highRisk: false;
-  reason: "unchanged-rename" | "lockfile";
+  reason: "unchanged-rename" | "lockfile" | "certified";
+  /** The donor PR and the head it certified this blob at, when `reason` is "certified". */
+  certifiedBy?: { prRef: string; headSha: string };
 }
 
 export interface PackSections {
@@ -143,17 +147,23 @@ function collapse(
   return { ...file, highRisk: false, reason };
 }
 
-function partition(files: readonly ReviewFile[], globs: readonly string[]): PackSections {
+function partition({ files, highRiskGlobs: globs = [], certified = [] }: PackInput): PackSections {
   const sections: PackSections = { production: [], tests: [], docs: [], collapsed: [] };
+  const donors = new Map(certified.map((blob) => [blob.path, blob]));
   for (const file of files) {
     const highRisk =
       isHighRisk(file.path, globs) ||
       (file.previousPath !== undefined && isHighRisk(file.previousPath, globs));
     const packed = { ...file, highRisk };
+    // A certified high-risk file stays expanded: certification never hides one.
+    const donor = highRisk ? undefined : donors.get(file.path);
     if (!highRisk && file.previousPath !== undefined && file.similarity === 100) {
       sections.collapsed.push(collapse(file, "unchanged-rename"));
     } else if (!highRisk && lockfiles.has(posix.basename(file.path))) {
       sections.collapsed.push(collapse(file, "lockfile"));
+    } else if (donor !== undefined) {
+      const certifiedBy = { prRef: donor.donorPrRef, headSha: donor.verifiedHeadSha };
+      sections.collapsed.push({ ...collapse(file, "certified"), certifiedBy });
     } else {
       sections[reviewPathKind(file.path)].push(packed);
     }
@@ -220,6 +230,11 @@ function parseCoverage(
 
 function oneLine(text: string): string {
   return text.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+}
+
+function collapsedWhy({ reason, certifiedBy }: CollapsedFile): string {
+  if (certifiedBy === undefined) return reason;
+  return `certified in PR ${oneLine(certifiedBy.prRef)} at ${oneLine(certifiedBy.headSha)}`;
 }
 
 function fileName(file: ReviewFile): string {
@@ -306,14 +321,14 @@ function renderMarkdown(
     ...sectionRows("Docs", sections.docs.filter((file) => !file.highRisk).flatMap(diffRows)),
     ...sectionRows(
       "Collapsed",
-      sections.collapsed.map((file) => `    ${fileName(file)} (${file.reason})\n`),
+      sections.collapsed.map((file) => `    ${fileName(file)} (${collapsedWhy(file)})\n`),
     ),
   ];
   return renderWithinBudget(required, rows, budget);
 }
 
 export function buildReviewPack(input: PackInput): ReviewPack {
-  const sections = partition(input.files, input.highRiskGlobs ?? []);
+  const sections = partition(input);
   const expanded = [...sections.production, ...sections.tests, ...sections.docs];
   const highRisk = expanded.filter((file) => file.highRisk);
   const pack = {

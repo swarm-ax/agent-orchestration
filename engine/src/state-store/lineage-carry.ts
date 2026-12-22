@@ -82,7 +82,8 @@ export function findCertifiedBlob(
   return row === undefined ? undefined : { ...row, verifiedHeadSha: headOf(row.verifiedHeadSha) };
 }
 
-function isSafeRelativePath(path: unknown): path is string {
+/** orch_review_lineage._is_safe_relative_path: the paths a certification can be stored for. */
+export function isSafeRelativePath(path: unknown): path is string {
   if (
     typeof path !== "string" ||
     DRIVE_PREFIX_RE.test(path) ||

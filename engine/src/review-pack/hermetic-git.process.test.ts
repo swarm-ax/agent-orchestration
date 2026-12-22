@@ -23,7 +23,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { hermeticRange, type GitContext } from "./hermetic-git.ts";
 
 type Env = Record<string, string | undefined>;
-type Outcome = { patch: string; numstat: string } | { error: string };
+type Outcome = { patch: string; numstat: string; tree: unknown } | { error: string };
 type Cell = {
   name: string;
   /** Prepares a copy of the repository and returns the working directory to run from. */
@@ -90,6 +90,7 @@ git("add", "-A");
 git("update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},lib/sub`);
 git("commit", "-q", "-m", "head");
 const head = git("rev-parse", "HEAD");
+const probes = [git("rev-parse", `${head}:src/app.ts`), "0".repeat(40)];
 git("checkout", "-q", "--detach", base);
 write(repo, "README.txt", "decoy\n");
 git("add", "README.txt");
@@ -122,7 +123,8 @@ git("config", "include.path", knobs);
 function outcome(context: GitContext): Outcome {
   try {
     const range = hermeticRange(base, head, context);
-    return { patch: range.patch(), numstat: Buffer.from(range.numstat()).toString("latin1") };
+    const tree = { ...range.trees(), present: [...range.blobsPresent(probes)] };
+    return { patch: range.patch(), numstat: Buffer.from(range.numstat()).toString("latin1"), tree };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }

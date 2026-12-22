@@ -1,5 +1,6 @@
 // review-pack CLI flags for the sieve and the read-only lineage section, plus the command flow.
 import { pythonRegex } from "../parity/regex.ts";
+import type { HermeticRange } from "./hermetic-git.ts";
 import {
   formatLineage,
   printable,
@@ -29,8 +30,8 @@ type ReviewPackFlags = { sieve: SieveFlags; lineage?: LineageRequest };
 type RunOptions = {
   readonly json: boolean;
   readonly sieveOnly: boolean;
-  /** True when base and head name a Git range rather than a --diff file. */
-  readonly gitRange: boolean;
+  /** The range base and head name, pinned when the patch was read; undefined for a --diff file. */
+  readonly gitRange: HermeticRange | undefined;
   /** Read only when the pack is built, so --sieve-only never opens the range-diff file. */
   readonly rangeDiff?: () => readonly string[];
 };
@@ -179,18 +180,28 @@ function render(
   ].join("\n");
 }
 
-/** Runs the sieve, the optional pack and the read-only lineage section; exits 1 only on blockers. */
+/** Runs the sieve, the read-only lineage section, then the optional pack with the files the
+ * lineage carries collapsed; exits 1 only on blockers. */
 export function runReviewPack(
-  input: Omit<PackInput, "rangeDiffLines">,
+  input: Omit<PackInput, "rangeDiffLines" | "certified">,
   flags: ReviewPackFlags,
   options: RunOptions,
 ): { output: string; status: 0 | 1 } {
   const { base, head, files } = input;
   const sieve = runReviewSieve({ base, head, files, ...flags.sieve });
+  const git = options.gitRange;
+  const range = git === undefined ? undefined : { base, head, git };
+  const paths = options.sieveOnly ? undefined : files.map((file) => file.path);
+  const lineage = readLineage(flags.lineage, range, paths);
+  const carry = lineage?.status === "inferred" ? lineage.carry : null;
+  const certified = carry?.status === "checked" ? { certified: carry.certified } : {};
   const lines = options.sieveOnly ? undefined : options.rangeDiff?.();
   const pack = options.sieveOnly
     ? undefined
-    : buildReviewPack({ ...input, ...(lines === undefined ? {} : { rangeDiffLines: lines }) });
-  const lineage = readLineage(flags.lineage, options.gitRange ? { base, head } : undefined);
+    : buildReviewPack({
+        ...input,
+        ...certified,
+        ...(lines === undefined ? {} : { rangeDiffLines: lines }),
+      });
   return { output: render(sieve, pack, lineage, options.json), status: sieve.pass ? 0 : 1 };
 }
