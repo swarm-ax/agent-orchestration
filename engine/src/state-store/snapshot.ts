@@ -65,25 +65,28 @@ const words = ([first = 0, second = 0]: readonly number[]) => {
 };
 
 /**
- * The WAL's committed frames as SQLite's WAL recovery reads them: a frame counts while its salts
- * match the header and its checksum continues the chain, and a commit frame (a non-zero page
- * count) commits the frames up to it. Each page keeps its last committed frame.
+ * The WAL's committed frames as SQLite's WAL recovery (walIndexRecover) reads them: a frame counts
+ * while its salts match the header, its page number is not 0 and its checksum continues the chain,
+ * and a commit frame (a non-zero page count) commits the frames up to it. Each page keeps its last
+ * committed frame.
  */
 function committedFrames(wal: Buffer) {
   const committed = new Map<number, number>();
-  const magic = wal.length >= 32 ? wal.readUInt32BE(0) : 0;
+  const magic = wal.length > 32 ? wal.readUInt32BE(0) : 0;
   const big = magic === 0x377f0683;
   if (!big && magic !== 0x377f0682) return { committed, size: 0, pages: 0 };
   const size = wal.readUInt32BE(8);
   let sum = checksum(wal, 0, 24, [0, 0], big);
   const valid = size >= 512 && size <= 65536 && Number.isInteger(Math.log2(size));
   if (!valid || !wal.subarray(24, 32).equals(words(sum))) return { committed, size, pages: 0 };
+  if (wal.readUInt32BE(4) !== 3007000) throw new Error("the WAL has an unknown format version");
   const pending = new Map<number, number>();
   let pages = 0;
   for (let at = 32; at + 24 + size <= wal.length; at += 24 + size) {
     sum = checksum(wal, at + 24, size, checksum(wal, at, 8, sum, big), big);
     const salted = wal.subarray(at + 8, at + 16).equals(wal.subarray(16, 24));
-    if (!salted || !wal.subarray(at + 16, at + 24).equals(words(sum))) break;
+    const chained = wal.subarray(at + 16, at + 24).equals(words(sum));
+    if (!salted || wal.readUInt32BE(at) === 0 || !chained) break;
     pending.set(wal.readUInt32BE(at), at);
     if (wal.readUInt32BE(at + 4) === 0) continue;
     pages = wal.readUInt32BE(at + 4);
@@ -93,18 +96,23 @@ function committedFrames(wal: Buffer) {
   return { committed, size, pages };
 }
 
-/** The main file with every page that the WAL commits replaced by its last committed frame. */
+/**
+ * The main file with every page that the WAL commits replaced by its last committed frame. The
+ * image ends at the last page either one holds: SQLite reads any page after it as zeros.
+ */
 function replay(main: Buffer, wal: Buffer): Buffer {
   const { committed, size, pages } = committedFrames(wal);
   if (committed.size === 0) return main;
   const pageSize = main.readUInt16BE(16) === 1 ? 65536 : main.readUInt16BE(16);
-  if (pageSize !== size || pages * size > maxBytes)
+  let last = Math.ceil(main.length / size);
+  for (const page of committed.keys()) if (page <= pages) last = Math.max(last, page);
+  const length = Math.min(pages, last) * size;
+  if (pageSize !== size || length > maxBytes)
     throw new Error("the WAL does not match the state store or exceeds 128 MiB");
-  const image = Buffer.alloc(pages * size);
-  main.copy(image, 0, 0, Math.min(main.length, image.length));
+  const image = Buffer.alloc(length);
+  main.copy(image, 0, 0, Math.min(main.length, length));
   for (const [page, frame] of committed)
-    if (page >= 1 && page <= pages)
-      wal.copy(image, (page - 1) * size, frame + 24, frame + 24 + size);
+    if (page <= pages) wal.copy(image, (page - 1) * size, frame + 24, frame + 24 + size);
   return image;
 }
 
@@ -130,6 +138,8 @@ export function openStateSnapshot(path: string): StateReader {
     // WAL mode sets header bytes 18-19 to 2; the in-memory image reads as a rollback-journal file.
     if (image[18] !== 2 || image[19] !== 2) throw new Error("State reader requires WAL mode");
     const database = replay(image, log);
+    // SQLite refuses a page 1 (perhaps from the WAL) whose read format is above 2.
+    if (Number(database[19]) > 2) throw new Error("the state store has an unknown file format");
     database[18] = 1;
     database[19] = 1;
     return openStateImage(database);
