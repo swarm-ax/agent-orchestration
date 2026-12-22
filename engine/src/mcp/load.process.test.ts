@@ -256,6 +256,7 @@ async function control(dir: string, open: Stream[], when: string): Promise<void>
     0,
     `${when}: ${count} of ${listeners} streams did not receive the control event within ${controlDeadlineMs} ms`,
   );
+  assertOpen(open, `${when}, after the control event`);
 }
 
 async function openStreams(data: Runtime, agent: Agent, open: Stream[]): Promise<void> {
