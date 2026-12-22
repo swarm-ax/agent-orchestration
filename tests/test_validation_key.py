@@ -15,10 +15,12 @@ NOW = datetime(2026, 12, 20, 14, 0, tzinfo=timezone.utc)
 BASE = "a" * 40
 HEAD = "b" * 40
 PR = "c" * 40
+ANCESTOR = "e" * 40
 KEY = "d" * 64
 MARKER = f"validation-key-{KEY}"
 REPO = 123
 RUN = 456
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class Key(unittest.TestCase):
@@ -82,6 +84,87 @@ class Key(unittest.TestCase):
                         keys.compute("validate", head, env | {"GITHUB_SHA": git("rev-parse", "HEAD")})
                     git("reset", "--hard", head)
 
+    def test_scoped_keys_match_across_pr_queue_and_push_with_unrelated_drift(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", directory, *args]).decode().strip()
+
+            def commit(parent, path, value):
+                git("checkout", "--quiet", "--detach", parent)
+                write(path, value)
+                git("add", ".")
+                git("commit", "-qm", path)
+                return git("rev-parse", "HEAD")
+
+            def write(path, value):
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(value)
+
+            git("init", "-q")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            for workflow in keys.WORKFLOWS:
+                path = keys.workflow_path(workflow)
+                write(path, (ROOT / path).read_text())
+            write(keys.PRODUCER, "producer")
+            write(".nvmrc", "26.15.0")
+            write("engine/package.json", '{"devEngines":{"packageManager":{"version":"11.0.0"}}}')
+            write(keys.OX_CONFIG, "{}")
+            write("skills/agent-orchestration/catalog.yaml", "base")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            pr = commit(base, "engine/src/changed.ts", "candidate")
+            drift = commit(base, "docs/unrelated.md", "drift")
+            push_base = commit(drift, "changes/batch.md", "previous entry")
+            queue = commit(push_base, "engine/src/changed.ts", "candidate")
+            changed = commit(queue, "tests/test_projection_new.py", "new discovered suite input")
+            policy = commit(queue, "docs/.eslintignore", "*.js")
+            gate_base = commit(drift, "skills/agent-orchestration/catalog.yaml", "different base")
+            gate_candidate = commit(gate_base, "engine/src/changed.ts", "candidate")
+            git("checkout", "--quiet", "--detach", gate_candidate)
+            write("skills/agent-orchestration/catalog.yaml", "base")
+            git("commit", "-qam", "restore candidate catalog")
+            gate_candidate = git("rev-parse", "HEAD")
+
+            def compute(workflow, head, start, event):
+                git("checkout", "--quiet", "--detach", head)
+                env = {"GITHUB_SHA": head, "GITHUB_EVENT_NAME": event, "RUNNER_OS": "Linux",
+                       "RUNNER_ARCH": "X64", "ImageOS": "ubuntu", "ImageVersion": "image"}
+                return keys.compute(workflow, start, env)
+
+            with patch.object(keys, "validation_git", git), patch.object(
+                keys, "validation_command", return_value=b"v22",
+            ), patch.object(keys, "Path", side_effect=lambda path: root / path):
+                for workflow in keys.WORKFLOWS:
+                    with self.subTest(workflow=workflow):
+                        key = compute(workflow, pr, base, "pull_request")
+                        self.assertEqual(key, compute(workflow, queue, drift, "merge_group"))
+                        if workflow != "validate":
+                            self.assertEqual(key, compute(workflow, queue, push_base, "push"))
+                            self.assertNotEqual(key, compute(workflow, changed, drift, "merge_group"))
+                        else:
+                            self.assertNotEqual(key, compute(workflow, gate_candidate, gate_base, "merge_group"))
+                with self.assertRaisesRegex(ValueError, "Oxlint policy inputs changed"):
+                    compute("typescript", policy, drift, "merge_group")
+
+    def test_suite_path_parser_rejects_unrecognized_commands(self):
+        source = keys.SUITE_DIFF + "  'engine/' \\\n  \"$EXTRA_PATHS\"\nthen"
+        with self.assertRaisesRegex(ValueError, "literal suite pathspec"):
+            keys.suite_paths(source.encode())
+
+    def test_input_digest_binds_modes_and_rejects_links_at_suite_paths(self):
+        blob = "a" * 40
+        paths = ("tests/fixtures/", "skills/agent-orchestration/catalog.yaml")
+        path = "tests/fixtures/sample"
+        self.assertNotEqual(keys.input_digest({path: f"100644 blob {blob}"}, paths),
+                            keys.input_digest({path: f"100755 blob {blob}"}, paths))
+        for link in (path, "tests/fixtures", "skills"):
+            with self.subTest(link=link), self.assertRaisesRegex(ValueError, "not a regular Git blob"):
+                keys.input_digest({link: f"120000 blob {blob}"}, paths)
+
 
 class Probe(unittest.TestCase):
     def fixture(self, workflow="typescript", target="merge_group"):
@@ -98,7 +181,8 @@ class Probe(unittest.TestCase):
             "workflow_run": {"id": RUN, "repository_id": REPO, "head_repository_id": REPO, "head_sha": source_head},
         }
         self.comparison = {
-            "status": "ahead", "behind_by": 0, "merge_base_commit": {"sha": BASE}, "files": [{"filename": "change"}],
+            "status": "ahead", "behind_by": 0, "base_commit": {"sha": BASE},
+            "merge_base_commit": {"sha": BASE}, "files": [{"filename": "change"}],
         }
         job, steps = keys.WORKFLOWS[workflow]
         self.steps = [self.step(name) for name in (*steps, keys.UPLOAD)]
@@ -121,10 +205,15 @@ class Probe(unittest.TestCase):
             f"actions/runs/{RUN}": self.run,
             f"compare/{BASE}...{PR}": self.comparison,
             f"actions/runs/{RUN}/attempts/1/jobs?per_page=100": {"jobs": self.jobs, "total_count": len(self.jobs)},
+            self.queue_query(): {"workflow_runs": []},
         }[uri]
 
-    def probe(self):
-        return keys.probe_validation(self.api, REPO, self.workflow, self.target, HEAD, BASE, KEY, NOW)
+    def queue_query(self):
+        return (f"actions/workflows/{self.workflow}.yml/runs?"
+                f"event=merge_group&status=success&head_sha={HEAD}&per_page=5")
+
+    def probe(self, api=None):
+        return keys.probe_validation(api or self.api, REPO, self.workflow, self.target, HEAD, BASE, KEY, NOW)
 
     def test_accepts_only_matching_full_runs(self):
         for workflow in keys.WORKFLOWS:
@@ -153,6 +242,7 @@ class Probe(unittest.TestCase):
         for change in (
             {"status": "diverged"}, {"status": "behind"}, {"behind_by": 1}, {"behind_by": False},
             {"merge_base_commit": {"sha": HEAD}}, {"files": [{}] * 300}, {"files": None},
+            {"base_commit": {"sha": HEAD}},
             {"files": [{"filename": keys.PRODUCER}]},
             {"files": [{"filename": keys.workflow_path("typescript")}]},
             {"files": [{"filename": "renamed", "previous_filename": keys.PRODUCER}]},
@@ -161,6 +251,21 @@ class Probe(unittest.TestCase):
                 self.fixture()
                 self.comparison.update(change)
                 self.assertFalse(self.probe())
+
+    def test_diverged_pr_requires_trusted_inputs_on_both_sides(self):
+        self.fixture("validate")
+        self.comparison.update(status="diverged", behind_by=2, merge_base_commit={"sha": ANCESTOR})
+        with patch.object(keys, "validation_git", return_value="") as git:
+            self.assertTrue(self.probe())
+            git.assert_called_once_with(
+                "diff", "--name-only", "--no-renames", "--ignore-submodules=none", ANCESTOR, BASE, "--",
+                keys.workflow_path("validate"), keys.PRODUCER,
+            )
+        with patch.object(keys, "validation_git", return_value=keys.PRODUCER):
+            self.assertFalse(self.probe())
+        self.comparison["files"] = [{"filename": keys.PRODUCER}]
+        with patch.object(keys, "validation_git", return_value=""):
+            self.assertFalse(self.probe())
 
     def test_rejects_missing_failed_skipped_and_duplicate_jobs_or_steps(self):
         for status in ("failure", "skipped", "cancelled"):
@@ -184,11 +289,14 @@ class Probe(unittest.TestCase):
         self.jobs.clear()
         self.assertFalse(self.probe())
 
-    def test_rejects_metadata_run_and_missing_validate_job(self):
+    def test_full_edited_run_can_be_reused_but_metadata_only_cannot(self):
         self.fixture("validate")
         self.jobs[-1]["conclusion"] = "success"
+        self.assertTrue(self.probe())
+        self.jobs[2]["conclusion"] = "skipped"
+        self.jobs[3]["conclusion"] = "skipped"
         self.assertFalse(self.probe())
-        for index in range(1, 5):
+        for index in range(1, 4):
             self.fixture("validate")
             self.jobs.pop(index)
             self.assertFalse(self.probe())
@@ -223,6 +331,45 @@ class Probe(unittest.TestCase):
         self.artifact["name"] = "wrong"
         self.assertFalse(self.probe())
 
+    def test_push_accepts_queue_reuse_only_with_proven_path_and_pr_marker(self):
+        for workflow in ("typescript", "native-engine"):
+            with self.subTest(workflow=workflow):
+                self.fixture(workflow)
+                self.target = "push"
+                queue_run = self.run | {"id": RUN + 1, "head_sha": HEAD, "event": "merge_group",
+                                        "created_at": NOW.isoformat()}
+                queue_steps = [
+                    self.step("Probe reusable validation"),
+                    self.step("Check out full suite source") | {"conclusion": "skipped"},
+                    self.step("Check whether the candidate changes suite paths"),
+                    self.step("Upload validation marker") | {"conclusion": "skipped"},
+                    *(self.step(name) | {"conclusion": "skipped"} for name in keys.WORKFLOWS[workflow][1]),
+                ]
+                queue_job = self.jobs[0] | {"head_sha": HEAD, "steps": queue_steps}
+
+                def api(uri, queue_run=queue_run, queue_job=queue_job):
+                    if uri == self.queue_query():
+                        return {"workflow_runs": [queue_run]}
+                    if uri == f"actions/runs/{RUN + 1}/attempts/1/jobs?per_page=100":
+                        return {"jobs": [queue_job], "total_count": 1}
+                    return self.api(uri)
+
+                self.assertTrue(self.probe(api))
+                for run_change in ({"head_sha": PR}, {"run_attempt": 2}, {"conclusion": "failure"},
+                                   {"head_branch": "main"}, {"created_at": (NOW - timedelta(hours=3)).isoformat()},
+                                   {"head_repository": {"id": 999}}):
+                    with patch.dict(queue_run, run_change):
+                        self.assertFalse(self.probe(api), run_change)
+                for step in queue_steps:
+                    with patch.dict(step, {"conclusion": "cancelled"}):
+                        self.assertFalse(self.probe(api), step)
+                with patch.dict(queue_steps[1], {"conclusion": "success"}):
+                    self.assertFalse(self.probe(api))
+                with patch.dict(self.artifact, {"expired": True}):
+                    self.assertFalse(self.probe(api))
+                with patch.dict(self.steps[0], {"conclusion": "skipped"}):
+                    self.assertFalse(self.probe(api))
+
 
 class Command(unittest.TestCase):
     def setUp(self):
@@ -237,9 +384,9 @@ class Command(unittest.TestCase):
             "GITHUB_EVENT_NAME": "pull_request", "GITHUB_RUN_ATTEMPT": "1", "BASE_SHA": BASE, "GITHUB_SHA": HEAD,
         }
 
-    def invoke(self, mode, **env):
+    def invoke(self, mode, workflow="typescript", **env):
         with patch.dict(keys.os.environ, self.env | env, clear=True), patch.object(
-            keys.sys, "argv", [keys.PRODUCER, mode, "typescript"],
+            keys.sys, "argv", [keys.PRODUCER, mode, workflow],
         ), patch.object(keys, "compute", return_value=KEY):
             keys.main()
 
@@ -254,6 +401,14 @@ class Command(unittest.TestCase):
                     self.assertEqual((self.root / "validation-key.txt").read_text(), f"{MARKER}\n")
                 else:
                     self.assertFalse(self.output.exists())
+
+    def test_full_edited_validate_publishes_only_with_explicit_full_path(self):
+        self.event.write_text(json.dumps({"action": "edited", "pull_request": {"head": {"repo": {"id": REPO}}}}))
+        self.invoke("compute", "validate")
+        self.invoke("compute", "validate", METADATA_ONLY="true")
+        self.assertFalse(self.output.exists())
+        self.invoke("compute", "validate", METADATA_ONLY="false")
+        self.assertEqual(self.output.read_text(), f"marker={MARKER}\n")
 
     def test_api_failure_timeout_or_malformed_response_cannot_verify(self):
         for error in (subprocess.CalledProcessError(1, "gh"), subprocess.TimeoutExpired("gh", 4),

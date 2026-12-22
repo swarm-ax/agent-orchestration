@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatchcase
 from hashlib import sha256
 import json
 import os
@@ -25,6 +26,17 @@ PRODUCER = "tools/validation_key.py"
 UPLOAD = "Upload validation marker"
 SHA = re.compile(r"[0-9a-f]{40}")
 AGE = timedelta(hours=2)
+GATE_BASE = ("skills/agent-orchestration/", "tests/fixtures/gate-stories/")
+GATE_INPUTS = (*GATE_BASE, "tools/", "tests/fixtures/")
+SUITE_DIFF = 'if git diff --quiet --no-renames "$CANDIDATE_BASE" HEAD -- \\\n'
+OX_CONFIG = "engine/.oxlintrc.json"
+OX_PRESET = "./node_modules/@swarm-ax/swarmready/presets/node-cli.json"
+QUEUE_REUSE_STEPS = {
+    "Probe reusable validation": "success",
+    "Check out full suite source": "skipped",
+    "Check whether the candidate changes suite paths": "success",
+    "Upload validation marker": "skipped",
+}
 
 
 def workflow_path(workflow):
@@ -36,47 +48,129 @@ def validation_command(*args, timeout=5):
 
 
 def validation_git(*args):
-    return validation_command("git", *args).decode()
+    return validation_command("git", "--no-replace-objects", *args).decode()
 
 
-def validation_key(head_tree, base_tree, runner, runtime, workflow, producer):
-    fields = [head_tree, base_tree, *runner, *runtime, sha256(workflow).hexdigest(), sha256(producer).hexdigest()]
-    return sha256(json.dumps(["validation-key-v1", *fields], separators=(",", ":")).encode()).hexdigest()
+def validation_key(head_inputs, base_inputs, runner, runtime, workflow, producer):
+    fields = [head_inputs, base_inputs, runner, runtime, sha256(workflow).hexdigest(), sha256(producer).hexdigest()]
+    return sha256(json.dumps(["validation-key-v2", *fields], separators=(",", ":")).encode()).hexdigest()
+
+
+def suite_paths(workflow_source):
+    """Use the literal pathspecs audited by test_engine_workflow.py."""
+    parts = workflow_source.decode().split(SUITE_DIFF)
+    if len(parts) != 2:
+        raise ValueError("cannot identify suite paths")
+    lines = parts[1].splitlines()
+    paths = []
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r"\s*'([\w./*-]+)' *(\\)?", line)
+        if not match:
+            raise ValueError("expected a literal suite pathspec")
+        paths.append(match[1])
+        if not match[2]:
+            if index + 1 < len(lines) and lines[index + 1].strip() == "then":
+                return tuple(paths)
+            break
+    raise ValueError("incomplete suite pathspecs")
+
+
+def tree_entries(revision):
+    entries = {}
+    for entry in validation_git("ls-tree", "-rz", "--full-tree", revision).split("\0"):
+        if entry:
+            info, path = entry.split("\t", 1)
+            entries[path] = info
+    if any(Path(path).name == ".gitattributes" for path in entries):
+        raise ValueError("Git attributes may change checkout or archive inputs")
+    return entries
+
+
+def input_digest(entries, paths):
+    selected = []
+    for path, info in sorted(entries.items()):
+        matches = any(fnmatchcase(path, spec.rstrip("/")) or path.startswith(spec.rstrip("/") + "/") for spec in paths)
+        if not matches and not any(spec.startswith(path + "/") for spec in paths):
+            continue
+        if not re.fullmatch(r"100(?:644|755) blob [0-9a-f]{40}", info):
+            raise ValueError("suite input is not a regular Git blob")
+        selected.append((path, info))
+    return sha256(json.dumps(selected, separators=(",", ":")).encode()).hexdigest()
+
+
+def typescript_policy_inputs(revision, entries):
+    # The ratchet also reads the base. The common case uses a bundled preset
+    # and default ignore paths. A different layout needs a full ratchet run.
+    if "package.json" in entries or any(
+        path != OX_CONFIG and Path(path).name in (".oxlintrc.json", ".oxlintrc.jsonc") for path in entries
+    ):
+        raise ValueError("unscoped Oxlint policy inputs")
+    config = json.loads(validation_git("show", f"{revision}:{OX_CONFIG}"))
+    if config.get("extends", []) not in ([], [OX_PRESET]):
+        raise ValueError("unscoped Oxlint preset")
+    return input_digest(entries, (
+        OX_CONFIG, ".eslintignore", "*/.eslintignore", ".swarmready/config-ratchet/", ".swarmready/oxlint-nested/",
+    ))
 
 
 def compute(workflow, base, env):
-    head = env["GITHUB_SHA"]
+    head, event = env["GITHUB_SHA"], env["GITHUB_EVENT_NAME"]
     if not SHA.fullmatch(head) or not SHA.fullmatch(base) or validation_git("rev-parse", "HEAD") != head:
         raise ValueError("unverified checkout or base")
-    if env["GITHUB_EVENT_NAME"] == "pull_request" and validation_git("rev-parse", "HEAD^1") != base:
+    if event == "pull_request" and validation_git("rev-parse", "HEAD^1") != base:
         raise ValueError("PR merge commit has a different base")
     paths = (workflow_path(workflow), PRODUCER)
-    if validation_git("diff", "--name-only", "--no-renames", base, head, "--", *paths):
+    if validation_git("diff", "--name-only", "--no-renames", "--ignore-submodules=none", base, head, "--", *paths):
         raise ValueError("validation workflow or producer changed")
+    workflow_source, producer = (Path(path).read_bytes() for path in paths)
     runner = [env[name] for name in ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")]
     if not all(runner) or runner[0] != "Linux":
         raise ValueError("unknown runner image")
     runtime = [sys.version]
+    head_entries = tree_entries(head)
+    base_inputs = ""
     if workflow == "validate":
         runtime.append(validation_command("node", "--version").decode())
+        head_inputs = input_digest(head_entries, (*GATE_INPUTS, *paths))
+        base_inputs = input_digest(tree_entries(base), GATE_BASE)
     else:
         runtime.extend([Path(".nvmrc").read_text().strip(),
                         json.loads(Path("engine/package.json").read_text())["devEngines"]["packageManager"]["version"]])
+        head_inputs = input_digest(head_entries, (*suite_paths(workflow_source), *paths))
+        if workflow == "typescript":
+            policy_base = validation_git("merge-base", base, head)
+            policy = typescript_policy_inputs(head, head_entries)
+            if policy != typescript_policy_inputs(policy_base, tree_entries(policy_base)):
+                raise ValueError("Oxlint policy inputs changed")
+            head_inputs = (head_inputs, policy)
     if not all(runtime):
         raise ValueError("unknown runtime")
-    head_tree = validation_git("rev-parse", "HEAD^{tree}")
-    base_tree = validation_git("rev-parse", f"{base}^{{tree}}")
-    return validation_key(head_tree, base_tree, runner, runtime, *(Path(path).read_bytes() for path in paths))
+    return validation_key(head_inputs, base_inputs, runner, runtime, workflow_source, producer)
 
 
 def producer_unchanged(comparison, paths, base):
     files = comparison["files"]
-    if (comparison["status"] not in ("ahead", "identical") or type(comparison["behind_by"]) is not int
-            or comparison["behind_by"] != 0 or comparison["merge_base_commit"]["sha"] != base
-            or not isinstance(files, list) or len(files) >= 300):
+    status, behind = comparison["status"], comparison["behind_by"]
+    ancestor = comparison["merge_base_commit"]["sha"]
+    if (type(behind) is not int or not SHA.fullmatch(ancestor)
+            or comparison["base_commit"]["sha"] != base or not isinstance(files, list) or len(files) >= 300):
+        return False
+    if status in ("ahead", "identical"):
+        if behind != 0 or ancestor != base:
+            return False
+    elif status == "diverged":
+        # GitHub lists changes from the merge base to the PR head. Check
+        # the other side as well before trusting the PR's workflow and producer.
+        if behind <= 0 or ancestor == base or validation_git(
+            "diff", "--name-only", "--no-renames", "--ignore-submodules=none", ancestor, base, "--", *paths,
+        ):
+            return False
+    else:
         return False
     return all(isinstance(file["filename"], str) and file["filename"] not in paths
-               and file.get("previous_filename") not in paths for file in files)
+               and ("previous_filename" not in file or (
+                   isinstance(file["previous_filename"], str) and file["previous_filename"] not in paths
+               )) for file in files)
 
 
 def positive_id(value):
@@ -87,46 +181,24 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def verified_run(api, repo_id, workflow, event, head, base, marker, artifact, now):
-    link = artifact.get("workflow_run") or {}
-    run_id = link.get("id")
-    sha = link.get("head_sha", "")
-    if (artifact["name"] != marker or artifact["expired"] is not False or not positive_id(run_id)
-            or link.get("repository_id") != repo_id or link.get("head_repository_id") != repo_id
-            or not SHA.fullmatch(sha)):
-        return False
-    created = timestamp(artifact["created_at"])
-    if not timedelta(0) <= now - created <= AGE:
-        return False
+def fresh(when, now):
+    return timedelta(0) <= now - when <= AGE
 
-    run = api(f"actions/runs/{run_id}")
-    if (run["id"] != run_id or run["event"] != event or run["status"] != "completed"
-            or run["conclusion"] != "success" or run["path"] != workflow_path(workflow)
-            or run["head_sha"] != sha or run["repository"]["id"] != repo_id
-            or run["head_repository"]["id"] != repo_id or type(run["run_attempt"]) is not int
-            or run["run_attempt"] != 1):
-        return False
-    if event == "merge_group" and (sha != head or not run["head_branch"].startswith("gh-readonly-queue/main/")):
-        return False
-    if event == "pull_request" and not producer_unchanged(
-        api(f"compare/{base}...{sha}"), (workflow_path(workflow), PRODUCER), base,
-    ):
-        return False
 
+def run_matches(run, run_id, repo_id, workflow, event, sha):
+    return (run["id"] == run_id and run["event"] == event and run["status"] == "completed"
+            and run["conclusion"] == "success" and run["path"] == workflow_path(workflow)
+            and run["head_sha"] == sha and run["repository"]["id"] == repo_id
+            and run["head_repository"]["id"] == repo_id and type(run["run_attempt"]) is int
+            and run["run_attempt"] == 1 and (event != "merge_group" or
+                                             run["head_branch"].startswith("gh-readonly-queue/main/")))
+
+
+def verified_jobs(api, run_id, sha, required, created=None):
     response = api(f"actions/runs/{run_id}/attempts/1/jobs?per_page=100")
     jobs = response["jobs"]
-    if response["total_count"] != len(jobs):
+    if not isinstance(jobs, list) or type(response["total_count"]) is not int or response["total_count"] != len(jobs):
         return False
-    job_name, steps = WORKFLOWS[workflow]
-    required = {job_name: (*steps, UPLOAD)}
-    if workflow == "validate":
-        metadata = [job for job in jobs if job["name"] == "edited-metadata"]
-        if len(metadata) != 1 or metadata[0]["conclusion"] != "skipped":
-            return False
-        required.update({"validate": (), "Select unit shards": (), "Gate fuzz": ()})
-    elif workflow == "typescript" and event == "pull_request":
-        required[job_name] += ("Check added comments",)
-
     for name, required_steps in required.items():
         matches = [job for job in jobs if job["name"] == name]
         if len(matches) != 1:
@@ -134,16 +206,60 @@ def verified_run(api, repo_id, workflow, event, head, base, marker, artifact, no
         job = matches[0]
         if job["status"] != "completed" or job["conclusion"] != "success" or job["head_sha"] != sha:
             return False
-        for step_name in required_steps:
+        for step_name, conclusion in required_steps.items():
             matches = [step for step in job["steps"] if step["name"] == step_name]
-            if len(matches) != 1 or matches[0]["status"] != "completed" or matches[0]["conclusion"] != "success":
+            if len(matches) != 1 or matches[0]["status"] != "completed" or matches[0]["conclusion"] != conclusion:
                 return False
-            if step_name == UPLOAD and not (
+            if step_name == UPLOAD and created is not None and not (
                 timestamp(matches[0]["started_at"]) - timedelta(seconds=5)
                 <= created <= timestamp(matches[0]["completed_at"]) + timedelta(seconds=60)
             ):
                 return False
     return True
+
+
+def verified_run(api, repo_id, workflow, event, head, base, marker, artifact, now):
+    link = artifact.get("workflow_run") or {}
+    run_id = link.get("id")
+    sha = link.get("head_sha", "")
+    if (artifact["name"] != marker or artifact["expired"] is not False or not positive_id(run_id)
+            or link.get("repository_id") != repo_id or link.get("head_repository_id") != repo_id
+            or not SHA.fullmatch(sha) or (event == "merge_group" and sha != head)):
+        return False
+    created = timestamp(artifact["created_at"])
+    if not fresh(created, now):
+        return False
+
+    run = api(f"actions/runs/{run_id}")
+    if not run_matches(run, run_id, repo_id, workflow, event, sha):
+        return False
+    if event == "pull_request" and not producer_unchanged(
+        api(f"compare/{base}...{sha}"), (workflow_path(workflow), PRODUCER), base,
+    ):
+        return False
+
+    job_name, steps = WORKFLOWS[workflow]
+    if workflow == "typescript" and event == "pull_request":
+        steps += ("Check added comments",)
+    required = {job_name: dict.fromkeys((*steps, UPLOAD), "success")}
+    if workflow == "validate":
+        # A full edited run may have a successful metadata job. Its shard
+        # selection and gate fuzz still ran, and only full runs upload a marker.
+        required.update({name: {} for name in ("validate", "Select unit shards", "Gate fuzz")})
+    return verified_jobs(api, run_id, sha, required, created)
+
+
+def verified_queue_reuse(api, repo_id, workflow, head, now):
+    runs = api(f"actions/workflows/{workflow}.yml/runs?event=merge_group&status=success&head_sha={head}&per_page=5")
+    job, steps = WORKFLOWS[workflow]
+    required = {job: QUEUE_REUSE_STEPS | dict.fromkeys(steps, "skipped")}
+    for run in runs["workflow_runs"]:
+        run_id = run["id"]
+        if (positive_id(run_id) and run_matches(run, run_id, repo_id, workflow, "merge_group", head)
+                and fresh(timestamp(run["created_at"]), now)
+                and verified_jobs(api, run_id, head, required)):
+            return True
+    return False
 
 
 def github_api(repo):
@@ -167,7 +283,13 @@ def probe_validation(api, repo_id, workflow, event, head, base, key, now):
     for artifact in artifacts:
         if verified_run(api, repo_id, workflow, source, head, base, marker, artifact, now):
             return True
-    return False
+    # The engine workflows skip their full checkout only when the queue's
+    # probe verified a marker. Recheck a full PR marker under the push key too.
+    return (event == "push" and workflow != "validate" and bool(artifacts)
+            and verified_queue_reuse(api, repo_id, workflow, head, now) and any(
+                verified_run(api, repo_id, workflow, "pull_request", head, base, marker, artifact, now)
+                for artifact in artifacts
+            ))
 
 
 def main():
@@ -194,7 +316,8 @@ def main():
                 return
             if event == "pull_request":
                 pr = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
-                if pr["action"] == "edited" or pr["pull_request"]["head"]["repo"]["id"] != repo_id:
+                if ((pr["action"] == "edited" and (args.workflow != "validate" or env.get("METADATA_ONLY") != "false"))
+                        or pr["pull_request"]["head"]["repo"]["id"] != repo_id):
                     return
             marker = f"validation-key-{key}"
             Path(env["RUNNER_TEMP"], "validation-key.txt").write_text(marker + "\n")
