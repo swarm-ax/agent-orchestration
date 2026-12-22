@@ -38,7 +38,7 @@ import {
 } from "./entry.ts";
 import type { Locks, PyJson, PyObject } from "./entry.ts";
 import { generator } from "./gh-harness.process.test.ts";
-import { python, release, setup, tree } from "./markers-harness.process.test.ts";
+import { python, release, setup, tree, untemp } from "./markers-harness.process.test.ts";
 import type { Op, Outcome } from "./markers-harness.process.test.ts";
 
 /** A decoded value as plain JSON, so both sides' outcomes compare structurally. */
@@ -62,7 +62,7 @@ const kind = (error: unknown): string =>
             ? "ValueError"
             : `unexpected ${String(error)}`;
 
-/** The operations whose OS and encoding errors carry a reproducible message (no random temp name). */
+/** The operations whose OS and encoding errors carry a reproducible message (temp names aside). */
 const MESSAGES = new Set([
   "target_lock",
   "marker_path",
@@ -70,6 +70,7 @@ const MESSAGES = new Set([
   "clear_marker",
   "bounded",
   "makedirs",
+  "write_marker",
 ]);
 
 /** The OS error texts the port names itself, as `[Errno N] <text>: 'path'`. */
@@ -87,7 +88,8 @@ const KNOWN = [
 function comparable(name: unknown, outcome: unknown): unknown {
   if (!Array.isArray(outcome) || outcome[0] !== "raise") return outcome;
   const kept = ["OSError", "TimeoutError", "ValueError"].includes(String(outcome[1]));
-  return kept && MESSAGES.has(String(name)) ? outcome : [outcome[0], outcome[1], "", outcome[3]];
+  const message = kept && MESSAGES.has(String(name)) ? untemp(String(outcome[2])) : "";
+  return [outcome[0], outcome[1], message, outcome[3]];
 }
 
 /** Fake locks and clock that replay the scripted `tryLock` results and clock readings. */

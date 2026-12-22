@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 
@@ -42,6 +42,7 @@ import {
   writeAttemptMarker,
 } from "./entry.ts";
 import type { Locks, PyJson } from "./entry.ts";
+import { untemp } from "./markers-harness.process.test.ts";
 
 const SHA = "a".repeat(40);
 const TARGET = "github.com/o/r#12";
@@ -246,6 +247,29 @@ void test("a queued receipt is the decision with queued, enqueued_at and merge_c
     () => saveQueuedReceipt(deferring, out, "r.json", decision, null, null, env),
     Defer,
   );
+});
+
+void test("the cwd resolves links as the kernel does, a replace names both paths, a non-UTF-8 link defers", (t) => {
+  const root = temp(t);
+  mkdirSync(join(root, "a/b"), { recursive: true });
+  symlinkSync("a/b", join(root, "link"));
+  mkdirSync(join(root, "dir.json"));
+  // After chdir("link/.."), os.getcwd() is <root>/a: the kernel follows the link before the `..`.
+  assert.equal(nodeStateFiles(`${root}/link/..`).abspath("x"), `${root}/a/x`);
+  const files = nodeStateFiles(root);
+  // os.replace names the temp file and the target, as Python prints them.
+  const replace = (path: string, message: string) =>
+    assert.throws(
+      () => writeAttemptMarker(files, path, dict({})),
+      (error: Error) => error instanceof PyOSError && untemp(error.message) === message,
+    );
+  replace("dir.json", `[Errno 21] Is a directory: '${root}/.orch-*' -> 'dir.json'`);
+  replace("", `[Errno 2] No such file or directory: '${dirname(root)}/.orch-*' -> ''`);
+  replace("missing/m.json", `[Errno 2] No such file or directory: '${root}/missing/.orch-*'`);
+  // Python reads a non-UTF-8 link target with surrogateescape; the port cannot spell that path.
+  symlinkSync(Buffer.from([0x61, 0xff]), join(root, "bad"));
+  assert.throws(() => files.realpath("bad/x"), Defer);
+  assert.throws(() => targetLockPath(files, "bad/ledger.jsonl", TARGET), Defer);
 });
 
 void test("split, join and normpath are posixpath's on the edge cases", () => {

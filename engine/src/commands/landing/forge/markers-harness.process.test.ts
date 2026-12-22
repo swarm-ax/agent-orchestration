@@ -127,6 +127,20 @@ export function python(ops: readonly Op[], cwd: string): string {
   return run.stdout;
 }
 
+const TEMP_NAME = "abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/** `message` with each `.orch-<random>` temp name as `.orch-*`: the one part only the run decides. */
+export function untemp(message: string): string {
+  return message
+    .split("/.orch-")
+    .map((part, index) => {
+      let end = 0;
+      while (index > 0 && end < part.length && TEMP_NAME.includes(part.charAt(end))) end += 1;
+      return index > 0 ? `*${part.slice(end)}` : part;
+    })
+    .join("/.orch-");
+}
+
 /** The setup operations both sides run the same way, with relative paths under `cwd`. */
 export function setup(cwd: string, op: string, ...args: unknown[]): void {
   const [first, second] = args as [string, string];
