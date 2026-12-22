@@ -1,8 +1,10 @@
 // What land-check reads from outside its decision core. B6 implements `LandingAdapter` over the forge;
 // tests use fakes. Nothing behind these ports may decide a hold by itself.
 import type { YamlValue } from "../../core/yaml.ts";
+import type { LandArgs } from "./command.ts";
 import type { ForgeItem } from "./forge-item.ts";
 import type { Aliases } from "./identity.ts";
+import type { LandingStop } from "./stop.ts";
 
 export type Json =
   | null
@@ -12,6 +14,15 @@ export type Json =
   | readonly Json[]
   | { readonly [key: string]: Json };
 export type JsonObject = { readonly [key: string]: Json };
+
+/**
+ * Reads the JSON file at a path as Python's `json.loads` of `os.path.expanduser(path)` does. It throws
+ * when the file cannot be read or parsed. It throws `Defer` when it cannot answer as Python would: a
+ * `~name` path needs the password database, and the text may hold what `JSON.parse` drops but
+ * `json.loads` sees (a duplicate key, an integer literal longer than 15 digits, or an integral number
+ * written with a fraction or an exponent, which Python reads as a float). Callers let `Defer` through.
+ */
+export type ReadJson = (path: string) => unknown;
 
 /** A validated live range (`_landing_forge_call(a, "read")` after its shape checks). */
 export type ForgeRange = {
@@ -79,4 +90,63 @@ export interface PolicyFacts {
   legacyItemRefs(value: YamlValue): readonly LegacyOwner[] | null;
   /** `_landing_high_risk`; throws `LandingError`. */
   highRisk(): boolean;
+}
+
+/** `orch_gate_target.Target` (X2): what Git says about the target branch; `policy` is `json.loads(effective)`. */
+export type Target = {
+  readonly remote: string | null;
+  readonly head: string | null;
+  readonly base: string | null;
+  readonly branch: string | null;
+  readonly tip: string | null;
+  readonly fresh: boolean;
+  readonly policy: JsonObject;
+  readonly error: string;
+  readonly warnings: readonly string[];
+  readonly reason: string;
+  readonly fix: string;
+  readonly setup: string;
+  readonly kind: string;
+  readonly moved: boolean;
+  readonly adapter: boolean;
+  readonly resolve: string;
+  readonly ask: string;
+  /** `json.loads(cap_policy)`. */
+  readonly capPolicy: JsonObject;
+  readonly skillHold: string | null;
+  readonly rangeError: string;
+  readonly timedOut: boolean;
+};
+
+/** `orch_gate_target` as land-check uses it (X2 implements it). */
+export interface TargetReader {
+  /** `gather(a, repo_dir, view, state=...)`: never throws but `LandingTimeout`. */
+  gather(a: LandArgs, state: ForgeRange | null): Target;
+  /** `admit`: a hold, or undefined to admit; its ValueErrors are `LandingError`s; it prints its own lines. */
+  admit(a: LandArgs, target: Target, replay: LandArgs): LandingStop | undefined;
+}
+
+/** The reads of `_landing_inputs` and `_prepare_landing`; each mirrors the named Python call. */
+export interface PreflightFacts {
+  readonly target: TargetReader;
+  /** `reconcile_merged_github_receipt` (B6): a stop, or null to continue. */
+  reconcileMergedReceipt(a: LandArgs): LandingStop | null;
+  /** The rest of `_prepare_landing` after P9 (B6): the namespace with the live range and the preflight. */
+  prepare(
+    a: LandArgs,
+    oneCall: boolean,
+    saved: JsonObject | null,
+  ): { readonly a: LandArgs; readonly prepared: Prepared };
+  /** `_report_landing_forge_ci(state, gate.path)` (B6): advisory lines only. */
+  reportForgeCi(state: ForgeRange): void;
+  /** `orch_landing_once.missing_target`: the recovery for a one-call landing without `--target`. */
+  missingTarget(a: LandArgs): string;
+  /** `os.path.realpath(os.path.expanduser(path))`. */
+  realpath(path: string): string;
+  /** `report_compatibility(repo_dir, gate=True)`: the warnings it prints and the hold it returns. */
+  checkoutCompatibility(): { readonly warnings: readonly string[]; readonly hold: string | null };
+  /** `_review_options(view, policy)`. */
+  reviewOptions(policy: JsonObject): JsonObject;
+  /** `_load_repo_policy(repo_dir, check_fs=False, decode_errors="strict", base_tip=tip)["parsed"]`. */
+  identityPolicy(tip: string | null): JsonObject;
 }

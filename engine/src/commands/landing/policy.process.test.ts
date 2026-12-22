@@ -1,4 +1,4 @@
-// Differential tests for the landing policy against the Python oracle in `policy-oracle.test.ts`
+// Differential tests for the landing policy against the Python oracle in `policy-oracle.process.test.ts`
 // (cases L3.1-L3.17, L3.N1-L3.N5): one flip per condition, a random corpus, and the repository name
 // helpers.
 import assert from "node:assert/strict";
@@ -7,8 +7,8 @@ import { test } from "node:test";
 import fc from "fast-check";
 
 import type { ForgeRange, Json, JsonObject } from "./entry.ts";
-import { canon, local, python, root } from "./policy-oracle.test.ts";
-import type { Bundle, Cell, Op } from "./policy-oracle.test.ts";
+import { canon, local, python, root } from "./policy-oracle.process.test.ts";
+import type { Bundle, Cell, Op } from "./policy-oracle.process.test.ts";
 
 const sha = (char: string) => char.repeat(40);
 const pick = <T>(...values: T[]) => fc.constantFrom(...values);

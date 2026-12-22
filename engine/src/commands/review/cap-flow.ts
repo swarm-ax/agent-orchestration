@@ -10,7 +10,7 @@ import { seededRound } from "./lineage-round.ts";
 import type { LineageStart } from "./lineage-round.ts";
 import { annotateRound, checkDivergence } from "./new-round.ts";
 import type { HygieneDelta } from "./new-round.ts";
-import { ordinaryBudget } from "./outcome.ts";
+import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
 import type { OrdinaryBudget, ReviewOptions } from "./outcome.ts";
 import { recordPatch } from "./patch.ts";
 import type { PatchHooks } from "./patch.ts";
@@ -86,11 +86,6 @@ export type CapStep =
 const invalid = (message: string): CapStep => ({ kind: "invalid", message });
 const capped = (row: Row, seen: CapHistory, start?: LineageStart): CapStep =>
   start === undefined ? { kind: "cap", row, seen } : { kind: "cap", row, seen, start };
-
-/** `correction.enabled`: a final review after the cap, then one post-cap fix review. */
-export function correctionEnabled(options: Row): boolean {
-  return options.on_cap === "final-review" && options.post_cap_fix_review === "once";
-}
 
 /** `recorded_ref`: a verified transfer's ref, else the decision's, else the last round's. */
 export function recordedRef(rounds: readonly Row[], decision: Row, fallback: unknown): unknown {
