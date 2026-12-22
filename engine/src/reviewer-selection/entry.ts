@@ -5,6 +5,7 @@ export type { Catalog, CatalogModel } from "./catalog.ts";
 export { exposedModels } from "./exposed.ts";
 export { authorFloor, reviewerComplexity, reviewerFloor } from "./floors.ts";
 export type { FloorScope } from "./floors.ts";
+export { usableModels } from "./offers.ts";
 export { families, family, discovery } from "./family.ts";
 export type { DiscoveryOptions } from "./family.ts";
 export { avoidMatch, effortsEntry, modelGroup, modelKeys, modelPolicy } from "./policy.ts";

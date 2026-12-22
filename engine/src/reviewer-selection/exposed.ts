@@ -32,6 +32,11 @@ export function checkPools(rows: readonly YamlMap[]): void {
   }
 }
 
+/** What building the harness view checks, before any offer is read. */
+export function checkView(assets: YamlMap): void {
+  if (Array.isArray(assets.get("providers"))) checkPools(pools(assets));
+}
+
 /** `_provider_config(assets, provider)`: the first pool whose ID matches case-insensitively. */
 export function providerConfig(rows: readonly YamlMap[], provider: string): YamlMap | undefined {
   for (const row of rows) {
@@ -47,13 +52,14 @@ export function exposedModels(
   assets: YamlMap,
   available: readonly string[] | undefined,
 ): readonly CatalogModel[] | undefined {
-  const rows = pools(assets);
-  checkPools(rows);
+  checkView(assets);
   if (available === undefined) return undefined;
   const resolve = resolver(catalog);
   const models: CatalogModel[] = [];
+  let rows: YamlMap[] | undefined;
   for (const pair of available) {
     if (typeof pair !== "string") throw new Defer("reviewer selection: an offer is not a string");
+    rows ??= pools(assets);
     const colon = pair.indexOf(":");
     const provider = colon < 0 ? pair : pair.slice(0, colon);
     const mid = colon < 0 ? "" : pair.slice(colon + 1);

@@ -57,7 +57,7 @@ function reviewerTier(tier: string, risk: string): string {
 }
 
 /** `{**FLOORS, **(preferences.tier_floors or {})}` */
-function tierFloors(assets: YamlMap): Map<string, YamlValue> {
+export function tierFloors(assets: YamlMap): Map<string, YamlValue> {
   const floors = new Map(FLOORS);
   const own = preference(assets, "tier_floors");
   if (own === undefined || own === null || own === false || own === 0 || own === "") return floors;
@@ -73,7 +73,7 @@ function floorNumber(floors: Map<string, YamlValue>, tier: string): number {
 }
 
 /** `_emergency_efforts(catalog)`: a set built from a list, a mapping's keys, or a string's characters. */
-function emergencyEfforts(catalog: Catalog): Set<string | null> {
+export function emergencyEfforts(catalog: Catalog): Set<string | null> {
   const value = catalog.has("emergency_efforts")
     ? catalog.get("emergency_efforts")
     : ["max", "ultra"];
