@@ -31,6 +31,11 @@ export type LineageRequest = {
 
 type LineageMetrics = NonNullable<ReturnType<typeof collectMetrics>>;
 type Started = Extract<LineageStart, { readonly status: "lineage" }>;
+/** The first MAX_SPLIT_GROUPS groups, and a count with a reason for each file they leave out. */
+type LineageSplit = {
+  readonly groups: SplitGroup[];
+  readonly leftOut: { readonly files: number; readonly reason: string }[];
+};
 
 export type LineageSection =
   | { readonly status: "unavailable"; readonly reason: string; readonly action: string }
@@ -41,8 +46,8 @@ export type LineageSection =
       readonly metrics: LineageMetrics;
       readonly guard: LineageGuardResult;
       readonly convergence: ConvergenceDecision | null;
-      /** suggestSplitGroups over the guard's files, when the guard blocks. */
-      readonly splitGroups: SplitGroup[] | null;
+      /** Split groups over the guard's files, when the guard blocks. */
+      readonly split: LineageSplit | null;
     });
 
 // Mirrors orch_review_lineage._NON_PROD_PATH_RE.
@@ -78,6 +83,28 @@ const unavailable = (reason: string, action: string): LineageSection => ({
 });
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const storeAction = "check --state-db PATH or let the daemon create the state store";
+// The report lists at most this many split groups and counts the files of the others.
+const MAX_SPLIT_GROUPS = 20;
+const plural = (amount: number, noun: string) => `${amount} ${noun}${amount === 1 ? "" : "s"}`;
+const filesIn = (groups: readonly SplitGroup[]) =>
+  groups.reduce((total, { files }) => total + files.length, 0);
+
+function splitOf(tracked: readonly string[]): LineageSplit {
+  const all = suggestSplitGroups(tracked);
+  const groups = all.slice(0, MAX_SPLIT_GROUPS);
+  const leftOut: { files: number; reason: string }[] = [];
+  const more = all.length - groups.length;
+  if (more > 0) {
+    const reason = `in ${plural(more, "more group")} after the first ${MAX_SPLIT_GROUPS}`;
+    leftOut.push({ files: filesIn(all) - filesIn(groups), reason });
+  }
+  const invalid = new Set(tracked).size - filesIn(all);
+  if (invalid > 0) {
+    const reason = 'not paths Git can check out (absolute, or with an empty, "." or ".." segment)';
+    leftOut.push({ files: invalid, reason });
+  }
+  return { groups, leftOut };
+}
 
 function count(field: string): number {
   if (field === "-") return 0;
@@ -143,7 +170,7 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
       metrics,
       guard,
       convergence: guard.allow ? null : evaluateConvergence(monolithProbe),
-      splitGroups: guard.allow ? null : suggestSplitGroups(tracked),
+      split: guard.allow ? null : splitOf(tracked),
     };
   } finally {
     reader.close();
@@ -214,9 +241,12 @@ export function formatLineage(section: LineageSection): string[] {
   if (section.convergence === null) return [printable(summary)];
   const { action, reason } = section.convergence;
   const split = `Lineage split required: ${action} (${reason}); action: split the production change into smaller PRs before review`;
-  const groups = (section.splitGroups ?? []).map(
+  const groups = (section.split?.groups ?? []).map(
     ({ prefix, files }) =>
-      `Split group ${prefix}: ${files.length} ${files.length === 1 ? "file" : "files"} (${files.join(", ")})`,
+      `Split group ${prefix}: ${plural(files.length, "file")} (${files.join(", ")})`,
   );
-  return [summary, split, ...groups].map(printable);
+  const leftOut = (section.split?.leftOut ?? []).map(
+    (left) => `Split groups leave out ${plural(left.files, "file")}: ${left.reason}`,
+  );
+  return [summary, split, ...groups, ...leftOut].map(printable);
 }
