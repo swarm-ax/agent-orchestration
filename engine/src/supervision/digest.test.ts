@@ -301,6 +301,7 @@ void test("a header over budget drops repos, then falls back to the minimal form
     "requiresResponse",
     "requestsWork",
     "totals",
+    "notes",
     "notes_more",
     "omitted",
     "action",
@@ -308,8 +309,128 @@ void test("a header over budget drops repos, then falls back to the minimal form
   ]);
   assert.equal(minimal.doc.over_budget, true);
   assert.equal(minimal.doc.cursor_reset, true);
-  assert.equal(minimal.doc.notes_more, 5);
+  const kept = minimal.doc.notes as string[];
+  assert.deepEqual(
+    kept,
+    wide.slice(0, kept.length).map((note) => note.slice(0, 159) + "…"),
+  );
+  assert.equal(minimal.doc.notes_more, 5 - kept.length);
   assert.equal(minimal.doc.omitted.count, 100);
+});
+
+void test("F6: the minimal form keeps every leading note that fits beside the cursor and flags", () => {
+  const rows = many(30, () => ({ thread: "t".repeat(40), owner: "o".repeat(40) }));
+  const notes = ["short note that fits", "€".repeat(160), "€".repeat(160), "€".repeat(160)];
+  const built = digest(rows, { maxTokens: 500, notes, after: 0 });
+  assert.ok(built.tokens <= 500, String(built.tokens));
+  const kept = (built.doc.notes as string[] | undefined) ?? [];
+  assert.ok(kept.length >= 1, "the first note fits and must be kept");
+  assert.equal(kept[0], "short note that fits");
+  assert.equal(built.doc.notes_more, notes.length - kept.length);
+});
+
+void test("F1: budgets out of range are clamped; a minimal form above budget says so", () => {
+  const rows = many(5);
+  for (const maxTokens of [0, 1, -1, 100, 499]) {
+    const built = digest(rows, { maxTokens });
+    assert.ok(built.tokens <= 500, `${maxTokens}: ${built.tokens}`);
+    assert.ok(built.doc.items.length > 0, `${maxTokens}: clamped to the 500-token minimum`);
+  }
+  for (const maxTokens of [Number.NaN, Infinity, 4001, 1e9, 2.5]) {
+    const built = digest(rows, { maxTokens });
+    assert.ok(built.tokens <= 4000, `${maxTokens}: ${built.tokens}`);
+    assert.equal(built.doc.items.length, 5);
+  }
+  for (const topK of [0, -3, Number.NaN, 99]) {
+    const built = digest(many(60), { topK, maxTokens: 4000 });
+    assert.ok(built.doc.items.length >= 1 && built.doc.items.length <= 50, String(topK));
+  }
+  const huge = digest(rows, { maxTokens: 500, generatedAt: "x".repeat(3000) });
+  assert.equal(huge.doc.over_budget, true);
+  assert.equal(huge.doc.exceeds_budget, true);
+  assert.equal(digest(rows, { maxTokens: 500 }).doc.exceeds_budget, undefined);
+});
+
+void test("F2: the same plan, item and thread in two repositories are two exceptions", () => {
+  const rows = [row({ repo: "acme/a" }), row({ repo: "acme/b" })];
+  const all = digest(rows);
+  assert.deepEqual(
+    all.doc.items.map((item) => item.repo),
+    ["acme/a", "acme/b"],
+  );
+  assert.equal(all.doc.totals.exceptions, 2);
+  const b = digest(rows, { repo: "acme/b" });
+  assert.deepEqual(
+    b.doc.items.map((item) => item.repo),
+    ["acme/b"],
+  );
+});
+
+/** The `--after` and `--repo` arguments of a continuation action, or undefined for none. */
+function continuation(action: unknown): { after: number; repo?: string } | undefined {
+  const words = String(action).split(" ");
+  const at = words.indexOf("--after");
+  if (at < 0) return undefined;
+  const after = Number(words[at + 1]);
+  const flag = words.indexOf("--repo");
+  const quoted = flag < 0 ? undefined : (words[flag + 1] ?? "");
+  const repo = quoted?.startsWith("'") === true ? quoted.slice(1, -1) : quoted;
+  return repo === undefined ? { after } : { after, repo };
+}
+
+void test("F3: a long repository name survives the continuation round trip", () => {
+  const long = `${"o".repeat(39)}/${"r".repeat(50)}`;
+  assert.equal(long.length, 90);
+  const rows = [
+    ...many(30, () => ({ repo: long })),
+    ...many(5, () => ({ repo: "acme/web", item: "I9" })),
+  ];
+  const plans = new Set<unknown>();
+  let next: { after: number; repo?: string } | undefined = { after: 0, repo: long };
+  for (let page = 0; next !== undefined && page < 40; page++) {
+    const built = digest(rows, { maxTokens: 700, full: next.after > 0, ...next });
+    assert.ok(built.doc.items.length > 0, `page ${page} made no progress`);
+    for (const item of built.doc.items) plans.add(item.plan);
+    const following = continuation(built.doc.action);
+    if (following !== undefined) {
+      assert.equal(following.repo, long, "the continuation keeps the full repository name");
+      assert.ok(following.after > next.after);
+    }
+    next = following;
+  }
+  assert.equal(plans.size, 30);
+  const header = digest(rows).doc.repos as [string, number][];
+  const shownName = header.find(([name]) => name.startsWith("ooo"))?.[0] ?? "";
+  assert.ok(shownName.endsWith("…"));
+  assert.equal(
+    digest(rows, { repo: shownName }).doc.items.length,
+    30,
+    "the shown name selects it too",
+  );
+});
+
+void test("F4: a budget that cannot fit the next item says so and never repeats --after", () => {
+  const notes = Array.from({ length: 4 }, (_, index) => `${index}${"n".repeat(149)}`);
+  const stalled = row({
+    plan: "p".repeat(60),
+    item: "i".repeat(40),
+    thread: "t".repeat(200),
+    owner: "o".repeat(200),
+    repo: "r".repeat(80),
+    since: "2026-12-21T09:12:00.000000+00:00",
+    new: true,
+    deferred: true,
+  });
+  for (const after of [0, 3]) {
+    const rows = [...many(after), stalled];
+    const built = digest(rows, { maxTokens: 500, notes, full: true, after });
+    const following = continuation(built.doc.action);
+    if (built.doc.items.length === 0) {
+      assert.equal(built.doc.over_budget, true);
+      assert.equal(following, undefined, String(built.doc.action));
+      assert.ok(String(built.doc.action).includes("exception_digest_max_tokens"));
+    } else if (following !== undefined) assert.ok(following.after > after);
+  }
 });
 
 void test("the repos header lists the top 10 by count, then by name", () => {
@@ -459,11 +580,13 @@ void test("100 repos: the worst-case and typical digests stay within 4000 tokens
     ],
     ["quiet", digest([], { plans: 100, repos: 100, cursor: 1842 })],
   ] as const;
-  for (const [label, built] of cases) {
+  const published = [3842, 3843, 1986, 145];
+  cases.forEach(([label, built], index) => {
     const sample = measure(label, built);
     t.diagnostic(JSON.stringify(sample));
     assert.ok(sample.tokens <= 4000, `${label}: ${sample.tokens}`);
-  }
+    assert.equal(sample.tokens, published[index], `${label}: update the published numbers`);
+  });
   assert.equal(cases[0][1].doc.items.length + cases[0][1].doc.omitted.count, 300);
   assert.equal(cases[2][1].doc.items.length, 20);
 });
@@ -502,6 +625,10 @@ void test("properties: within budget and k, every row counted, ranks total, inpu
         assert.equal(built.doc.requiresResponse, false);
         assert.equal(built.doc.requestsWork, false);
         built.doc.items.forEach((item, index) => assert.equal(item.rank, index + 1));
+        const following = continuation(built.doc.action);
+        if (following !== undefined) assert.equal(following.after, built.doc.items.length);
+        if (built.doc.omitted.count > 0)
+          assert.ok(following !== undefined || built.doc.over_budget === true);
         assert.equal(digest([...rows].reverse(), { maxTokens, topK, full }).text, built.text);
       },
     ),
