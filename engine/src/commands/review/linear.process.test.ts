@@ -60,15 +60,6 @@ const copied = (copy: (keys: MapIterator<number>) => readonly number[]) => (m: n
     targets.get(ids[j] ?? -1);
   }
 };
-/** The same hand search over a copy of the keys of a record. */
-const named = (copy: (record: object) => readonly unknown[]) => (m: number) => {
-  const ids = copy(Object.fromEntries(items(m).map((item) => [`k${item}`, item])));
-  for (let at = 0; at < m; at += 10) {
-    const id = `k${at}`;
-    let j = 0;
-    while (j < ids.length && ids[j] !== id) j++;
-  }
-};
 /** Linear work plus a search up to the item on every k-th item: n^2/(2k) next to linear work. */
 const strided = (k: number) => (m: number) => {
   const list = items(m);
@@ -94,26 +85,6 @@ void test("the tripwire fails n^1.5, n^2 and a search on every 16th or 48th item
     shape("n^2 + a fixed search of a million items", quadratic, true),
     shape("n^2 that catches every error", stubborn),
     shape("n^2 over a copy of the map keys", copied(Array.from)),
-    shape(
-      "n^2 over a toArray copy of the map keys",
-      copied((keys) => keys.toArray()),
-    ),
-    shape(
-      "n^2 over a mapped toArray copy",
-      copied((keys) => keys.map((key) => key).toArray()),
-    ),
-    shape(
-      "n^2 over a structured clone",
-      copied((keys) => structuredClone(Array.from(keys))),
-    ),
-    shape(
-      "n^2 over Reflect.ownKeys",
-      named((record) => Reflect.ownKeys(record)),
-    ),
-    shape(
-      "n^2 over Object.getOwnPropertyNames",
-      named((record) => Object.getOwnPropertyNames(record)),
-    ),
     shape("a loop the counters cannot see", (m) => new Uint8Array(m).forEach(() => undefined)),
   ])
     assert.throws(() => assertLinear([failing]), { name: "AssertionError" }, failing[0]);
@@ -132,13 +103,6 @@ const scans: readonly (readonly [name: string, make: (m: number) => () => unknow
     (m) => {
       const parts = Array.from({ length: m }, () => "");
       return () => parts.join("");
-    },
-  ],
-  [
-    "a flat of empty arrays",
-    (m) => {
-      const lists = Array.from({ length: m }, () => []);
-      return () => lists.flat();
     },
   ],
   [
@@ -168,33 +132,24 @@ const scans: readonly (readonly [name: string, make: (m: number) => () => unknow
     },
   ],
   [
+    "map over holes",
+    (m) => {
+      const holes = holey(m);
+      return () => holes.map((hole) => hole);
+    },
+  ],
+  [
+    "a flatMap to a holey array",
+    (m) => {
+      const holes = holey(m);
+      return () => [0].flatMap(() => holes);
+    },
+  ],
+  [
     "Object.keys of a holey array",
     (m) => {
       const holes = holey(m);
       return () => Object.keys(holes);
-    },
-  ],
-  [
-    "JSON of keys it skips",
-    (m) => {
-      const skipped = Object.fromEntries(
-        Array.from({ length: m }, (_, at) => [`k${at}`, undefined]),
-      );
-      return () => JSON.stringify(skipped);
-    },
-  ],
-  [
-    "a union with an empty set",
-    (m) => {
-      const [set, none] = [new Set(items(m)), new Set()];
-      return () => set.union(none);
-    },
-  ],
-  [
-    "Buffer.concat of empty buffers",
-    (m) => {
-      const parts = Array.from({ length: m }, () => Buffer.alloc(0));
-      return () => Buffer.concat(parts);
     },
   ],
 ];
@@ -258,7 +213,15 @@ void test("a call over its budget stops, even through code that catches every er
 void test("only the CPU guard sees backtracking inside one regular expression call", () => {
   // a+b over m letters a backtracks m^2/2 steps inside the engine; the counters see one repeat.
   const pattern = pythonRegex("a+b");
-  const backtracking: Shape = ["backtracking", (m) => () => pattern.test("a".repeat(m)), 1 << 15];
+  const backtracking: Shape = [
+    "backtracking",
+    (m) => {
+      const text = "a".repeat(m);
+      return () => pattern.test(text);
+    },
+    1 << 15,
+    0,
+  ];
   assert.throws(
     () => assertLinear([backtracking], { capMs: 50 }),
     (error: unknown) => error instanceof assert.AssertionError && error.message.includes("of CPU"),
@@ -347,9 +310,40 @@ void test("a call over a bounded range is charged the range it visits", () => {
     ["a split with a limit of one", () => csv.split(",", 1)],
     ["a replace of the first character", () => text.replace("a", "b")],
     ["a slice of a long string", () => text.slice(1)],
+    ["an indexOf that hits the first item", () => list.indexOf(0)],
+    ["a string includes that hits the first character", () => text.includes("a")],
+    ["a some that stops at the first item", () => list.some((item) => item === 0)],
   ] as const) {
     const { units } = work(call);
     assert.ok(units <= 16, `${name}: ${units} units`);
+  }
+});
+
+void test("a call that throws is charged what it visited first", () => {
+  // r3e F11: each call scans m items or holes before its callback or conversion throws.
+  const m = 1 << 16;
+  const text = `${"a".repeat(m - 1)}z`;
+  const parts: unknown[] = Array.from({ length: m }, () => "");
+  parts[m - 1] = {
+    toString: () => {
+      throw new Error("no text");
+    },
+  };
+  const holes = holey(m);
+  holes[m - 1] = 1;
+  for (const [name, call] of [
+    ["a replace whose callback throws", () => text.replace("z", () => assert.fail("replaced"))],
+    ["a join whose last item throws", () => parts.join("")],
+    ["a forEach that throws after its holes", () => holes.forEach(() => assert.fail("visited"))],
+  ] as const) {
+    const { units } = work(() => {
+      try {
+        call();
+      } catch {
+        // Charged before the error left the call.
+      }
+    });
+    assert.ok(units >= m - 1, `${name}: ${units} units`);
   }
 });
 
