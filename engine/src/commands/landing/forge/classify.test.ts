@@ -193,6 +193,18 @@ void test("is_pending_checks_rejection: a definite 422 or GraphQL refusal for pe
   assert.equal(isPendingText(coded, ["deploy HTTP 500"]), true);
   assert.equal(isPendingChecksRejection(new PyValueError(coded), ["deploy HTTP 500"]), false);
   assert.equal(graphqlPendingError(errors(coded), ["deploy HTTP 500"]), false);
+  // A known name that repeats a key: the reader raises at the object's close, before the trailing
+  // text, so the error text holds partial data.
+  const repeated = '{"a":1,"a":2}';
+  assert.equal(isPendingText(`${repeated} pending`, [repeated]), true);
+  assert.equal(
+    isPendingChecksRejection(new PyValueError(`${repeated} pending`), [repeated]),
+    false,
+  );
+  // A name too long for a JS regex defers; Python answers True for both.
+  const long = "a".repeat(40000);
+  assert.throws(() => isPendingText(`${long} pending`, [long]), Defer);
+  assert.throws(() => isPendingChecksRejection(new PyValueError(`${long} pending`), [long]), Defer);
   assert.equal(graphqlPendingError("", []), null);
   assert.equal(graphqlPendingError("[]", []), false);
   assert.equal(graphqlPendingError(errors("HTTP 404 required checks are pending"), []), false);

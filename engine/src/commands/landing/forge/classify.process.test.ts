@@ -234,7 +234,7 @@ function raised(error: unknown): unknown {
     return ["raise", "PendingRequiredChecks", error.message];
   if (error instanceof FailedRequiredChecks)
     return ["raise", "FailedRequiredChecks", error.message];
-  if (error instanceof PyKeyError) return ["raise", "KeyError", `'${error.message}'`];
+  if (error instanceof PyKeyError) return ["raise", "KeyError", error.message];
   return ["crash", String(error)];
 }
 
