@@ -42,7 +42,7 @@ const [entry, cwd, home, ...args] = process.argv.slice(1);
 const { runOpsCommand } = await import(entry);
 process.stdout.write("ready\\n");
 readSync(0, Buffer.alloc(1));
-const out = runOpsCommand("operator-turn", args, { cwd, env: { HOME: home, PATH: process.env.PATH } });
+const out = runOpsCommand("operator-turn", args, { cwd, env: { HOME: home, PATH: process.env.PATH, TZ: process.env.TZ } });
 process.stdout.write(JSON.stringify(out));
 `;
 const PYTHON_CHILD = `

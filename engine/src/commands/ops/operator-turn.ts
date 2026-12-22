@@ -7,7 +7,7 @@ import { action, deferNow, handled, type SelectionResult } from "../selection/ty
 import { parseArgs, plain, type Spec } from "./argv.ts";
 import { assetsFile, fromCwd, readBounded, textOf } from "./files.ts";
 import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
-import { readState, withTurn } from "./turn-files.ts";
+import { readState, withTurn, type Turn } from "./turn-files.ts";
 import { pyJson, stamp, type Json } from "./turn-text.ts";
 
 const TOKEN_MAX = 256;
@@ -66,13 +66,9 @@ const done = (rows: string[], advice: string): SelectionResult =>
   handled(0, [...rows, action(advice)]);
 
 const FIX = action("fix the arguments; run orch.py operator-turn --help");
-function usage(message: string): never {
-  return finish(1, [`error: ${message}`, FIX]);
-}
-
-function refuse(message: string, advice: string): never {
-  return finish(3, [`refused: ${message}`, action(advice)]);
-}
+const usage: (message: string) => never = (message) => finish(1, [`error: ${message}`, FIX]);
+const refuse: (message: string, advice: string) => never = (message, advice) =>
+  finish(3, [`refused: ${message}`, action(advice)]);
 
 function epochMillis(text: string): number | undefined {
   const match = ISO.exec(text);
@@ -238,13 +234,19 @@ const snapshot = (lease: Lease, now: number): Json => ({
   expired: lease.expiry <= now,
 });
 
+/** A mutation checks the zone first, so a mismatch defers before any directory or lock file exists. */
+function turned<T>(call: Call, work: (turn: Turn) => T): T {
+  call.offset();
+  return withTurn(call.state, call.ctx.env, call.resource, work);
+}
+
 function acquire(call: Call): SelectionResult {
   const { resource, now } = call;
   const owner = turnText(call, "owner", true);
   const operation = turnText(call, "operation", true);
   const fingerprint = turnText(call, "fingerprint") ?? null;
   const ttl = turnTtl(call);
-  return withTurn(call.state, call.ctx.env, resource, (turn) => {
+  return turned(call, (turn) => {
     const old = readLease(call);
     if (old !== undefined && old.expiry > now)
       refuse(
@@ -273,7 +275,7 @@ function renew(call: Call): SelectionResult {
   const { resource, now } = call;
   const token = turnToken(call);
   const ttl = turnTtl(call);
-  return withTurn(call.state, call.ctx.env, resource, (turn) => {
+  return turned(call, (turn) => {
     const { lease } = holder(call, readLease(call), token);
     if (Object.keys(lease.row).some((key) => !FIELDS.includes(key)))
       deferNow("the lease has fields the port would not rewrite");
@@ -289,7 +291,7 @@ function release(call: Call): SelectionResult {
   const token = turnToken(call);
   const fingerprint = turnText(call, "fingerprint");
   const outcome = call.flags.get("--outcome") ?? "ok";
-  return withTurn(call.state, call.ctx.env, call.resource, (turn) => {
+  return turned(call, (turn) => {
     const { lease, drift } = holder(call, readLease(call), token, fingerprint);
     const extra = { outcome, drift, released_fingerprint: fingerprint ?? null };
     turn.commit({ rows: [auditRow(call, "release", lease, extra)], remove: true });
@@ -302,7 +304,7 @@ function release(call: Call): SelectionResult {
 function breakTurn(call: Call): SelectionResult {
   const reason = turnText(call, "reason", true);
   const actor = turnText(call, "actor") ?? "unspecified";
-  return withTurn(call.state, call.ctx.env, call.resource, (turn) => {
+  return turned(call, (turn) => {
     const found = readLease(call, false);
     if (found === undefined) return done(["state: free"], "nothing to break; acquire when ready");
     const lease = found === "unreadable" ? undefined : found;
@@ -330,8 +332,8 @@ function clockOf(flags: Flags, ctx: OpsContext): Pick<Call, "now" | "offset"> {
     return {
       now,
       offset: () => {
-        // Python reads the zone from its own environment: this process must see the same one.
-        if ((ctx.env.TZ ?? "") !== (process.env.TZ ?? "")) deferNow("the time zone needs Python");
+        // Python's TZ: unset is the host zone, empty is UTC, so compare exactly.
+        if (ctx.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
         return -new Date(now).getTimezoneOffset();
       },
     };

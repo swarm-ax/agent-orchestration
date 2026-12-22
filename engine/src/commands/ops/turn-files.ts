@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { dirname, join } from "node:path";
@@ -6,6 +5,7 @@ import { dirname, join } from "node:path";
 import { action, deferNow } from "../selection/types.ts";
 import { textOf } from "./files.ts";
 import { finish } from "./result.ts";
+import { findPython, runPython, type Python } from "./turn-python.ts";
 
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 const { O_RDONLY, O_RDWR, O_WRONLY } = fs.constants;
@@ -26,15 +26,6 @@ function closeQuietly(fd: number): void {
   } catch {
     // Nothing is left to undo: the lock and the descriptor end with this process anyway.
   }
-}
-
-function python(env: Env, code: string, stdin: number | "ignore"): boolean {
-  const search = env.PATH === undefined ? {} : { PATH: env.PATH };
-  const run = spawnSync("python3", ["-I", "-S", "-c", code], {
-    env: search,
-    stdio: [stdin, "ignore", "ignore"],
-  });
-  return run.status === 0;
 }
 
 /** `os.makedirs(dir, 0o700)`: only the last directory gets 0o700, the parents get the default mode. */
@@ -88,11 +79,11 @@ function sameFile(left: number, right: number): boolean {
 }
 
 /** Python's `_file_lock`: take flock, and start over when the lock file was retired while waiting. */
-function locked<T>(lock: string, env: Env, work: () => T): T {
+function locked<T>(lock: string, python: Python, work: () => T): T {
   for (;;) {
     const fd = openPlain(lock, O_RDWR | O_APPEND | O_CREAT, 0o666) ?? deferNow("lock vanished");
     try {
-      if (!python(env, FLOCK, fd)) deferNow("flock failed");
+      if (!runPython(python, FLOCK, fd)) deferNow("flock failed");
       const now = openPlain(lock, O_RDONLY, 0);
       const same = now !== undefined && sameFile(fd, now);
       if (now !== undefined) fs.closeSync(now);
@@ -150,7 +141,9 @@ function replaceFile(dirFd: number, path: string, text: string): void {
  * write on nothing defers: Python would repeat a write that already happened, so a failure is final.
  */
 export function withTurn<T>(state: string, env: Env, resource: string, work: (turn: Turn) => T): T {
-  if (!python(env, "import fcntl", "ignore")) deferNow("python3 with flock is not available");
+  const python = findPython(env);
+  if (python === undefined || !runPython(python, "import fcntl", "ignore"))
+    deferNow("python3 with flock is not available");
   const dir = dirname(state);
   makeDirs(dir, 0o700);
   let dirFd: number;
@@ -183,7 +176,7 @@ export function withTurn<T>(state: string, env: Env, resource: string, work: (tu
     }
   };
   try {
-    return locked(`${state}.lock`, env, () => work({ commit }));
+    return locked(`${state}.lock`, python, () => work({ commit }));
   } finally {
     closeQuietly(dirFd);
   }
