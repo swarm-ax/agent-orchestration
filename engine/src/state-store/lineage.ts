@@ -351,7 +351,7 @@ export function recordCertifiedBlob(store: StateStore, input: CertifiedBlob): Ce
   const key = assertBlobInput(input);
   const verifiedHeadSha = assertNonEmptyText(input.verifiedHeadSha, "verifiedHeadSha");
   const createdAtMs = assertNonNegativeInt(input.createdAtMs, "createdAtMs");
-  store.tx((db) => {
+  store.tx((db): unknown => {
     db.prepare(`INSERT INTO certified_blobs(
         repo, pr_ref, path, blob_sha, deps_fingerprint, verified_head_sha, created_at_ms
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -366,6 +366,7 @@ export function recordCertifiedBlob(store: StateStore, input: CertifiedBlob): Ce
       verifiedHeadSha,
       createdAtMs,
     );
+    return undefined;
   });
   return { ...key, verifiedHeadSha, createdAtMs };
 }

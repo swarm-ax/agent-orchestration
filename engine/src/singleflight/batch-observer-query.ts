@@ -1,4 +1,4 @@
-import type { BurstShaper, Priority } from "./burst-shaper.ts";
+import type { BurstShaper, Priority, ShaperTask } from "./burst-shaper.ts";
 import type { EtagCache } from "./etag-cache.ts";
 import type { ForgeClient } from "./forge-client.ts";
 import {
@@ -105,7 +105,7 @@ export type BatchObserverOptions = {
   readonly nowMs?: () => number;
   readonly singleflight?: Singleflight<unknown>;
   readonly etagCache?: EtagCache;
-  readonly shaper?: BurstShaper<() => void>;
+  readonly shaper?: BurstShaper<ShaperTask>;
   /** Once per forge HTTP answer (200/304) or 429, however many calls and keys share it. */
   readonly onForge?: (repo: string, rateLimited: boolean) => void;
 };

@@ -1,3 +1,4 @@
+import type { ShaperTask } from "../singleflight/burst-shaper.ts";
 import { BatchObserver, ForgeClient, type BurstShaper } from "../singleflight/entry.ts";
 import { CapacityLedger } from "./capacity.ts";
 import {
@@ -53,7 +54,7 @@ export class FleetRuntime {
   readonly forgeToken: string | undefined;
   readonly #digest: OwnerDigest;
   readonly #fetch: typeof fetch | undefined;
-  #shaper: BurstShaper<() => void> | undefined;
+  #shaper: BurstShaper<ShaperTask> | undefined;
 
   constructor(
     config: FleetConfig = resolveFleetConfig(process.env, fleetDefaults),
@@ -67,11 +68,11 @@ export class FleetRuntime {
   }
 
   /** One shaper per runtime: the observer's and the one reconcile checks admission against. */
-  observerShaper(): BurstShaper<() => void> {
+  observerShaper(): BurstShaper<ShaperTask> {
     return (this.#shaper ??= observerShaper(this.config.observer));
   }
 
-  createObserver(shaper: BurstShaper<() => void>): BatchObserver {
+  createObserver(shaper: BurstShaper<ShaperTask>): BatchObserver {
     const client = new ForgeClient({
       shaper,
       fetchImpl: boundedFetch(this.#fetch ?? globalThis.fetch, this.config.observer.forgeTimeoutMs),

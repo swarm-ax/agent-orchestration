@@ -28,7 +28,7 @@ import {
   type ObserveResult,
   type ObserveTarget,
 } from "./batch-observer-query.ts";
-import type { BurstShaper, Priority } from "./burst-shaper.ts";
+import type { BurstShaper, Priority, ShaperTask } from "./burst-shaper.ts";
 import { ForgeRateLimitError, type ForgeClient } from "./forge-client.ts";
 import { detectPrOverlaps, type CachedPrEntry, type PrOverlapReport } from "./overlap.ts";
 import { abortReason, onAbort, Singleflight } from "./singleflight.ts";
@@ -74,7 +74,7 @@ export class BatchObserver {
   readonly #staleTtlMs: number;
   readonly #nowMs: () => number;
   readonly #singleflight: Singleflight<unknown>;
-  readonly #shaper: BurstShaper<() => void> | undefined;
+  readonly #shaper: BurstShaper<ShaperTask> | undefined;
   readonly #onForge: (repo: string, rateLimited: boolean) => void;
   /** Per ref, the forge answer it holds: its read's send order and time (O1), present in #cache
    * or absent (O2). Seeds stand apart: a seed never replaces or becomes a forge answer (O7). */

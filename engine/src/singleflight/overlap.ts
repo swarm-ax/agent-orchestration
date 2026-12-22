@@ -79,7 +79,7 @@ function buildOverlapPairs(byRepoFile: Map<string, Map<string, Set<number>>>): P
     const fileMap = byRepoFile.get(repo);
     if (fileMap === undefined) continue;
     for (const file of [...fileMap.keys()].sort(compareText)) {
-      const prs = [...(fileMap.get(file) ?? [])].sort((a, b) => a - b);
+      const prs = Array.from(fileMap.get(file) ?? new Set<number>()).sort((a, b) => a - b);
       for (let i = 0; i < prs.length; i++) {
         const first = prs[i];
         if (first === undefined) continue;

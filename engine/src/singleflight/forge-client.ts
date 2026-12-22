@@ -1,4 +1,4 @@
-import { BurstShaper, type Priority } from "./burst-shaper.ts";
+import { BurstShaper, type Priority, type ShaperTask } from "./burst-shaper.ts";
 import { EtagCache } from "./etag-cache.ts";
 import {
   buildPreflightGraphqlDocument,
@@ -58,7 +58,7 @@ export type ForgeClientOptions = {
   baseUrl?: string;
   singleflight?: Singleflight<unknown>;
   etagCache?: EtagCache;
-  shaper?: BurstShaper<() => void>;
+  shaper?: BurstShaper<ShaperTask>;
   nowMs?: () => number;
   sleepImpl?: (ms: number) => Promise<void>;
   loadEtag?: (key: string) => ForgeEtagEntry | undefined | Promise<ForgeEtagEntry | undefined>;
@@ -85,7 +85,7 @@ let clientId = 0;
 /** Numbers GraphQL reads in the order they are sent, across clients: the order of observations. */
 let gqlSeq = 0;
 /** One wake timer per request queue, shared by every client that drains it (R3-4). */
-const wakes = new WeakMap<BurstShaper<() => void>, ReturnType<typeof setTimeout>>();
+const wakes = new WeakMap<BurstShaper<ShaperTask>, ReturnType<typeof setTimeout>>();
 const record = (value: unknown) => (isRecord(value) ? value : undefined);
 export class ForgeClient {
   readonly #options: ForgeClientOptions;
@@ -93,7 +93,7 @@ export class ForgeClient {
   readonly #nowMs: () => number;
   readonly #singleflight: Singleflight<unknown>;
   readonly #etagCache: EtagCache;
-  readonly #shaper: BurstShaper<() => void>;
+  readonly #shaper: BurstShaper<ShaperTask>;
   readonly #clientId = clientId++;
   readonly #gqlFlights = new WeakMap<Promise<unknown>, GqlFlight>();
 
@@ -157,7 +157,7 @@ export class ForgeClient {
           ? (raw.rawData as T)
           : validate(raw.rawData, raw.fetchedAtMs, raw.fetchSeq);
       if (isThenable(data)) {
-        void Promise.resolve(data).catch(() => {});
+        void Promise.resolve(data as PromiseLike<unknown>).catch(() => {});
         throw new TypeError("GraphQL validator must be synchronous");
       }
       return {
@@ -440,7 +440,8 @@ export class ForgeClient {
   /** The queue's wake timer goes with its last request, whichever client queued it (R3-4). */
   #sleep(): void {
     if (this.#shaper.stats().pending > 0) return;
-    clearTimeout(wakes.get(this.#shaper));
+    const wake = wakes.get(this.#shaper);
+    if (wake !== undefined) clearTimeout(wake);
     wakes.delete(this.#shaper);
   }
 }

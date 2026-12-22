@@ -39,7 +39,7 @@ export function recordEffortCeiling(store: StateStore, entry: EffortCeiling): vo
   assertNonNegativeInt(expiresAtMs, "expiresAtMs");
   if (expiresAtMs <= recordedAtMs) throw new RangeError("expiresAtMs must be after recordedAtMs");
 
-  store.tx((db) => {
+  store.tx((db): unknown => {
     db.prepare(`
       INSERT INTO effort_ceilings(scope_key, max_effort, reason, source, recorded_at_ms, expires_at_ms)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -47,6 +47,7 @@ export function recordEffortCeiling(store: StateStore, entry: EffortCeiling): vo
         max_effort = excluded.max_effort, reason = excluded.reason, source = excluded.source,
         recorded_at_ms = excluded.recorded_at_ms, expires_at_ms = excluded.expires_at_ms
     `).run(scopeKey, maxEffort, reason, source, recordedAtMs, expiresAtMs);
+    return undefined;
   });
 }
 

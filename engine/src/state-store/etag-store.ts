@@ -58,7 +58,7 @@ export function putEtagEntry(
   if (expiresAtMs !== null) assertNonNegativeInt(expiresAtMs, "expiresAtMs");
   if (maxEntries !== undefined) assertNonNegativeInt(maxEntries, "maxEntries");
 
-  store.tx((db) => {
+  store.tx((db): unknown => {
     db.prepare(`
       INSERT INTO etag_cache(cache_key, etag, body, fetched_at_ms, expires_at_ms, updated_at_ms)
       VALUES (?, ?, ?, ?, ?, ?)
@@ -66,13 +66,14 @@ export function putEtagEntry(
         etag = excluded.etag, body = excluded.body, fetched_at_ms = excluded.fetched_at_ms,
         expires_at_ms = excluded.expires_at_ms, updated_at_ms = excluded.updated_at_ms
     `).run(cacheKey, etag, body, fetchedAtMs, expiresAtMs, updatedAtMs);
-    if (maxEntries === undefined) return;
+    if (maxEntries === undefined) return undefined;
     db.prepare(`
       DELETE FROM etag_cache WHERE cache_key IN (
         SELECT cache_key FROM etag_cache ORDER BY updated_at_ms, cache_key
         LIMIT (SELECT max(count(*) - ?, 0) FROM etag_cache)
       )
     `).run(maxEntries);
+    return undefined;
   });
 }
 
