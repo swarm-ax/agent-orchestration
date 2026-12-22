@@ -50,7 +50,4 @@ function coverage(
   }
   return covered.has(slot(base, head));
 }
-export const hasFullCoverage = asPython(coverage, (rows, base, head, options?: CoverageOptions) => [
-  [base, head, options?.errors],
-  rows,
-]);
+export const hasFullCoverage = asPython(coverage, 4);
