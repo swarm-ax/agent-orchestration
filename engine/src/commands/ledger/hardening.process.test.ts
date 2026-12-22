@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs, {
   chmodSync,
   closeSync,
   constants,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -27,7 +28,7 @@ import { runLedgerMutation } from "./entry.ts";
 
 // Review r1 of #1501: the open must never follow a link, a failure after the first byte must never
 // be a `defer` (the row may exist and a retry would duplicate it), the directory entry of a new
-// ledger is synced under the lock, and a missing lock helper must not leave a lock file behind.
+// ledger is synced under the lock, and an unusable lock database must not cost or repeat a row.
 const ARGV = (
   "--event select --repo r --complexity standard --risk low --provider p --model m " +
   "--effort low --role reviewer --now 2026-01-01T00:00:00+00:00"
@@ -39,7 +40,11 @@ type Sandbox = { dir: string; ledger: string; lock: string };
 
 function sandbox(): Sandbox {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "ledger-hardening-"));
-  return { dir, ledger: join(dir, "ledger.jsonl"), lock: join(dir, "ledger.jsonl.lock") };
+  return {
+    dir,
+    ledger: join(dir, "ledger.jsonl"),
+    lock: join(dir, "ledger.jsonl.write.lock.sqlite"),
+  };
 }
 
 function run(box: Sandbox, over: Record<string, string> = {}): CommandResult {
@@ -291,46 +296,44 @@ await test("F3: an empty ledger left by another writer still gets its directory 
   }
 });
 
-await test("F4: without flock and python3 on PATH nothing is created", () => {
+await test("F4: the lock needs no program from PATH", () => {
   for (const path of ["/nonexistent", "", "relative/bin"]) {
     const box = sandbox();
     try {
-      const result = run(box, { PATH: path });
-      assert.equal(result.status, "defer", path);
-      assert.match(reasonOf(result), pythonRegex(String.raw`flock or python3`));
-      assert.deepEqual(readdirSync(box.dir), [], "no lock file left behind");
+      assert.equal(run(box, { PATH: path }).status, "handled", path);
+      assert.equal(rows(box).length, 1);
+      assert.equal(lstatSync(box.lock).mode & 0o777, 0o600);
     } finally {
       rmSync(box.dir, { recursive: true, force: true });
     }
   }
 });
 
-await test("F4: python3 alone on PATH takes the lock", () => {
-  const box = sandbox();
-  try {
-    const bin = join(box.dir, "bin");
-    mkdirSync(bin);
-    const found = spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim();
-    symlinkSync(found, join(bin, "python3"));
-    assert.equal(run(box, { PATH: bin }).status, "handled");
-    assert.equal(rows(box).length, 1);
-  } finally {
-    rmSync(box.dir, { recursive: true, force: true });
-  }
-});
-
-await test("F4: a lock helper that fails defers without a row", () => {
-  const box = sandbox();
-  try {
-    const bin = join(box.dir, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "flock"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    const result = run(box, { PATH: bin });
-    assert.equal(result.status, "defer");
-    assert.equal(reasonOf(result), "lock helper failed");
-    assert.ok(!readdirSync(box.dir).includes("ledger.jsonl"), "no ledger was created");
-  } finally {
-    rmSync(box.dir, { recursive: true, force: true });
+await test("F4: a lock database the owner cannot trust defers without a row or a ledger", () => {
+  const unsafe: Record<string, (lock: string) => void> = {
+    "mode 0400": (lock) => writeFileSync(lock, "", { mode: 0o400 }),
+    "mode 0644": (lock) => {
+      writeFileSync(lock, "");
+      chmodSync(lock, 0o644);
+    },
+    garbage: (lock) => writeFileSync(lock, "x".repeat(4096), { mode: 0o600 }),
+    folder: (lock) => mkdirSync(lock),
+    "journal link": (lock) => symlinkSync("gone", `${lock}-journal`),
+  };
+  for (const [name, prepare] of Object.entries(unsafe)) {
+    const box = sandbox();
+    try {
+      prepare(box.lock);
+      const before = readdirSync(box.dir);
+      assert.equal(run(box).status, "defer", name);
+      assert.deepEqual(
+        readdirSync(box.dir).filter((file) => file !== "ledger.jsonl.write.lock.sqlite"),
+        before.filter((file) => file !== "ledger.jsonl.write.lock.sqlite"),
+        name,
+      );
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
   }
 });
 

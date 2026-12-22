@@ -45,7 +45,7 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
 /** One append under the lock; once the first byte may be written a failure is loud, never a defer. */
 export function write(real: string, ledger: string, line: string, env: LedgerMutationEnv): void {
   try {
-    appendLine(real, line, env.env, env.durable !== false);
+    appendLine(real, line, env.durable !== false);
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
     finish(handled(1, [], `error: ${error.message}\naction: inspect ${ledger} before any rerun\n`));

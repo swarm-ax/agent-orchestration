@@ -227,7 +227,7 @@ class TestRetention(unittest.TestCase):
 
         def race(src, dst):
             if src == path + ".rollup.tmp":
-                with ledger._file_lock(path + ".lock", blocking=False) as free:
+                with ledger._sqlite_lock(path + ".write.lock.sqlite", blocking=False) as free:
                     blocked = not free
                 if not blocked:
                     migrations.append(reports._migrate_ledger(orch, self.path, {"old": "new"}))
@@ -497,7 +497,7 @@ class TestRetention(unittest.TestCase):
                 for stream in (self.store.path, self.store.usage):
                     with ledger._file_lock(stream + ".retention.lock", blocking=False) as acquired:
                         self.assertFalse(acquired)
-                    with ledger._file_lock(stream + ".lock", blocking=False) as acquired:
+                    with ledger._sqlite_lock(stream + ".write.lock.sqlite", blocking=False) as acquired:
                         self.assertFalse(acquired)
                 rename(src, dst)
                 moved.append(dst)

@@ -11,13 +11,13 @@ import {
   readlinkSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { comparable, putFile } from "../shared/lock-files.process.test.ts";
 import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 
 // `usage` with telemetry on, decided here for `--from manual` single runs. Every scenario runs the
@@ -25,6 +25,7 @@ import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
 // and the whole tree (type, mode, exact bytes). The only masked bytes are the random
 // `idempotency_key` (checked for shape) and, without `--now`, the wall-clock part of `ts`.
 const root = new URL("../../../../", import.meta.url).pathname;
+const scripts = join(root, "skills/agent-orchestration/scripts");
 const oracle = process.env.ORCH_BIN ?? "";
 const orch =
   oracle !== ""
@@ -173,6 +174,10 @@ const handled: Scenario[] = [
   ),
   ok("the run is recorded with a JSON escape", [U()], ledger(escaped("r1"))),
   ok("an old lock file", [U()], { files: { [`${LEDGER}.lock`]: "" } }),
+  ok("a lock database", [U()], { files: { [`${LEDGER}.write.lock.sqlite`]: "" } }),
+  ok("the usage stream lock beside a single ledger", [U()], {
+    files: { [`${LEDGER}.usage.jsonl.write.lock.sqlite`]: "", [`${LEDGER}.usage.jsonl.lock`]: "" },
+  }),
   ok("a repository without a policy", [U()], {
     git: "work",
     files: { "work/AGENTS.md": "# A\n## Orchestrations\n- Ledger: x\n" },
@@ -215,7 +220,7 @@ function sandbox(layout: Layout): string {
   };
   for (const name of ["work", CFG, STATE]) mkdirSync(join(dir, name), { recursive: true });
   chmodSync(join(dir, STATE), 0o700);
-  for (const [path, body] of Object.entries(files)) put(path, (full) => writeFileSync(full, body));
+  for (const [path, body] of Object.entries(files)) put(path, (full) => putFile(full, body));
   for (const [path, to] of Object.entries(layout.links ?? {}))
     put(path, (full) => symlinkSync(to, full));
   chmodSync(join(dir, `${STATE}host-id`), 0o600);
@@ -246,7 +251,7 @@ function snapshot(dir: string, wall: boolean, prefix = ""): string[] {
       if (info.isDirectory())
         return [`${prefix}${name}/ ${mode}`, ...snapshot(path, wall, `${prefix}${name}/`)];
       if (info.isSymbolicLink()) return [`${prefix}${name} -> ${readlinkSync(path)}`];
-      const text = readFileSync(path).toString("latin1");
+      const text = comparable(path, readFileSync(path).toString("latin1"));
       return [
         `${prefix}${name} ${mode} ${JSON.stringify(mask(wall ? mask(text, '"ts":"', 25, 6) : text, '"idempotency_key":"', 32))}`,
       ];
@@ -349,27 +354,68 @@ await test("the engines read each other's rows and never repeat a run", () => {
   }
 });
 
-await test("a writer that holds the lock makes the port look again before it appends", async () => {
-  const dir = sandbox({});
+/** Runs the port while a Python writer holds the lock: it prepares, waits, then ends its work. */
+async function besideWriter(dir: string, prepare: string, finish: string) {
   const script = [
-    "import fcntl, time",
-    `f = open(${JSON.stringify(join(dir, LEDGER + ".lock"))}, 'a+b'); fcntl.flock(f, fcntl.LOCK_EX)`,
-    "print('held', flush=True); time.sleep(0.6)",
-    `open(${JSON.stringify(join(dir, LEDGER))}, 'a').write(${JSON.stringify(row("usage", "r1"))})`,
+    `import sys, time; sys.path.insert(0, ${JSON.stringify(scripts)}); import orch_ledger`,
+    `ledger = ${JSON.stringify(join(dir, LEDGER))}`,
+    "with orch_ledger._sqlite_lock(ledger + '.write.lock.sqlite'):",
+    `    ${prepare}`,
+    "    print('held', flush=True); time.sleep(0.6)",
+    `    ${finish}`,
   ].join("\n");
-  const holder = spawn("python3", ["-c", script], { stdio: ["ignore", "pipe", "ignore"] });
+  const holder = spawn("python3", ["-B", "-c", script], { stdio: ["ignore", "pipe", "inherit"] });
   try {
     await new Promise<void>((done) => holder.stdout.once("data", () => done()));
-    const got = port(dir, { name: "", steps: [] }, U());
-    assert.deepEqual(got, {
-      status: "handled",
-      exitCode: 0,
-      stdout: "ok: usage already recorded\n",
-      stderr: "",
-    });
-    assert.equal(readFileSync(join(dir, LEDGER), "utf8"), row("usage", "r1"));
+    return port(dir, { name: "", steps: [] }, U());
   } finally {
     holder.kill();
-    rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+const append = (text: string): string =>
+  `with open(ledger, 'a') as f: f.write(${JSON.stringify(text)})`;
+const whole = row("usage", "r1");
+for (const [name, prepare, finish] of [
+  [
+    "a writer that holds the lock makes the port look again before it appends",
+    "pass",
+    append(whole),
+  ],
+  [
+    "a row another writer has half written is read again under the lock",
+    append(whole.slice(0, 20)),
+    append(whole.slice(20)),
+  ],
+] as const)
+  await test(name, async () => {
+    const dir = sandbox({});
+    try {
+      assert.deepEqual(await besideWriter(dir, prepare, finish), {
+        status: "handled",
+        exitCode: 0,
+        stdout: "ok: usage already recorded\n",
+        stderr: "",
+      });
+      assert.equal(readFileSync(join(dir, LEDGER), "utf8"), whole);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+for (const [name, finish, left] of [
+  ["split", "open(ledger + '.order', 'wb').write(b'S')", "ledger.jsonl.order"],
+  ["left with a partial row", append("{"), "ledger.jsonl"],
+] as const)
+  await test(`a ledger ${name} while the port waits for the lock defers without a row`, async () => {
+    const dir = sandbox({});
+    try {
+      assert.equal((await besideWriter(dir, "pass", finish)).status, "defer");
+      const names = readdirSync(dirname(join(dir, LEDGER)));
+      assert.ok(names.includes(left));
+      if (names.includes("ledger.jsonl"))
+        assert.equal(readFileSync(join(dir, LEDGER), "utf8"), "{");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });

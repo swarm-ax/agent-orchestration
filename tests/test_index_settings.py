@@ -106,4 +106,5 @@ class IndexSettings(TestCase):
             self.assertEqual(store.append_usage(batch, 1, "t"), (1, 0, 0, 0, 1, False))
             start.assert_not_called()
             self.assertFalse(cache.exists())
-            self.assertEqual(list(path.parent.glob(path.name + "*.sqlite*")), [])
+            self.assertEqual({p.name for p in path.parent.glob(path.name + "*.sqlite*")},
+                             {path.name + ".write.lock.sqlite", path.name + ".usage.jsonl.write.lock.sqlite"})

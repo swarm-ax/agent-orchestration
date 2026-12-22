@@ -83,7 +83,7 @@ class TestRecovery(unittest.TestCase):
 
     def integrity(self):
         locks = list(self.root.glob("*.lock.sqlite"))
-        self.assertEqual(len(locks), 3)
+        self.assertEqual(len(locks), 5, "two writer, two stream and one rebuild lock")
         subprocess.run([NODE, "-e", CHECK, self.current(), *locks], check=True)
 
     def test_handoff_layout_and_alias(self):

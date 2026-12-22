@@ -237,7 +237,7 @@ class DispatchCheckTests(unittest.TestCase):
         plan_before = plan.read_text()
         assignment_path = plan.with_suffix(".md.dispatch.json")
         assignment_before = assignment_path.read_text()
-        lock = self.ledger.with_suffix(".jsonl.lock")
+        lock = self.ledger.with_suffix(".jsonl.write.lock.sqlite")
         lock.unlink()
         lock.mkdir()
         self.assertIn("restore ledger write access and rerun the same item --dispatch command",

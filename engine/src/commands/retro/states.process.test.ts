@@ -132,7 +132,11 @@ const cases: Case[] = [
       box.env.PATH = join(box.top, "bin");
     },
   }),
-  c("ledger lock beside", via(), { ledger: BOUND, home: { "ledger.jsonl.lock": "" } }),
+  c("ledger lock beside", via(), {
+    ledger: BOUND,
+    home: { "ledger.jsonl.write.lock.sqlite": "" },
+  }),
+  c("old ledger lock beside", via(), { ledger: BOUND, home: { "ledger.jsonl.lock": "" } }),
   c("umask 077", via(), { umask: 0o077 }),
   c("umask 0", via(), { umask: 0 }),
   c("umask 027 with a ledger", via(), { umask: 0o027, ledger: BOUND, ...live }),

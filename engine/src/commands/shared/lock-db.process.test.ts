@@ -26,7 +26,9 @@ const CLAIM = ".conversations.tick.json.lock.sqlite";
 const PLAN_TICK = "work.tick.json.lock.sqlite";
 const TURN = `${createHash("sha256").update("ci").digest("hex").slice(0, 32)}.json.lock.sqlite`;
 const ITEMS = "work.md.items.lock.sqlite";
-const ALL = [RETRO, CLAIM, PLAN_TICK, TURN, ITEMS];
+const LEDGER = "ledger.jsonl.write.lock.sqlite";
+const USAGE = "ledger.jsonl.usage.jsonl.write.lock.sqlite";
+const ALL = [RETRO, CLAIM, PLAN_TICK, TURN, ITEMS, LEDGER, USAGE];
 const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
   .pathname;
 const module = new URL("./lock-db.ts", import.meta.url).href;
@@ -166,8 +168,11 @@ const callers: [lock: string, args: string[]][] = [
   [ITEMS, ["item", "plans/work.md", "a", "--note", "n", ...NOW]],
   [ITEMS, ["pause", "--plan", "plans/work.md", "--reason", "r", ...NOW]],
   [ITEMS, ["plan", "close", "plans/work.md", "--note", "n", ...NOW]],
+  [LEDGER, ["log", "--event", "friction", "--repo", "r", "--ref", "i", "--note", "n", ...NOW]],
+  [LEDGER, ["usage", "--from", "manual", "--run-id", "1", "--role", "reviewer", ...NOW]],
 ];
-const folders: Record<string, string> = { [RETRO]: ".", [TURN]: "operator-turns" };
+const quiet = [TURN, ITEMS, LEDGER];
+const folders: Record<string, string> = { [RETRO]: ".", [LEDGER]: ".", [TURN]: "operator-turns" };
 
 for (const [name, args] of callers)
   await test(`orch.py ${args.slice(0, 2).join(" ")} waits while the engine holds ${name}`, async (t) => {
@@ -178,6 +183,8 @@ for (const [name, args] of callers)
       join(dir, "plans/work.threads.json"),
       '{"schema_version": 1, "repo": "demo-app", "threads": []}\n',
     );
+    if (args[0] === "usage")
+      writeFileSync(join(dir, "assets.yaml"), "preferences:\n  ledger:\n    usage_enabled: true\n");
     if (name === ITEMS) writeFileSync(join(dir, "plans/work.md"), PLAN);
     const folder = join(dir, folders[name] ?? "plans");
     mkdirSync(folder, { recursive: true });
@@ -205,7 +212,7 @@ for (const [name, args] of callers)
       held.release();
     }
     const code = await done;
-    if (name === TURN || name === ITEMS) assert.equal(code, 0, out);
+    if (quiet.includes(name)) assert.equal(code, 0, out);
     assert.ok(!out.includes("restore access"), out);
     assert.ok(existsSync(lock), "the permanent lock database stays");
   });
