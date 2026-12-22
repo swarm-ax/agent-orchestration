@@ -1,9 +1,11 @@
 // The local tick runner: Markdown plans and a snapshot file in, claim state and informational
 // envelopes out. readers.test.ts replays the recorded Python fixtures through the same readers.
 // Also: quiet ticks write nothing, claims merge by the later day, one tick at a time (lock),
-// no write through a symlink, delivery that survives a failed append, and the outbox rotation.
+// no write through a symlink, delivery that survives a failed append, the outbox rotation and
+// its size setting, a torn outbox tail, and an unwritable plans dir.
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
 
 import { runLocalTick } from "./entry.ts";
@@ -47,7 +50,12 @@ interface Home {
   plans: string;
   options(now: string, env?: Record<string, string>): TickOptions;
   snapshot(threads: readonly ConversationRow[], listing?: object): void;
-  state(): { days: Record<string, string>; alerts: unknown[]; fallback?: string };
+  state(): {
+    days: Record<string, string>;
+    alerts: unknown[];
+    fallback?: string;
+    pending?: string[];
+  };
   outbox(): unknown[];
 }
 
@@ -360,17 +368,104 @@ void test("a missing plans dir is a note and writes nothing", () => {
   }
 });
 
-void test("the outbox rotates to .1 once it reaches tick.outbox_max_bytes", () => {
-  const h = home("local", "    outbox_max_bytes: 100\n");
+void test("the outbox rotates to .1 at tick.outbox_max_bytes, never over an unread .1", () => {
+  const h = home("local", "    outbox_max_bytes: 4096\n");
   try {
     writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
     h.snapshot([finished("worker-1")]);
-    ok(runLocalTick(h.options("2026-11-20T21:00:00Z")));
-    const first = readFileSync(join(h.plans, OUTBOX), "utf8");
-    ok(runLocalTick(h.options("2026-11-21T09:00:00Z")));
-    assert.equal(readFileSync(join(h.plans, `${OUTBOX}.1`), "utf8"), first);
-    assert.equal(h.outbox().length, 1);
+    const outbox = join(h.plans, OUTBOX);
+    const filler = "x".repeat(4095) + "\n";
+    writeFileSync(outbox, filler);
+    const first = ok(runLocalTick(h.options("2026-11-20T21:00:00Z"))).envelopes;
+    assert.equal(readFileSync(`${outbox}.1`, "utf8"), filler);
+    assert.deepEqual(h.outbox(), first);
+    writeFileSync(outbox, filler, { flag: "a" });
+    const kept = readFileSync(outbox, "utf8");
+    const second = ok(runLocalTick(h.options("2026-11-21T09:00:00Z"))).envelopes;
+    assert.equal(readFileSync(`${outbox}.1`, "utf8"), filler, "an unread .1 is never replaced");
+    assert.equal(readFileSync(outbox, "utf8"), kept + JSON.stringify(second[0]) + "\n");
+    rmSync(`${outbox}.1`);
+    const third = ok(runLocalTick(h.options("2026-11-22T09:00:00Z"))).envelopes;
+    assert.equal(readFileSync(`${outbox}.1`, "utf8"), kept + JSON.stringify(second[0]) + "\n");
+    assert.deepEqual(h.outbox(), third);
   } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("an invalid tick.outbox_max_bytes is a note and the 1 MiB default", () => {
+  for (const value of ["100", "0", "-1", "1.5", "big", "true"]) {
+    const h = home("local", `    outbox_max_bytes: ${value}\n`);
+    try {
+      writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+      h.snapshot([finished("worker-1")]);
+      writeFileSync(join(h.plans, OUTBOX), "x".repeat(4095) + "\n");
+      const result = ok(runLocalTick(h.options("2026-11-20T21:00:00Z")));
+      assert.deepEqual(result.notes, [
+        "tick.outbox_max_bytes must be an integer of at least 4096; using 1048576",
+      ]);
+      assert.equal(existsSync(join(h.plans, `${OUTBOX}.1`)), false, value);
+    } finally {
+      rmSync(h.root, { recursive: true, force: true });
+    }
+  }
+});
+
+void test("a delivered envelope is not delivered again once the consumer drains the outbox", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    assert.equal(ok(runLocalTick(h.options("2026-11-20T21:00:00Z"))).envelopes.length, 1);
+    assert.deepEqual(h.state().pending, []);
+    writeFileSync(join(h.plans, OUTBOX), "");
+    const before = stamp(join(h.plans, STATE));
+    assert.deepEqual(ok(runLocalTick(h.options("2026-11-20T21:05:00Z"))).envelopes, []);
+    assert.equal(readFileSync(join(h.plans, OUTBOX), "utf8"), "");
+    assert.deepEqual(stamp(join(h.plans, STATE)), before);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("a torn last outbox line is ended before the next envelope is appended", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    writeFileSync(join(h.plans, OUTBOX), '{"kind":"status"}\n{"kind":"sta');
+    const [sent] = ok(runLocalTick(h.options("2026-11-20T21:00:00Z"))).envelopes;
+    assert.deepEqual(readFileSync(join(h.plans, OUTBOX), "utf8").split("\n"), [
+      '{"kind":"status"}',
+      '{"kind":"sta',
+      JSON.stringify(sent),
+      "",
+    ]);
+  } finally {
+    rmSync(h.root, { recursive: true, force: true });
+  }
+});
+
+void test("a plans dir the tick cannot write, or that is a file, is one error, not a crash", () => {
+  const h = home();
+  try {
+    writeFileSync(join(h.plans, "sample.md"), planMarkdown(SELF_PLAN));
+    h.snapshot([finished("worker-1")]);
+    const action = (dir: string) => ({
+      status: "error",
+      action: `make ${dir} a writable directory; the tick keeps its lock and state there`,
+    });
+    if (process.getuid?.() !== 0) {
+      chmodSync(h.plans, 0o500);
+      assert.deepEqual(runLocalTick(h.options("2026-11-20T21:00:00Z")), action(h.plans));
+      chmodSync(h.plans, 0o700);
+    }
+    const file = join(h.root, "plans.txt");
+    writeFileSync(file, "");
+    const options = { ...h.options("2026-11-20T21:00:00Z"), plansDir: file };
+    assert.deepEqual(runLocalTick(options), action(file));
+  } finally {
+    chmodSync(h.plans, 0o700);
     rmSync(h.root, { recursive: true, force: true });
   }
 });

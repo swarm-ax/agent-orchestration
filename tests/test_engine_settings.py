@@ -147,9 +147,10 @@ class EngineSettings(TestCase):
             repair = "set preferences.tick.sources to llm, local, auto, or a list of llm and local"
             self.assertEqual((status, repair in output), (0, False) if ok else (1, True), f"{value}: {output}")
 
-    def test_outbox_max_bytes_is_a_known_positive_integer(self):
+    def test_outbox_max_bytes_is_a_known_integer_of_at_least_4096(self):
         assets = Path.home() / "outbox.yaml"
-        for value, ok in (("1048576", True), ("100", True), ("null", True), ("0", False), ("-1", False), ('"1"', False)):
+        for value, ok in (("1048576", True), ("4096", True), ("null", True), ("4095", False), ("100", False),
+                          ("0", False), ("-1", False), ('"4096"', False), ("true", False)):
             assets.write_text(f"preferences:\n  tick:\n    outbox_max_bytes: {value}\n", encoding="utf-8")
             status, output = self.run_check(["check", "--assets", str(assets)], {})
             self.assertEqual((status, "tick.outbox_max_bytes" in output), (0, False) if ok else (1, True), f"{value}: {output}")
