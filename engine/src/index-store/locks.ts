@@ -1,4 +1,4 @@
-import { closeSync, constants, lstatSync, openSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, type Stats } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
 import {
@@ -39,19 +39,26 @@ export function retry<T>(limit: Deadline, operation: () => T): T {
     }
   }
 }
-function privateFile(path: string): void {
-  const s = lstatSync(path);
+function privateStat(s: Stats, allowVanished = false): void {
+  if (allowVanished && s.isFile() && s.nlink === 0) return;
   if (!s.isFile() || s.nlink !== 1 || (s.mode & 0o077) !== 0 || s.uid !== process.getuid?.())
     throw new Error("Unsafe cache entry");
 }
-function checkSidecars(path: string): void {
-  for (const suffix of ["", "-journal", "-shm", "-wal"])
-    if (lstatSync(path + suffix, { throwIfNoEntry: false }) !== undefined)
-      privateFile(path + suffix);
+function privateFile(path: string): void {
+  privateStat(lstatSync(path));
+}
+function checkSidecars(path: string): boolean {
+  let exists = false;
+  for (const suffix of ["", "-journal", "-shm", "-wal"]) {
+    const s = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (s === undefined) continue;
+    if (suffix === "") exists = true;
+    privateStat(s, suffix !== "");
+  }
+  return exists;
 }
 function ensurePrivateFile(path: string): void {
-  checkSidecars(path);
-  if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) return;
+  if (checkSidecars(path)) return;
   let fd: number;
   try {
     fd = openSync(
@@ -108,12 +115,13 @@ export type LockDbHandle = {
   sqliteVersion: number;
   release: () => void;
 };
-function initLockGuard(db: DatabaseSync, attempt: () => void): void {
+function initLockGuard(db: DatabaseSync, attempt: () => void, commit: () => void): void {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
     db.exec(
-      "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1; COMMIT",
+      "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
     );
+    commit();
     attempt();
   } else if (version !== 1) throw new Error("Invalid permanent lock schema");
   const rows = db.prepare("SELECT id FROM guard").all();
@@ -123,23 +131,29 @@ export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHand
   ensurePrivateFile(path);
   const limit = options?.limit;
   const singleAttempt = options?.election === true || limit === undefined;
+  const openBusyTimeout = options?.election === true ? 1000 : 0;
   const openConn = () =>
     openProjectionWithMode(
       path,
       options?.journalMode === undefined
-        ? { openBusyTimeout: 0 }
-        : { journalMode: options.journalMode, openBusyTimeout: 0 },
+        ? { openBusyTimeout }
+        : { journalMode: options.journalMode, openBusyTimeout },
     );
   const conn = singleAttempt ? openConn() : retry(limit, openConn);
   const db = conn.db;
   try {
     const begin = () => db.exec("BEGIN IMMEDIATE");
+    const runCommit = () => db.exec("COMMIT");
     const attempt = () => {
       if (singleAttempt) begin();
       else retry(limit, begin);
     };
+    const commit = () => {
+      if (singleAttempt) runCommit();
+      else retry(limit, runCommit);
+    };
     attempt();
-    initLockGuard(db, attempt);
+    initLockGuard(db, attempt, commit);
   } catch (error) {
     db.close();
     throw error;
