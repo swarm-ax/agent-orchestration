@@ -11,10 +11,11 @@
 // written atomically first, then appended to the outbox, skipping lines it already holds, and every
 // tick first re-delivers the previous `pending`, then clears it. A crash or a failed append never
 // loses an envelope, and a retry never appends one twice. A torn last line (a crash mid-append)
-// is ended with a newline, and an append cut short (a file size limit) is undone. No read or write
-// follows a symlink or blocks on a FIFO: the snapshot and claim states are read as regular files
-// (at most 64 MiB), the outbox opens with O_NOFOLLOW, the state goes through an O_EXCL temp file
-// with a random suffix, and a state path that is not a regular file is refused.
+// is ended with a newline before the next append, and an append cut short (a file size limit)
+// is undone. No read or write follows a symlink or blocks on a FIFO: the snapshot and claim
+// states are read as regular files of at most 64 MiB, and the outbox opens
+// with O_NOFOLLOW, the state goes through an O_EXCL temp file with a random suffix, and a state
+// path that is not a regular file is refused.
 import { Buffer } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import {
@@ -107,11 +108,12 @@ export interface Claims {
   observed: string | undefined;
 }
 
-/** Python's claims and this runner's, the later day per key; unreadable Python state is none. */
+/** Both runners' claims, the later day per key; Python state that does not parse is none. */
 export function readClaims(plansDir: string): Claims {
+  const text = readPlain(join(plansDir, PYTHON_STATE));
   let python: Days = {};
   try {
-    python = days(parsed(readPlain(join(plansDir, PYTHON_STATE))));
+    python = days(parsed(text));
   } catch {
     python = {};
   }

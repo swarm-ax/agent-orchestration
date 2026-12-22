@@ -10,10 +10,9 @@
 // - The clock moving back more than 5 minutes from the dir's last `observed_at` skips that dir,
 //   writing nothing, until the clock catches up (a deliberate difference from Python, #615).
 // - A missing plans dir is a note; a dir that fails (its path, a state file, its turn) adds one
-//   `<dir>: <repair>` to `errors`, and the other dirs still run.
-// - Each turn is taken and released at the tick instant plus the run's wall time so far, so the
-//   time spent on earlier dirs counts, and a run that outlasts the TTL keeps the expired lease
-//   with a note; the next run takes it over, audited.
+//   `<dir>: <repair>`, for its first failure, to `errors`, and the other dirs still run.
+// - Each turn is taken and released at the tick instant plus the run's wall time so far, so a run
+//   that outlasts the TTL keeps the expired lease with a note; the next run takes it over, audited.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -47,7 +46,7 @@ export interface FleetRun {
   status: "fleet";
   envelopes: SupervisionEnvelope[];
   notes: string[];
-  /** `<dir>: <repair>` for each dir that failed. */
+  /** `<dir>: <repair>` for each dir that failed, its first failure only. */
   errors: string[];
   stats: FleetStats;
 }
@@ -140,9 +139,8 @@ function superviseDir(dir: string, real: string, ctx: Context): void {
   const { run, ready } = ctx;
   const resource = `fleet-supervisor:${sha256(real).slice(0, 16)}`;
   const before = stampOf(join(dir, ".supervision.index.json"));
-  const tickMs = Math.floor(ready.now.micros / 1000);
   const clock = ctx.options.clock ?? Date.now;
-  const at = (): number => tickMs + Math.max(0, clock() - ctx.started);
+  const at = (): number => Math.floor(ready.now.micros / 1000) + Math.max(0, clock() - ctx.started);
   const request = { dir: ctx.turns, resource, owner: ctx.owner, operation: "tick" };
   const got = acquireTurn({ ...request, ttlSeconds: ctx.ttl, fingerprint: before, nowMs: at() });
   if ("refused" in got) {
@@ -175,10 +173,11 @@ function repairOf(error: unknown): string {
   return `restore access to it and its supervisor files, or ${REMOVE} (${code})`;
 }
 
-/** Supervise each dir once; an operational failure of one dir is `<dir>: <repair>` in `errors`. */
+/** Supervise each dir once; a dir's first operational failure is `<dir>: <repair>` in `errors`. */
 export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
   const seen = new Set<string>();
   for (const dir of dirs) {
+    const failures = ctx.run.errors.length;
     try {
       const real = realpathSync(dir);
       if (seen.has(real)) continue;
@@ -186,9 +185,10 @@ export function superviseAll(ctx: Context, dirs: readonly string[]): FleetRun {
       ctx.run.stats.dirs += 1;
       superviseDir(dir, real, ctx);
     } catch (error) {
+      const repair = `${dir}: ${repairOf(error)}`;
       if (errno(error) === "ENOENT" && !existsSync(dir))
         ctx.run.notes.push(`plans dir ${dir} does not exist; create it or ${REMOVE}`);
-      else ctx.run.errors.push(`${dir}: ${repairOf(error)}`);
+      else if (ctx.run.errors.length === failures) ctx.run.errors.push(repair);
     }
   }
   return ctx.run;
