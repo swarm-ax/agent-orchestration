@@ -1,0 +1,5 @@
+codex:gpt-6.2-sol
+codex:gpt-6.1-terra
+codex:gpt-6-luna
+antigravity:gemini-4-neon
+claudeAgent:claude-opus-5-5
