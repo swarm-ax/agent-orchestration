@@ -86,10 +86,12 @@ export class Singleflight<T> {
     const { promise, resolve: settle, reject } = Promise.withResolvers<T>();
     const leave = () => {
       if (!entry.readers.delete(reader)) return;
+      // The last reader abandons the read: state first, so a retry from any listener starts a new
+      // read, then the side effects (R2-1).
+      const last = entry.readers.size === 0 && entry.anchored === 0;
+      if (last) this.#forget(key, entry);
       reject(abortReason(signal));
-      if (entry.readers.size > 0 || entry.anchored > 0) return;
-      entry.controller.abort(abortReason(signal)); // the last reader ends the read
-      this.#forget(key, entry); // and a retry starts a new one
+      if (last) entry.controller.abort(abortReason(signal));
     };
     const detach = () => signal?.removeEventListener("abort", leave);
     const reader: Reader<T> = { settle, reject, onFail: options.onFail, detach };
@@ -112,6 +114,15 @@ export class Singleflight<T> {
     if (this.#inflight.get(key) === entry) this.#inflight.delete(key);
   }
 
+  #publish(key: string, value: T): void {
+    if (this.#maxEntries === 0 || (this.#freshTtlMs === 0 && this.#staleTtlMs === 0)) return;
+    this.#cache.delete(key);
+    this.#cache.set(key, { value, storedAt: this.#nowMs() });
+    if (this.#cache.size <= this.#maxEntries) return;
+    const oldest = this.#cache.keys().next();
+    if (oldest.done !== true) this.#cache.delete(oldest.value);
+  }
+
   #start(key: string, load: (flight: Flight) => T | PromiseLike<T>): Entry<T> {
     const controller = new AbortController();
     const readers = new Set<Reader<T>>();
@@ -121,33 +132,33 @@ export class Singleflight<T> {
         for (const reader of readers) reader.onFail?.(error);
       },
     };
-    const promise = Promise.resolve()
-      .then(() => load(flight))
-      .then((value) => {
-        if (this.#inflight.get(key) !== entry) return value; // abandoned: never cache it (R5-1)
-        if (this.#maxEntries > 0 && (this.#freshTtlMs > 0 || this.#staleTtlMs > 0)) {
-          this.#cache.delete(key);
-          this.#cache.set(key, { value, storedAt: this.#nowMs() });
-          if (this.#cache.size > this.#maxEntries) {
-            const oldest = this.#cache.keys().next();
-            if (oldest.done !== true) this.#cache.delete(oldest.value);
-          }
-        }
-        return value;
-      });
-    const entry: Entry<T> = { promise, readers, controller, anchored: 0 };
-    const settle = (deliver: (reader: Reader<T>) => void) => {
-      this.#forget(key, entry);
+    // The answer is one transition: forget the key, publish the value, settle the readers still
+    // in the read, all in the reaction that sees the outcome (R2-2). An abandoned read changes
+    // nothing.
+    const answer = (deliver: (reader: Reader<T>) => void, value?: { value: T }): void => {
+      if (this.#inflight.get(key) !== entry) return;
+      this.#inflight.delete(key);
+      if (value !== undefined) this.#publish(key, value.value);
       for (const reader of readers) {
         reader.detach();
         deliver(reader);
       }
       readers.clear();
     };
-    promise.then(
-      (value) => settle((reader) => reader.settle(value)),
-      (error: unknown) => settle((reader) => reader.reject(error)),
-    );
+    const promise = Promise.resolve()
+      .then(() => load(flight))
+      .then(
+        (value) => {
+          answer((reader) => reader.settle(value), { value });
+          return value;
+        },
+        (error: unknown) => {
+          answer((reader) => reader.reject(error));
+          throw error;
+        },
+      );
+    promise.catch(() => undefined); // its readers and `inflight()` callers observe the rejection
+    const entry: Entry<T> = { promise, readers, controller, anchored: 0 };
     this.#inflight.set(key, entry);
     return entry;
   }

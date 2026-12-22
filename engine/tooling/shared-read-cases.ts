@@ -177,7 +177,8 @@ if (import.meta.main) {
 
 // The reason product (R1-4): a caller's own abort rejects with its signal's reason, verbatim
 // (identity), whatever its type, on every read path and at every abort timing.
-export const reasonKinds = ["error", "string", "undefined", "object", "dom-exception"] as const;
+const kinds = ["error", "string", "undefined", "object", "dom-exception"] as const;
+export const reasonKinds = [...kinds, "null", "zero", "empty-string", "false"] as const; // R2-3
 const reasonPaths = ["graphql", "observe board", "observe land-check"] as const;
 const reasonTimings = ["before call", "same turn", "while held"] as const;
 export type ReasonCell = {

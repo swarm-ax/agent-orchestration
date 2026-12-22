@@ -385,8 +385,12 @@ export class ForgeClient {
   /** An abort before admission leaves the shaper queue, so nothing is sent later. `signal` is the
    * read's own: it aborts only once every reader left, so no caller sees this rejection. */
   #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
-    return new Promise<void>((admit, reject) => {
+    return new Promise<void>((resolve, reject) => {
       const cancelled = () => new Error("Forge request cancelled", { cause: signal?.reason });
+      const admit = () => {
+        signal?.removeEventListener("abort", drop); // admitted: nothing is left to drop (R2-6)
+        resolve();
+      };
       const drop = () => {
         if (!this.#shaper.cancel({ ...scope, value: admit })) return;
         reject(cancelled());

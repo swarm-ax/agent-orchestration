@@ -151,15 +151,17 @@ for (const cell of allCells()) {
 }
 
 const reasonOf = (kind: (typeof reasonKinds)[number]): unknown =>
-  kind === "error"
-    ? new Error("leave")
-    : kind === "string"
-      ? "leave"
-      : kind === "object"
-        ? { leave: true }
-        : kind === "dom-exception"
-          ? new DOMException("leave", "AbortError")
-          : undefined;
+  ({
+    error: new Error("leave"),
+    string: "leave",
+    undefined,
+    object: { leave: true },
+    "dom-exception": new DOMException("leave", "AbortError"),
+    null: null,
+    zero: 0,
+    "empty-string": "",
+    false: false,
+  })[kind];
 
 let rid = 0;
 for (const cell of reasonCells()) {

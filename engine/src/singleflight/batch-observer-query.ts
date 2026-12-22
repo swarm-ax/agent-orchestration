@@ -196,8 +196,9 @@ export type ObservationContext = {
   readonly canRecover: (repo: string, numbers: readonly number[]) => boolean;
 };
 
-export function abortObservation(ctx: ObservationContext, reason?: unknown): void {
-  if (!ctx.abort.signal.aborted) ctx.abort.abort(reason ?? new BatchCancelledError());
+/** Ends the observation with `reason` as is: an explicit null, 0, "" or false is kept (R2-3). */
+export function abortObservation(ctx: ObservationContext, reason: unknown): void {
+  if (!ctx.abort.signal.aborted) ctx.abort.abort(reason);
 }
 
 export class FlightTelemetryDedup {
