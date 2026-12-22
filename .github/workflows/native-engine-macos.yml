@@ -1,0 +1,83 @@
+name: Native engine macOS
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - bin/orch
+      - engine/src/installer/**
+      - engine/src/daemon*
+      - engine/src/native.ts
+      - engine/tooling/native-build.ts
+      - .github/workflows/native-*.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-engine-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    name: Native engine (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - name: Check out full suite source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch mixed-process test base
+        run: git cat-file -e 84bf832b1691a8b70328ddc67e1972a7232c2dac || git fetch --no-tags --depth=1 origin 84bf832b1691a8b70328ddc67e1972a7232c2dac
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: "3.12"
+      - run: bash scripts/worktree-setup.sh
+      - name: Build and smoke native executable
+        shell: bash
+        run: |
+          export PATH="$PWD/engine/node_modules/.bin:$PATH"
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          export HOME="$scratch"
+          (cd engine && scriptc coverage tooling/projection-parity.ts --node-islands off --fail-on divergences)
+          (cd engine && scriptc coverage src/index-store/entry.ts --node-islands off --fail-on divergences)
+          coverage=()
+          if [ "$RUNNER_OS" = Linux ]; then
+            coverage=(--coverage-out "$RUNNER_TEMP/native-coverage.digest")
+          fi
+          (cd engine && node tooling/native-build.ts native "$scratch/orch" "${coverage[@]}")
+          self_check=$(env -i "$scratch/orch" --self-check)
+          spoofed=$(AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$scratch/orch" --self-check)
+          if [ "$self_check" != "$spoofed" ]; then
+            echo "::error::The environment changes --self-check: $self_check / $spoofed"
+            exit 1
+          fi
+          version=$(sed -n 's/^  version: *"\([0-9.]*\)"$/\1/p' skills/agent-orchestration/SKILL.md)
+          jq -e --arg version "$version" --arg tree "$(git rev-parse 'HEAD^{tree}')" \
+            '.schema == 1 and .engine_version == $version and .source_tree == $tree' <<< "$self_check"
+          (cd engine && pnpm test:daemon-native --orch "$scratch/orch")
+          printf '{"event":"probe"}' | "$scratch/orch" hook probe
+          if printf '[]' | "$scratch/orch" hook probe; then
+            echo "::error::Native hook probe accepted an array"
+            exit 1
+          fi
+          python3 -I engine/tooling/bridge_checks.py "$scratch/orch"
+          python3 -m unittest -v tests.test_engine_oracle tests.test_review_shadow
+          PROJECTION_NATIVE=1 python3 -m unittest -v tests.test_projection_vectors tests.test_projection_recovery
+          ORCH_BIN="$scratch/orch" python3 -m unittest -v tests.test_index_settings tests.test_index_handoff
+          ORCH_BIN="$scratch/orch" python3 -m unittest -v tests.test_review_shadow.ReadOnlyLedger \
+            tests.test_command_api.TestCommandApi.test_hook_probe
