@@ -24,15 +24,21 @@ function reordered(value: PyJson): boolean {
 }
 
 /** A `ReadJson` value as `json.loads` gave it: its integers stay ints, other numbers are floats. */
-function toPy(value: Json): PyJson {
+export function toPy(value: Json | ForgeRange): PyJson {
   const loaded = pyJsonLoads(JSON.stringify(value));
   if (reordered(loaded)) throw new Defer("a JSON object whose key order JavaScript changes");
   return loaded;
 }
 
-/** A Python JSON value as the core's `Json`: a dict as a plain object, a float as its number. */
+/** A Python JSON value as the core's `Json`: a dict as a plain object, a float as its number. A
+ * float JSON would give back as an int or not at all (integral, infinite, NaN) defers, so `toPy`
+ * returns Python's value. */
 function plain(value: PyJson): Json {
-  if (value instanceof PyFloat) return value.value;
+  if (value instanceof PyFloat) {
+    if (Number.isInteger(value.value) || !Number.isFinite(value.value))
+      throw new Defer("a float JSON gives back as an int or not at all");
+    return value.value;
+  }
   if (isList(value)) return value.map(plain);
   if (!isDict(value)) return value;
   return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
@@ -50,8 +56,12 @@ function rangeOf(read: PyObject): ForgeRange {
     text(key),
   ]);
   const range: Record<string, Json> = Object.fromEntries(fields);
-  for (const key of ["draft", "checks", "merge_queue", "linked_issues"])
-    if (read.has(key)) range[key] = plain(read.get(key) ?? null);
+  for (const key of ["draft", "checks", "merge_queue", "linked_issues"]) {
+    const value = read.get(key) ?? null;
+    // A plain object lists an index key first.
+    if (reordered(value)) throw new Defer("a JSON object whose key order JavaScript changes");
+    if (read.has(key)) range[key] = plain(value);
+  }
   const body = read.get("body");
   if (body !== undefined && typeof body !== "string") throw new Defer("a body that is not text");
   if (body !== undefined) range["body"] = body;
