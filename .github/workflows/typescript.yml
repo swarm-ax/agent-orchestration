@@ -14,12 +14,11 @@ permissions:
   actions: read
 
 jobs:
-  typescript:
+  ts-selection:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: engine
+    timeout-minutes: 5
+    outputs:
+      run_suite: ${{ steps.changes.outputs.run_suite }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: validation-source
@@ -51,8 +50,6 @@ jobs:
       - name: Check whether the candidate changes suite paths
         id: changes
         shell: bash
-        # Paths below are repo-relative; the job default is engine/.
-        working-directory: .
         env:
           PRIOR: ${{ steps.prior-validation.outputs.verified }}
           CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
@@ -63,6 +60,7 @@ jobs:
           fi
           if [ -z "$CANDIDATE_BASE" ]; then
             echo "::warning::Candidate base SHA is missing; running the full suite."
+            echo 'run_suite=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # Only an empty diff on the actual checked-out candidate opts out.
@@ -275,50 +273,70 @@ jobs:
             if [ "$status" -ne 1 ]; then
               echo "::warning::Could not compare candidate paths (git diff exited $status); running the full suite."
             fi
+            echo 'run_suite=true' >> "$GITHUB_OUTPUT"
           fi
-      - name: Compute validation marker
-        id: validation-key
-        if: runner.os == 'Linux' && steps.changes.outputs.run_suite != 'false' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        continue-on-error: true
-        working-directory: .
-        env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
-        run: python3 -I tools/validation_key.py compute typescript
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.changes.outputs.run_suite != 'false'
+
+  ts-unit-and-gates:
+    needs: ts-selection
+    # A missing selection cannot suppress checks.
+    if: needs.ts-selection.outputs.run_suite != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: &engine-defaults
+      run:
+        working-directory: engine
+    outputs:
+      ci_recovery: ${{ steps.ci-recovery.outcome }}
+      oxlint: ${{ steps.oxlint.outcome }}
+      runtime: ${{ steps.runtime.outcome }}
+      fast_gates: ${{ steps.fast-gates.outcome }}
+      dependencies: ${{ steps.dependencies.outcome }}
+      comments: ${{ steps.comments.outcome }}
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - &node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: steps.changes.outputs.run_suite != 'false'
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: engine/package.json
-      - name: Locate pnpm store
-        if: steps.changes.outputs.run_suite != 'false'
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.changes.outputs.run_suite != 'false'
+      - &pnpm-paths
+        name: Locate pnpm store and metadata cache
+        id: pnpm-paths
+        run: |
+          store=$(pnpm store path)
+          metadata=$(pnpm config get cache-dir)
+          if [ -z "$metadata" ] || [ "$metadata" = undefined ]; then
+            metadata="${XDG_CACHE_HOME:-$HOME/.cache}/pnpm"
+          fi
+          printf 'store=%s\nmetadata=%s\n' "$store" "$metadata" >> "$GITHUB_OUTPUT"
+      - &pnpm-restore
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: pnpm-cache
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-${{ runner.os }}-${{ hashFiles('engine/pnpm-lock.yaml') }}
-      - run: bash ../scripts/worktree-setup.sh
-        if: steps.changes.outputs.run_suite != 'false'
+        with: &pnpm-cache
+          path: |
+            ${{ steps.pnpm-paths.outputs.store }}
+            ${{ steps.pnpm-paths.outputs.metadata }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
+      - &install
+        run: bash ../scripts/worktree-setup.sh
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.changes.outputs.run_suite != 'false' && steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-${{ runner.os }}-${{ hashFiles('engine/pnpm-lock.yaml') }}
+        if: steps.pnpm-cache.outputs.cache-hit != 'true' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        with: *pnpm-cache
       - name: Check vendored CI recovery
-        if: steps.changes.outputs.run_suite != 'false'
+        id: ci-recovery
         run: |
           cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/classifier.js ../.github/swarmready/ci-recovery/classifier.js
           cmp node_modules/@swarm-ax/swarmready/dist/ci-recovery/github.js ../.github/swarmready/ci-recovery/github.js
           cmp node_modules/@swarm-ax/swarmready/LICENSE ../.github/swarmready/ci-recovery/LICENSE
           node ../.github/swarmready/ci-recovery/contract.test.mjs
       - name: Ratchet Oxlint configuration
-        if: steps.changes.outputs.run_suite != 'false'
+        id: oxlint
         env:
           CANDIDATE_BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: |
@@ -333,23 +351,155 @@ jobs:
           pnpm exec swarmready-config-ratchet --base "$CANDIDATE_BASE" --config engine/.oxlintrc.json
           pnpm check:oxlint-config
       - name: Check runtime pin
+        id: runtime
         run: pnpm check:runtime
-        if: steps.changes.outputs.run_suite != 'false'
       - name: Run fast gates
+        id: fast-gates
         run: pnpm check:fast-gates
-        if: steps.changes.outputs.run_suite != 'false'
       - name: Check production dependencies
+        id: dependencies
         run: pnpm knip:production
-        if: steps.changes.outputs.run_suite != 'false'
       - name: Check added comments
-        if: steps.changes.outputs.run_suite != 'false' && github.event_name == 'pull_request'
+        id: comments
+        if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
         run: pnpm comments -- "origin/$BASE_REF"
+      - name: Run unit tests
+        run: pnpm exec node tooling/run-tests.ts --group unit
+
+  ts-bridge:
+    needs: ts-selection
+    if: needs.ts-selection.outputs.run_suite != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: *engine-defaults
+    steps:
+      - *checkout
+      - *node
+      - *pnpm
+      - *pnpm-paths
+      - *pnpm-restore
+      - *install
+      - name: Run exclusive process tests
+        run: pnpm exec node tooling/run-tests.ts --group exclusive
+      - name: Run Python bridge tests
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          cd ..
+          python3 -m unittest tests.test_projection_vectors tests.test_projection_recovery tests.test_plan_structured
+
+  # Explicit dependencies let the required check verify each shard's conclusion.
+  ts-process-1:
+    needs: ts-selection
+    if: needs.ts-selection.outputs.run_suite != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: *engine-defaults
+    env:
+      AO_PROCESS_SHARD: 1/4
+    steps: &process-steps
+      - *checkout
+      - *node
+      - *pnpm
+      - *pnpm-paths
+      - *pnpm-restore
+      - *install
+      - name: Run process shard
+        run: pnpm exec node tooling/run-tests.ts --group process --shard "$AO_PROCESS_SHARD"
+
+  ts-process-2:
+    needs: ts-selection
+    if: needs.ts-selection.outputs.run_suite != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: *engine-defaults
+    env:
+      AO_PROCESS_SHARD: 2/4
+    steps: *process-steps
+
+  ts-process-3:
+    needs: ts-selection
+    if: needs.ts-selection.outputs.run_suite != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: *engine-defaults
+    env:
+      AO_PROCESS_SHARD: 3/4
+    steps: *process-steps
+
+  ts-process-4:
+    needs: ts-selection
+    if: needs.ts-selection.outputs.run_suite != 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults: *engine-defaults
+    env:
+      AO_PROCESS_SHARD: 4/4
+    steps: *process-steps
+
+  typescript:
+    needs: [ts-selection, ts-unit-and-gates, ts-bridge, ts-process-1, ts-process-2, ts-process-3, ts-process-4]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The marker verifier matches these step names and requires successful outcomes.
       - name: Run pnpm test
         id: tests
-        run: pnpm test
-        if: steps.changes.outputs.run_suite != 'false'
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          RUN_SUITE: ${{ needs.ts-selection.outputs.run_suite }}
+        run: |
+          case "$RUN_SUITE" in
+            true) expected=success ;;
+            false) expected=skipped ;;
+            *) echo "::error::Missing or invalid TypeScript suite selection."; exit 1 ;;
+          esac
+          jq -e --arg expected "$expected" '
+            .["ts-selection"].result == "success" and
+            (del(.["ts-selection"]) | length == 6 and all(.[]; .result == $expected))
+          ' <<< "$RESULTS"
+      - name: Check vendored CI recovery
+        if: needs.ts-selection.outputs.run_suite == 'true'
+        env:
+          OUTCOME: ${{ needs.ts-unit-and-gates.outputs.ci_recovery }}
+        run: test "$OUTCOME" = success
+      - name: Ratchet Oxlint configuration
+        if: needs.ts-selection.outputs.run_suite == 'true'
+        env:
+          OUTCOME: ${{ needs.ts-unit-and-gates.outputs.oxlint }}
+        run: test "$OUTCOME" = success
+      - name: Check runtime pin
+        if: needs.ts-selection.outputs.run_suite == 'true'
+        env:
+          OUTCOME: ${{ needs.ts-unit-and-gates.outputs.runtime }}
+        run: test "$OUTCOME" = success
+      - name: Run fast gates
+        if: needs.ts-selection.outputs.run_suite == 'true'
+        env:
+          OUTCOME: ${{ needs.ts-unit-and-gates.outputs.fast_gates }}
+        run: test "$OUTCOME" = success
+      - name: Check production dependencies
+        if: needs.ts-selection.outputs.run_suite == 'true'
+        env:
+          OUTCOME: ${{ needs.ts-unit-and-gates.outputs.dependencies }}
+        run: test "$OUTCOME" = success
+      - name: Check added comments
+        if: needs.ts-selection.outputs.run_suite == 'true' && github.event_name == 'pull_request'
+        env:
+          OUTCOME: ${{ needs.ts-unit-and-gates.outputs.comments }}
+        run: test "$OUTCOME" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.ts-selection.outputs.run_suite == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        with: { fetch-depth: 0, persist-credentials: false }
+      - name: Compute validation marker
+        id: validation-key
+        if: runner.os == 'Linux' && needs.ts-selection.outputs.run_suite == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I tools/validation_key.py compute typescript
       - name: Upload validation marker
         if: steps.validation-key.outputs.marker != '' && steps.tests.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

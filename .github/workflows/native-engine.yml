@@ -366,6 +366,8 @@ jobs:
           export HOME="$scratch"
           (cd engine && scriptc coverage tooling/projection-parity.ts --node-islands off --fail-on divergences)
           (cd engine && scriptc coverage src/index-store/entry.ts --node-islands off --fail-on divergences)
+          command -v clang
+          (cd engine && node tooling/run-tests.ts --group native)
           coverage=()
           if [ "$RUNNER_OS" = Linux ]; then
             coverage=(--coverage-out "$RUNNER_TEMP/native-coverage.digest")
