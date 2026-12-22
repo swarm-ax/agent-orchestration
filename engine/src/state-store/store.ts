@@ -274,8 +274,31 @@ export function openStateStore(path: string, options: StateStoreOptions = {}): S
   };
 }
 
+/** A reader over a database image in memory: SQLite opens no file, lock or side file for it. */
+export function openStateImage(image: Uint8Array): StateReader {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.deserialize(image);
+    db.exec("PRAGMA query_only = ON");
+    assertSqliteVersion(db);
+    const version = readSchemaVersion(db);
+    if (version !== STATE_STORE_SCHEMA_VERSION)
+      throw new SchemaVersionError(version, STATE_STORE_SCHEMA_VERSION);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  const active = { value: false };
+  return {
+    db,
+    path: ":memory:",
+    read: (fn) => runInTransaction(db, active, "BEGIN", fn),
+    close: () => db.close(),
+  };
+}
+
 export function openStateReader(
-  path: string | URL,
+  path: string,
   options: Pick<StateStoreOptions, "busyTimeoutMs"> = {},
 ): StateReader {
   const busyTimeoutMs = assertBusyTimeoutMs(options.busyTimeoutMs ?? DEFAULT_BUSY_TIMEOUT_MS);
@@ -284,9 +307,7 @@ export function openStateReader(
     assertSqliteVersion(db);
     db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}`);
     const journalMode = db.prepare("PRAGMA journal_mode").get()?.journal_mode;
-    // An `immutable` URI never opens the WAL, so SQLite reports "delete"; its caller checks the header.
-    const immutable = path instanceof URL && path.searchParams.has("immutable");
-    if (journalMode !== (immutable ? "delete" : "wal"))
+    if (journalMode !== "wal")
       throw new Error(`State reader requires WAL mode (got journal_mode=${String(journalMode)})`);
     const version = readSchemaVersion(db);
     if (version !== STATE_STORE_SCHEMA_VERSION)
@@ -299,7 +320,7 @@ export function openStateReader(
   const active = { value: false };
   return {
     db,
-    path: String(path),
+    path,
     read<T>(fn: (connection: DatabaseSync) => T): T {
       return runInTransaction(db, active, "BEGIN", fn);
     },

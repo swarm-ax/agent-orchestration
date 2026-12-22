@@ -1,0 +1,140 @@
+// A read-only state-store snapshot taken through validated descriptors. SQLite reads it in memory,
+// so it opens, creates and writes no -wal or -shm and never waits on a FIFO or takes a lock.
+import { Buffer } from "node:buffer";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import type { BigIntStats } from "node:fs";
+import { basename } from "node:path";
+
+import { openStateImage, type StateReader } from "./store.ts";
+
+/** The most bytes a snapshot reads from the main file, from the WAL, or builds as the image. */
+const maxBytes = 128 * 1024 * 1024;
+type Opened = { readonly fd: number; readonly stat: BigIntStats };
+
+const regular = (stat: BigIntStats) =>
+  stat.isFile() && stat.nlink === 1n && stat.size <= BigInt(maxBytes);
+const sameEntry = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
+  a?.dev === b?.dev && a?.ino === b?.ino;
+const stamp = (stat: BigIntStats) =>
+  `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+const entry = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+// The entry and the descriptor that is read are one regular file with a single link: no symlink,
+// hard link, FIFO, socket, device or directory, and the open neither follows nor blocks.
+function openEntry(path: string): Opened | undefined {
+  const before = entry(path);
+  if (before === undefined) return undefined;
+  const refused = new Error(
+    `${basename(path)} is not a regular file with one link and at most 128 MiB`,
+  );
+  if (!regular(before)) throw refused;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const stat = fstatSync(fd, { bigint: true });
+  if (regular(stat) && sameEntry(stat, before)) return { fd, stat };
+  closeSync(fd);
+  throw refused;
+}
+
+function readAll(opened: Opened | undefined, length = Number(opened?.stat.size ?? 0)): Buffer {
+  const bytes = Buffer.alloc(length);
+  let done = 0;
+  while (opened !== undefined && done < length) {
+    const read = readSync(opened.fd, bytes, done, length - done, done);
+    if (read === 0) break;
+    done += read;
+  }
+  return bytes.subarray(0, done);
+}
+
+// WAL checksums sum pairs of 32-bit words, big-endian when the header's magic ends in 3.
+function checksum(wal: Buffer, at: number, length: number, seed: readonly number[], big: boolean) {
+  let [first = 0, second = 0] = seed;
+  for (let word = at; word < at + length; word += 8) {
+    first = (first + (big ? wal.readUInt32BE(word) : wal.readUInt32LE(word)) + second) >>> 0;
+    second =
+      (second + (big ? wal.readUInt32BE(word + 4) : wal.readUInt32LE(word + 4)) + first) >>> 0;
+  }
+  return [first, second];
+}
+
+const words = ([first = 0, second = 0]: readonly number[]) => {
+  const bytes = Buffer.alloc(8);
+  bytes.writeUInt32BE(first, 0);
+  bytes.writeUInt32BE(second, 4);
+  return bytes;
+};
+
+/**
+ * The WAL's committed frames as SQLite's WAL recovery reads them: a frame counts while its salts
+ * match the header and its checksum continues the chain, and a commit frame (a non-zero page
+ * count) commits the frames up to it. Each page keeps its last committed frame.
+ */
+function committedFrames(wal: Buffer) {
+  const committed = new Map<number, number>();
+  const magic = wal.length >= 32 ? wal.readUInt32BE(0) : 0;
+  const big = magic === 0x377f0683;
+  if (!big && magic !== 0x377f0682) return { committed, size: 0, pages: 0 };
+  const size = wal.readUInt32BE(8);
+  let sum = checksum(wal, 0, 24, [0, 0], big);
+  const valid = size >= 512 && size <= 65536 && Number.isInteger(Math.log2(size));
+  if (!valid || !wal.subarray(24, 32).equals(words(sum))) return { committed, size, pages: 0 };
+  const pending = new Map<number, number>();
+  let pages = 0;
+  for (let at = 32; at + 24 + size <= wal.length; at += 24 + size) {
+    sum = checksum(wal, at + 24, size, checksum(wal, at, 8, sum, big), big);
+    const salted = wal.subarray(at + 8, at + 16).equals(wal.subarray(16, 24));
+    if (!salted || !wal.subarray(at + 16, at + 24).equals(words(sum))) break;
+    pending.set(wal.readUInt32BE(at), at);
+    if (wal.readUInt32BE(at + 4) === 0) continue;
+    pages = wal.readUInt32BE(at + 4);
+    for (const [page, frame] of pending) committed.set(page, frame);
+    pending.clear();
+  }
+  return { committed, size, pages };
+}
+
+/** The main file with every page that the WAL commits replaced by its last committed frame. */
+function replay(main: Buffer, wal: Buffer): Buffer {
+  const { committed, size, pages } = committedFrames(wal);
+  if (committed.size === 0) return main;
+  const pageSize = main.readUInt16BE(16) === 1 ? 65536 : main.readUInt16BE(16);
+  if (pageSize !== size || pages * size > maxBytes)
+    throw new Error("the WAL does not match the state store or exceeds 128 MiB");
+  const image = Buffer.alloc(pages * size);
+  main.copy(image, 0, 0, Math.min(main.length, image.length));
+  for (const [page, frame] of committed)
+    if (page >= 1 && page <= pages)
+      wal.copy(image, (page - 1) * size, frame + 24, frame + 24 + size);
+  return image;
+}
+
+/** Opens the state store at the real path `path` as an in-memory snapshot of its last commit. */
+export function openStateSnapshot(path: string): StateReader {
+  const main = openEntry(path);
+  if (main === undefined) throw new Error(`${basename(path)} does not exist`);
+  let wal: Opened | undefined;
+  try {
+    wal = openEntry(`${path}-wal`);
+    const header = readAll(wal, wal === undefined ? 0 : 32);
+    const image = readAll(main);
+    const log = readAll(wal);
+    // A checkpoint (the main file), a WAL restart (its header) or a close or swap (an entry)
+    // during the reads voids them.
+    if (
+      stamp(fstatSync(main.fd, { bigint: true })) !== stamp(main.stat) ||
+      !sameEntry(entry(path), main.stat) ||
+      !sameEntry(entry(`${path}-wal`), wal?.stat) ||
+      !header.equals(log.subarray(0, header.length))
+    )
+      throw new Error("the state store changed during the read; rerun review-pack");
+    // WAL mode sets header bytes 18-19 to 2; the in-memory image reads as a rollback-journal file.
+    if (image[18] !== 2 || image[19] !== 2) throw new Error("State reader requires WAL mode");
+    const database = replay(image, log);
+    database[18] = 1;
+    database[19] = 1;
+    return openStateImage(database);
+  } finally {
+    closeSync(main.fd);
+    if (wal !== undefined) closeSync(wal.fd);
+  }
+}

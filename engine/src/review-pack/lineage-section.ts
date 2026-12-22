@@ -1,8 +1,7 @@
 // Read-only, fail-open PR lineage for review-pack: Git metrics, inference, guard and budget event.
 import { Buffer } from "node:buffer";
-import { closeSync, constants, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import process from "node:process";
-import { pathToFileURL } from "node:url";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
@@ -14,10 +13,10 @@ import {
   evaluateLineageGuard,
   inferLineage,
   isStandardGeneratedFile,
-  openStateReader,
   type LineageGuardResult,
   type LineageInference,
 } from "../state-store/entry.ts";
+import { openStateSnapshot } from "../state-store/snapshot.ts";
 import { hermeticRange } from "./hermetic-git.ts";
 
 export type LineageRequest = {
@@ -110,32 +109,11 @@ function collectMetrics(base: string, head: string) {
   };
 }
 
-// SQLite's read-only mode still writes -wal and -shm. With no WAL frames the main file holds every
-// commit (`immutable`: no locks); frames are read through the existing -shm only (`readonly_shm`).
-function snapshotUrl(stateDb: string): URL {
-  const frames = (statSync(`${stateDb}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0;
-  // WAL mode sets header bytes 18-19 to 2. Read first: closing an fd would drop SQLite's locks.
-  const header = Buffer.alloc(20);
-  const fd = openSync(stateDb, constants.O_RDONLY | constants.O_NONBLOCK);
-  try {
-    readSync(fd, header, 0, 20, 0);
-  } finally {
-    closeSync(fd);
-  }
-  if (header[18] !== 2 || header[19] !== 2) throw new Error("State reader requires WAL mode");
-  const url = pathToFileURL(stateDb);
-  url.searchParams.set(frames ? "readonly_shm" : "immutable", "1");
-  return url;
-}
-
-// `stateDb` comes from realpath(3): absolute, symlinks resolved before "..", and only then a URI.
+// `stateDb` comes from realpath(3): absolute (never a `file:` URI), symlinks resolved before "..".
 function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics): LineageSection {
-  const stat = statSync(stateDb, { bigint: true });
-  if (!stat.isFile())
+  if (!statSync(stateDb).isFile())
     return unavailable("state-db is not a regular file", "pass a SQLite file as --state-db");
-  const url = snapshotUrl(stateDb);
-  const reader = openStateReader(url);
-  let section: LineageSection;
+  const reader = openStateSnapshot(stateDb);
   try {
     const prodLoc = metrics.effectiveLoc;
     const { parent, ...inference } = inferLineage(reader, { ...request, ...metrics, prodLoc });
@@ -145,7 +123,7 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
       prodLoc,
       ...(parentProdLoc === undefined ? {} : { parentProdLoc }),
     });
-    section = {
+    return {
       status: "inferred",
       ...inference,
       parentPrRef: parent?.prRef ?? null,
@@ -157,11 +135,6 @@ function infer(request: LineageRequest, stateDb: string, metrics: LineageMetrics
   } finally {
     reader.close();
   }
-  // An `immutable` read takes no lock: any write to the main file meanwhile (a checkpoint) voids it.
-  return url.searchParams.has("immutable") &&
-    statSync(stateDb, { bigint: true }).ctimeNs !== stat.ctimeNs
-    ? unavailable("the state store changed during the read", "rerun review-pack")
-    : section;
 }
 
 export function readLineage(
@@ -209,12 +182,16 @@ export function readLineage(
   }
 }
 
-/** One report line from text that argv, Git or the state store supplied: controls escaped, bounded. */
+/** One report line from text that argv, Git or the state store supplied: controls escaped, and
+ * at most 2000 printed characters (then "…"), never cutting an escape. */
 export function printable(line: string): string {
-  const chars = Array.from(line.slice(0, 2000), (char) =>
-    control.test(char) ? `\\u{${char.codePointAt(0)?.toString(16)}}` : char,
-  );
-  return `${chars.join("")}${line.length > 2000 ? "…" : ""}`;
+  let printed = "";
+  for (const char of line) {
+    const shown = control.test(char) ? `\\u{${char.codePointAt(0)?.toString(16)}}` : char;
+    if (printed.length + shown.length > 2000) return `${printed}…`;
+    printed += shown;
+  }
+  return printed;
 }
 
 export function formatLineage(section: LineageSection): string[] {
