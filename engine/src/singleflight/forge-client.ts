@@ -32,7 +32,7 @@ import {
   type ReadOnlyGraphqlQuery,
   type SafeAttempt,
 } from "./forge-graphql.ts";
-import { Singleflight } from "./singleflight.ts";
+import { abortReason, onAbort, Singleflight, type Flight } from "./singleflight.ts";
 export {
   ForgeAmbiguousWriteError,
   ForgeRateLimitError,
@@ -82,6 +82,8 @@ export type ForgeJsonResponse<T> = {
 export type ForgePreflightRequest = { owner: string; number: number } & PriorityScope;
 export type ForgePreflightData = { repository: { pullRequest: Record<string, unknown> } };
 let clientId = 0;
+/** One wake timer per request queue, shared by every client that drains it (R3-4). */
+const wakes = new WeakMap<BurstShaper<() => void>, ReturnType<typeof setTimeout>>();
 const record = (value: unknown) => (isRecord(value) ? value : undefined);
 export class ForgeClient {
   readonly #options: ForgeClientOptions;
@@ -93,7 +95,6 @@ export class ForgeClient {
   readonly #clientId = clientId++;
   readonly #gqlFlights = new WeakMap<Promise<unknown>, GqlFlight>();
   #nextGqlSeq = 0;
-  #wake: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: ForgeClientOptions = {}) {
     this.#options = options;
@@ -114,7 +115,8 @@ export class ForgeClient {
     return result as ForgeJsonResponse<T>;
   }
   async graphql<T>(request: ForgeGraphqlRequest<T>): Promise<ForgeGraphqlResponse<T>> {
-    const { repo, priority, query, variables, cacheKey, validate } = request;
+    const { repo, priority, query, variables, cacheKey, validate, signal } = request;
+    if (signal?.aborted === true) throw abortReason(signal);
     if (!isReadOnlyGraphqlQuery(query)) {
       throw new Error("Forge GraphQL only accepts client-constructed read-only query documents");
     }
@@ -123,22 +125,19 @@ export class ForgeClient {
     );
     const keyTag = cacheKey === undefined ? "none" : "k:" + cacheKey;
     const key = JSON.stringify([this.#clientId, "GQL", repo, keyTag, payload]);
-    let tracked: GqlFlight | undefined;
+    const started: GqlFlight = { remaining: 0, rejected: false };
     const shared = this.#singleflight.run(
       key,
-      () => this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, tracked as GqlFlight),
-      request.bypassTtl === true ? { bypassTtl: true } : undefined,
+      ({ signal: end }: Flight) =>
+        this.#fetchGraphqlRaw(repo, priority, payload, cacheKey, started, end),
+      { ...(request.bypassTtl === true ? { bypassTtl: true } : {}), ...(signal ? { signal } : {}) },
     );
-    tracked = this.#gqlFlights.get(shared);
-    if (tracked === undefined) {
-      tracked = { remaining: 0, rejected: false };
-      this.#gqlFlights.set(shared, tracked);
-    }
-    tracked.remaining++;
-    let flight = tracked;
+    let flight = this.#gqlFlight(key, started);
+    flight.remaining++;
     let raw: GqlRaw;
     try {
       raw = (await shared) as GqlRaw;
+      signal?.throwIfAborted(); // even a cache answer rejects once its caller left (R1-3)
     } catch (error) {
       flight.remaining--;
       throw error;
@@ -184,18 +183,28 @@ export class ForgeClient {
       }
     }
   }
+  /** `remaining` counts the callers validating one GqlRaw. The read in flight for `key` (the one
+   * this call joined or started, or the refresh its cache hit started) is known by its promise. */
+  #gqlFlight(key: string, started: GqlFlight): GqlFlight {
+    const inflight = this.#singleflight.inflight(key);
+    if (inflight === undefined) return started;
+    if (!this.#gqlFlights.has(inflight)) this.#gqlFlights.set(inflight, started);
+    return this.#gqlFlights.get(inflight) ?? started;
+  }
   async #fetchGraphqlRaw(
     repo: string,
     priority: Priority,
     payload: string,
     cacheKey: string | undefined,
     flight: GqlFlight,
+    signal: AbortSignal,
   ): Promise<GqlRaw> {
     const etagHeaders = cacheKey === undefined ? {} : this.#etagCache.requestHeaders(cacheKey);
     const init = {
       method: "POST",
       headers: { "Content-Type": "application/json", ...etagHeaders },
       body: payload,
+      signal,
     };
     const response = await this.#request(graphqlEndpoint(this.#baseUrl), { repo, priority }, init);
     const fetchedAtMs = this.#nowMs();
@@ -357,7 +366,7 @@ export class ForgeClient {
     }
   }
   async #request(url: URL, scope: PriorityScope, init: RequestInit): Promise<Response> {
-    await this.#admit(scope);
+    await this.#admit(scope, init.signal ?? undefined);
     const response = await sanitized("Forge request failed", () => this.#fetch(url, init));
     if (!response.ok && response.status !== 304) await this.#httpError(response);
     return response;
@@ -374,10 +383,28 @@ export class ForgeClient {
     }
     throw new Error(`Forge request failed with HTTP ${status}`);
   }
-  #admit(scope: PriorityScope): Promise<void> {
-    return new Promise<void>((admit, reject) => {
-      if (this.#shaper.enqueue({ ...scope, cost: 1, value: admit })) this.#drain();
-      else reject(new Error("Forge request queue is full"));
+  /** An abort before admission leaves the shaper queue, so nothing is sent later. `signal` is the
+   * read's own: it aborts only once every reader left, so no caller sees this rejection. */
+  #admit(scope: PriorityScope, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const cancelled = () => new Error("Forge request cancelled", { cause: signal?.reason });
+      let release = (): void => undefined;
+      const admit = () => {
+        release(); // admitted: nothing is left to drop (R2-6)
+        resolve();
+      };
+      const drop = () => {
+        if (!this.#shaper.cancel({ ...scope, value: admit })) return;
+        reject(cancelled());
+        this.#sleep();
+      };
+      if (signal?.aborted === true) reject(cancelled());
+      else if (!this.#shaper.enqueue({ ...scope, cost: 1, value: admit }))
+        reject(new Error("Forge request queue is full"));
+      else {
+        release = onAbort(signal, drop);
+        this.#drain();
+      }
     });
   }
   #fetch(url: URL, init: RequestInit): Promise<Response> {
@@ -390,11 +417,19 @@ export class ForgeClient {
   #drain(): void {
     for (const { value } of this.#shaper.drain()) value();
     const { pending, rate, retryAtMs } = this.#shaper.stats();
-    if (pending === 0 || this.#wake !== undefined) return;
+    if (pending === 0) return this.#sleep();
+    if (wakes.has(this.#shaper)) return;
     const delay = Math.max(1, Math.min(50, 1000 / rate), retryAtMs - this.#nowMs());
-    this.#wake = setTimeout(() => {
-      this.#wake = undefined;
+    const wake = setTimeout(() => {
+      wakes.delete(this.#shaper);
       this.#drain();
     }, delay);
+    wakes.set(this.#shaper, wake);
+  }
+  /** The queue's wake timer goes with its last request, whichever client queued it (R3-4). */
+  #sleep(): void {
+    if (this.#shaper.stats().pending > 0) return;
+    clearTimeout(wakes.get(this.#shaper));
+    wakes.delete(this.#shaper);
   }
 }
