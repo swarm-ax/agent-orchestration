@@ -11,7 +11,7 @@ import { gatherTarget, LandingTimeout } from "./entry.ts";
 import type { GatherInput, Json, JsonObject, TargetPorts, TipPolicy } from "./entry.ts";
 import { root } from "./policy-oracle.process.test.ts";
 import { toYaml } from "./preflight-oracle.process.test.ts";
-import { cellFile } from "./read-json-fake.test.ts";
+import { cellFile, pyError } from "./read-json-fake.test.ts";
 import { fakeGit } from "./target-check-oracle.process.test.ts";
 import type { GitAnswers } from "./target-check-oracle.process.test.ts";
 import { cellOf } from "./target-project-oracle.process.test.ts";
@@ -186,9 +186,7 @@ const isRaise = (spec: Json): spec is Raise =>
 function raised(spec: Raise): Error {
   if (spec.raise === "TimeoutError") return new LandingTimeout(spec.message);
   if (spec.raise === "TypeError") return new TypeError(spec.message);
-  const error = new Error(spec.message);
-  error.name = spec.raise;
-  return error;
+  return pyError(spec.raise, spec.message);
 }
 
 function tipPolicy(c: GatherCell, tip: string): TipPolicy | null {

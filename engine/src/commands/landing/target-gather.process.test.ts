@@ -493,6 +493,7 @@ void test("--forge-state text JSON.parse reads unlike Python defers; text Python
     state({ $bytes: Buffer.from(`${body},"n":"\xff"}`, "latin1").toString("hex") }),
     state({ raise: "OSError", message: "gone" }),
     state({ raise: "TypeError", message: "boom" }),
+    state({ raise: "RuntimeError", message: "boom" }),
   ];
   const expected = python([...differ, ...same]).map((want) => JSON.stringify(want));
   const used = `"${F}",[`;
@@ -509,9 +510,10 @@ void test("--forge-state text JSON.parse reads unlike Python defers; text Python
   // The deepest state is read on a larger stack: where Python stops depends on the host, so it defers.
   const roomy = JSON.stringify(python([differ.at(-1)], 64 << 20)[0]);
   assert.ok(roomy.includes(used), roomy);
-  const [read, home, bom, bytes, gone, bug] = expected.slice(differ.length);
+  const [read, home, bom, bytes, gone, bug, runtime] = expected.slice(differ.length);
   assert.ok([read, home].every((want) => (want ?? "").includes(used)));
   assert.ok((home ?? "").includes('["read","/home/oracle/state.json"]'));
   assert.ok([bom, bytes, gone].every((want) => !(want ?? "").includes(used)));
   assert.ok((bug ?? "").includes("target facts are unreadable (TypeError: boom)"));
+  assert.ok((runtime ?? "").includes("target facts are unreadable (RuntimeError: boom)"));
 });

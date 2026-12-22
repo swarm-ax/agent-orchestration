@@ -158,6 +158,8 @@ void test("P9 reads the receipt and refuses an unapproved one", () => {
   const file = (value: unknown): Partial<Cell> => ({ files: { [RECEIPT_FILE]: value as never } });
   assert.deepEqual(shape(held(ADAPTER, file("<invalid>")).stop), preflight(unreadable));
   assert.throws(() => run(ADAPTER, file("<bug>")), TypeError);
+  // Python catches only (OSError, ValueError): any other reader error goes through.
+  assert.throws(() => run(ADAPTER, file("<runtime>")), { name: "RuntimeError" });
   for (const value of [
     { version: true, decision: "land" },
     { version: 2, decision: "land" },

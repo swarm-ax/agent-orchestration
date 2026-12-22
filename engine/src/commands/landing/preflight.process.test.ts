@@ -449,4 +449,7 @@ void test("receipt text JSON.parse reads unlike Python defers; text Python canno
     );
     assert.equal(canon(local(op, want)), canon(want));
   }
+  // Python catches only (OSError, ValueError): any other reader error goes through.
+  const runtime: Op = ["inputs", receipt, { ...BASE, ...file("<runtime>") }];
+  assert.deepEqual(python([runtime])[0], ["crash", "RuntimeError"]);
 });

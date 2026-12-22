@@ -17,6 +17,7 @@ import {
   targetReader,
 } from "./entry.ts";
 import type { GatherInput, TargetPorts, TipPolicy } from "./entry.ts";
+import { PyOSError, PyValueError } from "./forge/errors.ts";
 import { sha } from "./preflight-oracle.process.test.ts";
 import { fakeGit } from "./target-check-oracle.process.test.ts";
 import type { GitAnswers } from "./target-check-oracle.process.test.ts";
@@ -220,8 +221,8 @@ void test("T-G3: --forge-state names the live base; with coordinates it is the s
   assert.equal(stale.tip, null);
 });
 
-void test("T-G3: a --forge-state the reader cannot read is no state; its Defer and TypeError go through", () => {
-  const failing = (error: Error): GatherInput => ({
+void test("T-G3: a --forge-state the reader cannot read is no state; any other throw goes through", () => {
+  const failing = (error: unknown): GatherInput => ({
     ...input(
       {},
       {
@@ -233,15 +234,24 @@ void test("T-G3: a --forge-state the reader cannot read is no state; its Defer a
     a: { head: H, forge_state: "/state.json" },
   });
   const none = gatherTarget({ ...input(), a: { head: H, forge_state: "/state.json" } });
-  const gone = Object.assign(new Error("gone"), { name: "OSError" });
-  for (const error of [new SyntaxError("Expecting value"), gone])
-    assert.deepEqual(gatherTarget(failing(error)), none, error.name);
-  const bug = gatherTarget(failing(new TypeError("boom")));
-  assert.deepEqual(
-    [bug.kind, bug.reason],
-    ["unreadable", "target facts are unreadable (TypeError: boom)"],
-  );
+  // Python's `except (ValueError, OSError, RecursionError)`; the readers defer before a RecursionError.
+  for (const error of [
+    new SyntaxError("Expecting value"),
+    new PyValueError("x"),
+    new PyOSError("gone"),
+  ])
+    assert.deepEqual(gatherTarget(failing(error)), none, error.constructor.name);
+  const named = (name: string) => Object.assign(new Error("boom"), { name });
+  for (const error of [new TypeError("boom"), named("RuntimeError"), named("OSError")]) {
+    const bug = gatherTarget(failing(error));
+    const reason = `target facts are unreadable (${error.name}: boom)`;
+    assert.deepEqual([bug.kind, bug.reason], ["unreadable", reason]);
+  }
   assert.throws(() => gatherTarget(failing(new Defer("1.0 is a float in Python"))), Defer);
+  assert.throws(
+    () => gatherTarget(failing("not an Error")),
+    (thrown) => thrown === "not an Error",
+  );
 });
 
 void test("T-G13: a Defer from any port propagates, never an unknown target", () => {

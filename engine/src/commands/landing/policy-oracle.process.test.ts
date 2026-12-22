@@ -29,6 +29,7 @@ import type {
   LandingStop,
   PolicyFacts,
 } from "./entry.ts";
+import { PyOSError } from "./forge/errors.ts";
 
 export const root = resolve(fileURLToPath(new URL("../../../../", import.meta.url)));
 const reference = String.raw`
@@ -357,7 +358,7 @@ function policyOutcome(ns: LandArgs, c: Cell): unknown {
     prepared: receipt ? { item: c.item, state: c.state } : null,
     adapter: adapterFor(c, calls),
     readJson: (path) => {
-      if (!(path in c.files)) throw new Error(path);
+      if (!(path in c.files)) throw new PyOSError(path);
       return c.files[path];
     },
     emit: (line) => lines.push(line),

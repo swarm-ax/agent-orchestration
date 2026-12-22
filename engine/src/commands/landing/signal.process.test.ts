@@ -205,8 +205,8 @@ function signalOutcome(ns: LandArgs, args: readonly unknown[]): unknown[] {
     adapter: adapterFor(read, calls),
     readJson: (path) => {
       const full = expandUser(path, HOME);
-      if (!(full in files)) throw new Error(full);
-      if (files[full] === "<invalid>") throw new SyntaxError(full);
+      // A read error either way: Python raises OSError and ValueError, and both read as no attestation.
+      if (!(full in files) || files[full] === "<invalid>") throw new SyntaxError(full);
       return files[full];
     },
   });

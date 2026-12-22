@@ -2,7 +2,7 @@
 // text as Python's `json.load` does (`pyJsonLoads`) and defers where `JSON.parse`'s value would differ.
 // Helpers only, no tests.
 import { Defer } from "../review/report-text.ts";
-import { DupKeyError, PyUnicodeError } from "./forge/errors.ts";
+import { DupKeyError, PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
 import { isDict, isList, PyFloat, pyJsonLoads } from "./forge/py-json.ts";
 import type { PyJson } from "./forge/py-json.ts";
 import type { Json } from "./ports.ts";
@@ -50,4 +50,17 @@ export function cellFile(value: Json): Json {
   if (typeof text === "string") return jsonText(text);
   if (typeof hex === "string") return jsonBytes(Uint8Array.from(Buffer.from(hex, "hex")));
   return value;
+}
+
+/** A Python exception as a reader that keeps the contract throws it: `OSError` and `ValueError` as
+ * `PyOSError` and `PyValueError`, any other name as an `Error` of that name. */
+export function pyError(name: string, message: string): Error {
+  const error =
+    name === "OSError"
+      ? new PyOSError(message)
+      : name === "ValueError"
+        ? new PyValueError(message)
+        : new Error(message);
+  error.name = name;
+  return error;
 }

@@ -26,6 +26,7 @@ import type {
   PreflightFacts,
   Target,
 } from "./entry.ts";
+import { PyOSError } from "./forge/errors.ts";
 import { root } from "./policy-oracle.process.test.ts";
 import { cellFile } from "./read-json-fake.test.ts";
 
@@ -95,6 +96,8 @@ def read_file(files, path):
         raise OSError(path)
     if files[path] == "<invalid>":
         raise ValueError(path)
+    if files[path] == "<runtime>":
+        raise RuntimeError(path)
     return file_value(files[path])
 
 def fakes(c, calls):
@@ -351,12 +354,13 @@ const targetOf = (t: TargetCell): Target => ({
   timedOut: t.timed_out,
 });
 
-/** A cell file: a parsed value, `<invalid>`, `<bug>`, or text that each side parses (`cellFile`). */
+/** A cell file: a parsed value, `<invalid>`, `<bug>`, `<runtime>`, or text each side parses (`cellFile`). */
 function readFile(files: Record<string, Json>, path: string): Json {
-  if (!(path in files)) throw new Error(`no such file: ${path}`);
+  if (!(path in files)) throw new PyOSError(`no such file: ${path}`);
   const value = files[path] ?? null;
   if (value === "<invalid>") throw new SyntaxError(path);
   if (value === "<bug>") throw new TypeError(path);
+  if (value === "<runtime>") throw Object.assign(new Error(path), { name: "RuntimeError" });
   return cellFile(value);
 }
 
