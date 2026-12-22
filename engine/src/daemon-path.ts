@@ -46,7 +46,7 @@ export function interpreter(): { path: string; id: string } | undefined {
   return undefined;
 }
 
-export function socketPath(): string {
+export function socketPath(create = true): string {
   const uid = process.getuid?.();
   if (uid === undefined) throw new Error("Unix user required");
   const runtime = process.env.XDG_RUNTIME_DIR;
@@ -57,6 +57,7 @@ export function socketPath(): string {
       "Daemon socket path exceeds 96 bytes; action: set XDG_RUNTIME_DIR to a shorter private directory",
     );
   if (!existsSync(dir)) {
+    if (!create) return path;
     try {
       mkdirSync(dir, { mode: 0o700 });
     } catch (error) {

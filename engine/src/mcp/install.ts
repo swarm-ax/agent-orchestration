@@ -48,7 +48,7 @@ function loopbackUrl(raw: unknown): string | undefined {
   const url = new URL(raw);
   const host = url.hostname === "127.0.0.1" || url.hostname === "localhost";
   const plain = url.search === "" && url.hash === "" && url.username === "" && url.password === "";
-  return url.protocol === "http:" && host && url.port !== "" && url.pathname === "/mcp" && plain
+  return url.protocol === "http:" && host && url.pathname === "/mcp" && plain
     ? url.href
     : undefined;
 }
@@ -93,6 +93,22 @@ function resolveUrl(options: InstallOptions): string {
   return url;
 }
 
+// A diff shows neighbouring lines, so a literal bearer already in the file is masked.
+function redact(diff: string): string {
+  return diff
+    .split("\n")
+    .map((line) => {
+      const lower = line.toLowerCase();
+      if (lower.includes("bearer_token ="))
+        return line.slice(0, line.indexOf("=") + 1) + " <redacted>";
+      const at = lower.indexOf("bearer ");
+      if (at === -1) return line;
+      const end = line.indexOf('"', at);
+      return line.slice(0, at + 7) + "<redacted>" + (end === -1 ? "" : line.slice(end));
+    })
+    .join("\n");
+}
+
 function writeConfig(path: string, next: string): void {
   const real = realTarget(path) ?? path;
   const stat = statSync(real, { throwIfNoEntry: false });
@@ -133,7 +149,7 @@ export function installMcp(options: InstallOptions): InstallResult {
       throw new Error(`unknown harness; pass --harness ${Object.keys(harnesses).join("|")}`);
     const { before, edit, next } = plan(options, harness, path);
     if (!edit.changed) return { status: "unchanged", path, diff: "", reason: null, next };
-    const diff = unifiedDiff(path, before === "" ? null : before, edit.next);
+    const diff = redact(unifiedDiff(path, before === "" ? null : before, edit.next));
     if (options.dryRun !== true) writeConfig(path, edit.next);
     return { status: "changed", path, diff, reason: null, next };
   } catch (error) {
@@ -143,7 +159,7 @@ export function installMcp(options: InstallOptions): InstallResult {
 }
 
 // The daemon's runtime file next to its socket; socketPath checks the directory is private.
-const defaultRuntime = (): string => runtimePath(socketPath());
+const defaultRuntime = (): string => runtimePath(socketPath(false));
 
 // Prints the bearer (`token`) or `{"Authorization": "Bearer …"}` (`headers`) from the runtime file.
 export function tokenHelper(
