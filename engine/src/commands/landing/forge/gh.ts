@@ -76,14 +76,27 @@ export function decode(bytes: Uint8Array): string {
   return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
-/** Python execs each PATH entry in turn; defer unless the first gh that may run is one node runs. */
-function locate(ctx: GhContext, path: string | undefined): void {
-  if (path === undefined) throw new Defer("node and Python search other default paths for gh");
-  for (const dir of path.split(":")) {
-    const launch = ctx.probe(dir === "" || dir.endsWith("/") ? `${dir}gh` : `${dir}/gh`, ctx.cwd);
-    if (launch === "runs") return;
-    if (launch === "unsure") throw new Defer("node hands this gh to /bin/sh, and Python skips it");
+/** How Python's `_execute_child` and node's spawn run `file`: a path as it is, a name at each PATH
+ * entry in turn. The first candidate that runs runs, else `denied` (EACCES) wins over `missing`
+ * (ENOENT); a doubt defers unless it comes after a candidate that runs. */
+export function launchOf(
+  probe: GhContext["probe"],
+  cwd: string,
+  path: string | undefined,
+  file: string,
+): "runs" | "missing" | "denied" {
+  if (path === undefined) throw new Defer(`node and Python search other default paths for ${file}`);
+  const dirs = file.includes("/") ? [""] : path.split(":");
+  let denied = false;
+  for (const dir of dirs) {
+    const candidate = dir === "" || dir.endsWith("/") ? `${dir}${file}` : `${dir}/${file}`;
+    const launch = candidate === "" ? "missing" : probe(candidate, cwd);
+    if (launch === "runs") return launch;
+    if (launch === "unsure")
+      throw new Defer(`node hands this ${file} to /bin/sh, and Python skips it`);
+    denied ||= launch === "denied";
   }
+  return denied ? "denied" : "missing";
 }
 
 /** The file gh reads for an argument (`--input FILE`, `--input=FILE`, `KEY=@FILE`); `-` is stdin. */
@@ -143,7 +156,7 @@ export function run(
   const files = args.map((arg, index) => operand(arg, args[index - 1]));
   if (files.some((file) => file === "-" || (file !== undefined && !ctx.plain(file, ctx.cwd))))
     throw new Defer("gh would read stdin (Python's, an empty pipe here) or an unstable file");
-  locate(ctx, env["PATH"]);
+  launchOf(ctx.probe, ctx.cwd, env["PATH"], "gh");
   return spawned(ctx, { file: "gh", args, input: new Uint8Array() }, timeout, env);
 }
 

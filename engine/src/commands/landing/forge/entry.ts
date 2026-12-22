@@ -3,9 +3,9 @@
 // holds show, the required-check holds, the gh transport, the check evidence it reads, and the
 // status snapshot with its policy blob facts and closing references, the queue status and landing
 // state read from them, the merge queue detection, the read, status and enqueue operations, the
-// executable adapter run with its secret redaction, the forge call with its range check, and the
-// CI reports with their advisory cache.
-// Every gh and adapter run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
+// executable adapter run with its secret redaction, the forge call with its range check, the
+// CI reports with their advisory cache, and the merged-result check.
+// Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
 export * from "./blobs.ts";
 export * from "./checks.ts";
@@ -24,6 +24,8 @@ export * from "./landing-adapter.ts";
 export * from "./landing-state.ts";
 export * from "./markers.ts";
 export * from "./merged-lineage.ts";
+export * from "./merged-result-node.ts";
+export * from "./merged-result.ts";
 export * from "./py-json.ts";
 export * from "./py-repr.ts";
 export * from "./py-value.ts";
