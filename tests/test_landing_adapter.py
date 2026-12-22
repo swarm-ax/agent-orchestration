@@ -1,6 +1,8 @@
 """Landing receipt preparation, verification, and execution."""
 
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -9,6 +11,7 @@ import unittest
 
 from tests._isolation import isolate_module, run_orch
 from tests._landing_adapter_fixture import LandingAdapterFixture
+from tests._landing_lock_holder import land_while_held
 from tests._orch_test_support import orch
 from tests.test_land_receipts import SKILL
 import orch_merge_review
@@ -181,7 +184,8 @@ if operation in ("status", "queue"):
 
         first = bridge("--serve", "--durable", frame="1\tnull\t")
         self.assertIn("action: queued", first["result"]["stdout"])
-        self.assertEqual([path.suffix for path in self.root.glob(f"{self.receipt.name}.queue-*")], [".lock"])
+        self.assertEqual([path.suffixes[-2:] for path in self.root.glob(f"{self.receipt.name}.queue-*")],
+                         [[".lock", ".sqlite"]])
         self.assertEqual(bridge(), first)
         self.assertEqual([bridge("--serve", frame="null\t"), bridge("--serve", "--durable", frame="1\tnull\t")], [first] * 2)
         self.receipt.unlink()
@@ -197,11 +201,32 @@ if operation in ("status", "queue"):
         self.set_forge(merge_queue=True)
         self.prepare()
         self.execute("merge")
-        [lock] = self.root.glob(f"{self.receipt.name}.queue-*.lock")
+        [lock] = self.root.glob(f"{self.receipt.name}.queue-*.lock.sqlite")
         self.assertTrue(lock.is_file())
+        self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(list(self.root.glob(f"{self.receipt.name}.queue-*.lock")), [])
         doc = (SKILL / "references/repo-policy.md").read_text()
-        self.assertIn("`<receipt>.queue-<range-hash>.lock`", doc)
+        self.assertIn("`<receipt>.queue-<range-hash>.lock.sqlite`", doc)
         self.assertIn("after admission", doc)
+
+    def test_merge_and_queue_wait_while_another_process_holds_their_lock(self):
+        args = ("--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", str(self.adapter),
+                "--target", self.ref, "--receipt", str(self.receipt), "--operation", "merge")
+        landing_base = orch._sibling_module("orch_landing_base")
+        for queue, operation in ((False, "merge"), (True, "queue")):
+            with self.subTest(operation=operation):
+                self.calls.unlink(missing_ok=True)
+                self.set_forge(merge_queue=queue)
+                self.prepare()
+                saved = json.loads(self.receipt.read_text())
+                identity = sha256(json.dumps([saved[key] for key in ("target", "base_ref", "head")]).encode()).hexdigest()
+                lock = (f"{os.path.realpath(self.receipt)}.queue-{identity}.lock.sqlite" if queue
+                        else landing_base.target_lock_path(str(self.ledger), self.ref))
+                rc, out = land_while_held(self, lock, *args,
+                                          held=lambda operation=operation: self.assertNotIn(operation, self.operations()))
+                self.assertEqual(rc, 0, out)
+                self.assertIn("action: queued" if queue else "action: merged", out)
+                self.assertEqual(self.operations().count(operation), 1)
 
     def test_definite_adapter_queue_rejection_keeps_the_immediate_retry(self):
         graphql_errors = [{"type": "NOT_FOUND", "message": "Could not resolve the pull request"}]

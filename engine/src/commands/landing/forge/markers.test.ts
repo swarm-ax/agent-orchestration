@@ -66,7 +66,7 @@ void test("the lock, marker and attempt names are Python's (Q21)", (t) => {
   mkdirSync(join(root, "state"));
   symlinkSync("state", join(root, "link"));
   const ledger = "link/../link/ledger.jsonl";
-  assert.equal(targetLockPath(files, ledger, TARGET), `${root}/state/land.${LOCK}.lock`);
+  assert.equal(targetLockPath(files, ledger, TARGET), `${root}/state/land.${LOCK}.lock.sqlite`);
   const key = ["github", TARGET, "main", SHA, "queue"];
   assert.equal(attemptMarkerPath(files, ledger, key), `${root}/state/land-attempt.${MARKER}.json`);
   const env = { HOME: `${root}/` };
@@ -77,7 +77,7 @@ void test("the lock, marker and attempt names are Python's (Q21)", (t) => {
   // The marker's directory is created as `os.makedirs` creates it; its names stay Python's.
   assert.equal(
     targetLockPath(files, "new/deep/ledger.jsonl", 12),
-    `${root}/new/deep/land.${"6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918"}.lock`,
+    `${root}/new/deep/land.${"6b51d431df5d7f141cbececcf79edf3dd861c3b4069f0b11661a3eefacbba918"}.lock.sqlite`,
   );
   assert.ok(lstatSync(join(root, "new/deep")).isDirectory());
 });

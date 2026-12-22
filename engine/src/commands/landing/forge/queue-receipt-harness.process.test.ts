@@ -153,7 +153,7 @@ def before():
     fail(step("before"))
 
 core._landing_forge_call = forge
-core._file_lock = lock
+core._sqlite_lock = lock
 core._default_repo_dir = repo_dir
 base.is_base_invariant = invariant
 base.verify_live_range = verify_range

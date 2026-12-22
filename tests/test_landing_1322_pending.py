@@ -6,6 +6,7 @@ import unittest
 
 from tests._isolation import isolate_module
 from tests._landing_adapter_fixture import LandingAdapterFixture
+from tests._landing_lock_holder import land_while_held
 from tests._orch_test_support import orch
 from tests.test_landing_adapter_github import GitHubDoubleMixin
 
@@ -490,6 +491,25 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
         self.assertFalse(self.github_calls.exists())
         self.assertEqual(self._marker_states(), ["pending"])
         self.assertEqual(json.loads(pending_receipt.read_text())["decision"], "land")
+
+    def test_reconciling_a_merged_receipt_waits_while_another_process_holds_the_target_lock(self):
+        self.install_github_double()
+        self._enable_status_unavailable_in_double()
+        tree = self.git("rev-parse", f"{self.head}^{{tree}}")
+        merge_sha = self.git("commit-tree", tree, "-p", self.base, "-p", self.head, "-m", "merge PR #7")
+        self._seed_pending_receipt()
+        merged = {**_status_payload(self.head), "merged": True, "closed": True, "mergeCommit": {"oid": merge_sha}}
+        self.set_forge(base=merge_sha, pr_base=merge_sha, queue={"id": "Q"}, status=merged)
+        self.git("update-ref", "refs/remotes/origin/main", merge_sha)
+        lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
+        rc, out = land_while_held(
+            self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", "github",
+            "--target", self.ref, "--receipt", str(self.receipt), "--operation", "merge",
+            held=lambda: self.assertEqual(json.loads(self.receipt.read_text())["decision"], "land"),
+        )
+        self.assertEqual(rc, 0, out)
+        self.assertIn("action: merged", out)
+        self.assertEqual(json.loads(self.receipt.read_text()).get("merge_commit"), merge_sha)
 
     def test_r2_3_reconcile_rejects_mismatched_receipt_ref(self):
         self.install_github_double()

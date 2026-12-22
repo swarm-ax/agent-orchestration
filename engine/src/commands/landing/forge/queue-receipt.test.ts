@@ -311,7 +311,7 @@ void test("every executable queue step runs inside the attempt lock, a failed on
         queueWithExecutable(ports, args("/opt/adapter"), current(), new Map(), decision(), null);
       if (name === "queued") assert.ok(run().startsWith("queued"));
       else assert.throws(run, LandingRetry);
-      const lock = `lock ${attempt.slice(attempt.lastIndexOf("/") + 1)}.lock`;
+      const lock = `lock ${attempt.slice(attempt.lastIndexOf("/") + 1)}.lock.sqlite`;
       assert.deepEqual(events, [lock, ...steps, "unlock"], name);
     } finally {
       release(dir);

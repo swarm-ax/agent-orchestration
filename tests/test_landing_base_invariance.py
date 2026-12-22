@@ -422,10 +422,11 @@ elif req["operation"] == "queue":
         self.assertLess(elapsed2, 8.0)
         probe = json.loads(lock_probe.read_text())
         self.assertTrue(probe["reviews_lock_free"], ".reviews.lock was still held during adapter network call!")
-        lock1 = self.ledger.parent / f"land.{sha256(self.ref.encode()).hexdigest()}.lock"
-        lock2 = self.ledger.parent / f"land.{sha256(ref2.encode()).hexdigest()}.lock"
-        self.assertTrue(lock1.exists(), f"missing per-target lock {lock1}")
-        self.assertTrue(lock2.exists(), f"missing per-target lock {lock2}")
+        for ref in (self.ref, ref2):
+            lock = self.ledger.parent / f"land.{sha256(ref.encode()).hexdigest()}.lock.sqlite"
+            self.assertTrue(lock.is_file(), f"missing per-target lock {lock}")
+            self.assertEqual(lock.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(lock.with_suffix("").exists(), "nothing takes the flock name")
 
     def test_auto_fetch_pr_head_fallback_refs_pull(self):
         remote_dir = self.root / "pr-origin.git"
