@@ -3,7 +3,15 @@
 // which files the carry leaves out and why, or why the carry is unavailable.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -138,6 +146,26 @@ void test("a follow-up PR carries its parent's sealed certification, never anoth
     leftOut: [],
   });
   assert.deepEqual(collapsed(json), [["src/a.ts", "certified", "1"]]);
+});
+
+void test("a leading U+FEFF stays in a name: no deleted path or renamed sibling reuses a certification (F1)", (t) => {
+  const { cwd, write, commit, stateDb } = repository(t);
+  for (const path of ["src/a.ts", "lib/a.ts"]) write(path, "base\n");
+  const base = commit("base");
+  for (const path of ["src/a.ts", "lib/a.ts"]) write(path, "original\n");
+  write("lib/b.ts", "sibling\n");
+  const donor = commit("donor");
+  certify(stateDb, [cwd, base, donor], "5", ["src/a.ts", "lib/a.ts"]);
+  // src/a.ts is deleted (its content moves to "\uFEFFa.ts"); lib/a.ts's sibling is renamed.
+  renameSync(join(cwd, "src/a.ts"), join(cwd, "src/\uFEFFa.ts"));
+  renameSync(join(cwd, "lib/b.ts"), join(cwd, "lib/\uFEFFb.ts"));
+  const head = commit("head");
+  const { json } = pack(cwd, stateDb, "5", base, head);
+  assert.deepEqual(json.lineage?.carry, { status: "checked", certified: [], leftOut: [] });
+  assert.deepEqual(collapsed(json), []);
+  const production = (json.pack?.sections.production ?? []).map(({ path }) => path);
+  for (const path of ["src/a.ts", "src/\uFEFFa.ts", "lib/a.ts", "lib/\uFEFFb.ts"])
+    assert.ok(production.includes(path), `${path} not in ${production.join(", ")}`);
 });
 
 // One row per path shape: whether a certification can be stored for it (Python parity).

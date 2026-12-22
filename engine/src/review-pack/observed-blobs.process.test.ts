@@ -103,6 +103,8 @@ const odd = [
   "colon:name.py",
   "back\\slash.py",
   "é.py",
+  // A leading U+FEFF is part of the name: a BOM-stripping decode would read "bom.py" (F1).
+  "\uFEFFbom.py",
 ];
 
 void test("the collector observes what collapse_certified_blobs and compute_deps_fingerprint do (C1-C12, C14)", () => {
@@ -130,6 +132,7 @@ void test("the collector observes what collapse_certified_blobs and compute_deps
   write("bad/ok.py", "OK = 2\n");
   write(Buffer.concat([Buffer.from("bad/"), Buffer.from([0xff]), Buffer.from(".py")]), "X\n");
   write("gone/x.py", "a blob that only this commit has\n");
+  write("\uFEFFtop/x.py", "BOM = 1\n");
   git(["add", "-A"]);
   git(["update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},pkg/vendor`]);
   git(["update-index", "--add", "--cacheinfo", `160000,${"2".repeat(40)},lib/sub`]);
@@ -150,11 +153,20 @@ void test("the collector observes what collapse_certified_blobs and compute_deps
     "swap/x.py",
     "bad/ok.py",
     "gone/x.py",
+    "\uFEFFtop/x.py",
     "nowhere/none.py",
   ];
   const expected = python(cwd, head, merge, paths);
   const seen = Object.keys(expected);
-  for (const path of ["top.py", "pkg/target.py", "pkg/link", "pkg/__proto__", "newdir/x.py"])
+  const bom = ["pkg/\uFEFFbom.py", "\uFEFFtop/x.py"];
+  for (const path of [
+    "top.py",
+    "pkg/target.py",
+    "pkg/link",
+    "pkg/__proto__",
+    "newdir/x.py",
+    ...bom,
+  ])
     assert.ok(seen.includes(path), `${path} not observed by Python: ${seen.join(", ")}`);
   for (const path of ["pkg/vendor", "lib/sub", "keep/x.py", "swap/x.py", "bad/ok.py"])
     assert.ok(!seen.includes(path), `${path} observed by Python`);
