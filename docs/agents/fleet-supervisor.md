@@ -223,16 +223,17 @@ output. Install the timer only where something forwards the outbox.
      `entry.ts timer uninstall --scheduler <same as install> --apply`.
      - Without `--apply` it prints its plan; with no timer installed, that plan
        is `unchanged: <scheduler> timer`.
-     - It exits 1 with
-       `error: 1 problem(s); action: a <other> timer remains; rerun timer uninstall --scheduler <other> --apply`
-       while another scheduler still holds a marked timer. Run the command that
-       line names.
-     - Verify the removal with the scheduler's own listing:
+     - Uninstall looks only at the scheduler it is given or detects. With a
+       different scheduler than install, it prints
+       `unchanged: <that scheduler> timer`, exits 0 and leaves the installed
+       timer in place.
+     - So the removal check is mandatory. Run the listing of the scheduler
+       used at install:
 
        | Scheduler | Command | Expected |
        | --- | --- | --- |
        | systemd | `systemctl --user list-timers --all ao-supervision.timer` | `0 timers listed.` |
-       | cron | `crontab -l \| grep ao-supervision-timer` | no output |
+       | cron | `crontab -l \| grep -E '# ao-supervision-timer$'` | no output |
        | launchd | `launchctl list \| grep io.github.swarm-ax.ao-supervision` | no output |
    - Set `fleet.supervisor: off`, restore `tick.sources`, and restore the
      previous routine.
