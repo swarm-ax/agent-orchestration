@@ -1,6 +1,6 @@
 // Differential test against the Python oracle for _identified_review_run and check_result (the final
-// review after the cap), with the `review-round --cap` command stubbed. Then a linear-time check, as a
-// scale ratio of CPU time.
+// review after the cap), with the `review-round --cap` command stubbed. Then a check, by counted work,
+// that it stays linear.
 import { test } from "node:test";
 
 import fc from "fast-check";
@@ -14,6 +14,7 @@ import {
   assertLinear,
   classes,
   compare,
+  counted,
   json,
   mostly,
   recorder,
@@ -160,7 +161,7 @@ void test("the final review after the cap matches the Python oracle", () => {
   ]);
 });
 
-void test("the final review takes linear time in its classes", () => {
+void test("the final review takes linear work in its classes", () => {
   const { hooks } = recorder();
   assertLinear([
     [
@@ -169,7 +170,7 @@ void test("the final review takes linear time in its classes", () => {
         const row = {
           ...final,
           result: "findings",
-          finding_classes: Array.from({ length: n }, (_, at) => `k${at}`),
+          finding_classes: counted(Array.from({ length: n }, (_, at) => `k${at}`)),
         };
         return () => checkFinalReview(row, decided, null, () => "", hooks.retry);
       },
