@@ -155,7 +155,7 @@ Before relaying a child's environment or "cannot" blocker to the user (a device 
 
 Use supervision for orchestrator quota recovery and children without automatic wakeups (top-level conversations, detached CLI runs, or harnesses without completion notices). Ask children to report milestones as their harness allows ([milestone routing](brief-template.md#milestones-and-handback)).
 
-**All plans**. Run `scripts/orch.py tick --plans-dir <dir> --snapshot <file>` and follow the `action:` lines. A routine can collect the [conversation snapshot](conversation-snapshot.md) and route each block.
+**All plans**. Run `scripts/orch.py tick --plans-dir <dir> --snapshot <file>` and follow the `action:` lines. A routine can collect the [conversation snapshot](conversation-snapshot.md) and route each block. To evaluate without an LLM on a timer, use the [local supervisor](#local-supervisor).
 
 **Single plan**. Schedule `scripts/orch.py tick <slug>.threads.json` for quota replay, signals, review crossings, or rebalancing. Follow its `action:` line and use `preferences.tick.interval_minutes` or the repo’s `Tick.interval_minutes` for cadence. Remove it with `delete_scheduled_task` on T3 Code; elsewhere removal is unverified (see [Harness matrix](harnesses.md#harness-matrix)).
 
@@ -177,6 +177,26 @@ Rebalance ranks pools without task context or history and skips threads covered 
 ### Board JSON
 
 Run `orch.py board --json` across repositories. Add `--repo OWNER/REPO` for one repository and `--exceptions` for exception-only reads. Read `data.plans` on each page (16 KB by default). Repeat with the same filters and `--cursor <next_cursor>` until `next_cursor` is null or absent. On a stale-cursor error, restart the scan without `--cursor`.
+
+### Local supervisor
+
+The engine evaluates every plan without an LLM. It wakes only a plan's owning coordinator and never acts on a worker or a PR.
+
+To enable it, include `local` in `preferences.tick.sources` and set `preferences.fleet.supervisor: on`. List the dirs in `fleet.supervisor_plans_dirs`; by default it is the `plans` dir next to `assets.yaml`. Defaults and bounds are in [assets.example.yaml](../assets/assets.example.yaml).
+
+1. **Run**: write the snapshot to `<plans dir>/.conversations.snapshot.json`. In the turn that delivers, run `node engine/src/supervision/entry.ts supervise`. It prints one envelope per owner with new crossings and appends each one to `<plans dir>/.supervision.envelopes.jsonl`. Forward each printed envelope to its `recipient`, keyed by its `id`. A quiet run prints nothing and needs no send.
+2. **Pull**: on its own turn, the cross-repository orchestrator runs `entry.ts supervise digest` (narrow it with `--repo OWNER/NAME`) and follows its `action`. A plain read moves each dir's read mark, `.supervision.digest-read.json`. Reads with `--repo` or `--after` leave the mark unchanged.
+3. **Timer**, only where something forwards new outbox lines (no command reads the outbox yet): run `entry.ts timer install`, read the unit it prints, then rerun it with `--apply`. The unit runs `entry.ts tick` every `tick.timer_minutes`. `timer uninstall --apply` removes it.
+
+*Done when*: each printed envelope has reached its recipient, and the digest's `action` is `none: every exception is listed`.
+
+- **One dir**: `supervise --plans-dir DIR` narrows a run to one dir. With `fleet.supervisor: off`, `entry.ts tick` runs the single-dir local tick.
+- **Plans without `Owner thread`**: `supervise` wakes nobody for them. The digest lists them as `owner-missing`.
+- **Switches**: `AO_SUPERVISION=0` stops all supervision. `AO_FLEET_SUPERVISOR=on|off` overrides `fleet.supervisor`.
+- **Exit codes**:
+  - exit 0 with one `error: … action: …` line: a problem with the inputs or state files. Follow its action; the timer keeps running.
+  - exit 2: a usage error.
+  - exit 1: an invalid `AO_FLEET_SUPERVISOR`, or a bug.
 
 ## Failure-mode retries
 
