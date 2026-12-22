@@ -186,7 +186,7 @@ To enable it, include `local` in `preferences.tick.sources` and set `preferences
 
 1. **Run**: write the snapshot to `<plans dir>/.conversations.snapshot.json`. In the turn that delivers, run `node engine/src/supervision/entry.ts supervise`. It prints one envelope per owner with new crossings and appends each one to `<plans dir>/.supervision.envelopes.jsonl`. Forward each printed envelope to its `recipient`, keyed by its `id`. A quiet run prints nothing and needs no send.
 2. **Pull**: on its own turn, the cross-repository orchestrator runs `entry.ts supervise digest` (narrow it with `--repo OWNER/NAME`) and follows its `action`. A plain read moves each dir's read mark, `.supervision.digest-read.json`. Reads with `--repo` or `--after` leave the mark unchanged.
-3. **Timer**, only where something forwards new outbox lines (no command reads the outbox yet): run `entry.ts timer install`, read the unit it prints, then rerun it with `--apply`. The unit runs `entry.ts tick` every `tick.timer_minutes`. `timer uninstall --apply` removes it.
+3. **Timer**, only where something forwards new outbox lines (no command reads the outbox yet): run `entry.ts timer install --scheduler <systemd|launchd|cron>`, read the unit it prints, then rerun it with `--apply`. The unit runs `entry.ts tick` every `tick.timer_minutes`. To remove it, run `timer uninstall --scheduler <same> --apply`; if an `error:` line names another scheduler's timer, run the command it names.
 
 *Done when*: each printed envelope has reached its recipient, and the digest's `action` is `none: every exception is listed`.
 

@@ -208,16 +208,32 @@ output. Install the timer only where something forwards the outbox.
      claimed;
    - the digest's `action` is `none: every exception is listed`, or
      `rerun supervise digest --full --after <rank> …` when items were omitted.
-6. **Timer**, only where the outbox is forwarded: run `entry.ts timer install`,
-   read the unit it prints, then add `--apply`.
+6. **Timer**, only where the outbox is forwarded: run
+   `entry.ts timer install --scheduler <systemd|launchd|cron>`, read the unit it
+   prints, then add `--apply`. Record the scheduler: uninstall takes the same
+   `--scheduler`. Without it, each command detects one, and the detection can
+   differ between the two runs. For example, systemd is detected only while
+   `systemctl --user show-environment` succeeds; otherwise cron is picked.
 7. **Roll back.**
    - **Stop now:** export `AO_SUPERVISION=0` where the routine or the timer
      runs. This is the global kill switch. `tick` and `supervise` then exit 0,
      print nothing and write nothing. `supervise digest` prints
      `note: supervision is off (AO_SUPERVISION=0)`.
-   - Run `entry.ts timer uninstall --apply` if the timer is installed. Without
-     `--apply` it prints its plan; with no timer installed, that plan is
-     `unchanged: systemd timer`.
+   - If the timer is installed, run
+     `entry.ts timer uninstall --scheduler <same as install> --apply`.
+     - Without `--apply` it prints its plan; with no timer installed, that plan
+       is `unchanged: <scheduler> timer`.
+     - It exits 1 with
+       `error: 1 problem(s); action: a <other> timer remains; rerun timer uninstall --scheduler <other> --apply`
+       while another scheduler still holds a marked timer. Run the command that
+       line names.
+     - Verify the removal with the scheduler's own listing:
+
+       | Scheduler | Command | Expected |
+       | --- | --- | --- |
+       | systemd | `systemctl --user list-timers --all ao-supervision.timer` | `0 timers listed.` |
+       | cron | `crontab -l \| grep ao-supervision-timer` | no output |
+       | launchd | `launchctl list \| grep io.github.swarm-ax.ao-supervision` | no output |
    - Set `fleet.supervisor: off`, restore `tick.sources`, and restore the
      previous routine.
 
