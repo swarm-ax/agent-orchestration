@@ -58,7 +58,8 @@ const STATES: ReadonlyArray<readonly [string, readonly string[]]> = [
 ];
 const PIPE = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
 const SEPARATOR = pythonRegex(String.raw`^:?-+:?\Z`);
-const OWNER = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
+const EXTRA_HEADERS = new Map([["decisions", "Decisions"]]);
+export const OWNER = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
 const UNBLOCKED = pythonRegex(String.raw`^<!-- orch:unblocked (.+) -->\Z`);
 const WORDS = pythonRegex(String.raw`[\t-\r\x1c-\x20]+`);
@@ -89,6 +90,7 @@ export type Layout = {
 };
 /** The cells a row changes, by column key (`updated` is added by `render`). */
 export type Changes = ReadonlyMap<string, string>;
+export type RenderOpts = { extra?: ReadonlyMap<string, number>; addColumns?: readonly string[] };
 
 const squash = (text: string): string => text.split(WORDS).filter(Boolean).join(" ");
 const starts = (line: string | undefined): boolean => pyStrip(line ?? "", false).startsWith("|");
@@ -105,7 +107,7 @@ function cells(line: string): string[] {
 }
 
 /** `_cell_value`: drops a backslash that precedes a backslash or a pipe. */
-function unescape(cell: string): string {
+export function unescape(cell: string): string {
   let out = "";
   for (let at = 0; at < cell.length; at++) {
     const next = cell[at + 1] ?? "";
@@ -185,32 +187,49 @@ export function itemsLayout(plan: Plan): Layout | undefined {
  * `orch:unblocked` marker for rows that stop being blocked and, when `note` is given, the closure
  * marker and note first in Current state.
  */
+function buildHead(layout: Layout, opts?: RenderOpts) {
+  const columns = new Map<string, number>([...layout.columns, ...(opts?.extra ?? [])]);
+  const head = [...layout.head];
+  for (const k of opts?.addColumns ?? [])
+    if (!columns.has(k)) {
+      columns.set(k, head.length);
+      head.push(EXTRA_HEADERS.get(k) ?? deferNow("unsupported column"));
+    }
+  return { columns, head, same: head.length === layout.head.length };
+}
+
 export function render(
   plan: Plan,
   layout: Layout,
   changed: ReadonlyMap<Row, Changes>,
   stamp: string,
   note?: string,
+  opts?: RenderOpts,
 ): string[] {
-  const { start, end, head, columns, rows } = layout;
+  const { start, end, rows } = layout;
   const [open] = plan.span ?? deferNow("no Current state");
-  if (!REQUIRED.every((key) => columns.has(key)))
+  if (!REQUIRED.every((key) => layout.columns.has(key)))
     throw new Unsupported("the Items table needs more columns");
+  const { columns, head, same } = buildHead(layout, opts);
   const eol = plan.lines.map((line) => TERMINATOR.exec(line)?.[0] ?? "").find(Boolean) ?? "\n";
   const table = (parts: readonly string[]): string => `| ${parts.join(" | ")} |${eol}`;
-  const valid = layout.separator?.length === head.length;
+  const valid = layout.separator?.length === layout.head.length;
   const body = rows.map((row) => {
     const changes = changed.get(row);
-    if (changes === undefined) return plan.lines[row.line] ?? "";
-    const parts = [...row.cells];
-    for (const [key, value] of [...changes, ["updated", stamp] as const])
-      parts[columns.get(key) ?? -1] = escape(value);
+    if (changes === undefined && same) return plan.lines[row.line] ?? "";
+    const parts = [...row.cells, ...Array<string>(head.length - row.cells.length).fill("")];
+    if (changes !== undefined)
+      for (const [key, value] of [...changes, ["updated", stamp] as const])
+        parts[columns.get(key) ?? -1] = escape(value);
     return table(parts);
   });
+  const sep = valid ? (layout.separator ?? []) : [];
   const result = [
     ...plan.lines.slice(0, start),
-    plan.lines[start] ?? "",
-    valid ? (plan.lines[start + 1] ?? "") : table(head.map(() => "---")),
+    same ? (plan.lines[start] ?? "") : table(head),
+    same && valid
+      ? (plan.lines[start + 1] ?? "")
+      : table([...sep, ...Array<string>(head.length - sep.length).fill("---")]),
     ...body,
     ...plan.lines.slice(end),
   ];

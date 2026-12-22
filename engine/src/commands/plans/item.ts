@@ -1,0 +1,181 @@
+import { basename, dirname, join, relative, resolve } from "node:path";
+
+import { runItem } from "../../commands-plans/entry.ts";
+import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
+import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { isAbsent } from "../shared/sandbox.ts";
+import { quoted, RULES } from "./hold.ts";
+import * as m from "./item-meta.ts";
+import {
+  editPlan,
+  locate,
+  requireSandbox,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
+import {
+  isClosed,
+  itemsLayout,
+  OWNER,
+  render,
+  stateKind,
+  Unsupported,
+  type Layout,
+} from "./table.ts";
+
+const MODES = new Set(["sync", "handoff", "ready", "lifecycle"]);
+const SPEC: Spec = {
+  command: "item",
+  valued: { "--state": null, "--note": null, "--ref": null, "--now": null },
+  switches: ["--no-needs-owner"],
+  required: [],
+};
+
+function ownerAction(plan: Plan, env: PlansEnv, decision: string): string {
+  if (m.findPlanOwner(plan) !== undefined) return decision;
+  const e = env.env;
+  if (
+    e.T3CODE_THREAD_ID !== undefined ||
+    e.CODEX_THREAD_ID !== undefined ||
+    e.AGENT_ORCHESTRATION_HARNESS !== undefined
+  )
+    deferNow("harness thread env present");
+  const act = `add Owner thread: <owning-thread-id> as the first field under Current state in ${m.shown(basename(plan.path))}`;
+  return decision === "none" ? act : `${act}; then ${decision}`;
+}
+
+function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
+  const raw = env.env.AGENT_ORCHESTRATION_ASSETS;
+  const assets =
+    raw !== undefined && raw !== ""
+      ? raw
+      : join(env.home, ".config/agent-orchestration/assets.yaml");
+  const file = basename(plan.path);
+  const slug = file.endsWith(".md") ? file.slice(0, -3) : file;
+  const std =
+    !MODES.has(slug) &&
+    !slug.startsWith("-") &&
+    resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`) === plan.path;
+  const rel = relative(env.cwd, plan.path);
+  const target = std ? slug : rel === basename(rel) || rel.startsWith("-") ? `./${rel}` : rel;
+  return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
+}
+
+function findMatch(layout: Layout, sel: string) {
+  const counts = new Map<string, number>();
+  for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
+  const infos = layout.rows.map((row) => {
+    const [l, w] = [m.cellOf(row, layout.columns, "item"), m.cellOf(row, layout.columns, "what")];
+    return {
+      row,
+      title: w || l || row.id,
+      item: [l || row.id, w].filter(Boolean).join(" "),
+      legacy: w ? l : "",
+    };
+  });
+  let hit = infos.filter((i) => i.row.id === sel);
+  if (hit.length === 0 && !m.GENERATED_ID.test(sel))
+    hit = infos.filter((i) => sel === i.title || sel === i.item || sel === i.legacy);
+  const found = hit[0];
+  if (hit.length > 1 || (found !== undefined && (counts.get(found.row.id) ?? 0) !== 1))
+    return "ambiguous" as const;
+  return found ?? deferNow("missing item needs Python");
+}
+
+function validateItem(plan: Plan, layout: Layout, sel: string, changes: Map<string, string>) {
+  const found = findMatch(layout, sel);
+  if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
+  const state = changes.get("state");
+  if (state !== undefined && stateKind(state) === undefined)
+    return { result: handled(1, ["action: use a state from preferences.board.state_prefixes"]) };
+  if (!m.ITEM_ID.test(found.row.id))
+    return {
+      result: handled(1, ["action: repair the item's column count or ID, then rerun item"]),
+    };
+  const nextKind = stateKind(state ?? found.row.state);
+  if (nextKind === "blocked" || nextKind === "needs-owner")
+    deferNow("blocked advisory needs repo discovery");
+  const reopen =
+    state !== undefined && stateKind(found.row.state) === "done" && nextKind !== "done";
+  if (reopen && OWNER.exec(changes.get("owner") ?? found.row.owner)?.[2] !== undefined)
+    deferNow("reopening owner question writes local asked_at");
+  if (state !== undefined && nextKind === "done" && !isAbsent(`${plan.path}.dispatch.json`))
+    deferNow("dispatch receipts present");
+  return { found, nextState: state ?? found.row.state, nextKind };
+}
+
+function applyItem(env: PlansEnv, sel: string, changes: Map<string, string>, stamp: string) {
+  return (plan: Plan): Edit => {
+    if (plan.span === undefined || isClosed(plan))
+      return { result: handled(1, ["action: use an open plan with a Current state section"]) };
+    const layout = itemsLayout(plan);
+    if (layout === undefined || layout.rows.some((r) => !r.wide))
+      deferNow("unsupported Items table");
+    const c = validateItem(plan, layout, sel, changes);
+    if (c.result !== undefined) return { result: c.result };
+    const extra = m.extraColumns(layout);
+    const decisions =
+      changes.size === 0 ? m.parseDecisions(m.cellOf(c.found.row, extra, "decisions")) : [];
+    const threads = m.afterIds(m.cellOf(c.found.row, extra, "threads"));
+    const lines = render(plan, layout, new Map([[c.found.row, changes]]), stamp, undefined, {
+      extra,
+    });
+    const act =
+      c.nextKind === "in-progress" && threads.length === 0
+        ? inProgressAction(plan, env, c.found.row.id)
+        : "none";
+    const last = decisions[decisions.length - 1];
+    const out = [
+      `item: ${m.shown(c.found.row.id, 40)} ${m.shown(c.found.title, 130)} -> ${m.shown(c.nextState, 80)}`,
+      ...(last === undefined ? [] : [`owner decision: ${m.shown(last.text, 135)}`]),
+      `action: ${ownerAction(plan, env, act)}`,
+    ];
+    return { result: handled(0, out), lines };
+  };
+}
+
+/**
+ * `orch.py item <plan> <id-or-title>` mutations on an existing row of a plain ASCII plan file.
+ * Modes, `--new`, `--after`, URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
+ * `--complete-event`, `--from`, `--by-ref`, `--json`, and blocked/needs-owner advisories defer.
+ */
+export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
+  return guarded(() => {
+    for (const token of argv) RULES.token(token);
+    const [name, sel, ...rest] = argv;
+    if (
+      name === undefined ||
+      sel === undefined ||
+      sel === "" ||
+      MODES.has(name) ||
+      [name, sel].some((s) => s.startsWith("-"))
+    )
+      return runItem(argv, env);
+    const flags = parseFlagsWith(RULES, SPEC, rest);
+    const refRaw = flags.get("--ref");
+    if (typeof refRaw === "string" && refRaw.includes("://"))
+      deferNow("--ref URL needs Python credential sanitizer");
+    const { stamp } = m.parseNow(flags.get("--now"), env);
+    requireSandbox(env, true);
+    const path = locate(env, name);
+    if (path === undefined) return runItem(argv, env);
+    const item = pyStrip(sel);
+    if (item === "" || !isPrintable(sel))
+      return handled(1, ["action: give the item a single-line title or ID"]);
+    const changes = new Map<string, string>();
+    for (const k of ["state", "note", "ref"] as const)
+      if (typeof flags.get(`--${k}`) === "string") changes.set(k, String(flags.get(`--${k}`)));
+    if (flags.has("--no-needs-owner")) changes.set("owner", "no");
+    if ([...changes.values()].some((v) => v !== "" && !isPrintable(v)))
+      return handled(1, ["action: use single-line item values"]);
+    for (const [k, v] of changes) changes.set(k, pyStrip(v));
+    try {
+      return editPlan(env, path, applyItem(env, item, changes, stamp));
+    } catch (error) {
+      if (error instanceof Unsupported) return runItem(argv, env);
+      throw error;
+    }
+  });
+}
