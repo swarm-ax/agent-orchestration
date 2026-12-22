@@ -2,8 +2,9 @@
 // primitive not listed is uncovered. It counts the work a call does instead of timing it, so CPU
 // caches, GC and machine load cannot change the verdict.
 //
-// The production functions (B4a-B4c): reviewTurn, movedReview, historical, rebaseReviewRange,
-// pyEquals, numberedRounds, runKey, projectedCounts, checkResolutions and parseReviewReport.
+// The production functions (B4a-B4d): reviewTurn, movedReview, historical, rebaseReviewRange,
+// pyEquals, numberedRounds, runKey, projectedCounts, checkResolutions, parseReviewReport,
+// annotateRound, checkDivergence, hasFullCoverage, recordPatch and checkFinalReview.
 //
 // Each listed primitive is charged what it visits or builds, worked out from its arguments and
 // result or while it runs, never by running a getter or proxy trap of what it reads a second time:
@@ -15,8 +16,8 @@
 //   `replaceAll`, `toLowerCase`, `slice`, `concat`, `at`, `charCodeAt`, `codePointAt`, and
 //   `String.fromCharCode`;
 // - array `indexOf`, `includes`, `lastIndexOf`, `slice`, `concat`, `join`, `splice`, `sort`, `at`,
-//   `Array.from`, and `map`, `filter`, `flatMap`, `forEach`, `reduce`, `some`, `every` and
-//   `findIndex` with the holes they skip;
+//   `Array.from`, and `map`, `filter`, `flatMap`, `forEach`, `reduce`, `some`, `every`,
+//   `findIndex` and `findLast` with the holes they skip;
 // - `next` of array, string, map and set iterators (for-of, spread and their `keys`, `values` and
 //   `entries`), map `get`, `set`, `has`, `delete`, set `add`, `has`, `delete`, and `forEach` on both;
 // - `Object.keys`, `values`, `entries` and `fromEntries`;
@@ -26,7 +27,7 @@
 // Uncovered, among others: what the call builds with literals, spread, `Object.assign` or `apply`,
 // and reads of it; indexed reads of strings and typed arrays; `+`, template concatenation and
 // `===`; regular expressions, as a pattern of `replace`, `replaceAll` or `split` too; JSON,
-// structured clones, set algebra, `flat`, `find`, `findLast`, `fill`, `copyWithin`, other
+// structured clones, set algebra, `flat`, `find`, `fill`, `copyWithin`, other
 // iterators and generators; loops that call none of the listed primitives.
 //
 // The backstops: every shape must count at least `floor` units per element, and one counted call at
@@ -275,7 +276,7 @@ function installArrays(): void {
   wrap(array, "join", both);
   wrap(array, "sort", (self) => size(self) * Math.ceil(Math.log2(size(self) + 1)));
   wrap(array, "at", one);
-  wrapCallback(array, "findIndex");
+  for (const key of ["findIndex", "findLast"]) wrapCallback(array, key);
   for (const key of ["forEach", "some", "every"])
     wrapCallback(array, key, key === "forEach" ? all : until(key === "some"));
   wrapCallback(array, "reduce", all, { index: 2 });
