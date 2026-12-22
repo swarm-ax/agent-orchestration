@@ -1,14 +1,14 @@
 // `preferences.fleet.*`: the fleet supervisor that runs the local tick over several plans dirs
 // (#615). Defaults and overrides in assets.yaml:
 //   fleet.supervisor                   off; on lets the supervisor run (it is advisory only)
-//   fleet.supervisor_plans_dirs        [<assets dir>/plans]; a list of absolute or ~/ paths, at most 64
+//   fleet.supervisor_plans_dirs        [<assets dir>/plans]; up to 64 absolute or ~/ paths under home
 //   fleet.exception_digest_top_k       20; an integer from 1 to 50
 //   fleet.exception_digest_max_tokens  4000; an integer from 500 to 4000, so it can only be lowered
 // Kill switches: AO_FLEET_SUPERVISOR=off (or on) overrides fleet.supervisor, and any other non-empty
 // value is an error naming its repair; AO_SUPERVISION=0 turns all supervision off. The other keys
 // take effect only while the supervisor is on. A bad value keeps its default with a repair note,
-// and `orch.py check` enforces the same bounds.
-import { dirname, join, resolve } from "node:path";
+// and `orch.py check` enforces the same bounds, except that it accepts a ~/ path leaving home.
+import { dirname, join, relative, resolve } from "node:path";
 
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
@@ -27,10 +27,14 @@ const MAX_DIRS = 64;
 // Python `str.isprintable()`, as `_workspace_root` checks paths.
 const PRINTABLE = pythonRegex(String.raw`^(?:[^\p{C}\p{Z}]| )*\Z`, "u");
 
-function enabled(value: YamlValue | undefined, env: Env, notes: string[]): boolean | undefined {
+/** The repair for an AO_FLEET_SUPERVISOR other than on, off or empty, checked before any read. */
+export function switchError(env: Env): string | undefined {
+  const forced = env.AO_FLEET_SUPERVISOR ?? "";
+  return ["", "on", "off"].includes(forced) ? undefined : "set AO_FLEET_SUPERVISOR to on or off";
+}
+
+function enabled(value: YamlValue | undefined, env: Env, notes: string[]): boolean {
   const forced = env.AO_FLEET_SUPERVISOR;
-  if (forced !== undefined && forced !== "" && forced !== "on" && forced !== "off")
-    return undefined;
   if (env.AO_SUPERVISION === "0") return false;
   if (forced === "on" || forced === "off") return forced === "on";
   if (value === undefined || value === null || value === "off") return false;
@@ -41,13 +45,15 @@ function enabled(value: YamlValue | undefined, env: Env, notes: string[]): boole
 
 /**
  * An absolute or `~/` path, resolved; undefined for anything else (`~` alone, `~user/`). A `~/`
- * path always starts under home, even with extra slashes; `..` resolves like any path, as Python's
- * expanduser and normpath do, so a dir outside home is better listed as an absolute path.
+ * path starts under home, even with extra slashes, and must stay there once `..` is resolved; a
+ * dir outside home is listed as an absolute path.
  */
 function expand(entry: YamlValue, home: string): string | undefined {
   if (typeof entry !== "string" || !PRINTABLE.test(entry)) return undefined;
   if (entry.startsWith("/")) return resolve(entry);
-  return entry.startsWith("~/") ? resolve(join(home, entry.slice(2))) : undefined;
+  if (!entry.startsWith("~/")) return undefined;
+  const dir = resolve(join(home, entry.slice(2)));
+  return `${relative(resolve(home), dir)}/`.startsWith("../") ? undefined : dir;
 }
 
 function plansDirs(value: YamlValue | undefined, fallback: string, home: string, notes: string[]) {
@@ -63,7 +69,7 @@ function plansDirs(value: YamlValue | undefined, fallback: string, home: string,
     if (dir !== undefined) dirs.add(dir);
     else
       notes.push(
-        `skipped preferences.fleet.supervisor_plans_dirs[${index}]: use an absolute or ~/ path`,
+        `skipped preferences.fleet.supervisor_plans_dirs[${index}]: use an absolute path or a ~/ path under home`,
       );
   });
   if (dirs.size > MAX_DIRS)
@@ -97,9 +103,10 @@ export function fleetSettings(
   env: Env,
   home: string,
 ): FleetSettings | { error: string } {
+  const bad = switchError(env);
+  if (bad !== undefined) return { error: bad };
   const notes: string[] = [];
   const on = enabled(preference(assets, "fleet.supervisor"), env, notes);
-  if (on === undefined) return { error: "set AO_FLEET_SUPERVISOR to on or off" };
   const fallback = join(dirname(assetsFile), "plans");
   const dirs = plansDirs(preference(assets, "fleet.supervisor_plans_dirs"), fallback, home, notes);
   return {
