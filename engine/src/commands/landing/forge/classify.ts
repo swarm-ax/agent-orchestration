@@ -2,7 +2,7 @@
 // pending required checks (orch_landing: `adapter_queue_rejected`, `is_pending_checks_rejection`).
 import { lstrip, strip } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
-import { pySplit } from "../../review/report-text.ts";
+import { Defer, pySplit } from "../../review/report-text.ts";
 import {
   CalledProcessError,
   DupKeyError,
@@ -108,17 +108,24 @@ export const hasNon422HttpCode = (...streams: readonly unknown[]): boolean =>
 const escapeName = (name: string): string =>
   Array.from(name, (char) => (SPECIAL.includes(char) ? "\\" + char : char)).join("");
 
+/** `re.fullmatch` of a pattern built from input; one too large for V8's regex engine defers. */
+function fullMatch(source: string, text: string): boolean {
+  try {
+    return pythonRegex(source, "i").test(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Defer("a known check name too long for a JS regex");
+    throw error;
+  }
+}
+
 /** `_matches_known_pending`. */
 function matchesKnownPending(stmt: string, known: Iterable<unknown>): boolean {
   for (const name of known) {
     const cleaned = typeof name === "string" ? strip(name) : "";
     if (cleaned === "") continue;
     const escaped = escapeName(regexSafe(cleaned));
-    const pattern = pythonRegex(
-      String.raw`^(?:(?:required\s+(?:status\s+)?)?(?:checks?\s+)?${escaped}(?:\s+${PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)))\Z`,
-      "i",
-    );
-    if (pattern.test(stmt)) return true;
+    const source = String.raw`^(?:(?:required\s+(?:status\s+)?)?(?:checks?\s+)?${escaped}(?:\s+${PENDING_STATE}|\s*[:\u2014-]\s*(?:pending|in\s+progress|queued)))\Z`;
+    if (fullMatch(source, stmt)) return true;
   }
   return false;
 }

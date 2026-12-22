@@ -36,7 +36,7 @@ export function adapterRequiredChecks(current: PyObject): [string[], string[]] {
 
 function headOf(current: PyObject): string {
   const head = get(current, "head");
-  if (head === undefined) throw new PyKeyError("head");
+  if (head === undefined) throw new PyKeyError("'head'");
   if (typeof head !== "string") throw new Defer("Python's str() decides how this head prints");
   return head;
 }
