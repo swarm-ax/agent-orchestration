@@ -29,22 +29,13 @@ function parse(argv: readonly string[], env: Env): TickOptions | undefined {
   return options;
 }
 
-export function runSupervisionCli(argv: readonly string[], env: Env): number {
+function tickCli(argv: readonly string[], env: Env): number {
   const options = parse(argv, env);
   if (options === undefined) {
     process.stderr.write(USAGE);
     return 2;
   }
-  let result: ReturnType<typeof runLocalTick>;
-  try {
-    result = runLocalTick(options);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    process.stderr.write(
-      `error: 1 problem(s); action: report this local tick failure: ${reason}\n`,
-    );
-    return 1;
-  }
+  const result = runLocalTick(options);
   if (result.status === "disabled") return 0;
   if (result.status === "error") {
     process.stderr.write(`error: 1 problem(s); action: ${result.action}\n`);
@@ -55,4 +46,17 @@ export function runSupervisionCli(argv: readonly string[], env: Env): number {
     for (const envelope of result.envelopes) process.stdout.write(JSON.stringify(envelope) + "\n");
   }
   return 0;
+}
+
+/** Every failure is one stderr line: an unexpected one (a bug) exits 1, never a stack trace. */
+export function runSupervisionCli(argv: readonly string[], env: Env): number {
+  try {
+    return tickCli(argv, env);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `error: 1 problem(s); action: report this supervision failure: ${reason}\n`,
+    );
+    return 1;
+  }
 }
