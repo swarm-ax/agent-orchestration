@@ -34,18 +34,31 @@ def retry(row, runs):
 
 `;
 const main = String.raw`
+def inexact(value):
+    if isinstance(value, float):
+        return True
+    if isinstance(value, int) and not isinstance(value, bool):
+        return abs(value) > 2**53 - 1
+    if isinstance(value, (list, dict)):
+        return any(inexact(item) for item in (value.values() if isinstance(value, dict) else value))
+    return False
+
 def run(op):
+    flag = ["inexact"] if inexact(op[1:]) else []
     try:
-        return ["ok", OPS[op[0]](*op[1:])]
+        return ["ok", OPS[op[0]](*op[1:]), *flag]
     except Exception as exc:
-        return ["crash", type(exc).__name__]
+        return ["crash", type(exc).__name__, *flag]
 
 print(json.dumps([run(op) for op in json.load(sys.stdin)]))
 `;
 
 export type Op = readonly [string, ...unknown[]];
 
-/** Runs `body` (which defines `OPS`) on the ops; each answer is `["ok", value]` or `["crash", type]`. */
+/**
+ * Runs `body` (which defines `OPS`) on the ops; each answer is `["ok", value]` or `["crash", type]`,
+ * then `"inexact"` when an argument holds a float or an integer past 2**53.
+ */
 export function python(body: string, ops: readonly Op[]): unknown[] {
   const result = spawnSync("python3", ["-c", prelude + body + main], {
     cwd: root,
@@ -59,8 +72,9 @@ export function python(body: string, ops: readonly Op[]): unknown[] {
 }
 
 /**
- * Compares the port with the oracle op by op (a crash matches any crash, a non-sentinel defer is
- * skipped and counted) and checks that the oracle's answers reach every listed message family.
+ * Compares the port with the oracle op by op (a crash matches any crash; a defer matches where the
+ * oracle crashed or its arguments are inexact, and is otherwise skipped and counted) and checks that
+ * the oracle's answers reach every listed message family.
  */
 export function compare(
   ops: readonly Op[],
@@ -77,15 +91,15 @@ export function compare(
     } catch (error) {
       actual = error instanceof Defer ? ["defer"] : ["crash"];
     }
+    const want = expected[index] as readonly unknown[];
+    const crash = want[0] === "crash";
     if (JSON.stringify(actual) === '["defer"]') {
-      deferred++;
+      if (!crash && want[2] !== "inexact") deferred++;
       continue;
     }
-    const want = expected[index];
-    const crash = Array.isArray(want) && want[0] === "crash";
     assert.equal(
       JSON.stringify(actual),
-      JSON.stringify(crash ? ["crash"] : want),
+      JSON.stringify(crash ? ["crash"] : want.slice(0, 2)),
       JSON.stringify(op),
     );
   }
@@ -123,6 +137,12 @@ export { assertLinear, counted } from "./work.process.test.ts";
 export type { Shape } from "./work.process.test.ts";
 
 export const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+/** Mostly `value`, sometimes one of `others`. */
+export const mostly = <T>(value: T, ...others: T[]): fc.Arbitrary<T> =>
+  fc.oneof(
+    { weight: 14, arbitrary: fc.constant(value) },
+    { weight: 2, arbitrary: fc.constantFrom(...others) },
+  );
 export const sample = <T>(arb: fc.Arbitrary<T>, size: number, seed: number): T[] =>
   fc.sample(arb, { numRuns: size, seed });
 export const sha = (char: string): string => char.repeat(40);
