@@ -155,6 +155,25 @@ class EngineSettings(TestCase):
             status, output = self.run_check(["check", "--assets", str(assets)], {})
             self.assertEqual((status, "tick.outbox_max_bytes" in output), (0, False) if ok else (1, True), f"{value}: {output}")
 
+    def test_fleet_supervisor_keys_are_known_and_bounded(self):
+        assets = Path.home() / "fleet.yaml"
+        cases = (
+            ("supervisor", "off", True), ("supervisor", "on", True), ("supervisor", "null", True),
+            ("supervisor", "maybe", False), ("supervisor", "true", False),
+            ("supervisor_plans_dirs", "[~/plans, /srv/plans]", True), ("supervisor_plans_dirs", "null", True),
+            ("supervisor_plans_dirs", "[]", False), ("supervisor_plans_dirs", "[relative]", False),
+            ("supervisor_plans_dirs", "/srv/plans", False), ("supervisor_plans_dirs", "[3]", False),
+            ("exception_digest_top_k", "1", True), ("exception_digest_top_k", "50", True),
+            ("exception_digest_top_k", "0", False), ("exception_digest_top_k", "51", False),
+            ("exception_digest_top_k", '"20"', False), ("exception_digest_top_k", "true", False),
+            ("exception_digest_max_tokens", "500", True), ("exception_digest_max_tokens", "4000", True),
+            ("exception_digest_max_tokens", "499", False), ("exception_digest_max_tokens", "4001", False),
+        )
+        for key, value, ok in cases:
+            assets.write_text(f"preferences:\n  fleet:\n    {key}: {value}\n", encoding="utf-8")
+            status, output = self.run_check(["check", "--assets", str(assets)], {})
+            self.assertEqual((status, f"fleet.{key}" in output), (0, False) if ok else (1, True), f"{key}={value}: {output}")
+
     def test_missing_runtime_warns_once_and_keeps_python(self):
         for settings, env in (("engine: hybrid", {}), ("", {"AO_ENGINE": "ts"})):
             with patch.object(orch._check_module, "source_available", return_value=False):
