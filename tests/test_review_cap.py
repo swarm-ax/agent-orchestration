@@ -40,6 +40,14 @@ class ReviewCapTests(RetroWorkspace):
                 self.assertIn("--ref " + ref, action)
                 self.assertNotIn("https:-", action)
 
+    def test_escalation_step_keeps_canonical_url(self):
+        ref = "https://github.com/example/project/pull/124"
+        rc, out = self.orch("review-round", "--repo", "app", "--ref", ref, "--run-id", "r1", "--result", "design-gap")
+        self.assertEqual(rc, 0, out)
+        action = next(line for line in out.splitlines() if line.startswith("action:"))
+        self.assertIn("; run orch.py escalate --role implementer --ref " + ref + " --current ", action)
+        self.assertNotIn("https:-", action)
+
     def test_round_four_dispatch_and_selection_are_refused(self):
         self.seed_rounds()
         commands = (

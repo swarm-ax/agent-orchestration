@@ -32,13 +32,16 @@ const FORGE = [
 /** `_uses_landing_forge`. */
 export const usesLandingForge = (a: LandArgs): boolean => FORGE.some((name) => named(a, name));
 
-/** Puts back the forge URL `--ref` named where an argument after `--ref` is its ledger key (#1591). */
-function restoreRef(a: LandArgs, values: string[]): void {
+/** `_command_ref`: the forge URL `--ref` named where `value` is its ledger key (#1591), else `value`. */
+export function commandRef(a: LandArgs, value: string): string {
   const original = optStr(a, "ref");
-  if (original === undefined || !original.includes("://")) return;
-  const key = cleanRef(original);
+  return original?.includes("://") === true && value === cleanRef(original) ? original : value;
+}
+
+/** Puts back the forge URL `--ref` named where an argument after `--ref` is its ledger key. */
+function restoreRef(a: LandArgs, values: string[]): void {
   for (let index = 1; index < values.length; index++)
-    if (values[index - 1] === "--ref" && values[index] === key) values[index] = original;
+    if (values[index - 1] === "--ref") values[index] = commandRef(a, values[index] ?? "");
 }
 
 /** `_orch_command`. */
