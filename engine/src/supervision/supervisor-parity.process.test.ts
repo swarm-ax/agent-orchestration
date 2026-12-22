@@ -2,8 +2,8 @@
 // supervisor over that dir) against live Python `orch.py tick` on every shared fixture, tick by
 // tick, each side carrying its own claim state. Per tick they must name the same recipients, the
 // same notice kinds per recipient (each Python block's first assignment among the TS crossings),
-// and make the same quiet or non-quiet decision. The two intended differences, listed in
-// docs/agents/fleet-supervisor.md, are asserted as such:
+// make the same quiet or non-quiet decision, and persist the same claim map (`days`). The two
+// intended differences, listed in docs/agents/fleet-supervisor.md, are asserted as such:
 // - #498: the owner's own finished thread is `self-assigned` here, `finished-unreported` in Python.
 // - `supervise` wakes nobody for a plan without an owner (Python's `unassigned` block, S2a's
 //   `recipient: null` envelope); the digest lists it as `owner-missing` instead.
@@ -233,6 +233,19 @@ function expected(seen: Notices, runner: Dir["runner"], selfAssigned: string | n
   return result;
 }
 
+/** The claim map a runner persisted: Python's `.conversations.tick.json`, the engine's own file. */
+function persisted(dir: Dir): Record<string, string> {
+  const name = dir.runner === "python" ? ".conversations.tick.json" : ".conversations.local.json";
+  let text = "{}";
+  try {
+    text = readFileSync(join(dir.plans, name), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  const days = (JSON.parse(text) as { days?: Record<string, string> }).days ?? {};
+  return Object.fromEntries(Object.entries(days).sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
 /** Recipients and kinds match, every Python block heads one of the TS crossings. */
 function compare(want: Notices, got: Notices, at: string): void {
   const names = (notices: Notices) => [...notices.keys()].map(String).sort();
@@ -268,6 +281,7 @@ function replay(scenario: Scenario): number {
       for (const dir of ts) {
         const at = `${scenario.name} ${step.now} ${dir.runner}`;
         compare(expected(want, dir.runner, selfAssigned), typescript(dir, step.now, snapshot), at);
+        assert.deepEqual(persisted(dir), persisted(py), `${at}: persisted claims`);
       }
     }
     return loud;
@@ -276,7 +290,7 @@ function replay(scenario: Scenario): number {
   }
 }
 
-void test("tick and supervise wake the same recipients with the same kinds as Python's tick", () => {
+void test("tick and supervise wake the same recipients with the same kinds and claims as Python's tick", () => {
   const loud = new Map<string, number>();
   for (const scenario of [...recorded(), EDGES, ...fleets()])
     loud.set(scenario.name, replay(scenario));

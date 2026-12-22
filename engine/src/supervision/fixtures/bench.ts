@@ -189,7 +189,22 @@ function fleetHome() {
     quiet: fleet.ticks[0],
     snapshot,
     alerts: busiest.alerts,
+    planCount: fleet.plans.length,
+    itemCount: fleet.plans.reduce((sum, plan) => sum + plan.items.length, 0),
   };
+}
+
+/** The first tick's digest, read in a fresh home at that tick, so its snapshot is current. */
+function firstTickDigest(): string {
+  const home = fleetHome();
+  try {
+    home.snapshot(home.quiet);
+    const now = home.quiet?.now ?? "";
+    const args = [entry, "supervise", "digest", "--assets", home.assets, "--now", now];
+    return run(process.execPath, args, { HOME: home.root });
+  } finally {
+    rmSync(home.root, { recursive: true, force: true });
+  }
 }
 
 /** The #1537 worst case: 8000 rows, 200-character thread IDs, 80-character repository names. */
@@ -240,9 +255,7 @@ function main(): void {
     };
     sizes.push(["synthetic worst case, top_k 50", buildDigest(synthetic).text]);
     sizes.push(["synthetic worst case, `--full`", buildDigest({ ...synthetic, full: true }).text]);
-    home.snapshot(home.quiet);
-    sizes.push(["`supervise digest` (all threads running)", ts("supervise", "digest")]);
-    home.snapshot();
+    sizes.push(["`supervise digest` (first tick)", firstTickDigest()]);
     const index = { maxChars: 200, home: home.root };
     const timings: [string, number][] = [
       ["`node -e 0` (start-up floor)", median(runs, () => run(process.execPath, ["-e", "0"], env))],
@@ -278,7 +291,7 @@ function main(): void {
       median(runs, () => py("board", "--json", "--plans-dir", home.python)),
     ]);
     const lines = [
-      `Fleet: 100 repositories, 100 plans, 200 items; busiest tick ${home.now} with ${home.alerts} alerts.`,
+      `Fleet: 100 repositories, ${home.planCount} plans, ${home.itemCount} items; busiest tick ${home.now} with ${home.alerts} alerts.`,
       `Machine: ${cpus().length} logical CPUs, ${process.platform}/${process.arch}, Node ${process.version}, ${run("python3", ["--version"], env).trim()}; median of ${runs} runs.`,
       `Quiet runs: \`supervise\` delivered nothing from pass ${supervise.passes}, \`orch.py tick\` from pass ${tick.passes}; every timed quiet run delivered nothing.`,
       "",
