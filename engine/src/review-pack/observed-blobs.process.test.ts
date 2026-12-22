@@ -217,3 +217,20 @@ void test("a SHA-256 repository is observed with 64-hex object ids (C16)", () =>
   assert.equal(expected["pkg/target.py"]?.[0]?.length, 64);
   assert.deepEqual(observed(cwd, base, head, paths), expected);
 });
+
+void test("a tree listing over its byte cap is refused before it is parsed", () => {
+  const { cwd, git, write, commit } = repository("cap");
+  write("pkg/a.py", "A = 1\n");
+  const base = commit("base");
+  write("pkg/a.py", "A = 2\n");
+  write("pkg/b.py", "B = 1\n");
+  const head = commit("head");
+  const listing = (tree: string) => git(["ls-tree", "-r", "-t", "-z", "--full-tree", tree]);
+  const cap = Buffer.byteLength(listing(head));
+  assert.ok(cap > Buffer.byteLength(listing(base)));
+  const observe = (bytes: number) =>
+    observeBlobs(hermeticRange(base, head, { cwd, env }, bytes), ["pkg/a.py"]);
+  assert.equal(observe(cap).length, 1);
+  const over = `git ls-tree of ${head} lists ${cap} bytes, more than the ${cap - 1}-byte cap`;
+  assert.throws(() => observe(cap - 1), { message: over });
+});
