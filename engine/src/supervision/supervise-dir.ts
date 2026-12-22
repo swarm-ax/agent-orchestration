@@ -11,6 +11,8 @@
 //   writing nothing, until the clock catches up (a deliberate difference from Python, #615).
 // - A missing plans dir is a note; a dir whose files fail adds its repair to `errors`, and the
 //   other dirs still run.
+// - The turn is released at the tick instant plus the run's own wall time, so a run that outlasts
+//   the TTL keeps the expired lease with a note; the next run takes it over, audited.
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -21,13 +23,15 @@ import { indexPlans } from "./plan-index.ts";
 import { evaluateDir, readInputs, record, type Ready, type TickOptions } from "./run.ts";
 import { underLock } from "./state.ts";
 import { parseInstant, shown, type Instant } from "./text.ts";
-import { TurnError, acquireTurn, releaseTurn } from "./turn.ts";
+import { TurnError, TurnExpired, acquireTurn, releaseTurn, type HeldTurn } from "./turn.ts";
 
 const BACK_MICROS = 5 * 60 * 1_000_000;
 
 export interface FleetOptions extends TickOptions {
   /** `supervise --rebuild-index`: parse every plan again. */
   rebuildIndex?: boolean;
+  /** Wall-clock milliseconds, timing each turn's release; Date.now unless a test injects one. */
+  clock?: () => number;
 }
 
 interface FleetStats {
@@ -117,11 +121,28 @@ function tickDir(dir: string, ctx: Context): string | null {
   return after;
 }
 
+/** Give the turn back at `releaseMs`; a note when it was broken, taken over or had expired. */
+function release(
+  turn: HeldTurn,
+  outcome: "ok" | "failed" | "aborted",
+  fingerprint: string | null,
+  releaseMs: number,
+): string | undefined {
+  try {
+    return releaseTurn(turn, outcome, fingerprint, releaseMs);
+  } catch (error) {
+    if (error instanceof TurnExpired) return error.message;
+    throw error;
+  }
+}
+
 function superviseDir(dir: string, real: string, ctx: Context): void {
   const { run, ready } = ctx;
   const resource = `fleet-supervisor:${sha256(real).slice(0, 16)}`;
   const before = stampOf(join(dir, ".supervision.index.json"));
   const nowMs = Math.floor(ready.now.micros / 1000);
+  const clock = ctx.options.clock ?? Date.now;
+  const started = clock();
   const request = { dir: ctx.turns, resource, owner: ctx.owner, operation: "tick" };
   const got = acquireTurn({ ...request, ttlSeconds: ctx.ttl, fingerprint: before, nowMs });
   if ("refused" in got) {
@@ -138,7 +159,8 @@ function superviseDir(dir: string, real: string, ctx: Context): void {
     else [outcome, expected] = [run.errors.length > failures ? "failed" : "ok", ran];
   } finally {
     const now = stampOf(join(dir, ".supervision.index.json"));
-    const note = releaseTurn(got.turn, outcome, now === expected ? before : now, nowMs);
+    const releaseMs = nowMs + Math.max(0, clock() - started);
+    const note = release(got.turn, outcome, now === expected ? before : now, releaseMs);
     if (note !== undefined) run.notes.push(note);
   }
 }
