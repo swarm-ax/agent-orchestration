@@ -309,10 +309,11 @@ void test("an explicit assets path reaches the ops handlers; a --assets flag sti
     writeFileSync(join(dir, "a.yaml"), "preferences:\n  ledger:\n    usage_enabled: false\n");
     const usage = (argv: string[], over: Partial<SliceCContext>) =>
       dispatchSliceC("usage", ["--from", "manual", ...argv], ctx(over));
-    // route.env points at a.yaml (telemetry off); the explicit path says on, so the command defers.
+    // route.env points at a.yaml (telemetry off); the explicit path says on, so the handler gets past
+    // the telemetry check and defers on the missing run identity.
     assert.deepEqual(usage([], { assetsPath: on }), {
       status: "defer",
-      reason: "usage capture writes the ledger",
+      reason: "the run identity needs Python",
     });
     assert.equal(usage([], {}).status, "handled");
     assert.equal(usage(["--assets", join(dir, "a.yaml")], { assetsPath: on }).status, "handled");
