@@ -4,6 +4,8 @@
 // matrix in hermetic-git.process.test.ts covers every key, variable and file git consults.
 // Base and head resolve to commit ids once, before merge-base, so a ref that moves mid-run
 // changes nothing that any later call reads.
+// `checkoutGit` is the second context, for checkout facts (#617): it keeps the caller's config as
+// Python's `core._git` does and pins only what could fetch, lock, run a program or swap objects.
 import { Buffer } from "node:buffer";
 import { isAbsolute, resolve } from "node:path";
 import process from "node:process";
@@ -175,4 +177,30 @@ export function hermeticRange(
       return new Set(columns.filter((column) => column[1] === "blob").map(([oid = ""]) => oid));
     },
   };
+}
+
+/** Pinned for checkout reads: no lazy fetches, transports or optional locks (index refreshes). */
+const CHECKOUT_ENV = { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "", GIT_OPTIONAL_LOCKS: "0" };
+/** No replace objects, fsmonitor program or hooks; `-c` outranks every config file and GIT_CONFIG_*. */
+const CHECKOUT_PREFIX = [
+  "--no-replace-objects",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.hooksPath=/dev/null",
+];
+
+/**
+ * A git for checkout facts (land-check, gate target). The caller's whole environment and config
+ * apply as in Python's `core._git` (`url.*.insteadOf`, `safe.directory`, includes, GIT_DIR);
+ * `remaining` is the deadline in milliseconds (0 or less is code 124). Never throws.
+ */
+export function checkoutGit(
+  context: GitContext = { cwd: process.cwd(), env: process.env },
+  remaining: () => number = () => Number.POSITIVE_INFINITY,
+): (args: readonly string[]) => GitResult {
+  const env = { ...context.env, ...CHECKOUT_ENV };
+  const options = { cwd: context.cwd, env, keepEnv: Object.keys(env) };
+  return (args) =>
+    runGit(spawnExec, [...CHECKOUT_PREFIX, ...args], { ...options, timeoutMs: remaining() });
 }

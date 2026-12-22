@@ -1,9 +1,18 @@
 // Witness for `checkoutGit` (#617, B5b and X2): the checkout context reads the caller's Git config as
 // Python's `core._git` does (a global `url.*.insteadOf` and `safe.directory`), while replace objects,
-// fsmonitor and the deadline stay pinned. The strict review-pack context is the knob matrix's.
+// fsmonitor, hooks, transports, optional locks and the deadline stay pinned. The strict review-pack context is the knob matrix's.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
@@ -21,8 +30,19 @@ const env: Env = { PATH: process.env.PATH, HOME: home };
 const INSTEAD_OF = '[url "https://forge.example/"]\n\tinsteadOf = ex:\n';
 
 function run(args: readonly string[], runEnv: Env = env): string {
-  const options = ["-c", "user.name=T", "-c", "user.email=t@example.com", "-c", "commit.gpgSign=false"];
-  const result = spawnSync("git", [...options, ...args], { cwd: repo, env: runEnv, encoding: "utf8" });
+  const options = [
+    "-c",
+    "user.name=T",
+    "-c",
+    "user.email=t@example.com",
+    "-c",
+    "commit.gpgSign=false",
+  ];
+  const result = spawnSync("git", [...options, ...args], {
+    cwd: repo,
+    env: runEnv,
+    encoding: "utf8",
+  });
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -97,4 +117,25 @@ void test("replace objects, fsmonitor and an expired deadline never reach a chec
   assert.ok(!existsSync(marker), "checkoutGit pins core.fsmonitor=false");
   const expired = checkoutGit({ cwd: repo, env }, () => 0)(["status"]);
   assert.deepEqual([expired.code, expired.text], [124, "git timed out"]);
+});
+
+void test("a checkout read refreshes no index and runs no hook or transport", () => {
+  const index = () => readFileSync(join(repo, ".git", "index"));
+  const before = index();
+  utimesSync(join(repo, "a.txt"), 1_000_000, 1_000_000);
+  assert.deepEqual(ours(["status", "--porcelain"]), [0, ""]);
+  assert.deepEqual(index(), before, "GIT_OPTIONAL_LOCKS=0: status leaves the index alone");
+  run(["status", "--porcelain"]);
+  assert.notDeepEqual(index(), before, "the fixture's plain git status refreshes the index");
+  const marker = join(root, "hook-ran");
+  const hook = join(repo, ".git", "hooks", "reference-transaction");
+  writeFileSync(hook, `#!/bin/sh\ntouch '${marker}'\n`);
+  chmodSync(hook, 0o755);
+  assert.equal(ours(["update-ref", "refs/heads/witness", "HEAD"])[0], 0);
+  assert.ok(!existsSync(marker), "checkoutGit pins core.hooksPath=/dev/null");
+  run(["update-ref", "refs/heads/plain", "HEAD"]);
+  assert.ok(existsSync(marker), "the fixture's hook runs for a plain update-ref");
+  assert.ok(run(["ls-remote", repo]).includes("refs/heads/plain"));
+  const [code, text] = ours(["ls-remote", repo]);
+  assert.ok(code !== 0 && String(text).includes("not allowed"), "GIT_ALLOW_PROTOCOL is empty");
 });
