@@ -14,6 +14,7 @@ const scalar = (value: unknown) =>
 
 /** Python `==` for JSON values (an absent key reads as None): `True == 1`, containers compare deeply. */
 export function pyEquals(left: unknown, right: unknown): boolean {
+  if (left === right) return true; // as Python's item comparison, which tries identity first
   if (Array.isArray(left) || Array.isArray(right))
     return (
       Array.isArray(left) &&
@@ -47,40 +48,52 @@ export function hashKey(value: unknown): string {
   throw new PythonRaises("unhashable value");
 }
 
-// The row fields whose numbers decide a rule: ranges, patch ids, depth, classes and truthy flags.
+// The fields whose numbers or shape decide a rule, each walked in full: row ranges, patch ids, depth,
+// classes and truthy flags, the coverage errors and the policy's Review-options.
 const FIELDS = new Set([
   ..."base head old_base old_head delta_from scope patch_id budget_key lineage_depth".split(" "),
-  ..."finding_classes cap_decision resolves _implementer_run".split(" "),
+  ..."finding_classes cap_decision resolves _implementer_run errors Review-options".split(" "),
 ]);
+const NOT_JSON = { bigint: true, symbol: true, function: true };
 
-// Defers all but parsed JSON whose numbers JS reads as Python does (safe ints but -0; plain maps and
-// lists of own data values, no holes; py-json's PyFloat defers). A list hands `fields` to its items.
-function walk(value: unknown, fields?: ReadonlySet<string>): void {
-  const odd = typeof value === "number" && (!Number.isSafeInteger(value) || Object.is(value, -0));
-  // A proxy (or a getter, below) could answer each read differently, so neither is read.
-  if (odd || typeof value === "bigint" || types.isProxy(value)) throw new Defer("not parsed JSON");
-  if (typeof value !== "object" || value === null) return;
-  const list = Array.isArray(value);
-  const proto: unknown = Object.getPrototypeOf(value);
-  const slots = Object.entries(Object.getOwnPropertyDescriptors(value));
-  const plain = list ? proto === Array.prototype : proto === Object.prototype || proto === null;
-  const holes = list && slots.length !== value.length + 1;
-  if (!plain || holes || slots.some(([, slot]) => !("value" in slot)))
-    throw new Defer("a value outside parsed JSON");
-  for (const [key, slot] of slots)
-    if (list || !fields || fields.has(key)) walk(slot.value, list ? fields : undefined);
+/** Parsed JSON's own slot at `keys[at]`: a map's enumerable string key; a list's index, then length. */
+function parsedSlot(value: object, keys: readonly PropertyKey[], at: number, list: boolean) {
+  const [key, slot] = [keys[at], Reflect.getOwnPropertyDescriptor(value, keys[at] ?? "")];
+  const length = list && at === (value as unknown[]).length;
+  const named = length ? key === "length" : list ? key === String(at) : typeof key === "string";
+  if (!slot || !("value" in slot) || !named || !(length || slot.enumerable === true))
+    throw new Defer("not JSON");
+  return slot;
 }
 
-/**
- * A ported rule that defers to Python unless its inputs are such JSON (rows by their decision fields;
- * `final` is walked as a row), and where Python raises.
- */
-export function asPython<A extends unknown[], T>(
-  rule: (...args: A) => T,
-  inputs: (...args: A) => readonly unknown[],
-): (...args: A) => T {
-  return (...args) => {
-    walk(inputs(...args), FIELDS);
+// Defers all but parsed JSON whose numbers JS reads as Python does (safe ints but -0; py-json's
+// PyFloat defers). A map is walked by `fields`, which a list hands to its items; a value already
+// walked by as many fields is not walked again.
+function walk(value: unknown, seen: WeakMap<object, boolean>, fields?: ReadonlySet<string>) {
+  const odd = typeof value === "number" && (!Number.isSafeInteger(value) || Object.is(value, -0));
+  // A proxy (or a getter, below) could answer each read differently, so neither is read.
+  if (odd || Object.hasOwn(NOT_JSON, typeof value) || types.isProxy(value))
+    throw new Defer("not JSON");
+  if (typeof value !== "object" || value === null || seen.get(value) === true) return;
+  if (fields && seen.has(value)) return;
+  seen.set(value, !fields);
+  const list = Array.isArray(value);
+  const [keys, proto] = [Reflect.ownKeys(value), Object.getPrototypeOf(value) as unknown];
+  const plain = list ? proto === Array.prototype : proto === Object.prototype || proto === null;
+  if (!plain) throw new Defer("not JSON");
+  for (let at = 0; at < keys.length; at++) {
+    const slot = parsedSlot(value, keys, at, list);
+    if (list || !fields || fields.has(keys[at] as string))
+      walk(slot.value, seen, list ? fields : undefined);
+  }
+}
+
+// A ported rule that defers to Python where Python raises, and unless its first `json` arguments are
+// such JSON, walked before the rule reads them: maps (rows, `final` and options) by decision fields.
+export function asPython<A extends unknown[], T>(rule: (...args: A) => T, json: number) {
+  return (...args: A): T => {
+    const seen = new WeakMap<object, boolean>();
+    for (let at = 0; at < json; at++) walk(args[at], seen, FIELDS);
     try {
       return rule(...args);
     } catch (error) {

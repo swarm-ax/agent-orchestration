@@ -30,12 +30,18 @@
 // structured clones, set algebra, `flat`, `find`, `fill`, `copyWithin`, other
 // iterators and generators; loops that call none of the listed primitives.
 //
+// While `work` counts, `util.types.isProxy` answers false for the counter's own proxies, so a guard
+// that defers proxies (asPython) walks them as the values they forward to; any other proxy is still
+// one, and nothing changes outside `work`.
+//
 // The backstops: every shape must count at least `floor` units per element, and one counted call at
 // full size must stay under a coarse CPU cap (4 s). A call that passes its work budget is stopped:
 // every counted primitive after that throws before it runs, so a quadratic call fails in seconds,
 // even through code that catches errors.
 import assert from "node:assert/strict";
 import { types } from "node:util";
+
+const { isProxy } = types;
 
 let counting = false;
 let units = 0;
@@ -68,7 +74,7 @@ type Cost = (self: unknown, args: unknown[], result: unknown) => number;
 function size(value: unknown): number {
   if (typeof value === "string") return value.length;
   if (typeof value !== "object" || value === null) return 0;
-  if (types.isProxy(value)) {
+  if (isProxy(value)) {
     const target = behind.get(value);
     return target === undefined ? 0 : size(target);
   }
@@ -78,7 +84,7 @@ function size(value: unknown): number {
 }
 /** The own keys of `value`, or its length if that is more, listed without running its code. */
 function keysOf(value: unknown): number {
-  const target = types.isProxy(value) ? behind.get(value as object) : value;
+  const target = isProxy(value) ? behind.get(value as object) : value;
   if (typeof target !== "object" || target === null) return size(target);
   return Math.max(Reflect.ownKeys(target).length, size(target));
 }
@@ -385,6 +391,7 @@ export function work(
 ): { readonly units: number; readonly ms: number; readonly stopped: boolean } {
   if (counting) throw new Error("work does not nest: count the outer call only");
   install();
+  Reflect.set(types, "isProxy", (value: unknown) => !behind.has(value as object) && isProxy(value));
   [units, budget, counting] = [0, limit, true];
   const started = process.cpuUsage();
   try {
@@ -393,6 +400,7 @@ export function work(
     if (units <= limit) throw error;
   } finally {
     counting = false;
+    Reflect.set(types, "isProxy", isProxy);
   }
   const { user, system } = process.cpuUsage(started);
   return { units, ms: (user + system) / 1000, stopped: units > limit };

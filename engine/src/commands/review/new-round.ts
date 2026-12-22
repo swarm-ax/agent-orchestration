@@ -11,16 +11,10 @@ import { PythonRaises, asPython, hashKey } from "./values.ts";
 /** `is_hygiene_delta(root, base, head, policy)`: every changed path is a hygiene path. */
 export type HygieneDelta = (base: unknown, head: unknown) => boolean;
 
-const DIVERGENCE_BLOCKING = new Set([
-  "regression-vs-base",
-  "security",
-  "data-loss",
-  "false-pass",
-  "hang",
-  "ci-fail",
-]);
-const isInt = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value);
+const DIVERGENCE_BLOCKING = new Set(
+  "regression-vs-base security data-loss false-pass hang ci-fail".split(" "),
+);
+const isInt = (value: unknown): value is number => Number.isInteger(value);
 const patchSlots = (rows: readonly unknown[]) =>
   new Set(
     rows
@@ -81,7 +75,7 @@ function annotate(
     Object.assign(fields, { hygiene_delta: true, charge_v1: 0 });
   return fields;
 }
-export const annotateRound = asPython(annotate, (row, earlier) => [row, earlier]);
+export const annotateRound = asPython(annotate, 4);
 
 /** `_blocking_count`: the positive integer counts of hard-blocking classes, or none without counts. */
 function blockingCount(row: Row): number | undefined {
@@ -164,4 +158,4 @@ function divergence(row: unknown, earlier: readonly unknown[], options: Row): Ro
     ? { carb_decision: "redesign-required", carb_state: decision.nextState }
     : {};
 }
-export const checkDivergence = asPython(divergence, (row, earlier) => [row, earlier]);
+export const checkDivergence = asPython(divergence, 3);
