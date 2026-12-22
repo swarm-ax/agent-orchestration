@@ -34,20 +34,23 @@ export type QueueStatus = Map<string, PyJson>;
 /** `next_page(cursor)`: the snapshot read at a required check cursor. */
 export type NextPage = (cursor: PyJson) => PyJson;
 
-/** `_status_blob_meta`: the snapshot's policy and base facts under their status names. Every
- * caller subscripts a snapshot that is not a dict, so that raises `TypeError` here. */
+/** `key in pull`: a dict's keys, a list's items or a str's substrings, else `TypeError`. */
+const has = (pull: PyJson, key: string): boolean => {
+  if (typeof pull === "string" || isList(pull)) return pull.includes(key);
+  if (!isDict(pull)) throw new PyTypeError("argument is not a container or iterable");
+  return pull.has(key);
+};
+
+/** `_status_blob_meta`: the snapshot's policy and base facts under their status names. A value
+ * that is not a dict has none, unless Python's `in` finds a key in it and subscripts it. */
 export function statusBlobMeta(pull: PyJson): QueueStatus {
-  if (!isDict(pull)) throw new PyTypeError("a status snapshot is a dict");
   const meta: QueueStatus = new Map();
-  const present = pull.get("_policy_blob_present");
-  if (present !== undefined) {
-    meta.set("policy_blob_present", present);
-    meta.set("policy_blob_oid", pull.get("_policy_blob_oid") ?? null);
+  if (has(pull, "_policy_blob_present")) {
+    meta.set("policy_blob_present", at(pull, "_policy_blob_present"));
+    meta.set("policy_blob_oid", dictGet(pull, "_policy_blob_oid") ?? null);
   }
-  const tip = pull.get("_base_tip_oid");
-  if (tip !== undefined) meta.set("base_tip_oid", tip);
-  const issues = pull.get("_linked_issues");
-  if (issues !== undefined) meta.set("linked_issues", issues);
+  if (has(pull, "_base_tip_oid")) meta.set("base_tip_oid", at(pull, "_base_tip_oid"));
+  if (has(pull, "_linked_issues")) meta.set("linked_issues", at(pull, "_linked_issues"));
   return meta;
 }
 
