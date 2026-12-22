@@ -19,6 +19,7 @@ import {
   CalledProcessError,
   checkContexts,
   DupKeyError,
+  FailedRequiredChecks,
   get,
   gh,
   githubCheckEvidence,
@@ -30,6 +31,7 @@ import {
   JsonDecodeError,
   LandingRetry,
   normalizeChecks,
+  PendingRequiredChecks,
   policyBlobOidFromGraphql,
   PyAttributeError,
   PyFloat,
@@ -128,6 +130,7 @@ def attrs(exc):
     if isinstance(exc, OSError): return enc(exc.strerror)
     if isinstance(exc, landing._GraphQLRejection): return enc(exc.single)
     if isinstance(exc, landing.UnknownRequiredChecks): return enc(exc.command)
+    if isinstance(exc, (landing.PendingRequiredChecks, landing.FailedRequiredChecks)): return enc([exc.head, exc.names])
     return ["n"]
 
 def run(op):
@@ -313,6 +316,8 @@ export function raised(error: unknown): unknown[] {
   if (error instanceof UnknownRequiredChecks)
     return ["UnknownRequiredChecks", error.message, encode(error.command)];
   if (error instanceof Exhausted) return ["IndexError", error.message, ["n"]];
+  if (error instanceof PendingRequiredChecks || error instanceof FailedRequiredChecks)
+    return [error.constructor.name, error.message, encode([error.head, error.names])];
   const names: [new (...args: never[]) => Error, string][] = [
     [LandingRetry, "LandingRetry"],
     [QueueOutcomeUnknown, "QueueOutcomeUnknown"],
