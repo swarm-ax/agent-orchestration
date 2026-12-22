@@ -207,6 +207,12 @@ void test("a queue or merge failure is a pending hold, an unknown outcome or a r
     LandingRetry,
     "forge adapter queue failed: token=<redacted> https://u:<redacted>@h/x <redacted>",
   );
+  // The redaction's cut stops the text before a character Python's tables decide (#1588 F1).
+  raises(
+    failure(failed(`${"x".repeat(400)} caf\u00e9\n`), "merge"),
+    LandingRetry,
+    `forge adapter merge failed: ${"x".repeat(400)}`,
+  );
 });
 
 void test("a read or status failure names the operation (F8.13, F8.14)", () => {

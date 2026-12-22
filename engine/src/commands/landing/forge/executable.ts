@@ -19,7 +19,7 @@ import { capped, checkArgv, spawned } from "./gh.ts";
 import type { GhContext, Seconds } from "./gh.ts";
 import { floatRepr, isDict, isList, PyFloat, pyJsonLoads } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
-import { redactSecretValues } from "./redact.ts";
+import { redactSecretValues, secretCut } from "./redact.ts";
 
 export interface AdapterOptions {
   /** The queue's own recovery is running: a failure that may have queued is an unknown outcome. */
@@ -87,7 +87,7 @@ function adapterError(
       return pendingHold(current, pending);
     const late = options.recoverQueue === true || error instanceof TimeoutExpired;
     const unknown = late && !adapterQueueRejected(error);
-    const text = `forge adapter ${operation} failed: ${commandError(error, "adapter", redactSecretValues)}`;
+    const text = `forge adapter ${operation} failed: ${commandError(error, "adapter", redactSecretValues, secretCut)}`;
     return unknown ? new QueueOutcomeUnknown(text) : new LandingRetry(text);
   }
   if (error instanceof TimeoutExpired)

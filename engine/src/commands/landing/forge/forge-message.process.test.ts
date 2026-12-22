@@ -11,8 +11,8 @@ import { after, test } from "node:test";
 import fc from "fast-check";
 
 import { Defer } from "../../review/report-text.ts";
-import { forgeMessage, redactSecretValues } from "./entry.ts";
-import type { Redact } from "./entry.ts";
+import { forgeMessage, redactSecretValues, secretCut } from "./entry.ts";
+import type { Cut } from "./entry.ts";
 import { generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
 
@@ -128,14 +128,14 @@ void test("an adapter failing with megabytes of output shows Python's text in a 
       ],
       { encoding: "utf8", maxBuffer: 16 * MiB },
     );
-    const shown = `${adapter} ${operation}${recover ? " recover" : ""}`;
-    assert.equal(child.status, 0, `${shown}: ${child.stderr.slice(0, 2000)}`);
-    assert.deepEqual(JSON.parse(child.stdout), expected[index], shown);
+    const label = `${adapter} ${operation}${recover ? " recover" : ""}`;
+    assert.equal(child.status, 0, `${label}: ${child.stderr.slice(0, 2000)}`);
+    assert.deepEqual(JSON.parse(child.stdout), expected[index], label);
   }
 });
 
-// Pieces that sit across the space where the message may stop early: keys before `:` or `=`,
-// a `:` or `=` before a value, bearer words, quoted values with spaces and escapes, URLs.
+// Pieces of the text after the 400 characters: keys before `:` or `=`, a `:` or `=` before a
+// value, bearer words, quoted values with spaces and escapes, URLs, escapes and unprintables.
 const PIECES = [
   "token",
   "Token",
@@ -166,26 +166,44 @@ const PIECES = [
   "ABCDEFGHIJ",
   "\u2014",
 ];
+// A last word before the space where the message may stop, and the word after it.
+const ENDS = [
+  'token"',
+  "token:",
+  'token"=',
+  "token =",
+  'token="ab\\',
+  '://u:token="abc',
+  "Token=",
+  "x",
+];
+const NEXTS = ["=v", ":v", "v", '"v', 'v"@h/', "bearer", "\\v"];
 
-/** Plain words, clusters of `PIECES`, and long secret values, across the first cut and its doubles. */
+/** Words, `PIECES` and secret values, often after a head whose last word ends the 400 characters
+ * the redaction shows. */
 function message(gen: Gen): string {
   let text = "";
-  const length = gen.pick([300, 420, 900, 1800, 2600]);
+  if (gen.next() < 0.5) {
+    const end = gen.pick(ENDS);
+    const lead = 399 - redactSecretValues(end).length - gen.pick([0, 0, 0, 1, 2, -1]);
+    text = `${"x".repeat(lead)} ${end} ${gen.pick(NEXTS)} `;
+  }
+  const length = text.length + gen.pick([0, 450, 900, 2600, 9000]);
   while (text.length < length) {
     const roll = gen.next();
+    const secret = roll < 0.99 ? 900 : 6000;
     if (roll < 0.45)
       text += gen.pick(["w ", "word ", "x".repeat(1 + Math.floor(gen.next() * 40)) + " "]);
     else if (roll < 0.9) for (let n = 1 + gen.next() * 6; n > 0; n--) text += gen.pick(PIECES);
-    else if (roll < 0.995) text += `token=${"A".repeat(Math.floor(gen.next() * 900))} `;
-    else text += gen.pick(["caf\u00e9 ", "\u{1f600} "]);
+    else text += `token=${"A".repeat(Math.floor(gen.next() * secret))} `;
   }
   return text;
 }
 
-/** Runs `forgeMessage`; a defer shows as null, as the oracle's text is never null. */
-function shown(text: string, redact: Redact): string | null {
+/** `forgeMessage` with the secret redaction; a defer shows as null, as Python's text never is. */
+function shown(text: string, cut: Cut = secretCut): string | null {
   try {
-    return forgeMessage(text, redact);
+    return forgeMessage(text, redactSecretValues, cut);
   } catch (error) {
     if (error instanceof Defer) return null;
     throw error;
@@ -195,21 +213,26 @@ function shown(text: string, redact: Redact): string | null {
 void test("_forge_message stops early only where Python's 400 characters are final", () => {
   const seeds = fc.sample(fc.integer(), { numRuns: 3200, seed: 617_88 });
   const messages = seeds.map((seed) => message(generator(seed)));
-  const [expected = []] = python({ messages, runs: [] });
-  // A hook that allows every cut: the corpus must hold cuts where that changes the text.
-  const careless: Redact = Object.assign((text: string) => redactSecretValues(text), {
-    cut: () => true,
-  });
-  let [deferred, caught] = [0, 0];
+  // The same texts and a character Python's tables decide at the end, which a stop never reads.
+  const tailed = messages.map((text) => `${text} caf\u00e9`);
+  const [expected = []] = python({ messages: [...messages, ...tailed], runs: [] });
+  // A cut that allows every space: the corpus must hold spaces where that changes the text.
+  const careless: Cut = () => true;
+  let [deferred, caught, unread] = [0, 0, 0];
   for (const [index, text] of messages.entries()) {
-    const local = shown(text, redactSecretValues);
+    const local = shown(text);
     if (local === null) {
       deferred++;
       continue;
     }
     assert.equal(local, expected[index], JSON.stringify(text));
     if (shown(text, careless) !== local) caught++;
+    const stopped = shown(tailed[index] ?? "");
+    if (stopped === null) continue;
+    assert.equal(stopped, expected[messages.length + index], JSON.stringify(text));
+    unread++;
   }
   assert.ok(deferred < messages.length * 0.05, `deferred ${String(deferred)}`);
   assert.ok(caught >= 30, `cuts a careless hook gets wrong: ${String(caught)}`);
+  assert.ok(unread >= messages.length / 3, `stops before the end: ${String(unread)}`);
 });

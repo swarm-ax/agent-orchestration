@@ -13,14 +13,23 @@ const URL_PASSWORD = pythonRegex(String.raw`(://[^/\s:@]+:)[^@\s/]+@`);
 
 /** `pattern.sub(rf"\1{suffix}", text)` for a pattern with one group that always takes part: `split`
  * scans the whole text as `re.sub` does and keeps the group between the pieces. */
-const sub = (pattern: RegExp, text: string, suffix: string): string =>
-  text
-    .split(pattern)
-    .map((piece, index) => (index % 2 === 1 ? piece + suffix : piece))
-    .join("");
+function sub(pattern: RegExp, text: string, suffix: string): string {
+  const pieces = text.split(pattern);
+  for (let at = 1; at < pieces.length; at += 2) pieces[at] += suffix;
+  return pieces.join("");
+}
 
 /** Secret values, URL passwords and token-like prefixes become `<redacted>`. */
 export function redactSecretValues(text: string): string {
   const named = sub(URL_PASSWORD, sub(SECRET_KV, text, "=<redacted>"), "<redacted>@");
   return named.split(SECRET_PREFIX).join("<redacted>");
 }
+
+/** `forgeMessage`'s cut for this redaction: `redactSecretValues(head + " " + rest)`, `rest` starting
+ * with `next`, starts with `redactSecretValues(head)` unless a `SECRET_KV` match runs across the
+ * space (a key or quote before `:` or `=`, a `:` or `=` before a value, a value that reaches the
+ * space); the other patterns hold no space. */
+export const secretCut = (head: string, next: string): boolean => {
+  const tail = head.split(SECRET_KV).at(-1);
+  return !":=".includes(next) && !":=".includes(head.slice(-1)) && tail !== "" && tail !== "\\";
+};

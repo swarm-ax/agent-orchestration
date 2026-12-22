@@ -19,6 +19,7 @@ import {
   PyValueError,
   redactSecretValues,
   regexSafe,
+  secretCut,
   singleLine,
   TimeoutExpired,
 } from "./entry.ts";
@@ -74,6 +75,7 @@ void test("_forge_message stops early only where no secret runs across the space
   // Python's texts, where stopping before the space would show 400 different characters.
   const rows: [string, string][] = [
     [`${x(393)} token" =abc def`, `${x(393)} token=`],
+    [`${x(393)} token"  =abc def`, `${x(393)} token=`],
     [`${x(393)} token: abc def`, `${x(393)} token=`],
     [`${x(392)} token"= abc def`, `${x(392)} token=<`],
     [`${lead} ${x(365)} token="ab\\ cd" tail`, `token=<redacted> ${x(365)} token=<redacted> tail`],
@@ -83,11 +85,31 @@ void test("_forge_message stops early only where no secret runs across the space
     ],
   ];
   for (const [message, shown] of rows)
-    assert.equal(forgeMessage(message, redactSecretValues), shown.slice(0, 400), message);
+    assert.equal(
+      forgeMessage(message, redactSecretValues, secretCut),
+      shown.slice(0, 400),
+      message,
+    );
   // Text past the 400 characters is never read, so its characters cannot defer.
-  const long = `${"w ".repeat(300)}caf\u00e9`;
-  assert.equal(forgeMessage(long), "w ".repeat(200));
-  assert.equal(forgeMessage(long, redactSecretValues), "w ".repeat(200));
+  for (const message of [`${"w ".repeat(300)}caf\u00e9`, `${x(400)} caf\u00e9`]) {
+    assert.equal(forgeMessage(message), message.slice(0, 400));
+    assert.equal(forgeMessage(message, redactSecretValues, secretCut), message.slice(0, 400));
+  }
+  // The redacted head is checked from the 400th character, and at doubling lengths past 4096.
+  const redacted: [string, string][] = [
+    [`token=a ${x(391)} caf\u00e9`, `token=<redacted> ${x(383)}`],
+    [
+      `token=${"A".repeat(5000)} ${"w ".repeat(2600)}caf\u00e9`,
+      `token=<redacted> ${"w ".repeat(192)}`,
+    ],
+  ];
+  for (const [message, shown] of redacted)
+    assert.equal(forgeMessage(message, redactSecretValues, secretCut), shown.slice(0, 400));
+  // A hook without a cut, or with the redaction's cut left out, sees the whole text.
+  assert.equal(
+    forgeMessage(`${x(398)} a b`, (text) => text.replaceAll("a b", "X")),
+    `${x(398)} X`,
+  );
 });
 
 void test("_command_error names the failure the way Python prints it", () => {
