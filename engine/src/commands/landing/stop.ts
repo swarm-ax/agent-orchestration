@@ -10,6 +10,15 @@ export type LandingStop = {
   readonly lastReason: string | null;
   /** `a._landing_recovery` set on the way, when one-call landing prints it as the retry. */
   readonly recovery?: string;
+  /** `gate.repo`, `gate.now` and `gate.grants` when the decision set them before the hold. */
+  readonly gate?: GateContext;
+};
+
+/** What the gate records a hold under, once the repository identity is known. */
+export type GateContext = {
+  readonly repo: string | null;
+  readonly now: Date;
+  readonly grants: Readonly<Record<string, string>>;
 };
 
 export const HOLD = "hold landing; ";
