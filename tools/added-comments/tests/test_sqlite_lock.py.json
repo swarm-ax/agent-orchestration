@@ -1,0 +1,1 @@
+{"path":"tests/test_sqlite_lock.py","request":"#618 PR 2a: why SQLite lock files need private creation and owner access"}

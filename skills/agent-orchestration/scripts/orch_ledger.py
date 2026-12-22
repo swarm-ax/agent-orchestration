@@ -6,8 +6,10 @@ import json
 import os
 import re
 import shlex
+import stat
+from _thread import allocate_lock
 from collections import Counter, namedtuple
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
 from functools import lru_cache
 from importlib.util import module_from_spec, spec_from_file_location
@@ -119,6 +121,56 @@ def _file_lock(path, *, blocking=True):
             finally:
                 _held_locks.pop(key, None)
             return
+
+
+_LOCK_DB_TIMEOUT_SECONDS = 30
+_LOCK_DB_SCHEMA = "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1"
+_lock_db_creation = allocate_lock()
+
+
+def _open_lock_db(connect, path):
+    # Closing any descriptor of a file drops this process's POSIX locks on it, so only a new file is
+    # opened here, and no other thread can lock it before that descriptor is closed.
+    with _lock_db_creation:
+        with suppress(FileExistsError):
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+        for suffix in ("", "-journal", "-wal", "-shm"):
+            with suppress(FileNotFoundError):
+                info = os.lstat(path + suffix)
+                # SQLite grants BEGIN IMMEDIATE to every holder of a read-only file: require owner access.
+                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o677 != 0o600 or info.st_nlink != 1 or info.st_uid != os.getuid():
+                    raise PermissionError(errno.EPERM, "unsafe lock database", path + suffix)
+    db = connect(path, timeout=0, isolation_level=None)
+    try:
+        db.executescript("PRAGMA journal_mode=DELETE; BEGIN IMMEDIATE")
+        if db.execute("PRAGMA user_version").fetchall() == [(0,)]:
+            for statement in (*_LOCK_DB_SCHEMA.split("; "), "COMMIT", "BEGIN IMMEDIATE"):
+                db.execute(statement)
+        return db
+    except BaseException:
+        db.close()
+        raise
+
+
+@contextmanager
+def _sqlite_lock(path):
+    """Exclusive lock shared with the engine (`holdLockDb`); the file is permanent, never unlink it."""
+    import random, sqlite3, time
+    end = time.monotonic() + _LOCK_DB_TIMEOUT_SECONDS
+    while True:
+        try:
+            db = _open_lock_db(sqlite3.connect, path)
+            break
+        except sqlite3.Error as exc:
+            if "locked" not in str(exc) or time.monotonic() >= end:
+                raise OSError(errno.EIO, "lock database is unusable or busy", path) from exc
+        time.sleep(random.uniform(0.001, 0.01))
+    with closing(db):
+        try:
+            yield
+        finally:
+            with suppress(sqlite3.Error):
+                db.execute("ROLLBACK")
 
 
 @contextmanager

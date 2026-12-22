@@ -122,7 +122,7 @@ class _Calls(ast.NodeVisitor):
         for item in node.items:
             self.visit(item)
             call = item.context_expr
-            if isinstance(call, ast.Call) and name(call.func) in {"_file_lock", "write_lock", "both_locks"}:
+            if isinstance(call, ast.Call) and name(call.func) in {"_file_lock", "_sqlite_lock", "_retro_lock", "write_lock", "both_locks"}:
                 self.locks += 1
         for statement in node.body:
             self.visit(statement)

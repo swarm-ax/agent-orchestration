@@ -365,10 +365,10 @@ const BOUND = [
   .join("\n")
   .concat("\n");
 
-void test("retro-check --upstream gets TZ and PATH as given, unset and empty apart", () => {
+void test("retro-check --upstream gets TZ as given, unset and empty apart, and needs no PATH", () => {
   withSandbox((dir, ctx) => {
     writeFileSync(join(dir, "ledger.jsonl"), BOUND);
-    const lock = join(dir, "ledger.jsonl.retro.lock");
+    const lock = join(dir, "ledger.jsonl.retro.lock.sqlite");
     const run = (over: Record<string, string | undefined>) => {
       const env = { ...ctx().route.env, ...over };
       return dispatchSliceC("retro-check", UPSTREAM, { route: route({ env }), cwd: dir });
@@ -389,11 +389,8 @@ void test("retro-check --upstream gets TZ and PATH as given, unset and empty apa
       else process.env.TZ = saved;
     }
     rmSync(lock);
-    const noLocker = { status: "defer", reason: "no working flock or python3 on PATH" };
-    assert.deepEqual(run({ TZ: undefined, PATH: undefined }), noLocker);
-    assert.deepEqual(run({ TZ: undefined, PATH: "" }), noLocker);
-    assert.deepEqual(run({ TZ: undefined, PATH: "bin:." }), noLocker);
-    assert.equal(existsSync(lock), false, "no helper, no lock file");
+    assert.equal(run({ TZ: undefined, PATH: undefined }).status, "handled");
+    assert.equal(existsSync(lock), true, "the lock needs no helper on PATH");
   });
 });
 
@@ -421,7 +418,7 @@ void test(
       } finally {
         chmodSync(dir, 0o700);
       }
-      assert.equal(existsSync(join(dir, "ledger.jsonl.retro.lock")), false);
+      assert.equal(existsSync(join(dir, "ledger.jsonl.retro.lock.sqlite")), false);
       assert.equal(readFileSync(join(dir, "ledger.jsonl"), "utf8"), BOUND);
     });
   },
