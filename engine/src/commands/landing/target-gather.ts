@@ -16,46 +16,24 @@ import {
   headShape,
   rangeError,
   remoteNames,
+  reviewState,
   unreadableTarget,
 } from "./target-facts.ts";
-import type { FactReader } from "./target-facts.ts";
+import type { FactReader, ForgeState } from "./target-facts.ts";
 import { projectRemote } from "./target-project.ts";
 import type { TargetFacts } from "./target-project.ts";
-
-type State = Readonly<Record<string, unknown>>;
 
 export type GatherInput = FactReader & {
   readonly a: LandArgs;
   readonly assets: YamlMap;
   /** The live range, else null: `--forge-state` is read when it names this range. */
-  readonly state: State | null;
+  readonly state: ForgeState | null;
   /** `a._snapshot_tip = tip`: with `a._coordinates`, review-round records the forge base. */
   readonly snapshotTip: (tip: string) => void;
 };
 
-const isMap = (value: unknown): value is State =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** `_review_state`: the `--forge-state` JSON when it names this head, target and a base branch. */
-function reviewState(input: GatherInput, head: string | null, ref: string): State {
-  const path = optStr(input.a, "forge_state");
-  if (path === undefined || path === "") return {};
-  let data: unknown;
-  try {
-    data = input.ports.readState(path);
-  } catch (error) {
-    // Python's `except (ValueError, OSError, RecursionError)`: no state. Its TypeError reaches
-    // `gather`'s unknown target, and a `Defer` propagates.
-    if (error instanceof Defer || error instanceof TypeError) throw error;
-    return {};
-  }
-  if (!isMap(data) || (data["head"] ?? null) !== head || data["target"] !== ref) return {};
-  const baseRef = data["base_ref"];
-  return typeof baseRef === "string" && baseRef !== "" ? data : {};
-}
-
 /** `_forge_base`: the live base SHA when the state names a base branch. */
-function forgeBase(state: State): string | null {
+function forgeBase(state: ForgeState): string | null {
   const base = truthy(state["base_ref"]) ? state["base"] : null;
   if (typeof base !== "string") return null;
   const lower = base.toLowerCase();
@@ -82,7 +60,10 @@ function reviewed({ a, git }: GatherInput) {
 function forged(input: GatherInput, head: string | null) {
   const ref = optStr(input.a, "ref") ?? "";
   const given = input.state;
-  const state = given !== null && truthy(given) ? given : reviewState(input, head, ref);
+  const state =
+    given !== null && truthy(given)
+      ? given
+      : reviewState(input.ports, optStr(input.a, "forge_state"), head, ref);
   const authority = forgeBase(state);
   if (truthy(input.a["_coordinates"]) && authority !== null) input.snapshotTip(authority);
   const target = text(truthy(state["target"]) ? state["target"] : ref, "target") ?? "";

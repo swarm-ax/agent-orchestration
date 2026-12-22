@@ -1,12 +1,14 @@
-// The Git reads of `orch_gate_target` (X2, cases T-G6-T-G9, T-G11, T-G12): one remote's target facts,
-// the shape of a `--head` that is not a commit and the explicit range check. `ls-remote` and the tip's
-// policy are ports, so nothing here reaches the network or parses a policy file.
+// The reads of `orch_gate_target` (X2, cases T-G3, T-G6-T-G9, T-G11, T-G12): one remote's target facts,
+// the `--forge-state` file, the shape of a `--head` that is not a commit and the explicit range check.
+// `ls-remote`, the tip's policy and the file are ports, so nothing here reaches the network or parses a
+// policy file.
 import { GIT_TIMEOUT_CODE } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { shown } from "../../supervision/text.ts";
 import { isCommitSha, reviewCommit, uniqueMergeBase } from "../review/refs.ts";
 import type { Git } from "../review/refs.ts";
 import { Defer, isAscii } from "../review/report-text.ts";
+import { isReadError } from "./forge/errors.ts";
 import type { Target, TargetPorts, TipPolicy } from "./ports.ts";
 import { LandingTimeout } from "./stop.ts";
 import { blankTarget, gitFix } from "./target-project.ts";
@@ -82,6 +84,34 @@ export function remoteNames(git: Git): string[] {
   }
   const lines = text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
   return lines.filter((name) => name !== "");
+}
+
+/** The `--forge-state` JSON, or the live range in its place. */
+export type ForgeState = Readonly<Record<string, unknown>>;
+
+const isMap = (value: unknown): value is ForgeState =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** `_review_state`: the `--forge-state` JSON at `path` when it names this head, target and a base branch. */
+export function reviewState(
+  ports: TargetPorts,
+  path: string | undefined,
+  head: string | null,
+  ref: string,
+): ForgeState {
+  if (path === undefined || path === "") return {};
+  let data: unknown;
+  try {
+    data = ports.readState(path);
+  } catch (error) {
+    // Python's `except (ValueError, OSError, RecursionError)`: no state. The readers defer before a
+    // RecursionError; any other error reaches `gather`'s unknown target, and a `Defer` propagates.
+    if (!isReadError(error)) throw error;
+    return {};
+  }
+  if (!isMap(data) || (data["head"] ?? null) !== head || data["target"] !== ref) return {};
+  const baseRef = data["base_ref"];
+  return typeof baseRef === "string" && baseRef !== "" ? data : {};
 }
 
 /** `_head_shape`: empty, tree, blob, absent (a full SHA Git lacks) or other. */

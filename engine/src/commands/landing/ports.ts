@@ -17,12 +17,14 @@ export type JsonObject = { readonly [key: string]: Json };
 
 /**
  * Reads the JSON file at a path as Python's `json.load(open(os.path.expanduser(path), encoding="utf-8"))`
- * does. It throws, never a `TypeError`, when the file cannot be read or parsed, bytes that are not UTF-8
- * and a BOM included. It throws `Defer` when it cannot answer as Python would: a `~name` path needs the
+ * does. It throws `PyOSError` when the file cannot be read and `PyValueError` (or `JSON.parse`'s
+ * `SyntaxError`) when it cannot be parsed, bytes that are not UTF-8 and a BOM included; callers catch
+ * only these (`isReadError`), as Python's `except (OSError, ValueError)` does, and let any other error
+ * through. It throws `Defer` when it cannot answer as Python would: a `~name` path needs the
  * password database, and the text may hold what `JSON.parse` reads unlike `json.loads`: `NaN` or an
  * infinity, a repeated key, an integer past 2**53, an integral number written with a fraction or an
  * exponent (a float to Python), or nesting deep enough for Python's RecursionError. `pyJsonLoads`
- * (`forge/py-json.ts`) reads the text as Python does. Callers let `Defer` through.
+ * (`forge/py-json.ts`) reads the text as Python does.
  */
 export type ReadJson = (path: string) => unknown;
 

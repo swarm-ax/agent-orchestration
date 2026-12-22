@@ -91,7 +91,7 @@ export class TimeoutExpired extends SubprocessError {
   }
 }
 
-/** `OSError`: the program could not start. */
+/** `OSError`: the program could not start, or a file could not be read. */
 export class PyOSError extends Error {
   readonly strerror: string | null;
   constructor(strerror: string | null) {
@@ -108,3 +108,10 @@ export class PyTypeError extends Error {}
 
 /** `AttributeError`, such as `.get` on a JSON value that is not an object. */
 export class PyAttributeError extends Error {}
+
+/**
+ * What Python's `except (OSError, ValueError)` around `_read_json` catches from a `ReadJson`: its
+ * `PyOSError` and `PyValueError`, and `JSON.parse`'s `SyntaxError` (Python's `JSONDecodeError`).
+ */
+export const isReadError = (error: unknown): boolean =>
+  error instanceof PyOSError || error instanceof PyValueError || error instanceof SyntaxError;
