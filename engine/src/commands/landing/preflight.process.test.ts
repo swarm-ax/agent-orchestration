@@ -385,3 +385,33 @@ void test("the landing preflight matches the Python oracle on a fresh corpus", (
   ])
     assert.ok(oracle.includes(JSON.stringify(text).slice(1, -1)), text);
 });
+
+void test("receipts the reader cannot read as Python does defer, never hold or pass (#1574 r1)", () => {
+  const receipt = (path: string) =>
+    argv({ source: [...ADAPTER, "--receipt", path, "--operation", "queue"] });
+  const raw = (text: string): Cell => ({ ...BASE, ...file({ $json: text }) });
+  const ops: Op[] = [
+    [
+      "inputs",
+      receipt("~automation/r.json"),
+      { ...BASE, files: { "/home/automation/r.json": SAVED } },
+    ],
+    ["inputs", receipt("~/r.json"), raw('{"version":1.0,"decision":"land"}')],
+    ["inputs", receipt("~/r.json"), raw('{"version":1e0,"decision":"land"}')],
+    ["inputs", receipt("~/r.json"), raw('{"version":1,"decision":"land"}')],
+  ];
+  const expected = python(ops);
+  const oracle = expected.map((want) => JSON.stringify(want));
+  assert.ok(
+    (oracle[0] ?? "").includes('["inputs",'),
+    `Python expands ~automation and reads on: ${oracle[0]}`,
+  );
+  for (const at of [1, 2])
+    assert.ok(
+      (oracle[at] ?? "").includes("supply an approved receipt"),
+      `Python refuses a float: ${oracle[at]}`,
+    );
+  for (const at of [0, 1, 2])
+    assert.deepEqual(local(ops[at] as Op, expected[at]), ["defer"], oracle[at]);
+  assert.equal(canon(local(ops[3] as Op, expected[3])), canon(expected[3]));
+});

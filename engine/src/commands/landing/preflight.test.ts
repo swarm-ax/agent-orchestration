@@ -263,6 +263,17 @@ void test("L1.11 asks for the PR head when the correction review is on", () => {
   assert.ok(!correctionEnabled({ on_cap: "final-review", post_cap_fix_review: "never" }));
 });
 
+void test("P9 defers on a receipt the reader cannot read as Python does (#1574 r1)", () => {
+  const saved = { version: 1, decision: "land" };
+  const named = { files: { "/home/automation/r.json": saved } };
+  assert.throws(() => run({ ...ADAPTER, receipt: "~automation/r.json" }, named), Defer);
+  const raw = (text: string): Partial<Cell> => ({ files: { [RECEIPT_FILE]: { $json: text } } });
+  for (const text of ['{"version":1.0,"decision":"land"}', '{"version":1e0,"decision":"land"}'])
+    assert.throws(() => run(ADAPTER, raw(text)), Defer, text);
+  const exact = admitted(ADAPTER, raw('{"version":1,"decision":"queued"}'));
+  assert.deepEqual(exact.inputs.saved, { version: 1, decision: "queued" });
+});
+
 void test("L1.12-L1.13a need an inferred base, then pass the target's admission", () => {
   const base = "pass --base and a checkout containing the head and a unique merge base";
   assert.deepEqual(shape(held({}, tgt({ base: null })).stop), preflight(base));

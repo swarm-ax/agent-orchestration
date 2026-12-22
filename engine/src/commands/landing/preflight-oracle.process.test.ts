@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { Defer } from "../review/report-text.ts";
+import { Defer, expandUser } from "../review/report-text.ts";
 import {
   forgeRef,
   hold,
@@ -45,7 +45,10 @@ GATE = "/b5-oracle/gate.json"
 noop = lambda *args, **kwargs: None
 
 def expand(path):
-    return "/home/oracle" + path[1:] if path == "~" or path.startswith("~/") else path
+    if path == "~" or path.startswith("~/"):
+        return "/home/oracle" + path[1:]
+    slash = path.find("/")
+    return "/home/" + path[1:slash] + path[slash:] if path.startswith("~") and slash > 1 else path
 
 class Gate:
     def __init__(self):
@@ -83,7 +86,8 @@ def read_file(files, path):
         raise OSError(path)
     if files[path] == "<invalid>":
         raise ValueError(path)
-    return files[path]
+    raw = files[path]
+    return json.loads(raw["$json"]) if isinstance(raw, dict) and isinstance(raw.get("$json"), str) else raw
 
 def fakes(c, calls):
     def reconcile(core, a, repo_dir, gate):
@@ -206,8 +210,15 @@ export function python(ops: readonly unknown[]): unknown[] {
 }
 
 export const GATE = "/b5-oracle/gate.json";
-export const expand = (path: string): string =>
-  path === "~" || path.startsWith("~/") ? "/home/oracle" + path.slice(1) : path;
+/** The oracle's `expanduser`: `~` is /home/oracle and `~name/...` is /home/name/..., as a password
+ * database would answer. The TypeScript reader expands with the real `expandUser`, which defers. */
+export const expand = (path: string): string => {
+  if (path === "~" || path.startsWith("~/")) return "/home/oracle" + path.slice(1);
+  const slash = path.indexOf("/");
+  return path.startsWith("~") && slash > 1
+    ? `/home/${path.slice(1, slash)}${path.slice(slash)}`
+    : path;
+};
 
 /** The target facts `gather` returns, in the oracle's field names. */
 export type TargetCell = {
@@ -322,11 +333,42 @@ const targetOf = (t: TargetCell): Target => ({
   timedOut: t.timed_out,
 });
 
+/**
+ * The part of the `readJson` contract these cells reach: an integral number written with a fraction
+ * or an exponent is a float to Python's `json.loads` but not to `JSON.parse`, so the reader defers.
+ */
+function readText(text: string): Json {
+  let quoted = false;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at] ?? "";
+    if (quoted) {
+      if (char === "\\") at++;
+      else if (char === '"') quoted = false;
+    } else if (char === '"') quoted = true;
+    else if (char === "-" || (char >= "0" && char <= "9")) {
+      let end = at;
+      while (end < text.length && "+-.eE0123456789".includes(text[end] ?? "")) end++;
+      const literal = text.slice(at, end);
+      const float = literal.includes(".") || literal.toLowerCase().includes("e");
+      if (float && Number.isInteger(Number(literal)))
+        throw new Defer(`${literal} is a float in Python`);
+      at = end - 1;
+    }
+  }
+  return JSON.parse(text) as Json;
+}
+
+/** A cell file: a parsed value, `<invalid>`, `<bug>`, or `{"$json": text}` that each side parses. */
 function readFile(files: Record<string, Json>, path: string): Json {
   if (!(path in files)) throw new Error(`no such file: ${path}`);
-  if (files[path] === "<invalid>") throw new SyntaxError(path);
-  if (files[path] === "<bug>") throw new TypeError(path);
-  return files[path] ?? null;
+  const value = files[path] ?? null;
+  if (value === "<invalid>") throw new SyntaxError(path);
+  if (value === "<bug>") throw new TypeError(path);
+  const raw =
+    typeof value === "object" && !Array.isArray(value)
+      ? (value as JsonObject | null)?.["$json"]
+      : undefined;
+  return typeof raw === "string" ? readText(raw) : value;
 }
 
 /** P10 as the fake range reader answers it, with Python's live-range check after the read. */
@@ -407,7 +449,7 @@ export function runPreflight(
     repoDir: root,
     ledgerRealpath: GATE,
     assets: toYaml(c.view) as YamlMap,
-    readJson: (path) => readFile(c.files, expand(path)),
+    readJson: (path) => readFile(c.files, expandUser(path, "/home/oracle")),
     emit,
     facts: factsFor(c, calls, emit),
   });
