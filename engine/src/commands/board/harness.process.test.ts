@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { runBoard, runSnapshot, runTick, type BoardCommandResult, type BoardEnv } from "./entry.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on an
@@ -48,6 +49,16 @@ export type Case = {
   dirs?: string[];
   /** Modes applied to working-directory files after they are laid out. */
   chmods?: Record<string, number>;
+  /** Empty directories below HOME. */
+  homeDirs?: string[];
+  /** FIFOs below HOME. */
+  homeFifos?: string[];
+  /** Modes applied to files and folders below HOME after they are laid out. */
+  homeChmods?: Record<string, number>;
+  /** Caller environment on top of PATH, HOME and LANG for both runs; `undefined` removes a variable. */
+  vars?: Record<string, string | undefined>;
+  /** The case reads the wall clock: the stamp it writes differs by the clock, so only its form is compared. */
+  clock?: boolean;
   /** The case writes files: the port and the oracle must leave the same tree. */
   mutates?: boolean;
   /** Process umask for both runs. */
@@ -84,10 +95,39 @@ const contents = (path: string): string => {
   }
 };
 
+const MARK = '"observed_at": "';
+const STAMP = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{6})?[+-][0-9]{2}:[0-9]{2}\Z`,
+);
+
+/** Each wall-clock stamp in `text` must be recent and well formed; it is replaced by `<now>`. */
+function dated(text: string): string {
+  const start = text.indexOf(MARK);
+  if (start < 0) return text;
+  const from = start + MARK.length;
+  const end = text.indexOf('"', from);
+  const stamp = text.slice(from, end);
+  assert.ok(STAMP.test(stamp), `odd stamp ${stamp}`);
+  assert.ok(Math.abs(Date.parse(stamp) - Date.now()) < 60_000, `stale stamp ${stamp}`);
+  return text.slice(0, from) + "<now>" + dated(text.slice(end));
+}
+
+/** The stamps a wall-clock run wrote must be recent and well formed; the trees then compare without them. */
+function undated(found: Record<string, string>, spec: Case): Record<string, string> {
+  if (spec.clock !== true) return found;
+  return Object.fromEntries(Object.entries(found).map(([key, text]) => [key, dated(text)]));
+}
+
 /** Every entry below `dir`: kind, mode, bytes or link target, so a stray write cannot go unnoticed. */
 function tree(dir: string, base = dir): Record<string, string> {
   const found: Record<string, string> = {};
-  for (const name of readdirSync(dir)) {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    found[dir.slice(base.length) + "/"] = "unreadable";
+  }
+  for (const name of names) {
     const path = join(dir, name);
     const info = lstatSync(path);
     const key = path.slice(base.length);
@@ -124,22 +164,45 @@ function build(spec: Case): Sandbox {
   const work = join(sandbox, "work");
   mkdirSync(home);
   mkdirSync(work);
+  for (const dir of spec.homeDirs ?? []) mkdirSync(join(home, dir), { recursive: true });
   lay(home, spec.home ?? {});
   lay(work, spec.files ?? {});
   for (const dir of spec.dirs ?? []) mkdirSync(join(work, dir), { recursive: true });
-  for (const [name, mode] of Object.entries(spec.chmods ?? {})) chmodSync(join(work, name), mode);
   link(home, spec.homeLinks ?? {});
   link(work, spec.links ?? {});
   for (const fifo of spec.fifos ?? [])
     assert.equal(spawnSync("mkfifo", [join(work, fifo)]).status, 0);
+  for (const fifo of spec.homeFifos ?? [])
+    assert.equal(spawnSync("mkfifo", [join(home, fifo)]).status, 0);
+  for (const [name, mode] of Object.entries(spec.chmods ?? {})) chmodSync(join(work, name), mode);
+  for (const [name, mode] of Object.entries(spec.homeChmods ?? {}))
+    chmodSync(join(home, name), mode);
   const assets =
     spec.defaultAssets === true
       ? join(home, ".config/agent-orchestration/assets.yaml")
       : join(sandbox, spec.assetsAt ?? "home/assets.yaml");
-  return { root: sandbox, env: { cwd: work, assetsPath: assets, home }, assets, work };
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    LANG: "C.UTF-8",
+    TZ: process.env.TZ,
+    ...spec.vars,
+  };
+  return { root: sandbox, env: { cwd: work, assetsPath: assets, home, env }, assets, work };
 }
 
 const openFiles = (): number => readdirSync("/proc/self/fd").length;
+
+/** A case may take away a folder's modes; give them back so the sandbox can be removed. */
+function release(dir: string): void {
+  try {
+    chmodSync(dir, 0o700);
+    for (const name of readdirSync(dir))
+      if (lstatSync(join(dir, name)).isDirectory()) release(join(dir, name));
+  } catch {
+    // Already gone or never a folder.
+  }
+}
 
 function port(spec: Case, env: BoardEnv): BoardCommandResult {
   const run = { board: runBoard, tick: runTick, snapshot: runSnapshot }[spec.command];
@@ -152,10 +215,8 @@ function oracleRun(spec: Case, box: Sandbox) {
     encoding: "utf8",
     timeout: 30_000,
     env: {
-      PATH: process.env.PATH,
-      HOME: join(box.root, "home"),
+      ...box.env.env,
       ...(spec.defaultAssets === true ? {} : { AGENT_ORCHESTRATION_ASSETS: box.assets }),
-      LANG: "C.UTF-8",
       PYTHONDONTWRITEBYTECODE: "1",
     },
   });
@@ -182,14 +243,16 @@ function check(spec: Case): void {
     assert.equal(actual.stderr, expected.stderr);
     assert.equal(actual.exitCode, expected.status);
     assert.deepEqual(
-      tree(mine.root),
-      tree(theirs.root),
+      undated(tree(mine.root), spec),
+      undated(tree(theirs.root), spec),
       "the port and the oracle disagree on disk",
     );
     if (spec.mutates === true) assert.notDeepEqual(tree(mine.root), before, "nothing was written");
     else assert.deepEqual(tree(mine.root), before, "a read-only case must not write");
   } finally {
     if (mask !== undefined) process.umask(mask);
+    release(mine.root);
+    release(theirs.root);
     rmSync(mine.root, { recursive: true, force: true });
     rmSync(theirs.root, { recursive: true, force: true });
   }

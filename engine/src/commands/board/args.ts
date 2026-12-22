@@ -3,9 +3,11 @@ import { deferNow, readFlags } from "../selection/types.ts";
 
 export type Parsed = { flags: ReadonlyMap<string, string | true>; positionals: string[] };
 
-const THREAD_ID_MAX = 200;
+export const THREAD_ID_MAX = 200;
 const nonAscii = pythonRegex(String.raw`[^\x20-\x7e]`);
 const unfit = pythonRegex(String.raw`[\s,|]`);
+/** `.` or `..` segments, `//` and a trailing slash: forms Python's path functions treat differently. */
+export const lexical = pythonRegex(String.raw`(^|/)\.\.?(/|$)|//|/$`);
 
 /**
  * Exact long flags with at most one contiguous run of positionals. Abbreviations, `--help`, `-x`
