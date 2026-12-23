@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { after } from "node:test";
+
+import { openAssets } from "./assets.ts";
+import { openThread } from "./thread.ts";
+import type { HostInput } from "./types.ts";
+
+const scripts = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
+const base = mkdtempSync(join(tmpdir(), "host-layer-"));
+after(() => rmSync(base, { recursive: true, force: true }));
+
+function oracle(source: string, input: unknown): unknown {
+  const done = spawnSync("python3", ["-I", "-c", source, scripts], {
+    input: JSON.stringify(input),
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  assert.equal(done.status, 0, done.stderr);
+  return JSON.parse(done.stdout);
+}
+
+const accepts = (check: () => unknown): boolean => {
+  try {
+    check();
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const ASSETS = `preferences:
+  ledger:
+    repo_aliases: {a: b, "owner/b": c, "huerto-añejo": orchard, d/: e}
+providers:
+  - id: claude
+    aliases: {claude-local: [bramble, shared], t3: sorrel}
+  - id: codex
+    aliases: [thistle]
+  - id: Other
+    aliases: {codex-local: [shared, both], t3: [both]}
+  - id: both
+`;
+
+void test("repository and provider aliases resolve as Python does", () => {
+  const assetsPath = join(base, "assets.yaml");
+  writeFileSync(assetsPath, ASSETS);
+  const repos = ["a", "x/a/", "owner/b", "huerto-añejo", "d", "plain", " spaced "];
+  const providers = [
+    "claude",
+    "CODEX",
+    "other",
+    "bramble",
+    "shared",
+    "sorrel",
+    "thistle",
+    "both",
+    "none",
+  ];
+  const source = `import json,sys
+sys.path.insert(0,sys.argv[1])
+import orch,orch_harness as h,orch_assets_yaml as y
+q=json.load(sys.stdin)
+raw=y.parse_assets_yaml(open(q["path"],encoding="utf-8").read())
+view=h.effective_assets(raw,q["harness"])
+def pool(p):
+  try: return view.canonical_provider(p)
+  except h.ProviderConfigurationError: return None
+al=orch._repo_aliases(raw)
+print(json.dumps([[al.get(orch._repo_key(r),orch._repo_key(r)) for r in q["repos"]],[pool(p) for p in q["providers"]]]))`;
+  for (const env of [
+    {},
+    { T3CODE_THREAD_ID: "t-1" },
+    { CODEX_THREAD_ID: "c" },
+    { AGENT_ORCHESTRATION_HARNESS: "claude-local" },
+    { AGENT_ORCHESTRATION_HARNESS: " ", T3CODE_THREAD_ID: " " },
+  ]) {
+    const input: HostInput = { cwd: base, assetsPath, env };
+    const view = openAssets(input);
+    const mine = [
+      repos.map((r) => view.repoKey(r)),
+      providers.map((p) => {
+        try {
+          return view.canonicalProvider(p);
+        } catch {
+          return null;
+        }
+      }),
+    ];
+    const harness = openThread(input).harness ?? null;
+    assert.deepEqual(
+      mine,
+      oracle(source, { path: assetsPath, harness, repos, providers }),
+      JSON.stringify(env),
+    );
+  }
+});
+
+void test("assets outside the modelled shape defer", () => {
+  const assetsPath = join(base, "bad.yaml");
+  for (const text of [
+    "harnesses: {t3: {}}\n",
+    "extra: 1\n",
+    "preferences: 1\n",
+    "preferences: {plans: {state: github}}\n",
+    "preferences: {ledger: {repo_aliases: {a: b, b: a}}}\n",
+    "preferences: {ledger: {repo_aliases: {a: b, x/a: c}}}\n",
+    "providers: [{id: a}, {id: A}]\n",
+    "providers: {id: a}\n",
+    "preferences: {board: {state_prefixes: {done: [straße]}}}\n",
+    "preferences: {pay_per_use: &x never}\n",
+  ]) {
+    writeFileSync(assetsPath, text);
+    assert.equal(
+      accepts(() => openAssets({ cwd: base, assetsPath, env: {} })),
+      false,
+      text,
+    );
+  }
+});

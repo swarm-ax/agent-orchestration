@@ -52,6 +52,11 @@ const row3 = (id: string, title: string, what: string): string =>
 const many = plan(Array.from({ length: 13 }, (_, i) => row(`x${i}`, `Task ${i}`)));
 const dups = plan([row("a", "One"), row("a", "Two"), row("b", "Three", "pending", "no", "a")]);
 
+const receipts = (extra: object): string =>
+  JSON.stringify({
+    [`launch-${"0".repeat(32)}`]: { item: "a", step: "review", state: "pending", ...extra },
+  });
+
 const cases: Case[] = [
   ready("text", []),
   ready("json", ["--json"]),
@@ -150,17 +155,45 @@ const cases: Case[] = [
   ready("secret-looking titles in JSON", ["--json"], {
     files: { "p.md": plan([row("a", "rotate the api token"), row("b", "password x1 ok")]) },
   }),
-  ready("non-ASCII plan defers", [], {
-    files: { "p.md": plan([row("a", "caf\u00e9")]) },
+  ready("non-ASCII titles", ["--json"], { files: { "p.md": plan([row("a", "caf\u00e9")]) } }),
+  ready("an accented title in a plan", [], {
+    files: { "p.md": plan([row("a", "Se\u00f1al \u2014 \u201cuno\u201d")]) },
+  }),
+  ready("a combining mark in a plan defers", [], {
+    files: { "p.md": plan([row("a", "cafe\u0301")]) },
     defers: true,
   }),
-  ready("receipts defer", [], {
-    files: { "p.md": chain, "p.md.dispatch.json": "{}" },
+  ready("empty receipts", [], { files: { "p.md": chain, "p.md.dispatch.json": "{}" } }),
+  ready("an open request reserves its item", [], {
+    files: { "p.md": chain, "p.md.dispatch.json": receipts({}) },
+  }),
+  ready("a settled request reserves nothing", [], {
+    files: { "p.md": chain, "p.md.dispatch.json": receipts({ thread: "t-2" }) },
+  }),
+  ready("an open request under --json defers", ["--json"], {
+    files: { "p.md": chain, "p.md.dispatch.json": receipts({}) },
     defers: true,
   }),
-  ready("pause record defers", [], {
+  ready("a milestone receipt defers", [], {
+    files: { "p.md": chain, "p.md.dispatch.json": `{"milestone-${"0".repeat(32)}": {}}` },
+    defers: true,
+  }),
+  ready("a plan pause holds every row", [], {
     files: {
       "p.md": plan([row("a", "A")], ["Owner thread: t-1", '<!-- orch:paused {"plan": "r"} -->']),
+    },
+  }),
+  ready("an item pause holds its row", [], {
+    files: {
+      "p.md": plan(
+        [row("a", "A"), row("b", "B")],
+        ["Owner thread: t-1", '<!-- orch:paused {"item a": "r", "item z": "s"} -->'],
+      ),
+    },
+  }),
+  ready("a ref pause defers", [], {
+    files: {
+      "p.md": plan([row("a", "A")], ["Owner thread: t-1", '<!-- orch:paused {"ref #1": "r"} -->']),
     },
     defers: true,
   }),

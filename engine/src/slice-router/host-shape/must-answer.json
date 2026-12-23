@@ -635,12 +635,22 @@
   },
   {
     "args": ["item", "ready", "harvest"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "handled",
     "stage": 2
   },
   {
     "args": ["item", "handoff", "harvest"],
-    "expect": "deferred: assets hold bytes beyond plain ASCII text",
+    "expect": "deferred: an open dispatch request records a gate hold",
+    "stage": 2
+  },
+  {
+    "args": ["item", "ready", "pruning"],
+    "expect": "handled",
+    "stage": 2
+  },
+  {
+    "args": ["item", "handoff", "pruning"],
+    "expect": "handled",
     "stage": 2
   },
   {

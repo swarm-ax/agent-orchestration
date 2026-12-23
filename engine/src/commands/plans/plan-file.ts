@@ -11,6 +11,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
+import { opaqueText } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
@@ -26,6 +27,7 @@ const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 const SPELLING = pythonRegex(
   String.raw`^/?(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`,
 );
+const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
 const SPACE_END = pythonRegex(String.raw`[\t-\r\x1c-\x20]+\Z`);
 
 /** Python `str.rstrip()` for ASCII text. */
@@ -96,6 +98,22 @@ export function locate(env: PlansEnv, name: string): string | undefined {
 }
 
 /**
+ * `_item_path` for a name a read-only form was given: a bare name that names nothing in the working
+ * directory is `plans/<name>.md` beside assets.yaml.
+ */
+export function locateNamed(env: PlansEnv, name: string): string | undefined {
+  const beside = !SPELLING.test(name) || name.includes("/") || !isAbsent(resolve(env.cwd, name));
+  if (beside) return locate(env, name);
+  const file = name.endsWith(".md") ? name : `${name}.md`;
+  const full = resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file);
+  if (isAbsent(full)) return undefined;
+  if (!lstatSync(full).isFile()) deferNow("plan is a link or not a plain file");
+  const path = join(realpathSync(dirname(full)), file);
+  if (!PRINTED.test(path)) deferNow("plan path needs Python");
+  return path;
+}
+
+/**
  * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file (links
  * followed), any other name is `<assets dir>/plans/<name>.md`.
  */
@@ -125,12 +143,23 @@ function readBounded(path: string): Buffer {
   }
 }
 
-export function readPlan(path: string): Plan {
-  const base = readStable(path, readBounded);
-  if (base.bytes.some((byte) => byte > 0x7f)) deferNow("non-ASCII plan");
-  const lines = splitLines(base.bytes.toString("latin1"));
+function planOf(path: string, base: Plan["base"], text: string): Plan {
+  const lines = splitLines(text);
   const plain = unfenced(lines.map(withoutEnd));
   return { path, base, lines, plain, span: stateSpan(plain) };
+}
+
+/** The plan a writer edits: ASCII only, since `writePlan` encodes Latin-1. */
+function readPlan(path: string): Plan {
+  const base = readStable(path, readBounded);
+  if (base.bytes.some((byte) => byte > 0x7f)) deferNow("non-ASCII plan");
+  return planOf(path, base, base.bytes.toString("latin1"));
+}
+
+/** The plan a read-only form shows: UTF-8 inside the host layer's opaque set. Never write it back. */
+export function viewPlan(path: string): Plan {
+  const base = readStable(path, readBounded);
+  return planOf(path, base, opaqueText(base.bytes, "plan"));
 }
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */

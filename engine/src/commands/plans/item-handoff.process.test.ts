@@ -141,8 +141,14 @@ const cases: Case[] = [
   ),
   handoff("no home folder defers", plan(rows, fields), { noHome: true, defers: true }),
   handoff("plan missing", "", { files: {}, defers: true }),
-  handoff("receipts defer", plan(rows, fields), {
+  handoff("empty receipts", plan(rows, fields), {
     files: { "p.md": plan(rows, fields), "p.md.dispatch.json": "{}" },
+  }),
+  handoff("an open request defers", plan(rows, fields), {
+    files: {
+      "p.md": plan(rows, fields),
+      "p.md.dispatch.json": `{"launch-${"0".repeat(32)}": {"item": "zz", "step": "review", "state": "x"}}`,
+    },
     defers: true,
   }),
   handoff("--json defers", plan(rows, fields), {
@@ -153,7 +159,7 @@ const cases: Case[] = [
     args: ["handoff", "p.md", "--full"],
     defers: true,
   }),
-  handoff("non-ASCII plan defers", plan([row("a", "caf\u00e9")]), { defers: true }),
+  handoff("accented plan", plan([row("a", "caf\u00e9")], ["Phase: se\u00f1al \u2014 fin"])),
 ];
 
 await runCases(cases);
