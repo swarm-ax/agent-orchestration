@@ -234,6 +234,29 @@ function verifiedLive(
   return live;
 }
 
+/** The live read and its pending checks. Python removes a `removed` attempt before that read; the
+ * port removes it once the read and its checks end without a Defer, so a Defer leaves the attempt
+ * to Python's rerun. */
+function checkedLive(
+  ports: QueuePorts,
+  a: LandArgs,
+  current: PyObject,
+  item: ReturnType<typeof parseForgeItem>,
+  options: QueueOptions,
+  removed: string | null,
+): [PyObject, string[]] {
+  let checked: [PyObject, string[]];
+  try {
+    const live = verifiedLive(ports, a, current, item, options);
+    checked = [live, checkAdapterPending(live, options.regime ?? "auto")];
+  } catch (error) {
+    if (removed !== null && !(error instanceof Defer)) ports.files.unlink(removed);
+    throw error;
+  }
+  if (removed !== null) ports.files.unlink(removed);
+  return checked;
+}
+
 /** `queue_with_executable`, under the attempt's lock: "queued; ..." or "merged; ..." and the
  * follow-up. The live read Python passes in fed only the identity observer. */
 export function queueWithExecutable(
@@ -261,6 +284,7 @@ export function queueWithExecutable(
     if (!isDict(latest) || !sameItem(latest, saved))
       throw new LandingRetry("landing receipt changed before execution");
     let followup = "run the status command above";
+    let removed: string | null = null;
     if (files.exists(attempt)) {
       const [state, manual] = recoverQueueStatus(ports, a, current, confirmation);
       if (manual) followup = forgeQueueCheck(a, queueRange(current));
@@ -268,11 +292,10 @@ export function queueWithExecutable(
         if (save()) files.unlink(attempt);
         return `${state === "merged" ? "merged" : "queued"}; ${followup}`;
       }
-      if (state === "removed") files.unlink(attempt);
+      if (state === "removed") removed = attempt;
     } else if (confirmation !== "")
       throw new LandingRetry("no unresolved queue attempt for this receipt and head");
-    const live = verifiedLive(ports, a, current, item, options);
-    const pending = checkAdapterPending(live, options.regime ?? "auto");
+    const [live, pending] = checkedLive(ports, a, current, item, options, removed);
     options.beforeMutate?.();
     // Record the attempt before calling an adapter that can write and then lose its response.
     files.atomicText(attempt, "queue\n");

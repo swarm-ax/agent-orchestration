@@ -341,3 +341,116 @@ void test("a receipt Python cannot decode defers, and a missing one names the pa
     release(dir);
   }
 });
+
+void test("a removed attempt goes only once the live read and its checks end as Python's (B6l)", () => {
+  const removed = new Map<string, PyJson>([
+    ["status", "removed"],
+    ["reason", "gone"],
+  ]);
+  const live = (name: string, status: string) =>
+    new Map([
+      ...current(),
+      [
+        "checks",
+        [
+          new Map<string, PyJson>([
+            ["name", name],
+            ["status", status],
+            ["required", true],
+          ]),
+        ],
+      ],
+    ]);
+  const cases: [string, PyObject | Error, string | null, string[]][] = [
+    // A name Python's tables decide defers before the attempt goes.
+    ["defer", live("Сборка", "pending"), null, ["forge read"]],
+    [
+      "passed",
+      live("Compilación", "success"),
+      "queued",
+      ["forge read", "unlink", "write", "forge queue", "write", "unlink"],
+    ],
+    ["held", live("ci", "pending"), "PendingRequiredChecks", ["forge read", "unlink"]],
+    ["failed", new PyValueError("forge read failed"), "PyValueError", ["forge read", "unlink"]],
+  ];
+  for (const [label, read, outcome, steps] of cases) {
+    const events: string[] = [];
+    const {
+      dir,
+      ports: plain,
+      lines,
+    } = world((operation) => {
+      if (operation === "status") return removed;
+      if (operation === "queue") return null;
+      if (read instanceof Error) throw read;
+      return read;
+    });
+    const ports = traced(plain, events);
+    try {
+      writeFileSync(join(dir, "receipt.json"), "{}");
+      const attempt = attemptPath(ports.files, "receipt.json", current(), ports.context.env);
+      writeFileSync(attempt, "queue\n");
+      const run = () =>
+        queueWithExecutable(ports, args("/opt/adapter"), current(), new Map(), decision(), null);
+      if (outcome === "queued") assert.ok(run().startsWith("queued"), label);
+      else if (outcome === null) assert.throws(run, Defer, label);
+      else assert.throws(run, (error: Error) => error.constructor.name === outcome, label);
+      const after = events.slice(events.indexOf("forge status") + 1, -1);
+      assert.deepEqual(after, steps, label);
+      if (outcome === null) {
+        assert.equal(readFileSync(attempt, "utf8"), "queue\n");
+        assert.equal(readFileSync(join(dir, "receipt.json"), "utf8"), "{}");
+        assert.deepEqual(lines, []);
+      } else if (outcome !== "queued") assert.equal(existsSync(attempt), false, label);
+    } finally {
+      release(dir);
+    }
+  }
+});
+
+void test("a removed attempt Python cannot unlink ends as Python's, a Defer before it too (B6l)", () => {
+  const removed = new Map<string, PyJson>([
+    ["status", "removed"],
+    ["reason", "gone"],
+  ]);
+  for (const name of ["ci", "Сборка"]) {
+    const { dir, ports } = world((operation) =>
+      operation === "status"
+        ? removed
+        : new Map([
+            ...current(),
+            [
+              "checks",
+              [
+                new Map<string, PyJson>([
+                  ["name", name],
+                  ["status", "success"],
+                  ["required", true],
+                ]),
+              ],
+            ],
+          ]),
+    );
+    try {
+      writeFileSync(join(dir, "receipt.json"), "{}");
+      const attempt = attemptPath(ports.files, "receipt.json", current(), ports.context.env);
+      // Python's os.unlink raises IsADirectoryError before it reads the live range.
+      mkdirSync(attempt);
+      const run = () =>
+        queueWithExecutable(ports, args("/opt/adapter"), current(), new Map(), decision(), null);
+      if (name === "ci")
+        assert.throws(
+          run,
+          (error: Error) =>
+            error instanceof PyOSError &&
+            error.message === `[Errno 21] Is a directory: '${attempt}'`,
+        );
+      else assert.throws(run, Defer);
+      // Either way the attempt and the receipt stay as Python leaves them.
+      assert.ok(existsSync(attempt));
+      assert.equal(readFileSync(join(dir, "receipt.json"), "utf8"), "{}");
+    } finally {
+      release(dir);
+    }
+  }
+});

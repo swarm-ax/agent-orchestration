@@ -17,22 +17,35 @@ const RECEIPTS = [
 ];
 const json = (value: unknown): string => JSON.stringify(value);
 
+/** Checks whose name or status is not ASCII: a Latin name the port reads, a name past U+036F it
+ * defers on, and statuses whose casefold Python never matches. */
+const UNICODE_CHECKS: unknown[][] = [
+  [{ name: "Compilaci\u00f3n", required: true, status: "pending" }],
+  [{ name: "Compilaci\u00f3n", required: true, status: "success" }],
+  [{ name: "\u0421\u0431\u043e\u0440\u043a\u0430", required: true, status: "pending" }],
+  [{ name: "ci", required: true, status: "P\u00c9NDING" }],
+  [{ name: "na\u00efve", required: true, status: "fa\u0131led" }],
+];
+
 function range(gen: Gen, target: string): Record<string, unknown> {
   const value = {
     target,
     base_ref: gen.pick(["main", "release/1.0"]),
     head: gen.pick([SHA.a, SHA.b]),
     base: SHA.c,
-    checks: gen.pick<unknown[]>([
-      [],
-      [],
-      [{ name: "ci", required: true, status: "pending" }],
-      [{ name: "lint", required: true, status: "failure" }],
-      [
-        { name: "opt", required: false, status: "pending" },
-        { name: "ok", required: true, status: "success" },
-      ],
-    ]),
+    checks:
+      gen.next() < 0.04
+        ? gen.pick(UNICODE_CHECKS)
+        : gen.pick<unknown[]>([
+            [],
+            [],
+            [{ name: "ci", required: true, status: "pending" }],
+            [{ name: "lint", required: true, status: "failure" }],
+            [
+              { name: "opt", required: false, status: "pending" },
+              { name: "ok", required: true, status: "success" },
+            ],
+          ]),
   };
   const drop = gen.next() < 0.05 ? gen.pick(["base", "head", "base_ref", "target"]) : "";
   return Object.fromEntries(Object.entries(value).filter(([key]) => key !== drop));
@@ -202,28 +215,38 @@ function githubOp(gen: Gen): QueueOp {
 }
 
 function executableOp(gen: Gen): QueueOp {
+  // A removed attempt beside a valid receipt whose live read names checks that are not ASCII:
+  // Python removes the attempt before that read, the port once the read and its checks end
+  // without a Defer.
+  const removed = gen.next() < 0.12;
   const target = gen.pick(TARGETS);
-  const receipt = gen.pick(RECEIPTS);
+  const receipt = removed ? gen.pick(["receipt.json", "sub/receipt.json"]) : gen.pick(RECEIPTS);
   const current = range(gen, target);
   const saved = json({ version: 1, decision: "land", queue: true, target, head: SHA.a, n: 1 });
-  const savedText = gen.pick([saved, saved, saved, '{"version": 1, "n": NaN}', "[]"]);
+  const savedText = removed
+    ? saved
+    : gen.pick([saved, saved, saved, '{"version": 1, "n": NaN}', "[]"]);
   // A receipt Python cannot decode defers (its version words the error), so one kind per op.
   const undecodable = gen.pick(["{", "\xff"]);
-  const content = gen.pick([
-    savedText,
-    savedText,
-    savedText,
-    savedText.replace('"n": 1', '"n": 1.0'),
-    savedText.replace('"n": 1', '"n": true'),
-    json({ version: 1, head: SHA.b }),
-    "[]",
-    undecodable,
-    "dir",
-    "missing",
-  ]);
+  const content = removed
+    ? saved
+    : gen.pick([
+        savedText,
+        savedText,
+        savedText,
+        savedText.replace('"n": 1', '"n": 1.0'),
+        savedText.replace('"n": 1', '"n": true'),
+        json({ version: 1, head: SHA.b }),
+        "[]",
+        undecodable,
+        "dir",
+        "missing",
+      ]);
   const file = receiptFile(receipt);
   const bytes = content === "dir" ? "dir" : b64(content === "\xff" ? Buffer.from([0xff]) : content);
-  const attempt = gen.pick([null, null, null, b64("queue\n"), b64("queue\n"), "dir"]);
+  const attempt = removed
+    ? gen.pick([b64("queue\n"), b64("queue\n"), "dir"])
+    : gen.pick([null, null, null, b64("queue\n"), b64("queue\n"), "dir"]);
   const raise = failing(gen, 0.35, [
     ["QueueOutcomeUnknown", "lost response"],
     ["LandingRetry", "moved"],
@@ -245,19 +268,29 @@ function executableOp(gen: Gen): QueueOp {
     ...setup(gen, file === null || content === "missing" ? [] : [[file, bytes]], null, attempt),
     script: {
       forge: [
-        ...(attempt === null ? [] : [gen.pick(EXECUTABLE_STATUS)]),
-        gen.next() < 0.1
-          ? { raise: ["ValueError", "read failed"] }
-          : { return: range(gen, target) },
+        ...(attempt === null
+          ? []
+          : [
+              removed
+                ? { return: { status: "removed", reason: "gone" } }
+                : gen.pick(EXECUTABLE_STATUS),
+            ]),
+        removed
+          ? { return: { ...range(gen, target), checks: gen.pick(UNICODE_CHECKS) } }
+          : gen.next() < 0.1
+            ? { raise: ["ValueError", "read failed"] }
+            : { return: range(gen, target) },
         raise ?? { return: gen.pick([null, "x"]) },
       ],
       range: [
-        gen.pick<Step>([
-          {},
-          {},
-          { return: range(gen, target) },
-          { raise: ["LandingRetry", "range moved"] },
-        ]),
+        removed
+          ? {}
+          : gen.pick<Step>([
+              {},
+              {},
+              { return: range(gen, target) },
+              { raise: ["LandingRetry", "range moved"] },
+            ]),
       ],
       validate: [gen.next() < 0.1 ? { raise: ["ValueError", "effect denied"] } : {}],
       before: [before(gen)],

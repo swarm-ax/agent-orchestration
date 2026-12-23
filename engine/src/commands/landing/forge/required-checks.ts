@@ -4,16 +4,18 @@ import { isAscii, shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { strip } from "../../../core/yaml.ts";
 import { Defer } from "../../review/report-text.ts";
 import { FailedRequiredChecks, PendingRequiredChecks, PyKeyError } from "./errors.ts";
-import { isPrintableText } from "./forge-text.ts";
+import { isPrintableName } from "./forge-text.ts";
 import { get, isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { byCodePoint } from "./py-value.ts";
 
 const FAILED = ["failed", "failure", "error", "cancelled", "timed_out"];
 
+/** `status.casefold()` as far as the statuses go: the only non-ASCII characters whose casefold is
+ * ASCII (ß ſ ẞ K ﬀ-ﬆ) give s, k, ff, fi, fl or st, which no status holds, so a non-ASCII status
+ * matches none. */
 function casefold(status: PyJson | undefined): string | null {
-  if (typeof status !== "string") return null;
-  if (!isAscii(status)) throw new Defer("Python's casefold decides this check status");
+  if (typeof status !== "string" || !isAscii(status)) return null;
   return status.toLowerCase();
 }
 
@@ -25,7 +27,7 @@ export function adapterRequiredChecks(current: PyObject): [string[], string[]] {
   for (const check of isList(checks) ? checks : []) {
     if (!isDict(check) || get(check, "required") !== true) continue;
     const name = get(check, "name");
-    if (typeof name !== "string" || strip(name) === "" || !isPrintableText(name)) continue;
+    if (typeof name !== "string" || strip(name) === "" || !isPrintableName(name)) continue;
     const status = casefold(get(check, "status"));
     if (status === "pending") pending.add(name);
     else if (status !== null && FAILED.includes(status)) failed.add(name);

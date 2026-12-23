@@ -45,17 +45,24 @@ export function printable(char: string): boolean {
   throw new Defer("Python's Unicode tables decide whether this character is printable");
 }
 
-/** `text.isprintable()`. */
-export function isPrintableText(text: string): boolean {
+/** `text.isprintable()`; with `latin`, also of U+00A1-U+036F, which every Python from 3.10 on has
+ * assigned (since Unicode 5.0) and printable but the soft hyphen. */
+function printableText(text: string, latin: boolean): boolean {
   let known = true;
   for (const char of text) {
     const code = char.charCodeAt(0);
     if (code < 0x20 || unprintable(code)) return false;
-    known &&= code < 0x7f || PRINTABLE.includes(char);
+    known &&= code < 0x7f || PRINTABLE.includes(char) || (latin && code >= 0xa1 && code <= 0x36f);
   }
   if (!known) throw new Defer("Python's Unicode tables decide whether this text is printable");
   return true;
 }
+
+/** `text.isprintable()`. */
+export const isPrintableText = (text: string): boolean => printableText(text, false);
+
+/** `name.isprintable()` for a check name, Latin letters and marks included. */
+export const isPrintableName = (text: string): boolean => printableText(text, true);
 
 // Python's unprintable categories, read from the engine's Unicode tables as `pyRepr` in
 // core/policy-text.ts reads them.

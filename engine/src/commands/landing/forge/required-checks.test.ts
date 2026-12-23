@@ -52,14 +52,33 @@ void test("adapter_required_checks keeps required, named, printable checks by st
   ]);
   for (const checks of [undefined, "x", null, {}])
     assert.deepEqual(adapterRequiredChecks(range({ head: "abc", checks })), [[], []]);
-  assert.throws(
-    () => adapterRequiredChecks(range({ checks: [check("CI", "pend\u0130ng")] })),
-    Defer,
-  );
-  assert.throws(
-    () => adapterRequiredChecks(range({ checks: [check("\u00e9", "pending")] })),
-    Defer,
-  );
+});
+
+void test("a non-ASCII status is no status, a Latin name is printable, others defer (B6l)", () => {
+  // Only ß ſ ẞ K ﬀ-ﬆ casefold into ASCII, and no status holds what they give.
+  const statuses = [
+    "pend\u0130ng",
+    "PÉNDING",
+    "fa\u0131led",
+    "\u017fuccess",
+    "\ufb01led",
+    "\u212a",
+  ];
+  const odd = range({ checks: statuses.map((status) => check("CI", status)) });
+  assert.deepEqual(adapterRequiredChecks(odd), [[], []]);
+  const latin = range({
+    checks: [
+      check("Compilación", "pending"),
+      check("e\u0301", "FAILED"),
+      check("\u00a1\u036f", "error"),
+      check("soft\u00adhyphen", "pending"),
+      check("\u00a0nbsp", "pending"),
+    ],
+  });
+  assert.deepEqual(adapterRequiredChecks(latin), [["Compilación"], ["e\u0301", "\u00a1\u036f"]]);
+  // Past U+036F, Python's tables decide.
+  for (const name of ["\u0370", "\u03a9", "Сборка", "构建", "\u{1F680}"])
+    assert.throws(() => adapterRequiredChecks(range({ checks: [check(name, "pending")] })), Defer);
 });
 
 void test("check_adapter_pending: the queue regime returns names, others hold (F1.20-F1.23)", () => {

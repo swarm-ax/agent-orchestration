@@ -373,20 +373,29 @@ void test("O24: a fresh retry's queue decides its required checks before the mar
       },
     );
   const fresh = dict({ state: "pending", retry_removed: "ev-0" });
-  // Python's Unicode tables decide the name, its casefold the status: the marker stays.
+  // Python's Unicode tables decide a name past U+036F: the marker stays.
   for (const check of [
-    { name: "Compilación", status: "pending" },
-    { name: "ci", status: "PÉNDING" },
+    { name: "Сборка", status: "pending" },
+    { name: "构建", status: "success" },
   ]) {
     const run = attempt(fresh, check);
     assert.ok(run.got instanceof Defer, check.name);
     assert.ok(!run.events.some((event) => event[0] === "unlink"), check.name);
     assert.deepEqual([run.lines, run.a], [[], retried]);
   }
-  // Python clears the marker before the pending checks hold.
-  const holding = attempt(fresh, { name: "ci", status: "pending" });
-  assert.equal((holding.got as LandingStop).recorded, "checks-pending");
-  assert.ok(holding.events.some((event) => event[0] === "unlink"));
+  // Python clears the marker before the pending checks hold, a Latin name's too (B6l).
+  for (const name of ["ci", "Compilación"]) {
+    const holding = attempt(fresh, { name, status: "pending" });
+    assert.equal((holding.got as LandingStop).recorded, "checks-pending", name);
+    assert.ok(
+      holding.events.some((event) => event[0] === "unlink"),
+      name,
+    );
+  }
+  // A status that is not ASCII is no status, so it does not hold, and the marker clears (B6l).
+  const unknown = attempt(fresh, { name: "ci", status: "PÉNDING" });
+  assert.deepEqual(unknown.got, PASSED);
+  assert.ok(unknown.events.some((event) => event[0] === "unlink"));
   // A merge reads no required check, so the same name lets it clear the marker and merge.
   const merged = attempt(fresh, { name: "Compilación", status: "pending" }, false);
   assert.deepEqual(merged.got, PASSED);

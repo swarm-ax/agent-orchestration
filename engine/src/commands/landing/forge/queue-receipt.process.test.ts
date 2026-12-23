@@ -3,9 +3,9 @@
 // own directory of an identical temp tree, with the collaborators scripted the same way on both
 // sides; every outcome, printed line, collaborator call and the final tree must match.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
@@ -173,12 +173,18 @@ function fakes(here: string, script: Script, calls: unknown[][], out: (line: str
   return { ports, before };
 }
 
-/** One operation on the port: `[outcome, stdout, calls]`, or "deferred". */
+/** A Defer's operation: whether its directory stayed as the port found it, and that directory. */
+interface Deferred {
+  readonly intact: boolean;
+  readonly prepared: Record<string, string>;
+}
+
+/** One operation on the port: `[outcome, stdout, calls]`, or its Defer. */
 function typescript(
   here: string,
   op: QueueOp,
   a: Parameters<typeof queueWithGithub>[1],
-): unknown[] | "deferred" {
+): unknown[] | Deferred {
   const calls: unknown[][] = [];
   let printed = "";
   const { ports, before } = fakes(here, op.script, calls, (line) => (printed += line + "\n"));
@@ -188,6 +194,7 @@ function typescript(
     marker: () => githubMarkerPath(ports.files, a, current, ports.context),
     attempt: () => attemptPath(ports.files, receipt, current, ports.context.env),
   });
+  const prepared = tree(here);
   const o = op.options;
   const options = {
     regime: o.regime,
@@ -216,10 +223,65 @@ function typescript(
           : recoverQueueStatus(ports, a, current, op.confirmation as string | null);
     outcome = ["ok", value];
   } catch (error) {
-    if (error instanceof Defer) return "deferred";
+    if (error instanceof Defer) {
+      const ledger = () => dirname(githubMarkerPath(ports.files, a, current, ports.context));
+      return { intact: untouched(here, prepared, op.kind === "github" ? ledger : null), prepared };
+    }
     outcome = raised(error);
   }
   return [outcome, printed, calls];
+}
+
+/** Whether a Defer left `here` as `prepare` made it. A GitHub queue makes the ledger's directory
+ * before it reads the marker, as Python's does, so that directory is all its Defer may add: Python's
+ * only caller holds the target lock beside the ledger first, so in a real run it already exists. */
+function untouched(
+  here: string,
+  prepared: Record<string, string>,
+  ledger: (() => string) | null,
+): boolean {
+  const now = tree(here);
+  if (!Object.entries(prepared).every(([path, entry]) => now[path] === entry)) return false;
+  const added = Object.keys(now).filter((path) => !(path in prepared));
+  if (added.length === 0) return true;
+  if (ledger === null) return false;
+  const directory = `./${relative(realpathSync(here), ledger())}`;
+  return added.every(
+    (path) =>
+      (now[path] ?? "").startsWith("dir ") &&
+      (directory === path || directory.startsWith(`${path}/`)),
+  );
+}
+
+/** What the port may read past Python's failed unlink of a removed attempt: the live range. */
+const READS = new Set(["forge read", "repo", "invariant", "range", "validate"]);
+const kindOf = (call: unknown): string => {
+  const [name, operation] = call as unknown[];
+  return name === "forge" ? `forge ${String(operation)}` : String(name);
+};
+
+/** Whether Python raised at the unlink of an attempt its status recovery found removed: the error
+ * names the attempt, and the status read is the last call inside the lock. */
+function unremovable(theirs: unknown[]): boolean {
+  const [outcome, , calls] = theirs as [unknown[], string, unknown[]];
+  return (
+    outcome[0] === "raise" &&
+    String(outcome[2]).includes(".queue-") &&
+    calls.length > 1 &&
+    kindOf(calls[calls.length - 2]) === "forge status"
+  );
+}
+
+/** The port's calls without the live range it read before that failed unlink, which must be all it
+ * added. */
+function withoutReads(ours: unknown[], calls: unknown[]): unknown[] {
+  const cut = calls.length - 1;
+  const extra = ours.slice(cut, cut + ours.length - calls.length);
+  assert.ok(
+    extra.every((call) => READS.has(kindOf(call))),
+    JSON.stringify(extra),
+  );
+  return [...ours.slice(0, cut), ...ours.slice(cut + extra.length)];
 }
 
 /** The OS error texts the port names; it defers only another platform's errno. */
@@ -246,7 +308,8 @@ void test("4,000 seeded queue receipt operations match Python's outcomes, output
     const pythonTree = tree(root);
     fresh();
     const seen = new Map<string, number>();
-    let [deferred, parsed] = [0, 0];
+    let [deferred, parsed, unlinked, kept] = [0, 0, 0, 0];
+    const skipped = new Set<string>();
     for (const [index, op] of ops.entries()) {
       const here = join(root, `op${index}`);
       mkdirSync(here);
@@ -255,24 +318,45 @@ void test("4,000 seeded queue receipt operations match Python's outcomes, output
       parsed += 1;
       const got = typescript(here, op, want[0] as Parameters<typeof queueWithGithub>[1]);
       const theirs = want.slice(1);
-      if (got === "deferred") {
+      if (!Array.isArray(got)) {
+        // A Defer leaves its directory as it found it; Python's goes in its own way, so neither
+        // side's copy of it is compared.
+        assert.ok(got.intact, `op ${index} deferred and changed its directory`);
+        // Python raises a known error first only at the unlink of a removed attempt, before the
+        // live read the port defers in; Python's rerun raises it again.
         const known = KNOWN.some((text) => JSON.stringify(theirs[0]).includes(text));
-        assert.ok(!known, `op ${index} deferred: ${JSON.stringify(op)}`);
+        assert.ok(!known || unremovable(theirs), `op ${index} deferred: ${JSON.stringify(op)}`);
+        // Python went on to change what the port's Defer kept, such as a removed attempt.
+        const moved = Object.entries(got.prepared).some(
+          ([path, entry]) => pythonTree[`./op${index}${path.slice(1)}`] !== entry,
+        );
+        if (moved) kept += 1;
+        skipped.add(`./op${index}`);
         deferred += 1;
         continue;
       }
       const outcome = theirs[0] as unknown[];
       if (outcome[0] === "raise") outcome[2] = untemp(String(outcome[2]));
+      if (unremovable(theirs) && got.length === 3) {
+        got[2] = withoutReads(got[2] as unknown[], theirs[2] as unknown[]);
+        unlinked += 1;
+      }
       assert.deepEqual(got, theirs, `op ${index}: ${JSON.stringify(op)}`);
       const shown = outcome[0] === "ok" ? String(outcome[1]).split(";")[0] : String(outcome[1]);
       const key = `${op.kind}:${String(outcome[0])}:${shown ?? ""}`;
       seen.set(key, (seen.get(key) ?? 0) + 1);
     }
-    assert.deepEqual(tree(root), pythonTree);
+    const compared = (entries: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(entries).filter(([path]) => !skipped.has(path.split("/", 2).join("/"))),
+      );
+    assert.deepEqual(compared(tree(root)), compared(pythonTree));
     assert.ok(parsed >= 3000, `parsed ${parsed}`);
     assert.ok(deferred < parsed * 0.05, `deferred ${deferred}`);
+    assert.ok(kept >= 10, `kept ${kept}`);
+    assert.ok(unlinked >= 10, `unlinked ${unlinked}`);
     t.diagnostic(
-      `deferred ${deferred} of ${parsed}; ${JSON.stringify([...seen].sort(([x], [y]) => (x < y ? -1 : 1)))}`,
+      `deferred ${deferred} of ${parsed}, kept ${kept}, unlinked ${unlinked}; ${JSON.stringify([...seen].sort(([x], [y]) => (x < y ? -1 : 1)))}`,
     );
     for (const key of [
       "github:ok:queued",
