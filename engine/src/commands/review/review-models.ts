@@ -125,14 +125,41 @@ function matchRank(model: CatalogModel, id: string, name: string): number | unde
   return name.replaceAll(".", "-") === own.replaceAll(".", "-") ? 2 : undefined;
 }
 
-/** `resolve_review_model(catalog, value)`: the one model of the best match rank, else none. */
-export function resolveReviewModel(catalog: Catalog, value: unknown): CatalogModel | undefined {
+/**
+ * `resolve_review_model(catalog, value, accept_norm=)`: the one model of the best match rank, else
+ * none. `acceptNorm` also takes the one model whose normalized id is the name, and refuses a name
+ * that two normalized ids, or a normalized id and another model's match, share.
+ */
+export function resolveReviewModel(
+  catalog: Catalog,
+  value: unknown,
+  acceptNorm = false,
+): CatalogModel | undefined {
   if (typeof value !== "string") return undefined;
   const name = folded(value);
   if (name === "") return undefined;
+  const models = mappings(catalog);
+  const normed = acceptNorm ? models.filter((model) => normId(model) === name) : [];
+  if (normed.length > 1) return undefined;
+  const best = bestMatches(models, name);
+  if (best.length === 0) return normed[0];
+  const [one] = best;
+  if (best.length !== 1 || (normed.length > 0 && textId(normed[0]) !== textId(one)))
+    return undefined;
+  return one;
+}
+
+/** `_norm(model["id"])` for a model with a nonempty text id. */
+function normId(model: CatalogModel): string | undefined {
+  const id = textId(model);
+  return id === undefined ? undefined : norm(ascii(id));
+}
+
+/** The models of the best match rank for `name`, in catalog order. */
+function bestMatches(models: readonly CatalogModel[], name: string): CatalogModel[] {
   const prefixed = splitPrefix(name);
   const ranked = new Map<number, CatalogModel[]>();
-  for (const model of mappings(catalog)) {
+  for (const model of models) {
     const id = textId(model);
     if (id === undefined) continue;
     let rank = matchRank(model, id, name);
@@ -144,8 +171,7 @@ export function resolveReviewModel(catalog: Catalog, value: unknown): CatalogMod
     }
     if (rank !== undefined) ranked.set(rank, [...(ranked.get(rank) ?? []), model]);
   }
-  const best = ranked.get(Math.min(...ranked.keys())) ?? [];
-  return best.length === 1 ? best[0] : undefined;
+  return ranked.get(Math.min(...ranked.keys())) ?? [];
 }
 
 /** `_identity_key(leaf)`: separator runs as one dash, without `-latest` or dated snapshot suffixes. */

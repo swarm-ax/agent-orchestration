@@ -11,6 +11,7 @@ export * from "./cap-flow.ts";
 export * from "./coverage.ts";
 export * from "./final-review.ts";
 export * from "./glob.ts";
+export * from "./independence.ts";
 export * from "./ledger-read.ts";
 export * from "./lineage-round.ts";
 export * from "./moved.ts";

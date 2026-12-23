@@ -5,16 +5,16 @@
 // a TypeScript round uses (`afterPython`): a clean round certifies, and a closing row closes the PR
 // for a redesign. It reads the ledger under the reviews lock Python shares and writes only the
 // state store, after the lock is released. Its notes go to stderr, so stdout and rc stay Python's.
-// It fails closed (l2-r1): an author's run never certifies, nor does a round that records an
-// identity until A1 ports `disqualified_runs` (so the blob carry of identity rounds waits for A1,
-// while their closes still record the PR's lineage for P1-2), nor a ref another repository records.
+// It fails closed (l2-r1): an author's run never certifies, nor does a round whose identity the
+// independence port judges disqualified or, without the port, any round that records an identity
+// (A1b), nor a ref another repository records.
 // A torn or malformed ledger line stops it, as it stops Python's validated reader (l2-r2 F7).
 // The review options are read only when a round could certify (L3): without them, that round says
 // so once and certifies nothing, and Python's closing rows still close the PR.
 import { realpathSync } from "node:fs";
 
 import { ledgerEntries, MalformedRowError } from "./ledger-read.ts";
-import { certifyRound, uncertified } from "./lineage-round.ts";
+import { authorKeys, certifyRound, uncertified } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
@@ -74,18 +74,6 @@ export function beforePython(ledger: string): number | undefined {
   }
 }
 
-/**
- * The run keys `_review_author_runs` could name, as a superset: the `run_id` and `worker_run` of
- * every self-review and of every complete or select row whose `_entry_role` is implementer or
- * orchestrator (a role other than reviewer or unknown), whatever repository or ref it names.
- */
-function authorKeys(raw: { get: (key: string) => unknown }): string[] {
-  const role = raw.get("role");
-  const reviewer = typeof role === "string" && (role === "reviewer" || role === "unknown");
-  if (raw.get("event") !== "self-review" && reviewer) return [];
-  return ["run_id", "worker_run"].flatMap((field) => runKey(raw.get(field)) ?? []);
-}
-
 /** The invocation's rows in ledger order, each marked when appended past `mark`, and its authors. */
 function bridgeRows(
   ledger: string,
@@ -118,14 +106,17 @@ function bridgeRows(
   });
 }
 
-/** Certifies a review round, unless an author ran it or it records an identity (l2-r1 F1). */
+/** Certifies a review round, unless an author ran it or no port judges its identity (l2-r1 F1). */
 function certify(row: Row, earlier: readonly Row[], lineage: RoundLineage, judged: Judged) {
   const { repo, ref } = row;
-  // l2-r1 F1: Python's `_implementer_run` never counts as a review, and an identity's independence
-  // needs the model catalog (A1). F2: rows of another repository may be this ref's under an alias.
+  // l2-r1 F1: Python's `_implementer_run` never counts as a review; `uncertified` judges an
+  // identity's independence (A1b), and without the independence port an identity round never
+  // certifies, so it reads no options (L3). F2: rows of another repository may be this ref's under
+  // an alias.
   const author = judged.authors.has(runKey(row.run_id) ?? "");
   const identity = typeof row.implementer === "string" && typeof row.model === "string";
-  const options = author || identity ? undefined : judged.options();
+  const unported = identity && lineage.certify.independence === undefined;
+  const options = author || unported ? undefined : judged.options();
   if (typeof repo !== "string" || typeof ref !== "string" || options === undefined) return;
   // Python's amend of a recorded run appends a row too; it never certifies again (r1 F1).
   const replayed = earlier.some((review) => sameRun(review.run_id, row.run_id));
