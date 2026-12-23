@@ -193,7 +193,7 @@ function report(ctx: Ctx, all: readonly Plan[], views: readonly Status[]): Selec
     .filter((view) => ctx.full || view.stale)
     .map(
       (view) =>
-        `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${Number(view.age.toPrecision(6))}h ago` +
+        `${view.stale ? "stale" : "plan"}: ${cell(view.plan.slug)} | updated ${view.age < 1e4 ? view.age : deferNow("age form needs Python")}h ago` +
         ` | 0 lagging | owner: ${cell(view.plan.owner)}`,
     );
   return handled(0, [

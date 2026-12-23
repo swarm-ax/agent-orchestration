@@ -72,6 +72,7 @@ type Spec = {
   args: string[];
   files?: Record<string, string>;
   defers?: boolean;
+  mtime?: Date;
 };
 
 const snapshot = (dir: string): string[] =>
@@ -95,7 +96,8 @@ function check(spec: Spec): void {
     writeFileSync(join(work, "file"), "x");
     for (const [name, text] of Object.entries(spec.files ?? mixed)) {
       writeFileSync(join(home, "plans", name), text);
-      utimesSync(join(home, "plans", name), MTIME, MTIME);
+      const mtime = spec.mtime ?? MTIME;
+      utimesSync(join(home, "plans", name), mtime, mtime);
     }
     const env = { PATH: process.env.PATH, HOME: home, LANG: "C.UTF-8" };
     const assetsPath = join(home, "assets.yaml");
@@ -205,6 +207,18 @@ const cases: Spec[] = [
       "\uFF21-plan.md": plan("", [row("b1", "pending")]),
     },
   },
+  // Python's `:g` keeps six digits, ties to even, and turns exponential from 1e6.
+  ...[
+    { mtime: "2025-01-11T20:00:36Z", defers: false }, // 9999.99 h
+    { mtime: "2025-01-11T19:45:00Z", defers: true }, // 10000.25 h
+    { mtime: "1900-01-01T00:00:00Z", defers: true },
+  ].map(({ mtime, defers }) => ({
+    name: `the age of a plan last written ${mtime}`,
+    args: ["--now", "2026-03-04T12:00:00Z"],
+    files: { "x.md": plan("", [row("a1", "pending")]) },
+    mtime: new Date(mtime),
+    defers,
+  })),
   {
     name: "legacy table",
     args: SOON,
