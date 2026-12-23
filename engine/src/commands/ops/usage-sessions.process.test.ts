@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { comparable } from "../shared/lock-files.process.test.ts";
+import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
+
+// `usage --from claude` in bulk. Handled scenarios run the real `orch.py` and the port in two
+// identical sandboxes and compare the exit code, both streams and every byte of the tree but the
+// random `idempotency_key`. Deferred ones must leave the sandbox exactly as it was.
+const root = new URL("../../../../", import.meta.url).pathname;
+const ORCH = join(root, "skills/agent-orchestration/scripts/orch.py");
+const KEY = pythonRegex(String.raw`"idempotency_key":"[0-9a-f]{32}"`);
+const CFG = "home/.config/agent-orchestration/";
+const LEDGER = `${CFG}ledger.jsonl`;
+const PROJECTS = "home/.claude/projects/";
+const ENABLED = "preferences:\n  ledger:\n    usage_enabled: true\n";
+const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
+const BASE = ["--from", "claude", ...NOW];
+
+type Files = Record<string, string>;
+type Scenario = {
+  name: string;
+  files?: Files;
+  links?: Files;
+  args?: string[];
+  env?: Files;
+  runs?: number;
+};
+
+const usage = (more: object = {}): object => ({
+  input_tokens: 10,
+  cache_read_input_tokens: 20,
+  cache_creation_input_tokens: 5,
+  output_tokens: 7,
+  ...more,
+});
+type Line = Record<string, unknown> & { message?: object };
+const request = (id: string, line: Line = {}, message: object = {}): string =>
+  JSON.stringify({
+    type: "assistant",
+    sessionId: "sess-1",
+    cwd: "/x",
+    requestId: id,
+    timestamp: "2026-12-20T09:00:00.123Z",
+    ...line,
+    message: { id: `msg_${id}`, model: "claude-opus-5-5", usage: usage(), ...message },
+  }) + "\n";
+const session = (...lines: string[]): Files => ({ [`${PROJECTS}p/s.jsonl`]: lines.join("") });
+const withUsage = (id: string, value: object): string => request(id, {}, { usage: value });
+const recorded = (keys: number): string =>
+  Array.from({ length: keys }, (_, at) =>
+    JSON.stringify({ event: "usage", run_key: `k${at}` }),
+  ).join("\n") + "\n";
+
+const handled: Scenario[] = [
+  { name: "one request", files: session(request("a")) },
+  { name: "captured twice", files: session(request("a"), request("b")), runs: 2 },
+  { name: "no sessions", files: { [`${PROJECTS}p/notes.txt`]: "x" } },
+  {
+    name: "duplicates in one file and across files",
+    files: {
+      ...session(request("a"), request("a"), request("b")),
+      [`${PROJECTS}q/agent.jsonl`]: request("b"),
+      [`${PROJECTS}top.jsonl`]: request("c"),
+    },
+  },
+  {
+    name: "tiers, sidechains, offsets and microseconds",
+    files: session(
+      request(
+        "a",
+        { timestamp: "2026-12-20T09:00:00.000001-05:30" },
+        {
+          usage: usage({ speed: "standard" }),
+        },
+      ),
+      request(
+        "b",
+        { isSidechain: true, agentId: "agent-1", timestamp: "2026-12-20T09:00:00Z" },
+        {
+          usage: usage({ speed: " fast " }),
+        },
+      ),
+      request("c", { timestamp: undefined }, { usage: usage({ speed: "" }) }),
+    ),
+  },
+  {
+    name: "rows that carry no usage",
+    files: session(
+      "\n",
+      "[1]\n",
+      JSON.stringify({ type: "user", message: "héllo ✓" }) + "\n",
+      request("s", {}, { model: "<synthetic>" }),
+      withUsage("n", {}),
+      withUsage("f", { input_tokens: 1.5, output_tokens: -1 }),
+      request("k", { note: "non-ASCII é text" }),
+    ),
+  },
+  {
+    name: "partial counters, clamps and unknown models",
+    files: session(
+      withUsage("a", { output_tokens: 3 }),
+      withUsage("b", usage({ cache_creation_input_tokens: null })),
+      request("c", {}, { model: "vendor/model" }),
+      request("d", {}, { model: "not-in-the-catalog" }),
+      request("e", {}, { model: 3 }),
+    ),
+  },
+  {
+    name: "message ids and requests without a usable id",
+    files: session(
+      request("a", { requestId: undefined }),
+      request("b", { requestId: null }),
+      request("has space"),
+      request("x", { requestId: undefined }, { id: undefined }),
+    ),
+  },
+  {
+    name: "an existing ledger",
+    files: { ...session(request("a")), [LEDGER]: recorded(3) },
+  },
+  {
+    name: "linked folders are not entered and linked files are read",
+    files: { ...session(request("a")), "elsewhere/s.jsonl": request("b") },
+    links: { [`${PROJECTS}folder`]: "../../../elsewhere", [`${PROJECTS}z.jsonl`]: "p/s.jsonl" },
+  },
+  {
+    name: "an explicit sessions folder and ledger",
+    files: { "work/in/s.jsonl": request("a") },
+    args: ["--sessions", "in", "--ledger", "l.jsonl"],
+  },
+  {
+    name: "the Claude config folder",
+    files: { "work/c/projects/p/s.jsonl": request("a") },
+    env: { CLAUDE_CONFIG_DIR: "c" },
+  },
+  {
+    name: "raised limits",
+    files: {
+      ...session(request("a")),
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 7\n    usage_source_bytes: 5000\n",
+    },
+  },
+];
+
+const deferred: Scenario[] = [
+  { name: "a codex capture", args: ["--from", "codex", "--sessions", "in", ...NOW] },
+  ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
+    (args) => ({ name: args.join(" "), files: session(request("a")), args: [...BASE, ...args] }),
+  ),
+  ...["~/x", "in/", "in/../in", "missing"].map((path) => ({
+    name: `sessions ${path}`,
+    files: { "work/in/s.jsonl": request("a") },
+    args: [...BASE, "--sessions", path],
+  })),
+  ...[
+    ["a torn line", request("a") + '{"type":'],
+    ["a carriage return", request("a").replace("\n", "\r\n")],
+    ["a byte order mark", "\ufeff" + request("a")],
+    ["a naive timestamp", request("a", { timestamp: "2026-12-20T09:00:00" })],
+    ["an impossible date", request("a", { timestamp: "2026-02-30T09:00:00Z" })],
+    [
+      "a huge counter",
+      request("a").replace('"output_tokens":7', '"output_tokens":9007199254740993'),
+    ],
+    ["a non-ASCII tier", withUsage("a", usage({ speed: "rápido" }))],
+  ].map(([name = "", text = ""]) => ({ name, files: session(text) })),
+  {
+    name: "a session file over the limit",
+    files: {
+      ...session(request("a")),
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_source_bytes: 10\n",
+    },
+  },
+  {
+    name: "the row limit",
+    files: {
+      ...session(request("a"), request("b")),
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 1\n",
+    },
+  },
+  {
+    name: "a rotation preference",
+    files: {
+      ...session(request("a")),
+      [`${CFG}assets.yaml`]: ENABLED + "    rotate_bytes: 100\n",
+    },
+  },
+  {
+    name: "a ledger about to rotate",
+    files: { ...session(request("a")), [LEDGER]: `{"pad":"${"x".repeat(2 * 1024 * 1024)}"}\n` },
+  },
+  { name: "a bad ledger row", files: { ...session(request("a")), [LEDGER]: "{bad\n" } },
+  { name: "a partial ledger row", files: { ...session(request("a")), [LEDGER]: "{" } },
+  { name: "a split ledger", files: { ...session(request("a")), [`${LEDGER}.order`]: "S" } },
+  { name: "plan files", files: { ...session(request("a")), [`${CFG}plans/a.md`]: "# A\n" } },
+];
+
+function sandbox(spec: Scenario): string {
+  const dir = mkdtempSync(join(tmpdir(), "usage-sessions-"));
+  const files = {
+    [`${CFG}assets.yaml`]: ENABLED,
+    "home/.local/state/agent-orchestration/host-id": "abc123\n",
+    ...spec.files,
+  };
+  mkdirSync(join(dir, "work"), { recursive: true });
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), body);
+  }
+  for (const [path, to] of Object.entries(spec.links ?? {})) symlinkSync(to, join(dir, path));
+  return dir;
+}
+
+function snapshot(dir: string, prefix = ""): string[] {
+  return readdirSync(dir)
+    .toSorted()
+    .flatMap((name) => {
+      const path = join(dir, name);
+      const info = lstatSync(path);
+      if (info.isSymbolicLink()) return [`${prefix}${name} ->`];
+      if (info.isDirectory()) return snapshot(path, `${prefix}${name}/`);
+      const text = comparable(path, readFileSync(path).toString("latin1"))
+        .split(KEY)
+        .join('"idempotency_key"');
+      return [`${prefix}${name} ${(info.mode & 0o777).toString(8)} ${text}`];
+    });
+}
+
+const envFor = (dir: string, spec: Scenario): Files => ({
+  HOME: join(dir, "home"),
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+  ...spec.env,
+});
+const python = (dir: string, spec: Scenario, args: string[]): OpsCommandResult => {
+  const out = spawnSync("python3", ["-I", ORCH, "usage", ...args], {
+    cwd: join(dir, "work"),
+    env: envFor(dir, spec),
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  return { status: "handled", exitCode: out.status ?? -1, stdout: out.stdout, stderr: out.stderr };
+};
+const port = (dir: string, spec: Scenario, args: string[]): OpsCommandResult =>
+  runOpsCommand("usage", args, { cwd: join(dir, "work"), env: envFor(dir, spec) });
+
+for (const spec of handled)
+  await test(spec.name, () => {
+    const [py, ts] = [sandbox(spec), sandbox(spec)];
+    const args = [...BASE, ...(spec.args ?? [])];
+    try {
+      for (let run = 0; run < (spec.runs ?? 1); run++) {
+        const expected = python(py, spec, args);
+        assert.equal(expected.status === "handled" && expected.exitCode, 0);
+        assert.deepEqual(port(ts, spec, args), expected);
+        assert.deepEqual(snapshot(ts), snapshot(py));
+      }
+    } finally {
+      rmSync(py, { recursive: true, force: true });
+      rmSync(ts, { recursive: true, force: true });
+    }
+  });
+
+for (const spec of deferred)
+  await test(`defers ${spec.name}`, () => {
+    const dir = sandbox(spec);
+    try {
+      const before = snapshot(dir);
+      assert.equal(port(dir, spec, spec.args ?? BASE).status, "defer");
+      assert.deepEqual(snapshot(dir), before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
