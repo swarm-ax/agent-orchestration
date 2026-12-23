@@ -73,11 +73,13 @@ const ERRORS: Readonly<Record<string, (message: unknown) => Error>> = {
 
 /** The defers of the ports the call runs that can only come after its reads: git output Python's
  * text pipe cannot decode (local-git.ts). The call's own defers all come before its first call. */
-const RESIDUAL = new Set(["Python's text pipe raises UnicodeDecodeError on this git output"]);
+const RESIDUAL = new Set([
+  "Python's text pipe raises UnicodeDecodeError on this git output",
+  "Python's Unicode tables decide whether this text is printable",
+  "Python's casefold decides this check status",
+]);
 const EFFECTS = new Set(["write", "unlink", "advice"]);
-const effect = (call: readonly unknown[]): boolean =>
-  EFFECTS.has(String(call[0])) ||
-  (call[0] === "forge" && (call[1] === "queue" || call[1] === "merge"));
+const effect = (call: readonly unknown[]): boolean => EFFECTS.has(String(call[0]));
 
 /** Python's class name for an error that leaves `_execute_one_call`; the world's hang is Python's
  * `RuntimeError`. */
@@ -111,6 +113,8 @@ type Row =
   | {
       readonly deferred: string;
       readonly fakes: unknown[][];
+      /** Whether a queue or merge got past its base check and before-mutate hook. */
+      readonly mutated: boolean;
       readonly lines: string[];
       readonly calls: Call[];
       readonly a: Record<string, unknown>;
@@ -122,6 +126,7 @@ type Row =
 function fakes(op: OnceOp, model: ReturnType<typeof world>) {
   const calls: unknown[][] = [];
   const lines: string[] = [];
+  const forged = { mutated: false };
   const now = model.clock;
   const script = new Map(Object.entries(op.script).map(([name, steps]) => [name, [...steps]]));
   const next = (name: string): Step => {
@@ -190,6 +195,7 @@ function fakes(op: OnceOp, model: ReturnType<typeof world>) {
           options.verifyBase(py(entry.verify[0]), py(entry.verify[1]));
         options.beforeMutate?.();
       }
+      if (operation === "queue" || operation === "merge") forged.mutated = true;
       return answer(entry);
     },
     repoDir: (directory) => (directory === "." ? "repo" : directory),
@@ -239,13 +245,13 @@ function fakes(op: OnceOp, model: ReturnType<typeof world>) {
       return `; advice for ${head}`;
     },
   };
-  return { ports, calls, lines };
+  return { ports, calls, lines, forged };
 }
 
 /** The port on the namespace Python's call started from: its row, or what a defer left. */
 function typescript(op: OnceOp, entry: Record<string, unknown>): Row {
   const model = world(op.world);
-  const { ports, calls, lines } = fakes(op, model);
+  const { ports, calls, lines, forged } = fakes(op, model);
   const a: Record<string, unknown> = { ...entry };
   const start = { ...a };
   const input = {
@@ -268,7 +274,15 @@ function typescript(op: OnceOp, entry: Record<string, unknown>): Row {
       );
   } catch (error) {
     if (error instanceof Defer)
-      return { deferred: error.message, fakes: calls, lines, calls: model.calls, a, start };
+      return {
+        deferred: error.message,
+        fakes: calls,
+        mutated: forged.mutated,
+        lines,
+        calls: model.calls,
+        a,
+        start,
+      };
     const text = error instanceof Error ? error.message : String(error);
     const outcome =
       error instanceof LandingSettled ? ["settled", text] : ["raise", kind(error), text];
@@ -367,7 +381,7 @@ void test("4,000 seeded one-call executions match Python's _execute_one_call (F1
   const expected = python(ops, ONCE_CALLS);
   const seen = new Map<string, number>();
   const why = new Map<string, number>();
-  let [cached, deferred, residual] = [0, 0, 0];
+  let [cached, deferred, residual, kept] = [0, 0, 0, 0];
   for (const [index, op] of ops.entries()) {
     const [result, calls, local] = expected[index] ?? [[], [], []];
     const where = `op ${index}: ${JSON.stringify(op)}`;
@@ -380,11 +394,16 @@ void test("4,000 seeded one-call executions match Python's _execute_one_call (F1
       if (got.fakes.length > 0 || got.calls.length > 0) {
         // Only a port's own defer may come after the reads, and never after an effect.
         assert.ok(RESIDUAL.has(got.deferred), `${reason}: ${JSON.stringify(got.fakes)}`);
-        assert.ok(!got.fakes.some(effect), `${reason}: ${JSON.stringify(got.fakes)}`);
+        assert.ok(
+          !got.mutated && !got.fakes.some(effect),
+          `${reason}: ${JSON.stringify(got.fakes)}`,
+        );
         assert.deepEqual(got.fakes, theirs.slice(0, got.fakes.length), reason);
         const git = json(got.calls) as Call[];
         if (!op.cache) assert.deepEqual(git, calls.slice(0, git.length), reason);
         residual += 1;
+        // Python went on to remove the marker this defer keeps.
+        if (theirs.some((call) => call[0] === "unlink")) kept += 1;
       }
       deferred += 1;
       why.set(got.deferred, (why.get(got.deferred) ?? 0) + 1);
@@ -408,9 +427,10 @@ void test("4,000 seeded one-call executions match Python's _execute_one_call (F1
     [],
     stats,
   );
+  assert.ok(kept >= 10, `marker kept ${kept}`);
   assert.ok(ops.length - deferred >= 3800, `compared ${ops.length - deferred}`);
   assert.ok(deferred < ops.length * 0.05, `deferred ${deferred}: ${JSON.stringify([...why])}`);
   t.diagnostic(
-    `deferred ${deferred} (after reads ${residual}) ${JSON.stringify([...why])}; cached ${cached}; ${stats}`,
+    `deferred ${deferred} (after reads ${residual}, marker kept ${kept}) ${JSON.stringify([...why])}; cached ${cached}; ${stats}`,
   );
 });

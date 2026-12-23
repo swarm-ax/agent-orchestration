@@ -37,6 +37,7 @@ import {
   setup,
 } from "./once-fakes.test.ts";
 import type { Run } from "./once-fakes.test.ts";
+import type { PyObject } from "./py-json.ts";
 
 const files = setup().ports.files;
 const LOCK = targetLockPath(files, LEDGER, REF);
@@ -355,4 +356,46 @@ void test("O22: the worktree advice prints only when it says something; a late D
   assert.ok(late.got instanceof Defer);
   assert.ok(late.events.some((event) => event[0] === "write" && event[1] === SAVED[1]));
   assert.deepEqual([late.lines, late.a], [[], A]);
+});
+
+void test("O24: a fresh retry's queue decides its required checks before the marker clears", () => {
+  const retried = { ...A, retry_removed: "ev-1" };
+  const attempt = (saved: PyObject, check: Record<string, PyJson>, useQueue = true) =>
+    execute(
+      retried,
+      { useQueue },
+      {
+        marker: () => saved,
+        forge: (operation: string) =>
+          operation === "status"
+            ? dict({ status: "removed", reason: "flaky", removal_id: "ev-1" })
+            : dict({ ...RANGE, checks: [dict({ required: true, ...check })] }),
+      },
+    );
+  const fresh = dict({ state: "pending", retry_removed: "ev-0" });
+  // Python's Unicode tables decide the name, its casefold the status: the marker stays.
+  for (const check of [
+    { name: "Compilación", status: "pending" },
+    { name: "ci", status: "PÉNDING" },
+  ]) {
+    const run = attempt(fresh, check);
+    assert.ok(run.got instanceof Defer, check.name);
+    assert.ok(!run.events.some((event) => event[0] === "unlink"), check.name);
+    assert.deepEqual([run.lines, run.a], [[], retried]);
+  }
+  // Python clears the marker before the pending checks hold.
+  const holding = attempt(fresh, { name: "ci", status: "pending" });
+  assert.equal((holding.got as LandingStop).recorded, "checks-pending");
+  assert.ok(holding.events.some((event) => event[0] === "unlink"));
+  // A merge reads no required check, so the same name lets it clear the marker and merge.
+  const merged = attempt(fresh, { name: "Compilación", status: "pending" }, false);
+  assert.deepEqual(merged.got, PASSED);
+  assert.ok(merged.events.some((event) => event[0] === "unlink"));
+  // A marker of this retry settles before any check is read.
+  const admitted = attempt(dict({ state: "admitted", retry_removed: "ev-1" }), {
+    name: "Compilación",
+    status: "pending",
+  });
+  assert.ok(admitted.got instanceof LandingSettled);
+  assert.equal(admitted.got.status, "queued");
 });

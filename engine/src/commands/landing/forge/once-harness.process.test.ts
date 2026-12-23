@@ -75,6 +75,12 @@ const CHECKS: readonly unknown[] = [
   ],
   "nope",
 ];
+// Text Python's Unicode tables or casefold decide, and a skipped check that needs neither.
+const UNICODE_CHECKS: readonly unknown[] = [
+  [{ name: "Compilación", status: "pending", required: true }],
+  [{ name: "ci", status: "PÉNDING", required: true }],
+  [{ name: "Compilación", status: "pending", required: false }],
+];
 const sha = (value: unknown, fallback: string): string =>
   typeof value === "string" && value.length === 40 && isCommitSha(value) ? value : fallback;
 const step = (gen: Gen, odds: number, errors: readonly Step[], usual: Step = {}): Step =>
@@ -112,7 +118,7 @@ function live(gen: Gen, current: Record<string, unknown>, moved: string, blob: u
   const roll = gen.next();
   if (roll < 0.05) read[gen.pick(["head", "draft", "base_ref"])] = gen.pick([SHA.X, true, "dev"]);
   else if (roll < 0.1) read["linked_issues"] = gen.pick(ISSUES);
-  const checks = gen.pick(CHECKS);
+  const checks = gen.pick(gen.next() < 0.04 ? UNICODE_CHECKS : CHECKS);
   if (checks !== undefined) read["checks"] = checks;
   return { return: read };
 }
@@ -147,7 +153,9 @@ function adapterStatus(gen: Gen, head: string): Step {
       },
     };
   if (roll < 0.2)
-    return { return: { status: "removed", reason: "flaky", removal_id: gen.pick(["r-1", ""]) } };
+    return {
+      return: { status: "removed", reason: "flaky", removal_id: gen.pick(["r-1", "", "ev-1"]) },
+    };
   return { return: { status: "not admitted" } };
 }
 
@@ -242,7 +250,7 @@ function onceOp(gen: Gen): OnceOp {
     _wait_checks_deadline: rare<unknown>(gen, 0.005, [given], ["soon"]),
   };
   if (gen.next() < 0.8) set["_landing_retry_command"] = "orch.py land-check --retry";
-  if (gen.next() < 0.15) set["_landing_recovery"] = gen.pick(["orch.py land-check --recover", ""]);
+  if (gen.next() < 0.2) set["_landing_recovery"] = gen.pick(["orch.py land-check --recover", ""]);
   if (gen.next() < 0.06) set["repo"] = "/src/repo";
   if (github && gen.next() < 0.005) delete set["_linked_issues"];
   if (gen.next() < 0.003) current["head"] = null;
@@ -331,10 +339,37 @@ function onceOp(gen: Gen): OnceOp {
   };
 }
 
+/** A confirmed retry that clears an older attempt's marker just before the queue's required
+ * checks, which Python's Unicode tables or casefold decide. */
+function freshRetry(gen: Gen, op: OnceOp): OnceOp {
+  const read = (op.script.read ?? []).map((entry): Step => {
+    const value = entry.return;
+    if (typeof value !== "object" || value === null) return entry;
+    return { return: { ...value, checks: gen.pick(UNICODE_CHECKS) } };
+  });
+  const state = [op.current["head"], "main", "open", op.set["_linked_issues"]];
+  return {
+    ...op,
+    useQueue: true,
+    inputs: { ...op.inputs, enqueue: true },
+    set: { ...op.set, retry_removed: "ev-1" },
+    script: {
+      ...op.script,
+      read,
+      marker: [{ return: { state: "pending", retry_removed: "ev-0" } }],
+      state: [{ return: state, confirm: ["ev-1"] }],
+      status: [{ return: { status: "removed", reason: "flaky", removal_id: "ev-1" } }],
+    },
+  };
+}
+
 /** `count` operations from `seed`. */
 export function onceOperations(seed: number, count: number): OnceOp[] {
   const gen = generator(seed);
-  return Array.from({ length: count }, () => onceOp(gen));
+  return Array.from({ length: count }, () => {
+    const op = onceOp(gen);
+    return gen.next() < 0.03 ? freshRetry(gen, op) : op;
+  });
 }
 
 /** The Python call for base-world-harness's oracle: the real `_execute_one_call` with its real live
