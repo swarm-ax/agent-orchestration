@@ -193,3 +193,20 @@ void test("a close Python records under another spelling of the ref is left alon
   assert.equal(await followRound(["--ref", "v1"], f.ctx(), f.python(ledger, rows)), 0);
   assert.deepEqual([f.log.stderr, f.closed("r")], ["", []]);
 });
+
+void test("a stderr that throws after Python ran still returns Python's rc", async () => {
+  const f = fixture("l3-stderr");
+  const ledger = join(f.home, "ledger.jsonl");
+  const rows = [round("r", f.base, f.head), close("r")];
+  const ctx = {
+    ...f.ctx(),
+    stderr: () => {
+      throw new Error("EPIPE");
+    },
+  };
+  assert.equal(
+    await followRound(["--ref", "v1", "--run-id", "r1"], ctx, f.python(ledger, rows, 4)),
+    4,
+  );
+  assert.deepEqual(f.closed("r"), [["v1", f.head]]);
+});
