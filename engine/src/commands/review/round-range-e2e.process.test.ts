@@ -227,6 +227,21 @@ void test("replace refs defer before the reviews lock: Python's plain git status
   const stateDb = v4("e2e-replace.sqlite");
   assert.throws(() => run(ns, state, range, { AO_DAEMON_STATE_STORE: stateDb }), Defer);
   untouched(ledger, stateDb);
+  // Python asks for the evidence before it reads the status, and reads the status only at the
+  // reviewed head: neither round defers.
+  const [unproven] = namespaces(range.cwd, [clean("12", "--base", base, "--head", head)]) as [Row];
+  const asked = pythonRange(range.cwd, unproven, {}).answer;
+  assert.deepEqual(asked, [
+    "raises",
+    "pass --evidence with a result label or URL, or link the review report",
+    "",
+  ]);
+  assert.deepEqual(tsRange(rangeEnv(), range.cwd, unproven), asked);
+  gitIn(range.cwd, "checkout", "-q", "--detach", base);
+  const [elsewhere] = namespaces(range.cwd, [clean("12", ...ranged(base, head))]) as [Row];
+  const read = pythonRange(range.cwd, elsewhere, {}).answer;
+  assert.deepEqual(read, ["ok", { ...fields, dirty: false }, ""]);
+  assert.deepEqual(tsRange(rangeEnv(), range.cwd, elsewhere), read);
 });
 
 void test("a configured fsmonitor defers before the status: Python's status asks it, the checkout's git never runs it", () => {
@@ -235,6 +250,13 @@ void test("a configured fsmonitor defers before the status: Python's status asks
     gitIn(range.cwd, "config", "core.fsmonitor", monitor);
     assert.throws(() => run(ns, state, range), Defer, monitor);
     untouched(ledger);
+  }
+  // git's false spellings, in any case, leave no monitor for Python's status to ask.
+  for (const off of ["FALSE", "Off"]) {
+    const { ns, state, range } = round(`e2e-fsmonitor-${off}`);
+    gitIn(range.cwd, "config", "core.fsmonitor", off);
+    const got = run(ns, state, range);
+    assert.deepEqual([got.rc, got.ledger.map((row) => row.dirty)], [0, [false]], off);
   }
 });
 
@@ -265,10 +287,15 @@ void test("a commit only the promisor remote holds defers: Python's git fetches 
   const side = source.commit("side");
   gitIn(source.cwd, "checkout", "-q", branch);
   const clone = promisorClone(source);
-  const [byHead, byDelta] = namespaces(clone, [
+  const [byHead, byDelta, misspelled] = namespaces(clone, [
     clean("12", ...ranged(source.base, side)),
     clean("12", ...ranged(source.base, source.head), "--delta-from", side),
-  ]) as [Row, Row];
+    clean("12", ...ranged(source.base, source.head), "--delta-from", "abc"),
+  ]) as [Row, Row, Row];
+  // A --delta-from that is no full SHA names no commit to fetch: both refuse it alike.
+  const refused = pythonRange(clone, misspelled, {}).answer;
+  assert.deepEqual(tsRange(rangeEnv(), clone, misspelled), refused);
+  assert.equal((refused as unknown[])[0], "raises");
   // The checkout's git first: it never fetches. Python's then fetches the side commit.
   assert.deepEqual(
     [tsRange(rangeEnv(), clone, byHead), tsRange(rangeEnv(), clone, byDelta)],
