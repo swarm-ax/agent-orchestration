@@ -4,6 +4,8 @@ import { ASSETS_ENV, assetsPath } from "../../core/entry.ts";
 import { deferNow } from "../selection/types.ts";
 import type { OpsContext } from "./result.ts";
 
+export { skillFile } from "../../skill-dir.ts";
+
 export type Read = Buffer | "directory" | "special" | "error";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

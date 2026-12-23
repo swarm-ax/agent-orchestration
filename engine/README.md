@@ -371,3 +371,5 @@ Set `AO_PYTHON_CLI` to the absolute path of the installed skill's
 run that script with the original arguments in Python isolated mode.
 Relative or empty values retain the checkout bridge. RPC still requires
 the checkout bridge.
+The engine also reads the skill's `SKILL.md`, `catalog.yaml` and
+`assets/assets.example.yaml` from that folder.

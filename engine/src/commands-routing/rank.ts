@@ -1,17 +1,16 @@
 // `select` over `assets-shape.ts` state: the offers that meet a tier, and the implementer or
 // reviewer dispatch (reviewer: another family). `ladder.ts` answers the orchestrator.
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { strip, type YamlMap } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
+import { skillFile } from "../skill-dir.ts";
 import { rankingAssets } from "./assets-shape.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 type Model = models.CatalogModel;
 
-export const CATALOG = new URL("../../../skills/agent-orchestration/catalog.yaml", import.meta.url);
 const ROUTED = pythonRegex(String.raw`[^ -~]|[:/@+,;&|]|\s(?:and|with)\s`, "i");
 const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const COSTS = ["cheap", "normal", "expensive", "emergency"];
@@ -260,7 +259,7 @@ export function ranking(env: RoutingEnv, run: (state: Ranking) => RoutingResult)
   try {
     const assets = rankingAssets(env);
     models.checkView(assets);
-    const catalog = models.loadCatalog(fileURLToPath(CATALOG), resolve(env.cwd, env.assetsPath));
+    const catalog = models.loadCatalog(skillFile("catalog.yaml"), resolve(env.cwd, env.assetsPath));
     const match = models.resolver(catalog);
     const floors = models.tierFloors(assets);
     const context: Ranking["context"] = (floor, extra) => ({

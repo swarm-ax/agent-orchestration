@@ -25,6 +25,7 @@ import {
 } from "../commands/plans/entry.ts";
 import { runRetroUpstream } from "../commands/retro/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { skillFile } from "../skill-dir.ts";
 import {
   defer,
   dispatchWith,
@@ -65,13 +66,12 @@ export function isSliceC(command: string): boolean {
 }
 
 export type { SliceCContext, SliceCResult } from "./slice-c-base.ts";
-const SKILL = new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url);
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter, if it can be read. */
 function installedVersion(): string | undefined {
   try {
-    const [first, ...lines] = readFileSync(SKILL, "utf8").split("\n");
+    const [first, ...lines] = readFileSync(skillFile("SKILL.md"), "utf8").split("\n");
     if (first?.trim() !== "---") return undefined;
     for (const line of lines) {
       if (line.trim() === "---") break;

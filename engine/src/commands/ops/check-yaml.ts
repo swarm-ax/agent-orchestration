@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { parseYaml, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../selection/types.ts";
 import { readIfPresent } from "./files.ts";
 
@@ -120,8 +120,7 @@ export function mapping(path: string, absent: string, max: number): YamlMap {
 }
 
 export function pinned(name: string, sha256: string, max: number): YamlMap {
-  const url = new URL(`../../../../skills/agent-orchestration/${name}`, import.meta.url);
-  const text = readIfPresent(fileURLToPath(url), max) ?? "";
+  const text = readIfPresent(skillFile(name), max) ?? "";
   if (createHash("sha256").update(text).digest("hex") !== sha256) deferNow(`${name} is not pinned`);
   return parseYaml(text) as YamlMap;
 }
