@@ -677,6 +677,11 @@ class TestMarkdownRules(unittest.TestCase):
 
 
 class TestCliRule(unittest.TestCase):
+    def test_skill_launcher_examples_keep_command_and_flag_checks(self):
+        text = "`scripts/orch check --full` and `sh skills/agent-orchestration/scripts/orch select --role reviewer`"
+        self.assertEqual(repo.cli_mentions(text), [(1, "orch", "check", ["--full"]), (1, "orch", "select", ["--role"])])
+
+
     def test_mentions_come_from_code_only_with_flags_per_mention(self):
         text = (
             "Prose orch.py nope is ignored. Run `orch.py check --full` then `repo.py release --root X`.\n"
