@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from tests._isolation import isolate_module, run_cli
 from tests._orch_test_support import run_orch_in_process
-from tests.test_identity_shadow_routing import _init_repo
+from tests._git_repo_fixture import _init_repo
 
 setUpModule = isolate_module
 

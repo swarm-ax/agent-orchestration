@@ -12,7 +12,8 @@ import unittest
 from unittest.mock import patch
 
 from tests._isolation import isolate_module
-from tests.test_identity_shadow_routing import CATALOG, _git, _init_repo, _write_jsonl, orch, scope_io
+from tests._git_repo_fixture import CATALOG, _git, _init_repo, _write_jsonl
+from tests.test_identity_shadow_routing import orch, scope_io
 from tools import behaviour
 
 setUpModule = isolate_module

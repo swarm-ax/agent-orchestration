@@ -17,7 +17,7 @@ from unittest.mock import patch
 from tests._isolation import isolate_module, run_orch
 from tests._orch_test_support import ORCH, orch
 from tests.test_land_receipts import ReceiptFixture
-from tests import test_merge_update_226
+from tests._merge_fixture import MergeFixture
 from tools import performance
 
 setUpModule = isolate_module
@@ -201,7 +201,7 @@ class ShadowIsolation(ReceiptFixture, TestCase):
     def test_poison_cannot_change_review_or_merge_decisions(self):
         self.scope()
         self.review("first", "pool-b", "engine-b")
-        test_merge_update_226.MergeUpdate.merge_update(self, False, evil=True, scope=False)
+        MergeFixture.merge_update(self, False, evil=True, scope=False)
         before = self.ledger.read_bytes()
         results = []
         with patch.object(orch, "command_dispatcher", return_value=orch.command_dispatcher()) as factory:

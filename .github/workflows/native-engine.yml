@@ -264,6 +264,7 @@ jobs:
             'tests/__init__.py' \
             'tests/_engine_sandbox.py' \
             'tests/_isolation.py' \
+            'tests/_merge_fixture.py' \
             'tests/_orch_test_support.py' \
             'tests/_output_contract.py' \
             'tests/_projection_process.py' \

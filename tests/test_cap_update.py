@@ -10,7 +10,7 @@ from tests._isolation import isolate_module
 from tests._orch_test_support import orch, run_orch_in_process
 from tools import behaviour
 from tests.test_land_receipts import INPUTS, ReceiptFixture
-from tests import test_merge_update_226
+from tests import _merge_fixture
 
 setUpModule = isolate_module
 
@@ -93,10 +93,10 @@ class ReviewSelection(ReceiptFixture, unittest.TestCase):
 
 
 class CapUpdate(ReceiptFixture, unittest.TestCase):
-    merge_update = test_merge_update_226.MergeUpdate.merge_update
+    merge_update = _merge_fixture.MergeFixture.merge_update
 
     def setUp(self):
-        self.first_commit = test_merge_update_226.restore_template(self, CapUpdate)
+        self.first_commit = _merge_fixture.restore_template(self, CapUpdate)
         self.long = self.checkout / "long.txt"
 
     def _build_template(self):

@@ -5,7 +5,7 @@ import shlex
 import unittest
 
 from tests._isolation import isolate_module
-from tests.test_merge_update_226 import MergeFixture
+from tests._merge_fixture import MergeFixture
 
 setUpModule = isolate_module
 

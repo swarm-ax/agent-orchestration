@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 
 from tests.test_land_receipts import ReceiptFixture
-from tests.test_merge_update_226 import restore_template
+from tests._merge_fixture import restore_template
 
 
 class LandingAdapterFixture(ReceiptFixture):
