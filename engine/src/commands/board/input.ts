@@ -7,8 +7,10 @@ const UNREADABLE_INPUT = "provide readable conversation snapshot JSON";
 
 /** What the oracle reads of a listing: its harness and whether its pages cover every open thread. */
 type Listing = { harness?: string; coverage?: string };
+/** The raw rows of an input and the row keys the tick's guard checks before any row is parsed. */
+type Plain = { raw: readonly unknown[]; texts: readonly string[]; stamps: readonly string[] };
 /** The rows of a conversation input and its listing, or the oracle's refusal. */
-export type Rows = { rows: () => unknown[]; listing: Listing };
+export type Rows = { rows: () => unknown[]; listing: Listing; plain: Plain };
 export type Input = Rows | { fault: string };
 
 /** A conversation snapshot file must be an object whose `threads` is an array. */
@@ -30,12 +32,22 @@ export function snapshotInput(file: string): Input {
   const fields: { harness?: string; coverage?: string } = {};
   if (harness !== undefined) fields.harness = harness;
   if (covers !== undefined) fields.coverage = covers;
-  return { rows: () => rows as unknown[], listing: fields };
+  const plain = {
+    raw: rows as unknown[],
+    texts: ["harness"],
+    stamps: ["last_activity_at", "reset_at"],
+  };
+  return { rows: () => rows as unknown[], listing: fields, plain };
 }
 
 export function listingInput(files: readonly string[]): Input {
   const pages = readPages(files);
   if ("fault" in pages)
     return { fault: pages.fault === UNREADABLE ? UNREADABLE_INPUT : pages.fault };
-  return { rows: () => t3Rows(pages), listing: { harness: "t3", coverage: coverage(pages) } };
+  const plain = { raw: pages.flatMap((page) => page.rows), texts: [], stamps: ["updatedAt"] };
+  return {
+    rows: () => t3Rows(pages),
+    listing: { harness: "t3", coverage: coverage(pages) },
+    plain,
+  };
 }
