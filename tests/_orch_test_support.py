@@ -21,12 +21,19 @@ FIXTURE_PATH = os.path.join(REPO_ROOT, "tests", "fixtures", "agy-usage-sample.js
 CATALOG_PATH = os.path.join(REPO_ROOT, "skills", "agent-orchestration", "catalog.yaml")
 
 sys.path.insert(0, SCRIPTS_DIR)
-import orch as orch  # noqa: E402
 
+
+def __getattr__(name):
+    """`from tests._orch_test_support import orch` imports the Python script on first use, never at import time."""
+    if name == "orch":
+        import orch
+
+        return orch
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def run_orch_in_process(script, *args, cwd, env=None, **_capture_options):
-    return run_in_process(orch, script, *args, cwd=cwd, env=env)
+    return run_in_process(__getattr__("orch"), script, *args, cwd=cwd, env=env)
 
 
 def smoke_each_command():
@@ -245,7 +252,7 @@ class _DeferExhaustFixture:
             full=False,
         )
         defaults.update(kw)
-        return _run_orch(orch.defer_cmd, _Args(**defaults))
+        return _run_orch(__getattr__("orch").defer_cmd, _Args(**defaults))
 
     def _exhaust(self, assets, provider, message, **kw):
         defaults = dict(
@@ -270,7 +277,7 @@ class _DeferExhaustFixture:
             full=False,
         )
         defaults.update(kw)
-        return _run_orch(orch.exhaust, _Args(**defaults))
+        return _run_orch(__getattr__("orch").exhaust, _Args(**defaults))
 
 
 class _RepoPolicyFixture:
@@ -300,7 +307,7 @@ class _RepoPolicyFixture:
             assets=assets or self.assets,
             catalog=CATALOG_PATH,
         )
-        return _run_orch(orch.policy_cmd, args)
+        return _run_orch(__getattr__("orch").policy_cmd, args)
 
 
 CLI_NOW = "2026-11-20T21:00:00Z"

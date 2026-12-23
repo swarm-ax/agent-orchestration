@@ -145,12 +145,12 @@ class ReviewPlan(ReceiptFixture, unittest.TestCase):
         self.assertFalse(receipt.exists())
 
     def test_post_merge_fix_plans_one_full_review(self):
-        from tests import test_merge_update_226
+        from tests._merge_fixture import MergeFixture
 
         self.review_limit(12)
         self.scope()
         self.record("finding", self.head, "--finding-class", "security", result="findings")
-        _, self.base, merge = test_merge_update_226.MergeUpdate.merge_update(self, False, evil=True)
+        _, self.base, merge = MergeFixture.merge_update(self, False, evil=True)
         fixed = self.advance("Fix after merge")
         self.assertIn("action: hold landing", self.land(rc=3))
 
