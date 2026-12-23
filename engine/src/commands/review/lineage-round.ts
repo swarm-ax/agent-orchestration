@@ -21,6 +21,7 @@ import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
 import { openFindings } from "./resolutions.ts";
+import type { Independence } from "./resolutions.ts";
 
 const REPAIR =
   "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
@@ -92,6 +93,9 @@ export interface CertifyPorts {
    *  undefined when a changed path is not UTF-8. */
   readonly observe: (base: string, head: string) => readonly ObservedBlob[] | undefined;
   readonly nowMs: () => number;
+  /** The independence the ref's resolutions are judged under (`Independence`); absent or undefined,
+   *  no review resolves an earlier round's findings or verifies its unexecuted items. */
+  readonly independence?: (input: CertifyInput) => Independence | undefined;
 }
 
 export interface CertifyInput {
@@ -115,8 +119,11 @@ export type Certification =
   | { readonly kind: "certified"; readonly paths: readonly string[] }
   | { readonly kind: "warning"; readonly message: string };
 
-/** LW5: why the round certifies nothing, or undefined when it certifies (LW4, CRA #1329 P1-1). */
-export function uncertified(input: CertifyInput): string | undefined {
+/**
+ * LW5: why the round certifies nothing, or undefined when it certifies (LW4, CRA #1329 P1-1). It
+ * throws when it cannot judge a round of the ref.
+ */
+export function uncertified(input: CertifyInput, independence?: Independence): string | undefined {
   const { row } = input;
   if (input.replayed) return "a replayed run ID";
   if (row.event !== "review-round") return "not a review round";
@@ -128,7 +135,8 @@ export function uncertified(input: CertifyInput): string | undefined {
   if (typeof row.head !== "string" || !isCommitSha(row.head)) return "a short head";
   if (typeof row.base !== "string" || row.base === "") return "no base";
   const reviews = input.rows.map(([, review]) => review);
-  if (openFindings(reviews, input.options).length > 0) return "an earlier round's open findings";
+  if (openFindings(reviews, input.options, independence).length > 0)
+    return "an earlier round's open findings";
   return hasFullCoverage(input.rows, row.base, row.head, input.coverage ?? {})
     ? undefined
     : "partial coverage";
@@ -173,7 +181,7 @@ export function certifyRound(input: CertifyInput, ports: CertifyPorts): Certific
   let access: LineageWriter | undefined;
   const at: { stage: Stage } = { stage: "round" };
   try {
-    const why = uncertified(input);
+    const why = uncertified(input, ports.independence?.(input));
     if (why !== undefined) return { kind: "skipped", why };
     at.stage = "open";
     access = ports.writer();

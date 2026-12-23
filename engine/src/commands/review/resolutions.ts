@@ -247,26 +247,77 @@ const ranged = (row: Row) =>
 /** `blocks_landing`: an outcome other than clean or nonblocking. */
 const blocks = ([row, n]: Numbered, options: ReviewOptions) =>
   !["clean", "nonblocking"].includes(reviewOutcome(row, n, options));
+const listed = (row: Row): unknown[] => (Array.isArray(row.resolves) ? row.resolves : []);
+
+/** Which runs resolve nothing, and which reviews verify unexecuted items, as land-check rules them. */
+export interface Independence {
+  /** The `_review_author_runs` with roles implementer and orchestrator, and the `disqualified_runs`. */
+  readonly authors: ReadonlySet<string>;
+  /** `check_landing`'s qualifier for the review `row` over the ref's reviews up to it. */
+  readonly verifies: (row: Row, reviewed: readonly Row[]) => boolean;
+}
 
 /**
- * The resolution targets among `rows` (the ref's reviews in ledger order) whose blocking findings or
- * unexecuted items no review resolves: `_review_resolution_rows` without implementer runs, then
- * `_unresolved_reviews`. A delta keeps only its resolutions of non-blocking targets, since Python
- * checks the others in git (`_filter_delta_resolutions`): this holds every run Python's holds.
+ * `pending_verification` without a landing range, accepted reviews or rebase errors: the runs whose
+ * unexecuted items no later qualifying review of the same range verifies.
  */
-export function openFindings(rows: readonly Row[], options: ReviewOptions): Row[] {
+function pending(
+  checked: readonly Numbered[],
+  options: ReviewOptions,
+  independence?: Independence,
+) {
+  const gaps = new Map<string, Row>();
+  for (const [row, n] of checked) {
+    const key = runKey(row.run_id);
+    if (Object.hasOwn(row, "unexecuted")) {
+      if (key === undefined) throw new Error("repair the malformed required verification");
+      gaps.set(key, row);
+      continue;
+    }
+    if (gaps.size === 0 || row._implementer_run === true) continue;
+    if (!resolutionSourceReady(row, n, options)) continue;
+    const full = row.result === "clean" && !truthy(row.delta_from) && !ranged(row);
+    const explicit = new Set(listed(row).map(runKey));
+    const verified = [...gaps].filter(
+      ([run, gap]) => row.base === gap.base && row.head === gap.head && (full || explicit.has(run)),
+    );
+    const reviewed = checked.slice(0, n).map(([review]) => review);
+    if (verified.length > 0 && independence?.verifies(row, reviewed) === true)
+      for (const [run] of verified) gaps.delete(run);
+  }
+  return new Set<unknown>(gaps.keys());
+}
+
+/**
+ * The runs among `rows` (the ref's reviews in ledger order) whose blocking findings no independent
+ * review resolves (`_review_resolution_rows`, then `_unresolved_reviews`), or whose unexecuted items
+ * stay pending. Without `independence` no run resolves anything. A delta keeps only its resolutions
+ * of non-blocking targets, since Python checks the others in git (`_filter_delta_resolutions`), and a
+ * full review of a later range verifies no gap, since Python checks that in git too: this holds every
+ * run Python's holds. A round whose shape the strict ledger read refuses throws.
+ */
+export function openFindings(
+  rows: readonly Row[],
+  options: ReviewOptions,
+  independence?: Independence,
+): Row[] {
+  if (!rows.every(reviewRowShape)) throw new Error("repair the malformed review round");
   const counts = numberedRounds(rows, options);
+  const author = (run: unknown) => {
+    const key = runKey(run);
+    return independence === undefined || (key !== undefined && independence.authors.has(key));
+  };
   const earlier = new Map<unknown, Numbered>();
   const checked = rows.map((raw, index): Numbered => {
     const n = index + 1;
     const row: Record<string, unknown> = {
       ...raw,
       _cap_round: counts[index] ?? 0,
-      _implementer_run: false,
+      _implementer_run: author(raw.run_id),
     };
     if (Object.hasOwn(row, "resolves") && (!ranged(row) || truthy(row.delta_from))) {
-      const ready = resolutionSourceReady(row, n, options) && Array.isArray(row.resolves);
-      row.resolves = (ready ? (row.resolves as unknown[]) : []).filter((run) => {
+      const ready = row._implementer_run === false && resolutionSourceReady(row, n, options);
+      row.resolves = (ready ? listed(row) : []).filter((run) => {
         const target = earlier.get(run);
         if (target === undefined || resolutionIssue(row, ...target, options) !== undefined)
           return false;
@@ -277,11 +328,15 @@ export function openFindings(rows: readonly Row[], options: ReviewOptions): Row[
     return [row, n];
   });
   const resolving = checked.filter(([row]) => !ranged(row) || truthy(row.delta_from));
-  const resolved = new Set(
-    resolving.flatMap(([row]) => (Array.isArray(row.resolves) ? (row.resolves as unknown[]) : [])),
-  );
+  const resolved = new Set(resolving.flatMap(([row]) => listed(row)));
+  const held = pending(checked, options, independence);
   return checked
-    .filter(([row]) => !resolved.has(runKey(row.run_id)) && resolutionTarget(row))
-    .filter((numbered) => blocks(numbered, options) || Object.hasOwn(numbered[0], "unexecuted"))
+    .filter(
+      (numbered) =>
+        held.has(runKey(numbered[0].run_id)) ||
+        (!resolved.has(runKey(numbered[0].run_id)) &&
+          resolutionTarget(numbered[0]) &&
+          blocks(numbered, options)),
+    )
     .map(([row]) => row);
 }
