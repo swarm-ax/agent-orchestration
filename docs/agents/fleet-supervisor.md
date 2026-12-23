@@ -190,7 +190,11 @@ output. Install the timer only where something forwards the outbox.
      the envelope's `id`. When it prints nothing, send nothing.
 4. **Pull.** The cross-repository orchestrator runs `supervise digest` on its
    own turn. That digest is where plans without an owner, unparsed plans and
-   stale snapshots appear.
+   stale snapshots appear. Unparsed plans rank after every other kind, so
+   drafts never push a real alert out of `top_k`. Keep review reports and
+   briefs outside the plans dirs: every `*.md` file there except `*.log.md` is
+   indexed, and one that cannot be read, or whose Items table cannot be parsed
+   in full, shows as unparsed.
 5. **Verify.** On the first runs, check three things:
    - `supervise` exits 0 with no `error:` line;
    - a rerun at the same instant prints nothing new for the blocks it already

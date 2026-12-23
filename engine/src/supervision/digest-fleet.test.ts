@@ -108,9 +108,9 @@ void test("100 repos: the worst-case and typical digests stay within 4000 tokens
     ["quiet", digest([], { plans: 100, repos: 100, cursor: 1842 })],
   ] as const;
   const published = [
-    { tokens: 3907, items: 14, omitted: 286 },
-    { tokens: 3908, items: 14, omitted: 286 },
-    { tokens: 2000, items: 20, omitted: 17 },
+    { tokens: 3842, items: 14, omitted: 286 },
+    { tokens: 3843, items: 14, omitted: 286 },
+    { tokens: 1984, items: 20, omitted: 17 },
     { tokens: 145, items: 0, omitted: 0 },
   ];
   cases.forEach(([label, built], index) => {
