@@ -57,6 +57,20 @@ export function isPrintableText(text: string): boolean {
   return true;
 }
 
+// Python's unprintable categories, read from the engine's Unicode tables as `pyRepr` in
+// core/policy-text.ts reads them.
+const UNPRINTABLE = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
+
+/** `text.isprintable()` decided without Python: other (C), line, paragraph and space separators
+ * but the space are unprintable. */
+export const pyIsPrintable = (text: string): boolean => !UNPRINTABLE.test(text);
+
+// Python's `str.strip` spaces: Unicode's White_Space and the separators U+001C-U+001F.
+const NONSPACE = pythonRegex(String.raw`\S`);
+
+/** `text.strip() != ""`. */
+export const pyNonblank = (text: string): boolean => NONSPACE.test(text);
+
 /** Text a Python `re` pattern reads the same way here: no case, `\w` or `\d` question is open. */
 export function regexSafe(text: string): string {
   for (const char of text) {

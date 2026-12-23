@@ -57,7 +57,25 @@ export const [B, H, X] = ["1a", "2b", "3c"].map((pair) => pair.repeat(20)) as [
 ];
 const REF = "github.com/o/r#12";
 const ISSUES = [["github.com/o/r#1"], ["github.com/o/r#1", "github.com/o/r#2"], []];
-const IDS = ["ev-1", "ev-1", "r-2", "", null, "-x", "a\tb", 7, "é"];
+// Non-ASCII ids Unicode assigned before 6.0, so every Python and the engine agree on them.
+const IDS = [
+  "ev-1",
+  "ev-1",
+  "r-2",
+  "",
+  null,
+  "-x",
+  "a\tb",
+  7,
+  "é",
+  "ид",
+  "\u{1F600}",
+  "\u00a0x",
+  "\ue000",
+];
+// The forge call's validation text for a read that is not a canonical range.
+const INVALID_READ =
+  "make the forge adapter return a canonical repo, matching target, base ref, and full base and head SHAs";
 
 const once = (gen: Gen, odds: number, errors: readonly Step[], usual: Step): Step[] => [
   gen.next() < odds ? gen.pick(errors) : usual,
@@ -93,7 +111,8 @@ function namespace(gen: Gen, entry: Entry, target: string) {
   if (entry === "settled" && gen.next() < 0.3) argv.push("--receipt=r.json");
   // A reviewed status needs the review rows to name `--base` and `--head` as given.
   const reviewed = entry === "reviewed";
-  const head = gen.pick(reviewed ? [H, H, H, H, X] : [H, H, H, H.toUpperCase(), X, null]);
+  const heads = reviewed ? [H, H, H, H, X] : [H, H, H, H.toUpperCase(), X, null];
+  const head = gen.pick<string | null>(gen.next() < 0.01 ? ["é"] : heads);
   if (head !== null) argv.push(`--head=${head}`);
   if (reviewed || gen.next() < 0.8) argv.push(`--base=${B}`);
   const set: Record<string, unknown> = {
@@ -114,7 +133,7 @@ function githubState(gen: Gen): Step {
   const head = gen.pick([H, H, X]);
   const branch = gen.pick(["main", "main", "dev"]);
   const event = {
-    reason: rare(gen, 0.04, ["conflict", "conflict", ""], [7]),
+    reason: rare(gen, 0.04, ["conflict", "conflict", "", "冲突"], [7, true]),
     id: gen.pick(IDS),
   };
   const issues = status === "removed" ? event : gen.pick(ISSUES);
@@ -131,15 +150,15 @@ function adapterStatus(gen: Gen): Step {
       return: {
         status: gen.pick(["pending", "merged"]),
         head: rare(gen, 0.1, [H, H, H, X], ["zz", null, H.toUpperCase()]),
-        base_ref: rare(gen, 0.1, ["main", "main", "dev"], [" \t", "", 7]),
+        base_ref: rare(gen, 0.1, ["main", "main", "dev"], [" \t", "", 7, "\u3000", "é"]),
       },
     };
   if (roll < 0.7)
     return {
       return: {
         status: "removed",
-        reason: rare(gen, 0.15, ["flaky", "flaky"], ["  ", 7, ""]),
-        removal_id: gen.pick(["r-1", "r-2", "", null, "-r"]),
+        reason: rare(gen, 0.15, ["flaky", "flaky"], ["  ", 7, "", "\u00a0\u2003", "冲突"]),
+        removal_id: gen.pick(["r-1", "r-2", "", null, "-r", "é", "\ue000"]),
       },
     };
   if (roll < 0.97) return { return: { status: "not admitted" } };
@@ -196,9 +215,14 @@ function admissionOp(gen: Gen): AdmissionOp {
   const live = gen.next() < 0.1 ? { ...state, head: X } : { ...state, checks: [] };
   const forge =
     entry === "settled"
-      ? once(gen, 0.08, [{ raise: ["ValueError", "forge read failed"] }, { return: 7 }], {
-          return: live,
-        })
+      ? once(
+          gen,
+          0.08,
+          [{ raise: ["ValueError", "forge read failed"] }, { raise: ["ValueError", INVALID_READ] }],
+          {
+            return: live,
+          },
+        )
       : [adapterStatus(gen)];
   const read = gen.pick<Step>([
     { return: { head: H, base_ref: "main" } },
@@ -224,7 +248,7 @@ function admissionOp(gen: Gen): AdmissionOp {
     branch: gen.pick(["main", "main", "dev"]),
     reviewed,
     state,
-    reason: rare(gen, 0.03, ["conflict"], [7]),
+    reason: rare(gen, 0.05, ["conflict", "冲突"], [7, null, ["x"], 1.5, { a: 1 }, true]),
     eventId: gen.pick(IDS),
     timeout: gen.pick([null, null, 2.5]),
     deadline: gen.pick([null, 1005.0]),
