@@ -123,7 +123,9 @@ const RARE_ASSETS = [
   // A comment between the key and the value (#1632 r1 F1).
   "preferences:\n  escalation: {findings: # comment\n    5.0}\n",
 ];
+// `_review_options` always sets `allow_authorized_exception`: the verification hold reads it.
 const options = (rounds: number, cap: string, post: string) => ({
+  allow_authorized_exception: cap === "final-review",
   max_self_passes: 2,
   max_rounds: rounds,
   on_cap: cap,
