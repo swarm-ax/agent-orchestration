@@ -16,6 +16,7 @@ import { reportInputs } from "./report-inputs.ts";
 import type { ReportInputs } from "./report-inputs.ts";
 import { Defer } from "./report-text.ts";
 import { appendedReview } from "./review-append.ts";
+import type { ReviewWrite } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
 import type { ReviewsLock } from "./reviews-lock.ts";
 import { reviewTurn } from "./turn.ts";
@@ -86,12 +87,8 @@ export interface RecordPorts extends ViewPorts {
   readonly admit: () => string | undefined;
   /** The store's append inside the reviews lock: it runs `admit` under the ledger's writers' lock, as
    *  `commit` does, and returns its hold with nothing written; `ready` runs right before the first
-   *  byte, once nothing can defer. */
-  readonly write: (
-    row: Row,
-    admit: () => string | undefined,
-    ready?: () => void,
-  ) => string | undefined;
+   *  byte, once nothing can defer. Its `check` runs before any lock. */
+  readonly write: ReviewWrite;
 }
 
 /** `(ci_lines, failed_checks, ci_fixes)`. */
@@ -213,6 +210,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
 
 /** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
+  ports.write.check();
   deferBeforeLock(ports);
   ports.makedirs(dirname(resolve(input.path)));
   return underReviewsLock(ports.realpath(input.path), ports.locks, () => {
