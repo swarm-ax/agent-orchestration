@@ -68,6 +68,30 @@ performance warnings `SC6101` and `SC6104` remain).
 A compile gap in one command never moves the others: in the Node source all of Slice C stays on
 Node, and a command the native binary lacks runs on the Python bridge.
 
+## Local record
+
+Under `hybrid`, `wire.ts` appends one JSON line per routed call (a ported or followed command) to
+`agent-orchestration/engine-calls.jsonl` under `$XDG_STATE_HOME` (absolute, else `~/.local/state`),
+mode 0600. `AO_ENGINE_RECORD=0` turns it off; `ts` and `python` never record. At 1 MiB the file is
+renamed to `engine-calls.jsonl.1`, replacing the previous one, so readers read both. A record error
+is silent and changes no answer, exit code or route. A call that never reaches the router (unported
+command, unreadable settings) has no line.
+
+| Field     | Value                                                                                  |
+| --------- | -------------------------------------------------------------------------------------- |
+| `v`       | `1`                                                                                    |
+| `at`      | UTC time, ISO 8601                                                                     |
+| `command` | the command                                                                            |
+| `sub`     | subcommand, only one of the closed list in `record.ts`; absent otherwise               |
+| `flags`   | flag names in order, before `--`; a word that is not an `orch.py` flag is `--?`        |
+| `stage`   | `1` for a form of an approved stage, else `null`                                       |
+| `exit`    | exit code, when the engine answered                                                    |
+| `defer`   | when Python answered: a fixed reason, `handler failed`, `Node 26 unavailable`, `other` |
+| `ms`      | milliseconds in the engine; a deferred call excludes Python                            |
+
+No argument value is ever written: no positional, no `=value`, no path, ref or id. Keep it so when
+a stage is approved: add its fixed defer reasons to `record.ts`.
+
 ## Slice A dispatcher
 
 `dispatchSliceA(command, argv, ctx)` (`slice-a.ts`) runs the ported `classify`,
