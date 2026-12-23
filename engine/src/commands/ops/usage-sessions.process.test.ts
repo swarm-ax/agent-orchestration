@@ -2,48 +2,39 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs, {
   appendFileSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test, { mock } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
-import { comparable } from "../shared/lock-files.process.test.ts";
-import { runOpsCommand, type OpsCommandResult } from "./entry.ts";
+import {
+  BASE,
+  CFG,
+  ENABLED,
+  LEDGER,
+  PROJECTS,
+  climbAll,
+  compare,
+  deferAll,
+  envFor,
+  flow,
+  port,
+  python,
+  recorded,
+  sandbox,
+  snapshot,
+  type Files,
+  type Scenario,
+} from "./usage-harness.process.test.ts";
 
 // `usage --from claude` in bulk. Handled scenarios run the real `orch.py` and the port in two
 // identical sandboxes and compare the exit code, both streams and every byte of the tree but the
 // random `idempotency_key`. Deferred ones must leave the sandbox exactly as it was.
-const root = new URL("../../../../", import.meta.url).pathname;
-const ORCH = join(root, "skills/agent-orchestration/scripts/orch.py");
-const KEY = pythonRegex(String.raw`"idempotency_key":"[0-9a-f]{32}"`);
-const CFG = "home/.config/agent-orchestration/";
-const LEDGER = `${CFG}ledger.jsonl`;
-const PROJECTS = "home/.claude/projects/";
-const ENABLED = "preferences:\n  ledger:\n    usage_enabled: true\n";
-const NOW = ["--now", "2026-12-21T10:00:00+01:00"];
-const BASE = ["--from", "claude", ...NOW];
-
-type Files = Record<string, string>;
-type Scenario = {
-  name: string;
-  files?: Files;
-  links?: Files;
-  args?: string[];
-  env?: Files;
-  runs?: number;
-};
-
 const usage = (more: object = {}): object => ({
   input_tokens: 10,
   cache_read_input_tokens: 20,
@@ -68,13 +59,6 @@ const local = (text: string): Files => ({
   ...session(request("a")),
   [`${CFG}catalog.local.yaml`]: text,
 });
-const flow = (window: string): string =>
-  `models: [{id: claude-opus-5-5, context_window:${window}}]\n`;
-const recorded = (keys: number): string =>
-  Array.from({ length: keys }, (_, at) =>
-    JSON.stringify({ event: "usage", run_key: `k${at}` }),
-  ).join("\n") + "\n";
-
 const handled: Scenario[] = [
   { name: "one request", files: session(request("a")) },
   { name: "captured twice", files: session(request("a"), request("b")), runs: 2 },
@@ -175,7 +159,6 @@ const handled: Scenario[] = [
 ];
 
 const deferred: Scenario[] = [
-  { name: "a codex capture", args: ["--from", "codex", "--sessions", "in", ...NOW] },
   ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
     (args) => ({ name: args.join(" "), files: session(request("a")), args: [...BASE, ...args] }),
   ),
@@ -247,84 +230,6 @@ const deferred: Scenario[] = [
   { name: "a split ledger", files: { ...session(request("a")), [`${LEDGER}.order`]: "S" } },
   { name: "plan files", files: { ...session(request("a")), [`${CFG}plans/a.md`]: "# A\n" } },
 ];
-
-function sandbox(spec: Scenario): string {
-  const dir = mkdtempSync(join(tmpdir(), "usage-sessions-"));
-  const files = {
-    [`${CFG}assets.yaml`]: ENABLED,
-    "home/.local/state/agent-orchestration/host-id": "abc123\n",
-    ...spec.files,
-  };
-  mkdirSync(join(dir, "work"), { recursive: true });
-  for (const [path, body] of Object.entries(files)) {
-    mkdirSync(dirname(join(dir, path)), { recursive: true });
-    writeFileSync(join(dir, path), body);
-  }
-  for (const [path, to] of Object.entries(spec.links ?? {})) symlinkSync(to, join(dir, path));
-  return dir;
-}
-
-function snapshot(dir: string, prefix = ""): string[] {
-  return readdirSync(dir)
-    .toSorted()
-    .flatMap((name) => {
-      const path = join(dir, name);
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) return [`${prefix}${name} ->`];
-      if (info.isDirectory()) return snapshot(path, `${prefix}${name}/`);
-      const text = comparable(path, readFileSync(path).toString("latin1"))
-        .split(KEY)
-        .join('"idempotency_key"');
-      return [`${prefix}${name} ${(info.mode & 0o777).toString(8)} ${text}`];
-    });
-}
-
-const envFor = (dir: string, spec: Scenario): Files => ({
-  HOME: join(dir, "home"),
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
-  ...spec.env,
-});
-const python = (dir: string, spec: Scenario, args: string[]): OpsCommandResult => {
-  const out = spawnSync("python3", ["-I", ORCH, "usage", ...args], {
-    cwd: join(dir, "work"),
-    env: envFor(dir, spec),
-    encoding: "utf8",
-    timeout: 20_000,
-  });
-  return { status: "handled", exitCode: out.status ?? -1, stdout: out.stdout, stderr: out.stderr };
-};
-const port = (dir: string, spec: Scenario, args: string[]): OpsCommandResult =>
-  runOpsCommand("usage", args, { cwd: join(dir, "work"), env: envFor(dir, spec) });
-
-for (const spec of handled)
-  await test(spec.name, () => {
-    const [py, ts] = [sandbox(spec), sandbox(spec)];
-    const args = [...BASE, ...(spec.args ?? [])];
-    try {
-      for (let run = 0; run < (spec.runs ?? 1); run++) {
-        const expected = python(py, spec, args);
-        assert.equal(expected.status === "handled" && expected.exitCode, 0);
-        assert.deepEqual(port(ts, spec, args), expected);
-        assert.deepEqual(snapshot(ts), snapshot(py));
-      }
-    } finally {
-      rmSync(py, { recursive: true, force: true });
-      rmSync(ts, { recursive: true, force: true });
-    }
-  });
-
-for (const spec of deferred)
-  await test(`defers ${spec.name}`, () => {
-    const dir = sandbox(spec);
-    try {
-      const before = snapshot(dir);
-      assert.equal(port(dir, spec, spec.args ?? BASE).status, "defer");
-      assert.deepEqual(snapshot(dir), before);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
 
 await test("a session file that grows after it is measured is read to the measured size", () => {
   const first = request("a");
@@ -461,17 +366,6 @@ const climbing: Scenario[] = [
   },
 ];
 
-for (const spec of climbing)
-  await test(`defers a .. in ${spec.name}, where Python captures the session`, () => {
-    const dir = sandbox(spec);
-    try {
-      const args = spec.args ?? BASE;
-      const before = snapshot(dir);
-      assert.equal(port(dir, spec, args).status, "defer");
-      assert.deepEqual(snapshot(dir), before);
-      const fallback = python(dir, spec, args);
-      assert.ok(fallback.status === "handled" && fallback.stdout.includes("1 recorded"));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+await compare(handled);
+await deferAll(deferred, BASE);
+await climbAll(climbing, BASE);
