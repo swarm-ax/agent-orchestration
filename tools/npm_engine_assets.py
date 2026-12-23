@@ -26,7 +26,8 @@ def engine_tag(root, run, version):
 
 
 def retry_until(deadline, step):
-    """Run `step`; a ValueError (a query or download that failed or is not complete yet) is retried until the deadline."""
+    """Run `step`; a ValueError (a query or download that failed or is not complete yet) is retried until the deadline,
+    and no attempt starts at or after it."""
     while True:
         try:
             return step()
@@ -35,6 +36,8 @@ def retry_until(deadline, step):
             if remaining <= 0:
                 raise ValueError(f"gave up at the deadline: {error}") from error
             time.sleep(min(30, remaining))
+            if time.monotonic() >= deadline:
+                raise ValueError(f"gave up at the deadline: {error}") from error
 
 
 def complete(root, run, repo, tag):
@@ -46,12 +49,21 @@ def complete(root, run, repo, tag):
 
 def fetch(root, run, repo, tag, commit, out, wait_seconds=0):
     deadline = time.monotonic() + wait_seconds
+    plain = run
+
+    def run(argv, cwd):  # no single command may outlive the deadline by more than its own 10 s floor
+        return plain(argv, cwd, timeout=max(10, min(300, deadline - time.monotonic())))
+
     digests = retry_until(deadline, lambda: complete(root, run, repo, tag))
     with tempfile.TemporaryDirectory() as directory:
         names = (*ASSETS, "engine.txt")
         patterns = [arg for name in names for arg in ("--pattern", name)]
-        retry_until(deadline, lambda: engine_step(root, run, "gh", "release", "download", tag, "--repo", repo,
-                                            "--dir", directory, *patterns))
+        def download():
+            for leftover in Path(directory).iterdir():  # `gh release download` refuses files left by a failed attempt
+                leftover.unlink()
+            engine_step(root, run, "gh", "release", "download", tag, "--repo", repo, "--dir", directory, *patterns)
+
+        retry_until(deadline, download)
         for name in names:
             engine_step(root, run, "gh", "attestation", "verify", str(Path(directory, name)), "--repo", repo,
                         "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
@@ -76,11 +88,8 @@ def main(argv=None, root=Path(".")):
     parser.add_argument("--wait-seconds", type=int, default=0)
     args = parser.parse_args(argv)
     try:
-        def run(argv, cwd):
-            return sh(argv, cwd, timeout=300)
-
-        tag, commit = engine_tag(root, run, args.release_tag.removeprefix("v"))
-        fetch(root, run, args.repo, tag, commit, args.out, args.wait_seconds)
+        tag, commit = engine_tag(root, lambda argv, cwd: sh(argv, cwd, timeout=300), args.release_tag.removeprefix("v"))
+        fetch(root, sh, args.repo, tag, commit, args.out, args.wait_seconds)
     except (OSError, ValueError) as error:
         print(f"action: fix the engine release or tag, then rerun this job | {error}", file=sys.stderr)
         return 1
