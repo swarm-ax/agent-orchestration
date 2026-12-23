@@ -90,6 +90,12 @@ exit "${{FAIL:-0}}"
         self.assertFalse((self.root / "log").exists())
 
     def test_parallel_and_pin(self):
+        self.curl.write_text(
+            self.curl.read_text().replace(
+                'cat "$PAYLOAD"',
+                'if mkdir "$HOME/first" 2>/dev/null; then sleep 5; fi\ncat "$PAYLOAD"',
+            )
+        )
         with ThreadPoolExecutor(2) as pool:
             for result in pool.map(self.call, ["install"] * 2):
                 self.assertEqual(result.returncode, 0, result.stderr)
