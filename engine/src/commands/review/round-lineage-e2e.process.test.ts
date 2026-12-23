@@ -155,6 +155,8 @@ type Run = {
   readonly out: readonly string[];
   readonly warned: readonly string[];
   readonly events: readonly string[];
+  /** How many rounds came before each recorded turn. */
+  readonly earlier: readonly number[];
   readonly ledger: readonly Row[];
 };
 
@@ -170,6 +172,7 @@ function run(
   probe: string | null = env?.AO_DAEMON_STATE_STORE ?? null,
 ): Run {
   const [out, warned, events]: [string[], string[], string[]] = [[], [], []];
+  const earlier: number[] = [];
   const ports = roundPorts(a, state, temp, out, []);
   const { base, head } = range;
   const count = () => (probe === null ? "-" : String(certified(probe).length));
@@ -183,6 +186,7 @@ function run(
       recordPorts(input.path, base, context.lineageStart),
     );
     events.push(`appended ${count()}`);
+    if (turn.kind === "recorded") earlier.push(turn.earlier.length);
     return turn;
   };
   const finish: typeof ports.finish = (...args) => (
@@ -193,7 +197,7 @@ function run(
   const lineage =
     env === undefined ? {} : { lineage: roundLineage({ ...gitEnv, ...env }, () => 2, warn) };
   const rc = runReviewRound(a, { ...ports, record, finish, ...lineage });
-  return { rc, out, warned, events, ledger: ledgerRows(String(a.ledger)) };
+  return { rc, out, warned, events, earlier, ledger: ledgerRows(String(a.ledger)) };
 }
 
 let made = 0;
@@ -346,4 +350,38 @@ void test("lineage off or a broken store keeps the row and says why once; findin
   const blocked = run(found, state, range, { AO_DAEMON_STATE_STORE: stateDb });
   assert.deepEqual([blocked.rc, blocked.warned], [0, []]);
   assert.deepEqual(certified(stateDb), []);
+});
+
+void test("a clean second round certifies with the first round among the rows before it (LW4)", () => {
+  const { cwd, base, head, keys } = pr("e2e-second");
+  const stateDb = v4("e2e-second.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const ref = keys.rows[5]?.[0] ?? "";
+  const findings = [
+    "--ref",
+    "PR-12",
+    "--run-id",
+    "r1",
+    "--result",
+    "findings",
+    "--finding-class",
+    "security=1",
+  ];
+  const second = ["--ref", "PR-12", "--run-id", "r2", "--result", "clean"];
+  const [one, parsed] = namespaces(cwd, [findings, second]) as [Row, Row];
+  const two = { ...parsed, ledger: one.ledger };
+  const range = { cwd, base, head };
+  const state = stateOf(keys.repo, ref);
+  const first = run(one, state, range, env);
+  assert.deepEqual([first.rc, first.earlier, certified(stateDb)], [0, [0], []]);
+  const got = run(two, state, range, env);
+  assert.deepEqual([got.rc, got.warned, got.earlier], [0, [], [1]]);
+  assert.deepEqual(
+    got.ledger.map((row) => row.run_id),
+    ["r1", "r2"],
+  );
+  assert.deepEqual(
+    certified(stateDb),
+    paths.map((path) => [keys.repo, ref, path, `${head}?`]),
+  );
 });

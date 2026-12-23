@@ -7,7 +7,13 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { isFullOid, openStateStore, recordInferredLineage } from "../../state-store/entry.ts";
+import {
+  isFullOid,
+  openLineageReader,
+  openStateStore,
+  recordInferredLineage,
+  resolveLineageStart,
+} from "../../state-store/entry.ts";
 import { gitEnv, repository, temp } from "../landing/forge/merged-lineage-harness.process.test.ts";
 import { lineageStart, lineageWriter, rangeObserve } from "./entry.ts";
 import type { LineageWriter, Row } from "./entry.ts";
@@ -142,6 +148,14 @@ void test("the first round's start reads the row's own keys over its range, and 
   assert.deepEqual(start(broken)(rowOf(url, base, head)), {
     notice: `${NOTICE} (the state store cannot be opened)`,
   });
+  // A store that opens but fails to read starts the PR as Python does, and says so.
+  const unreadable = v4("start-unreadable.sqlite");
+  const raw = openStateStore(unreadable, { nowMs: 1 });
+  raw.db.exec("ALTER TABLE pr_lineage RENAME TO pr_lineage_gone");
+  raw.close();
+  const failed = start(unreadable)(rowOf(url, base, head));
+  assert.equal(failed.notice, `${NOTICE} (the state store failed)`);
+  assert.ok(failed.start?.status === "no-lineage" && failed.start.reason === "state-store-error");
   const bytes = readFileSync(stateDb);
   const root = start(stateDb)(rowOf(url, base, head));
   assert.deepEqual(Object.keys(root), ["start"]);
@@ -159,6 +173,8 @@ void test("the first round's start reads the row's own keys over its range, and 
   const from = follow.commit("base");
   follow.write("src/a.ts", "export const a = 2;\n");
   follow.write("lib/b.ts", "export const b = 2;\n");
+  // Tests and docs count for nothing: over every file, the similarity would be 2/5.
+  for (const path of ["docs/y.md", "src/a.test.ts", "tests/t.ts"]) follow.write(path, "x\n");
   const to = follow.commit("PR 13");
   const next = lineageStart(stateDb, {}, git(follow.cwd))(rowOf("PR-13", from, to));
   assert.ok(next.start?.status === "lineage", JSON.stringify(next));
@@ -171,6 +187,39 @@ void test("the first round's start reads the row's own keys over its range, and 
   const again = lineageStart(stateDb, {}, git(cwd))(rowOf(url, base, head));
   assert.ok(again.start?.status === "lineage");
   assert.equal(again.start.depth, 0);
+});
+
+void test("a review row names no issue, so the PR's own ref never joins it to a parent (CRA P1-1)", () => {
+  // A closed linking issue #13; B is spelled #13 (a forge where merge requests and issues number
+  // apart). At a similarity between the issue route's 0.4 and a plain match's 0.6, only a shared
+  // linked issue would make A the parent of B.
+  const stateDb = v4("start-issues.sqlite");
+  const store = openStateStore(stateDb, { nowMs: 3 });
+  const parent = { repo: "o/r", prRef: "PR-12", prodFiles: ["lib/b.ts", "src/a.ts"], prodLoc: 2 };
+  const closedHeadSha = "1".repeat(40);
+  const linkedIssues = ["github.com/o/r#13"];
+  recordInferredLineage(store, { ...parent, linkedIssues, closedHeadSha, nowMs: 3 });
+  store.close();
+  const checkout = repository("start-issues");
+  checkout.write("README.md", "# r\n");
+  const base = checkout.commit("base");
+  const files = ["lib/b.ts", "src/a.ts", "src/c.ts", "src/d.ts"];
+  for (const path of files) checkout.write(path, "x\n");
+  const head = checkout.commit("PR 13");
+  const own = lineageStart(
+    stateDb,
+    {},
+    git(checkout.cwd),
+  )(rowOf(linkedIssues[0] ?? "", base, head));
+  assert.ok(own.start?.status === "lineage");
+  assert.equal(own.start.depth, 0);
+  // With its own ref passed as a linked issue, A would be B's parent.
+  const access = openLineageReader(stateDb, {});
+  const input = { repo: "o/r", prRef: linkedIssues[0] ?? "", prodFiles: files, prodLoc: 4 };
+  const wrong = resolveLineageStart(access, { ...input, linkedIssues });
+  if (access.ok) access.store.close();
+  assert.ok(wrong.status === "lineage");
+  assert.equal(wrong.depth, 1);
 });
 
 void test("a hostile range names its fixed cause in the start's notice (#1604 design)", () => {
