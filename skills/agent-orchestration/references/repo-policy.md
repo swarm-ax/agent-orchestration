@@ -199,8 +199,10 @@ or times out. A process that detaches between snapshots can escape detection.
   branch, and head in the forge queue and run the printed `--queue-confirmation`
   command for what you observed. A pending confirmation records admission. An absent
   entry permits one retry after you resolve any removal reason.
-  The `<receipt>.queue-<range-hash>.lock.sqlite` file stays beside the receipt after admission
-  so concurrent invocations can use the same lock.
+  The queue lock `land-queue.<hash>.lock.sqlite`, named by the SHA-256 of the attempt path
+  `<receipt>.queue-<range-hash>`, stays beside the receipt after admission so concurrent
+  invocations can use the same lock; when its path would pass SQLite's 504-byte limit, it
+  stays in the nearest ancestor directory where it fits.
   To transfer evidence from an issue, return
   `linked_issues` in `read` as an array of canonical forge-confirmed issue refs. Omit the field
   or return an empty array when the adapter has no verified links.

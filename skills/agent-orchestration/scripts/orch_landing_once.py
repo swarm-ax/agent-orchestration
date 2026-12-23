@@ -310,6 +310,9 @@ def _execute_one_call(core, a, current, use_queue, attestation, gate, inputs=Non
                 break
             except TimeoutError:
                 raise module.PendingRequiredChecks(current["head"], last_pending or ["required checks"]) from None
+            except landing_base.LandingLockUnusable as exc:
+                gate.inputs = None
+                return gate.hold("receipt-unwritable", f"hold landing; {exc}")
             except module.PendingRequiredChecks as exc:
                 last_pending[:] = list(exc.names)
                 if wait_checks and deadline is not None and time.monotonic() < deadline:

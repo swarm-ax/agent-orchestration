@@ -16,6 +16,7 @@ import {
   COMMIT_SHA,
   expandUser,
   githubMarkerPath,
+  queueLockPath,
   readAttemptMarker,
   reportedQueueStatus,
   saveQueuedReceipt,
@@ -264,7 +265,7 @@ export function queueWithExecutable(
   const item = parseForgeItem(text(at(current, "target"), "target"));
   const save = () =>
     saveQueuedReceipt(files, out, receipt, decision, undefined, undefined, context.env);
-  return ports.locks.lock(`${attempt}.lock.sqlite`, () => {
+  return ports.locks.lock(queueLockPath(attempt), () => {
     const latest = readReceipt(files, real);
     // Python reads `current["base"]` for the observer's view of a receipt that is a dict.
     if (isDict(latest)) at(current, "base");

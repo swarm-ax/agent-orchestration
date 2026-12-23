@@ -1,1 +1,1 @@
-{"path":"engine/src/commands/landing/forge/state-files.ts","request":"#617 B5 (#618 exception): the Locks port mirrors bounded_file_lock, which takes _sqlite_lock for a .lock.sqlite path and _file_lock otherwise"}
+{"path":"engine/src/commands/landing/forge/state-files.ts","request":"#617 B5 (#618 exception): the Locks port waits as bounded_file_lock does: without limit on a .lock.sqlite path, polling every 50 ms, and LandingLockUnusable for a file that cannot be opened or locked"}
