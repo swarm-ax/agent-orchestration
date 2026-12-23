@@ -271,8 +271,9 @@ export interface LinkedRounds {
   /** Each row's ref: a round counts, and a verifier reads, only its own ref's rows, and only an
    *  explicit --resolves verifies another ref's unexecuted items. */
   readonly refs?: readonly unknown[];
-  /** The rows that hold whatever their range or outcome until a --resolves of their run clears them. */
-  readonly blocking?: (index: number) => boolean;
+  /** A row's own rule in place of the PR's: whether it holds, whatever its range, outcome or items,
+   *  until a --resolves of its run clears it; undefined keeps the PR's rule. */
+  readonly blocking?: (index: number) => boolean | undefined;
 }
 
 /**
@@ -368,9 +369,9 @@ export function openFindings(
   return checked
     .filter((numbered, index) => {
       const run = runKey(numbered[0].run_id);
-      if (held.has(run)) return true;
-      const forced = linked.blocking?.(index) === true;
-      if (!forced && (!bound(numbered) || !blocks(numbered, options))) return false;
+      const rule = linked.blocking?.(index) ?? (held.has(run) ? "held" : undefined);
+      if (rule === "held") return true;
+      if (!(rule ?? (bound(numbered) && blocks(numbered, options)))) return false;
       return !(onRange(numbered) ? resolvedOnRange : resolved).has(run);
     })
     .map(([row]) => row);

@@ -2,10 +2,11 @@
 // linked issues' reviews are judged together in ledger order under the PR's rule (`openFindings`)
 // on the landing range: a blocking finding clears only through an eligible --resolves of its run,
 // recorded under the PR or the issue, and a later clean round alone clears nothing. Each round counts
-// only its own ref's rounds, so an issue's rounds never move a PR finding to the cap. An issue keeps
-// every row Python's linked-issue check calls blocking (`_is_blocking_row`, which
-// `_issue_collect_blockers` keeps across ranges) until a --resolves clears it or the caller proves
-// it is another PR's; a head missing from the branch is no proof, as a rebase drops heads too. A
+// only its own ref's rounds, so an issue's rounds never move a PR finding to the cap. An issue holds
+// exactly the rows Python's linked-issue check calls blocking (`_is_blocking_row`, which
+// `_issue_collect_blockers` keeps across ranges), the PR rule judging only the PR's rows, until a
+// --resolves clears one or the caller proves it is another PR's: the one difference from Python is
+// the eligible resolution. A head missing from the branch is no proof, as a rebase drops heads too. A
 // recorded --resolves counts as it stands: a round records one over linked rounds only through
 // `linkedResolutions`, whose range check is a required port. This replaces the retired identity
 // layer's collection and is not wired yet.
@@ -13,7 +14,7 @@ import { refRounds } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { Defer } from "./report-text.ts";
 import { checkResolutions, openFindings, runKey } from "./resolutions.ts";
 import type { Independence, Retry } from "./resolutions.ts";
 
@@ -66,13 +67,12 @@ function distinctRuns(rows: readonly Pick<Recorded, "ref" | "row">[]): void {
 
 /** `_BLOCKING_RESULTS`, lowered. */
 const BLOCKING = ["findings", "blocking", "blocked", "fail", "failed", "redesign"];
-/** `_is_blocking_row`; a result that is not ASCII, which Python might lower otherwise, blocks too. */
+/** `_is_blocking_row`. `str.lower` and `toLowerCase` agree on what lowers to ASCII: of the letters
+ *  that are not ASCII, only the Kelvin sign, to k. */
 function pythonBlocking(row: Row): boolean {
   const { result, findings } = row;
   if (row.blocking === true || (Array.isArray(findings) && findings.length > 0)) return true;
-  return (
-    typeof result === "string" && (!isAscii(result) || BLOCKING.includes(result.toLowerCase()))
-  );
+  return typeof result === "string" && BLOCKING.includes(result.toLowerCase());
 }
 
 /** Each row's `Recorded`, carried through `openFindings`' copies under a key no ledger row has. */
@@ -88,14 +88,14 @@ export function linkedFindings(
   const linked = linkedRows(input.pr, input.issues);
   distinctRuns(linked);
   const rows = linked.map((source) => ({ ...source.row, [SOURCE]: source }));
-  const issueBlocker = (index: number) => {
+  const issueRule = (index: number) => {
     const source = linked[index];
-    return source !== undefined && !own.has(source) && pythonBlocking(source.row);
+    return source === undefined || own.has(source) ? undefined : pythonBlocking(source.row);
   };
   const open = openFindings(rows, input.options, input.independence, {
     landing: input.landing,
     refs: linked.map(({ ref }) => ref),
-    blocking: issueBlocker,
+    blocking: issueRule,
   }) as Sourced[];
   const [holds, ignored]: [Finding[], Finding[]] = [[], []];
   for (const { [SOURCE]: source } of open) {
