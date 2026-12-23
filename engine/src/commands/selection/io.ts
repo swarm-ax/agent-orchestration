@@ -71,13 +71,25 @@ const markFloat = (token: string): string => {
   return isFloat(token) ? `{"\\u0000float":${token}}` : token;
 };
 
+// A float in valid JSON starts a value like this, and a non-finite or overflowing number holds one
+// of the others wherever it is. A text with neither needs no marking; a match inside a string only
+// takes the slow path.
+const mayMark = pythonRegex(
+  String.raw`(?:^|[:\[,])[ \t\r\n]*-?[0-9]+[.eE]|NaN|Infinity|[0-9]{200}|[0-9][eE]\+?[0-9]{3}`,
+);
+
 /** Python `json.loads` with floats told apart from integers; `undefined` when invalid. */
 export function parseJson(raw: string): unknown {
   // An escaped NUL could spell the float wrapper's key.
   if (raw.includes("\\u0000")) deferNow("escaped NUL in JSON");
-  const marked = raw.split(jsonToken).map((part, at) => (at % 2 === 1 ? markFloat(part) : part));
+  const marked = mayMark.test(raw)
+    ? raw
+        .split(jsonToken)
+        .map((part, at) => (at % 2 === 1 ? markFloat(part) : part))
+        .join("")
+    : raw;
   try {
-    return JSON.parse(marked.join("")) as unknown;
+    return JSON.parse(marked) as unknown;
   } catch {
     return undefined;
   }

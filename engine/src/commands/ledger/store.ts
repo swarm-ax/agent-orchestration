@@ -23,7 +23,9 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
-/** The longest ledger row read. No limit applies to the ledger itself, which is read as a stream. */
+/** The most bytes `ledgerSegments` holds at once; `ledgerLines` streams and has no such limit. */
+const READ_BYTES = 32 * 1024 * 1024;
+/** The longest row `ledgerLines` yields. */
 const ROW_BYTES = 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
@@ -153,6 +155,26 @@ function openSegment(path: string): number | undefined {
   }
 }
 
+function readSegment(fd: number, budget: number): { text: string; size: number } {
+  if (!fstatSync(fd).isFile()) deferNow("ledger segment is not a plain file");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
+  for (;;) {
+    const chunk = Buffer.alloc(Math.min(CHUNK, budget + 1 - size));
+    const read = readSync(fd, chunk, 0, chunk.length, null);
+    if (read === 0) break;
+    size += read;
+    if (size > budget) deferNow("ledger is too large to read");
+    chunks.push(chunk.subarray(0, read));
+  }
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    Buffer.concat(chunks),
+  );
+  if (text.includes("\r")) deferNow("ledger has carriage returns");
+  return { text, size };
+}
+
 /** The rows of one open segment as Python's text mode splits them, without their newlines. */
 function* linesOf(fd: number): Generator<string> {
   if (!fstatSync(fd).isFile()) deferNow("ledger segment is not a plain file");
@@ -180,14 +202,14 @@ function* linesOf(fd: number): Generator<string> {
 }
 
 /**
- * `_ledger_snapshot` and `_ledger_lines`: every line of each archive, oldest first, then of the
- * active file. The active file is opened before the archives are listed and must still have its name
- * after that, so a rotation in between can neither hide a segment nor repeat one: it defers. The
- * layout is checked again after the last line, because a listing is not atomic and can miss both an
- * archive and the rollup that replaced it. A caller answers only after it has taken every line.
- * Takes no lock and writes nothing.
+ * `_ledger_snapshot`: what `take` reads from each archive, oldest first, then from the active file.
+ * The active file is opened before the archives are listed and must still have its name after that,
+ * so a rotation in between can neither hide a segment nor repeat one: it defers. The layout is
+ * checked again after the last read, because a listing is not atomic and can miss both an archive
+ * and the rollup that replaced it. A caller answers only after it has taken everything. Takes no
+ * lock and writes nothing.
  */
-export function* ledgerLines(real: string): Generator<string> {
+function* snapshot<T>(real: string, take: (fd: number) => Iterable<T>): Generator<T> {
   const active = openSegment(real);
   try {
     const archives = archivesOf(real);
@@ -198,16 +220,31 @@ export function* ledgerLines(real: string): Generator<string> {
     for (const archive of archives) {
       const fd = openSegment(archive) ?? deferNow("ledger archive is gone");
       try {
-        yield* linesOf(fd);
+        yield* take(fd);
       } finally {
         closeSync(fd);
       }
     }
-    if (active !== undefined) yield* linesOf(active);
+    if (active !== undefined) yield* take(active);
     archivesOf(real);
   } finally {
     if (active !== undefined) closeSync(active);
   }
+}
+
+/** `_ledger_lines`: every line of the ledger in order, a row at a time. */
+export const ledgerLines = (real: string): Generator<string> => snapshot(real, linesOf);
+
+/** The text of each segment of the ledger, at most `READ_BYTES` in all. */
+export function ledgerSegments(real: string): string[] {
+  let budget = READ_BYTES;
+  return [
+    ...snapshot(real, (fd) => {
+      const { text, size } = readSegment(fd, budget);
+      budget -= size;
+      return [text];
+    }),
+  ];
 }
 
 /**

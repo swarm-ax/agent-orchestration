@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 
-import { ledgerLines } from "./store.ts";
+import { ledgerLines, ledgerSegments } from "./store.ts";
 
 /** Reads a ledger of one archive and one active row while another writer rotates it once, right
  *  before the first `call`. */
@@ -29,7 +29,7 @@ function during(call: "openSync" | "readdirSync" | "lstatSync" | "readSync"): st
   });
   syncBuiltinESMExports();
   try {
-    return [...ledgerLines(real)];
+    return ledgerSegments(real);
   } finally {
     mock.restoreAll();
     syncBuiltinESMExports();
@@ -38,7 +38,7 @@ function during(call: "openSync" | "readdirSync" | "lstatSync" | "readSync"): st
 }
 
 void test("a rotation before the active file is opened is read whole", () => {
-  assert.deepEqual(during("openSync"), ["1", "2", "3"]);
+  assert.deepEqual(during("openSync"), ["1\n", "2\n", "3\n"]);
 });
 
 for (const call of ["readdirSync", "lstatSync"] as const)
@@ -47,10 +47,35 @@ for (const call of ["readdirSync", "lstatSync"] as const)
   });
 
 void test("a rotation after the snapshot reads the segments as they were", () => {
-  assert.deepEqual(during("readSync"), ["1", "2"]);
+  assert.deepEqual(during("readSync"), ["1\n", "2\n"]);
 });
 
-/** Reads a ledger whose active file holds `content`. */
+void test("a ledger that outgrows the limit while it is read defers", () => {
+  const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
+  const real = join(folder, "ledger.jsonl");
+  const limit = 32 * 1024 * 1024;
+  fs.writeFileSync(real, Buffer.alloc(limit, "\n"));
+  try {
+    assert.equal(ledgerSegments(real)[0]?.length, limit, "the limit itself is read");
+    // Whichever call reads the bytes, another writer appends right before it.
+    for (const call of ["readFileSync", "readSync"] as const) {
+      const original = fs[call] as (...args: unknown[]) => unknown;
+      mock.method(fs, call, (...args: unknown[]) => {
+        if (fs.statSync(real).size === limit) fs.appendFileSync(real, "{}\n");
+        return original(...args);
+      });
+    }
+    syncBuiltinESMExports();
+    assert.throws(() => ledgerSegments(real), { message: "ledger is too large to read" });
+    assert.equal(fs.statSync(real).size, limit + 3);
+  } finally {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+/** Streams a ledger whose active file holds `content`. */
 function read(content: string | Buffer): string[] {
   const folder = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "segments-")));
   const real = join(folder, "ledger.jsonl");
