@@ -10,7 +10,6 @@ from .repo_common import (
     CHANGELOG_PATH,
     FRAGMENT_PATH,
     HERE,
-    ORCH_ENTRY,
     ORCH_SCRIPTS,
     REPO_ROOT,
     SKILL_PATH,
@@ -42,7 +41,8 @@ FENCE_CLOSE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})\s*$")  # a closing fence car
 SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
-CLI_SCRIPTS = (("orch", ORCH_ENTRY), ("repo", "tools/repo.py"))
+CLI_SPEC = "engine/contracts/cli-v1.json"
+CLI_SCRIPTS = (("repo", "tools/repo.py"),)
 
 
 CLI_MENTION_RE = re.compile(r"\b(orch|repo)\.py[ \t]+([a-z][a-z-]*)\b")
@@ -417,9 +417,25 @@ def check_knobs(root, report):
 
 
 # ---------- rule: cli ----------
+def load_cli_spec(root, report):
+    """{subcommand: set of option strings} for `orch` from the frozen spec {"orch": {subcommand: [option strings]}}; None after an error."""
+    spec = load_json(root, CLI_SPEC, report, "cli")
+    if spec is None:
+        return None
+    commands = spec.get("orch") if isinstance(spec, dict) else None
+    if not (isinstance(commands, dict) and commands and all(
+            isinstance(sub, str) and isinstance(flags, list) and all(isinstance(flag, str) for flag in flags)
+            for sub, flags in commands.items())):
+        report.error("cli", "%s must map \"orch\" to {subcommand: [option strings]}" % CLI_SPEC)
+        return None
+    return {sub: set(flags) | {"-h", "--help"} for sub, flags in commands.items()}
+
+
 def load_cli_parsers(root, report):
-    """{name: {subcommand: set of option strings}} from each script's build_parser() under `root`."""
+    """{name: {subcommand: set of option strings}}: `orch` from the frozen spec, the rest from build_parser() under `root`."""
     parsers = {}
+    if (commands := load_cli_spec(root, report)) is not None:
+        parsers["orch"] = commands
     for name, rel in CLI_SCRIPTS:
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
