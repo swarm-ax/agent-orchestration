@@ -1,5 +1,11 @@
 // `defer` and `escalate` refusals over a plain assets.yaml: handled cases match orch.py and write
 // nothing; every verdict, and any state Python reads first, hands over.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
 import { assets, compare, plain, pool, type Case } from "./select-sandbox.process.test.ts";
 
 const known = "claude:claude-opus-5-5,codex:gpt-6-2-sol";
@@ -105,7 +111,39 @@ const handled: Case[] = [
   ),
 ];
 
+const history = "ledger.jsonl.archive-2026010100000000";
+const noAssets = (content: string | Uint8Array): Partial<Case> => ({
+  assets: null,
+  home: { [history]: content },
+});
+// The disk follows the link before the `..`, so the file Python reads sits outside the home.
+const behindLink: Partial<Case> = {
+  assets: null,
+  assetsAt: "link/../assets.yaml",
+  files: { "real/assets.yaml": assets(pool("codex", "tpm_limit: 0")), "real/sub/a": "" },
+  links: { link: "../work/real/sub" },
+};
+
 const deferred: Case[] = [
+  esc("an empty ledger archive without assets", {}, noAssets("")),
+  esc(
+    "an unreadable ledger archive without assets",
+    {},
+    {
+      ...noAssets(Uint8Array.of(0xff)),
+      python: "cannot record escalation",
+    },
+  ),
+  dfr("a ledger archive without assets", ["--ref", "X"], noAssets("")),
+  esc(
+    "local catalog without assets",
+    {},
+    {
+      assets: null,
+      home: { "catalog.local.yaml": "models: []\n" },
+    },
+  ),
+  esc("a parent segment behind a link", {}, { ...behindLink, python: "tpm_limit" }),
   dfr("a verdict runs the gate", verdict),
   dfr("user hold writes", ["--ref", "X", "--user-hold", "--needs", "T2"]),
   dfr("plans directory", ["--ref", "X"], { home: { "plans/a.md": "# a\n" } }),
@@ -140,3 +178,36 @@ const deferred: Case[] = [
 ];
 
 await compare(handled, deferred);
+
+// A blocked synchronous read cannot be timed out from inside, so the dispatch runs in a child.
+const entry = new URL("../slice-router/entry.ts", import.meta.url).href;
+const script = `
+import { dispatchSliceA } from ${JSON.stringify(entry)};
+const [command, cwd, assets] = process.argv.slice(1);
+const route = {
+  assets: { preferences: { runtime: { engine: "ts" } } },
+  env: { PATH: process.env.PATH, AGENT_ORCHESTRATION_ASSETS: assets },
+  nativeAvailable: true,
+  nodeAvailable: true,
+};
+const argv = command === "select" ? ["--available", "a:b", "--complexity", "hard", "--risk", "low"] : ["--ref", "X"];
+process.stdout.write(dispatchSliceA(command, argv, { cwd, route }).status);
+`;
+
+for (const command of ["defer", "select"])
+  await test(`${command}: an assets FIFO without a writer defers without blocking`, () => {
+    const sandbox = mkdtempSync("/tmp/fifo-assets-");
+    try {
+      const path = join(sandbox, "assets.yaml");
+      assert.equal(spawnSync("mkfifo", [path]).status, 0);
+      const child = spawnSync(
+        process.execPath,
+        ["--input-type=module", "-e", script, command, sandbox, path],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      assert.equal(child.signal, null, "the read blocked");
+      assert.equal(child.stdout, "defer", child.stderr);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
