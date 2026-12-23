@@ -78,8 +78,13 @@ export function settled<T>(run: OneCallRun, work: () => T): T {
   }
 }
 
-/** What the attempt marker says of an earlier attempt for this range. */
-export function earlierAttempt(run: OneCallRun, retryRemoved: PyJson): void {
+/** What the attempt marker says of an earlier attempt for this range; `beforeClear` runs the
+ * checks that may defer before a fresh retry removes the marker. */
+export function earlierAttempt(
+  run: OneCallRun,
+  retryRemoved: PyJson,
+  beforeClear: () => void,
+): void {
   const { ports, a } = run;
   const marker = readAttemptMarker(ports.files, run.markerPath);
   if (marker === null) return;
@@ -89,8 +94,10 @@ export function earlierAttempt(run: OneCallRun, retryRemoved: PyJson): void {
     pyEq(confirmed, retryRemoved) &&
     !pyEq(marker.get("retry_removed") ?? null, retryRemoved);
   const state = marker.get("state") ?? null;
-  if (fresh) clearAttemptMarker(ports.files, run.markerPath);
-  else if (pyEq(state, "admitted")) {
+  if (fresh) {
+    beforeClear();
+    clearAttemptMarker(ports.files, run.markerPath);
+  } else if (pyEq(state, "admitted")) {
     saveAdmission(ports, run.admission, run.current);
     throw new LandingSettled(run.useQueue ? "queued" : "merged");
   } else if (pyEq(state, "pending")) throw new QueueOutcomeUnknown(UNFINISHED);

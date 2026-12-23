@@ -12,7 +12,7 @@ import { checkDeadline, DRIFT, earlierAttempt, settled } from "./once-run.ts";
 import type { OneCallRun } from "./once-run.ts";
 import { isDict, type PyJson, type PyObject } from "./py-json.ts";
 import { sameItem } from "./py-value.ts";
-import { checkAdapterPending } from "./required-checks.ts";
+import { adapterRequiredChecks, checkAdapterPending } from "./required-checks.ts";
 
 /** The live range, read and checked against the preflight's. */
 function liveRange(run: OneCallRun): PyObject {
@@ -56,7 +56,7 @@ export function attemptOnce(run: OneCallRun, regime: string): PyObject | Landing
   if (stop !== null) return stop;
   ports.validateEffect(live);
   const retryRemoved = (a["retry_removed"] ?? null) as PyJson;
-  earlierAttempt(run, retryRemoved);
+  earlierAttempt(run, retryRemoved, () => run.useQueue && adapterRequiredChecks(live));
   const pending = run.useQueue ? checkAdapterPending(live, regime) : [];
   if (pending.length > 0) run.lastPending.splice(0, run.lastPending.length, ...pending);
   checkDeadline(run);
