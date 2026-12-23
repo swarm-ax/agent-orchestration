@@ -1,0 +1,1 @@
+{"path": "engine/src/commands/review/selection-load.ts", "request": "#617 A2a (CRA #1329): loadSelection ports _load_selection with bound_reviewer and _selection_review_range, and defers a fresh select, a retry and a range only git matches"}
