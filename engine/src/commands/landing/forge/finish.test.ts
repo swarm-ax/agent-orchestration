@@ -9,11 +9,13 @@ import { landCheckCommand } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { JsonObject } from "../ports.ts";
 import { world } from "./base-world-harness.process.test.ts";
+import type { Answer, WorldSpec } from "./base-world-harness.process.test.ts";
 import {
   finishLanding,
   freshReceipt,
   LandingLockUnusable,
   PendingRequiredChecks,
+  policyBlobDigest,
   PyOSError,
   PyValueError,
   sortedDumps,
@@ -29,7 +31,13 @@ import type {
   StateFiles,
 } from "./entry.ts";
 
-const [B, H, R] = ["1a", "2b", "3c"].map((pair) => pair.repeat(20)) as [string, string, string];
+const [B, H, R, N, A1] = ["1a", "2b", "3c", "4d", "5e"].map((pair) => pair.repeat(20)) as [
+  string,
+  string,
+  string,
+  string,
+  string,
+];
 const REF = "github.com/o/r#12";
 const LEDGER = "led/ledger.jsonl";
 const RANGE: Record<string, PyJson> = {
@@ -75,7 +83,10 @@ type Event = readonly unknown[];
 
 /** The finish's fakes: every call lands in `events`; `script` answers the forge, the closing
  * references, the recheck and the two queue functions. */
-function setup(script: Partial<Record<string, (...args: never[]) => unknown>> = {}) {
+function setup(
+  script: Partial<Record<string, (...args: never[]) => unknown>> = {},
+  spec: WorldSpec = { local: [B, H], reads: {}, fetches: {} },
+) {
   const events: Event[] = [];
   const lines: string[] = [];
   const files: StateFiles = {
@@ -90,7 +101,7 @@ function setup(script: Partial<Record<string, (...args: never[]) => unknown>> = 
     abspath: (path) => `/abs/${path}`,
     makedirs: () => undefined,
   };
-  const git = world({ local: [B, H], reads: {}, fetches: {} });
+  const git = world(spec);
   const call = (name: string, fallback: unknown) =>
     (script[name] as ((...args: unknown[]) => unknown) | undefined) ?? (() => fallback);
   const ports: FinishPorts = {
@@ -142,7 +153,7 @@ function setup(script: Partial<Record<string, (...args: never[]) => unknown>> = 
       return call("executable", "queued; run the status command above")() as string;
     },
   };
-  return { ports, events, lines };
+  return { ports, events, lines, calls: git.calls };
 }
 
 function finish(
@@ -150,12 +161,14 @@ function finish(
   saved: PyObject | null,
   input: Partial<FinishInput> = {},
   script: Parameters<typeof setup>[0] = {},
+  moved: { readonly spec?: WorldSpec; readonly preflight?: Partial<LandingPreflight> } = {},
 ) {
-  const run = setup(script);
+  const run = setup(script, moved.spec);
   const preflight: LandingPreflight = {
     item: { repo: "github.com/o/r", itemId: "12" },
     current: dict(RANGE),
     coordinates: COORDINATES,
+    ...moved.preflight,
     saved,
   };
   const full: FinishInput = {
@@ -425,6 +438,79 @@ void test("F14.8 and F14.10: the queue prints its status command first, and a re
   const first = finish(SAVED, decision(), {}, { recheck: () => stop });
   assert.deepEqual(first.got, stop);
   assert.ok(!first.events.some((event) => event[0] === "effect"));
+});
+
+/** A base moved from B to N: both tips hold the same policy, B is N's ancestor, the head is not,
+ * and the head still forks at the reviewed base R. */
+const POLICY = policyBlobDigest("", A1);
+const agents = (commit: string): Record<string, Answer> => ({
+  [`ls-tree -z ${commit} -- .agents AGENTS.md`]: { rc: 0, out: `100644 blob ${A1}\tAGENTS.md\0` },
+});
+const MOVED: Record<string, Answer> = {
+  ...agents(B),
+  ...agents(N),
+  [`merge-base --is-ancestor ${B} ${N}`]: { rc: 0 },
+  [`merge-base --is-ancestor ${H} ${N}`]: { rc: 1 },
+  [`merge-base --all ${N} ${H}`]: { rc: 0, out: `${R}\n` },
+};
+const QUEUE: JsonObject = { ...INPUTS, enqueue: true };
+
+void test("F14.5 and F14.10: an executable queue gets the raw receipt a base move realigned", () => {
+  // The receipt names B; the range has moved to N with the same policy since it was written.
+  const range = dict({ ...RANGE, base: N });
+  const saved = decision({ policy_blob_oid: POLICY, queue: true }, QUEUE);
+  const run = finish(
+    SAVED,
+    saved,
+    { inputs: QUEUE },
+    { forge: () => dict({ ...RANGE, base: N }) },
+    {
+      spec: { local: [B, N, H], reads: MOVED, fetches: {} },
+      preflight: {
+        current: range,
+        coordinates: COORDINATES.map(([key, value]) => [key, key === "base_tip" ? N : value]),
+      },
+    },
+  );
+  assert.deepEqual(run.got, passed("queued; run the status command above; then announce"));
+  assert.deepEqual(
+    run.events.find((event) => event[0] === "executable"),
+    ["executable", H, saved, "land"],
+  );
+});
+
+void test("F14.9: under --adapter github, a moved base fetches the pull's head on any host", () => {
+  const target = "ghe.example.com/o/r#12";
+  const fields = { ...RANGE, repo: "ghe.example.com/o/r", target };
+  const named = (key: string, value: PyJson): PyJson =>
+    key === "repo" ? fields.repo : key === "target" || key === "ref" ? target : value;
+  const coordinates = COORDINATES.map(([key, value]): [string, PyJson] => [key, named(key, value)]);
+  const saved = decision(
+    { ...Object.fromEntries(coordinates), policy_blob_oid: POLICY, queue: true },
+    QUEUE,
+  );
+  // The head is missing; only the pull's ref brings it, and only the adapter says it is GitHub's.
+  const reads: Record<string, Answer> = {
+    ...MOVED,
+    remote: { rc: 0, out: "origin\n" },
+    "remote get-url -- origin": { rc: 0, out: "git@ghe.example.com:o/r.git\n" },
+  };
+  const run = finish(
+    { ...SAVED, adapter: "github", ref: target, target },
+    saved,
+    { inputs: QUEUE },
+    { forge: () => dict({ ...fields, base: N }) },
+    {
+      spec: {
+        local: [B, N],
+        reads,
+        fetches: { "origin refs/pull/12/head": { rc: 0, brings: [H] } },
+      },
+      preflight: { item: { repo: fields.repo, itemId: "12" }, current: dict(fields), coordinates },
+    },
+  );
+  assert.deepEqual(run.got, passed("queued; run the status command above; then announce"));
+  assert.ok(run.calls.some((call) => call.includes("refs/pull/12/head")));
 });
 
 void test("one-call landing, a --write-receipt or a retry command that is not text defer first", () => {
