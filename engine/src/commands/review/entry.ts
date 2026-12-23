@@ -6,7 +6,6 @@
 // hold to the report. Pure functions apart from that ledger reader
 // and the row writer; the lock, git, the report's ledger reads, the gate, the target and the identity
 // router run through injected hooks.
-export * from "./after-python.ts";
 export * from "./candidate.ts";
 export * from "./cap-flow.ts";
 export * from "./coverage.ts";
