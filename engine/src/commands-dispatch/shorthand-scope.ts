@@ -1,12 +1,15 @@
 import { repoOf } from "../commands/ledger/log-repo.ts";
 import { get } from "../commands/retro/ledger.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { isAscii } from "./pycompat.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
 export type Vars = Readonly<Record<string, string | undefined>>;
 type Fields = Readonly<Record<string, unknown>>;
 
+/** The only `--ref` spellings answered: a bare label, `#` optional, that `_clean_ref` keeps as is. */
+const PLAIN_REF = pythonRegex(String.raw`^#?[A-Za-z0-9][A-Za-z0-9._-]{0,62}\Z`);
 const scopeRefusal = "pass the same --ref and repository used for select";
 
 /** Might the row be about the requested item under another spelling (`#6`, `acme/r#6`, a URL)? */
@@ -55,6 +58,8 @@ export function shorthandScope(
   vars: Vars | undefined,
 ): string | undefined {
   if (get(receipt, "exact_shorthand") !== true) return undefined;
+  // Spaces, paths and URLs hide other spellings of the item, or fail Python's URL parse first.
+  if (!PLAIN_REF.test(ref)) deferNow("ref spelling needs Python");
   if (readEarlier(receipt, ref, rows, assets)) deferNow("state read before the scope check");
   if (get(receipt, "ref") !== ref) return scopeRefusal;
   if (preference(assets, "ledger.repo_aliases") !== undefined) deferNow("repository aliases");

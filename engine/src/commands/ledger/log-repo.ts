@@ -22,6 +22,8 @@ const SUSPICIOUS = pythonRegex(
   String.raw`^unknown\Z|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
   "i",
 );
+/** A printable ASCII path with no surrounding space, then git's newline. */
+const PLAIN_PATH = pythonRegex(String.raw`^[!-~](?:[ -~]*[!-~])?\n?\Z`);
 /** `https://host/...`, `ssh://git@host/...` or `git@host:...`: no password, query or escapes. */
 const ORIGIN = pythonRegex(
   String.raw`^(?:https://[A-Za-z0-9.-]+/|ssh://git@[A-Za-z0-9.-]+/|git@[A-Za-z0-9.-]+:)` +
@@ -39,6 +41,8 @@ export function git(where: Where, argv: readonly string[]): { code: number; stdo
 function toplevel(where: Where): string | undefined {
   const found = git(where, ["rev-parse", "--show-toplevel"]);
   const path = found.stdout.trim();
+  // JS `trim` also strips U+FEFF and other non-ASCII space that Python's `strip` keeps.
+  if (found.code === 0 && !PLAIN_PATH.test(found.stdout)) deferNow("checkout path needs Python");
   return found.code === 0 && path !== "" ? path : undefined;
 }
 

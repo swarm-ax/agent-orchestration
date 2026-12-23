@@ -63,6 +63,8 @@ type Case = {
   assets?: string;
   /** The command runs from this folder of the checkout. */
   sub?: string;
+  /** Name of the checkout folder (default `work`). */
+  dir?: string;
   /** Extra environment for the port and for Python. */
   vars?: Record<string, string>;
   defers?: boolean;
@@ -73,9 +75,6 @@ type Case = {
 const refused: Case[] = [
   { name: "another shorthand", ref: "#6" },
   { name: "a bare number", ref: "5" },
-  { name: "a full ref", ref: "acme/r#5" },
-  { name: "a URL", ref: "https://github.com/acme/r/issues/5" },
-  { name: "a padded ref", ref: " #5" },
   { name: "a different case", ref: "#5a", receipt: { ref: "#5A" } },
   { name: "a receipt without a ref", receipt: { ref: null } },
   { name: "another repository", repoName: "other" },
@@ -157,6 +156,30 @@ const deferred: Case[] = [
     origin: "https://github.com/acme/wt-abc.git",
   },
   { name: "a non-ASCII ref", ref: "#5\u00e9" },
+  { name: "a full ref", ref: "acme/r#5" },
+  { name: "a URL", ref: "https://github.com/acme/r/issues/5" },
+  { name: "a padded ref", ref: " #5" },
+  {
+    name: "a ref with a trailing space beside its full spelling",
+    ref: "#6 ",
+    ledger: [
+      { event: "select", run_id: "x3", repo: "r", ref: "acme/r#6", ts: NOW, cap_decision: "land" },
+    ],
+  },
+  {
+    name: "a URL with a query beside its full spelling",
+    ref: "https://github.com/acme/r/issues/6?x=1",
+    ledger: [
+      { event: "select", run_id: "x3", repo: "r", ref: "acme/r#6", ts: NOW, cap_decision: "land" },
+    ],
+  },
+  { name: "an invalid URL ref", ref: "https://[bad/a/b/issues/6" },
+  {
+    name: "a checkout folder ending in U+FEFF",
+    dir: "work\ufeff",
+    origin: "https://github.com/acme/app.git",
+    passes: true,
+  },
   {
     name: "a steered git directory",
     sub: "sub",
@@ -257,7 +280,7 @@ for (const spec of cases) {
     const sandbox = mkdtempSync("/tmp/dispatch-shorthand-");
     try {
       const home = join(sandbox, "home");
-      const work = join(sandbox, "work");
+      const work = join(sandbox, spec.dir ?? "work");
       mkdirSync(work);
       mkdirSync(dirname(join(home, "x")), { recursive: true });
       writeFileSync(
