@@ -174,6 +174,39 @@ void test("F10.18b and F10.18c: a moved base needs the queue, no merged check an
   assert.deepEqual(calls, []);
 });
 
+void test("F10.18c: the GitHub adapter fetches a missing head's PR ref on any host", () => {
+  const item: ForgeItem = { repo: "ghe.example/o/r", itemId: "12" };
+  const remote: Record<string, Answer> = {
+    remote: { rc: 0, out: "origin\n" },
+    "remote get-url -- origin": { rc: 0, out: "git@ghe.example:o/r.git\n" },
+  };
+  const fetches = {
+    [`origin ${H}`]: { rc: 1 },
+    "origin refs/pull/12/head": { rc: 0, brings: [H] },
+  };
+  for (const [adapter, reason] of [
+    ["github", null],
+    [null, "moved target commit could not be fetched before execution"],
+  ] as const) {
+    const model = world({ local: [O, N], reads: { ...READS, ...remote }, fetches });
+    const ports = {
+      exec: model.exec,
+      env: { PATH: "/usr/bin" },
+      clock: model.clock,
+      gitDeadline: null,
+    };
+    const live = range({ base: N });
+    const check = { reviewedBase: R, useQueue: true, item, adapter };
+    let got: unknown;
+    try {
+      got = verifyLiveRange(ports, "repo", range(), live, check);
+    } catch (error) {
+      got = error;
+    }
+    assert.ok(reason === null ? got === live : raised(reason)(got), String(adapter));
+  }
+});
+
 const receipt = (fields: Record<string, PyJson> = {}): PyObject =>
   dict({
     decision: "land",

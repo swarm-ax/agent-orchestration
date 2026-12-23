@@ -215,6 +215,9 @@ void test("F10.4: the policy blob digest of a commit's own tree", () => {
   assert.equal(blob(policy(O, T1, B1, tree, "")), policyBlobDigest("", ""));
   // A row without its closing NUL is not a row.
   assert.equal(blob(policy(O, T1, B1, tree + agents.slice(0, -1))), policyBlobDigest(B1, ""));
+  // `bytes.split()` also splits at a vertical tab and a form feed.
+  const spaced = `100755\x0bblob\x0c${A1}\tAGENTS.md\0`;
+  assert.equal(blob(policy(O, T1, B1, spaced)), policyBlobDigest("", A1));
   for (const [why, reads, commit] of [
     ["not a commit name", policy(O), "zz"],
     ["not text", policy(O), 7],

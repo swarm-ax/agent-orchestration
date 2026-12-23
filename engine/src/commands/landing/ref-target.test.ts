@@ -35,6 +35,10 @@ const GITHUB_ROWS: readonly (readonly [unknown, boolean])[] = [
   ["https://github.com/acme/repo.git/pull/12", false],
   ["https://github.com/acme/repo/pull/12\n", true],
   ["https://github.com/acme/repo/pull/12 x", false],
+  ["https://github.com/acme/repo/pull/12#a\u0001b", false],
+  ["https://github.com/acme/repo/pull/12?q=\u0007", false],
+  ["https://github.com/acme/repo/ISSUES/12", false],
+  ["https://github.com/acme/repo/PULL/12", true],
 ];
 
 void test("a --ref names a GitHub target as PR-N, the item or its change request URL", () => {

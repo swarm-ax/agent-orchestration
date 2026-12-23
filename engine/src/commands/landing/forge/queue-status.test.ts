@@ -11,7 +11,8 @@ import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedClosing } from "../ports.ts";
 import { nodeStateFiles, pyJsonLoads, receiptQueueStatus, statusCommand } from "./entry.ts";
-import type { PyJson, StatusPorts } from "./entry.ts";
+import type { PyJson, PyObject, StatusPorts } from "./entry.ts";
+import { attemptPath } from "./markers.ts";
 
 const [A, B, C, D] = ["a", "b", "c", "d"].map((char) => char.repeat(40)) as [
   string,
@@ -144,6 +145,8 @@ void test("D5: every way the closing is not recorded is a fixed note before the 
   const rows: [Options, string][] = [
     [{ rows: [{ ...ROUND, head: B }] }, "no accepted review round at the merged head"],
     [{ rows: [{ ...ROUND, ref: "PR-13" }] }, "no accepted review round at the merged head"],
+    // A ref only Python's Unicode case folding keys is not accepted.
+    [{ rows: [{ ...ROUND, ref: "caf\u00e9" }] }, "no accepted review round at the merged head"],
     [{ rows: () => assert.fail("/secret/ledger.jsonl") }, "the review ledger cannot be read"],
     [{ receipt: { ...RECEIPT, base: "short" } }, "the receipt names no reviewed range"],
     [{ receipt: { ...RECEIPT, base: undefined } }, "the receipt names no reviewed range"],
@@ -212,4 +215,30 @@ void test("F12.6: GitHub's pending checks join a list's items, a str's character
   const run = world(t, { answer: { ...pending([1]), checks_error: "HTTP 403" } });
   assert.throws(() => receiptQueueStatus(run.ports, ARGS), Defer);
   assert.deepEqual(run.lines, []);
+});
+
+void test("F12.3 and F12.7: GitHub's empty checks error or guidance is none, as Python's truthiness", (t) => {
+  const status = statusCommand(ARGS);
+  const pending = world(t, { answer: { status: "pending", checks_error: "" } });
+  assert.equal(receiptQueueStatus(pending.ports, ARGS), 0);
+  assert.deepEqual(pending.lines, [`action: pending; recheck with ${status}`]);
+  const answer = { status: "not admitted", checks_error: "HTTP 403", checks_guidance: "" };
+  const unread = world(t, { answer });
+  assert.equal(receiptQueueStatus(unread.ports, ARGS), 0);
+  assert.deepEqual(unread.lines, [
+    "note: GitHub checks unreadable: HTTP 403",
+    "action: not admitted; the adapter reports no queue entry; grant the token read access to check runs and commit statuses, then recheck with " +
+      status,
+  ]);
+});
+
+void test("F12.2: GitHub ignores an executable adapter's attempt file beside the receipt", (t) => {
+  const run = world(t);
+  const state = pyJsonLoads(JSON.stringify({ ...RECEIPT, base: C })) as PyObject;
+  writeFileSync(
+    attemptPath(nodeStateFiles(run.dir), "receipt.json", state, { HOME: run.dir }),
+    "{}",
+  );
+  assert.equal(receiptQueueStatus(run.ports, ARGS), 0);
+  assert.deepEqual(run.lines, [`action: pending; recheck with ${statusCommand(ARGS)}`]);
 });
