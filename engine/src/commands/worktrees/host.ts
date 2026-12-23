@@ -8,11 +8,14 @@ import { strip } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { Env } from "../../slice-router/router.ts";
 import { writeAtomic } from "../board/snapshot.ts";
 import { deferNow } from "../shared/result.ts";
 
-export type Context = { cwd: string; assetsPath: string; env: Env };
+export type Context = {
+  cwd: string;
+  assetsPath: string;
+  env: Readonly<Record<string, string | undefined>>;
+};
 
 export const MIN_IDLE_HOURS = 24;
 const SUMMARY_MAX_BYTES = 64 * 1024;
