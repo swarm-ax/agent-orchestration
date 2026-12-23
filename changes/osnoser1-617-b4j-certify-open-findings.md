@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- The TypeScript `review-round` port (`engine/src/commands/review/`, not yet wired into `cli.ts`) no longer certifies a clean round's blobs while an earlier round of the PR keeps a blocking finding that no later review resolves (part of `#617`, CRA `#1329` P1-1). Before, a clean delta from the findings round's head without `--resolves`, or a clean review of the same head, certified the blobs. `openFindings` uses Python's definition of the open findings: `_review_resolution_rows` without implementer runs, then `_unresolved_reviews`, keeping each resolution target that `blocks_landing` or lists unexecuted items. Follow-up and accepted-risk findings do not block, unless `block_followups_before_cap` is set. A delta's resolution of a blocking finding stays open, because Python checks it in git, so the port certifies less than Python resolves, never more. A round that lists unexecuted items in any form certifies nothing either, as Python's land-check takes no such round.
