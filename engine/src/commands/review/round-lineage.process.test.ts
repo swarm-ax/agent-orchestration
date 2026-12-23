@@ -276,7 +276,14 @@ type Connection = {
   prepare: (sql: string) => ReturnType<DatabaseSync["prepare"]>;
 };
 const sqlite: Connection = DatabaseSync.prototype;
-const round = { event: "review-round", run_id: "r1", base: sha("a"), head: sha("b"), dirty: false };
+const round = {
+  event: "review-round",
+  run_id: "r1",
+  result: "clean",
+  base: sha("a"),
+  head: sha("b"),
+  dirty: false,
+};
 const clean = {
   repo: "o/r",
   prRef: "topic",
