@@ -1,0 +1,138 @@
+// What _review_round (orch_review_rounds.py) decides between its ledger snapshot and the recorded
+// turn: _round_policy, the row it hands to _record_review (review_result, the empty
+// _review_identity, _review_range without a base), the escalation threshold _finish_recording reads,
+// and which raised errors the command reports as ledger access or as the action. The checkout's
+// repository name, the policy and options readers are ports.
+import { preference } from "../../core/assets.ts";
+import type { YamlMap } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { PyOSError, PyUnicodeError, PyValueError } from "../landing/forge/errors.ts";
+import { AppendFailed } from "../ledger/store.ts";
+import { MalformedRowError } from "./ledger-read.ts";
+import type { ReviewOptions } from "./outcome.ts";
+import { truthy } from "./projection.ts";
+import type { Row } from "./projection.ts";
+import { Defer, isAscii } from "./report-text.ts";
+import { reviewResult } from "./review-cli.ts";
+
+/** `_assets_at(ap)`: the view the command reads, and the file text it was parsed from. */
+export interface RoundAssets {
+  readonly map: YamlMap;
+  readonly text: string;
+}
+
+/** `orch_gate_target.review(...)`: the target tip's facts the round reads. */
+export interface RoundTarget {
+  readonly reviewable: unknown;
+  readonly policy: Row;
+  readonly skillHold?: string | undefined;
+}
+
+export interface PolicyPorts {
+  /** `core._log_repo(None, aliases, root)`: the checkout's own repository name. */
+  readonly checkoutRepo: (root: string, assets: RoundAssets) => string | undefined;
+  /** `core._project_options(root, strict_review=strict)`. */
+  readonly projectOptions: (root: string, strict: boolean) => Row;
+  /** `_review_options(assets, policy)`. */
+  readonly reviewOptions: (assets: RoundAssets, policy: Row) => ReviewOptions & Row;
+}
+
+const given = (value: unknown): boolean => value !== undefined && value !== null;
+
+/** `_round_policy(...)`'s options: the target's when it is fresh, the checkout's otherwise. */
+export function roundPolicy(
+  a: Row,
+  target: RoundTarget | undefined,
+  root: string,
+  repo: string,
+  assets: RoundAssets,
+  ports: PolicyPorts,
+): ReviewOptions & Row {
+  const local = given(a.repo_dir) || !given(a.repo) || repo === ports.checkoutRepo(root, assets);
+  const fresh = local && target !== undefined && truthy(target.reviewable);
+  const checkout = local ? ports.projectOptions(root, truthy(a.text_only) && !fresh) : {};
+  const options = ports.reviewOptions(assets, fresh ? target.policy : checkout);
+  if (!fresh || need(options, "post_cap_fix_review") === "once") return options;
+  // Python keeps the checkout's round budget for default configurations until #910.
+  const budget = ports.reviewOptions(assets, checkout);
+  need(budget, "max_rounds");
+  return { ...options, max_rounds: budget.max_rounds, on_cap: need(budget, "on_cap") };
+}
+
+function need(row: Row, key: string): unknown {
+  if (!Object.hasOwn(row, key)) throw new Defer(`the review options have no ${key}`);
+  return row[key];
+}
+
+/** `_review_range` without `--base`: no range fields, or why the evidence needs one. */
+function reviewRange(a: Row): void {
+  if (given(a.merge_from) && (given(a.rebase_from) || given(a.delta_from)))
+    throw new PyValueError("use --merge-from without --rebase-from or --delta-from");
+  if (given(a.base)) throw new Defer("the reviewed range is not ported (X1)");
+  const evidence = truthy(a.delta_from) || truthy(a.evidence) || truthy(a.dirty);
+  if (given(a.rebase_from) || given(a.merge_from) || evidence)
+    throw new PyValueError("pass --base SHA and --head SHA for range evidence");
+}
+
+export type RoundRow =
+  | { readonly kind: "row"; readonly row: Row }
+  | {
+      readonly kind: "invalid";
+      readonly message: string;
+      readonly example?: readonly [string, string];
+    };
+
+/** The row `_review_round` builds; it prints the report's advisories as Python's parser does. */
+export function roundRow(
+  a: Row,
+  repo: string,
+  ref: string,
+  home: string | undefined,
+  print: (line: string) => void,
+): RoundRow {
+  const row: Record<string, unknown> = { repo, ref, run_id: a.run_id };
+  if (truthy(a.self_review))
+    return { kind: "row", row: { ...row, event: "self-review", role: "implementer" } };
+  const outcome = reviewResult(a, home);
+  for (const line of outcome.advisories) print(line);
+  if (outcome.kind === "invalid") return outcome;
+  const { result, counts, unexecuted, items } = outcome;
+  if (items.length > 0) row.items = items;
+  const identity = [a.reviewer, a.implementer, a.report, given(a.base) ? null : a.head];
+  if (identity.some(given)) throw new Defer("the reviewer identity is the ReviewerSelection lane");
+  Object.assign(row, { event: "review-round", role: "reviewer" });
+  reviewRange(a);
+  if (given(result)) row.result = result;
+  if (truthy(counts)) row.finding_classes = counts;
+  if (unexecuted.length > 0) row.unexecuted = unexecuted;
+  if (truthy(a.resolves)) row.resolves = [...new Set(a.resolves as string[])];
+  return { kind: "row", row };
+}
+
+const PY_NUMBER = pythonRegex(String.raw`^-?\d+(?:\.\d+)?\Z`);
+const DECIMAL_FINDINGS = pythonRegex(String.raw`(?:^|[\s{,"'])findings["']?\s*:\s*-?[0-9]+\.[0-9]`);
+
+/** `_escalation_prefs(assets)["findings"]`: an int of at least 1, else 3. */
+export function escalationThreshold(assets: RoundAssets): number {
+  const value = preference(assets.map, "escalation.findings");
+  // Python's `\d` reads these digits as a number; a quoted string would be one too.
+  if (typeof value === "string" && !isAscii(value) && PY_NUMBER.test(value))
+    throw new Defer("escalation.findings spells a number in digits outside ASCII");
+  if (typeof value !== "number") return 3;
+  if (!Number.isFinite(value)) throw new Defer("escalation.findings overflows a double");
+  if (!Number.isInteger(value)) return 3;
+  if (!Number.isSafeInteger(value)) throw new Defer("escalation.findings is an int past 2**53");
+  // The parser reads `5` and `5.0` alike; Python reads `5.0` as a float.
+  if (DECIMAL_FINDINGS.test(assets.text)) throw new Defer("escalation.findings may be a float");
+  return value >= 1 ? value : 3;
+}
+
+const ACCESS = "restore ledger access before recording the review round";
+
+/** The action for what `_review_round`'s `except` clauses catch, or undefined to raise it. */
+export function recordFailure(error: unknown): string | undefined {
+  if (error instanceof PyOSError || error instanceof PyUnicodeError) return ACCESS;
+  if (error instanceof AppendFailed) return ACCESS;
+  if (error instanceof PyValueError || error instanceof MalformedRowError) return error.message;
+  return undefined;
+}

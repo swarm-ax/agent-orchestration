@@ -94,6 +94,8 @@ export type RecordedTurn =
       readonly n: number;
       /** The recorded row, with the fields `_append_review` set when it was written. */
       readonly row: Row;
+      /** The incoming row as `_record_review` leaves it: the gate fingerprints it as `review`. */
+      readonly record: Row;
       readonly ci: RecordedCi;
       readonly report: ReportInputs;
       readonly written: boolean;
@@ -106,9 +108,9 @@ export type ReviewView = Extract<View, { kind: "view" }>;
 const NO_CI: RecordedCi = { lines: [], failed: [], fixes: [] };
 const NO_REPORT: ReportInputs = { snapshot: undefined, total: 0, rung: undefined };
 const invalid = (message: string): RecordedTurn => ({ kind: "invalid", message });
-const recorded = (n: number, row: Row, written: boolean): RecordedTurn => {
+const recorded = (n: number, row: Row, record: Row, written: boolean): RecordedTurn => {
   const report = NO_REPORT;
-  return { kind: "recorded", n, row, ci: NO_CI, report, written, fixRound: false };
+  return { kind: "recorded", n, row, record, ci: NO_CI, report, written, fixRound: false };
 };
 
 type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
@@ -125,7 +127,7 @@ function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): R
   if (record.event !== "self-review") throw new Defer("an event other than a review turn");
   const { rows, n } = view;
   if (n <= rows.length || rows.length >= input.selfLimit)
-    return recorded(rows.length, record, false);
+    return recorded(rows.length, record, record, false);
   if (truthy(record._candidate)) throw new Defer("a staged self-review");
   if (input.rebaseFrom !== undefined || input.mergeFrom !== undefined)
     throw new Defer("a self-review of a range diff");
@@ -135,7 +137,7 @@ function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): R
   const head = ports.turn.checkoutHead();
   if (truthy(head)) put(effective, "checkout_head", head);
   const row = append(input.now, ports, { effective, previous: {}, added: [] });
-  return typeof row === "string" ? invalid(row) : recorded(n, row, true);
+  return typeof row === "string" ? invalid(row) : recorded(n, row, effective, true);
 }
 
 /** After the cap step: adjudications, evidence, the r1 manifest, CI, `--resolves` and unclassified findings. */
@@ -183,7 +185,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
   if (typeof row === "string") return invalid(row);
   const last = earlier.at(-1)?.result;
   const fixRound = !truthy(previous) && (last === "findings" || last === "regression");
-  return { kind: "recorded", n, row, ci, report, written, fixRound };
+  return { kind: "recorded", n, row, record: turn.record, ci, report, written, fixRound };
 }
 
 /** `_record_review`: one turn under `<ledger realpath>.reviews.lock`, appended when it changed. */

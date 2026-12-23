@@ -89,6 +89,7 @@ export function findingTotal(scope: Scope, pending: Row | undefined, hooks: Inpu
   let total = 0;
   for (const row of rounds.values())
     if (pyEquals(row.implementer, implementer)) total += blocking(row);
+  if (!Number.isSafeInteger(total)) throw new Defer("a finding total past 2**53");
   return total;
 }
 

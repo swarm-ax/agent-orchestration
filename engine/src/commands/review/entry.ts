@@ -1,8 +1,9 @@
 // Review and landing building blocks ported from Python: diff scope, commit and range identity,
 // High risk path rules, the reviewer report grammar, the round outcome and --resolves rules, one
 // reviewer turn, the rules that annotate and judge a new round, the review rounds of a ref read
-// from the ledger, the round and cap reports, the command's checks before the ledger, and the turn
-// recorded under the reviews lock with its appended row. Pure functions apart from that ledger reader
+// from the ledger, the round and cap reports, the command's checks before the ledger, the turn
+// recorded under the reviews lock with its appended row, and the command from its compatibility
+// hold to the report. Pure functions apart from that ledger reader
 // and the row writer; the lock, git, the report's ledger reads, the gate, the target and the identity
 // router run through injected hooks.
 export * from "./candidate.ts";
@@ -28,8 +29,10 @@ export * from "./report-round.ts";
 export * from "./resolutions.ts";
 export * from "./review-append.ts";
 export * from "./review-cli.ts";
+export * from "./review-round.ts";
 export * from "./review-rows.ts";
 export * from "./risk-paths.ts";
+export * from "./round-inputs.ts";
 export * from "./row-types.ts";
 export * from "./scope.ts";
 export * from "./turn.ts";
