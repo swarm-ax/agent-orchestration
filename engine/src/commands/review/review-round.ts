@@ -3,15 +3,17 @@
 // the row, the retry commands and the error reports are ported; the checkout policy, the target, the
 // reviewed range, git, the identity router, the gate, the recorded turn and the report run through
 // ports. Every deferred rule runs before the turn is recorded, so a defer never follows a written
-// row. Cross-PR lineage (TypeScript only) starts the first round in the cap step and certifies a
-// clean round after the append. Not wired into cli.ts: the Python command stays authoritative.
+// row, and the round's lines wait until the write: a round that defers prints nothing. Cross-PR
+// lineage (TypeScript only) starts the first round in the cap step and certifies a clean round
+// after the append. Not wired into cli.ts: the Python command stays authoritative.
 import { repoAliases } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import type { RecordedTurn, RecordInput } from "./record-review.ts";
 import type { Finish } from "./report-round.ts";
-import { Defer, expandUser } from "./report-text.ts";
+import { Defer, direct, expandUser, held, isAscii } from "./report-text.ts";
+import type { Held, Out } from "./report-text.ts";
 import type { Retry } from "./resolutions.ts";
 import { preLedger } from "./review-cli.ts";
 import { escalationThreshold, recordFailure, roundPolicy, roundRow } from "./round-inputs.ts";
@@ -59,8 +61,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly home: string | undefined;
   readonly isDir: (path: string) => boolean;
   readonly defaultRepoDir: () => string;
-  /** `report_compatibility(root, gate=True)`: it prints its warnings; the hold, else undefined. */
-  readonly compatibility: (root: string) => string | undefined;
+  /** `report_compatibility(root, gate=True)`: it prints its warnings to `print`; the hold, else undefined. */
+  readonly compatibility: (root: string, print: Print) => string | undefined;
   readonly defaultAssets: () => string;
   readonly assets: (path: string) => RoundAssets;
   readonly target: (root: string, assets: RoundAssets) => RoundTarget | undefined;
@@ -80,7 +82,8 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly fixCommand: (spec: FixSpec) => string;
   /** `_record_review(...)`; it raises what the command reports. */
   readonly record: (input: RecordInput, context: RecordContext) => RecordedTurn;
-  readonly finish: (input: Finishing, gate: Gate, retries: Retries) => number;
+  /** `_finish_recording(...)`: its lines and gate calls go through `out`, the round's held output. */
+  readonly finish: (input: Finishing, gate: Gate, retries: Retries, out: Out) => number;
   /** Cross-PR lineage for the round's checkout; without it the round is Python's. */
   readonly lineage?: (repoDir: string) => RoundLineage;
 }
@@ -168,29 +171,27 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
 
 /**
  * `_review_range`'s range, then `promote`: a known target tip's High risk rules may raise a ranged
- * row's risk, which defers. The range's lines wait for that check: a defer drops them, since
- * Python's rerun prints them; an error or the range prints them, as Python printed them first.
+ * row's risk, which defers. The range prints to the round's held output, so the defer drops its lines.
  */
 function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
   const tip = round.target?.tip;
   return () => {
-    const held: string[] = [];
-    try {
-      const fields = ports.range(round.repoDir, a, tip, (line) => void held.push(line));
-      if (truthy(tip) && truthy(fields.base) && truthy(fields.head))
-        throw new Defer("promote reads the target's High risk rules");
-      return fields;
-    } catch (error) {
-      if (error instanceof Defer) held.length = 0;
-      throw error;
-    } finally {
-      for (const line of held) ports.print(line);
-    }
+    const fields = ports.range(round.repoDir, a, tip, ports.print);
+    if (truthy(tip) && truthy(fields.base) && truthy(fields.head))
+      throw new Defer("promote reads the target's High risk rules");
+    return fields;
   };
 }
 
 /** `_review_round` from its options to the recorded turn, inside its `try`. */
-function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>, start?: StartHook) {
+function recordTurn<G>(
+  a: Row,
+  round: Round,
+  now: string,
+  ports: RoundPorts<G>,
+  out: Held,
+  start?: StartHook,
+) {
   const { repo, repoDir, assets, aliases, target, path } = round;
   const options = roundPolicy(a, target, repoDir, repo, assets, ports);
   const selfLimit = options.max_self_passes;
@@ -213,6 +214,8 @@ function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>, 
   const retry = retries(ports, repoDir, repo, ref);
   const rebaseFrom = optional(a.rebase_from);
   const mergeFrom = optional(a.merge_from);
+  // `_rebase_review_range` lowers it with Python's Unicode tables under the reviews lock: defer first.
+  if (!isAscii(mergeFrom ?? rebaseFrom ?? "")) throw new Defer("str.lower");
   const coordinates = { base: a.base ?? null, head: a.head ?? null };
   const adjudicate = truthy(a.adjudicate);
   const record = built.row;
@@ -227,6 +230,7 @@ function recordTurn<G>(a: Row, round: Round, now: string, ports: RoundPorts<G>, 
     options,
     adjudicate,
     coordinates,
+    beforeWrite: out.commit,
   };
   const context = { repoDir, assets, retry: retry.retry };
   const turn = ports.record(
@@ -248,13 +252,13 @@ function guarded<T>(ports: Pick<RoundPorts<unknown>, "print">, run: () => T): T 
   }
 }
 
-function reviewRound<G>(a: Row, ports: RoundPorts<G>): number {
+function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const opened = opening(a, ports);
   if (typeof opened === "number") return opened;
   const now = ports.now();
   const gate = ports.gate(opened.repo, now);
   const lineage = lineageRun(ports.lineage?.(opened.repoDir));
-  const taken = guarded(ports, () => recordTurn(a, opened, now, ports, lineage.start));
+  const taken = guarded(ports, () => recordTurn(a, opened, now, ports, out, lineage.start));
   if (typeof taken === "number") return taken;
   const { turn, options, selfLimit, ref, threshold, retry } = taken;
   lineage.after(turn, options);
@@ -278,20 +282,27 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>): number {
     recorded,
     row: turn.record,
   };
-  return ports.finish({ ...finishing, ...report, assets: assets.map }, gate, retry);
+  return ports.finish({ ...finishing, ...report, assets: assets.map }, gate, retry, out);
 }
 
-/** `review_round_cmd(a)`: the exit code; the lines go to `ports.print`. */
+/**
+ * `review_round_cmd(a)`: the exit code; the lines go to `ports.print`. They wait for the ledger
+ * write and the end of the report, so a round that defers prints nothing (see `held`).
+ */
 export function runReviewRound<G>(a: Row, ports: RoundPorts<G>): number {
+  return held(direct(ports.print), (out) => reviewRoundCmd(a, { ...ports, print: out.print }, out));
+}
+
+function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const root =
     a.repo_dir === undefined || a.repo_dir === null
       ? ports.defaultRepoDir()
       : expandUser(text(a, "repo_dir"), ports.home);
-  const hold = ports.compatibility(root);
+  const hold = ports.compatibility(root, ports.print);
   if (hold !== undefined && hold !== "") return action(ports, 3, `hold review-round; ${hold}`);
   try {
     if (truthy(optional(a.selection))) throw new Defer("--selection reads the selection receipts");
-    return reviewRound(a, ports);
+    return reviewRound(a, ports, out);
   } catch (error) {
     if (!(error instanceof SkillVersionHold)) throw error;
     return action(ports, 3, `hold review-round; ${error.message}`);

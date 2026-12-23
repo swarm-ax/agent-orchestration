@@ -37,6 +37,8 @@ export interface RecordInput {
   readonly adjudicate: boolean;
   /** `--base` and `--head`, which the command always sets. */
   readonly coordinates: Coordinates;
+  /** Runs right before the append, so the round's held lines reach the writer before the ledger changes. */
+  readonly beforeWrite?: () => void;
 }
 
 /** `_record_review_ci`: the failed checks, the fix commands and the fields it sets (`red_ci`). */
@@ -124,9 +126,11 @@ const recorded = (n: number, row: Row, record: Row, written: boolean): RecordedT
 type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
 
 /** `_append_review` and `_append_ledger`: the returned row, or why the admission holds the write. */
-function append(now: string, ports: RecordPorts, turn: Appending): Row | string {
-  const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, now);
-  return ports.write(ports.decorate(row), ports.admit) ?? effective;
+function append(input: RecordInput, ports: RecordPorts, turn: Appending): Row | string {
+  const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, input.now);
+  const decorated = ports.decorate(row);
+  input.beforeWrite?.();
+  return ports.write(decorated, ports.admit) ?? effective;
 }
 
 /** A first self-review below the limit: the row as given with the checkout head. */
@@ -144,7 +148,7 @@ function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): R
   );
   const head = ports.turn.checkoutHead();
   if (truthy(head)) put(effective, "checkout_head", head);
-  const row = append(input.now, ports, { effective, previous: {}, added: [] });
+  const row = append(input, ports, { effective, previous: {}, added: [] });
   return typeof row === "string" ? invalid(row) : recorded(n, row, effective, true);
 }
 
@@ -189,7 +193,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
     { entries: view.report, shadowMatch: ports.shadowMatch, redesignRounds: ports.redesignRounds },
   );
   const written = !pyEquals(effective, previous);
-  const row = written ? append(input.now, ports, { ...turn, effective }) : effective;
+  const row = written ? append(input, ports, { ...turn, effective }) : effective;
   if (typeof row === "string") return invalid(row);
   const last = earlier.at(-1)?.result;
   const repeated = truthy(previous);

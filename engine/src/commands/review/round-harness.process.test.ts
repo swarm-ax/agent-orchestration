@@ -289,9 +289,9 @@ export function roundPorts(
     home,
     isDir,
     defaultRepoDir: () => note("/default", "defaultRepoDir"),
-    compatibility: (path) => {
+    compatibility: (path, print) => {
       note(undefined, "compatibility", path, true);
-      if (s.warning !== null) out.push("warning: " + s.warning);
+      if (s.warning !== null) print("warning: " + s.warning);
       return s.compat ?? undefined;
     },
     defaultAssets: () => "/assets.yaml",

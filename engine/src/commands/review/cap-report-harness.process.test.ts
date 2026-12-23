@@ -44,7 +44,7 @@ def finish(spec):
                                       spec["options"], gate, spec["self_limit"], spec["n"], spec["recorded"],
                                       spec["row"], fix_retry, ci, (snapshot, spec["total"], spec["rung"]),
                                       spec["fix_round"])
-    return [rc, list(events)]
+    return [rc, [e for e in events if e[0] != "retry"], [e for e in events if e[0] == "retry"]]
 
 def inputs(spec):
     events.clear()
@@ -109,7 +109,10 @@ export const local: Record<string, (...args: unknown[]) => unknown> = {
       },
       port(events),
     );
-    return [rc, events];
+    // The report holds its lines and gate calls until it ends, so the retry command it builds on the
+    // way (no output) is logged before them: the retries are compared as their own list.
+    const retry = (event: unknown[]) => event[0] === "retry";
+    return [rc, events.filter((event) => !retry(event)), events.filter(retry)];
   },
   inputs(raw) {
     const spec = json(raw) as Row;

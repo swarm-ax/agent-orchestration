@@ -74,12 +74,15 @@ function evidencePointers(evidence: unknown, report: unknown): string[] {
   return pointers;
 }
 
-/** A promisor remote: Python's git fetches an object the checkout lacks; the checkout's never does. */
+/**
+ * A promisor remote: Python's git fetches an object the checkout lacks; the checkout's never does.
+ * git also counts a remote with a partial clone filter as one.
+ */
 function promisor(git: Git): boolean {
   const remotes = git([
     "config",
     "--get-regexp",
-    String.raw`^(extensions\.partialclone|remote\..*\.promisor)$`,
+    String.raw`^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`,
   ]);
   return remotes.code === 0 && strip(remotes.stdout) !== "";
 }
