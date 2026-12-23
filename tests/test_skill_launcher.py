@@ -118,7 +118,7 @@ exit "${{FAIL:-0}}"
         )
         wait.chmod(0o755)
 
-    def test_contended_publish_keeps_the_first_binary_and_matching_marker(self):
+    def test_contended_publish_rechecks_the_last_marker(self):
         self.install_waiter()
         lock = self.final.parent / ".install"
         for directory in (self.cache, self.final.parent.parent, self.final.parent, lock):
@@ -126,20 +126,19 @@ exit "${{FAIL:-0}}"
         sleeper = self.bin / "sleep"
         sleeper.write_text("#!/bin/sh\nexit 0\n")
         sleeper.chmod(0o755)
-        self.curl.write_text("""#!/bin/sh
-set -e
-: > "$HOME/started-$WORKER"
-if [ "$WORKER" = 0 ]; then
-  for n in 1 2 3; do wait-for "$HOME/started-$n"; done
-else
-  wait-for "$HOME/first"
-fi
-cat "$PAYLOAD"
-""")
+        # All installers decide to publish before any rename. Delay the first
+        # marker until its binary has been replaced by the other three.
         move = self.bin / "mv"
         move.write_text("""#!/bin/sh
 set -e
 case $3 in
+  */orch)
+    : > "$HOME/started-$WORKER"
+    if [ "$WORKER" = 0 ]; then
+      for n in 1 2 3; do wait-for "$HOME/started-$n"; done
+    else
+      wait-for "$HOME/first"
+    fi ;;
   */orch.verified)
     if [ "$WORKER" = 0 ]; then
       : > "$HOME/first"
@@ -167,17 +166,18 @@ exec /bin/mv "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b"orch.py|classify", result.stdout)
 
-    def test_recover_interrupted_link_before_recording_identity(self):
-        self.assertEqual(self.call("install").returncode, 0)
-        self.final.with_name("orch.verified").unlink()
-        orphan = self.final.with_name(".orch.12345678")
-        orphan.hardlink_to(self.final)
-        other = self.final.with_name(".orch.abcdefgh")
-        other.write_text("in progress")
+    def test_publish_without_links_and_reuse_matching_binary(self):
+        link = self.bin / "ln"
+        link.write_text('#!/bin/sh\n: > "$HOME/link-attempt"\nexit 1\n')
+        link.chmod(0o755)
         result = self.call("install")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(orphan.exists())
-        self.assertEqual(other.read_text(), "in progress")
+        installed = self.final.stat()
+        self.final.with_name("orch.verified").unlink()
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "link-attempt").exists())
+        self.assertEqual(self.final.stat().st_ino, installed.st_ino)
         self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
 
     def test_repair_corrupt_regular_file_but_refuse_symlinks(self):
@@ -199,13 +199,9 @@ exec /bin/mv "$@"
         sleeper.write_text("#!/bin/sh\nexit 0\n")
         sleeper.chmod(0o755)
         result = self.call("install")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("if no other installer is running", result.stderr.decode())
-        self.assertIn(f'rmdir "{lock}"', result.stderr.decode())
-        self.assertIn(f'sh "{self.launcher}" install', result.stderr.decode())
-        self.assertEqual(self.final.read_text(), "corrupt")
-        lock.rmdir()
-        self.assertEqual(self.call("install").returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
         self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
 
     def test_download_timeouts(self):
