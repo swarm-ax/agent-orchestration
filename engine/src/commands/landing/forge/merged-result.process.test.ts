@@ -19,7 +19,7 @@ import { spawnExec } from "../../../core/git-node.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
 import { lsofHolders, mergedResultCheck, nodeRunCheck, nodeTempTree, probeGh } from "./entry.ts";
-import type { MergedResultPorts } from "./entry.ts";
+import type { CheckRequest, CheckRun, MergedResultPorts } from "./entry.ts";
 import { fixture, operations, oracle, placed } from "./merged-result-harness.process.test.ts";
 import type { MergedOp, PyRecord } from "./merged-result-harness.process.test.ts";
 
@@ -48,20 +48,26 @@ const ROWS = [
   "merged-result: exit 7",
   "merged-result: dirs",
   "merged-result: ro",
+  "merged-result: pipe=0",
+  "merged-result: seek=1",
 ];
 
 const SHARDS = 3;
 // Why the port deferred, for the budget's message.
 const REASONS = new Map<string, number>();
-type Ours = { result: boolean | "defer"; lines: string[] };
+type Ours = { result: boolean | "defer"; lines: string[]; reason?: string };
 
 /** The port on node's adapters for one placed operation. */
-function ours(op: MergedOp & { cwd: string }, platform?: string): Ours {
+function ours(
+  op: MergedOp & { cwd: string },
+  platform?: string,
+  runCheck = (request: CheckRequest): CheckRun => nodeRunCheck(request, platform),
+): Ours {
   const lines: string[] = [];
   const clock = () => performance.now() / 1000;
   const ports: MergedResultPorts = {
     exec: spawnExec,
-    runCheck: (request) => nodeRunCheck(request, platform),
+    runCheck,
     tree: nodeTempTree,
     clock,
     env: op.env,
@@ -76,7 +82,7 @@ function ours(op: MergedOp & { cwd: string }, platform?: string): Ours {
   } catch (error) {
     if (error instanceof Defer) {
       REASONS.set(error.message, (REASONS.get(error.message) ?? 0) + 1);
-      return { result: "defer", lines };
+      return { result: "defer", lines, reason: error.message };
     }
     throw error;
   }
@@ -178,6 +184,67 @@ void test("a check that leaves processes behind gets a warning for each, from /p
   }
 });
 
+/** One operation: a clean merge whose check is `sh -c "exit 0"`, under `deadline` seconds. */
+function single(root: string, deadline: number | null): MergedOp & { cwd: string } {
+  const fix = fixture(root);
+  mkdirSync(join(fix.root, "side", "tmpbase"), { recursive: true });
+  const op = {
+    dir: "",
+    env: { PATH: fix.path, TMPDIR: "@/tmpbase" },
+    root: fix.repo,
+    tip: fix.shas.tip,
+    head: fix.shas.clean,
+    command: ["sh", "-c", "exit 0"],
+    extra: [],
+    deadline,
+  };
+  return placed(op, join(fix.root, "side"));
+}
+
+/** `_merged_result_check` on `op`, run by the real Python oracle. */
+async function pythonOf(op: MergedOp & { cwd: string }, root: string): Promise<PyRecord> {
+  const run = oracle([op], root, 9);
+  assert.equal(await run.done, "0: ");
+  return JSON.parse(readFileSync(run.output, "utf8")) as PyRecord;
+}
+
+void test("the deadline is read before the leftover scan, as Python joins its observer last (F2)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "b6k-late-"));
+  try {
+    const op = single(root, 2);
+    assert.deepEqual(await pythonOf(op, root), { result: true, lines: [] });
+    // The lsof path, with a scan that ends after the deadline.
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    const slow = (request: CheckRequest): CheckRun => {
+      const run = nodeRunCheck(request, "darwin");
+      const holders = () => {
+        Atomics.wait(sleeper, 0, 0, 2500);
+        return run.holders();
+      };
+      return { ...run, holders };
+    };
+    assert.deepEqual(ours(op, "darwin", slow), { result: true, lines: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("an output pipe node cannot make defers without a path, and its directory goes (F3)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "b6k-lost-"));
+  try {
+    const op = single(root, null);
+    assert.deepEqual(await pythonOf(op, root), { result: true, lines: [] });
+    const lost = (request: CheckRequest): CheckRun =>
+      nodeRunCheck({ ...request, output: join(request.output, "missing", "out") });
+    const done = ours(op, undefined, lost);
+    assert.equal(done.result, "defer");
+    assert.ok(done.reason !== undefined && !done.reason.includes("/"), done.reason);
+    assert.deepEqual(readdirSync(join(op.cwd, "tmpbase")), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 void test("the lsof scan reads ps's padded PIDs and leaves this process out", () => {
   const calls: string[][] = [];
   const holders = lsofHolders("/o", (file, args) => {
@@ -211,7 +278,12 @@ void test("node's check runner keeps the output's tail, kills at the timeout and
     );
     assert.deepEqual(long.outcome, { kind: "exit", status: 4 });
     assert.equal(long.output.length, 8192);
-    assert.equal(statSync(join(dir, "out-0")).mode & 0o777, 0o600);
+    // Python's pipe: a FIFO only this user opens, which a check cannot seek (F1).
+    const fifo = statSync(join(dir, "out-0"));
+    assert.deepEqual([fifo.isFIFO(), fifo.mode & 0o777], [true, 0o600]);
+    const seek = nodeRunCheck(request("python3", ["-c", "import os; os.lseek(1, 0, 1)"]));
+    assert.deepEqual(seek.outcome, { kind: "exit", status: 1 });
+    assert.ok(Buffer.from(seek.output).toString().endsWith("OSError: [Errno 29] Illegal seek\n"));
     assert.equal(Buffer.from(long.output).toString("latin1"), `${"x".repeat(8189)}end`);
     const started = performance.now();
     // SIGKILL: a check that ignores SIGTERM still dies at the timeout.
@@ -225,6 +297,12 @@ void test("node's check runner keeps the output's tail, kills at the timeout and
     assert.deepEqual(signal.outcome, { kind: "exit", status: -15 });
     const empty = nodeRunCheck(request("", []));
     assert.equal(empty.outcome.kind, "error");
+    // An output node cannot make is an error outcome, not an exception (F3).
+    const lost = nodeRunCheck({ ...request("true", []), output: join(dir, "missing", "out") });
+    assert.deepEqual(
+      [lost.outcome, lost.output.length, lost.holders()],
+      [{ kind: "error" }, 0, []],
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

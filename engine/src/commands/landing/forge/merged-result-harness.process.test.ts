@@ -193,6 +193,9 @@ const OUTPUTS = [
   "test -e ../index; echo index=$?",
   "mkdir -p ro/sub && touch ro/sub/f && chmod 500 ro/sub ro && echo ro",
   "chmod -R a-w . && echo locked",
+  // Python's pipe: not seekable, and a FIFO to test -p.
+  "test -p /dev/stdout; echo pipe=$?",
+  `python3 -c "import os; os.lseek(1, 0, 1)" 2>/dev/null; echo seek=$?`,
 ];
 const RARE_OUTPUTS = [String.raw`printf 'caf\303\251\n'`, "sleep 1 &"];
 const EXITS = [

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import type { ExecOutcome, ExecRequest } from "../../../core/git-exec.ts";
 import { Defer } from "../../review/report-text.ts";
 import { mergedResult, mergedResultCheck } from "./entry.ts";
-import type { CheckRequest, CheckRun, Launch, MergedResultPorts } from "./entry.ts";
+import type { CheckRequest, CheckRun, Holder, Launch, MergedResultPorts } from "./entry.ts";
 
 const TREE = "a".repeat(40);
 const DIR = "/t/orch-merged-result-x";
@@ -18,10 +18,10 @@ const out = (status: number, stdout = "", stderr = ""): ExecOutcome => ({
   stdout: Buffer.from(stdout, "latin1"),
   stderr: Buffer.from(stderr, "latin1"),
 });
-const EXITED = (status: number, text = "", holders: CheckRun["holders"] = []): CheckRun => ({
+const EXITED = (status: number, text = "", holders: readonly Holder[] = []): CheckRun => ({
   outcome: { kind: "exit", status },
   output: Buffer.from(text, "latin1"),
-  holders,
+  holders: () => holders,
 });
 
 type Script = {
@@ -47,7 +47,7 @@ function run(script: Script = {}) {
   const gits: ExecRequest[] = [];
   const checks: CheckRequest[] = [];
   const tree: string[] = [];
-  const times = [...(script.clock ?? [])];
+  const times = script.clock ?? [];
   const ports: MergedResultPorts = {
     exec: (request) => {
       gits.push(request);
@@ -206,9 +206,9 @@ void test("what node would pass or order otherwise defers", () => {
     { check: EXITED(NaN) },
     {
       check: {
-        outcome: { kind: "error", message: "spawnSync sh EAGAIN" },
+        outcome: { kind: "error" },
         output: Buffer.from(""),
-        holders: [],
+        holders: () => [],
       },
     },
     { check: EXITED(1, "caf\xc3\xa9\n") },
@@ -222,6 +222,15 @@ void test("what node would pass or order otherwise defers", () => {
     // Once the directory exists, it goes.
     if (done.tree.length > 0 && !script.make) assert.equal(done.tree.at(-1), `remove ${DIR}`);
   }
+  // A defer names no path or error text of node's (F3).
+  const leaks: Script[] = [
+    { git: { "merge-tree": { kind: "error", message: "spawnSync /secret/git EAGAIN" } } },
+    { check: { outcome: { kind: "error" }, output: Buffer.from(""), holders: () => [] } },
+  ];
+  for (const script of leaks) {
+    const { result } = run(script);
+    assert.ok(result instanceof Defer && !result.message.includes("/"), String(result));
+  }
   // A key that is no array index, or one the environment lacks, is no question.
   const big = run({ env: { ...BASE_ENV, "4294967295": "v" }, extra: ["4294967295", "2"] });
   assert.equal(big.result, true);
@@ -232,6 +241,15 @@ void test("what node would pass or order otherwise defers", () => {
     "HOME",
     "TMPDIR",
   ]);
+});
+
+void test("a variable named __proto__ reaches the check as Python passes it", () => {
+  const env = Object.fromEntries([...Object.entries(BASE_ENV), ["__proto__", "p"]]);
+  const done = run({ env, extra: ["__proto__", "X"] });
+  assert.equal(done.result, true);
+  const passed = done.checks[0]?.env ?? {};
+  assert.equal(Object.getOwnPropertyDescriptor(passed, "__proto__")?.value, "p");
+  assert.deepEqual(Object.keys(passed), ["__proto__", "X", "PATH", "LANG", "HOME", "TMPDIR"]);
 });
 
 void test("git conflicts, exits, trees, timeouts and missing programs read as Python prints them", () => {
@@ -316,6 +334,16 @@ void test("the check waits at most 300 seconds or the time left, and later is a 
   // No time left at the spawn still gives spawnSync a timeout (0 would mean none).
   const tiny = run({ deadline: 100, clock: [0, 0, 0, 99, 100, 99.9] });
   assert.equal(tiny.checks[0]?.timeoutMs, 1);
+  // The deadline is read before the leftover scan, as Python joins its observer last (F2).
+  const clock = [0, 0, 0, 99, 99.5, 99.9];
+  const scanned: CheckRun = {
+    ...EXITED(0),
+    holders: () => {
+      clock.unshift(200);
+      return [];
+    },
+  };
+  assert.equal(run({ deadline: 100, clock, check: scanned }).result, true);
   // Ending at the deadline exactly is no timeout.
   const exact = run({ deadline: 100, clock: [0, 0, 0, 99, 99.5, 100] });
   assert.equal(exact.result, true);
@@ -332,13 +360,13 @@ void test("a failed check prints its last three output lines, then its cause", (
     [EXITED(-9), ["signal 9"]],
     [EXITED(0, "", [{ pid: 9, name: "x" }]), []],
     [
-      { outcome: { kind: "timeout" }, output: Buffer.from("late\n"), holders: [] },
+      { outcome: { kind: "timeout" }, output: Buffer.from("late\n"), holders: () => [] },
       ["late", "timeout"],
     ],
   ];
   for (const [check, tail] of rows) {
     const done = run({ check });
-    const leftovers = check.holders.length > 0;
+    const leftovers = check.holders().length > 0;
     assert.equal(done.result, check.outcome.kind === "exit" && check.outcome.status === 0);
     assert.deepEqual(
       done.lines.slice(leftovers ? 2 : 0),
