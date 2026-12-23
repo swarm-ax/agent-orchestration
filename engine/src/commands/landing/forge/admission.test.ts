@@ -4,10 +4,27 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
-import { admissionPath, receiptPreflight } from "../args.ts";
+import { receiptPreflight } from "../args.ts";
 import { landCheckCommand } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
+import {
+  A,
+  ADMISSION,
+  attempt,
+  B,
+  dict,
+  fix,
+  H,
+  LEDGER,
+  PATH,
+  REF,
+  setup,
+  STATE,
+  valueError,
+  X,
+} from "./admission-fakes.test.ts";
+import type { Script } from "./admission-fakes.test.ts";
 import {
   adapterAdmission,
   confirmAdmission,
@@ -22,113 +39,7 @@ import {
   removedFromQueue,
   revalidateSettled,
 } from "./entry.ts";
-import type { Admission, AdmissionPorts, PyJson, PyObject, StateFiles } from "./entry.ts";
-
-const [B, H, X] = ["1a", "2b", "3c"].map((pair) => pair.repeat(20)) as [string, string, string];
-const REF = "github.com/o/r#12";
-const LEDGER = "/led/ledger.jsonl";
-const A: LandArgs = {
-  ref: REF,
-  target: REF,
-  adapter: "/opt/adapter",
-  operation: "merge",
-  receipt: null,
-  write_receipt: null,
-  forge_state: null,
-  base: B,
-  head: H,
-  repo: null,
-  repo_name: "github.com/o/r",
-  _linked_issues: ["github.com/o/r#1"],
-};
-const ADMISSION: Admission = { ledgerRealpath: LEDGER, raw: A };
-const PATH = admissionPath(A, LEDGER);
-const dict = (fields: Record<string, PyJson>): PyObject => new Map(Object.entries(fields));
-const STATE = dict({
-  repo: "github.com/o/r",
-  target: REF,
-  base: B,
-  base_ref: "main",
-  head: H,
-  merge_queue: true,
-  linked_issues: ["github.com/o/r#1"],
-  draft: false,
-});
-const fix = (base: PyJson, head: PyJson) =>
-  `fix ${JSON.stringify(["/repo", "github.com/o/r", REF, base, head])}`;
-
-type Event = readonly unknown[];
-type Script = Partial<Record<string, (...args: never[]) => unknown>>;
-
-/** The admission's fakes: every call lands in `events`; `script` answers them. */
-function setup(script: Script = {}) {
-  const events: Event[] = [];
-  const lines: string[] = [];
-  const call = (name: string, fallback: unknown) =>
-    (script[name] as ((...args: unknown[]) => unknown) | undefined) ?? (() => fallback);
-  const files: StateFiles = {
-    readJson: (path) => {
-      events.push(["read", path]);
-      return call("read", dict({ head: H, base_ref: "main" }))() as PyJson;
-    },
-    atomicText: (path, text) => {
-      events.push(["write", path, text]);
-      call("write", undefined)();
-    },
-    unlink: () => assert.fail("no unlink"),
-    exists: () => false,
-    realpath: (path) => path,
-    abspath: (path) => path,
-    makedirs: () => undefined,
-  };
-  const ports: AdmissionPorts = {
-    files,
-    context: { env: { HOME: "/home/u" }, cwd: "/work" },
-    out: (line) => lines.push(line),
-    forge: (a, operation, current, options = {}) => {
-      const head = current === null ? null : (current.get("head") ?? null);
-      events.push(["forge", operation, a["target"], head, options.deadline ?? null]);
-      return call("forge", dict({ status: "not admitted" }))(operation) as PyJson;
-    },
-    repoDir: (directory) => (directory === "." ? "/repo" : directory),
-    validateEffect: (live) => {
-      events.push(["effect", live.get("head")]);
-      call("effect", undefined)();
-    },
-    landingState: (target, options) => {
-      events.push(["state", target, options.retryRemoved ?? null, options.deadline ?? null]);
-      const got = call("state", [H, "main", "open", ["github.com/o/r#1"]])(options);
-      return got as ReturnType<AdmissionPorts["landingState"]>;
-    },
-    closingIssues: (target, head, baseRef) => {
-      events.push(["closing", target, head, baseRef]);
-      return call("closing", ["github.com/o/r#1"])() as PyJson[];
-    },
-    reviewFix: (_a, repoDir, repo, ref, base, head) =>
-      `fix ${JSON.stringify([repoDir, repo, ref, base, head])}`,
-  };
-  return { ports, events, lines };
-}
-
-/** `run(ports, a)` on a copy of `a`: what it returned or threw, the copy and the fakes' record. */
-function attempt<T>(
-  run: (ports: AdmissionPorts, a: Record<string, unknown>) => T,
-  a: LandArgs = A,
-  script: Script = {},
-) {
-  const fakes = setup(script);
-  const copy: Record<string, unknown> = { ...a };
-  try {
-    return { got: run(fakes.ports, copy) as unknown, a: copy, ...fakes };
-  } catch (error) {
-    return { got: error, a: copy, ...fakes };
-  }
-}
-
-const valueError = (got: unknown, message: string) => {
-  assert.ok(got instanceof PyValueError, String(got));
-  assert.equal(got.message, message);
-};
+import type { PyJson } from "./entry.ts";
 
 void test("F15.2 and F15.3: an unreviewed status observes the range; another --head asks for a review fix", () => {
   const seen = attempt((ports, a) =>
