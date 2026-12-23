@@ -34,7 +34,7 @@ export const entryRole = (row: Row): unknown =>
   typeof row.role === "string" && ROLES.includes(row.role) ? row.role : "implementer";
 
 /** `_ledger_ref_key(ref)`. */
-const refKey = (ref: unknown): string | null =>
+export const ledgerRefKey = (ref: unknown): string | null =>
   typeof ref === "string" && pyStrip(ref) !== "" ? cleanRef(ref) : null;
 
 /** `_parse_pme(value, allow_slash=True)[1]`: the model of a `provider:model@effort` rung. */
@@ -69,11 +69,11 @@ export interface Scope {
 export function findingTotal(scope: Scope, pending: Row | undefined, hooks: InputHooks): number {
   const { repo, ref, implementer, aliases } = scope;
   if (!truthy(implementer) || !truthy(repo)) return 0;
-  const key = refKey(ref);
+  const key = ledgerRefKey(ref);
   const scoped: Positioned<number>[] = [];
   for (const [position, row] of hooks.entries()) {
     if (row.event !== "review-round" && row.event !== "escalate") continue;
-    const admitted = aliasRepo(row.repo, aliases) === repo && refKey(row.ref) === key;
+    const admitted = aliasRepo(row.repo, aliases) === repo && ledgerRefKey(row.ref) === key;
     if (hooks.shadowMatch(row, admitted, "finding_total")) scoped.push([position, row]);
   }
   if (pending !== undefined && truthy(pending))

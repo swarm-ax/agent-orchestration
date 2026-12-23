@@ -155,6 +155,13 @@ function normId(model: CatalogModel): string | undefined {
   return id === undefined ? undefined : norm(ascii(id));
 }
 
+/** `norm_ambiguous(catalog, value)`: two models' normalized ids are the name. */
+export function normAmbiguous(catalog: Catalog, value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const name = folded(value);
+  return name !== "" && mappings(catalog).filter((model) => normId(model) === name).length > 1;
+}
+
 /** The models of the best match rank for `name`, in catalog order. */
 function bestMatches(models: readonly CatalogModel[], name: string): CatalogModel[] {
   const prefixed = splitPrefix(name);
