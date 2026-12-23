@@ -3,8 +3,8 @@
 // blocking finding clears only through an eligible --resolves of its run, recorded under the PR or
 // the issue, and a later clean round alone clears nothing. A finding from another PR of the issue is
 // left out only on proof, and a hold names the ref, run and head that block with the command that
-// resolves them. Each round counts only its own ref's rounds, and an issue keeps every row Python's
-// linked-issue check calls blocking until a --resolves or the proof clears it (#1729 r1 F1, F2).
+// resolves them. Each round counts only its own ref's rounds, and an issue holds exactly the rows
+// Python's linked-issue check calls blocking, until a --resolves or the proof clears them (#1729 r1).
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,7 +186,7 @@ void test("a hold names only a ref and a run of plain text from the ledger, else
   assert.throws(() => holdAction(escaped, fix), Defer);
   // Unexecuted items no review verified hold without a range: the hold names no range, so it defers.
   const items = { unexecuted: ["tests"], base: null, head: null };
-  const pending = judge([onIssue(round("u1", "clean", [BASE, H1], items)), later]);
+  const pending = judge([round("u1", "clean", [BASE, H1], items), later]);
   assert.deepEqual(held(pending), ["u1"]);
   assert.throws(() => holdAction(pending, fix), Defer);
 });
@@ -247,25 +247,21 @@ void test("a PR finding's round counts only the PR's rounds: two clean issue rou
 
 void test("a verifier reads only its own ref's reviews, and only an explicit --resolves verifies another ref's items (r1 F1)", () => {
   const items = { unexecuted: ["tests"] };
-  const gap = onIssue(round("u1", "clean", [BASE, H1], items));
+  const gap = round("u1", "clean", [BASE, H1], items);
   const ownOnly: Independence = {
     authors: new Set(),
     verifies: (row, reviewed) => reviewed.every((review) => review.ref === row.ref),
   };
-  const verified = [
-    gap,
-    round("p1", "clean", [BASE, H2]),
-    onIssue(round("i2", "clean", [BASE, H1])),
-  ];
+  const verified = [gap, issueClean("i1", [BASE, H2]), round("p2", "clean", [BASE, H1])];
   assert.deepEqual(held(judge(verified, [], H2, undefined, ownOnly)), []);
-  // A full clean PR review of the issue's range verifies nothing without --resolves; with it, it does.
-  const full = [gap, round("p1", "clean", [BASE, H1])];
+  // A full clean issue review of the PR's range verifies nothing without --resolves; with it, it does.
+  const full = [gap, issueClean("i2", [BASE, H1])];
   assert.deepEqual(held(judge(full)), ["u1"]);
-  const explicit = [gap, round("p1", "clean", [BASE, H1], { resolves: ["u1"] })];
+  const explicit = [gap, onIssue(round("i2", "clean", [BASE, H1], { resolves: ["u1"] }))];
   assert.deepEqual(held(judge(explicit)), []);
 });
 
-void test("an issue keeps each row Python's linked-issue check calls blocking, whatever its tree, range or outcome (r1 F2)", () => {
+void test("an issue holds each row Python's linked-issue check calls blocking, whatever its tree, range or outcome (r1 F2)", () => {
   const later = round("r2", "clean", [BASE, H2]);
   const resolving = (run: unknown) => round("r3", "clean", [BASE, H1], { resolves: [run] });
   const followUp = onIssue(
@@ -279,9 +275,9 @@ void test("an issue keeps each row Python's linked-issue check calls blocking, w
     onIssue({ ...round("n1", "findings", [BASE, H1], security), base: null, head: null }),
     onIssue(round("b1", "clean", [BASE, H1], { blocking: true })),
     onIssue(round("l1", "clean", [BASE, H1], { findings: ["x"] })),
-    // Python lowers each blocking result: on a dirty tree it blocks there, as no PR rule would. A
-    // result that is not ASCII, which Python might lower otherwise, blocks too.
-    ...["Findings", "BLOCKING", "blocked", "Fail", "failed", "Redesign", "\ufb01ndings"].map(
+    // Python lowers each blocking result: on a dirty tree it blocks there, as no PR rule would. Of
+    // the letters that are not ASCII only the Kelvin sign lowers to one, to k in Python and here.
+    ...["Findings", "BLOCKING", "blocked", "Fail", "failed", "Redesign", "BLOC\u212aED"].map(
       (result, at) => onIssue(round(`c${at}`, result, [BASE, H1], { dirty: true })),
     ),
   ];
@@ -296,8 +292,8 @@ void test("an issue keeps each row Python's linked-issue check calls blocking, w
       name,
     );
   }
-  // Other results on a dirty tree hold nothing on the issue either.
-  const quiet = ["clean", "regression", "design-gap", "Clean"].map((result, at) =>
+  // Other results on a dirty tree hold nothing on the issue either, a ligature included.
+  const quiet = ["clean", "regression", "design-gap", "Clean", "\ufb01ndings"].map((result, at) =>
     onIssue(round(`q${at}`, result, [BASE, H1], { dirty: true })),
   );
   quiet.push(onIssue(round("q9", "clean", [BASE, H1], { dirty: true, findings: [] })));
@@ -310,11 +306,8 @@ void test("an issue keeps each row Python's linked-issue check calls blocking, w
 void test("a hold whose base is no commit defers even when its head is one (r1 F5)", () => {
   const fix = () => "orch.py review-round";
   const half = { unexecuted: ["tests"], base: null };
-  const verdict = judge([
-    onIssue(round("u2", "clean", [BASE, H1], half)),
-    round("r2", "clean", [BASE, H2]),
-  ]);
-  assert.deepEqual(verdict.holds, [{ ref: ISSUE, run: "u2", base: null, head: H1 }]);
+  const verdict = judge([round("u2", "clean", [BASE, H1], half), round("r2", "clean", [BASE, H2])]);
+  assert.deepEqual(verdict.holds, [{ ref: PR, run: "u2", base: null, head: H1 }]);
   assert.throws(() => holdAction(verdict, fix), Defer);
 });
 

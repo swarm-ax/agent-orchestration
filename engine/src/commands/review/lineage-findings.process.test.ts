@@ -339,7 +339,7 @@ void test("over a PR's and its issue's rounds the verdict holds Python's land-ch
       ];
     }),
   );
-  let [divergent, cleared, stricter, merged] = [0, 0, 0, 0];
+  let [divergent, cleared, merged] = [0, 0, 0];
   for (const [index, ledger] of ledgers.entries()) {
     const { name, rows, options = OPTIONS, authors = [], landing } = ledger;
     const { pr, issues } = split(rows);
@@ -361,13 +361,12 @@ void test("over a PR's and its issue's rounds the verdict holds Python's land-ch
       ...py.pr.filter((run) => !ported.pr.includes(run) && !byIssue.has(run)),
       ...py.issue.filter((run) => !ported.issue.includes(run) && !byAny.has(run)),
     ];
-    const extra = ported.pr.filter((run) => !py.pr.includes(run));
-    if (laxer.length > 0 || extra.length > 0) divergent++;
-    assert.deepEqual([laxer, extra], [[], []], name);
+    // And nothing Python lets land: neither a PR round's nor an issue round's.
+    const stricter = ported.pr.filter((run) => !py.pr.includes(run));
+    stricter.push(...ported.issue.filter((run) => !py.issue.includes(run)));
+    if (laxer.length > 0 || stricter.length > 0) divergent++;
+    assert.deepEqual([laxer, stricter], [[], []], name);
     if (ported.pr.length + ported.issue.length < py.pr.length + py.issue.length) cleared++;
-    // The issue rows the PR rule holds besides Python's: a regression, a blocking class on a clean
-    // round, or items no review verified.
-    stricter += ported.issue.filter((run) => !py.issue.includes(run)).length;
     if (index >= ledgers.length - reviewer.length) {
       assert.deepEqual(ported, py, name);
       const once = runsOf(openFindings(rows, options, independence(authors), { landing }));
@@ -380,10 +379,7 @@ void test("over a PR's and its issue's rounds the verdict holds Python's land-ch
     merged >= 50,
     `${merged} of ${reviewer.length} verdicts move when rounds count both refs`,
   );
-  assert.ok(
-    cleared >= 5 && stricter >= 5,
-    `${cleared} ledgers land on a resolution, ${stricter} rows stricter`,
-  );
+  assert.ok(cleared >= 5, `${cleared} ledgers land on a resolution`);
 });
 
 void test("without a landing range the open findings are today's: absent, or the last round's own (#1716)", () => {
@@ -395,3 +391,48 @@ void test("without a landing range the open findings are today's: absent, or the
     assert.deepEqual(openFindings(rows, options, independence(authors), { landing }), today, name);
   }
 });
+
+/**
+ * The issue rows Python's land-check lets land and the PR rule holds (#1729 r1): Python's linked-issue
+ * check keeps only `_is_blocking_row`, so on the issue each holds nothing, and on the PR it holds. Each
+ * sits on the landing range, where Python's PR rule judges any round as the port does; the unexecuted
+ * items sit off it, so that no later review of their range verifies them.
+ */
+const KINDS: readonly (readonly [string, Row])[] = [
+  ["regression", round("x1", "regression", [BASE, H2], { finding_classes: { other: 1 } })],
+  ["design gap", round("x2", "design-gap", [BASE, H2])],
+  [
+    "clean round with a blocking class",
+    round("x3", "clean", [BASE, H2], { finding_classes: { security: 1 } }),
+  ],
+  ["round with unexecuted items", round("x4", "clean", [BASE, H1], { unexecuted: ["tests"] })],
+  ["round with an unknown result", round("x5", "error", [BASE, H2])],
+];
+for (const [kind, row] of KINDS)
+  void test(`an issue's ${kind} holds nothing, as Python's land-check lets it land; the PR's holds (#1729 r1)`, () => {
+    const { cwd, real } = checkout(`linked-kind-${String(row.run_id)}`);
+    const later = round("r9", "clean", [BASE, H2]);
+    const landing = { base: BASE, head: H2 };
+    const issue = { ...row, ref: ISSUE };
+    const [blockers, open] = python(body, [
+      ["blockers", [issue]],
+      [
+        "open",
+        real([row, later]),
+        OPTIONS,
+        cwd,
+        [],
+        [real([landing])[0]?.base, real([landing])[0]?.head],
+      ],
+    ]);
+    const judged = (rows: readonly Row[]) => {
+      const { pr, issues } = split(rows);
+      const input = { pr, issues, landing, options: OPTIONS, independence: independence() };
+      return runsOf(linkedFindings(input).holds.map(({ run }) => ({ run_id: run })));
+    };
+    assert.deepEqual([blockers, judged([issue, later])], [["ok", []], []]);
+    assert.deepEqual(
+      [(open as [string, [string[], string[]]])[1][1], judged([row, later])],
+      [[row.run_id], [row.run_id]],
+    );
+  });
