@@ -11,6 +11,9 @@ import {
   PyValueError,
   TimeoutExpired,
 } from "./errors.ts";
+import { UNSTABLE } from "./printable-unstable.ts";
+
+export { UNSTABLE, UNSTABLE_VERSIONS } from "./printable-unstable.ts";
 
 /** A redaction hook such as `redact_secret_values`; it must not add astral characters. */
 export type Redact = (text: string) => string;
@@ -45,28 +48,58 @@ export function printable(char: string): boolean {
   throw new Defer("Python's Unicode tables decide whether this character is printable");
 }
 
-/** `text.isprintable()`; with `latin`, also of U+00A1-U+036F, which every Python from 3.10 on has
- * assigned (since Unicode 5.0) and printable but the soft hyphen. */
-function printableText(text: string, latin: boolean): boolean {
+// Python's unprintable categories, read from the engine's Unicode tables as `pyRepr` in
+// core/policy-text.ts reads them.
+const UNPRINTABLE = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
+const UNASSIGNED = pythonRegex(String.raw`^\p{Cn}$`);
+/** UNSTABLE's ranges, in order. */
+const RANGES = UNSTABLE.slice(0, -1)
+  .split(",")
+  .map((item) => item.split("-").map((hex) => Number.parseInt(hex, 16)));
+
+/** Whether `point`'s printability differs between the Unicode versions Python 3.10 on reads. */
+export function isUnstablePoint(point: number): boolean {
+  let [low, high] = [0, RANGES.length - 1];
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const [first = 0, last = first] = RANGES[middle] ?? [];
+    if (point < first) high = middle - 1;
+    else if (point > last) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
+/** Whether these tables are Unicode 17's: U+088F is assigned (in 17.0) and U+0558 not yet (18.0).
+ * Outside UNSTABLE, their category then gives every supported Python's `isprintable()`. */
+export const readsUnicode17 = (unassigned: (char: string) => boolean): boolean =>
+  !unassigned("\u088f") && unassigned("\u0558");
+const SEVENTEEN = readsUnicode17((char) => UNASSIGNED.test(char));
+
+/** `text.isprintable()`, from the engine's tables when they are Unicode 17's (`tables`) and the
+ * text has no UNSTABLE code point. With other tables it answers ASCII, the punctuation forge
+ * messages use and, with `latin`, U+00A1-U+036F, which every Python from 3.10 on has assigned
+ * (since Unicode 5.0) and printable but the soft hyphen. */
+export function printableText(text: string, latin: boolean, tables = SEVENTEEN): boolean {
   let known = true;
   for (const char of text) {
-    const code = char.charCodeAt(0);
+    const code = char.codePointAt(0) ?? 0;
     if (code < 0x20 || unprintable(code)) return false;
-    known &&= code < 0x7f || PRINTABLE.includes(char) || (latin && code >= 0xa1 && code <= 0x36f);
+    if (code < 0x7f || PRINTABLE.includes(char)) continue;
+    if (!tables) known &&= latin && code >= 0xa1 && code <= 0x36f;
+    else if (isUnstablePoint(code)) known = false;
+    else if (UNPRINTABLE.test(char)) return false;
   }
-  if (!known) throw new Defer("Python's Unicode tables decide whether this text is printable");
-  return true;
+  if (known) return true;
+  if (tables) throw new Defer("Python's Unicode version decides whether this text is printable");
+  throw new Defer("Python's Unicode tables decide whether this text is printable");
 }
 
 /** `text.isprintable()`. */
 export const isPrintableText = (text: string): boolean => printableText(text, false);
 
-/** `name.isprintable()` for a check name, Latin letters and marks included. */
+/** `name.isprintable()` for a check name. */
 export const isPrintableName = (text: string): boolean => printableText(text, true);
-
-// Python's unprintable categories, read from the engine's Unicode tables as `pyRepr` in
-// core/policy-text.ts reads them.
-const UNPRINTABLE = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
 
 /** `text.isprintable()` decided without Python: other (C), line, paragraph and space separators
  * but the space are unprintable. */
