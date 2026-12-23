@@ -13,16 +13,17 @@ const line = pythonRegex(
   String.raw`^( *)(- )?(?:(?P<key>[A-Za-z0-9_.-]+):(?P<value>| .*)|(?P<item>[^\s:&!*>|%@?].*))\Z`,
 );
 const innermost = pythonRegex(String.raw`\{[^{}]*\}`);
-const comment = pythonRegex(String.raw`(^|\s)#.*$`);
+const comment = pythonRegex(String.raw`(?: +|^)#.*$| +$`);
 const marker = pythonRegex(String.raw`^[&!*>|%@?"']`);
 const opener = pythonRegex(String.raw`^[\[{]`);
 const flow = pythonRegex(String.raw`^(?:\[.*\]|\{.*\})$`);
 const anchor = pythonRegex(String.raw`[&!*]`);
-const numeric = pythonRegex(String.raw`(\.?[0-9][0-9_.]*(?:[eE][+-]?[0-9]+)?)`);
+const numeric = pythonRegex(String.raw`(-?\.?[0-9][0-9_.]*(?:[eE][+-]?[0-9]+)?)`);
 // Rounding can turn a float, which Python refuses as an integer, into one.
 const inexact = (token: string, at: number): boolean =>
   at % 2 === 1 &&
   (token.length >= 15 || (pythonRegex("[.eE]").test(token) && Number.isInteger(Number(token))));
+const foreign = pythonRegex(String.raw`[^\x00-\x7F]`);
 const SPACES = ["\t", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
 
 function balanced(value: string): boolean {
@@ -101,9 +102,9 @@ function plainYaml(text: string): boolean {
       if (!names.includes(part)) names.push(part);
       return `q${names.indexOf(part)}`;
     });
-    const bare = parts.join("").replace(comment, "").trimEnd();
+    const bare = parts.join("").replace(comment, "");
     if (bare === "") continue;
-    if (bare.split(numeric).some(inexact)) return false;
+    if (foreign.test(bare) || bare.split(numeric).some(inexact)) return false;
     const entry = entryOf(bare);
     if (entry === undefined || !plainValue(entry.value) || !place(levels, entry, opened))
       return false;

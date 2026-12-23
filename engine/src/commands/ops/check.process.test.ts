@@ -121,6 +121,9 @@ const cases: Case[] = [
     providers("{id: a, max_concurrent: 99999999999999.001}"),
   ),
   deferred("F1 exponent for an integer", providers("{id: a, tpm_limit: 1e3}")),
+  deferred("F9 non-ASCII digit as a model", providers("{id: a, groups: [{name: a, models: [١]}]}")),
+  deferred("F9 non-ASCII digit as an id", providers("{id: ١}")),
+  deferred("F10 signed literal of 15 characters", providers("{id: a, spent_usd: -00000000000000}")),
   deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
   deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
   deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),
@@ -248,7 +251,11 @@ await test("F6 the pinned freshness date follows the oldest catalog index", () =
 // F7: the public entry point. The router takes the engine from the default assets file, which
 // opts in to hybrid, while `--assets` names the file under check. An empty PATH holds no
 // Python, so a bridged run would fail instead of printing the oracle's bytes.
-for (const row of [undefined, "{id: a, max_concurrent: 99999999999999.001}"]) {
+for (const row of [
+  undefined,
+  "{id: a, max_concurrent: 99999999999999.001}",
+  "{id: a, groups: [{name: a, models: [١]}]}",
+]) {
   await test(`check through cli.ts on a hybrid host: ${row ?? "clean"}`, () => {
     const dir = mkdtempSync(join(tmpdir(), "check-cli-"));
     try {
