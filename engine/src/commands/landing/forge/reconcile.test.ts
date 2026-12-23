@@ -116,6 +116,7 @@ function world(t: TestContext, options: Options = {}) {
     },
     repoDir: () => assert.fail("the caller passes the checkout"),
     hasForgeRepo: () => options.has ?? true,
+    advicePlan: () => assert.fail("the reconcile prints no worktree advice"),
     landingAdvice: () => assert.fail("the reconcile prints no worktree advice"),
     closing: {
       reviewRows: () => [{ event: "review-round", repo: "o/r", ref: "PR-12", head: A }],

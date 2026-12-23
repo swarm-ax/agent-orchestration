@@ -239,6 +239,7 @@ function fakes(op: OnceOp, model: ReturnType<typeof world>) {
       record("recheck", ledger, deadline ?? null);
       return answer(next("recheck")) === true ? STOP : null;
     },
+    advicePlan: () => ({ repoDir: "repo" }),
     landingAdvice: (_a, head) => {
       record("advice", head);
       return `; advice for ${head}`;

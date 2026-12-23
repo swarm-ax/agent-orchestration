@@ -8,6 +8,7 @@ import type { WorldSpec } from "./base-world-harness.process.test.ts";
 import { executeOneCall, PyFileNotFoundError } from "./entry.ts";
 import type {
   Admission,
+  AdvicePlan,
   ForgeCallOptions,
   LandingState,
   OneCallInput,
@@ -74,7 +75,8 @@ export interface Fakes {
  * moves the clock as a slow call does), `script.state()` GitHub's
  * landing state, `script.marker()` the marker read, `script.recheck()` the recheck,
  * `script.lock()` whether a bounded lock is free (true by default) and `script.blocking()` runs as
- * a blocking lock is taken, and `script.advice(head)` gives the worktree advice. */
+ * a blocking lock is taken, `script.plan(a)` reads the worktree advice's settings and
+ * `script.advice(head, plan)` gives the advice. */
 export function setup(
   script: Script = {},
   spec: WorldSpec = { local: [B, H], reads: {}, fetches: {} },
@@ -151,7 +153,8 @@ export function setup(
       events.push(["recheck", ledger, deadline ?? null]);
       return call("recheck", null)() as LandingStop | null;
     },
-    landingAdvice: (_a, head) => call("advice", `; advice for ${head}`)(head) as string,
+    advicePlan: (a) => call("plan", { repoDir: "repo" })(a) as AdvicePlan,
+    landingAdvice: (_a, head, plan) => call("advice", `; advice for ${head}`)(head, plan) as string,
   };
   return { ports, events, lines, forges, now: () => now };
 }

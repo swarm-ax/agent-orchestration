@@ -26,6 +26,7 @@ import type {
   FinishInput,
   FinishPorts,
   LandingPreflight,
+  OneCallPorts,
   PyJson,
   PyObject,
   StateFiles,
@@ -134,10 +135,12 @@ function setup(
       events.push(["closing", target, head, baseRef]);
       return call("closing", ["github.com/o/r#2", "github.com/o/r#1"])() as string[];
     },
+    oneCall: new Proxy({} as OneCallPorts, { get: () => assert.fail("see finish-once.test.ts") }),
     recheck: (_a, ledger) => {
       events.push(["recheck", ledger]);
       return call("recheck", null)() as ReturnType<FinishPorts["recheck"]>;
     },
+    advicePlan: () => ({ repoDir: "repo" }),
     landingAdvice: (_a, head) => `; advice for ${head}`,
     queueGithub: (queue, _a, current, live, receipt, attestation, land, options) => {
       events.push(["github", current.get("head"), live === current, receipt.get("decision")]);
@@ -177,6 +180,7 @@ function finish(
     evidence: EVIDENCE,
     action: ACTION,
     attestation: null,
+    admission: { ledgerRealpath: "/real/led/ledger.jsonl", raw: a },
     ...input,
   };
   try {
@@ -513,12 +517,10 @@ void test("F14.9: under --adapter github, a moved base fetches the pull's head o
   assert.ok(run.calls.some((call) => call.includes("refs/pull/12/head")));
 });
 
-void test("one-call landing, a --write-receipt or a retry command that is not text defer first", () => {
-  const once = finish({ ...WRITE, write_receipt: null, operation: "merge" }, null);
-  assert.ok(once.got instanceof Defer);
+void test("a --write-receipt or a retry command that is not text defers first", () => {
   const odd = finish({ ...WRITE, write_receipt: 7 }, null);
   assert.ok(odd.got instanceof Defer);
-  assert.deepEqual([once.events, odd.events, odd.lines], [[], [], []]);
+  assert.deepEqual([odd.events, odd.lines], [[], []]);
   // A hold after the queue mutation names the retry command, so one Python quotes defers first.
   const retry = finish({ ...SAVED, _landing_retry_command: 7 }, decision({ queue: true }), {
     inputs: { ...INPUTS, enqueue: true },
