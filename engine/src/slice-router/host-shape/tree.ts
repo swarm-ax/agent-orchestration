@@ -81,11 +81,15 @@ export function scrub(text: string, { start, end, input }: Ran): string {
   );
 }
 
+const AT = String.raw`"at":[0-9]+\.[0-9]+`;
+
 /**
  * One written file, ready to compare across engines. A lock database's header bytes 96-99 hold the
  * version of the SQLite library that last wrote it (Python and Node link their own).
  */
 export function comparableFile(name: string, text: string, ran: Ran): string {
+  // The worktree eligibility summary records its own epoch seconds.
+  if (name.includes("/.worktrees-")) return text.replace(pythonRegex(AT), '"at":<time>');
   if (!name.endsWith(".lock.sqlite")) return scrub(text, ran);
   const start = text.indexOf("SQLite format 3");
   if (start === -1) return text;

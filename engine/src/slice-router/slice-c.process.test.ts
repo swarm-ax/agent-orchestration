@@ -41,6 +41,7 @@ const rx = (source: TemplateStringsArray): RegExp => pythonRegex(source.raw.join
 const KEY = '"idempotency_key":"';
 const HEX = rx`^[0-9a-f]{32}\Z`;
 const MINTED = rx`^[A-Za-z0-9_-]{32}\Z`;
+const EPOCH = pythonRegex(String.raw`"at":[0-9]+\.[0-9]+`);
 const TOKEN_LINE = pythonRegex(String.raw`^token: (\S+)$`, "m");
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
@@ -461,6 +462,13 @@ const specs: Spec[] = [
   dfr("backlog with a ledger", "plans or ledger present", [["backlog", "--repo", "r"]], {
     home: LEDGER,
   }),
+  // Worktrees: the only write is the advisory cache.
+  mut("worktrees", [["worktrees"]], {
+    git: "commit",
+    work: { "a.txt": "a\n" },
+    home: { "assets.yaml": "version: 1\n" },
+    wrote: '"eligible"',
+  }),
   // Ops: operator-turn leases are real writes; usage and check answer only their refusals.
   ro("operator-turn status of a free turn", [["operator-turn", "status", ...TURN]]),
   ro("operator-turn --json", [["operator-turn", "status", ...TURN, "--json"]]),
@@ -632,7 +640,7 @@ function play(spec: Spec, base: string, port: boolean): Played {
 
 /** Lease tokens and their digests, and the random idempotency keys, compare as placeholders. */
 function scrub(value: string, tokens: string[]): string {
-  let text = value;
+  let text = value.replace(EPOCH, '"at":<time>');
   for (const token of tokens)
     text = text.replaceAll(sha(token), "<sha>").replaceAll(token, "<token>");
   const [head = "", ...rest] = text.split(KEY);

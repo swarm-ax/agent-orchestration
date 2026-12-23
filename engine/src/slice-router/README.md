@@ -55,10 +55,10 @@ as `python` does. Only stage 1 is approved: `classify`, `policy` without `--chec
 | Entry                           | Runner                             | Commands                            | Hosting                       |
 | ------------------------------- | ---------------------------------- | ----------------------------------- | ----------------------------- |
 | `cli.ts` (`orch` on Node)       | `wire-node.ts` `runNodePorted`     | Slice A and Slice C                 | `native: false`, `node: true` |
-| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A and all 20 Slice C commands | `native: true`, `node: false` |
+| `native.ts` (the native binary) | `wire-native.ts` `runNativePorted` | Slice A and all 21 Slice C commands | `native: true`, `node: false` |
 
 Both runners load the handlers lazily, after the settings opt in. The native binary carries Slice A
-and all 20 Slice C commands: `slice-c-native.ts` re-exports `dispatchSliceC` and `isSliceC` from
+and all 21 Slice C commands: `slice-c-native.ts` re-exports `dispatchSliceC` and `isSliceC` from
 `slice-c.ts` (sharing `slice-c-base.ts`). Every lock Slice C shares with Python
 is a SQLite file (`#618`), and the ledger writers and `usage` take `<ledger>.write.lock.sqlite`.
 Under scriptc 0.5.2, `coverage src/native.ts --node-islands off --fail-on divergences` reports
@@ -129,7 +129,7 @@ and `home`; otherwise `core` and `git rev-parse --show-toplevel` supply them.
 `dispatchSliceC(command, argv, ctx)` (`slice-c.ts`) has the Slice A contract for the 20 plan,
 ledger, board, retro and ops commands: `plan`, `item`, `decide`, `pause`, `resume`, `plan-check`,
 `log`, `history`, `report`, `ledger-check`, `handback`, `digest`, `board`, `tick`, `snapshot`,
-`retro-check`, `backlog`, `usage`, `check` and `operator-turn`. It returns `{ status: "handled",
+`retro-check`, `backlog`, `usage`, `check`, `operator-turn` and `worktrees`. It returns `{ status: "handled",
 exitCode, stdout, stderr }` or `{ status: "defer", reason }`, and `defer` means run `orch.py`.
 
 - The router decides first. A command routed to `python-bridge` (the default `engine: python`, a
@@ -145,7 +145,7 @@ exitCode, stdout, stderr }` or `{ status: "defer", reason }`, and `defer` means 
   chained here.
 - It defers, without running a handler, for a command that is not in `HANDLERS` (own property
   check, so `constructor` or `__proto__` never match), when no assets path resolves (no `HOME` and
-  no `AGENT_ORCHESTRATION_ASSETS`, for all 20 commands), when git cannot give the checkout root
+  no `AGENT_ORCHESTRATION_ASSETS`, for all 21 commands), when git cannot give the checkout root
   (`plan`, `item`, `decide`, `pause`, `resume` only; `repoRoot` skips it) and, for the ledger
   commands, when the skill version is unknown. A handler or context that throws also defers.
 - `ctx` is the Slice A context plus `skillVersion`, the `metadata.version` stamped on ledger rows
@@ -230,6 +230,12 @@ through `dispatchSliceC` next to the real `orch.py` (`ORCH_BIN`, else the checko
 | `usage --from SOURCE` with telemetry off                                    | full parity (read-only)      | `assets.yaml` absent or readable without `providers` or `harnesses` and without `usage_enabled: true`; no `AGENT_ORCHESTRATION_HARNESS`, `T3CODE_THREAD_ID` or `CODEX_THREAD_ID`. Defers: `--refresh` with `--refresh-from`, any flag outside the spec (`--repo`)                                                                                                                                                               | `usage with telemetry off`, `usage with an assets file that disables telemetry`, `usage --repo`                                              |
 | `usage --from manual --run-id ID --role ROLE` with telemetry on             | full parity (mutating)       | `ops/usage.ts`: plain single ledger, host id present, no repository policy, no plan files, `python3` with `flock` on an absolute `PATH` entry, `--now` or the process `TZ`. One `O_APPEND` row; a failure after the first byte exits 1 and never defers. Defers: other sources, `--model`, `--quality`, `--refresh*`, a `--ref` with `://` (Python strips credentials), other ledger layouts or preferences, odd ledger content | `usage with telemetry on without a run identity`, `usage of another source with telemetry on`; parity in `ops/usage-active*.process.test.ts` |
 | `check --available @FILE` unreadable, `check --previous-discovery` refusals | refusal-only / empty-sandbox | the refusal text only. Defers: every catalog, assets or lockfile check (the full `check`) and a readable discovery file                                                                                                                                                                                                                                                                                                         | `check of an unreadable --available file`, `full check`                                                                                      |
+
+#### Worktrees
+
+| Command and form | Class                                   | Conditions, and what defers                                                                                                                                                                                                     |
+| ---------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worktrees`      | full parity (writes the advisory cache) | default `preferences.worktrees` and no `Worktrees` policy. Defers: any argument, assets the host layer refuses, a git failure, a non-UTF-8 name, a tree walk over 500 ms. Cases: `commands/worktrees/worktrees.process.test.ts` |
 
 ## Host layer
 

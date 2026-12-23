@@ -42,6 +42,7 @@ export const PORTED_COMMANDS: readonly string[] = [
   "usage",
   "check",
   "operator-turn",
+  "worktrees",
 ];
 
 export type Env = Readonly<Record<string, string | undefined>>;

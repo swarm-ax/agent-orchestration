@@ -24,6 +24,7 @@ import {
   runPlansResume,
 } from "../commands/plans/entry.ts";
 import { runRetroUpstream } from "../commands/retro/entry.ts";
+import { runWorktrees } from "../commands/worktrees/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
 import {
@@ -56,6 +57,7 @@ export const SLICE_C_COMMANDS = [
   "usage",
   "check",
   "operator-turn",
+  "worktrees",
 ] as const;
 export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];
 
@@ -127,6 +129,7 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   usage: ops("usage"),
   check: ops("check"),
   "operator-turn": ops("operator-turn"),
+  worktrees: (argv, scope) => runWorktrees(argv, scope),
 };
 
 export const dispatchSliceC = (
