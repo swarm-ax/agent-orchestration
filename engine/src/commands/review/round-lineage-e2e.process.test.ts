@@ -263,6 +263,62 @@ void test("a clean round certifies nothing while an earlier clean round's follow
   assert.deepEqual(certified(stateDb), []);
 });
 
+void test("a clean round certifies nothing while a clean round's follow-ups on an earlier range block, though only docs changed between them (CRA P1-1 F7)", () => {
+  const { cwd, base, head, keys, write, commit } = pr("e2e-text-only");
+  write("docs/x.md", "# x\n");
+  const docs = commit("docs");
+  const stateDb = v4("e2e-text-only.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const ref = keys.rows[5]?.[0] ?? "";
+  const [one, two] = oneLedger(cwd, [
+    [...cleanRound("r1", ...ranged(base, head)), "--finding-class", "follow-up=1"],
+    cleanRound("r2", ...ranged(base, docs)),
+  ]) as [Row, Row];
+  const plain = stateOf(keys.repo, ref);
+  const options = {
+    ...plain.options.checkout,
+    block_followups_before_cap: true,
+    text_only_paths: ["docs/"],
+  };
+  const state = { ...plain, options: { checkout: options, target: options, none: options } };
+  assert.equal(run(one, state, { cwd, base, head }, env).rc, 0);
+  const second = run(two, state, { cwd, base, head: docs }, env);
+  assert.deepEqual([second.rc, second.warned, second.earlier], [0, [], [1]]);
+  assert.deepEqual(
+    second.ledger.map((row) => [row.run_id, row.head, row.finding_classes ?? null]),
+    [
+      ["r1", head, { "follow-up": 1 }],
+      ["r2", docs, null],
+    ],
+  );
+  assert.deepEqual(certified(stateDb), []);
+});
+
+void test("a clean review of another range that resolves r1 certifies nothing while its run's independence goes unread (CRA P1-1)", () => {
+  const { cwd, base, head, keys, write, commit } = pr("e2e-resolved");
+  write("src/a.ts", "export const a = 2;\n");
+  const fixed = commit("fix");
+  const stateDb = v4("e2e-resolved.sqlite");
+  const env = { AO_DAEMON_STATE_STORE: stateDb };
+  const ref = keys.rows[5]?.[0] ?? "";
+  const [one, two] = oneLedger(cwd, [
+    findings("r1", ...ranged(base, head)),
+    cleanRound("r2", ...ranged(base, fixed), "--resolves", "r1"),
+  ]) as [Row, Row];
+  const state = stateOf(keys.repo, ref);
+  assert.equal(run(one, state, { cwd, base, head }, env).rc, 0);
+  const resolved = run(two, state, { cwd, base, head: fixed }, env);
+  assert.deepEqual([resolved.rc, resolved.warned, resolved.earlier], [0, [], [1]]);
+  assert.deepEqual(
+    resolved.ledger.map((row) => [row.run_id, row.head, row.resolves ?? []]),
+    [
+      ["r1", head, []],
+      ["r2", fixed, ["r1"]],
+    ],
+  );
+  assert.deepEqual(certified(stateDb), []);
+});
+
 void test("a recorded run ID never certifies again, though its amend writes a row with the earlier range (r1 F1)", () => {
   const { cwd, base, head, keys } = pr("e2e-repeat");
   const range = { cwd, base, head };

@@ -1,10 +1,11 @@
 // The open findings `certifyRound` refuses on (CRA #1329 P1-1) against Python. Each case's rounds go
 // into a real ledger with a `complete` row for each implementer run, and `_review_author_runs` reads
 // those runs back. Python's open runs are `_review_resolution_rows` with them, then the
-// `_unresolved_reviews` that are a `_resolution_target` and `blocks_landing`, the reviews of the
-// last round's range that `_review_decisions` blocks after `_after_final_review` and
-// `_unresolved_reviews`, and the rounds `pending_verification` leaves pending under a qualifier that
-// refuses same-family evidence, as `check_landing`'s does. The rows run on a real checkout, so a
+// `_unresolved_reviews` that are a `_resolution_target` and `blocks_landing`, the reviews
+// `_matching_review_ranges` matches to the last round's range (exactly or by `_text_only_delta`)
+// that `_review_decisions` blocks after `_after_final_review` and `_unresolved_reviews`, and the
+// rounds `pending_verification` leaves pending under a qualifier that refuses same-family evidence,
+// as `check_landing`'s does. The rows run on a real checkout, so a
 // delta's resolution of a blocking finding gets Python's git check; the port leaves that finding
 // open, so it certifies less than Python resolves, never more.
 import assert from "node:assert/strict";
@@ -16,6 +17,7 @@ import type { Row } from "./entry.ts";
 import {
   BASE,
   CASES,
+  DOCS,
   H1,
   H2,
   independence,
@@ -32,6 +34,8 @@ const body = String.raw`
 policy = mod("orch_review_policy")
 verification = mod("orch_review_verification")
 evidence = mod("orch_review_range_evidence")
+ranges = mod("orch_review_ranges")
+import functools
 
 def authors_of(rows, authors):
     path = os.path.join(tempfile.mkdtemp(), "ledger.jsonl")
@@ -50,9 +54,11 @@ def open_runs(rows, options, repo_dir, authors):
     blocking = {row["run_id"] for n, row in rounds._unresolved_reviews(core, numbered)
                 if rounds._resolution_target(core, row) and policy.blocks_landing(core, row, n, options)}
     target = checked[-1]["base"], checked[-1]["head"]
-    matching = evidence._after_final_review(core, [
-        (n, row) for n, row in numbered
-        if row.get("base") and row.get("dirty") is False and (row["base"], row["head"]) == target], target)
+    bound = [(n, row) for n, row in numbered if row.get("base")]
+    text_only = functools.partial(evidence._text_only_delta, core, repo_dir, options.get("text_only_paths"))
+    same = lambda examined, wanted: examined == wanted or text_only(examined, wanted)
+    matching = ranges._matching_review_ranges(core, bound, target, {}, same, text_only, (), options)[0]
+    matching = evidence._after_final_review(core, matching, target)
     _, blocked = evidence._review_decisions(core, rounds._unresolved_reviews(core, matching), options)
     qualifies = lambda row, reviewed: row.get("relation") != "same-family"
     pending, _ = verification.pending_verification(
@@ -71,18 +77,21 @@ def shape(row):
 OPS = {"open": open_runs, "ready": ready, "shape": shape}
 `;
 
-/** A linear checkout whose commits stand for BASE, H1 and H2, each with its own tree. */
+/** A linear checkout for BASE, H1, DOCS (docs only) and H2, each commit with its own tree. */
 function checkout(name: string) {
   const repo = repository(name);
   repo.write("README.md", "# r\n");
   const base = repo.commit("base");
   repo.write("src/auth.ts", "export const check = () => false;\n");
   const first = repo.commit("PR");
+  repo.write("docs/x.md", "# x\n");
+  const docs = repo.commit("docs");
   repo.write("src/auth.ts", "export const check = () => true;\n");
   const fixed = repo.commit("fix");
   const shas = new Map([
     [BASE, base],
     [H1, first],
+    [DOCS, docs],
     [H2, fixed],
   ]);
   const real = (rows: readonly Row[]): Row[] =>

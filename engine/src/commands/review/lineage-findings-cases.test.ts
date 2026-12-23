@@ -17,6 +17,10 @@ export const OPTIONS: ReviewOptions = {
   after_cap_blocking: [],
   block_followups_before_cap: false,
 };
+/** A commit on top of H1 that only touches `docs/`, and options that read it as a text-only delta. */
+export const DOCS = sha("f");
+const followups = { ...OPTIONS, block_followups_before_cap: true };
+const textOnly = { ...followups, text_only_paths: ["docs/"] };
 
 /** A committed review round as the ledger records it. */
 export function round(
@@ -136,6 +140,33 @@ export const CASES: readonly FindingsCase[] = [
     ],
     open: ["r1"],
     options: { ...OPTIONS, block_followups_before_cap: true },
+  },
+  {
+    name: "a clean round's follow-ups on a text-only earlier range block under block_followups_before_cap",
+    rows: [
+      round("r1", "clean", [BASE, H1], classes({ "follow-up": 1 })),
+      round("r2", "clean", [BASE, DOCS]),
+    ],
+    open: ["r1"],
+    options: textOnly,
+  },
+  {
+    name: "a clean round's follow-ups on another range hold, though only git shows that range apart",
+    rows: [
+      round("r1", "clean", [BASE, H1], classes({ "follow-up": 1 })),
+      round("r2", "clean", [BASE, H2]),
+    ],
+    open: ["r1"],
+    python: [],
+    options: followups,
+  },
+  {
+    name: "a review of the round's range that resolves a finding there closes it",
+    rows: [
+      round("r1", "findings", [BASE, H1], classes({ security: 1 })),
+      round("r2", "clean", [BASE, H1], { resolves: ["r1"] }),
+    ],
+    open: [],
   },
   {
     name: "a finding without a run ID on the round's range stays open",
