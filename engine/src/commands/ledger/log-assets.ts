@@ -1,0 +1,114 @@
+// The part of assets.yaml that decides what `log` writes. Everything the port does not mirror
+// (split or rotating layout, repo aliases, ledger settings in a harness overlay) defers.
+import { resolve } from "node:path";
+
+import { parseYaml, preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { readBounded, textOf } from "../ops/files.ts";
+import { deferNow } from "../shared/result.ts";
+import { isAbsent } from "../shared/sandbox.ts";
+
+export type LogAssets = { path: string; assets: YamlMap };
+
+const MAX_BYTES = 1024 * 1024;
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+/** The parser reads `2.0` as 2; Python keeps the float and rejects it where it wants an int. */
+const FLOAT = pythonRegex(
+  String.raw`(?:max_concurrent|rotate_bytes|index_[a-z_]+)["']?\s*:\s*[0-9]+\.`,
+);
+/** Ledger settings that must be absent or hold the value the port behaves as. */
+const FIXED: readonly (readonly [string, readonly YamlValue[]])[] = [
+  ["layout", ["single"]],
+  ["rotate_bytes", [2 * 1024 * 1024]],
+  ["index", [true, false]],
+  ["index_timeout_ms", [5000]],
+  ["index_retry_min_us", [50]],
+  ["index_retry_max_us", [500]],
+  ["index_rebuild_attempts", [2]],
+];
+
+function checkLedger(assets: YamlMap): void {
+  for (const [key, allowed] of FIXED) {
+    const value = preference(assets, `ledger.${key}`);
+    if (value !== undefined && !allowed.includes(value)) deferNow(`ledger.${key} needs Python`);
+  }
+  const aliases = preference(assets, "ledger.repo_aliases");
+  if (aliases !== undefined && !(aliases instanceof Map && aliases.size === 0))
+    deferNow("repo aliases need Python");
+}
+
+/** A harness overlay is merged over the preferences: one that touches the ledger defers. */
+function checkOverlays(assets: YamlMap): void {
+  if (!assets.has("harnesses")) return;
+  const scopes = assets.get("harnesses");
+  if (!(scopes instanceof Map)) deferNow("harness overlays need Python");
+  for (const scope of scopes.values()) {
+    if (!(scope instanceof Map)) deferNow("harness overlays need Python");
+    const own = scope.get("preferences");
+    if (own !== undefined && !(own instanceof Map && !own.has("ledger")))
+      deferNow("harness preferences need Python");
+  }
+}
+
+const pools = (assets: YamlMap): [string, YamlMap][] => {
+  const list = assets.get("providers");
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((pool): [string, YamlMap][] => {
+    const id = pool instanceof Map ? pool.get("id") : undefined;
+    return pool instanceof Map && typeof id === "string" && id !== "" ? [[id, pool]] : [];
+  });
+};
+
+/** Aliases and repeated or non-ASCII ids make Python's provider mapping more than a lookup. */
+function checkProviders(assets: YamlMap): void {
+  const seen = new Set<string>();
+  for (const [id, pool] of pools(assets)) {
+    const key = id.toLowerCase();
+    if (pool.has("aliases") || seen.has(key) || !PRINTABLE.test(id))
+      deferNow("provider mapping needs Python");
+    seen.add(key);
+  }
+}
+
+/** The assets file next to the ledger: absent reads as empty, any surprise defers. */
+export function logAssets(
+  cwd: string,
+  given: string,
+  env: Readonly<Record<string, string | undefined>>,
+): LogAssets {
+  const path = resolve(cwd, given);
+  if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
+  if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
+  if (isAbsent(path)) return { path, assets: new Map() };
+  const content = textOf(readBounded(path, MAX_BYTES), MAX_BYTES);
+  if (content === undefined || FLOAT.test(content)) deferNow("assets need Python to read");
+  const assets = parseYaml(content);
+  if (!(assets instanceof Map)) deferNow("assets are not a mapping");
+  checkLedger(assets);
+  checkOverlays(assets);
+  checkProviders(assets);
+  return { path, assets };
+}
+
+/** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */
+export function providerInstance(assets: YamlMap, provider: string): string | undefined {
+  const found = pools(assets).find(([id]) => id.toLowerCase() === provider.toLowerCase());
+  if (found === undefined) return undefined;
+  const [id, pool] = found;
+  const cap = pool.get("max_concurrent");
+  const capped = typeof cap === "number" && Number.isInteger(cap) && cap > 0;
+  return id !== provider || capped ? id : undefined;
+}
+
+/** `ledger.friction_default_*`, or Python's built-in value when the file sets none. */
+export function frictionDefault(
+  assets: YamlMap,
+  key: "category" | "severity",
+  choices: readonly string[],
+): string {
+  const value = preference(assets, `ledger.friction_default_${key}`);
+  if (value === undefined) return key === "category" ? "unknown" : "P3";
+  return typeof value === "string" && choices.includes(value)
+    ? value
+    : deferNow("friction default needs Python");
+}

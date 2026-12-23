@@ -1,34 +1,69 @@
-import { dirname, join } from "node:path";
-
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { localIdentity, safeNote } from "./attempt.ts";
-import { assetsBeside, REPO, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
-import { ledgerPath } from "./store.ts";
+import { ledgerBeside, sealed, stampOf, write, type LedgerMutationEnv } from "./common.ts";
+import { frictionDefault, logAssets } from "./log-assets.ts";
+import { checkoutPolicy, repoOf } from "./log-repo.ts";
 
 const ISSUE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
-/** The only flags `log --event friction` takes; every other flag defers. */
-const ALLOWED = new Set(
-  [
-    "--event",
-    "--ref",
-    "--note",
-    "--repo",
-    "--category",
-    "--severity",
-    "--issue",
-    "--unlinked",
-  ].concat(["--now", "--surface"]),
-);
+const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
+/** The only flags each non-attempt event takes here; every other flag defers. */
+const COMMON = ["--event", "--ref", "--note", "--repo", "--now", "--surface"];
+const ALLOWED = {
+  friction: new Set([...COMMON, "--category", "--severity", "--issue", "--unlinked"]),
+  revert: new Set([...COMMON, "--pr-head", "--revert-sha"]),
+};
+const SEVERITIES = ["P0", "P1", "P2", "P3"];
+
+/** Appends one row beside the assets file, under the same checks as an attempt row. */
+function append(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  assets: string,
+  row: (ts: string) => Record<string, unknown>,
+): void {
+  const ts = stampOf(flags, env);
+  const { ledger, real } = ledgerBeside(assets);
+  write(real, ledger, JSON.stringify({ ...row(ts), ...sealed(env) }) + "\n", env);
+}
+
+/** The category and severity of a friction row, and the note Python prints when it picked one. */
+function classify(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  assets: ReturnType<typeof logAssets>,
+  categories: readonly string[],
+): { category: string; severity: string; notes: string[] } {
+  const defaults: string[] = [];
+  const pick = (key: "category" | "severity", choices: readonly string[]): string => {
+    const given = text(flags, `--${key}`);
+    if (given !== "") return given;
+    const chosen = frictionDefault(assets.assets, key, choices);
+    defaults.push(`--${key} ${chosen}`);
+    return chosen;
+  };
+  const category = pick("category", categories);
+  const severity = pick("severity", SEVERITIES);
+  if (defaults.length === 0) return { category, severity, notes: [] };
+  const policy = checkoutPolicy(env);
+  if (policy.fields.has("Ledger") || policy.invalidFields.has("Ledger"))
+    deferNow("friction defaults come from policy");
+  const note = `note: used friction defaults for missing or invalid flags: ${defaults.join(", ")}`;
+  return { category, severity, notes: [note] };
+}
 
 /**
- * `log --event friction`: the category and severity must be named (the defaults come from the
- * repository policy), the note must be one `_clean_note` leaves alone, and `--issue` is `#N`.
+ * `log --event friction`: the note must be one `_clean_note` leaves alone and `--issue` is `#N`.
  * The `--ref` was already checked by the caller.
  */
-export function logFriction(flags: Flags, env: LedgerMutationEnv): CommandResult {
-  if ([...flags.keys()].some((name) => !ALLOWED.has(name))) deferNow("friction flag needs Python");
+export function logFriction(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  categories: readonly string[],
+): CommandResult {
+  if ([...flags.keys()].some((name) => !ALLOWED.friction.has(name)))
+    deferNow("friction flag needs Python");
   const missing = ["--ref", "--note"].filter((name) => text(flags, name).trim() === "");
   if (missing.length > 0) {
     const list = missing.join(", ");
@@ -37,31 +72,56 @@ export function logFriction(flags: Flags, env: LedgerMutationEnv): CommandResult
       `action: rerun log --event friction with ${list}`,
     ]);
   }
-  const repo = text(flags, "--repo");
   const note = text(flags, "--note");
   const issue = text(flags, "--issue");
-  if (!REPO.test(repo) || !safeNote(note) || (issue !== "" && !ISSUE.test(issue)))
-    deferNow("friction needs the derivation, redaction or issue rules");
-  if (!flags.has("--category") || !flags.has("--severity"))
-    deferNow("friction defaults come from policy");
-  const assets = assetsBeside(env);
-  const ts = stampOf(flags, env);
-  const ledger = join(dirname(assets), "ledger.jsonl");
-  const real = ledgerPath(ledger);
+  if (!safeNote(note) || (issue !== "" && !ISSUE.test(issue)))
+    deferNow("friction needs the redaction or issue rules");
+  const assets = logAssets(env.cwd, env.assetsPath, env.env);
+  const repo = repoOf(text(flags, "--repo"), env);
+  const { category, severity, notes } = classify(flags, env, assets, categories);
   const ref = text(flags, "--ref");
-  const row: Record<string, unknown> = {
+  append(flags, env, assets.path, (ts) => {
+    const row: Record<string, unknown> = {
+      ts,
+      event: "friction",
+      repo,
+      component: "project",
+      ref,
+      category,
+      severity,
+      note,
+    };
+    if (issue !== "") row.issue = issue;
+    else if (flags.has("--unlinked")) row.unlinked = true;
+    row.ref_identity = localIdentity(repo, ref);
+    return row;
+  });
+  return handled(0, [...notes, `ok: logged friction for ${repo}`]);
+}
+
+/** `log --event revert --ref X`: a note event; the caller refused a missing `--ref` earlier. */
+export function logRevert(flags: Flags, env: LedgerMutationEnv): CommandResult {
+  if ([...flags.keys()].some((name) => !ALLOWED.revert.has(name)))
+    deferNow("revert flag needs Python");
+  const ref = text(flags, "--ref");
+  if (ref.trim() === "") deferNow("revert without a ref");
+  const shas: Record<string, string> = {};
+  for (const key of ["pr_head", "revert_sha"]) {
+    const value = text(flags, `--${key.replace("_", "-")}`);
+    if (value !== "") shas[key] = SHA.test(value) ? value.toLowerCase() : deferNow("commit SHA");
+  }
+  const note = text(flags, "--note");
+  if (flags.has("--note") && !safeNote(note)) deferNow("note needs the redaction rules");
+  const assets = logAssets(env.cwd, env.assetsPath, env.env);
+  const repo = repoOf(text(flags, "--repo"), env);
+  append(flags, env, assets.path, (ts) => ({
     ts,
-    event: "friction",
+    event: "revert",
     repo,
-    component: "project",
     ref,
-    category: text(flags, "--category"),
-    severity: text(flags, "--severity"),
-    note,
-  };
-  if (issue !== "") row.issue = issue;
-  else if (flags.has("--unlinked")) row.unlinked = true;
-  row.ref_identity = localIdentity(repo, ref);
-  write(real, ledger, JSON.stringify({ ...row, ...sealed(env) }) + "\n", env);
-  return handled(0, [`ok: logged friction for ${repo}`]);
+    ...shas,
+    ...(flags.has("--note") ? { note } : {}),
+    ref_identity: localIdentity(repo, ref),
+  }));
+  return handled(0, [`ok: logged revert for ${repo}`]);
 }

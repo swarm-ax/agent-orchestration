@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { dirname, join } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import type { LedgerEnv } from "../../commands-ledger/types.ts";
 import { ASSETS_ENV } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 import { flagStamp, localStamp } from "./clock.ts";
-import { AppendFailed, appendLine, hostId } from "./store.ts";
+import { AppendFailed, appendLine, hostId, ledgerPath } from "./store.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -21,16 +20,7 @@ export type LedgerMutationEnv = LedgerEnv & {
   durable?: boolean;
 };
 
-export const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
-
-/** The assets file must be absent: a present one carries layout, policy and instance limits. */
-export function assetsBeside(env: LedgerMutationEnv): string {
-  const assets = resolve(env.cwd, env.assetsPath);
-  if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || !isAbsent(assets))
-    deferNow("assets present or unreadable");
-  return assets;
-}
 
 export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   const given = text(flags, "--now");
@@ -40,6 +30,12 @@ export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
   // The local wall-clock offset comes from this process's zone, so the caller's `TZ` must match it.
   if (env.env.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
   return localStamp(env.now?.() ?? new Date());
+}
+
+/** The ledger beside the assets file, and its real path once it passed the pre-write checks. */
+export function ledgerBeside(assets: string): { ledger: string; real: string } {
+  const ledger = join(dirname(assets), "ledger.jsonl");
+  return { ledger, real: ledgerPath(ledger) };
 }
 
 /** One append under the lock; once the first byte may be written a failure is loud, never a defer. */

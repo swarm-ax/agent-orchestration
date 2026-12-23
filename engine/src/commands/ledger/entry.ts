@@ -1,6 +1,6 @@
 /**
  * Slice C2-mut: the ledger commands (`log`, `history`, `report`, `ledger-check`, `handback`,
- * `digest`) with the native mutations `log --event select|complete|friction` (`--ref` included), on top of the read-first
+ * `digest`) with the native mutations `log --event select|complete|friction|revert` (`--ref` included), on top of the read-first
  * refusals of `commands-ledger`. `defer` means: run the Python oracle (fail closed, never a guess).
  */
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
