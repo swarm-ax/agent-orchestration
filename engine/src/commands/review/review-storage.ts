@@ -41,9 +41,10 @@ const READ_ONLY: readonly string[] = [
   "quota_sample_min_minutes",
 ];
 
-/** A line that sets the rotation beside a `#` and a quote: `log`'s check reads the `#` as a comment
- *  even inside a quoted value before it, and would miss a float after it (rw-r1 F3). */
-const QUOTED_HASH = pythonRegex(String.raw`^(?=[^\n]*rotate_bytes)(?=[^\n]*#)[^\n]*["']`, "m");
+/** A line with a `#` anywhere before `rotate_bytes`: `log`'s plain-digits check skips the rest of
+ *  that line as a comment, yet YAML reads a `#` inside quotes or with no space before it as part of
+ *  a scalar, and a float rotation there would read as an integer (rw-r1 F3, rw-r2 R2-1). */
+const HASH_BEFORE = pythonRegex(String.raw`^[^\n]*#[^\n]*rotate_bytes`, "m");
 
 function check(assets: StorageAssets, env: Readonly<Record<string, string | undefined>>): number {
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? ""))
@@ -55,7 +56,7 @@ function check(assets: StorageAssets, env: Readonly<Record<string, string | unde
   for (const key of ledger.keys())
     if (!READ_ONLY.includes(key) && !STORAGE_KEYS.includes(key))
       throw new Defer(`ledger.${key} needs Python`);
-  if (oddStorageText(assets.text) || QUOTED_HASH.test(assets.text))
+  if (oddStorageText(assets.text) || HASH_BEFORE.test(assets.text))
     throw new Defer("assets need Python to read");
   checkStorage(assets.map);
   return rotateAt(assets.map);
