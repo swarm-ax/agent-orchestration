@@ -67,8 +67,8 @@ await test("bin/orch installs and runs a generated release from an HTTP mirror",
   assert.ok(address !== null && typeof address === "object");
 
   // The launcher reads the engine.txt beside itself, so run a copy that has the generated one.
-  const bin = join(root, "checkout");
-  mkdirSync(bin);
+  const bin = join(root, "checkout", "bin");
+  mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "engine.txt"), readFileSync(join(out, "engine.txt")));
   writeFileSync(join(bin, "orch"), readFileSync(launcher), { mode: 0o755 });
   const native = { ...env, AO_BIN_CACHE_DIR: join(root, "cache"), AO_NATIVE: "require" };
