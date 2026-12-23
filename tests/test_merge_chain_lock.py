@@ -75,7 +75,9 @@ class MergeChainLock(unittest.TestCase):
         self.assertTrue(ready and child.stdout.readline() == "waiting\n", "the append never found the reviews lock busy")
         self.assertEqual(Path(self.ledger).read_text(encoding="utf-8"), "", "the append wrote while the lock was held")
         holder.release()
-        self.assertEqual(child.communicate(timeout=30)[0], "done\n")
+        rest = child.communicate(timeout=30)[0].splitlines()  # the child reports "waiting" on every busy attempt
+        self.assertEqual(rest[-1:], ["done"])
+        self.assertEqual(set(rest[:-1]) - {"waiting"}, set())
         rows = [json.loads(line) for line in Path(self.ledger).read_text(encoding="utf-8").splitlines()]
         self.assertEqual([row["event"] for row in rows], ["merge-review-chain"])
 
