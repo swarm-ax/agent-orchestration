@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
+import { SchemaVersionError } from "../../state-store/entry.ts";
 import type { LineageStart, ObservedBlob, StateStore } from "../../state-store/entry.ts";
 import {
   certifyRound,
@@ -136,8 +137,13 @@ void test("later rounds and cap decisions never read the lineage store again (LW
 void test("a PR without cross-PR lineage says why once, and only then (LW2)", () => {
   assert.equal(
     lineageNotice(none),
-    "lineage: v1 r1 without cross-PR lineage (state-store-unavailable): the state store could not be opened",
+    "lineage: v1 r1 without cross-PR lineage (the state store cannot be opened)",
   );
+  // The store's detail carries its error text (an absolute path, line breaks, ESC): never shown.
+  const leaky = { ...none, detail: "the state store could not be opened: /abs/s.db\n\u001b[31m" };
+  assert.equal(lineageNotice(leaky), lineageNotice(none));
+  const odd = { ...none, reason: "x\n/abs\u001b" } as unknown as LineageStart;
+  assert.equal(lineageNotice(odd), "lineage: v1 r1 without cross-PR lineage (lineage is off)");
   assert.equal(lineageNotice(inherited(0)), undefined);
   assert.equal(lineageNotice(inherited(2)), undefined);
   assert.equal(lineageNotice(undefined), undefined);
@@ -156,6 +162,7 @@ void test("only a clean, clean-tree, fully covered first-time round at a full he
   assert.equal(uncertified(clean), undefined);
   const cases: [Partial<CertifyInput>, string][] = [
     [{ replayed: true }, "a replayed run ID"],
+    [{ row: { ...row, event: "self-review" } }, "not a review round"],
     [{ outcome: "nonblocking" }, "findings"],
     [{ outcome: "continue" }, "findings"],
     [{ row: { ...row, cap_decision: "land" } }, "a cap decision"],
@@ -195,13 +202,13 @@ const blob = (path: string, char: string): ObservedBlob => ({
   depsFingerprint: char.repeat(64),
 });
 
-/** A store whose transaction runs `fn` over a recording database, failing at insert `failAt`. */
-function fakeStore(failAt = -1) {
+/** A store whose transaction runs `fn` over a recording database, throwing `thrown` at insert `failAt`. */
+function fakeStore(failAt = -1, thrown: unknown = new Error("disk I/O error")) {
   const seen = { tx: 0, inserts: [] as unknown[][], closed: 0, committed: [] as unknown[][] };
   const db = {
     prepare: () => ({
       run: (...values: unknown[]) => {
-        if (seen.inserts.length === failAt) throw new Error("disk I/O error");
+        if (seen.inserts.length === failAt) throw thrown;
         seen.inserts.push(values);
       },
     }),
@@ -272,7 +279,7 @@ void test("a round that may not certify writes nothing; degraded access only ski
   });
   assert.deepEqual(certifyRound(clean, refused.given), {
     kind: "skipped",
-    why: "daemon-disabled: AO_NO_DAEMON=1 turns it off",
+    why: "AO_NO_DAEMON=1 turns lineage off",
   });
   assert.deepEqual(refused.asked, []);
   assert.equal(seen.tx, 0);
@@ -304,5 +311,86 @@ void test("a failed certification warns, never throws and never certifies part o
     paths: ["a.ts", "b.ts"],
   });
   const odd = certifyRound({ ...clean, rows: [[0, { ...row, base: [A] }]] }, ports(store).given);
-  assert.notEqual(odd.kind, "certified");
+  assert.deepEqual(odd, warning("the round's reviews could not be read"));
+});
+
+const REPAIR =
+  "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
+const warning = (cause: string) => ({
+  kind: "warning",
+  message: `certified blobs not recorded (${cause}); ${REPAIR}`,
+});
+const trap = () => {
+  throw new Error("/abs/trap\n");
+};
+// What a port may throw: git's and SQLite's text, and values `String()` cannot convert (#1604 R2).
+const THROWN: readonly unknown[] = [
+  new Error("/abs/state.sqlite\n\u001b[31m"),
+  Object.create(null),
+  { toString: "oops" },
+  new Proxy({}, { get: trap, has: trap, getPrototypeOf: trap }),
+  "/abs\n",
+];
+const throwing = (value: unknown) => () => {
+  throw value;
+};
+
+void test("a failed certification names a fixed cause per stage, never the thrown text (#1604 design)", () => {
+  const cases: [string, (value: unknown) => Partial<CertifyPorts>, number][] = [
+    ["the state store cannot be opened", (value) => ({ writer: throwing(value) }), -1],
+    ["the git range failed", (value) => ({ observe: throwing(value) }), -1],
+    ["the clock failed", (value) => ({ nowMs: throwing(value) }), -1],
+    ["the state store write failed", () => ({}), 1],
+  ];
+  for (const [cause, overrides, failAt] of cases)
+    for (const value of THROWN) {
+      const { seen, store } = fakeStore(failAt, value);
+      assert.deepEqual(certifyRound(clean, ports(store, overrides(value)).given), warning(cause));
+      assert.deepEqual(seen.committed, [], cause);
+    }
+  // Only the class and the SQLite code of a store failure are read: busy, locked, newer schema.
+  const coded = (errcode: number) => Object.assign(new Error("/abs/s.db\n"), { errcode });
+  for (const [failAt, value, cause] of [
+    [-1, coded(5), "the state store is locked"],
+    [1, coded(6), "the state store is locked"],
+    [1, coded(262), "the state store is locked"],
+    [1, coded(11), "the state store write failed"],
+    [-1, new SchemaVersionError(9, 4), "the state store has a newer or unknown schema"],
+  ] as const) {
+    const { store } = fakeStore(failAt, value);
+    const given = ports(store, failAt < 0 ? { writer: throwing(value) } : {}).given;
+    assert.deepEqual(certifyRound(clean, given), warning(cause), cause);
+  }
+  // A clock or git failure names its stage even when its value looks like a store's.
+  const { store } = fakeStore();
+  assert.deepEqual(
+    certifyRound(clean, ports(store, { nowMs: throwing(coded(5)) }).given),
+    warning("the clock failed"),
+  );
+});
+
+void test("a broken store warns with its fixed cause; lineage turned off only skips (LW5, LW6b)", () => {
+  const { store } = fakeStore();
+  const refusal = (reason: string) =>
+    ports(store, { writer: () => ({ ok: false, reason, detail: "/abs/s.db\n\u001b[31m" }) }).given;
+  for (const [reason, why] of [
+    ["daemon-disabled", "AO_NO_DAEMON=1 turns lineage off"],
+    ["python-engine", "AO_ENGINE=python turns lineage off"],
+    ["no-state-store", "no state store is configured"],
+  ])
+    assert.deepEqual(certifyRound(clean, refusal(reason)), { kind: "skipped", why });
+  for (const [reason, cause] of [
+    ["state-store-outdated", "the state store predates the lineage tables"],
+    ["state-store-unsupported", "the state store has a newer or unknown schema"],
+    ["state-store-unavailable", "the state store cannot be opened"],
+    ["state-store-error", "the state store failed"],
+    ["x\n/abs\u001b", "lineage is off"],
+  ])
+    assert.deepEqual(certifyRound(clean, refusal(reason)), warning(cause), reason);
+  // A writer answer that throws when read, and a non-UTF-8 range, never throw either.
+  const hostile = new Proxy({}, { get: trap });
+  const given = ports(store, { writer: () => hostile as never }).given;
+  assert.deepEqual(certifyRound(clean, given), warning("the state store cannot be opened"));
+  const unreadable = ports(store, { observe: () => undefined as never }).given;
+  assert.deepEqual(certifyRound(clean, unreadable), warning("a changed path is not UTF-8"));
 });
