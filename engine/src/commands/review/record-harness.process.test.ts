@@ -30,15 +30,16 @@ os.environ["AO_HOST_ID"] = "host-1"
 keys = []
 core._ledger.installed_skill_version = lambda: "1.2.3"
 mod("orch_store").uuid = types.SimpleNamespace(uuid4=lambda: types.SimpleNamespace(hex=keys.pop(0)))
-real_lock = core._file_lock
+real_lock = core._sqlite_lock
 
 @contextlib.contextmanager
 def lock_stub(path, **kwargs):
-    note("lock", None, os.path.basename(path))
-    with real_lock(path, **kwargs):
-        yield
+    if (name := os.path.basename(path)).endswith(".reviews.lock.sqlite") or name.startswith("reviews."):
+        note("lock", None, name)  # the reviews lock, not the store's writers' lock
+    with real_lock(path, **kwargs) as acquired:
+        yield acquired
 
-setattr(core, "_file_lock", lock_stub)
+setattr(core, "_sqlite_lock", lock_stub)
 SAME = object()
 
 def merge_stub(core, repo_dir, record, command_args):

@@ -273,20 +273,20 @@ class ReviewAttempts(ReceiptFixture, unittest.TestCase):
         self.cli("select", "--final-review", "--role", "reviewer", *self.args, "--run-id", "pick",
                  "--implementer", "engine-a", "--complexity", "hard", "--risk", "high", "--available", "pool-b:engine-b")
         cap = orch._sibling_module("orch_review_cap")
-        real_lock, real_history, append = orch._file_lock, cap.history, orch._append_ledger
+        real_lock, real_history, append = orch._sqlite_lock, cap.history, orch._append_ledger
         held, seen = [], []
 
         @contextmanager
         def lock(path, *args, **kwargs):
-            with real_lock(path, *args, **kwargs):
+            with real_lock(path, *args, **kwargs) as got:
                 held.append(path)
                 try:
-                    yield
+                    yield got
                 finally:
                     held.remove(path)
 
         def note(step):
-            seen.append((step, any(path.endswith(".reviews.lock") for path in held)))
+            seen.append((step, any(path.endswith(".reviews.lock.sqlite") for path in held)))
 
         def history(*args, **kwargs):
             note("read")
@@ -298,7 +298,7 @@ class ReviewAttempts(ReceiptFixture, unittest.TestCase):
 
         args = ["dispatch-check", "--final-review", *self.args, "--observed", str(self.obs), "--selection", "pick",
                 "--catalog", str(self.catalog)]
-        with patch.object(orch, "_file_lock", lock), patch.object(cap, "history", history), \
+        with patch.object(orch, "_sqlite_lock", lock), patch.object(cap, "history", history), \
                 patch.object(orch, "_append_ledger", write):
             rc, out = run_orch(orch, str(SKILL / "scripts/orch.py"), args, self.root, self.env)
         self.assertEqual(rc, 0, out)

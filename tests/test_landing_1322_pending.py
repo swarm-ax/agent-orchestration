@@ -8,7 +8,7 @@ import unittest
 
 from tests._isolation import isolate_module
 from tests._landing_adapter_fixture import LandingAdapterFixture
-from tests._landing_lock_holder import land_while_held
+from tests._landing_lock_holder import run_while_held
 from tests._orch_test_support import orch
 from tests.test_landing_adapter_github import GitHubDoubleMixin
 
@@ -520,7 +520,7 @@ class Landing1322PendingRc0Tests(GitHubDoubleMixin, LandingAdapterFixture, unitt
     def test_reconciling_a_merged_receipt_waits_while_another_process_holds_the_target_lock(self):
         merge_sha = self._seed_merged_receipt()
         lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
-        rc, out = land_while_held(
+        rc, out = run_while_held(
             self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", "github",
             "--target", self.ref, "--receipt", str(self.receipt), "--operation", "merge",
             held=lambda: self.assertEqual(json.loads(self.receipt.read_text())["decision"], "land"),

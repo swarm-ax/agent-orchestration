@@ -352,13 +352,13 @@ elif req["operation"] == "queue":
     def test_reviews_lock_not_held_during_network_and_concurrent_targets_parallel(self):
         """Network adapter calls must not hold .reviews.lock; two distinct PRs run concurrently."""
         self._enable_status()
-        reviews_lock = Path(os.path.realpath(self.ledger) + ".reviews.lock")
+        reviews_lock = Path(os.path.realpath(self.ledger) + ".reviews.lock.sqlite")
         started = self.root / "pr1-in-network"
         release = self.root / "pr1-release"
         lock_probe = self.root / "lock-probe.json"
         slow_adapter = self.root / "slow-adapter"
         slow_adapter.write_text(f"#!{sys.executable}\n" + f"""
-import fcntl, json, os, sys, time
+import json, os, sqlite3, sys, time
 from pathlib import Path
 req = json.load(sys.stdin)
 target = req["target"]
@@ -369,14 +369,15 @@ if req["operation"] == "read":
 elif req["operation"] == "status":
     print(json.dumps({{"status": "not admitted"}}))
 elif req["operation"] == "queue":
-    # Verify ledger.jsonl.reviews.lock is NOT held during network execution!
-    with open({str(reviews_lock)!r}, "a+b") as fh:
-        try:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            reviews_lock_free = True
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-        except OSError:
-            reviews_lock_free = False
+    # Verify the ledger's SQLite reviews lock, which land-check took before, is NOT held during network execution!
+    db = sqlite3.connect("file:" + {str(reviews_lock)!r} + "?mode=rw", uri=True, timeout=0, isolation_level=None)
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("ROLLBACK")
+        reviews_lock_free = True
+    except sqlite3.OperationalError:
+        reviews_lock_free = False
+    db.close()
     Path({str(lock_probe)!r}).write_text(json.dumps({{"target": target, "reviews_lock_free": reviews_lock_free}}))
     if target.endswith("#7"):
         Path({str(started)!r}).write_text("in-queue")
@@ -421,7 +422,8 @@ elif req["operation"] == "queue":
         self.assertEqual(res1.returncode, 0, res1.stdout + res1.stderr)
         self.assertLess(elapsed2, 8.0)
         probe = json.loads(lock_probe.read_text())
-        self.assertTrue(probe["reviews_lock_free"], ".reviews.lock was still held during adapter network call!")
+        self.assertTrue(probe["reviews_lock_free"], ".reviews.lock.sqlite was still held during adapter network call!")
+        self.assertEqual(reviews_lock.stat().st_mode & 0o777, 0o600)
         for ref in (self.ref, ref2):
             lock = self.ledger.parent / f"land.{sha256(ref.encode()).hexdigest()}.lock.sqlite"
             self.assertTrue(lock.is_file(), f"missing per-target lock {lock}")

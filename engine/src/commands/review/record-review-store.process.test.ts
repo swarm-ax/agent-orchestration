@@ -10,11 +10,12 @@ import fs, {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 
 import { ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
@@ -166,9 +167,23 @@ void test("the reviews lock comes first and only the write takes the ledger's wr
   });
   assert.equal(free.kind, "recorded");
   const steps = ["refresh", "read", "decorate", "write", "admit", "unlock"];
-  assert.deepEqual(seen, [`lock ${path}.reviews.lock`, ...steps]);
+  assert.deepEqual(seen, [`lock ${path}.reviews.lock.sqlite`, ...steps]);
   const [line] = readFileSync(path, "utf8").split("\n");
   assert.equal((JSON.parse(line ?? "") as Row).host_id, "host-1");
+});
+
+void test("the reviews lock is named from the ledger's real path, as Python's realpath names it", () => {
+  const path = ledger();
+  const alias = join(temp, `link-${made++}`);
+  symlinkSync(dirname(path), alias);
+  const linked = join(alias, "ledger.jsonl");
+  const seen: string[] = [];
+  const turn = recordReview(
+    input(linked, self),
+    ports(linked, seen, { realpath: (file) => realpathSync(file) }),
+  );
+  assert.equal(turn.kind, "recorded");
+  assert.equal(seen[0], `lock ${path}.reviews.lock.sqlite`);
 });
 
 void test("the admission runs inside the writers' lock, so no writer comes between it and the row", () => {

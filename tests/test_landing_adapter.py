@@ -11,7 +11,7 @@ import unittest
 
 from tests._isolation import isolate_module, run_orch
 from tests._landing_adapter_fixture import LandingAdapterFixture
-from tests._landing_lock_holder import land_while_held
+from tests._landing_lock_holder import run_while_held
 from tests._orch_test_support import orch
 from tests.test_land_receipts import SKILL
 import orch_merge_review
@@ -271,7 +271,7 @@ if operation in ("status", "queue"):
         self.prepare()
         key = ("--idempotency-key", "merge-once")
         lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
-        rc, out = land_while_held(self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+        rc, out = run_while_held(self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
                                   "--adapter", str(self.adapter), "--target", self.ref, "--receipt", str(self.receipt),
                                   "--operation", "merge", *key, held=lambda: self.assertNotIn("merge", self.operations()))
         self.assertEqual(rc, 0, out)
@@ -289,7 +289,7 @@ if operation in ("status", "queue"):
                 self.set_forge(merge_queue=queue)
                 self.prepare()
                 lock = self.queue_lock() if queue else landing_base.target_lock_path(str(self.ledger), self.ref)
-                rc, out = land_while_held(self, lock, *args,
+                rc, out = run_while_held(self, lock, *args,
                                           held=lambda operation=operation: self.assertNotIn(operation, self.operations()))
                 self.assertEqual(rc, 0, out)
                 self.assertIn("action: queued" if queue else "action: merged", out)
@@ -299,7 +299,7 @@ if operation in ("status", "queue"):
         (self.root / "status-enabled").write_text("1\n")
         self.set_forge(merge_queue=True)
         lock = orch._sibling_module("orch_landing_base").target_lock_path(str(self.ledger), self.ref)
-        rc, out = land_while_held(self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
+        rc, out = run_while_held(self, lock, "--repo", str(self.checkout), "--ref", self.ref, "--risk", "high",
                                   "--adapter", str(self.adapter), "--target", self.ref, "--operation", "merge",
                                   held=lambda: self.assertNotIn("queue", self.operations()))
         self.assertEqual(rc, 0, out)
