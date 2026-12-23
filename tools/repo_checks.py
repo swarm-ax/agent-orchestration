@@ -240,7 +240,7 @@ def check_launcher(root, report):
     source = Path(root) / ORCH_SCRIPTS / "orch"
     checkout = Path(root) / "bin/orch"
     if not source.exists() and not checkout.exists():
-        return  # Partial check fixtures omit both launchers.
+        return
     if not source.is_file() or not checkout.is_file() or source.read_bytes() != checkout.read_bytes():
         report.error("launcher", "action: cp skills/agent-orchestration/scripts/orch bin/orch")
 

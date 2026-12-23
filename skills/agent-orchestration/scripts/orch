@@ -18,13 +18,6 @@ pinned() {
 }
 
 os=$(uname -s 2>/dev/null) || os=unknown
-case $os in
-  Linux | Darwin) ;;
-  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
-    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
-  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
-esac
-
 if [ -n "${AO_BIN_CACHE_DIR:-}" ]; then
   cache=$AO_BIN_CACHE_DIR
 elif [ -n "${XDG_CACHE_HOME:-}" ]; then
@@ -157,6 +150,16 @@ fetch_pin() {
 
 skill_main() {
   export AO_PYTHON_CLI=$scripts/orch.py
+  arch=$(uname -m 2>/dev/null) || arch=unknown
+  case "$os-$arch" in
+    Linux-x86_64) host=linux-x64-musl ;;
+    Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
+    Darwin-arm64) host=darwin-arm64 ;;
+    *)
+      printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
+      [ "${1:-}" != install ] || exit 0
+      python_cli "$@" ;;
+  esac
   install=false
   if [ "${1:-}" = install ]; then
     install=true
@@ -169,12 +172,6 @@ skill_main() {
       case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac
     fi
   fi
-  case "$os-$(uname -m)" in
-    Linux-x86_64) host=linux-x64-musl ;;
-    Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
-    Darwin-arm64) host=darwin-arm64 ;;
-    *) host=unsupported ;;
-  esac
   if [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
@@ -205,6 +202,13 @@ elif [ -f "$scripts/orch" ]; then
     *) [ "${AO_ENGINE:-}" = node ] || skill_main "$@" ;;
   esac
 fi
+
+case $os in
+  Linux | Darwin) ;;
+  MINGW* | MSYS* | CYGWIN* | Windows* | win32)
+    fail 'Windows is not supported; supported platforms are Linux and macOS' 2 ;;
+  *) fail "unsupported platform $os; supported platforms are Linux and macOS" 2 ;;
+esac
 
 native=$cache/current/orch
 if [ "${1:-}" = install ] || [ "${1:-}" = gc ]; then
