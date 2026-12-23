@@ -50,12 +50,12 @@ const untouched = (run: Attempt, start: Record<string, unknown>) => {
 };
 
 void test("F15-R1: Python's isprintable decides a non-ASCII removal id", () => {
-  for (const id of ["é", "ид", "\u{1F600}"]) {
+  for (const id of ["é", "ид", "\u{1F600}", "a b"]) {
     const named = attempt((_ports, a) => removedFromQueue(a, "conflict", id));
     valueError(named.got, "removed from the merge queue: conflict");
     assert.equal(named.a["_landing_recovery"], retry(A, id));
   }
-  for (const id of ["\u00a0x", "x\u200b", "a\u2028", "\ue000"]) {
+  for (const id of ["\u00a0x", "x\u200b", "a\u2028", "a\u2029", "\ue000"]) {
     const unstable = attempt((_ports, a) => removedFromQueue(a, "conflict", id));
     valueError(unstable.got, "removed from the merge queue: conflict" + STABLE);
     assert.equal(unstable.a["_landing_recovery"], EDITOR);
@@ -77,12 +77,17 @@ void test("F15-R1: Python's str.strip decides a non-ASCII base_ref or reason", (
     attempt((ports, a) => adapterAdmission(ports, a, ADMISSION, STATE), A, {
       forge: () => dict(answer),
     });
-  const blank = status({ status: "merged", head: H, base_ref: "\u3000" });
-  valueError(
-    blank.got,
-    "make the forge adapter report the queued or merged head and base_ref in status",
-  );
-  assert.equal(blank.a["_landing_recovery"], receiptPreflight(A, LEDGER, ["--plan"]));
+  for (const base of ["\u3000", "\x1c\x1f"]) {
+    const blank = status({ status: "merged", head: H, base_ref: base });
+    valueError(
+      blank.got,
+      "make the forge adapter report the queued or merged head and base_ref in status",
+    );
+    assert.equal(blank.a["_landing_recovery"], receiptPreflight(A, LEDGER, ["--plan"]));
+  }
+  // U+FEFF is no space to Python, though JavaScript's trim drops it.
+  const marked = status({ status: "merged", head: H, base_ref: "\ufeff" });
+  valueError(marked.got, `forge status head ${H} on \ufeff differs from the live PR range`);
   const moved = status({ status: "merged", head: H, base_ref: "é" });
   valueError(moved.got, `forge status head ${H} on é differs from the live PR range`);
   const spaces = status({ status: "removed", reason: "\u00a0\u2003", removal_id: "r-1" });
@@ -97,10 +102,14 @@ void test("F15-R2: a revalidation defers before it changes the namespace or read
   const approved = effectCoordinates(STATE);
   // Python compares the recorded draft as an exact int; a JS number past 2**53 lost digits.
   const lossy = { ...url, _approved_range: new Map(approved).set("draft", 2 ** 53 + 2) };
-  untouched(
-    attempt((ports, a) => revalidateSettled(ports, a, "previous"), lossy),
-    lossy,
-  );
+  const listed = { ...url, _approved_range: new Map(approved).set("linked_issues", [2 ** 53 + 2]) };
+  // freshReceipt defers on a receipt that is not text, which Python reaches after the read.
+  const receipt = { ...url, receipt: 7, _approved_range: approved };
+  for (const start of [lossy, listed, receipt])
+    untouched(
+      attempt((ports, a) => revalidateSettled(ports, a, "previous"), start),
+      start,
+    );
   // `expanduser` of another user's home defers in the adapter check, after Python set the target.
   const home = { ...url, adapter: "~other/adapter", _approved_range: approved };
   untouched(
