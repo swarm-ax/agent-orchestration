@@ -9,6 +9,7 @@ import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import {
   boundedLock,
   gatesLockPath,
+  LOCK_WAIT_SECONDS,
   PyFileNotFoundError,
   pySplit,
   type Locks,
@@ -65,9 +66,6 @@ function compact(value: PyJson): string {
   if (!isDict(value)) return pyDumps(value);
   return `{${[...value].map(([key, item]) => `${pyDumps(key)}:${compact(item)}`).join(",")}}`;
 }
-
-/** `core._sqlite_lock` gives up after this long with `OSError(EIO)`; here it is a `PyTimeoutError`, the same note. */
-const LOCK_WAIT_SECONDS = 30;
 
 type State = Map<string, PyJson>; // every value passed `validEntry`
 function withState(ports: GatePorts, create: boolean, work: (state: State | null) => void): void {

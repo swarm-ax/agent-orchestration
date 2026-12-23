@@ -11,12 +11,14 @@ import { heldOutput } from "./forge-text.ts";
 import { isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, pyStr } from "./py-value.ts";
-import type { Locks, StateFiles } from "./state-files.ts";
+import { boundedLock, LOCK_WAIT_SECONDS } from "./state-files.ts";
+import type { Locks, SleepClock, StateFiles } from "./state-files.ts";
 
 /** What the advisory cache reads and where its lines go. */
 export interface CiPorts {
   readonly files: StateFiles;
   readonly locks: Locks;
+  readonly clock: SleepClock;
   readonly env: Readonly<Record<string, string | undefined>>;
   /** `core._FULL` (`--full`): every advisory prints, seen or not. */
   readonly full: boolean;
@@ -65,7 +67,8 @@ export function newCiAdvisories(
     fingerprints.set(createHash("sha256").update(key).digest("hex"), message);
   }
   try {
-    return ports.locks.lock(`${path}.lock.sqlite`, () => {
+    const deadline = ports.clock.monotonic() + LOCK_WAIT_SECONDS;
+    return boundedLock(ports.locks, ports.clock, `${path}.lock.sqlite`, deadline, () => {
       const cached = readCache(files, path);
       const seen = new Set(
         isList(cached) ? cached.filter((entry) => typeof entry === "string") : [],
