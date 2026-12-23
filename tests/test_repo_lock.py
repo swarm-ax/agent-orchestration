@@ -128,13 +128,45 @@ class TestMatchesTheLedgerLock(unittest.TestCase):
     def test_each_flock_error_is_handled_as_the_ledger_lock_handles_it(self):
         for code in (errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EIO, errno.ENOLCK, errno.EINTR, errno.EBADF):
             for blocking in (False, True):
-                with patch.object(fcntl, "flock", side_effect=OSError(code, "x")):
+                modes = []
+
+                def failing(_fd, mode, code=code, modes=modes):
+                    modes.append(mode)
+                    raise OSError(code, "x")
+
+                with patch.object(fcntl, "flock", failing):
                     new, old = self.both(f"errno-{code}-{blocking}", blocking=blocking)
                 self.assertEqual(new, old, (code, blocking))
+                expected = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+                self.assertEqual(modes, [expected, expected], (code, blocking))
                 if code in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) and not blocking:
                     self.assertEqual(new[0], [False], (code, blocking))
                 else:
                     self.assertEqual([item[1] for item in new[0]], [code], (code, blocking))
+
+    def test_a_file_replaced_after_the_lock_is_taken_is_noticed_with_the_real_stat_check(self):
+        real_flock = fcntl.flock
+        for lock in (file_lock, self.old):
+            path = self.path("swapped")
+            opens, pending = [], [True]
+            real_open = open
+
+            def counting_open(*args, opens=opens, real_open=real_open, **kwargs):
+                opens.append(args[0])
+                return real_open(*args, **kwargs)
+
+            def flock_then_swap(fd, mode, path=path, pending=pending):
+                real_flock(fd, mode)
+                if pending:
+                    pending.clear()
+                    fresh = f"{path}.fresh"
+                    Path(fresh).write_bytes(b"")
+                    os.replace(fresh, path)
+
+            with patch("builtins.open", counting_open), patch.object(fcntl, "flock", flock_then_swap):
+                with lock(path, blocking=False) as got:
+                    self.assertIs(got, True)
+            self.assertEqual(len(opens), 2, lock)
 
     def retired(self, lock, failure):
         """How many times `lock` opens its file when the first check finds it replaced or removed."""
