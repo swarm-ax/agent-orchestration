@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn } from "node:child_process";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -9,9 +9,14 @@ import { exitStatus } from "./exit-status.ts";
 
 export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
 
-export function bridgePath(native?: boolean): string {
+function bridgePath(native?: boolean): string {
   const dir = process.env.AO_ENGINE_DIR ?? "";
   return native === true && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
+}
+
+/** The directory of the bridge in use, normalized the same way. */
+export function engineDir(native?: boolean): string {
+  return dirname(bridgePath(native));
 }
 
 function recoverId(reply: unknown): string | number | null {

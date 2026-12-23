@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,67 +108,90 @@ await test("native RPC without daemon uses the checkout bridge", (t) => {
   assert.ok(result.stdout.includes("checkout"), result.stdout);
 });
 
-await test("native bridge resolver ignores relative paths", async () => {
-  const { bridge, bridgePath } = await import("./dispatcher.ts");
+await test("native engine resolver ignores relative paths", async () => {
+  const { bridge, engineDir } = await import("./dispatcher.ts");
   const saved = process.env.AO_ENGINE_DIR;
   try {
     process.env.AO_ENGINE_DIR = ".";
-    assert.equal(bridgePath(true), bridge);
+    assert.equal(join(engineDir(true), "bridge.py"), bridge);
   } finally {
     if (saved === undefined) delete process.env.AO_ENGINE_DIR;
     else process.env.AO_ENGINE_DIR = saved;
   }
 });
 
-await test("native RPC reads daemon settings through the checkout bridge", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "orch-rpc-settings-"));
+await test("native engine directory is normalized like the bridge path", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-norm-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const assets = join(dir, "assets.yaml");
-  const marker = join(dir, "settings-called");
-  writeFileSync(assets, "daemon:\n  mode: on\n");
-  writeFileSync(
-    join(dir, "bridge.py"),
-    `import sys
-if "--settings" in sys.argv:
- open(${JSON.stringify(marker)}, "w").write("yes")
- print('["off", 1800, null, 4096, 2, "off"]')
-else:
- print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"checkout"}}')
-`,
-  );
-  const result = runMain(
-    ["--rpc"],
-    { AO_ENGINE_DIR: dir, AGENT_ORCHESTRATION_ASSETS: assets },
-    undefined,
-    true,
-  );
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(readFileSync(marker, "utf8"), "yes");
+  const engine = join(dir, "engine");
+  mkdirSync(engine);
+  writeFileSync(join(engine, "bridge.py"), 'print("normalized bridge")\n');
+  const { engineDir } = await import("./dispatcher.ts");
+  const saved = process.env.AO_ENGINE_DIR;
+  try {
+    for (const raw of [`${dir}/missing/../engine`, `${engine}/`, `${engine}//`]) {
+      process.env.AO_ENGINE_DIR = raw;
+      assert.equal(engineDir(true), engine);
+      const result = runMain(["board"], { AO_ENGINE_DIR: raw, AO_NO_DAEMON: "1" }, undefined, true);
+      assert.equal(result.stdout, "normalized bridge\n", result.stderr);
+    }
+    process.env.AO_ENGINE_DIR = "/";
+    assert.equal(engineDir(true), "/");
+  } finally {
+    if (saved === undefined) delete process.env.AO_ENGINE_DIR;
+    else process.env.AO_ENGINE_DIR = saved;
+  }
 });
 
 await test("native RPC query falls back when checkout identity cannot be read", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "orch-rpc-query-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const engine = join(dir, "engine");
+  const skill = join(dir, "skills", "agent-orchestration", "SKILL.md");
+  mkdirSync(engine);
+  mkdirSync(join(dir, "skills", "agent-orchestration", "scripts"), { recursive: true });
+  writeFileSync(skill, "no version\n");
   const assets = join(dir, "assets.yaml");
-  writeFileSync(assets, "daemon:\n  mode: on\n");
+  writeFileSync(assets, "preferences:\n  daemon:\n    mode: on\n");
   writeFileSync(
-    join(dir, "bridge.py"),
-    `import sys
-if "--settings" in sys.argv:
- print('["on", 1800, null, 4096, 2, "off"]')
-else:
- print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"checkout"}}')
-`,
+    join(engine, "bridge.py"),
+    `print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"checkout"}}')\n`,
   );
-  const result = runMain(
-    ["--rpc"],
-    { AO_ENGINE_DIR: dir, AGENT_ORCHESTRATION_ASSETS: assets },
-    undefined,
-    true,
-    '{"jsonrpc":"2.0","id":1,"method":"query"}',
+  // The fallback reply alone cannot tell a failed identity read from never trying one.
+  const reads = join(dir, "identity-reads");
+  const probe = `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const read = fs.readFileSync;
+    fs.readFileSync = (path, ...rest) => {
+      if (String(path).endsWith("SKILL.md")) fs.appendFileSync(${JSON.stringify(reads)}, path);
+      return read(path, ...rest);
+    };
+    syncBuiltinESMExports();
+  `;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "data:text/javascript," + encodeURIComponent(probe),
+      "--input-type=module",
+      "--eval",
+      `process.argv = [process.argv[0], "main.ts", "--rpc"]; const { main } = await import(${JSON.stringify(mainUrl)}); process.exitCode = await main(undefined, true);`,
+    ],
+    {
+      encoding: "utf8",
+      input: '{"jsonrpc":"2.0","id":1,"method":"query"}',
+      env: {
+        PATH: process.env.PATH ?? "",
+        AO_ENGINE_DIR: engine,
+        AGENT_ORCHESTRATION_ASSETS: assets,
+        XDG_RUNTIME_DIR: dir,
+      },
+    },
   );
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.stdout.includes("checkout"), result.stdout);
+  assert.equal(readFileSync(reads, "utf8"), realpathSync(skill));
 });
 
 await test("native RPC identifies the launcher checkout to the daemon", async (t) => {
@@ -182,15 +205,10 @@ await test("native RPC identifies the launcher checkout to the daemon", async (t
   mkdirSync(join(runtime, "ao"), { recursive: true, mode: 0o700 });
   writeFileSync(join(skills, "SKILL.md"), 'version: "1.2.3"\n');
   const assets = join(dir, "assets.yaml");
-  writeFileSync(assets, "daemon:\n  mode: on\n");
+  writeFileSync(assets, "preferences:\n  daemon:\n    mode: on\n");
   writeFileSync(
     join(engine, "bridge.py"),
-    `import sys
-if "--settings" in sys.argv:
- print('["on", 1800, null, 4096, 2, "off"]')
-else:
- print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"fallback"}}')
-`,
+    `print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"fallback"}}')\n`,
   );
   let root = "";
   const server = createServer((socket) => {

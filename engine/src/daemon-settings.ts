@@ -1,11 +1,12 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 
 import { assets } from "./assets-path.ts";
 import { record } from "./contracts.ts";
+import { preference } from "./core/assets.ts";
+import { parseYaml } from "./core/yaml.ts";
+import type { YamlValue } from "./core/yaml.ts";
 import { socketPath } from "./daemon-path.ts";
-import { bridgePath } from "./dispatcher.ts";
 
 export type Settings = {
   enabled: boolean;
@@ -93,29 +94,37 @@ function remember(key: string, value: Settings) {
   }
 }
 
-export function parsedSettings(input: string, native?: boolean): Settings {
+// Matches daemon_settings in orch_assets.py: a default applies only when a key is absent,
+// so an explicit empty value stays null.
+function daemonPreferences(input: string): (name: string, fallback?: YamlValue) => YamlValue {
+  const root = parseYaml(input, { pythonNumerals: true });
+  return (name, fallback = null) => {
+    const found = root instanceof Map ? preference(root, "daemon." + name) : undefined;
+    return found === undefined ? fallback : found;
+  };
+}
+
+export function parsedSettings(input: string): Settings {
   const key = cacheKey(input);
   const hit = cached(key);
   if (hit) return hit;
-  const result = spawnSync("python3", ["-I", "-B", bridgePath(native), "--settings"], {
-    input,
-    encoding: "utf8",
-  });
-  const parsed: unknown = JSON.parse(result.stdout);
-  if (!Array.isArray(parsed)) throw new Error("Invalid daemon settings");
-  const mode: unknown = parsed[0];
-  const idle: unknown = parsed[1];
+  const daemon = daemonPreferences(input);
+  const mode = daemon("mode", "off");
+  const idle = daemon("idle_exit_seconds", 1800);
+  const capacity = daemon("event_capacity", 4096);
+  const delay = daemon("group_commit_ms", 2);
+  const durability = daemon("durability", "off");
   const value = withPort(
     {
       enabled: mode === "auto" || mode === "on",
-      delay: typeof parsed[4] === "number" ? parsed[4] : -1,
-      durable: parsed[5] === "on",
-      capacity: typeof parsed[3] === "number" ? parsed[3] : -1,
+      delay: typeof delay === "number" ? delay : -1,
+      durable: durability === "on",
+      capacity: typeof capacity === "number" ? capacity : -1,
       idle: typeof idle === "number" ? idle : Number.NaN,
     },
-    parsed[2],
+    daemon("http_port"),
   );
-  if (parsed[5] !== "on" && parsed[5] !== "off")
+  if (durability !== "on" && durability !== "off")
     throw new Error("Invalid durability; action: set preferences.daemon.durability to off or on");
   if (!Number.isInteger(value.delay) || value.delay < 0 || value.delay > 25)
     throw new Error(

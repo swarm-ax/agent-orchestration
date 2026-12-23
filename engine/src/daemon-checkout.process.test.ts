@@ -9,6 +9,7 @@ import {
   lstatSync,
   mkdirSync,
   renameSync,
+  statSync,
   utimesSync,
   readFileSync,
   rmSync,
@@ -333,6 +334,7 @@ PATH="$ORIGINAL_PATH" exec python3 "$@"
     assert.equal(result.status, 0, result.stderr);
     return JSON.parse(result.stdout) as unknown;
   };
+  let previous = 0;
   for (const [mode, idle] of [
     ["on", 42],
     ["auto", 43],
@@ -344,11 +346,16 @@ PATH="$ORIGINAL_PATH" exec python3 "$@"
     );
     utimesSync(path, 1, 1);
     assert.deepEqual(run(), { enabled: true, idle, capacity: 4096, delay: 2, durable: false });
+    const snapshot = statSync(socketPath() + ".settings").ino;
+    assert.notEqual(snapshot, previous);
     assert.deepEqual(run(), { enabled: true, idle, capacity: 4096, delay: 2, durable: false });
+    // A second parse would replace the snapshot with a new file.
+    assert.equal(statSync(socketPath() + ".settings").ino, snapshot);
+    previous = snapshot;
   }
   writeFileSync(path, "preferences:\n  daemon:\n    mode: off\n");
   assert.deepEqual(run(), { enabled: false, idle: 1800, capacity: 4096, delay: 2, durable: false });
-  assert.equal(readFileSync(marker, "utf8"), "xxx");
+  assert.equal(existsSync(marker), false);
 });
 
 await test("worker parses once, invalidates on edits and replacements and handles removal", async (t) => {

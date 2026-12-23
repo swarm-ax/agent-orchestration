@@ -55,9 +55,7 @@ def handle(req):
         res = {"jsonrpc": "2.0", "id": rid, "result": {"status": 0, "stdout": f"fast:{cmd}:{os.getpid()}", "stderr": ""}}
     return res if "id" in req else None
 
-if sys.argv[1:2] == ["--settings"]:
-    print(json.dumps(["on", 60, None, 4096, 2, "off"]))
-elif sys.argv[1:2] == ["--serve"]:
+if sys.argv[1:2] == ["--serve"]:
     if hasattr(os, "getpgrp") and os.getpgrp() == os.getpid():
         signal.signal(signal.SIGTERM, _terminate_own_group)
     durable = sys.argv[2:] == ["--durable"]
@@ -75,7 +73,10 @@ elif sys.argv[1:2] == ["--serve"]:
 
 function setupFake(t: test.TestContext) {
   const ctx = isolate(t);
-  writeFileSync(ctx.dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  writeFileSync(
+    ctx.dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
   writeFileSync(ctx.dir + "/engine/bridge.py", fakeBridge);
   return ctx;
 }
@@ -198,7 +199,10 @@ _implementation = type("I", (), {"command_dispatcher": staticmethod(_D)})()
 
 await test("real bridge.py enforces query vs mutate permissions for land-check", async (t) => {
   const { dir, start } = isolate(t);
-  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  writeFileSync(
+    dir + "/assets.yaml",
+    "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
+  );
   const child = start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const { remote } = await client(dir);
