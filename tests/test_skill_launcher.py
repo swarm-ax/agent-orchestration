@@ -108,19 +108,85 @@ exit "${{FAIL:-0}}"
         )
         self.assertTrue(lock.is_dir())
 
-    def test_parallel_and_pin(self):
-        # Hold the download until the other installer contends, then let the
-        # waiter retry only after publication, regardless of scheduler delays.
+    def install_waiter(self):
         wait = self.bin / "wait-for"
         wait.write_text(
-            "#!/bin/sh\ntries=0\n"
-            'until test -f "$1"; do\n'
-            "  tries=$((tries + 1))\n"
-            '  [ "$tries" -lt 1000 ] || exit 1\n'
+            '#!/bin/sh\nuntil test -f "$1"; do\n'
+            '  test -d "$HOME" || exit 1\n'
             "  /bin/sleep 0.01\n"
             "done\n"
         )
         wait.chmod(0o755)
+
+    def test_contended_publish_keeps_the_first_binary_and_matching_marker(self):
+        self.install_waiter()
+        lock = self.final.parent / ".install"
+        for directory in (self.cache, self.final.parent.parent, self.final.parent, lock):
+            directory.mkdir(mode=0o700)
+        sleeper = self.bin / "sleep"
+        sleeper.write_text("#!/bin/sh\nexit 0\n")
+        sleeper.chmod(0o755)
+        self.curl.write_text("""#!/bin/sh
+set -e
+: > "$HOME/started-$WORKER"
+if [ "$WORKER" = 0 ]; then
+  for n in 1 2 3; do wait-for "$HOME/started-$n"; done
+else
+  wait-for "$HOME/first"
+fi
+cat "$PAYLOAD"
+""")
+        move = self.bin / "mv"
+        move.write_text("""#!/bin/sh
+set -e
+case $3 in
+  */orch.verified)
+    if [ "$WORKER" = 0 ]; then
+      : > "$HOME/first"
+      wait-for "$HOME/release"
+    fi ;;
+esac
+exec /bin/mv "$@"
+""")
+        move.chmod(0o755)
+        with ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(self.call, "install", WORKER=str(n)) for n in range(4)]
+            try:
+                for job in jobs[1:]:
+                    result = job.result()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            finally:
+                (self.root / "release").touch()
+            first = jobs[0].result()
+            self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(len(list(lock.parent.glob("skill.*"))), 4)
+        self.assertEqual(list(lock.parent.glob(".orch.*")), [])
+        self.assertEqual(list(lock.parent.glob(".verified.*")), [])
+        result = self.call("classify", AO_NATIVE="require")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"orch.py|classify", result.stdout)
+
+    def test_download_timeouts(self):
+        for name in ("dirname", "uname", "stat", "id", "mkdir", "mktemp", "rm", "rmdir"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        for name, expected in (("curl", "--connect-timeout 10 --max-time 120"), ("wget", "-T 30")):
+            with self.subTest(name=name):
+                tool = self.bin / name
+                tool.write_text('#!/bin/sh\necho "$*" >> "$HOME/args"\nexit 1\n')
+                tool.chmod(0o755)
+                self.refused(PATH=str(self.bin))
+                args = self.root / "args"
+                calls = args.read_text().splitlines()
+                self.assertEqual(len(calls), 1)
+                args.unlink()
+                tool.unlink()
+                self.assertIn(expected, calls[0])
+
+    def test_parallel_and_pin(self):
+        # Hold the download until the other installer contends, then let the
+        # waiter retry only after publication, regardless of scheduler delays.
+        self.install_waiter()
         self.env["MARKER"] = str(self.final.with_name("orch.verified"))
         sleeper = self.bin / "sleep"
         sleeper.write_text('#!/bin/sh\n: > "$HOME/waiting"\nwait-for "$MARKER"\n')
