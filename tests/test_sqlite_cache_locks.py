@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests._isolation import isolate_module
 from tests._landing_lock_holder import SCRIPTS, _HOLD
@@ -67,6 +68,7 @@ class CacheLocks(unittest.TestCase):
 
     def test_a_busy_advisory_cache_prints_without_waiting_or_recording_and_a_free_one_records(self):
         path = os.path.realpath(self.ledger) + ".ci-advisories.json"
+        self.enterContext(mock.patch.object(orch, "_FULL", False))  # another test in the shard may leave --full on
         state, advisories = {"target": "demo#1", "head": "abc"}, {"map CI check 'Build'": "fix it"}
         preflight = orch._sibling_module("orch_landing_preflight")
         holder = self.hold(path + ".lock.sqlite")
