@@ -20,6 +20,7 @@ import {
   PyValueError,
 } from "./entry.ts";
 import type { PrepareInput, PreparePorts, PyObject, RangeReadPorts } from "./entry.ts";
+import { PyTypeError } from "./errors.ts";
 
 const [B, H, R, X] = ["1a", "2b", "3c", "4d"].map((pair) => pair.repeat(20)) as [
   string,
@@ -232,6 +233,34 @@ void test("what Python cannot run the same way defers before any git or write", 
   }
   const head = prepare({ ...A }, { current: py({ ...RANGE, head: 7 }) });
   assert.ok(head.got instanceof Defer);
+});
+
+void test("a land receipt's astral linked issue defers before the fetch; a TypeError waits for it", () => {
+  // Python sorts astral refs by code point; the receipt check would sort them after the fetch.
+  const missing = { local: [], fetches: { [`origin ${B}`]: { rc: 0, brings: [B] } } };
+  const astral = py({
+    decision: "land",
+    linked_issues: ["github.com/o/r#5", "github.com/o/r#\u{1F600}"],
+  });
+  const deferred = prepare({ ...A }, { saved: astral }, missing);
+  assert.ok(deferred.got instanceof Defer);
+  assert.deepEqual([deferred.calls, [...deferred.local]], [[], []]);
+  // Other receipts never compare the issues, so they fetch.
+  const queued = prepare(
+    { ...A },
+    { saved: py({ decision: "queued", linked_issues: ["#\u{1F600}"] }) },
+    missing,
+  );
+  assert.deepEqual([...queued.local], [B]);
+  // Python's `canonical_linked_issues(7)` raises after the fetch, and so does the port.
+  const current = py({ ...RANGE, linked_issues: 7 });
+  const typed = prepare(
+    { ...A },
+    { current, saved: py({ decision: "land", linked_issues: [] }) },
+    missing,
+  );
+  assert.ok(typed.got instanceof PyTypeError);
+  assert.deepEqual([...typed.local], [B]);
 });
 
 /** The range read's ports for one range. */
