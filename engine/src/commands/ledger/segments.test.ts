@@ -72,10 +72,9 @@ void test("rows that straddle read chunks, and an unterminated last row, are rea
   assert.deepEqual(read("\n\nx\n\n"), ["", "", "x", ""]);
 });
 
-void test("a row over the limit defers, terminated or not", () => {
-  assert.equal(read("x".repeat(MIB - 1) + "\n")[0]?.length, MIB - 1);
-  for (const content of ["x".repeat(MIB + 1) + "\n", "x".repeat(3 * MIB)])
-    assert.throws(() => read(content), { message: "ledger row is too large" });
+void test("a row longer than the buffer is read whole, terminated or not", () => {
+  const long = "é".repeat(MIB + 1);
+  assert.deepEqual(read(`x\n${long}\ny\n${long}`), ["x", long, "y", long]);
 });
 
 void test("a carriage return or bad UTF-8 in a later chunk fails the read", () => {

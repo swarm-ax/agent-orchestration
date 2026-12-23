@@ -1,6 +1,6 @@
 // The one streaming reader of the ledger (`_ledger_snapshot` and `_ledger_lines` in orch_ledger.py):
-// the numbered archives in order, then the active file, a line at a time, in memory that does not
-// grow with the ledger. A layout only Python reads (a rollup, ordered or split streams), a carriage
+// the numbered archives in order, then the active file, a line at a time, in memory that grows with
+// its longest line and not with the ledger. A layout only Python reads (a rollup, ordered or split streams), a carriage
 // return, a link or special file, or a rotation under the snapshot fails the read. Takes no lock and
 // writes nothing.
 import { isUtf8 } from "node:buffer";
@@ -47,8 +47,6 @@ export type ReadRequest = {
 };
 type Fail = NonNullable<ReadRequest["fail"]>;
 
-/** The longest line read, in bytes. */
-const ROW_BYTES = 1024 * 1024;
 const CHUNK = 256 * 1024;
 /** JSON nested this deep defers in the Python-shaped decoder, so such a line is never skipped. */
 const BRACKETS = 200;
@@ -152,12 +150,12 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
 
 /** The blocks of whole lines of one open segment, checked for size, `\r` and UTF-8. */
 function* blocks(fd: number, fail: Fail): Generator<Buffer> {
-  const buffer = Buffer.alloc(ROW_BYTES + CHUNK);
+  let buffer = Buffer.alloc(CHUNK);
   let held = 0;
   // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
   for (let read = 1; read > 0;) {
     try {
-      read = readSync(fd, buffer, held, CHUNK, null);
+      read = readSync(fd, buffer, held, buffer.length - held, null);
     } catch (error) {
       codeOf(error);
       fail("access", "ledger unreadable");
@@ -173,7 +171,12 @@ function* blocks(fd: number, fail: Fail): Generator<Buffer> {
       buffer.copyWithin(0, cut, end);
     }
     held = end - cut;
-    if (held > ROW_BYTES) fail("defer", "ledger row is too large");
+    // A row that fills the buffer grows it: Python reads a row of any length.
+    if (held === buffer.length) {
+      const grown = Buffer.alloc(2 * held);
+      buffer.copy(grown);
+      buffer = grown;
+    }
   }
 }
 
@@ -191,7 +194,6 @@ function* linesOf(
     for (let from = 0; from < block.length;) {
       let to = block.indexOf(0x0a, from);
       if (to < 0) to = block.length;
-      if (to - from > ROW_BYTES) fail("defer", "ledger row is too large");
       const pos = seen.pos++;
       number++;
       if (want === undefined || want(from, to))
