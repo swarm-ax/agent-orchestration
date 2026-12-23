@@ -29,6 +29,7 @@ const RECEIPT = [
   ..."finding_class evidence dirty resolves from_report".split(" "),
 ];
 
+/** Python's calls after `recorded_ref` read its ref, the `ref` each later hook gets. */
 export interface DecideHooks {
   /** `os.makedirs(...)`, then `core._reviews_lock(path)` around `work`. */
   readonly lock: <T>(work: () => T) => T;
@@ -41,13 +42,13 @@ export interface DecideHooks {
   /** The identity router's `observe_decision(core, "cap_decide", active_allow=...)`. */
   readonly observeDecision: (activeAllow: boolean) => void;
   /** `orch_cap_update.patch_hold(...)`: the hold, else undefined. */
-  readonly patchHold: (final: Row, base: unknown, head: unknown) => string | undefined;
+  readonly patchHold: (ref: string, final: Row, base: unknown, head: unknown) => string | undefined;
   /** `updated_range_action(...)`. */
-  readonly updatedRangeAction: (final: Row, base: unknown, head: unknown) => string;
+  readonly updatedRangeAction: (ref: string, final: Row, base: unknown, head: unknown) => string;
   /** `orch_cap_update.pin_range(...)`: the current range, or the action it prints instead. */
-  readonly pinRange: (decision: Row) => readonly [string, string] | string;
+  readonly pinRange: (ref: string, decision: Row) => readonly [string, string] | string;
   /** `redesign_rounds(...)`: the rounds `_redesign` prints. */
-  readonly redesignRounds: () => readonly Row[];
+  readonly redesignRounds: (ref: string) => readonly Row[];
   /** `uuid4().hex`. */
   readonly cycleId: () => string;
   /** `core._append_ledger(path, row)`; `ready` runs right before its first byte. */
@@ -134,10 +135,12 @@ function refused(turn: CapTurn, seen: Seen, hooks: DecideHooks): Planned | undef
   if (final.cap_decision !== "land" || !truthy(head) || head === need(final, "head"))
     return undefined;
   const base = truthy(a.base) ? a.base : need(final, "base");
-  const hold = hooks.patchHold(final, base, head);
+  const hold = hooks.patchHold(seen.ref, final, base, head);
   return said(
     3,
-    hold !== undefined && hold !== "" ? hold : hooks.updatedRangeAction(final, base, head),
+    hold !== undefined && hold !== ""
+      ? hold
+      : hooks.updatedRangeAction(seen.ref, final, base, head),
   );
 }
 
@@ -173,7 +176,7 @@ function pinned(turn: CapTurn, seen: Seen, hooks: DecideHooks): Decided {
     (truthy(a.base) || truthy(a.head));
   let current: readonly [string, string] | undefined;
   if (pin || correct) {
-    const range = hooks.pinRange(decision);
+    const range = hooks.pinRange(seen.ref, decision);
     if (typeof range === "string") return { action: range };
     current = range;
     if (correct && (range[0] !== decision.base || range[1] !== decision.head)) {
@@ -218,7 +221,7 @@ function report(turn: CapTurn, seen: Seen, decision: Row, hooks: DecideHooks): P
   let rounds: readonly Row[] = [];
   if (decision.decision === "close-and-redesign") {
     const failed = raising(() => {
-      rounds = hooks.redesignRounds();
+      rounds = hooks.redesignRounds(seen.ref);
     });
     // Python printed the report's first line before `_redesign` read the rounds.
     if (failed !== undefined)
