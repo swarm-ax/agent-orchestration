@@ -9,6 +9,7 @@ import {
   capAction,
   escalateStep,
   followupDisposition,
+  projectedTotals,
   reportReviewRound,
 } from "./entry.ts";
 import type { RoundPort, RoundReport, Row } from "./entry.ts";
@@ -352,4 +353,13 @@ void test("finding counts Python would print as bools, or classes it would not l
     ["observe", false],
     ["passed", "override"],
   ]);
+});
+
+void test("a finding total past 2**53 defers, since Python adds its ints exactly (#1632 r1 F2)", () => {
+  const options = { after_cap_nonblocking: ["accepted-risk"] };
+  const counts = (accepted: number) => ({
+    finding_classes: { "follow-up": 2, "accepted-risk": accepted },
+  });
+  assert.throws(() => projectedTotals(counts(2 ** 53 - 1), options), Defer);
+  assert.equal(projectedTotals(counts(2 ** 53 - 3), options).issues, 2);
 });

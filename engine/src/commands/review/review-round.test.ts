@@ -32,7 +32,6 @@ void test("escalation threshold: an int of at least 1, else 3", () => {
 void test("escalation threshold: another key's decimal does not defer an int", () => {
   const text = "preferences:\n  orchestrator:\n    unflagged_findings: 2.0\n";
   assert.equal(threshold(text + "  escalation:\n    findings: 6\n"), 6);
-  assert.equal(threshold(text + "  escalation:\n    findings: 6 # was 6.0\n"), 6);
 });
 
 void test("escalation threshold: spellings Python reads otherwise defer", () => {
@@ -41,4 +40,11 @@ void test("escalation threshold: spellings Python reads otherwise defer", () => 
     assert.throws(() => threshold(block(value)), Defer, value);
   assert.throws(() => threshold("preferences:\n  escalation: {findings: 3.0}\n"), Defer);
   assert.throws(() => threshold("preferences:\n  escalation: {'findings': 3.00}\n"), Defer);
+  // A comment between the key and the value hid the decimal from the old check (#1632 r1 F1).
+  assert.throws(
+    () => threshold("preferences:\n  escalation: {findings: # comment\n    5.0}\n"),
+    Defer,
+  );
+  // Closed world: the same value spelled as a decimal anywhere, a comment included, defers.
+  assert.throws(() => threshold(block("6 # was 6.0")), Defer);
 });

@@ -193,7 +193,10 @@ def policy_op(ns, st):
         _, options = rounds._round_policy(core, argparse.Namespace(**ns), target, "/root", {}, "o-r", {})
     return [options, list(calls)]
 
-OPS = {"parse": parse, "round": round_op, "policy": policy_op}
+def threshold_op(text):
+    return core._escalation_prefs(yaml.parse_assets_yaml(text) or {})["findings"]
+
+OPS = {"parse": parse, "round": round_op, "policy": policy_op, "threshold": threshold_op}
 `;
 
 export interface Turn {

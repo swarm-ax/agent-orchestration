@@ -7,7 +7,8 @@ import { test } from "node:test";
 
 import fc from "fast-check";
 
-import { runReviewRound } from "./entry.ts";
+import { parseAssets } from "../../core/assets.ts";
+import { escalationThreshold, runReviewRound } from "./entry.ts";
 import type { Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 import { body, policy, report, round, roundPorts, temp } from "./round-harness.process.test.ts";
@@ -33,6 +34,15 @@ const DEFERRED = [
   ["--land", "--adapter", "./a"],
   ["--selection", "sel"],
   ["--report", URL],
+  // Python adds the counts exactly; their JS sum rounds past 2**53 (#1632 r1 F2).
+  [
+    "--result",
+    "findings",
+    "--finding-class",
+    "follow-up=2",
+    "--finding-class",
+    "accepted-risk=9007199254740991",
+  ],
   ["--text-only", "--delta-from", C],
   report("clean.md"),
 ];
@@ -103,6 +113,8 @@ const RARE_ASSETS = [
   "preferences:\n  escalation:\n    findings: \uff15\n",
   "preferences:\n  escalation:\n    findings: 99999999999999999999\n",
   "preferences:\n  escalation: {findings: 3.0}\n",
+  // A comment between the key and the value (#1632 r1 F1).
+  "preferences:\n  escalation: {findings: # comment\n    5.0}\n",
 ];
 const options = (rounds: number, cap: string, post: string) => ({
   max_self_passes: 2,
@@ -353,5 +365,55 @@ void test("the rounds Python answers before a deferred rule stay in TypeScript",
     const state = ANSWERED[at]?.[1] ?? fixedState();
     const run = () => runReviewRound(ns ?? {}, roundPorts(ns ?? {}, state, temp, [], []));
     assert.doesNotThrow(run, JSON.stringify(ANSWERED[at]?.[0]));
+  }
+});
+
+// Spellings of `escalation.findings`, each read by Python's real assets reader (#1632 r1 F1). The
+// value is Python's threshold, or a defer where TypeScript cannot prove the scalar was an int: Python
+// reads a decimal as a float, the assets parser reads `5.0` as 5.
+const flow = (value: string) => `preferences:\n  escalation: ${value}\n`;
+const block = (value: string) => `preferences:\n  escalation:\n    findings: ${value}\n`;
+const SPELLINGS: readonly (readonly [string, "python" | "defer"])[] = [
+  [block("5 # five"), "python"],
+  [flow("{findings: 5.0 # c\n  }"), "python"],
+  [flow("[findings: 5.0]"), "python"],
+  [block("&a 5.0"), "python"],
+  [block("!!float 5"), "python"],
+  [block('"5.0"'), "python"],
+  [block("5e0"), "python"],
+  [block("0x5"), "python"],
+  [block("+5"), "python"],
+  [block("|\n      5"), "python"],
+  [block("\n      5.0"), "python"],
+  [block("-5.0"), "python"],
+  ["preferences:\n  # findings: 5.0\n  escalation:\n    findings: 4\n", "python"],
+  ["preferences:\n  orchestrator:\n    unflagged_findings: 2.0\n" + block("6").slice(13), "python"],
+  [flow("{findings: # comment\n    5.0}"), "defer"],
+  [flow("{findings:\n    # comment\n    5.0}"), "defer"],
+  [flow("{findings # comment\n    : 5.0}"), "defer"],
+  [flow("{ # comment\n    findings: 5.0}"), "defer"],
+  [flow("{max: 1,\n    findings:\n      5.0}"), "defer"],
+  [flow('{"findings" : 5.0}'), "defer"],
+  [flow("&e {findings: 5.0}"), "defer"],
+  [flow("{? findings: 5.0}"), "defer"],
+  ["preferences:\n  escalation:\n    # note\n    findings: 5.0 # five\n", "defer"],
+  [block("05.00"), "defer"],
+  [block("4.99999999999999999"), "defer"],
+  [block("5.0").replaceAll("\n", "\r\n"), "defer"],
+  // Closed world: an int defers while the text spells its value as a decimal anywhere.
+  [block("5\n    max: 5.0"), "defer"],
+  [block("6 # was 6.0"), "defer"],
+];
+
+void test("the escalation threshold is Python's, or defers where the int is not proven", () => {
+  const answers = python(
+    body,
+    SPELLINGS.map(([text]): Op => ["threshold", text]),
+  );
+  for (const [at, [text, expected]] of SPELLINGS.entries()) {
+    const load = parseAssets(text, "a.yaml");
+    const run = () => escalationThreshold({ map: load.ok ? load.assets : new Map(), text });
+    if (expected === "defer") assert.throws(run, Defer, JSON.stringify(text));
+    else assert.equal(run(), (answers[at] as unknown[])[1], JSON.stringify(text));
   }
 });
