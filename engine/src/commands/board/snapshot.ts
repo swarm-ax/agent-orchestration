@@ -14,7 +14,8 @@ import {
   UNREADABLE,
   type Json,
 } from "./listing.ts";
-import { requireQuietHost, type BoardEnv } from "./sandbox.ts";
+import { requireRealHost } from "./refusals.ts";
+import { absent, requireQuietHost, type BoardEnv } from "./sandbox.ts";
 
 const VALUED = ["--from", "--out"];
 const PATHS = ["--out"];
@@ -48,14 +49,10 @@ export function writeAtomic(path: string, text: string): boolean {
   }
 }
 
-/**
- * `orch.py snapshot` on a host with no assets: the argument refusals and `--from t3` over real
- * listings, printed or written atomically to `--out`. Codex rollouts, links, odd numbers or text
- * and anything else Python reads differently defer.
- */
 export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, [], PATHS);
-  requireQuietHost(env);
+  if (absent(resolve(env.cwd, env.assetsPath))) requireQuietHost(env);
+  else requireRealHost(env, parsed);
   const listings = parsed.positionals;
   const harness = parsed.flags.get("--from");
   const out = pathFlag(parsed, "--out");

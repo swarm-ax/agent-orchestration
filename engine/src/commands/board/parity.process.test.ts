@@ -277,7 +277,6 @@ const cases: Case[] = [
   snap("abbreviated flag", ["--fro", "t3", "x.json"], { defers: true }),
   snap("assets file present", ["--from", "t3", "missing.json"], {
     home: { "assets.yaml": "providers: []\n" },
-    defers: true,
   }),
   snap("repo policy in the checkout", ["--from", "t3", "missing.json"], {
     files: { "AGENTS.md": "# Agents\n" },

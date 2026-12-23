@@ -24,7 +24,30 @@ const one = listing([thread("t-1")]);
 const files = (text: string, name = "l.json"): Partial<Case> => ({ files: { [name]: text } });
 const root = process.getuid?.() === 0;
 
+const real = (assets: string): Partial<Case> => ({
+  ...files(one),
+  home: { "assets.yaml": assets, "plans/x.md": "# x\n", "ledger.jsonl": "{}\n" },
+});
+
 const cases: Case[] = [
+  snap("real host: to stdout", ["--from", "t3", "l.json"], real("providers: []\n")),
+  snap("real host: written to a file", ["--from", "t3", "l.json", "--out", "s.json"], {
+    ...real("preferences: {board: {thread_id_max_chars: 200}}\n"),
+    mutates: true,
+  }),
+  snap("real host: another owner id length", ["--from", "t3", "l.json", "--out", "s.json"], {
+    ...real("preferences: {board: {thread_id_max_chars: 5}}\n"),
+    defers: true,
+  }),
+  snap("real host: an unmodelled assets section", ["--from", "t3", "l.json", "--out", "s.json"], {
+    ...real("adapters: {snapshot: codex}\n"),
+    defers: true,
+  }),
+  snap("real host: policy overrides Board", ["--from", "t3", "l.json", "--out", "s.json"], {
+    ...real("providers: []\n"),
+    files: { "l.json": one, ".agents/orchestration.md": "- Board: {language: es}\n" },
+    defers: true,
+  }),
   snap("one running thread", ["--from", "t3", "l.json"], files(one)),
   snap("every status", ["--from=t3", "l.json"], {
     ...files(

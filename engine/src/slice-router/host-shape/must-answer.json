@@ -736,7 +736,7 @@
   },
   {
     "args": ["snapshot", "--from", "t3", "page.json", "--out", "out.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "handled",
     "stage": 3
   },
   {
@@ -1383,7 +1383,7 @@
   },
   {
     "args": ["snapshot", "--from", "codex", "rollout.jsonl", "--out", "out.json"],
-    "expect": "deferred: assets, plans or ledger present or unreadable",
+    "expect": "deferred: Codex rollouts need the harness adapter",
     "stage": 3
   },
   {

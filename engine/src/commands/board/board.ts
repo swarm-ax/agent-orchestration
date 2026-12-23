@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { openPlans } from "../../host/plans.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
 import { planBoard } from "./board-view.ts";
@@ -60,6 +61,9 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
   if (parsed.flags.has("--mine")) return deferNow("owner locks and version file need Python");
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   if (names.some((name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS))
-    return planBoard(env, parsed, pdir, names);
+    return planBoard(env, parsed, pdir, names, () => {
+      const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
+      return openPlans(input, undefined, pdir).plans ?? [];
+    });
   return handled(0, [summary, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);
 }
