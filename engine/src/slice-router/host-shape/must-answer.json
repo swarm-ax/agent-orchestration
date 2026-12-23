@@ -1,0 +1,590 @@
+[
+  {
+    "args": [
+      "classify",
+      "--size",
+      "1",
+      "--uncertainty",
+      "1",
+      "--deps",
+      "1",
+      "--consequences",
+      "1",
+      "--verification",
+      "1",
+      "--coordination",
+      "1"
+    ],
+    "expect": "handled"
+  },
+  {
+    "args": ["surface"],
+    "expect": "deferred: a gate index exists; recording it needs the ledger writer"
+  },
+  {
+    "args": ["surface", "--phases", "3", "--approved"],
+    "expect": "deferred: a gate index exists; recording it needs the ledger writer"
+  },
+  { "args": ["policy"], "expect": "handled" },
+  { "args": ["policy", "--repo", "."], "expect": "handled" },
+  { "args": ["policy", "--check"], "expect": "handled" },
+  { "args": ["policy", "--full"], "expect": "handled" },
+  {
+    "args": ["policy", "--context-tokens", "1000", "--context-window", "200000"],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": ["check", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
+    "expect": "deferred: --available pairs need Python"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low"
+    ],
+    "expect": "deferred: ledger history needs Python"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "item-7"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "implementer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ref",
+      "item-7",
+      "--run-id",
+      "auto"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "reviewer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--implementer",
+      "gpt-6-2-sol",
+      "--ref",
+      "item-7"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--ref",
+      "orchestrator-self-t-1"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "orchestrator",
+      "--phase",
+      "supervise",
+      "--current",
+      "claude:claude-opus-5-5@high"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--ui",
+      "--prefer-family",
+      "openai"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  { "args": ["select", "--rubric"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": [
+      "defer",
+      "--ref",
+      "item-7",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: plans or a local catalog need Python"
+  },
+  {
+    "args": [
+      "defer",
+      "--ref",
+      "item-7",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--pool-busy",
+      "bramble=2",
+      "--pool-cap",
+      "2"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "defer",
+      "--ref",
+      "item-7",
+      "--user-hold",
+      "--needs",
+      "provider:claude/claude-opus-5-5"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "escalate",
+      "--role",
+      "implementer",
+      "--ref",
+      "item-7",
+      "--current",
+      "codex:gpt-6-2-sol@medium",
+      "--cause",
+      "rework",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: plans or a local catalog need Python"
+  },
+  {
+    "args": [
+      "escalate",
+      "--role",
+      "implementer",
+      "--ref",
+      "item-7",
+      "--current",
+      "codex:gpt-6-2-sol@medium",
+      "--cause",
+      "findings",
+      "--findings",
+      "3",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "escalate",
+      "--role",
+      "implementer",
+      "--ref",
+      "item-7",
+      "--current",
+      "codex:gpt-6-2-sol@medium",
+      "--cause",
+      "status",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: plans or a local catalog need Python"
+  },
+  {
+    "args": ["dispatch-check", "--ref", "item-7", "--expected", "nothing"],
+    "expect": "deferred: state on disk"
+  },
+  {
+    "args": ["dispatch-check", "--ref", "item-7", "--expected", "claude:claude-opus-5-5@high"],
+    "expect": "deferred: state on disk"
+  },
+  {
+    "args": ["dispatch-check", "--selection", "sel-fixture-1"],
+    "expect": "deferred: argparse decides"
+  },
+  {
+    "args": [
+      "dispatch-check",
+      "--harness",
+      "t3",
+      "--ref",
+      "item-7",
+      "--selection",
+      "sel-fixture-1",
+      "--observed",
+      "observed.json"
+    ],
+    "expect": "deferred: receipt state needs Python"
+  },
+  {
+    "args": [
+      "dispatch-check",
+      "--ref",
+      "item-7",
+      "--expected",
+      "claude:claude-opus-5-5@high",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high"
+    ],
+    "expect": "deferred: an observation records a gate"
+  },
+  {
+    "args": ["launch", "--check-brief", "brief.txt", "--brief-role", "implementer"],
+    "expect": "handled"
+  },
+  {
+    "args": [
+      "launch",
+      "task.launch.yaml",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "select",
+      "--ref",
+      "item-7",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--provider",
+      "claude",
+      "--model",
+      "claude-opus-5-5",
+      "--effort",
+      "high"
+    ],
+    "expect": "deferred: repo aliases need Python"
+  },
+  {
+    "args": ["log", "--event", "select", "--run-id", "run-fixture-1"],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": ["log", "--event", "complete", "--ref", "item-7", "--outcome", "ok", "--findings", "0"],
+    "expect": "deferred: repo aliases need Python"
+  },
+  {
+    "args": ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"],
+    "expect": "deferred: repo aliases need Python"
+  },
+  {
+    "args": [
+      "log",
+      "--event",
+      "friction",
+      "--ref",
+      "item-7",
+      "--note",
+      "one line",
+      "--repo",
+      "orchard",
+      "--category",
+      "unknown",
+      "--severity",
+      "P2",
+      "--component",
+      "project"
+    ],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": ["log", "--event", "retro", "--repo", "orchard", "--phase", "start", "--if-due"],
+    "expect": "deferred: invalid choice"
+  },
+  {
+    "args": ["log", "--event", "revert", "--ref", "item-7"],
+    "expect": "deferred: repo aliases need Python"
+  },
+  { "args": ["history"], "expect": "deferred: repo aliases need Python" },
+  { "args": ["history", "--ref", "item-7"], "expect": "deferred: repo aliases need Python" },
+  { "args": ["history", "--last", "5"], "expect": "deferred: repo aliases need Python" },
+  { "args": ["history", "--models"], "expect": "deferred: assets present or unreadable" },
+  { "args": ["history", "--models", "--json"], "expect": "deferred: assets present or unreadable" },
+  { "args": ["history", "--gates"], "expect": "deferred: repo aliases need Python" },
+  { "args": ["history", "--usage"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": ["history", "--role", "orchestrator", "--context"],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": ["history", "--role", "implementer", "--by", "model,effort"],
+    "expect": "deferred: flag needs argparse"
+  },
+  { "args": ["history", "--calibration", "--check"], "expect": "deferred: flag needs argparse" },
+  { "args": ["history", "--pacing"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": ["history", "--context", "--quality-events"],
+    "expect": "deferred: flag needs argparse"
+  },
+  {
+    "args": ["history", "--compare", "gpt-6-2-sol,claude-opus-5-5@high"],
+    "expect": "deferred: flag needs argparse"
+  },
+  { "args": ["report"], "expect": "handled" },
+  {
+    "args": ["report", "--event", "ev-1", "--kind", "update"],
+    "expect": "deferred: assets present or unreadable"
+  },
+  {
+    "args": ["report", "--event", "ev-1", "--kind", "ack"],
+    "expect": "deferred: assets present or unreadable"
+  },
+  { "args": ["board"], "expect": "deferred: assets, plans or ledger present or unreadable" },
+  {
+    "args": ["board", "--mine", "t-1"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  { "args": ["board", "--json"], "expect": "deferred: flag needs argparse" },
+  { "args": ["board", "--json", "--exceptions"], "expect": "deferred: flag needs argparse" },
+  { "args": ["board", "--models"], "expect": "deferred: flag needs argparse" },
+  { "args": ["board", "--ack-version"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": ["board", "--publish", "board.md"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  { "args": ["board", "--reconcile"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": ["board", "--nudge"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  {
+    "args": ["item", "harvest", "item-7", "--state", "in progress"],
+    "expect": "deferred: assets hold bytes beyond plain ASCII text"
+  },
+  {
+    "args": ["item", "harvest", "Prune the hedge", "--new", "--state", "pending"],
+    "expect": "deferred: assets hold bytes beyond plain ASCII text"
+  },
+  {
+    "args": ["item", "harvest", "item-7", "--thread", "t-2", "--note", "señal"],
+    "expect": "deferred: non-ASCII or NUL argument"
+  },
+  {
+    "args": ["item", "lifecycle", "harvest", "--snapshot", "lifecycle.json"],
+    "expect": "deferred: flag needs argparse"
+  },
+  { "args": ["item", "sync", "harvest"], "expect": "deferred: item mode" },
+  { "args": ["item", "sync", "harvest", "--apply"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": ["item", "ready", "harvest"],
+    "expect": "deferred: assets hold bytes beyond plain ASCII text"
+  },
+  {
+    "args": ["item", "handoff", "harvest"],
+    "expect": "deferred: assets hold bytes beyond plain ASCII text"
+  },
+  {
+    "args": ["decide", "harvest", "item-8", "go ahead"],
+    "expect": "deferred: assets hold bytes beyond plain ASCII text"
+  },
+  {
+    "args": ["decide", "--reject", "harvest", "item-8"],
+    "expect": "deferred: positional after a flag"
+  },
+  {
+    "args": ["pause", "--plan", "harvest", "--reason", "waiting"],
+    "expect": "deferred: assets present or unreadable"
+  },
+  { "args": ["resume", "--plan", "harvest"], "expect": "deferred: assets present or unreadable" },
+  {
+    "args": ["plan", "close", "harvest", "--note", "done"],
+    "expect": "deferred: assets present or unreadable"
+  },
+  { "args": ["plan", "reopen", "harvest"], "expect": "deferred: assets present or unreadable" },
+  { "args": ["plan-check", "harvest.md"], "expect": "handled" },
+  { "args": ["ledger-check"], "expect": "deferred: assets present or unreadable" },
+  { "args": ["ledger-check", "--repo", "orchard"], "expect": "deferred: flag needs argparse" },
+  {
+    "args": ["handback", "--ref", "item-7", "--query", "summary"],
+    "expect": "deferred: assets present or unreadable"
+  },
+  {
+    "args": ["handback", "--ref", "item-7", "--report", "handback.txt"],
+    "expect": "deferred: assets present or unreadable"
+  },
+  {
+    "args": ["digest", "--from", "codex", "--input", "rollout.jsonl"],
+    "expect": "deferred: source present, unreadable or defaulted"
+  },
+  {
+    "args": ["digest", "--from", "t3", "--run-id", "run-fixture-1"],
+    "expect": "deferred: source present, unreadable or defaulted"
+  },
+  {
+    "args": ["tick", "--plans-dir", "plans", "--snapshot", "snapshot.json"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  {
+    "args": ["tick", "--from", "t3", "page.json", "--mine", "t-1"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  {
+    "args": ["tick", "--managed"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  {
+    "args": ["snapshot", "--from", "t3", "page.json", "--out", "out.json"],
+    "expect": "deferred: assets, plans or ledger present or unreadable"
+  },
+  { "args": ["retro-check", "--repo", "orchard"], "expect": "deferred: not an upstream route" },
+  {
+    "args": ["retro-check", "--repo", "orchard", "--dispatch", "12"],
+    "expect": "deferred: flag needs argparse"
+  },
+  { "args": ["backlog", "--repo", "orchard"], "expect": "deferred: steering variable" },
+  {
+    "args": ["backlog", "--repo", "orchard", "--plan", "harvest"],
+    "expect": "deferred: steering variable"
+  },
+  { "args": ["usage"], "expect": "handled" },
+  {
+    "args": [
+      "usage",
+      "--quality",
+      "rework=1",
+      "--run-id",
+      "run-fixture-1",
+      "--role",
+      "implementer"
+    ],
+    "expect": "handled"
+  },
+  { "args": ["operator-turn", "status", "--resource", "ci-runners"], "expect": "handled" },
+  {
+    "args": ["probe", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
+    "expect": "deferred: command not ported"
+  },
+  { "args": ["probe", "--init"], "expect": "deferred: command not ported" },
+  {
+    "args": [
+      "exhaust",
+      "claude",
+      "usage limit reached",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: command not ported"
+  },
+  { "args": ["status", "claude", "low"], "expect": "deferred: command not ported" },
+  {
+    "args": [
+      "failure",
+      "boom",
+      "--ref",
+      "item-7",
+      "--role",
+      "implementer",
+      "--repo",
+      ".",
+      "--dry-run"
+    ],
+    "expect": "deferred: command not ported"
+  },
+  { "args": ["followups"], "expect": "deferred: command not ported" },
+  {
+    "args": ["followups", "--due", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol"],
+    "expect": "deferred: command not ported"
+  },
+  { "args": ["followups", "--done", "item-7"], "expect": "deferred: command not ported" },
+  { "args": ["scope", "--base", "main"], "expect": "deferred: command not ported" },
+  {
+    "args": ["land-check", "--ref", "item-7", "--risk", "low"],
+    "expect": "deferred: command not ported"
+  },
+  {
+    "args": ["review-round", "--ref", "item-7", "--text-only"],
+    "expect": "deferred: command not ported"
+  },
+  {
+    "args": [
+      "rebalance",
+      "plans/harvest.threads.json",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol"
+    ],
+    "expect": "deferred: command not ported"
+  },
+  { "args": ["prod-check", "--target", "host-a"], "expect": "deferred: command not ported" },
+  { "args": ["worktrees"], "expect": "deferred: command not ported" },
+  { "args": ["severity"], "expect": "deferred: command not ported" },
+  { "args": ["schedule-codex", "board", "unit-a"], "expect": "deferred: command not ported" },
+  {
+    "args": ["export-sessions", "--from", "t3", "--out", "out.json"],
+    "expect": "deferred: command not ported"
+  },
+  { "args": ["correct-identity"], "expect": "deferred: command not ported" }
+]

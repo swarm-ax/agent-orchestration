@@ -1,0 +1,11 @@
+{
+  "18b73384516aa477bef9415e83461a532c804208f4e1a16e79af77d54d7c3c79": {
+    "gate": "surface",
+    "ref": "item-8",
+    "reason": "fixture hold",
+    "inputs": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+    "grants": {},
+    "retry_after": null,
+    "followups": []
+  }
+}
