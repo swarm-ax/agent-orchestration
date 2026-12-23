@@ -89,7 +89,6 @@ function general(value: number): string {
   return `${trim(mantissa)}e${power10}`;
 }
 
-/** `_report_gate_friction` over `gateStats`. */
 export function reportGateFriction(
   stats: ReadonlyMap<string, GateMetrics>,
   config: { gate_manual_clear_ratio: number; gate_min_resolved: number },

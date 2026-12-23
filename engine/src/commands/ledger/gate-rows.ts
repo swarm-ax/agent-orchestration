@@ -1,5 +1,4 @@
-// The pure half of `orch_gate_state.py`: labels, digests, index entry validation, timestamps and
-// the rows of one decision. Where Python could differ, this defers.
+// Pure half of `orch_gate_state.py`: labels, digests, validation and rows; defers where unsure.
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
@@ -85,10 +84,9 @@ const EXPECTED = pythonRegex(
   String.raw`^(?:review-(?:required|findings|followup-(?:ready|reset))|checks-pending|stale-base|target-tip-unknown)\Z`,
 );
 
-/** `orch_friction_signal.gate_kind`. */
 function frictionKind(gate: string, reason: string): string | undefined {
-  if (gate === "review-round")
-    return { redesign: "stop-and-redesign", "dirty-range": "rejection" }[reason];
+  if (gate === "review-round" && reason === "redesign") return "stop-and-redesign";
+  if (gate === "review-round") return reason === "dirty-range" ? "rejection" : undefined;
   if (gate !== "land-check" && !gate.startsWith("land-check-")) return undefined;
   return EXPECTED.test(reason) ? undefined : "hold";
 }
@@ -129,9 +127,11 @@ export function holdDetail(gate: string, reason: string, action = ""): string {
   return rest.split("; rerun with ")[0] ?? "";
 }
 
+const FRACTIONAL_OFFSET = pythonRegex(String.raw`[+-][0-9:]*[.,][0-9]*Z?\Z`);
 export function instant(value: unknown): { micros: number; offset: boolean } | undefined {
   if (typeof value !== "string") return undefined;
   if (value.includes("W")) return deferNow("ISO week date");
   if (value.startsWith("0000")) return undefined;
+  if (FRACTIONAL_OFFSET.test(value)) return deferNow("fractional offset");
   return parseInstant(value.replaceAll("Z", "+00:00"));
 }

@@ -74,7 +74,8 @@ def steps(folder, path, script):
         core._action = lambda _text: None
         with contextlib.redirect_stdout(printed):
             if step["op"] == "cleared":
-                state._gate_followups_cleared(core, Namespace(ledger=ledger), step["entries"], when(step["now"]))
+                state._gate_followups_cleared(core, Namespace(ledger=ledger), step["entries"], when(step["now"]),
+                                              reason=step.get("reason", "resolved-followups-done"))
             else:
                 gate = state._Gate(core, Namespace(ledger=ledger), step["gate"], step["label"],
                                    assets={}, repo=step["repo"], now=when(step["now"]))
@@ -261,7 +262,12 @@ function local(dir: string, path: string, script: readonly Step[]): unknown[] {
     const printed: string[] = [];
     const bound = ports(dir, ledger, rows, printed);
     if (step["op"] === "cleared")
-      followupsCleared(bound, (step["entries"] as unknown[]).map(dict), step["now"] as string);
+      followupsCleared(
+        bound,
+        (step["entries"] as unknown[]).map(dict),
+        step["now"] as string,
+        step["reason"] as string | undefined,
+      );
     else if (step["op"] === "hold") {
       const action = step["action"] as string | undefined;
       recordGate(bound, gateOf(step), {
@@ -480,4 +486,40 @@ void test("percentages print as Python's g", () => {
     const theirs = python("stats", rows, null, null, null, null, config) as unknown[];
     assert.deepEqual([flagged, printed], theirs.slice(1));
   }
+});
+
+void test("offsets with fractional seconds defer where Python reads them", () => {
+  const held = "2026-03-01T10:00:00+00:00:00.5";
+  for (const ts of [
+    held,
+    "2026-03-01T10:00:00+00:00:01,5",
+    "2026-03-01T10:00:00+00:00:01.1234567",
+  ]) {
+    const rows = [row(ts, "g", "demo/#1", "x")];
+    const theirs = python("stats", rows, null, null, null, null, {
+      gate_manual_clear_ratio: 0.3,
+      gate_min_resolved: 1,
+    }) as [Record<string, unknown>];
+    assert.deepEqual(Object.keys(theirs[0]), ["g"], ts);
+    assert.throws(() => gateStats(rows, everything), says("fractional offset"), ts);
+  }
+  const retry = [hold({ retry_after: held }), pass()];
+  assert.throws(() => local(folder(), "l", retry), says("fractional offset"));
+  // Whole seconds in an offset, and a fraction of the time itself, stay mirrored.
+  for (const ts of ["2026-03-01T10:00:00+00:00:01", "2026-03-01T10:00:00.5+00:00"])
+    same([hold({ retry_after: ts }), pass()]);
+});
+
+void test("an inherited object key is no friction reason", () => {
+  for (const reason of ["constructor", "tostring", "valueof", "redesign", "dirty-range"])
+    same([hold({ gate: "review-round", reason })]);
+});
+
+void test("an unknown clearing reason warns and keeps the index", () => {
+  for (const reason of ["resolved-custom", "resolved-association", "resolved-followups-done"])
+    same([
+      hold({ followups: [followup] }),
+      { op: "cleared", entries: [followup], now: NOW, reason },
+    ]);
+  same([{ op: "cleared", entries: [followup], now: NOW, reason: "resolved-custom" }]);
 });

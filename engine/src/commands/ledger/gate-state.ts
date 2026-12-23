@@ -1,5 +1,4 @@
-// `orch_gate_state.py`: gate records and `<ledger>.gates.json` (statistics: gate-stats.ts). Not wired
-// yet; Python locks with `flock`, which Node lacks.
+// `orch_gate_state.py` records and `<ledger>.gates.json`. Unwired: Python locks with `flock`.
 import { readFileSync, statSync } from "node:fs";
 
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
@@ -173,9 +172,11 @@ export function followupsCleared(
   ports: GatePorts,
   entries: readonly PyObject[],
   stamp: string,
-  reason = "resolved-followups-done", // or `resolved-association`, when rekeying a blocker
+  reason = "resolved-followups-done",
 ): void {
   if (entries.length === 0) return;
+  if (!["resolved-followups-done", "resolved-association"].includes(reason))
+    return ports.print(GATE_RECORD_WARNING);
   quietly(ports, () => {
     const cleared = entries.map(gateFollowup);
     withState(ports, false, (state) => {
