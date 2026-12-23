@@ -14,7 +14,7 @@ WORKFLOW = ".github/workflows/engine-release.yml"
 TARGETS = ("linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "darwin-arm64")
 
 
-def command(root, run, *argv):
+def engine_step(root, run, *argv):
     rc, output = run(list(argv), root)
     if rc:
         raise ValueError(f"{' '.join(argv[:3])} failed: {output.strip()[:300]}")
@@ -79,9 +79,9 @@ def verified_pins(root, run, repo, version, sha, assets):
     tag = "engine-v" + version
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory, "engine.txt")
-        command(root, run, "gh", "release", "download", tag, "--repo", repo,
+        engine_step(root, run, "gh", "release", "download", tag, "--repo", repo,
                 "--pattern", path.name, "--output", str(path))
-        command(root, run, "gh", "attestation", "verify", str(path), "--repo", repo,
+        engine_step(root, run, "gh", "attestation", "verify", str(path), "--repo", repo,
                 "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
                 "--source-digest", sha)
         text = path.read_text(encoding="ascii")
@@ -128,13 +128,13 @@ def pin_tree(root, run, base, version, text):
         raise ValueError(f"refusing to replace {fragment}")
     with tempfile.TemporaryDirectory() as directory:
         prefix = ("env", "GIT_INDEX_FILE=" + str(Path(directory, "index")), "git")
-        command(root, run, *prefix, "read-tree", base)
+        engine_step(root, run, *prefix, "read-tree", base)
         for name, data in ((PIN, text), (fragment, note)):
             file = Path(directory, "blob")
             file.write_text(data, encoding="ascii")
             blob = git_output(root, run, "hash-object", "-w", str(file)).strip()
-            command(root, run, *prefix, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
-        return command(root, run, *prefix, "write-tree")
+            engine_step(root, run, *prefix, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}")
+        return engine_step(root, run, *prefix, "write-tree")
 
 
 def pin_branch(root, run, target, base, version, text):
@@ -185,7 +185,7 @@ Verified the engine-release.yml attestation, tag, source commit and all five SHA
 
 ## Not verified
 No local execution of downloaded binaries."""
-    url = find_open_release_pr(root, run, state, target) or command(
+    url = find_open_release_pr(root, run, state, target) or engine_step(
         root, run, "gh", "pr", "create", "--repo", repo, "--head", target, "--base", branch,
         "--title", f"Pin engine {version}", "--body", body)
     if not re.fullmatch(rf"https://github.com/{re.escape(repo)}/pull/[0-9]+", url, re.I):
@@ -208,7 +208,7 @@ def admit_pins(root, run, state, active):
         if pr["state"] != "OPEN":
             raise ValueError(f"pin PR {url} closed without merging")
         if not queued:
-            command(root, run, "gh", "pr", "merge", url, "--auto", "--squash", "--match-head-commit", head)
+            engine_step(root, run, "gh", "pr", "merge", url, "--auto", "--squash", "--match-head-commit", head)
             state["out"](f"  auto-merge requested for {url} at {head}")
             return
         if pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url):
