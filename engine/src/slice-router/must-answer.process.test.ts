@@ -22,8 +22,16 @@ import {
   dispatchSliceC,
   type SliceCResult,
 } from "./entry.ts";
-import { documentedForms } from "./host-shape/documented.ts";
-import { commit, comparableFile, scrub, tree, type Tree } from "./host-shape/tree.ts";
+import { documentedForms, formWords } from "./host-shape/documented.ts";
+import {
+  commit,
+  comparableFile,
+  scrub,
+  tree,
+  written,
+  type Ran,
+  type Tree,
+} from "./host-shape/tree.ts";
 
 // The definition of done for a host without the Python bridge (#618): every command form in
 // `host-shape/must-answer.json` runs against a synthetic copy of a real host's shape (repo and
@@ -31,7 +39,8 @@ import { commit, comparableFile, scrub, tree, type Tree } from "./host-shape/tre
 // checkout, harness thread variables, non-ASCII letters). Each row to port says `handled`,
 // `handled: refusal` (the engine only rejects the invocation) or `deferred: <guard>`, and every
 // direction fails: a row whose behaviour changes must be flipped in the same change. A handled row
-// must also equal Python in stdout, stderr, exit code and written files.
+// must also equal Python in stdout, stderr, exit code and written files (the git index by what Git
+// reads from it).
 //
 // Each row to port carries its soak `stage` (1-4, cutover design sections 3-4). A form that PR 5b
 // drops and never ports is expected `retired`, with the owner decision in `retired` (1a: split
@@ -110,27 +119,41 @@ function port(command: string, argv: string[]): SliceCResult {
 }
 
 type Outcome = { code: number | null; stdout: string; stderr: string };
-type Run = { outcome: Outcome; files: Tree };
+type Run = { outcome: Outcome; files: Tree; ran: Ran };
+
+/** Runs `act` on the built host, and keeps what it left and when it ran. */
+function observe(args: string[], act: () => Outcome): Run {
+  const input = [...args, ...Object.values(tree(box))].join("\n");
+  const start = Math.floor(Date.now() / 1000) * 1000;
+  const outcome = act();
+  const ran = { start, end: Date.now(), input };
+  return { outcome, files: written(box, work, env.PATH ?? ""), ran };
+}
 
 function python(command: string, argv: string[]): Run {
   build();
-  const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
-    cwd: work,
-    encoding: "utf8",
-    input: "",
-    timeout: 60_000,
-    env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
+  return observe(argv, () => {
+    const done = spawnSync(orch.file, [...orch.lead, command, ...argv], {
+      cwd: work,
+      encoding: "utf8",
+      input: "",
+      timeout: 60_000,
+      env: { ...env, PYTHONDONTWRITEBYTECODE: "1" },
+    });
+    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
   });
-  const outcome = { code: done.status, stdout: done.stdout, stderr: done.stderr };
-  return { outcome, files: tree(box) };
 }
 
-/** The checkout's index records each copy's inode and mtime, so two copies never share its bytes. */
-function comparable({ outcome, files }: Run): Run {
-  const kept = Object.entries(files).filter(([name]) => name !== "orchard/.git/index");
+function comparable({ outcome, files, ran }: Run): Pick<Run, "outcome" | "files"> {
   return {
-    outcome: { ...outcome, stdout: scrub(outcome.stdout), stderr: scrub(outcome.stderr) },
-    files: Object.fromEntries(kept.map(([name, text]) => [name, comparableFile(name, text)])),
+    outcome: {
+      ...outcome,
+      stdout: scrub(outcome.stdout, ran),
+      stderr: scrub(outcome.stderr, ran),
+    },
+    files: Object.fromEntries(
+      Object.entries(files).map(([name, text]) => [name, comparableFile(name, text, ran)]),
+    ),
   };
 }
 
@@ -154,13 +177,29 @@ void test("the list covers every dispatcher command and every documented form", 
   const listed = new Set(forms.map((form) => form.args[0]));
   for (const command of [...SLICE_A_COMMANDS, ...SLICE_C_COMMANDS])
     assert.ok(listed.has(command), `add a form for ${command} to host-shape/must-answer.json`);
-  // Per command: each long flag and subcommand that SKILL.md or a reference names. Flag
-  // combinations and values are picked by hand; prose naming a flag without its command is not seen.
+  // Each mention's flags, selector values and subcommand must meet in one row. Other values are
+  // picked by hand; prose naming a flag without its command is not seen.
+  const has = (command: string, words: string[]): boolean =>
+    forms.some(
+      ({ args }) => args[0] === command && words.every((word) => formWords(args).includes(word)),
+    );
   const missing = documentedForms(join(root, "skills/agent-orchestration"), listed).filter(
-    ([command, word]) =>
-      !forms.some(({ args }) => args[0] === command && (word === "" || args.includes(word))),
+    ([command, ...words]) => !has(command, words),
   );
   assert.deepEqual(missing, [], "add these documented forms to host-shape/must-answer.json");
+  // A receipt changes what `select` reads and writes for every role, though no one mention says so.
+  for (const role of ["implementer", "reviewer", "orchestrator"]) {
+    assert.ok(has("select", [`--role ${role}`, "--run-id"]), `add a ${role} receipt form`);
+    assert.ok(
+      forms.some(
+        ({ args }) =>
+          args[0] === "select" &&
+          formWords(args).includes(`--role ${role}`) &&
+          !args.includes("--run-id"),
+      ),
+      `add a ${role} form without a receipt`,
+    );
+  }
   const rows = forms.map((form) => JSON.stringify(form.args));
   assert.equal(new Set(rows).size, rows.length, "a form is listed twice");
   for (const { args, expect, stage, retired } of forms)
@@ -179,8 +218,17 @@ for (const { args, expect } of forms) {
       arg.replaceAll("{base}", shas.base).replaceAll("{head}", shas.head).replaceAll("{box}", box),
     );
     const initial = tree(box);
-    const result = port(command, argv);
-    const files = tree(box);
+    let result: SliceCResult | undefined;
+    const engine = observe(argv, () => {
+      result = port(command, argv);
+      const done = result.status === "defer" ? undefined : result;
+      return {
+        code: done?.exitCode ?? null,
+        stdout: done?.stdout ?? "",
+        stderr: done?.stderr ?? "",
+      };
+    });
+    assert.ok(result);
     if (result.status === "defer") {
       const why = result.reason.replaceAll(box, "<box>");
       assert.ok(
@@ -188,13 +236,13 @@ for (const { args, expect } of forms) {
           (expect.startsWith("deferred: ") && why.includes(expect.slice("deferred: ".length))),
         `the row says "${expect}" but the engine deferred: ${why}`,
       );
-      assert.deepEqual(files, initial, "a deferred form must leave the host unchanged");
+      // Byte for byte, the index too: a deferred form may not even refresh it.
+      assert.deepEqual(tree(box), initial, "a deferred form must leave the host unchanged");
       return;
     }
-    const outcome = { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
-    const actual = refusal(outcome) ? "handled: refusal" : "handled";
+    const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
     assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
-    assert.deepEqual(comparable({ outcome, files }), comparable(python(command, argv)));
+    assert.deepEqual(comparable(engine), comparable(python(command, argv)));
   });
 }
 

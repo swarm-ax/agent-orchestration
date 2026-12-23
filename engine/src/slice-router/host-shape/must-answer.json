@@ -132,11 +132,49 @@
       "--available",
       "claude:claude-opus-5-5,codex:gpt-6-2-sol",
       "--role",
+      "reviewer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--implementer",
+      "gpt-6-2-sol",
+      "--ref",
+      "item-7",
+      "--run-id",
+      "auto"
+    ],
+    "expect": "deferred: flag needs argparse",
+    "stage": 3
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
       "orchestrator",
       "--coordination",
       "1",
       "--ref",
       "orchestrator-self-t-1"
+    ],
+    "expect": "deferred: flag needs argparse",
+    "stage": 3
+  },
+  {
+    "args": [
+      "select",
+      "--available",
+      "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "1",
+      "--ref",
+      "orchestrator-self-t-1",
+      "--run-id",
+      "auto"
     ],
     "expect": "deferred: flag needs argparse",
     "stage": 3

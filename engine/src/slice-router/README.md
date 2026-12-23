@@ -193,9 +193,11 @@ plans, a git checkout, harness thread variables, non-ASCII letters), and
 `host-shape/must-answer.json` marks every command form `handled`, `handled: refusal` (the engine
 only rejects the invocation) or `deferred: <guard>`. `must-answer.process.test.ts` fails when a row
 and the behaviour disagree in any direction, so a change that moves a form flips its row. A handled
-row also matches Python's stdout, stderr, exit code and files; a deferred one writes nothing.
+row also matches Python's stdout, stderr, exit code and files (the git index by what Git reads from
+it); only ids and times the run made itself are masked. A deferred one writes nothing.
 
 Each row to port has its soak `stage` (1-4). A form PR 5b drops is expected `retired`, naming the
 owner decision; the test prints answers, refusals and deferred forms to port per stage, and the
-retired count apart. It also fails when SKILL.md or a reference
-names a command, flag or subcommand that no row uses.
+retired count apart. It also fails when no row combines what one
+mention in SKILL.md or a reference combines (command, flags, subcommand, selector values), or when a
+`select` role lacks a form with or without a receipt.
