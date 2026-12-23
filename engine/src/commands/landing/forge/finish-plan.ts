@@ -11,6 +11,7 @@ import { toPy } from "./landing-adapter.ts";
 import { policyBlobOidLocal } from "./policy-blob.ts";
 import type { PyJson } from "./py-json.ts";
 import { at, pyTruthy } from "./py-value.ts";
+import { deferRevalidation } from "./recheck.ts";
 
 const NOW = "land now";
 
@@ -29,6 +30,7 @@ export function finishPlan(
   preflight: LandingPreflight,
   input: FinishInput,
 ): FinishPlan {
+  deferRevalidation(a);
   const { inputs, evidence, action } = input;
   const useQueue = inputs["enqueue"] === true;
   const repo = optStr(a, "repo") ?? "";
@@ -58,5 +60,10 @@ export function finishPlan(
     regime: regimeOf(pyOf(inputs["merge_queue_checks"])),
     land: inputs["land"],
     attestation: input.attestation === null ? null : toPy(input.attestation),
+    // Only a `--receipt` merge prints the advice, after the merge; it is read before any effect.
+    advice:
+      preflight.saved !== null && !useQueue && a["operation"] === "merge"
+        ? ports.advicePlan(a)
+        : null,
   };
 }

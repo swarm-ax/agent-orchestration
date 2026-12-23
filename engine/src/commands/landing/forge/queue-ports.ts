@@ -1,6 +1,6 @@
 // What the F11 queue receipts and the F12/F13 status reads call that other #617 slices port: the
-// forge call (B6e), the live range checks of `orch_landing_base` (B6f2), the effect guard, the
-// checkout's forge remotes and the worktree advice (B7) and the checkout lookup.
+// forge call (B6e), the live range checks of `orch_landing_base` (B6f2), the effect guard (B7), the
+// checkout's forge remotes, the worktree advice (worktree-advice.ts) and the checkout lookup.
 import type { LandArgs } from "../command.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import type { ForgeCallOptions } from "./adapter-call.ts";
@@ -9,6 +9,7 @@ import type { PyJson, PyObject } from "./py-json.ts";
 import type { Out } from "./queue-text.ts";
 import type { ClosingPorts } from "./receipt-closing.ts";
 import type { Locks, StateFiles } from "./state-files.ts";
+import type { AdvicePlan } from "./worktree-advice.ts";
 
 /** What `orch_landing_base.is_base_invariant` is asked before the enqueue mutation. */
 export interface BaseCheck {
@@ -32,7 +33,7 @@ export interface RangeCheck {
   readonly expectedPolicyBlob: PyJson;
 }
 
-/** The queue receipts' collaborators; the identity observers are no-ops until B7. */
+/** The queue receipts' collaborators; the identity observers are no-ops: Python retires them. */
 export interface QueuePorts {
   readonly files: StateFiles;
   readonly locks: Locks;
@@ -67,7 +68,8 @@ export interface QueueOptions {
   readonly beforeMutate?: (() => void) | undefined;
 }
 
-/** `queue_status` and `reconcile_merged_github_receipt`; the identity observers are no-ops until B7. */
+/** `queue_status` and `reconcile_merged_github_receipt`; the identity observers are no-ops: Python
+ * retires them. */
 export interface StatusPorts {
   readonly files: StateFiles;
   readonly locks: Locks;
@@ -79,8 +81,10 @@ export interface StatusPorts {
   readonly repoDir: (directory: string) => string;
   /** `core._checkout_has_forge_repo(root, repo)`. */
   readonly hasForgeRepo: (root: string, repo: string) => boolean;
-  /** `orch_worktrees.landing_advice(a, head)`; production defers until the worktree port (B6h). */
-  readonly landingAdvice: (a: LandArgs, head: string) => string;
+  /** `advicePlan`: what `orch_worktrees.landing_advice` reads, before the status call. */
+  readonly advicePlan: (a: LandArgs) => AdvicePlan;
+  /** `orch_worktrees.landing_advice(a, head)` from its plan; it never defers. */
+  readonly landingAdvice: (a: LandArgs, head: string, plan: AdvicePlan) => string;
   /** D5: the review ledger and the lineage recorder. */
   readonly closing: ClosingPorts;
 }

@@ -52,8 +52,8 @@ function execute(
   }
   // A ledger recheck that held.
   if ("rc" in done) return done;
-  if (!input.useQueue) {
-    const advice = ports.landingAdvice(a, plan.head);
+  if (plan.advice !== null) {
+    const advice = ports.landingAdvice(a, plan.head, plan.advice);
     if (advice !== "")
       ports.out("advisory: " + (advice.startsWith("; ") ? advice.slice(2) : advice));
   }

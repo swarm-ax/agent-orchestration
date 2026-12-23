@@ -111,6 +111,7 @@ export function executeQueueOrMerge(
       });
     ports.queue.forge(operation, live, { attestation: plan.attestation });
     const done = (operation === "queue" ? "queued" : "merged") + plan.suffix;
-    return operation === "merge" ? done + ports.landingAdvice(a, head) : done;
+    // The plan read the advice for every merge.
+    return plan.advice === null ? done : done + ports.landingAdvice(a, head, plan.advice);
   });
 }

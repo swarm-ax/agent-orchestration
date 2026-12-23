@@ -1,8 +1,7 @@
 // F14, `_finish_landing`: after the preflight, a `--write-receipt` run saves the landing decision,
 // and a `--receipt` run checks the saved one, then confirms, queues or merges. Its OSError and
 // ValueError holds drop the gate's input digest. One-call landing runs `executeOneCall`
-// (once-execute.ts) once its ports are wired (B5f).
-import { Defer } from "../../review/report-text.ts";
+// (once-execute.ts).
 import { landCheckCommand, named, oneCall } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import { HOLD, hold, stop } from "../stop.ts";
@@ -13,6 +12,7 @@ import { finishPlan } from "./finish-plan.ts";
 import type { FinishInput, FinishPorts, LandingPreflight } from "./finish-ports.ts";
 import { checkSavedReceipt, writeReceipt } from "./finish-receipt.ts";
 import { LandingLockUnusable } from "./node-locks.ts";
+import { executeOneCall } from "./once-execute.ts";
 import { freshReceipt, landingRetry, statusCommand } from "./queue-text.ts";
 
 /** `gate.passed()` and `core._action(action)`. */
@@ -39,8 +39,12 @@ export function finishLanding(
   preflight: LandingPreflight,
   input: FinishInput,
 ): LandingStop {
-  if (oneCall(a))
-    throw new Defer("one-call landing runs executeOneCall once its ports are wired (B5f)");
+  if (oneCall(a)) {
+    const { inputs, attestation, admission } = input;
+    const useQueue = inputs["enqueue"] === true;
+    const once = { current: preflight.current, useQueue, attestation, inputs, admission };
+    return executeOneCall(ports.oneCall, a, once);
+  }
   const plan = finishPlan(ports, a, preflight, input);
   // Every command a step or a hold names, made first so that their defers come before any effect:
   // a hold after a queue mutation names the retry command too.
