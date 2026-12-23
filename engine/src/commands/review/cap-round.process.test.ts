@@ -11,6 +11,7 @@ import type { State } from "./round-harness.process.test.ts";
 import { A, B, C, compare, python } from "./turn-harness.process.test.ts";
 import type { Op } from "./turn-harness.process.test.ts";
 
+const NOW = "2026-12-22T09:30:15+00:00";
 const options = {
   allow_authorized_exception: true,
   max_self_passes: 2,
@@ -48,13 +49,18 @@ const STATE: State = {
 };
 const SKILL = { ...STATE, target: { skill: "skill 1.2 needs 1.3", reviewable: true, policy: {} } };
 
+/** What each round handed its cap step, with the state it ran on. */
+const handed: (readonly [State, Omit<CapTurn, "a" | "out">])[] = [];
+
 /** `round` with the cap step a port that answers as the harness's `decide` and `_inspect_review` do. */
 function capRound(ns: unknown, state: unknown, home: unknown): unknown {
   const [out, calls]: [string[], unknown[][]] = [[], []];
   const a = ns as Row;
   const ports = roundPorts(a, state as State, home as string, out, calls);
-  const cap = ({ a: given }: CapTurn) =>
-    truthy(given.cap) ? (calls.push(["cap"]), 9) : (calls.push(["inspect"]), 8);
+  const cap = ({ a: given, out: _held, ...turn }: CapTurn) => {
+    handed.push([state as State, turn]);
+    return truthy(given.cap) ? (calls.push(["cap"]), 9) : (calls.push(["inspect"]), 8);
+  };
   const rc = runReviewRound(a, { ...ports, cap });
   return [rc, out.map((line) => line + "\n").join(""), calls];
 }
@@ -79,6 +85,7 @@ void test("the cap step runs where Python's decide and close inspection do", () 
     [[...start, "--result", "clean", "--close-and-redesign", "--base", A], SKILL],
     [[...start, "--cap"], { ...STATE, compat: "skill 2.0 required", warning: "drift" }],
     [[...start, "--close-and-redesign"], { ...STATE, admission: "hold the ledger" }],
+    [[...start, "--cap"], { ...STATE, checkout_ref: "PR-1-checkout", repo: "o-r2" }],
     [
       [...start, "--cap"],
       { ...STATE, project_error: "Review-options.max_rounds: expected an integer" },
@@ -103,4 +110,14 @@ void test("the cap step runs where Python's decide and close inspection do", () 
     "action: hold the ledger",
     "Review-options.max_rounds: expected an integer",
   ]);
+  // Python hands decide the checkout, the logged repository, the checkout's ref, the ledger, the clock
+  // and the round's policy; the harness's stub ignores them, so the port's turn is checked here.
+  assert.equal(handed.length, 10);
+  for (const [state, turn] of handed) {
+    const { root, repo, ref, path, now, assets, options: policy } = turn;
+    const ledger = "/assets.yaml.jsonl";
+    const where = ["/default", state.repo, state.checkout_ref ?? "PR-1", ledger, NOW];
+    assert.deepEqual([root, repo, ref, path, now], where);
+    assert.deepEqual([assets.text, policy.max_rounds, policy.max_self_passes], ["", 3, 2]);
+  }
 });
