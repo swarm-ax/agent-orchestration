@@ -51,6 +51,8 @@ const bytes = (text: string | undefined): Uint8Array =>
 export interface World {
   readonly exec: Exec;
   readonly clock: () => number;
+  /** Moves the clock as the oracle's `time.sleep` does. */
+  readonly advance: (seconds: number) => void;
   readonly calls: Call[];
   readonly local: Set<string>;
 }
@@ -96,7 +98,10 @@ export function world(spec: WorldSpec): World {
     for (const sha of reply.brings ?? []) local.add(sha);
     return { kind: "exit", status: reply.rc, stdout: bytes(reply.out), stderr: bytes(reply.err) };
   };
-  return { exec, clock: () => now, calls, local };
+  const advance = (seconds: number) => {
+    now += seconds;
+  };
+  return { exec, clock: () => now, advance, calls, local };
 }
 
 const root = resolve(fileURLToPath(import.meta.url), "../../../../../..");

@@ -8,7 +8,7 @@
 // the advertised head land-check's fact reader reads, the landing ref key, the landing locks over
 // the engine's lock database, the queue receipt's `--status` read and merged reconcile with the
 // PR's lineage closing, the base invariance with its read-only commit fetch, the landing finish
-// that writes, checks and executes the receipt, and one-call landing's admission.
+// that writes, checks and executes the receipt, and one-call landing's admission and execution.
 // Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
 export type * from "./admission-ports.ts";
@@ -42,6 +42,8 @@ export * from "./merged-receipt.ts";
 export * from "./merged-result-node.ts";
 export * from "./merged-result.ts";
 export * from "./node-locks.ts";
+export * from "./once-execute.ts";
+export type * from "./once-ports.ts";
 export * from "./policy-blob.ts";
 export * from "./prepare-facts.ts";
 export * from "./prepare.ts";
@@ -63,3 +65,4 @@ export * from "./remotes.ts";
 export * from "./required-checks.ts";
 export * from "./snapshot.ts";
 export * from "./state-files.ts";
+export * from "./wait-checks.ts";
