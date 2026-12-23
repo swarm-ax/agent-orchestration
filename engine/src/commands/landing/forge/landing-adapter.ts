@@ -10,7 +10,7 @@ import { landingForgeCall } from "./adapter-call.ts";
 import type { ForgePorts } from "./adapter-call.ts";
 import { PyValueError } from "./errors.ts";
 import { githubQueue, queueRecovery } from "./landing-state.ts";
-import { isDict, isList, PyFloat, pyJsonLoads } from "./py-json.ts";
+import { isDict, isList, PyFloat, PyInt, pyJsonLoads } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { RecoverableError } from "./range-check.ts";
 
@@ -40,6 +40,7 @@ function plain(value: PyJson): Json {
       throw new Defer("a float JSON gives back as an int or not at all");
     return value.value;
   }
+  if (value instanceof PyInt) throw new Defer("the core's range holds ints as JS numbers");
   if (isList(value)) return value.map(plain);
   if (!isDict(value)) return value;
   return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));

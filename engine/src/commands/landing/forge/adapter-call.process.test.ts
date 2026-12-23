@@ -272,6 +272,8 @@ function adapterRun(gen: Draw, body: string, effect: boolean, timed: boolean): u
     return { exit: gen.pick([1, 2, 3]), out: b64(out), err: b64(gen.pick(STDERR)) };
   }
   const garbage = ["", "{", "[1]", '"text"', "7", '{"a":1,"a":2}', "\ufeff{}", "NaN"];
+  // A status or read past 2**53, which Python reads exactly.
+  garbage.push('{"status":"pending","n":12345678901234567890}', "[-9007199254740993]");
   if (gen.odd(0.06)) return { exit: 0, out: b64(gen.pick(garbage)), err: "" };
   if (gen.odd(0.02)) return { exit: 0, out: b64(new Uint8Array([0x7b, 0xff, 0x7d])), err: "" };
   if (gen.odd(0.02)) return { exit: 0, out: b64(body), err: b64(new Uint8Array([0xff])) };
@@ -354,7 +356,8 @@ function stateOp(gen: Draw): unknown[] {
   const target = gen.odd(0.2) ? GITHUB : TARGET;
   const operation = gen.pick(["read", "read", "read", "status", "queue"]);
   const range = dumps(rangeOf(gen, target, null));
-  const content = gen.pick([range, range, range, "", "{", "\ufeff{}", '{"a":1,"a":2}', "[]"]);
+  const big = '{"status":"pending","n":12345678901234567890}';
+  const content = gen.pick([range, range, range, "", "{", "\ufeff{}", '{"a":1,"a":2}', "[]", big]);
   let path = gen.odd(0.03) ? join(scratch, "nul\u0000.json") : stateFile(content);
   if (gen.odd(0.04)) path = join(scratch, "missing.json");
   if (gen.odd(0.03)) path = scratch;

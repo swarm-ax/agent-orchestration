@@ -3,7 +3,7 @@
 // Helpers only, no tests.
 import { Defer } from "../review/report-text.ts";
 import { DupKeyError, PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
-import { isDict, isList, PyFloat, pyJsonLoads } from "./forge/py-json.ts";
+import { isDict, isList, PyFloat, PyInt, pyJsonLoads } from "./forge/py-json.ts";
 import type { PyJson } from "./forge/py-json.ts";
 import type { Json } from "./ports.ts";
 
@@ -17,6 +17,7 @@ function plain(value: PyJson): Json {
       throw new Defer(`${String(value)} is a float in Python`);
     return value.value;
   }
+  if (value instanceof PyInt) throw new Defer("JSON.parse rounds an int past 2**53");
   if (isList(value)) return value.map(plain);
   if (isDict(value)) return Object.fromEntries([...value].map(([key, item]) => [key, plain(item)]));
   return value;

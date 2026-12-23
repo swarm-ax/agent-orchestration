@@ -36,6 +36,7 @@ import {
   parseJsonNoPartial,
   PendingRequiredChecks,
   PyFloat,
+  PyInt,
   pyJsonLoads,
   PyKeyError,
   PyOSError,
@@ -221,6 +222,7 @@ function encode(value: unknown): unknown {
   if (typeof value === "number") return ["i", String(value)];
   if (typeof value === "string") return ["s", value];
   if (value instanceof PyFloat) return ["f", String(value)];
+  if (value instanceof PyInt) return ["i", String(value)];
   if (Array.isArray(value)) return ["l", value.map(encode)];
   if (value instanceof Map)
     return ["d", [...(value as PyObject).entries()].map(([key, item]) => [key, encode(item)])];
@@ -367,6 +369,9 @@ function body(gen: Gen, shown: string): string {
     `{"message":${JSON.stringify(shown)},"documentation_url":"https://docs.github.com/rest","status":"422"}`,
     `{"errors":${error()}}`,
     `{"data":{"repository":{"pullRequest":null}},"errors":[${error()}]}`,
+    // Ints past 2**53, which Python reads exactly.
+    `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":12345678901234567890}}},"errors":[${error()}]}`,
+    `{"data":null,"errors":[${error()}],"n":-9007199254740993}`,
     gen.pick(["[]", "null", JSON.stringify(shown), "{", '{"data":{"x":1}}']),
   ];
   return gen.pick(["", "", "", "\ufeff", " ", "\n"]) + gen.pick(bodies) + gen.pick(["", "\n"]);

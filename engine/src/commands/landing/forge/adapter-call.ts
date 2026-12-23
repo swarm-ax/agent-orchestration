@@ -48,7 +48,7 @@ function forgeState(ports: ForgePorts, path: string): PyJson {
   try {
     const file = expandUser(path, ports.home);
     checkArgv([file]);
-    return pyJsonLoads(decode(ports.readFile(file)), false);
+    return pyJsonLoads(decode(ports.readFile(file)), false, true);
   } catch (error) {
     if (!(error instanceof PyOSError || error instanceof PyValueError)) throw error;
     throw new PyValueError("supply a readable --forge-state JSON file");

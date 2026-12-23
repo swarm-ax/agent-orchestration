@@ -15,8 +15,37 @@ export class PyFloat {
   }
 }
 
-/** A decoded value: `number` is a Python int (always a safe integer), `PyFloat` a Python float. */
-export type PyJson = null | boolean | number | string | PyFloat | readonly PyJson[] | PyObject;
+const LOST = "Python's int keeps digits a JS number lost";
+
+/** A Python int past 2**53, which a JS number would round; only an exact read makes one. `String()`
+ * gives its digits, and turning it into a JS number or JSON text defers. */
+export class PyInt {
+  readonly value: bigint;
+  constructor(value: bigint) {
+    this.value = value;
+  }
+  toString(): string {
+    return this.value.toString();
+  }
+  valueOf(): never {
+    throw new Defer(LOST);
+  }
+  toJSON(): never {
+    throw new Defer(LOST);
+  }
+}
+
+/** A decoded value: `number` is a Python int (always a safe integer), `PyInt` one past 2**53,
+ * `PyFloat` a Python float. */
+export type PyJson =
+  | null
+  | boolean
+  | number
+  | string
+  | PyFloat
+  | PyInt
+  | readonly PyJson[]
+  | PyObject;
 /**
  * A Python dict: a Map keeps every key as data in first appearance order, where a plain object
  * lists integer-like keys first and treats `__proto__` specially.
@@ -88,9 +117,11 @@ class Reader {
   at = 0;
   readonly text: string;
   readonly unique: boolean;
-  constructor(text: string, unique: boolean) {
+  readonly exact: boolean;
+  constructor(text: string, unique: boolean, exact: boolean) {
     this.text = text;
     this.unique = unique;
+    this.exact = exact;
   }
 
   fail(reason: string): never {
@@ -138,10 +169,15 @@ class Reader {
       if (isDigit(this.peek())) float = this.digits();
       else this.at = mark;
     }
-    const value = Number(this.text.slice(start, this.at));
+    const text = this.text.slice(start, this.at);
+    const value = Number(text);
     if (float) return new PyFloat(value);
-    if (!Number.isSafeInteger(value)) throw new Defer("JSON integer beyond 2**53");
-    return value === 0 ? 0 : value;
+    if (Number.isSafeInteger(value)) return value === 0 ? 0 : value;
+    if (!this.exact) throw new Defer("JSON integer beyond 2**53");
+    // Python from 3.10.7 refuses int text past PYTHONINTMAXSTRDIGITS digits, never set below 640.
+    if (text.replace("-", "").length > 640)
+      throw new Defer("Python's int digit limit decides this");
+    return new PyInt(BigInt(text));
   }
 
   digits(): true {
@@ -253,10 +289,11 @@ class Reader {
 
 /**
  * `json.loads(text)`, or with `unique` `json.loads(text, object_pairs_hook=_no_dup_pairs)`. Throws
- * `JsonDecodeError` or `DupKeyError` where Python raises; integers past 2**53 and deep nesting defer.
+ * `JsonDecodeError` or `DupKeyError` where Python raises; deep nesting defers, and so do integers
+ * past 2**53 unless `exact` reads them as `PyInt` (to 640 digits).
  */
-export function pyJsonLoads(text: string, unique = false): PyJson {
-  const reader = new Reader(text, unique);
+export function pyJsonLoads(text: string, unique = false, exact = false): PyJson {
+  const reader = new Reader(text, unique, exact);
   reader.skip();
   const value = reader.value(0);
   reader.skip();

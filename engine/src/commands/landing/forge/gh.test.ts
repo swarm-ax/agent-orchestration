@@ -16,6 +16,7 @@ import {
   GraphQLRejection,
   keyRepr,
   PyFloat,
+  PyInt,
   pyJsonLoads,
   PyKeyError,
   PyOSError,
@@ -361,4 +362,18 @@ void test("_graphql turns GraphQL errors into a rejection or an unknown outcome"
   for (const errors of ['""', "[]", '{"message":"m"}', '[{"message":""}]', '[{"message":"  "}]'])
     assert.deepEqual(outcome(`{"errors":${errors}}`), fallback);
   assert.deepEqual(outcome('{"errors":[{"message":"a"},{"message":"  "}]}'), unknown("a;"));
+});
+
+void test("_gh_api and _graphql read and send ints past 2**53 exactly (B6m)", () => {
+  const { ctx } = context([exit('{"n": 12345678901234567890, "m": [-9007199254740993]}')]);
+  const data = gh(ctx, "h", ["repos/o/r/pulls/7"]);
+  const n = data.get("n");
+  assert.ok(n instanceof PyInt && n.value === 12345678901234567890n);
+  assert.equal(
+    pyStr(data.get("m") === undefined ? null : (data.get("m") as PyInt[])[0]),
+    "-9007199254740993",
+  );
+  const asked = context([exit('{"data":{"x":1}}')]);
+  graphql(asked.ctx, "h", "Q", [["number", n]]);
+  assert.deepEqual(asked.seen[0]?.args.slice(-2), ["-F", "number=12345678901234567890"]);
 });

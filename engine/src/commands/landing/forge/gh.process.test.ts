@@ -22,6 +22,7 @@ import type { Gen } from "./gh-harness.process.test.ts";
 
 const f = (value: number) => new PyFloat(value);
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
+const BIG_ID = "12345678901234567890";
 const HOSTS = ["github.com", "ghe.example:8443", "forge.example"];
 const ARGS = [
   ["repos/o/r/pulls/7"],
@@ -61,6 +62,9 @@ const STDOUTS = [
   ],
   [
     '{"n":12345678901234567890}',
+    '{"n":-9007199254740993,"m":[9007199254740992]}',
+    "[123456789012345678901234567890]",
+    `{"n":${"9".repeat(640)}}`,
     '{"a":"\\u00e9"}',
     '{"a":"\u00e9"}',
     '{"message":"Not Found","status":"404"}',
@@ -193,7 +197,10 @@ function rollup(gen: Gen): string {
     ...(head === undefined ? {} : { headRefOid: head }),
     ...field(gen, 0.95, () => runs(gen)),
   };
-  return dumps(body).replace('"v":', '"statusCheckRollup":');
+  const text = dumps(body).replace('"v":', '"statusCheckRollup":');
+  // A check run's id past 2**53, which Python reads exactly.
+  const id = `"databaseId":${BIG_ID},"__typename":`;
+  return gen.next() < 0.06 ? text.split('"__typename":').join(id) : text;
 }
 
 /** One seed's ops: a `_gh` call, a GraphQL call, a check evidence read and a check list. */

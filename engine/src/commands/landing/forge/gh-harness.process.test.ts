@@ -35,6 +35,7 @@ import {
   policyBlobOidFromGraphql,
   PyAttributeError,
   PyFloat,
+  PyInt,
   pyJsonLoads,
   PyKeyError,
   PyOSError,
@@ -298,6 +299,7 @@ function encode(value: unknown): unknown {
   if (typeof value === "number") return ["i", String(value)];
   if (typeof value === "string") return ["s", value];
   if (value instanceof PyFloat) return ["f", String(value)];
+  if (value instanceof PyInt) return ["i", String(value)];
   if (Array.isArray(value)) return ["l", value.map(encode)];
   const entries = value instanceof Map ? [...(value as PyObject).entries()] : Object.entries(value);
   return ["d", entries.map(([key, item]) => [key, encode(item)])];
@@ -524,6 +526,8 @@ export function differential(
         index >= recorded.length,
         `recorded op deferred: ${JSON.stringify(shown)} ${dumps(op)}`,
       );
+      // The forge reads keep Python's ints past 2**53 (B6m).
+      assert.notEqual(shown[1], "JSON integer beyond 2**53", dumps(op));
       continue;
     }
     assert.equal(comparable(shown), comparable(expected[index] as unknown[]), dumps(op));

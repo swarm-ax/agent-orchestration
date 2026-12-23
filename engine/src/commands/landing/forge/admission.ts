@@ -11,7 +11,7 @@ import type { Admission, AdmissionPorts } from "./admission-ports.ts";
 import { PyOSError, PyTypeError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
 import { pyIsPrintable } from "./forge-text.ts";
-import { isDict, isList, PyFloat, type PyJson, type PyObject } from "./py-json.ts";
+import { isDict, isList, PyFloat, PyInt, type PyJson, type PyObject } from "./py-json.ts";
 import { pyEq, pyStr } from "./py-value.ts";
 
 /** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
@@ -82,7 +82,7 @@ export function beforeForge(
 /** `type(value).__name__` of a JSON value that is not text. */
 function pyTypeName(value: PyJson): string {
   if (value === null) return "NoneType";
-  if (typeof value === "number") return "int";
+  if (typeof value === "number" || value instanceof PyInt) return "int";
   if (typeof value === "boolean") return "bool";
   if (value instanceof PyFloat) return "float";
   return isList(value) ? "list" : "dict";

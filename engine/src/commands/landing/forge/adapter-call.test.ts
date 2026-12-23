@@ -7,9 +7,11 @@ import type { Exec, ExecOutcome } from "../../../core/git-exec.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
   FailedRequiredChecks,
+  isDict,
   landingForgeCall,
   LandingRetry,
   PyKeyError,
+  PyInt,
   PyOSError,
   PyValueError,
   RecoverableError,
@@ -279,4 +281,20 @@ void test("linked issues are canonical forge items; a one-call read says how to 
     PyValueError,
     "check the forge adapter's read operation before retrying",
   );
+});
+
+void test("--forge-state keeps ints past 2**53 (B6m)", () => {
+  const files = { "/srv/s.json": '{"status": "pending", "n": 12345678901234567890}' };
+  const status = call(
+    { ...executable, forge_state: "/srv/s.json" },
+    "status",
+    [],
+    RANGE,
+    {},
+    files,
+  );
+  const { result } = status;
+  assert.ok(!(result instanceof Error) && isDict(result));
+  const n = result.get("n");
+  assert.ok(n instanceof PyInt && n.value === 12345678901234567890n);
 });

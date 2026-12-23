@@ -106,7 +106,7 @@ export function githubCheckEvidence(
     const args = ["pr", "view", item.itemId, "--repo", item.repo];
     const env = { ...ctx.env, GH_PROMPT_DISABLED: "1" };
     const stdout = run(ctx, [...args, "--json", "headRefOid,statusCheckRollup"], timeout, env);
-    const data = pyJsonLoads(stdout, true);
+    const data = pyJsonLoads(stdout, true, true);
     const actual = at(data, "headRefOid");
     if (typeof actual !== "string" || !HEAD.test(actual)) return [[], "invalid PR head"];
     if (actual !== head) return [[], `stale head ${actual}`];
