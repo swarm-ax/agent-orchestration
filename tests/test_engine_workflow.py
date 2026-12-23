@@ -397,6 +397,18 @@ class ValidationReuseWiring(unittest.TestCase):
             self.assertRegex(action, r"@[0-9a-f]{40}$")
             self.assertIn(action, native)
 
+    def test_macos_checks_pinned_install_and_native_classification(self):
+        mac = self.workflow("native-engine-macos")
+        for name in ("orch", "orch-launcher.sh", "engine.txt"):
+            self.assertIn(f"      - {SCRIPTS}/{name}\n", mac)
+        step = mac.split("      - name: Smoke the pinned skill launcher\n", 1)[-1].split("\n      - ", 1)[0]
+        self.assertIn("AO_NATIVE: require", step)
+        self.assertIn("AO_ENGINE: ts", step)
+        self.assertIn("AO_BIN_CACHE_DIR=", step)
+        self.assertLess(step.index("scripts/orch install"), step.index("scripts/orch classify"))
+        self.assertIn("complexity: trivial", step)
+        self.assertIn("risk: low", step)
+
     def test_full_suite_checkout_isolated_from_probe_on_merge_group_and_push(self):
         for name in ("typescript", "native-engine"):
             workflow = self.workflow(name)
