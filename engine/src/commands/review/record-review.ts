@@ -1,11 +1,11 @@
 // One reviewer turn under the reviews lock: _record_review (orch_review_rounds.py) from the lock to the
-// appended row. The lock, the checkout names, the ledger read, the identity decoration, the write
-// admission and the write are ports; the turn rules, the cap step and the report inputs are the ported
-// ones with their hooks. Hooks later slices fill: the adjudications (B4g2), the evidence receipts
-// (X1/B4g4), the first-round manifest (B4g3) and the CI read (B6).
+// appended row. The lock (the SQLite file Python shares unless injected), the checkout names, the
+// ledger read, the identity decoration, the write admission and the write are ports; the turn rules,
+// the cap step and the report inputs are the ported ones with their hooks. Hooks later slices fill:
+// the adjudications (B4g2), the evidence receipts (X1/B4g4), the first-round manifest (B4g3) and the
+// CI read (B6).
 import { dirname, resolve } from "node:path";
 
-import { reviewsLockPath, type Locks } from "../landing/forge/state-files.ts";
 import { capStep } from "./cap-flow.ts";
 import type { CapHistory, CapHooks, Coordinates } from "./cap-flow.ts";
 import { put, truthy } from "./projection.ts";
@@ -16,6 +16,8 @@ import { reportInputs } from "./report-inputs.ts";
 import type { ReportInputs } from "./report-inputs.ts";
 import { Defer } from "./report-text.ts";
 import { appendedReview } from "./review-append.ts";
+import { underReviewsLock } from "./reviews-lock.ts";
+import type { ReviewsLock } from "./reviews-lock.ts";
 import { reviewTurn } from "./turn.ts";
 import type { Turn, TurnHooks } from "./turn.ts";
 import { pyEquals } from "./values.ts";
@@ -59,7 +61,8 @@ export interface TailHooks {
 }
 
 export interface RecordPorts extends ViewPorts {
-  readonly locks: Pick<Locks, "lock">;
+  /** The reviews lock: `nodeLocks` over the file Python's `reviews_lock` takes, unless injected. */
+  readonly locks?: ReviewsLock;
   /** `os.path.realpath(path)`. */
   readonly realpath: (path: string) => string;
   /** `os.makedirs(folder, exist_ok=True)`. */
@@ -198,7 +201,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
 /** `_record_review`: one turn under the ledger's reviews lock (`reviewsLockPath`), appended when it changed. */
 export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTurn {
   ports.makedirs(dirname(resolve(input.path)));
-  return ports.locks.lock(reviewsLockPath(ports.realpath(input.path)), () => {
+  return underReviewsLock(ports.realpath(input.path), ports.locks, () => {
     ports.refresh();
     const view = reviewView(input.record, input.aliases, ports);
     if (view.kind === "invalid") return invalid(view.message);

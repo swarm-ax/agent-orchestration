@@ -1,6 +1,7 @@
 // Shared harness for the review-round differential (B4f4b): the Python oracle around the real
-// review_round_cmd with the recorded turn, the report, the target, git, the identity router, the
-// options readers and the fix command stubbed to log their inputs, and the ports with the same stubs.
+// review_round_cmd with the recorded turn, the report, the target, the reviewed range, git, the
+// identity router, the options readers and the fix command stubbed to log their inputs, and the ports
+// with the same stubs.
 // The round's own rules, review_result and the report files are real.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,7 +101,11 @@ def stubbed(st):
         if target is None:
             return None
         return types.SimpleNamespace(skill_hold=target["skill"], reviewable=target["reviewable"],
-                                     policy=target["policy"], tip=None, error=None, range_error=None)
+                                     policy=target["policy"], tip=target.get("tip"), error=None,
+                                     range_error=None)
+
+    def reviewed_range(core_, a_, repo_dir, result, counts):
+        return note("reviewedRange", dict(st.get("range") or {}), repo_dir)
 
     def log_repo(a_, aliases, root):
         if a_ is None:
@@ -167,7 +172,7 @@ def stubbed(st):
             patched(mod("orch_policy"), report_compatibility=compatibility), \
             patched(mod("orch_gate_target"), review=review_target), \
             patched(mod("orch_identity_shadow_router"), admission_hold=admission), \
-            patched(mod("orch_review_inputs"), reviewed_range=reached("reviewedRange", {})), \
+            patched(mod("orch_review_inputs"), reviewed_range=reviewed_range), \
             patched(mod("orch_review_cap"), decide=reached("cap", 9)), \
             patched(mod("orch_review_verification"), hold=reached("verification", 4)), \
             patched(mod("orch_review_land"), finish_and_land=reached("land", 5)), \
@@ -219,7 +224,14 @@ export interface State {
   readonly compat: string | null;
   readonly assets: string;
   readonly assets_error: boolean;
-  readonly target: { skill: string | null; reviewable: boolean; policy: Row } | null;
+  readonly target: {
+    skill: string | null;
+    reviewable: boolean;
+    policy: Row;
+    tip?: string | null;
+  } | null;
+  /** The fields `reviewed_range` returns for `--base`; none when absent. */
+  readonly range?: Row | null;
   readonly repo: string | null;
   readonly checkout_repo: string | null;
   readonly admission: string | null;
@@ -289,8 +301,10 @@ export function roundPorts(
     target: (path) => {
       note(undefined, "target", path);
       const target = s.target;
-      return target === null ? undefined : { ...target, skillHold: target.skill ?? undefined };
+      if (target === null) return undefined;
+      return { ...target, skillHold: target.skill ?? undefined, tip: target.tip ?? undefined };
     },
+    range: (repoDir) => note({ ...s.range }, "reviewedRange", repoDir),
     logRepo: (path) => note(s.repo ?? undefined, "logRepo", path),
     checkoutRepo: (path) => note(s.checkout_repo ?? undefined, "checkoutRepo", path),
     defaultLedger: (path) => path + ".jsonl",
@@ -372,7 +386,8 @@ export function policy(ns: unknown, state: unknown): unknown {
   const s = state as State;
   const ports = roundPorts(ns as Row, s, "", [], calls);
   const assets = { map: new Map(), text: "" };
-  return [roundPolicy(ns as Row, s.target ?? undefined, "/root", "o-r", assets, ports), calls];
+  const target = s.target === null ? undefined : { ...s.target, tip: s.target.tip ?? undefined };
+  return [roundPolicy(ns as Row, target, "/root", "o-r", assets, ports), calls];
 }
 
 export const report = (name: string): string[] => ["--from-report", join(temp, name)];
