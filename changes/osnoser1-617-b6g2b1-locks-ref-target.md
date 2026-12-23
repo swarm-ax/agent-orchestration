@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Continue the TypeScript port of `land-check` under `engine/src/commands/landing/` (not yet wired into `cli.ts`; the Python command stays authoritative). It adds the production landing locks (`nodeLocks`): Python's `.lock.sqlite` landing locks taken through the engine's lock database, after the same `_open_lock_db` checks (a private regular file you own, with private journal, WAL and SHM files), so an unusable lock gives Python's `LandingLockUnusable` text and a TypeScript holder blocks a Python waiter. A lock that is not a `.lock.sqlite` file defers, since Python takes it with `flock`. It also adds `refNamesTarget`, Python's `_check_ref_against_target` without a ledger row: whether `--ref` names the canonical target as `PR-N`, the canonical item or its change request URL. A `--ref` with non-ASCII text defers. Process tests run the locks against Python's in both directions, and a differential compares 3,000 seeded target and `--ref` pairs with Python's function (part of `#617`).

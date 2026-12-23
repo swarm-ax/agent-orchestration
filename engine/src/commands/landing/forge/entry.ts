@@ -5,7 +5,8 @@
 // state read from them, the merge queue detection, the read, status and enqueue operations, the
 // executable adapter run with its secret redaction, the forge call with its range check, the
 // CI reports with their advisory cache, the merged-result check, and the checkout's forge remotes
-// with the advertised head land-check's fact reader reads, and the landing ref key.
+// with the advertised head land-check's fact reader reads, the landing ref key, and the landing
+// locks over the engine's lock database.
 // Every gh, adapter and git run goes through the `Exec` port, after the PATH probe `gh-node.ts` reads.
 export * from "./adapter-call.ts";
 export * from "./blobs.ts";
