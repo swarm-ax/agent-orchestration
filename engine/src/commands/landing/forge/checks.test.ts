@@ -263,3 +263,8 @@ void test("github_check_evidence names each failure without raising", () => {
     Defer,
   );
 });
+
+void test("github_check_evidence reads a rollup with ints past 2**53 (B6m)", () => {
+  const stdout = `{"headRefOid": "${HEAD}", "statusCheckRollup": [{"__typename": "CheckRun", "name": "CI", "conclusion": "SUCCESS", "databaseId": 12345678901234567890}]}`;
+  assert.deepEqual(evidence(answer(stdout)).result, [[{ name: "CI", status: "passed" }], null]);
+});

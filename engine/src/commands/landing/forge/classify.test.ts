@@ -213,3 +213,11 @@ void test("is_pending_checks_rejection: a definite 422 or GraphQL refusal for pe
     false,
   );
 });
+
+void test("GraphQL streams with ints past 2**53 parse as Python's do (B6m)", () => {
+  const clean = parseJsonNoPartial('{"data": null, "errors": [{"id": 12345678901234567890}]}');
+  assert.ok(isDict(clean) && get(clean, "errors") !== undefined);
+  assert.equal(parseJsonNoPartial('{"data": {"n": 12345678901234567890}}'), false);
+  assert.equal(hasPartialGraphqlData('{"data": {"n": 12345678901234567890}}'), true);
+  assert.equal(hasPartialGraphqlData('{"data": null, "n": 12345678901234567890}'), false);
+});

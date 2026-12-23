@@ -18,6 +18,7 @@ import {
   LandingRetry,
   PendingRequiredChecks,
   PyFloat,
+  PyInt,
   pyJsonLoads,
   PyKeyError,
   PyOSError,
@@ -234,6 +235,43 @@ void test("integers past 2**53 and nesting near Python's recursion limit defer",
   assert.ok(isList(pyJsonLoads(nested(200))));
   assert.throws(() => pyJsonLoads(nested(201)), Defer);
   assert.throws(() => pyJsonLoads('{"a":'.repeat(201) + "1" + "}".repeat(201)), Defer);
+});
+
+void test("an exact read keeps Python's int past 2**53, to 640 digits (B6m)", () => {
+  const exact = (text: string) => pyJsonLoads(text, false, true);
+  assert.equal(exact("9007199254740991"), 9007199254740991);
+  assert.equal(exact("-0"), 0);
+  for (const text of ["9007199254740992", "-9007199254740993", "123456789012345678901234567890"]) {
+    const value = exact(text);
+    assert.ok(value instanceof PyInt, text);
+    assert.equal(value.value, BigInt(text));
+    assert.equal(String(value), text);
+  }
+  const nested = exact('{"n": [12345678901234567890, 1.5, 7], "m": -98765432109876543210}');
+  assert.ok(isDict(nested));
+  const list = get(nested, "n");
+  assert.ok(isList(list) && list[0] instanceof PyInt && list[1] instanceof PyFloat);
+  assert.equal(list[2], 7);
+  const m = get(nested, "m");
+  assert.ok(m instanceof PyInt && m.value === -98765432109876543210n);
+  // A fraction or an exponent makes a float, as in Python.
+  for (const text of ["9007199254740993.0", "9007199254740993e0", "1e400"])
+    assert.ok(exact(text) instanceof PyFloat, text);
+  // Python from 3.10.7 refuses int text past PYTHONINTMAXSTRDIGITS digits (never set below 640),
+  // and earlier releases take any length, so a longer int defers.
+  assert.ok(exact("9".repeat(640)) instanceof PyInt);
+  assert.ok(exact("-" + "9".repeat(640)) instanceof PyInt);
+  assert.throws(() => exact("9".repeat(641)), Defer);
+  assert.throws(() => exact("-" + "1".repeat(641)), Defer);
+  // The default read still defers.
+  assert.throws(() => pyJsonLoads("9007199254740993"), Defer);
+  assert.throws(() => pyJsonLoads("[9007199254740993]", true), Defer);
+  // A big int prints its digits, and never becomes a JS number or JSON text unnoticed.
+  const big = exact("9007199254740993");
+  assert.ok(big instanceof PyInt);
+  assert.equal(String(big), "9007199254740993");
+  assert.throws(() => Number(big), Defer);
+  assert.throws(() => JSON.stringify([big]), Defer);
 });
 
 void test("a surrogate pair split between a literal and an escape defers", () => {

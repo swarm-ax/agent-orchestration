@@ -6,9 +6,11 @@ import { test } from "node:test";
 import type { Exec, ExecOutcome } from "../../../core/git-exec.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
+  isDict,
   LandingRetry,
   PendingRequiredChecks,
   PyFloat,
+  PyInt,
   PyTypeError,
   PyValueError,
   pyDumps,
@@ -246,4 +248,13 @@ void test("secret values in adapter errors are redacted", () => {
     ["https://a:b:c@h/x", "https://a:<redacted>@h/x"],
   ];
   for (const [given, redacted] of rows) assert.equal(redactSecretValues(given), redacted);
+});
+
+void test("an adapter's read or status keeps ints past 2**53 (B6m)", () => {
+  for (const operation of ["read", "status"]) {
+    const { result } = adapt([ok('{"status": "pending", "n": 12345678901234567890}')], operation);
+    assert.ok(!(result instanceof Error) && isDict(result), operation);
+    const n = result.get("n");
+    assert.ok(n instanceof PyInt && n.value === 12345678901234567890n);
+  }
 });

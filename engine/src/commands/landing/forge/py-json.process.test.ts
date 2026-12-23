@@ -25,6 +25,7 @@ import {
   LandingRetry,
   PendingRequiredChecks,
   PyFloat,
+  PyInt,
   pyJsonLoads,
   PyKeyError,
   PyOSError,
@@ -88,7 +89,11 @@ def run(op):
 print(json.dumps([run(op) for op in json.load(sys.stdin)]))
 `;
 
-type Op = readonly ["loads", string, boolean] | readonly ["repr", string] | readonly ["classes"];
+/** A `loads` op's last field asks the port for an exact read; Python's ints are always exact. */
+type Op =
+  | readonly ["loads", string, boolean, boolean?]
+  | readonly ["repr", string]
+  | readonly ["classes"];
 
 type ErrorClass = abstract new (...args: never[]) => Error;
 /** The port's classes, named like the oracle's CLASSES table; `Error` stands for `Exception`. */
@@ -149,6 +154,7 @@ function encode(value: PyJson): unknown {
   if (typeof value === "number") return ["i", String(value)];
   if (typeof value === "string") return ["s", value, points(value)];
   if (value instanceof PyFloat) return ["f", String(value)];
+  if (value instanceof PyInt) return ["i", String(value)];
   if (Array.isArray(value)) return ["l", value.map(encode)];
   if (!isDict(value)) return ["?", typeof value];
   return ["d", [...value.entries()].map(([key, item]) => [key, points(key), encode(item)])];
@@ -158,7 +164,7 @@ function local(op: Op): unknown {
   try {
     if (op[0] === "classes") return ["ok", subclassPairs()];
     if (op[0] === "repr") return ["ok", floatRepr(Number(op[1]))];
-    return ["ok", encode(pyJsonLoads(op[1], op[2]))];
+    return ["ok", encode(pyJsonLoads(op[1], op[2], op[3] === true))];
   } catch (error) {
     if (error instanceof Defer) return ["defer", error.message];
     if (error instanceof DupKeyError) return ["raise", "_DupKeyError"];
@@ -248,8 +254,15 @@ const NUMBERS = [
   "-1e-400",
   "9007199254740991",
 ];
-// Integers past 2**53 defer; keep them rare so the deferral share stays low.
-const BIG = ["9007199254740993", "123456789012345678901234567890"];
+// Integers past 2**53: a plain read defers on them, an exact read up to 640 digits.
+const BIG = [
+  "9007199254740993",
+  "123456789012345678901234567890",
+  "-9007199254740993",
+  "9007199254740992",
+  "9".repeat(640),
+  "-" + "1".repeat(641),
+];
 const WORDS = ["true", "false", "null", "NaN", "Infinity", "-Infinity"];
 const KEYS = [
   "a",
@@ -320,7 +333,7 @@ function valueText(gen: Gen, depth: number): string {
     return `{${pairs.join(",") || space()}}`;
   }
   if (roll < 0.62) return stringText(gen);
-  if (roll < 0.86) return gen.next() < 0.03 ? gen.pick(BIG) : gen.pick(NUMBERS);
+  if (roll < 0.86) return gen.next() < 0.04 ? gen.pick(BIG) : gen.pick(NUMBERS);
   return gen.pick(WORDS);
 }
 
@@ -343,7 +356,7 @@ function mutate(gen: Gen, text: string): string {
 function jsonOps(seed: number): Op {
   const gen = generator(seed);
   const text = gen.pick(SPACES) + valueText(gen, 0) + gen.pick(SPACES);
-  return ["loads", gen.next() < 0.3 ? mutate(gen, text) : text, gen.next() < 0.6];
+  return ["loads", gen.next() < 0.3 ? mutate(gen, text) : text, gen.next() < 0.6, gen.next() < 0.5];
 }
 
 // Literal and escaped surrogate halves, pairs and a plain char, so adjacent halves are common.
@@ -380,6 +393,9 @@ function nesting(text: string): number {
 }
 
 const BIG_INT = pythonRegex("[0-9]{16}");
+// Past PYTHONINTMAXSTRDIGITS's lowest setting, so even an exact read defers.
+const LONG_INT = pythonRegex("[0-9]{641}");
+const EXACT_BIG = pythonRegex(String.raw`\["i", ?"-?[0-9]{16,}"\]`);
 const SPLIT_REASON = "a surrogate pair split between a literal and an escape";
 const isHigh = (point: number) => point >= 0xd800 && point <= 0xdbff;
 const isLow = (point: number) => point >= 0xdc00 && point <= 0xdfff;
@@ -403,8 +419,9 @@ function splitPair(value: unknown): boolean {
 }
 
 /** A defer is allowed on a big int, deep nesting, or a split pair the oracle keeps apart. */
-function deferAllowed(text: string, reason: string, want: unknown): boolean {
-  if (reason !== SPLIT_REASON) return BIG_INT.test(text) || nesting(text) > 200;
+function deferAllowed(text: string, reason: string, want: unknown, exact: boolean): boolean {
+  if (reason !== SPLIT_REASON)
+    return (exact ? LONG_INT : BIG_INT).test(text) || nesting(text) > 200;
   const answer = want as [string, unknown];
   return lone(text) && (answer[0] !== "ok" || splitPair(answer[1]));
 }
@@ -457,12 +474,24 @@ void test("the JSON reader and float repr match the Python oracle", () => {
     const actual = JSON.stringify(result);
     if (isDefer(result)) {
       deferred++;
-      assert.ok(op[0] === "loads" && deferAllowed(op[1], result[1], want), JSON.stringify(op));
+      assert.ok(
+        op[0] === "loads" && deferAllowed(op[1], result[1], want, op[3] === true),
+        JSON.stringify(op),
+      );
       continue;
     }
     assert.equal(actual, JSON.stringify(want), JSON.stringify(op));
   }
   for (const op of [...keyed, ...recorded]) assert.ok(!isDefer(local(op)), JSON.stringify(op));
+  // Exact reads reach ints past 2**53 and match Python's.
+  const exactBig = ops.filter(
+    (op, index) =>
+      op[0] === "loads" &&
+      op[3] === true &&
+      !isDefer(local(op)) &&
+      EXACT_BIG.test(JSON.stringify(expected[index])),
+  );
+  assert.ok(exactBig.length > 30, `${exactBig.length} exact reads of an int past 2**53`);
   assert.ok(deferred < ops.length * 0.05, `${deferred} of ${ops.length} deferred`);
   const oracle = JSON.stringify(expected);
   for (const text of [
