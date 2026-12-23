@@ -91,10 +91,17 @@ function requireSingle(real: string): void {
     deferNow("split or ordered ledger");
 }
 
-/** `_ledger_archives` without a rollup: the numbered archives, oldest first; other names are not segments. */
+/**
+ * `_ledger_archives` without a rollup: the numbered archives, oldest first; other names are not
+ * segments. One listing decides the layout and the archives: retention may replace archives with a
+ * rollup between two.
+ */
 function archivesOf(real: string): string[] {
-  if (rolledUp(real)) deferNow("rotated ledger segments");
-  return suffixesOf(real)
+  const suffixes = suffixesOf(real);
+  if (suffixes.some((suffix) => suffix.startsWith(".rollup"))) deferNow("rotated ledger segments");
+  if (suffixes.includes(".order") || suffixes.includes(".usage.jsonl"))
+    deferNow("split or ordered ledger");
+  return suffixes
     .filter((suffix) => ARCHIVE.test(suffix))
     .sort()
     .map((suffix) => real + suffix);
@@ -165,11 +172,11 @@ function readSegment(fd: number, budget: number): { text: string; size: number }
 /**
  * `_ledger_snapshot` and `_ledger_lines`: the text of each archive, oldest first, then of the active
  * file. The active file is opened before the archives are listed and must still have its name after
- * that, so a rotation in between can neither hide a segment nor repeat one: it defers. Takes no lock
- * and writes nothing.
+ * that, so a rotation in between can neither hide a segment nor repeat one: it defers. The layout is
+ * checked again after the read, because a listing is not atomic and can miss both an archive and the
+ * rollup that replaced it. Takes no lock and writes nothing.
  */
 export function ledgerSegments(real: string): string[] {
-  requireSingle(real);
   const active = openSegment(real);
   try {
     const archives = archivesOf(real);
@@ -191,7 +198,9 @@ export function ledgerSegments(real: string): string[] {
         closeSync(fd);
       }
     });
-    return active === undefined ? texts : [...texts, take(active)];
+    if (active !== undefined) texts.push(take(active));
+    archivesOf(real);
+    return texts;
   } finally {
     if (active !== undefined) closeSync(active);
   }
