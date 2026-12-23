@@ -110,23 +110,26 @@ export const ledgerRow = JSON.stringify({
   repo: "r",
 });
 
+const FIXED_DATE = "2026-01-01T00:00:00+00:00";
+/** `git commit` would start a detached `git maintenance run --auto` that races the tree comparison. */
+export const GIT_ENV: Record<string, string | undefined> = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@example.com",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@example.com",
+  GIT_AUTHOR_DATE: FIXED_DATE,
+  GIT_COMMITTER_DATE: FIXED_DATE,
+};
 export function git(box: Box, ...params: string[]): void {
-  const fixed = "2026-01-01T00:00:00+00:00";
-  execFileSync("git", params, {
-    cwd: box.work,
-    stdio: "ignore",
-    env: {
-      PATH: process.env.PATH,
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_AUTHOR_NAME: "t",
-      GIT_AUTHOR_EMAIL: "t@example.com",
-      GIT_COMMITTER_NAME: "t",
-      GIT_COMMITTER_EMAIL: "t@example.com",
-      GIT_AUTHOR_DATE: fixed,
-      GIT_COMMITTER_DATE: fixed,
-    },
-  });
+  execFileSync("git", params, { cwd: box.work, stdio: "ignore", env: GIT_ENV });
 }
 export const checkout = (box: Box): void => {
   writeFileSync(join(box.work, "a.txt"), "a\n");
