@@ -1,11 +1,13 @@
 // The production landing locks (#617 B6g2b): the `.lock.sqlite` files Python's `_sqlite_lock` takes,
 // through the engine's lock database, with Python's creation checks and its unusable-lock text.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -34,7 +36,8 @@ const clock = (sleep: (seconds: number) => void = () => assert.fail("no wait exp
 });
 
 void test("tryLock runs the work once the lock is free and is undefined while another holds it", (t) => {
-  const path = join(scratch(t), "land.x.lock.sqlite");
+  const root = scratch(t);
+  const path = join(root, "land.x.lock.sqlite");
   const locks = nodeLocks(clock());
   assert.deepEqual(
     locks.tryLock(path, () => 7),
@@ -67,6 +70,12 @@ void test("tryLock runs the work once the lock is free and is undefined while an
     locks.tryLock(path, () => 1),
     { value: 1 },
   );
+  // Creating a lock file leaves no descriptor open.
+  const open = () => readdirSync("/dev/fd").length;
+  const before = open();
+  for (const name of ["a", "b", "c"])
+    locks.tryLock(join(root, `${name}.lock.sqlite`), () => undefined);
+  assert.equal(open(), before);
 });
 
 void test("lock polls every 50 ms without limit until the holder lets go", (t) => {
@@ -82,11 +91,15 @@ void test("lock polls every 50 ms without limit until the holder lets go", (t) =
       }
     }),
   );
+  let runs = 0;
   assert.equal(
-    locks.lock(path, () => "ran"),
+    locks.lock(path, () => {
+      runs += 1;
+      return "ran";
+    }),
     "ran",
   );
-  assert.deepEqual(waits, [0.05, 0.05, 0.05]);
+  assert.deepEqual([waits, runs], [[0.05, 0.05, 0.05], 1]);
 });
 
 void test("an unusable lock file is LandingLockUnusable with Python's reason", (t) => {
@@ -136,9 +149,20 @@ void test("the checks are Python's: a 0700 file passes, the SHM file counts, and
   const shm = join(root, "shm.lock.sqlite");
   locks.tryLock(shm, () => undefined);
   mkdirSync(shm + "-shm");
+  // A 0600 FIFO of ours is still not a regular file (`stat.S_ISREG`).
+  const fifo = join(root, "fifo.lock.sqlite");
+  locks.tryLock(fifo, () => undefined);
+  execFileSync("mkfifo", ["-m", "600", fifo + "-shm"]);
+  // SQLite cannot open a regular 0600 file that is not a database.
+  const junk = join(root, "junk.lock.sqlite");
+  writeFileSync(junk, "not a database, but long enough to have a header".repeat(4), {
+    mode: 0o600,
+  });
   writeFileSync(join(root, "file"), "");
   const rows: [string, string][] = [
     [shm, "unsafe lock database"],
+    [fifo, "unsafe lock database"],
+    [junk, "lock database is unusable or busy"],
     [join(root, "file", "x.lock.sqlite"), "Not a directory"],
   ];
   if (process.getuid?.() !== 0) {
@@ -165,8 +189,11 @@ void test("a lock file another user owns is unsafe", (t) => {
 });
 
 void test("a lock that is not a lock database defers: Python takes it with flock", (t) => {
-  const path = join(scratch(t), "land.x.lock");
+  const root = scratch(t);
   const locks = nodeLocks(clock());
-  assert.throws(() => locks.tryLock(path, () => 1), Defer);
-  assert.throws(() => locks.lock(path, () => 1), Defer);
+  for (const name of ["land.x.lock", "land.x.sqlite"]) {
+    const path = join(root, name);
+    assert.throws(() => locks.tryLock(path, () => 1), Defer, name);
+    assert.throws(() => locks.lock(path, () => 1), Defer, name);
+  }
 });
