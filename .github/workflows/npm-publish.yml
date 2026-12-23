@@ -56,7 +56,8 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           assets="$GITHUB_WORKSPACE/engine/npm/assets"
-          python3 -m tools.npm_engine_assets --repo "$GH_REPO" --release-tag "$RELEASE_TAG" --out "$assets" --wait-seconds 1800
+          engine_tag=$(python3 -m tools.npm_engine_assets --repo "$GH_REPO" --release-tag "$RELEASE_TAG" --out "$assets" --wait-seconds 1800)
+          echo "NPM_ENGINE_TAG=$engine_tag" >> "$GITHUB_ENV"
           payload="$RUNNER_TEMP/npm-payload"
           python3 -m tools.npm_stage --assets "$assets" --out "$payload"
           cp engine/npm/packages.json "$payload/packages.json"
