@@ -286,6 +286,37 @@ void test("a turn the port does not record defers inside the lock and writes not
   }
 });
 
+void test("the store's writer runs `ready` under its writers' lock with the ledger open, after every check that defers, right before the row's bytes (b4i-r1 F2)", () => {
+  // A ledger not yet created: `ready` finds it open, and empty.
+  const path = join(dirname(ledger()), "fresh.jsonl");
+  const seen: string[] = [];
+  const admit = () => (seen.push("admit"), undefined);
+  const ready = () => void seen.push(`ready ${busy(path)} ${readFileSync(path).length}`);
+  assert.equal(writer(path)(self, admit, ready), undefined);
+  assert.deepEqual(seen, ["admit", "ready true 0"]);
+  assert.equal(readFileSync(path, "utf8").split("\n").length, 2);
+  // A host without an identity, a ledger due to rotate and a hold never get there.
+  const never = () => assert.fail("ready ran before the writer could still defer or hold");
+  const unknown = reviewWriter(ledger(), new Map(), { env: {}, skillVersion: "1.2.3" });
+  assert.throws(() => unknown(self, admit, never), Defer);
+  const full = ledger();
+  writeFileSync(full, Buffer.alloc(2 * 1024 * 1024, 0x0a)); // ROTATE_BYTES, where Python rotates
+  assert.throws(() => writer(full)(self, admit, never), Defer);
+  assert.equal(
+    writer(ledger())(self, () => "held", never),
+    "held",
+  );
+  // What `ready` raises is not a deferral: the lines it printed are out.
+  const failed = new Error("print failed");
+  const raising = () => {
+    throw failed;
+  };
+  assert.throws(
+    () => writer(ledger())(self, admit, raising),
+    (error) => error === failed,
+  );
+});
+
 void test("the store's writer defers on storage options, split or ordered ledgers", () => {
   const path = ledger();
   const assets: Parameters<typeof reviewWriter>[1] = new Map([

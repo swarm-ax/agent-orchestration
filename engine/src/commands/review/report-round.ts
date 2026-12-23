@@ -17,6 +17,8 @@ import type { CapBundle, CapSnapshot } from "./report-cap.ts";
 import { ACTION, capAction, followupDisposition, projectedTotals } from "./report-lines.ts";
 import type { Print } from "./report-lines.ts";
 import * as text from "./report-lines.ts";
+import { direct, held } from "./report-text.ts";
+import type { Out } from "./report-text.ts";
 import { need, pyEquals, PythonRaises } from "./values.ts";
 
 const COUNTEREXAMPLE =
@@ -28,6 +30,8 @@ const UNAVAILABLE = "advisory: decision projection unavailable; retry on the nex
 
 export interface RoundPort {
   readonly print: Print;
+  /** Runs a gate call once the lines before it reach the writer: the round's held output, else at once. */
+  readonly write?: Out["write"];
   /** `gate.inputs = inputs`, then `gate.hold(reason)`, which records it; the report prints the action. */
   readonly hold: (reason: string, inputs: Row) => void;
   /** `gate.inputs = inputs`, then `gate.passed(manual=manual)`. */
@@ -183,8 +187,26 @@ export interface Finish extends Omit<RoundReport, "counterexample"> {
   readonly bundle: () => CapBundle | undefined;
 }
 
-/** `_finish_recording(...)`: the cap report when the row records a cap decision, else the round's. */
+/**
+ * `_finish_recording(...)`: the cap report when the row records a cap decision, else the round's.
+ * Its lines and gate calls are held in order until it ends, so a report that defers printed and
+ * recorded nothing (see `held`).
+ */
 export function finishRecording(input: Finish, port: RoundPort): number {
+  const out =
+    port.write === undefined ? direct(port.print) : { ...direct(port.print), write: port.write };
+  return held(out, (report) =>
+    finished(input, {
+      ...port,
+      print: report.print,
+      hold: (reason, inputs) => report.write(() => port.hold(reason, inputs)),
+      passed: (inputs, manual) => report.write(() => port.passed(inputs, manual)),
+      observe: (allow) => report.write(() => port.observe(allow)),
+    }),
+  );
+}
+
+function finished(input: Finish, port: RoundPort): number {
   const { a, root, repo, ref, recorded, options, snapshot, bundle } = input;
   const advisory = preference(input.assets, "review.counterexample_advisory");
   const counterexample = input.fixRound && (advisory === undefined ? "warn" : advisory) === "warn";

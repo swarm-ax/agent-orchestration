@@ -37,6 +37,12 @@ export interface RecordInput {
   readonly adjudicate: boolean;
   /** `--base` and `--head`, which the command always sets. */
   readonly coordinates: Coordinates;
+  /** Runs on the row the turn would record, before anything is written: a caller that cannot finish
+   *  what follows the write defers here (b4i-r1 F1). */
+  readonly writing?: (row: Row) => void;
+  /** Runs inside the store's write after every check that defers, right before the first byte, so
+   *  the round's held lines reach the writer before the ledger changes and never before a deferral. */
+  readonly beforeWrite?: () => void;
 }
 
 /** `_record_review_ci`: the failed checks, the fix commands and the fields it sets (`red_ci`). */
@@ -79,8 +85,13 @@ export interface RecordPorts extends ViewPorts {
   /** `validate_effect`: why the identity admission holds the write, else undefined. */
   readonly admit: () => string | undefined;
   /** The store's append inside the reviews lock: it runs `admit` under the ledger's writers' lock, as
-   *  `commit` does, and returns its hold with nothing written. */
-  readonly write: (row: Row, admit: () => string | undefined) => string | undefined;
+   *  `commit` does, and returns its hold with nothing written; `ready` runs right before the first
+   *  byte, once nothing can defer. */
+  readonly write: (
+    row: Row,
+    admit: () => string | undefined,
+    ready?: () => void,
+  ) => string | undefined;
 }
 
 /** `(ci_lines, failed_checks, ci_fixes)`. */
@@ -124,9 +135,11 @@ const recorded = (n: number, row: Row, record: Row, written: boolean): RecordedT
 type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
 
 /** `_append_review` and `_append_ledger`: the returned row, or why the admission holds the write. */
-function append(now: string, ports: RecordPorts, turn: Appending): Row | string {
-  const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, now);
-  return ports.write(ports.decorate(row), ports.admit) ?? effective;
+function append(input: RecordInput, ports: RecordPorts, turn: Appending): Row | string {
+  const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, input.now);
+  input.writing?.(effective);
+  const decorated = ports.decorate(row);
+  return ports.write(decorated, ports.admit, input.beforeWrite) ?? effective;
 }
 
 /** A first self-review below the limit: the row as given with the checkout head. */
@@ -144,7 +157,7 @@ function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): R
   );
   const head = ports.turn.checkoutHead();
   if (truthy(head)) put(effective, "checkout_head", head);
-  const row = append(input.now, ports, { effective, previous: {}, added: [] });
+  const row = append(input, ports, { effective, previous: {}, added: [] });
   return typeof row === "string" ? invalid(row) : recorded(n, row, effective, true);
 }
 
@@ -189,7 +202,7 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
     { entries: view.report, shadowMatch: ports.shadowMatch, redesignRounds: ports.redesignRounds },
   );
   const written = !pyEquals(effective, previous);
-  const row = written ? append(input.now, ports, { ...turn, effective }) : effective;
+  const row = written ? append(input, ports, { ...turn, effective }) : effective;
   if (typeof row === "string") return invalid(row);
   const last = earlier.at(-1)?.result;
   const repeated = truthy(previous);

@@ -1,5 +1,6 @@
 // Python text rules that review reports depend on: text-mode line iteration, str.split() and int().
-// Values whose outcome would depend on the running Python's Unicode tables raise Defer instead.
+// Values whose outcome would depend on the running Python's Unicode tables raise Defer instead, and
+// `held` keeps a command that defers from printing or writing anything.
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 
@@ -14,6 +15,52 @@ const MAX_STR_DIGITS = 4300;
 
 /** The caller must let Python decide this input. */
 export class Defer extends Error {}
+
+/** Where a command's lines and writes go. */
+export interface Out {
+  readonly print: (line: string) => void;
+  /** Runs `change` once the lines before it reach the writer. */
+  readonly write: (change: () => void) => void;
+}
+
+/** Each line and write passed on at once. */
+export const direct = (print: (line: string) => void): Out => ({
+  print,
+  write: (change) => change(),
+});
+
+/** An `Out` that holds what it gets until `commit` passes it on. */
+export interface Held extends Out {
+  readonly commit: () => void;
+}
+
+/**
+ * Runs `work` with its lines and writes held in order. A defer drops them, so a deferred command
+ * printed and changed nothing and Python can run it whole. Any other end passes them on to `out` in
+ * order, as Python printed and made them before it returned or raised; a write that fails there
+ * raises in place of a later error, as Python's raised first. `commit` passes them on early, once
+ * nothing can defer, before a change that cannot wait.
+ */
+export function held<T>(out: Out, work: (held: Held) => T): T {
+  const queue: (string | (() => void))[] = [];
+  const commit = (): void => {
+    for (const next of queue.splice(0)) {
+      if (typeof next === "string") out.print(next);
+      else out.write(next);
+    }
+  };
+  const push = (next: string | (() => void)): void => void queue.push(next);
+  let result: T;
+  try {
+    result = work({ print: push, write: push, commit });
+  } catch (error) {
+    if (error instanceof Defer) queue.length = 0;
+    else commit();
+    throw error;
+  }
+  commit();
+  return result;
+}
 /** The bytes are not UTF-8 (a UnicodeDecodeError in Python). */
 export class Unreadable extends Error {}
 
