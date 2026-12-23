@@ -186,4 +186,26 @@ exit "${{FAIL:-0}}"
         launcher.write_text("source")
         report = Report()
         check_launcher(self.root, report)
-        self.assertIn("cp skills/agent-orchestration/scripts/orch bin/orch", report.errors[0])
+        self.assertIn(
+            "cp skills/agent-orchestration/scripts/orch bin/orch", report.errors[0]
+        )
+
+    def test_unpublished_host_keeps_python(self):
+        uname = self.bin / "uname"
+        for system, arch in (
+            ("Darwin", "x86_64"),
+            ("Linux", "riscv64"),
+            ("FreeBSD", "amd64"),
+        ):
+            uname.write_text(
+                f"#!/bin/sh\ncase $1 in -s) echo {system};; *) echo {arch};; esac\n"
+            )
+            uname.chmod(0o755)
+            for engine in ("", "ts"):
+                result = self.call("--help", AO_ENGINE=engine)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(b"usage:", result.stdout)
+                self.assertIn(b"no engine build", result.stderr)
+                self.assertEqual(len(result.stderr.splitlines()), 1)
+            self.assertEqual(self.call("install").returncode, 0)
+            self.assertFalse(self.cache.exists())
