@@ -199,7 +199,7 @@ const codexOdd: Scenario[] = [
 const codexDeferred = codexOdd.map((spec) => ({ ...spec, args: [...CODEX, ...(spec.args ?? [])] }));
 
 // One `--sessions` each: a repeated flag defers before the path is looked at.
-for (const [path, recorded] of [
+for (const [path, captures] of [
   ["~/x", true],
   ["in/", true],
   ["in/../in", true],
@@ -216,15 +216,17 @@ for (const [path, recorded] of [
       const args = ["--from", "codex", "--sessions", path, ...NOW];
       const before = snapshot(dir);
       const got = port(dir, spec, args);
-      assert.match(
-        got.status === "defer" ? got.reason : "",
-        /blank path|path form|sessions folder/,
+      const reason = got.status === "defer" ? got.reason : "";
+      const expectedReasons = ["blank path", "path form", "sessions folder"];
+      assert.ok(
+        expectedReasons.some((why) => reason.includes(why)),
+        reason,
       );
       assert.deepEqual(snapshot(dir), before);
       const expected = python(dir, spec, args);
       assert.ok(expected.status === "handled");
-      assert.equal(expected.stdout.includes("1 recorded"), recorded);
-      assert.equal(expected.exitCode, recorded ? 0 : 1);
+      assert.equal(expected.stdout.includes("1 recorded"), captures);
+      assert.equal(expected.exitCode, captures ? 0 : 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
