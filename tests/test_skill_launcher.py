@@ -108,19 +108,123 @@ exit "${{FAIL:-0}}"
         )
         self.assertTrue(lock.is_dir())
 
-    def test_parallel_and_pin(self):
-        # Hold the download until the other installer contends, then let the
-        # waiter retry only after publication, regardless of scheduler delays.
+    def install_waiter(self):
         wait = self.bin / "wait-for"
         wait.write_text(
-            "#!/bin/sh\ntries=0\n"
-            'until test -f "$1"; do\n'
-            "  tries=$((tries + 1))\n"
-            '  [ "$tries" -lt 1000 ] || exit 1\n'
+            '#!/bin/sh\nuntil test -f "$1"; do\n'
+            '  test -d "$HOME" || exit 1\n'
             "  /bin/sleep 0.01\n"
             "done\n"
         )
         wait.chmod(0o755)
+
+    def test_contended_publish_rechecks_the_last_marker(self):
+        self.install_waiter()
+        lock = self.final.parent / ".install"
+        for directory in (self.cache, self.final.parent.parent, self.final.parent, lock):
+            directory.mkdir(mode=0o700)
+        sleeper = self.bin / "sleep"
+        sleeper.write_text("#!/bin/sh\nexit 0\n")
+        sleeper.chmod(0o755)
+        # All installers decide to publish before any rename. Delay the first
+        # marker until its binary has been replaced by the other three.
+        move = self.bin / "mv"
+        move.write_text("""#!/bin/sh
+set -e
+case $3 in
+  */orch)
+    : > "$HOME/started-$WORKER"
+    if [ "$WORKER" = 0 ]; then
+      for n in 1 2 3; do wait-for "$HOME/started-$n"; done
+    else
+      wait-for "$HOME/first"
+    fi ;;
+  */orch.verified)
+    if [ "$WORKER" = 0 ]; then
+      : > "$HOME/first"
+      wait-for "$HOME/release"
+    fi ;;
+esac
+exec /bin/mv "$@"
+""")
+        move.chmod(0o755)
+        with ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(self.call, "install", WORKER=str(n)) for n in range(4)]
+            try:
+                for job in jobs[1:]:
+                    result = job.result()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            finally:
+                (self.root / "release").touch()
+            first = jobs[0].result()
+            self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(len(list(lock.parent.glob("skill.*"))), 4)
+        self.assertEqual(list(lock.parent.glob(".orch.*")), [])
+        self.assertEqual(list(lock.parent.glob(".verified.*")), [])
+        result = self.call("classify", AO_NATIVE="require")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"orch.py|classify", result.stdout)
+
+    def test_publish_without_links_and_reuse_matching_binary(self):
+        link = self.bin / "ln"
+        link.write_text('#!/bin/sh\n: > "$HOME/link-attempt"\nexit 1\n')
+        link.chmod(0o755)
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        installed = self.final.stat()
+        self.final.with_name("orch.verified").unlink()
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / "link-attempt").exists())
+        self.assertEqual(self.final.stat().st_ino, installed.st_ino)
+        self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
+
+    def test_repair_corrupt_regular_file_but_refuse_symlinks(self):
+        self.assertEqual(self.call("install").returncode, 0)
+        self.final.write_text("corrupt")
+        self.assertEqual(self.call("install").returncode, 0)
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+        self.final.unlink()
+        self.final.symlink_to(self.payload)
+        self.assertNotEqual(self.call("install").returncode, 0)
+        self.assertTrue(self.final.is_symlink())
+
+    def test_recovery_when_corrupt_binary_and_abandoned_lock_coexist(self):
+        self.assertEqual(self.call("install").returncode, 0)
+        self.final.write_text("corrupt")
+        lock = self.final.parent / ".install"
+        lock.mkdir()
+        sleeper = self.bin / "sleep"
+        sleeper.write_text("#!/bin/sh\nexit 0\n")
+        sleeper.chmod(0o755)
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(lock.is_dir())
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+        self.assertEqual(self.call("classify", AO_NATIVE="require").returncode, 0)
+
+    def test_download_timeouts(self):
+        for name in ("dirname", "uname", "stat", "id", "mkdir", "mktemp", "rm", "rmdir"):
+            (self.bin / name).symlink_to(shutil.which(name))
+        for name, expected in (("curl", "--connect-timeout 10"), ("wget", "-T 30 -t 1")):
+            with self.subTest(name=name):
+                tool = self.bin / name
+                tool.write_text('#!/bin/sh\necho "$*" >> "$HOME/args"\nexit 1\n')
+                tool.chmod(0o755)
+                self.refused(PATH=str(self.bin))
+                args = self.root / "args"
+                calls = args.read_text().splitlines()
+                self.assertEqual(len(calls), 1)
+                args.unlink()
+                tool.unlink()
+                self.assertIn(expected, calls[0])
+                self.assertNotIn("--max-time", calls[0])
+
+    def test_parallel_and_pin(self):
+        # Hold the download until the other installer contends, then let the
+        # waiter retry only after publication, regardless of scheduler delays.
+        self.install_waiter()
         self.env["MARKER"] = str(self.final.with_name("orch.verified"))
         sleeper = self.bin / "sleep"
         sleeper.write_text('#!/bin/sh\n: > "$HOME/waiting"\nwait-for "$MARKER"\n')
@@ -132,9 +236,22 @@ exit "${{FAIL:-0}}"
             )
         )
         with ThreadPoolExecutor(2) as pool:
-            for result in pool.map(self.call, ["install"] * 2):
-                self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes())
+            jobs = [pool.submit(self.call, "install") for _ in range(2)]
+        reports = []
+        failed = False
+        for index, job in enumerate(jobs, 1):
+            try:
+                result = job.result()
+                rc, stdout, stderr = result.returncode, result.stdout, result.stderr
+            except subprocess.TimeoutExpired as exc:
+                rc, stdout, stderr = "timeout", exc.stdout, exc.stderr
+            failed |= rc != 0
+            reports.append(f"installer {index}: rc={rc} stdout={stdout!r} stderr={stderr!r}")
+        entries = sorted(str(path.relative_to(self.cache)) for path in self.cache.rglob("*"))
+        details = "\n".join([*reports, f"cache {self.cache}: {entries}"])
+        self.assertFalse(failed, details)
+        self.assertTrue(self.final.is_file(), details)
+        self.assertEqual(self.final.read_bytes(), self.payload.read_bytes(), details)
         self.assertFalse((self.cache / "current").exists())
         self.assertEqual(
             self.call("a b").stdout.strip(), f"{self.scripts}/orch.py|a b".encode()
@@ -154,7 +271,7 @@ exit "${{FAIL:-0}}"
         self.final.write_text("#!/bin/sh\necho corrupt\n")
         self.final.chmod(0o755)
         self.assertIn(b"usage:", self.call("--help").stdout)
-        self.assertEqual((self.root / "log").read_text().count("fetch"), 1)
+        self.assertEqual((self.root / "log").read_text().count("fetch"), 1, details)
 
     def test_bad_download_and_retry(self):
         data = self.payload.read_bytes()

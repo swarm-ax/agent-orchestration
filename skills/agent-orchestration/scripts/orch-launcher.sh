@@ -107,24 +107,41 @@ digest_ok() {
   [ "${sum%% *}" = "$sha" ]
 }
 
+publish_pin() {
+  [ ! -h "$native" ] && [ ! -d "$native" ] || return 1
+  # A contender may have installed the pin while we downloaded it.
+  if usable "$native" && trusted "$native" private && digest_ok "$native"; then
+    rm -f "$tmp" || return 1
+  else
+    mv -f "$tmp" "$native" || return 1
+  fi
+
+  # Two installers can both decide to rename. If a late marker describes
+  # a displaced inode, refresh it from the installed file without downloading.
+  for publication in 1 2 3 4; do
+    usable "$native" && trusted "$native" private || return 1
+    identity=$(metadata "$native") && digest_ok "$native" || return 1
+    tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
+    printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
+      mv -f "$tmp" "$marker" || manual 'cannot publish marker'
+    verified && return 0
+  done
+  return 1
+}
+
 fetch_pin() {
   base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
   case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
   url=${base%/}/engine-v$version/agent-orchestration-$target
   tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR'
   if command -v curl >/dev/null; then
-    curl -q -fsSL "$url" >"$tmp" || manual 'download failed'
+    curl -q -fsSL --connect-timeout 10 "$url" >"$tmp" || manual 'download failed'
   else
-    wget -qO- "$url" >"$tmp" || manual 'download failed'
+    wget -T 30 -t 1 -qO- "$url" >"$tmp" || manual 'download failed'
   fi
   digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror'
   chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed'
-  digest_ok "$tmp" && [ ! -h "$native" ] && [ ! -d "$native" ] &&
-    mv -f "$tmp" "$native" || manual 'cannot publish the verified engine'
-  identity=$(metadata "$native") || manual 'cannot identify the installed engine'
-  tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
-  printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
-    mv -f "$tmp" "$marker" || manual 'cannot publish marker'
+  digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine'
 }
 
 install_pin() {
