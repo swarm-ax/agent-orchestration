@@ -89,11 +89,46 @@ exit "${{FAIL:-0}}"
         self.assertFalse(self.cache.exists())
         self.assertFalse((self.root / "log").exists())
 
+    def test_abandoned_lock_allows_independent_download(self):
+        lock = self.final.parent / ".install"
+        for directory in (
+            self.cache,
+            self.final.parent.parent,
+            self.final.parent,
+            lock,
+        ):
+            directory.mkdir(mode=0o700)
+        sleeper = self.bin / "sleep"
+        sleeper.write_text('#!/bin/sh\necho wait >> "$HOME/log"\n')
+        sleeper.chmod(0o755)
+        result = self.call("install")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            (self.root / "log").read_text().splitlines(), ["wait"] * 4 + ["fetch"]
+        )
+        self.assertTrue(lock.is_dir())
+
     def test_parallel_and_pin(self):
+        # Hold the download until the other installer contends, then let the
+        # waiter retry only after publication, regardless of scheduler delays.
+        wait = self.bin / "wait-for"
+        wait.write_text(
+            "#!/bin/sh\ntries=0\n"
+            'until test -f "$1"; do\n'
+            "  tries=$((tries + 1))\n"
+            '  [ "$tries" -lt 1000 ] || exit 1\n'
+            "  /bin/sleep 0.01\n"
+            "done\n"
+        )
+        wait.chmod(0o755)
+        self.env["MARKER"] = str(self.final.with_name("orch.verified"))
+        sleeper = self.bin / "sleep"
+        sleeper.write_text('#!/bin/sh\n: > "$HOME/waiting"\nwait-for "$MARKER"\n')
+        sleeper.chmod(0o755)
         self.curl.write_text(
             self.curl.read_text().replace(
                 'cat "$PAYLOAD"',
-                'if mkdir "$HOME/first" 2>/dev/null; then sleep 5; fi\ncat "$PAYLOAD"',
+                'wait-for "$HOME/waiting" || exit 1\ncat "$PAYLOAD"',
             )
         )
         with ThreadPoolExecutor(2) as pool:
