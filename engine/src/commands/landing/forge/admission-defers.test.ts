@@ -30,6 +30,7 @@ import {
   revalidateSettled,
 } from "./entry.ts";
 import type { PyJson } from "./entry.ts";
+import { PyOSError } from "./errors.ts";
 
 const GITHUB: LandArgs = { ...A, adapter: "github" };
 const EDITOR = '"${EDITOR:-vi}" /opt/adapter';
@@ -123,6 +124,14 @@ void test("F15-R2: a revalidation defers before it changes the namespace or read
   assert.equal((recovered.got as { status: number }).status, 3);
   assert.equal(recovered.a["_landing_recovery"], "edit the adapter");
   assert.equal(recovered.a["target"], REF);
+  // An error Python does not catch leaves its namespace changed too.
+  const failed = attempt((ports, a) => revalidateSettled(ports, a, "previous"), odd, {
+    forge: () => {
+      throw new PyOSError("the adapter did not start");
+    },
+  });
+  assert.ok(failed.got instanceof PyOSError, String(failed.got));
+  assert.equal(failed.a["target"], REF);
 });
 
 void test("F15-R3: what Python reads after the forge call defers before it", () => {

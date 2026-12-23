@@ -223,8 +223,10 @@ void test("F15.5: a removal without a stable id asks an executable adapter for o
   valueError(named.got, "removed from the merge queue: conflict");
   const retry = landCheckCommand(spaced, ["--retry-removed", "r-1"], ["head", "base"]);
   assert.equal(named.a["_landing_recovery"], retry);
-  const strange = attempt((_ports, a) => removedFromQueue(a, "conflict", "é"), spaced);
-  assert.ok(strange.got instanceof Defer);
+  // Python's isprintable decides a non-ASCII id (#1701 F15-R1).
+  const accented = attempt((_ports, a) => removedFromQueue(a, "conflict", "é"), spaced);
+  const again = landCheckCommand(spaced, ["--retry-removed", "é"], ["head", "base"]);
+  assert.equal(accented.a["_landing_recovery"], again);
 });
 
 void test("F15.7-F15.10: an executable adapter's status", () => {
