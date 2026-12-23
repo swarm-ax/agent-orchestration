@@ -1,3 +1,4 @@
+import type { StatePrefixes } from "../../plan-catalog/states.ts";
 import * as m from "./item-meta.ts";
 import { stateKind, OWNER, type Layout } from "./table.ts";
 
@@ -96,9 +97,9 @@ function dependencyBlockers(row: GraphRow, ids: Map<string, GraphRow[]>, finishe
 }
 
 /** `_project_items`: sets each row's `readiness`, `blockers` and owner question. */
-export function project(rows: GraphRow[]): void {
+export function project(rows: GraphRow[], folded?: StatePrefixes): void {
   const ids = index(rows);
-  const kinds = rows.map((row) => stateKind(row.state));
+  const kinds = rows.map((row) => stateKind(row.state, folded));
   rows.forEach((row, at) => {
     row.blockers = ownBlockers(row, kinds[at], rows, ids);
     row.readiness = readiness(kinds[at]);

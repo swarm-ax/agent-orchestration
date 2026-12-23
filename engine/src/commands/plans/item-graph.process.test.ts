@@ -20,6 +20,15 @@ const chain = plan([
   row("i", "Ninth", "weird"),
 ]);
 
+const SPANISH = [
+  "preferences:",
+  "  board:",
+  "    state_prefixes:",
+  "      pending: [Pendiente, pending]",
+  "      done: [hecho, done]",
+  "      in-progress: [en curso, in progress]",
+  "",
+].join("\n");
 const ready = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   name: `ready ${name}`,
   args: ["ready", "p.md", ...args],
@@ -155,7 +164,20 @@ const cases: Case[] = [
     },
     defers: true,
   }),
-  ready("assets present defers", [], { home: { "assets.yaml": "providers: {}\n" }, defers: true }),
+  ready("harness overlays defer", [], {
+    home: { "assets.yaml": "harnesses:\n  h: {}\n" },
+    defers: true,
+  }),
+  ready("host: assets without prefixes", [], { home: { "assets.yaml": "providers: []\n" } }),
+  ready("host: custom prefixes in text", [], { home: { "assets.yaml": SPANISH } }),
+  ready("host: custom prefixes in json", ["--json"], { home: { "assets.yaml": SPANISH } }),
+  ready("host: invalid prefixes fall back to the defaults in json", ["--json"], {
+    home: { "assets.yaml": "preferences:\n  board:\n    state_prefixes:\n      nope: [x]\n" },
+  }),
+  ready("host: custom words rank rows the defaults would not", ["--json"], {
+    home: { "assets.yaml": SPANISH },
+    files: { "p.md": plan([row("a", "A", "hecho"), row("b", "B", "pendiente", "no", "a")]) },
+  }),
   ready("no ID column defers", [], {
     files: {
       "p.md": plan(

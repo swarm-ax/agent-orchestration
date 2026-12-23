@@ -1,5 +1,11 @@
 import { pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  defaultStatePrefixes,
+  fold,
+  stateKind as kindOf,
+  type StatePrefixes,
+} from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 
@@ -23,48 +29,12 @@ const COLUMNS = SOURCES.map(
   ([key, pattern]) => [key, pythonRegex(String.raw`\b(?:${pattern})\b`)] as const,
 );
 const REQUIRED = ["owner", "id", "item", "state", "ref", "note", "after", "updated"];
-/** The default `board.state_prefixes`, in the oracle's order. */
-export const STATES: ReadonlyArray<readonly [string, readonly string[]]> = [
-  ["needs-owner", ["needs owner", "needs-owner", "owner decision"]],
-  ["in-progress", ["in progress", "in-progress", "running", "review", "implementing", "queued"]],
-  [
-    "pending",
-    [
-      "pending",
-      "open",
-      "opened",
-      "backlog",
-      "not started",
-      "scheduled",
-      "observing",
-      "waiting",
-      "ready",
-    ],
-  ],
-  [
-    "done",
-    [
-      "done",
-      "closed",
-      "complete",
-      "completed",
-      "landed",
-      "merged",
-      "cancelled",
-      "canceled",
-      "aborted",
-    ],
-  ],
-  ["blocked", ["blocked", "failed", "held", "quota"]],
-];
 const PIPE = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
 const SEPARATOR = pythonRegex(String.raw`^:?-+:?\Z`);
 const EXTRA_HEADERS = new Map([["decisions", "Decisions"]]);
 export const OWNER = pythonRegex(String.raw`^(?:(no)|yes\s*:\s*(\S.*))\Z`, "i");
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
 const UNBLOCKED = pythonRegex(String.raw`^<!-- orch:unblocked (.+) -->\Z`);
-const WORDS = pythonRegex(String.raw`[\t-\r\x1c-\x20]+`);
-const WORD = pythonRegex(String.raw`^[A-Za-z0-9]`);
 const PLAIN_ID = pythonRegex(String.raw`^[A-Za-z0-9._-]+\Z`);
 const TERMINATOR = pythonRegex(String.raw`[\r\n]+\Z`);
 const ENDS = pythonRegex(String.raw`[\r\n]\Z`);
@@ -96,9 +66,10 @@ export type RenderOpts = {
   addColumns?: readonly string[];
   /** A row `item --new` appends: its cells start empty and take the title, ID, state and owner "no". */
   created?: { row: Row; title: string } | undefined;
+  /** The casefolded `board.state_prefixes` (the defaults when absent). */
+  folded?: StatePrefixes;
 };
 
-const squash = (text: string): string => text.split(WORDS).filter(Boolean).join(" ");
 const starts = (line: string | undefined): boolean => pyStrip(line ?? "", false).startsWith("|");
 
 /** `_cells`: a pipe is a delimiter after an even number of backslashes. */
@@ -125,23 +96,13 @@ export function unescape(cell: string): string {
 }
 const escape = (value: string): string => value.replaceAll("\\", "\\\\").replaceAll("|", "\\|");
 
-/** `_state_kind` with the default `state_prefixes`; `undefined` is a state no group names. */
-export function stateKind(state: string): string | undefined {
-  const text = squash(state.toLowerCase());
-  if (text === "dropped") return "done";
-  let found: readonly [number, string] | undefined;
-  for (const [kind, words] of STATES)
-    for (const word of words) {
-      const prefix = squash(word);
-      const edge = text[prefix.length] ?? "";
-      const fits = text.startsWith(prefix) && !WORD.test(edge);
-      if (fits && (found === undefined || prefix.length > found[0])) found = [prefix.length, kind];
-    }
-  return found?.[1];
-}
+const DEFAULT = fold(defaultStatePrefixes);
+/** `_state_kind`; `undefined` is a state no group names (`folded`: the casefolded `board.state_prefixes`). */
+export const stateKind = (state: string, folded: StatePrefixes = DEFAULT): string | undefined =>
+  kindOf(state, folded);
 
-const blocked = (state: string, owner: string): boolean =>
-  ["blocked", "needs-owner"].includes(stateKind(state) ?? "") ||
+const blocked = (state: string, owner: string, folded: StatePrefixes): boolean =>
+  ["blocked", "needs-owner"].includes(stateKind(state, folded) ?? "") ||
   OWNER.exec(owner)?.[2] !== undefined;
 
 /** Whether Current state carries an `orch:closed` marker. */
@@ -214,6 +175,7 @@ export function render(
   opts?: RenderOpts,
 ): string[] {
   const { start, end, rows } = layout;
+  const folded = opts?.folded ?? DEFAULT;
   const [open] = plan.span ?? deferNow("no Current state");
   if (!REQUIRED.every((key) => layout.columns.has(key)))
     throw new Unsupported("the Items table needs more columns");
@@ -252,8 +214,8 @@ export function render(
   const moved = rows.filter((row) => {
     const now = changed.get(row);
     return (
-      blocked(row.state, row.owner) &&
-      !blocked(now?.get("state") ?? row.state, now?.get("owner") ?? row.owner)
+      blocked(row.state, row.owner, folded) &&
+      !blocked(now?.get("state") ?? row.state, now?.get("owner") ?? row.owner, folded)
     );
   });
   if (moved.length > 0) {

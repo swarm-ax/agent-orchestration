@@ -3,7 +3,7 @@ import { pythonRegex } from "../parity/regex.ts";
 export type StatePrefixes = Readonly<Record<string, readonly string[]>>;
 
 /** Python's `_BOARD_PREFIXES`; a configured group replaces its default list. */
-const defaultStatePrefixes: StatePrefixes = {
+export const defaultStatePrefixes: StatePrefixes = {
   "needs-owner": ["needs owner", "needs-owner", "owner decision"],
   "in-progress": ["in progress", "in-progress", "running", "review", "implementing", "queued"],
   pending: [
@@ -78,7 +78,7 @@ export function parseStatePrefixes(json: string | undefined): StatePrefixes {
   return fold({ ...defaultStatePrefixes, ...(groups as Record<string, string[]>) });
 }
 
-function fold(prefixes: StatePrefixes): StatePrefixes {
+export function fold(prefixes: StatePrefixes): StatePrefixes {
   return Object.fromEntries(
     Object.entries(prefixes).map(([kind, list]) => [kind, list.map(foldState)]),
   );
