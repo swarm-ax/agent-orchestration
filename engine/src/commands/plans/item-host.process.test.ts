@@ -23,6 +23,10 @@ const item = (name: string, args: string[], extra: Partial<Case> = {}): Case => 
   ...extra,
 });
 const assets = (body: string): Partial<Case> => ({ home: { "assets.yaml": body } });
+const nonAscii = (body: string): Partial<Case> => ({
+  ...assets(body),
+  reason: "beyond plain ASCII",
+});
 const defers = (name: string, args: string[], extra: Partial<Case>): Case =>
   item(name, args, { defers: true, ...extra });
 
@@ -111,25 +115,24 @@ const cases: Case[] = [
   defers("completing an item reads a rotated ledger archive", ["--state", "hecho"], {
     home: { "assets.yaml": HOST, "ledger.jsonl.archive-0000000000000001": "" },
   }),
-  defers("a non-ASCII comment in the assets", ["--note", "x"], assets(`# caf\u00e9\n${HOST}`)),
+  defers("a non-ASCII comment in the assets", ["--note", "x"], nonAscii(`# caf\u00e9\n${HOST}`)),
   defers(
     "a thread ID cap in Arabic digits",
     ["--note", "x"],
-    assets("preferences:\n  board:\n    thread_id_max_chars: \u0665\u0660\n"),
+    nonAscii("preferences:\n  board:\n    thread_id_max_chars: \u0665\u0660\n"),
   ),
-  defers(
-    "a thread ID cap given as text",
-    ["--note", "x"],
-    assets('preferences:\n  board:\n    thread_id_max_chars: "50"\n'),
-  ),
-  defers("a word beyond Latin letters", ["--note", "x"], assets(prefixes("pending: [прием]"))),
+  defers("a thread ID cap given as text", ["--note", "x"], {
+    ...assets('preferences:\n  board:\n    thread_id_max_chars: "50"\n'),
+    reason: "thread_id_max_chars",
+  }),
+  defers("a word beyond Latin letters", ["--note", "x"], nonAscii(prefixes("pending: [прием]"))),
   defers(
     "digits beyond ASCII parse as numbers in Python",
     ["--note", "x"],
-    assets(prefixes("pending: [١٢٣]")),
+    nonAscii(prefixes("pending: [١٢٣]")),
   ),
   defers("a new row in a word beyond ASCII", ["--new"], {
-    ...assets(prefixes("pending: [prêt, pending]")),
+    ...nonAscii(prefixes("pending: [prêt, pending]")),
     args: ["p.md", "Brand new", "--new", ...NOW],
   }),
 ];

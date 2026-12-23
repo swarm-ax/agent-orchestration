@@ -69,6 +69,8 @@ export type Case = {
   files?: Record<string, string>;
   home?: Record<string, string>;
   defers?: boolean;
+  /** With `defers`: text the deferral reason must contain. */
+  reason?: string;
   /** `[name, target]`: a symbolic link made beside the plan. */
   link?: [string, string];
   /** Runs from the home folder, where the plan is kept, instead of the work folder. */
@@ -124,6 +126,8 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
           const before = [tree(box.home), tree(box.work)];
           const res = runPlansItem(c.args, envOf(box, c.cwd, c.noHome, c.env));
           assert.equal(res.status, "defer", JSON.stringify(res));
+          if (c.reason !== undefined)
+            assert.ok(JSON.stringify(res).includes(c.reason), JSON.stringify(res));
           assert.deepEqual([tree(box.home), tree(box.work)], before);
           return;
         }

@@ -175,7 +175,10 @@ const cases: Case[] = [
   }),
   ready("host: custom prefixes in json", ["--json"], { home: { "assets.yaml": SPANISH } }),
   ready("host: invalid prefixes fall back to the defaults in json", ["--json"], {
-    home: { "assets.yaml": "preferences:\n  board:\n    state_prefixes:\n      nope: [x]\n" },
+    home: {
+      "assets.yaml":
+        "preferences:\n  board:\n    state_prefixes:\n      pending: [mine]\n      nope: [x]\n",
+    },
   }),
   ready("host: custom words rank rows the defaults would not", ["--json"], {
     home: { "assets.yaml": SPANISH },
