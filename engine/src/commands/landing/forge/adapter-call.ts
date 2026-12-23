@@ -37,7 +37,7 @@ export interface ForgeCallOptions extends AdapterOptions, LandingOptions {
 }
 
 /** `canonical_linked_issues`: the nonempty str refs, deduplicated and sorted. */
-function canonicalLinkedIssues(raw: PyJson | undefined): string[] {
+export function canonicalLinkedIssues(raw: PyJson | undefined): string[] {
   if (!pyTruthy(raw)) return [];
   const refs = iterate(raw).filter((ref): ref is string => typeof ref === "string" && ref !== "");
   return sortedText(new Set(refs));
