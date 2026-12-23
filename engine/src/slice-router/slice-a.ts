@@ -132,6 +132,7 @@ export function dispatchSliceA(
     const env = resolveEnv(ctx, command === "dispatch-check" || command === "launch");
     if (typeof env === "string") return defer(env);
     if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
+    if (command === "dispatch-check") return normalize(runDispatchCheck(argv, env, ctx.route.env));
     return normalize(HANDLERS[command as SliceACommand](argv, env));
   } catch (error) {
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);

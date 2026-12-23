@@ -187,7 +187,20 @@ function ledgerEntries(ledger: string): Entry[] {
     .flatMap((line) => parseRows(line).map((row) => ({ row, line })));
 }
 
-function lookup(ledger: Entry[], selection: string, ttl: () => number, now: number): string {
+/** What the caller decides about an accepted receipt (and the ledger's events) before Python records it. */
+export type Scope = (
+  receipt: Fields,
+  events: readonly unknown[],
+  assets: YamlMap,
+) => string | undefined;
+
+function lookup(
+  ledger: Entry[],
+  selection: string,
+  ttl: () => number,
+  now: number,
+  scope: (receipt: Fields) => string | undefined,
+): string {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
@@ -204,7 +217,7 @@ function lookup(ledger: Entry[], selection: string, ttl: () => number, now: numb
     const hours = ttl();
     if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
   }
-  return deferNow("an accepted receipt records state");
+  return scope(receipt) ?? deferNow("an accepted receipt records state");
 }
 
 export type Selection = {
@@ -214,7 +227,7 @@ export type Selection = {
   now: string | undefined;
 };
 
-export function receiptRefusal(input: Selection, env: DispatchEnv): string {
+export function receiptRefusal(input: Selection, env: DispatchEnv, scope: Scope): string {
   const assetsPath = literal(env.cwd, env.assetsPath);
   const home = dirname(assetsPath);
   requireQuietPolicy(env.repoRoot);
@@ -225,5 +238,7 @@ export function receiptRefusal(input: Selection, env: DispatchEnv): string {
   const entries = ledgerEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  return lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
+  const events = entries.map((entry) => get(entry.row, "event"));
+  const admit = (receipt: Fields): string | undefined => scope(receipt, events, assets);
+  return lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now, admit);
 }

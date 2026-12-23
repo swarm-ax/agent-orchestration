@@ -13,6 +13,7 @@ import {
   handled,
   readArgs,
 } from "./result.ts";
+import { shorthandScope, type Vars } from "./shorthand-scope.ts";
 
 const missing = (path: string): boolean => {
   try {
@@ -63,7 +64,11 @@ const observation = [
 ];
 const roles = ["implementer", "reviewer", "orchestrator"];
 
-function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): DispatchResult {
+function selectionRefusal(
+  args: ReturnType<typeof readArgs>,
+  env: DispatchEnv,
+  vars: Vars | undefined,
+): DispatchResult {
   const ref = flagValue(args, "--ref");
   const selection = flagValue(args, "--selection");
   if (args.positionals.length > 0 || ref === undefined || selection === undefined)
@@ -80,18 +85,25 @@ function selectionRefusal(args: ReturnType<typeof readArgs>, env: DispatchEnv): 
   };
   let message: string;
   try {
-    message = receiptRefusal(input, env);
+    message = receiptRefusal(input, env, (receipt, events, assets) =>
+      shorthandScope(receipt, ref, events, assets, env, vars),
+    );
   } catch {
     return deferNow("receipt state needs Python");
   }
   return handled(1, [action(message)]);
 }
 
-export function runDispatchCheck(argv: readonly string[], env: DispatchEnv): DispatchResult {
+/** `vars` is the caller's environment, which git needs; without it a check that runs git defers. */
+export function runDispatchCheck(
+  argv: readonly string[],
+  env: DispatchEnv,
+  vars?: Vars,
+): DispatchResult {
   return guarded(() => {
     const valued = ["--ref", "--expected", "--selection", "--ledger", "--now", ...observation];
     const args = readArgs(argv, valued, ["--resumed"]);
-    if (args.flags.has("--selection")) return selectionRefusal(args, env);
+    if (args.flags.has("--selection")) return selectionRefusal(args, env, vars);
     if ([...args.flags.keys()].some((name) => name !== "--ref" && name !== "--expected"))
       deferNow("an observation records a gate");
     const ref = flagValue(args, "--ref");
