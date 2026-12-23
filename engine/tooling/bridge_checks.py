@@ -91,12 +91,14 @@ class BridgeChecks(unittest.TestCase):
                            "--available", "codex:gpt-6.2-sol"]
                 ladder = [*ranking, "--role", "orchestrator", "--coordination", "1"]
                 deferred = [*ranking, "--coordination", "1"]
-                for args in (["severity"], ["check"], ["history"], ranking, ladder, deferred):
+                views = (["history"], ["history", "--usage"])
+                for args in (["severity"], ["check"], *views, ranking, ladder, deferred):
                     with self.subTest(args=args, pin=pin, engine=engine):
                         entry = [sys.executable, "-I", "-c", AUDITED_ENTRY, SCRIPT]
                         status, _, errors = self.invoke(entry, args, 0)
                         self.assertEqual(status, 0, errors)
-                        children = 0 if args in (ranking, ladder) and engine != "python" and not pin else 1
+                        ported = args == ["history"] or (args in (ranking, ladder) and not pin)
+                        children = 0 if ported and engine != "python" else 1
                         self.assertEqual(self.invoke(ENTRY, args, children)[0], status)
 
     def test_hot_path_file_access(self):

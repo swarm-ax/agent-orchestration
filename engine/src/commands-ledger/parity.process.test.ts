@@ -62,7 +62,7 @@ const cases: Case[] = [
   c("hide amounts", ["history", "--hide-amounts"]),
   c("inside a checkout", ["history", "--ref", "X"], { inRepo: true }),
   c("view needs data", ["history", "--usage"], later),
-  c("models", ["history", "--models"], later),
+  c("models without evidence", ["history", "--models"]),
   c("by", ["history", "--by", "model"], later),
   c("ledger flag", ["history", "--ledger", "x.jsonl"], later),
   c("path-like ref is cleaned", ["history", "--ref", "../x"], later),

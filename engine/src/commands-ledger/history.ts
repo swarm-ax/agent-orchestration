@@ -1,6 +1,12 @@
+import { dirname, join, resolve } from "node:path";
+
+import { flagStamp } from "../commands/ledger/clock.ts";
+import { historyAssets, type HistoryAssets } from "../commands/ledger/history-assets.ts";
+import { listHistory } from "../commands/ledger/history-views.ts";
+import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
-import { requireEmptySandbox } from "./sandbox.ts";
+import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { climbs, requireEmptySandbox } from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -20,8 +26,11 @@ const HISTORY: Spec = {
     "--repo": null,
     "--complexity": ["trivial", "standard", "hard", "frontier"],
     "--risk": ["low", "medium", "high"],
+    "--now": null,
   },
-  switches: ["--all", "--check", "--hide-amounts", "--quality-events", "--no-quality-events"],
+  switches: (
+    "--all --check --full --hide-amounts --json --models " + "--quality-events --no-quality-events"
+  ).split(" "),
   required: [],
 };
 
@@ -30,18 +39,60 @@ export const plainRef = pythonRegex(
   String.raw`^[A-Za-z0-9._#:](?:[A-Za-z0-9._#:-]{0,62}[A-Za-z0-9._#:])?\Z`,
 );
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
+const BESIDE_MODELS = ["--all", "--check", "--since", "--quality-events", "--no-quality-events"];
 
 /**
- * `orch.py history` in a sandbox without assets, plans or ledger: the flag-combination refusals
- * and the empty listing. Views that read data (usage, models, gates, compare, ...) defer.
+ * `history --models` only where there is no evidence at all: with a ledger Python fits the models
+ * and writes caches beside it.
+ */
+function modelView(flags: Flags, env: LedgerEnv): LedgerCommandResult {
+  requireEmptySandbox(env);
+  if (climbs(env.assetsPath)) deferNow("assets path needs Python");
+  // Python turns `--now` into UTC and raises OverflowError past year 9999.
+  const stamp = flags.has("--now") ? new Date(flagStamp(text(flags, "--now"))) : undefined;
+  if (stamp !== undefined && stamp.getUTCFullYear() >= 9999) deferNow("year out of range");
+  const local = join(dirname(resolve(env.cwd, env.assetsPath)), "catalog.local.yaml");
+  if (!isAbsent(local)) deferNow("a local catalog needs Python");
+  if (BESIDE_MODELS.some((name) => flags.has(name))) deferNow("this models view needs Python");
+  const role = text(flags, "--role");
+  if (role !== "" && role !== "implementer") {
+    if (flags.has("--json")) deferNow("JSON refusals are Python's");
+    refuse("use --role implementer with --models; use history --by model,effort for other roles");
+  }
+  if (!flags.has("--json")) return handled(0, []);
+  // Without `--now` the stamp is the wall clock to the microsecond.
+  if (stamp === undefined) return deferNow("wall clock stamp");
+  const asOf = stamp.toISOString().slice(0, 19) + "+00:00";
+  return handled(0, [
+    `{"schema": 1, "as_of": "${asOf}", "global_e_value": 1.0, "strata": [], "empty_strata": [], "events": []}`,
+  ]);
+}
+
+/** Without the caller's environment only a sandbox with nothing to read is decided. */
+function sourceOf(env: LedgerEnv): HistoryAssets {
+  if (env.env !== undefined) return historyAssets(env.cwd, env.assetsPath, env.env);
+  requireEmptySandbox(env);
+  return { folder: dirname(resolve(env.cwd, env.assetsPath)), followups: [] };
+}
+
+/**
+ * `orch.py history`: the default listing over one plain ledger file, the flag-combination refusals
+ * and `--models` without evidence. Views that need more (usage, context, gates, compare, ...)
+ * defer. It never writes.
  */
 export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const flags = parseFlags(HISTORY, argv);
     const ref = text(flags, "--ref");
     if (ref !== "" && !plainRef.test(ref)) deferNow("ref needs the cleaning rules");
-    if (flags.has("--last") && !digits.test(text(flags, "--last"))) deferNow("integer text");
-    requireEmptySandbox(env);
+    const count = text(flags, "--last");
+    if (flags.has("--last") && !(digits.test(count) && Number(count) <= 2 ** 31 - 1))
+      deferNow("integer text");
+    if (flags.has("--now")) flagStamp(text(flags, "--now"));
+    if (flags.has("--models")) return modelView(flags, env);
+    // Python wraps every `--json` answer of this view in an envelope.
+    if (flags.has("--json")) deferNow("JSON envelope");
+    const source = sourceOf(env);
     if (flags.has("--all")) refuse("pass --models with --all or --json");
     if (flags.has("--check")) refuse("pass --calibration with --check");
     if (flags.has("--quality-events") || flags.has("--no-quality-events"))
@@ -51,11 +102,12 @@ export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerComma
     if (flags.has("--since") || flags.has("--repo"))
       refuse("use --since with history --gates or --compare, and --repo with --gates");
     if (flags.has("--hide-amounts")) refuse("use --hide-amounts with history --usage or --context");
-    if (ref !== "")
-      return handled(1, [
-        `error: no ledger entry or follow-up for ref ${ref}`,
-        "error: 1 problem(s); action: rerun history without --ref to list the refs",
-      ]);
-    return handled(0, ["ok: 0 ref(s); 0 pending follow-up(s)"]);
+    const { code, lines } = listHistory(source, {
+      want: ref,
+      last: flags.has("--last") ? Number(count) : null,
+      role: text(flags, "--role"),
+      full: flags.has("--full"),
+    });
+    return handled(code, lines);
   });
 }
