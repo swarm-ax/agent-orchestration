@@ -60,6 +60,16 @@ class TestOracle(unittest.TestCase):
             writer.check(self, "group", "one", 1, 2)
         self.assertEqual(writer.fresh, {})
 
+    def test_a_group_with_a_disagreement_keeps_its_old_record(self):
+        recorded = {"group": _oracle.digest(1) + _oracle.digest(2), "other": _oracle.digest(3)}
+        writer = self.oracle(update=True, recorded=recorded)
+        writer.check(self, "group", "one", 1, 1)
+        with self.assertRaises(AssertionError):
+            writer.check(self, "group", "two", 2, 9)
+        writer.check(self, "other", "one", 3, 3)
+        writer.save()
+        self.assertEqual(json.loads(writer.path.read_text(encoding="utf-8")), recorded)
+
     def test_updating_without_the_script_still_verifies(self):
         recorded = {"group": _oracle.digest(1)}
         writer = self.oracle(update=True, recorded=recorded)

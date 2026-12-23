@@ -38,12 +38,17 @@ class Oracle:
             raise RuntimeError("ORACLE_UPDATE=1 records the permission cases: run it as a non-root user")
         self.recorded = json.loads(self.path.read_text(encoding="utf-8")) if self.path.is_file() else {}
         self.fresh = {}
+        self.failed = set()
         self.counts = {}
 
     def check(self, test, group, label, answer, old=ABSENT, *, frozen=True):
         """Compare `answer` with the script's `old` unless it is ABSENT, and with the recorded digest when `frozen`."""
         if old is not ABSENT:
-            test.assertEqual(canon(answer), canon(old), label)
+            try:
+                test.assertEqual(canon(answer), canon(old), label)
+            except AssertionError:
+                self.failed.add(group)
+                raise
         if not frozen:
             return
         number = self.counts[group] = self.counts.get(group, 0) + 1
@@ -56,5 +61,5 @@ class Oracle:
     def save(self):
         if self.update and self.fresh:
             DIRECTORY.mkdir(parents=True, exist_ok=True)
-            merged = {**self.recorded, **{group: "".join(items) for group, items in self.fresh.items()}}
+            merged = {**self.recorded, **{group: "".join(items) for group, items in self.fresh.items() if group not in self.failed}}
             self.path.write_text(json.dumps(merged, indent=0, sort_keys=True) + "\n", encoding="utf-8")
