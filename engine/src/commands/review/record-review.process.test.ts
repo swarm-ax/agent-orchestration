@@ -1,0 +1,169 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+// Differential test for one recorded turn against the real _record_review on a real ledger: the
+// returned turn, every recorded call in order, and the ledger's final bytes (key order, ASCII escapes,
+// the store's keys and the final newline) must match Python's, or the port defers.
+import { after, test } from "node:test";
+
+import type { Row } from "./entry.ts";
+import { body, caseArb, localRecord, KEYS } from "./record-harness.process.test.ts";
+import type { Case, RecordState } from "./record-harness.process.test.ts";
+import { A, B, C, compare, sample } from "./turn-harness.process.test.ts";
+import type { Op } from "./turn-harness.process.test.ts";
+
+const temp = realpathSync(mkdtempSync(join(resolve(tmpdir()), "ao-record-review-")));
+after(() => rmSync(temp, { recursive: true, force: true }));
+
+/** Both ledgers of op `index` with the same starting bytes. */
+function seed(index: number, rows: readonly Row[]): void {
+  const text = rows.map((row) => JSON.stringify(row) + "\n").join("");
+  for (const side of ["py", "ts"]) {
+    mkdirSync(join(temp, `${side}-${index}`), { recursive: true });
+    writeFileSync(join(temp, `${side}-${index}`, "ledger.jsonl"), text);
+  }
+}
+
+const folder = (index: number) => join(temp, `py-${index}`);
+const record: Row = {
+  event: "review-round",
+  run_id: "r3",
+  repo: "x",
+  ref: "main",
+  base: A,
+  head: B,
+  dirty: false,
+  result: "findings",
+};
+const STATE: RecordState = {
+  rounds: [],
+  decision: {},
+  final: {},
+  snapshots: [],
+  policy: null,
+  unresolved: false,
+  coords: null,
+  cycle: "replay refused",
+  held: null,
+  accept: {},
+  rebase: "review findings require redesign",
+  selected: true,
+  authors: [],
+  hygiene: false,
+  round_policy: {},
+  patch: ["sha1", "ab"],
+  diff: null,
+  observed: { source: "checkout", supplied: A, target: null },
+  compared: { kind: "patch-changed", error: null },
+  keys: KEYS,
+  checkout: null,
+  context: {},
+  implementers: [],
+  coverage: true,
+  bound: {},
+  merge: [C, A],
+  target: true,
+  coordinates: { base: A, head: B },
+  names: [],
+  ref_names: [],
+  outcomes: [],
+  evidence: null,
+  manifest: {},
+  ci: { lines: [], failed: [], fixes: [], fields: {} },
+  identity: null,
+  redesign: [],
+  aliases: {},
+};
+const OPTIONS = { max_rounds: 3, on_cap: "final-review", post_cap_fix_review: "never" };
+
+/** Boundary turns, each on its own ledger. */
+function edges(): ((index: number) => Case)[] {
+  const turn =
+    (fields: Partial<Record<string, unknown>>) =>
+    (index: number): Case => ({
+      op: [
+        "record",
+        join(folder(index), "ledger.jsonl"),
+        fields.record ?? record,
+        null,
+        null,
+        OPTIONS,
+        false,
+        fields.selfLimit ?? 2,
+        { ...STATE, ...(fields.state as Row | undefined) },
+      ],
+      rows: (fields.rows as Row[] | undefined) ?? [],
+    });
+  const self = { ...record, event: "self-review", run_id: "s2" };
+  const found = { ...record, run_id: "r1", result: "findings", finding_classes: { security: 1 } };
+  const stored = { ts: "2025-12-31T09:00:00", host_id: "host-0", skill_version: "1.0.0" };
+  return [
+    turn({ record: { ...record, _candidate: true }, state: { bound: { candidate_parent: C } } }),
+    turn({ record: { ...record, head: "" } }),
+    turn({ record: { ...self, _candidate: false } }),
+    turn({ record: { ...self, _candidate: 0, head: "" }, state: { checkout: "" } }),
+    turn({ record: { ...record, dirty: 1 } }),
+    turn({ rows: [{ ...found, repo: "y" }], state: { aliases: { y: "x" } } }),
+    // An implementer escalation restarts the finding total.
+    turn({
+      record: { ...record, implementer: "i1", finding_classes: { security: 1 } },
+      rows: [
+        { ...found, implementer: "i1" },
+        { event: "escalate", role: "implementer", repo: "x", ref: "main", run_id: "e1" },
+      ],
+    }),
+    turn({ record: { ...record, note: "é€😀 \u2028 \u007f" } }),
+    turn({ rows: [found] }),
+    turn({
+      rows: [{ ...record, ...stored, resolves: ["r1"] }],
+      record: { ...record, resolves: ["r1", "r2"] },
+    }),
+    turn({ rows: [{ ...stored, ...record }] }),
+    turn({ rows: [{ ...stored, ...record }], state: { checkout: "e".repeat(40) } }),
+    turn({
+      rows: [{ ...record, ref_identity: { kind: "kept" } }],
+      state: { checkout: "e".repeat(40) },
+    }),
+    turn({ record: self }),
+    turn({ record: self, rows: [{ ...self, run_id: "s1" }], selfLimit: 1 }),
+    turn({ record: self, rows: [self] }),
+    turn({ state: { evidence: "record the evidence first" } }),
+    turn({ state: { ci: { lines: ["ci: red"], refuse: "use the original CI result" } } }),
+    turn({
+      record: { ...record, dirty: true },
+      state: { manifest: { candidate_manifest_sha256: "f".repeat(64) } },
+    }),
+    turn({ state: { identity: { version: 1, kind: "local", namespace: "x", local_id: "main" } } }),
+    turn({
+      rows: [
+        { event: "select", role: "implementer", repo: "x", ref: "main", effective: "p:m-2@high" },
+      ],
+    }),
+    turn({ record: { ...record, implementer: "i1" }, rows: [{ ...found, implementer: "i1" }] }),
+  ];
+}
+
+void test("a recorded turn and its ledger bytes match _record_review", () => {
+  const makers = [...edges(), ...sample(caseArb(folder), 900, 1625)];
+  const cases = makers.map((make, index) => make(index));
+  for (const [index, { rows }] of cases.entries()) seed(index, rows);
+  const ops: Op[] = cases.map(({ op }) => op);
+  compare(ops, { record: localRecord }, body, [
+    "resolves_amended_at",
+    '\\"exact_run\\":true',
+    "\\\\u00e9\\\\u20ac\\\\ud83d\\\\ude00 \\\\u2028 \\\\u007f",
+    `\\"idempotency_key\\":\\"${KEYS[0] ?? ""}\\",\\"skill_version\\":\\"1.2.3\\"`,
+    '\\"host_id\\":\\"host-0\\"',
+    '"invalid","record the evidence first"',
+    '"invalid","use the original CI result"',
+    '"invalid","use the original result and evidence for review',
+    '"candidate_manifest_sha256"',
+    '"red_ci":true',
+    '"finding_classes":null',
+    '"ref_identity":{"version":1,"kind":"local","namespace":"x","local_id":"main"}',
+    '"ref_identity":{"kind":"kept"}',
+    '"p:m-2@high"',
+    '["recorded",1,{"event":"self-review"',
+    "self-review",
+  ]);
+});

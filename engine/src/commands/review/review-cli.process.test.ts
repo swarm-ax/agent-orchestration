@@ -77,8 +77,8 @@ def result(ns, home):
             value, counts, unexecuted = report.review_result(core, argparse.Namespace(**ns), items)
     except ValueError as exc:
         example = list(getattr(exc, "example", ()))
-        return ["invalid", isinstance(exc, report.ReportFormatError), str(exc), example, out.getvalue().splitlines()]
-    return ["result", value, counts, unexecuted, items, out.getvalue().splitlines()]
+        return ["invalid", isinstance(exc, report.ReportFormatError), str(exc), example, out.getvalue()]
+    return ["result", value, counts, unexecuted, items, out.getvalue()]
 
 def review_round(ns, state, home):
     at_home(home)
@@ -109,7 +109,7 @@ def review_round(ns, state, home):
             rc = rounds._review_round(core, argparse.Namespace(**ns))
         except Reached:
             rc = "round"
-    return [rc, out.getvalue().splitlines(), list(calls)]
+    return [rc, out.getvalue(), list(calls)]
 
 OPS = {
     "parse": parse,
@@ -134,6 +134,9 @@ const isDir = (path: string): boolean => {
   }
 };
 
+/** The stdout the lines make, one `print` each, compared whole (#1625 r1 F3). */
+const printed = (lines: readonly string[]): string => lines.map((line) => line + "\n").join("");
+
 function round(ns: unknown, state: unknown, home: unknown): unknown {
   const s = state as State;
   const calls: unknown[][] = [];
@@ -153,20 +156,21 @@ function round(ns: unknown, state: unknown, home: unknown): unknown {
       note((s.admission ?? undefined) as string | undefined, "admission", repo, "review-round"),
   };
   const out = preLedger(ns as Record<string, unknown>, hooks);
-  if (out.kind === "exit") return [out.rc, out.lines, calls];
+  if (out.kind === "exit") return [out.rc, printed(out.lines), calls];
   assert.equal(out.repo, s.repo);
   assert.deepEqual(
     calls.find((call) => call[0] === "skillHold"),
     ["skillHold", out.repoDir],
   );
-  return ["round", [], calls];
+  return ["round", "", calls];
 }
 
 function result(ns: unknown, home: unknown): unknown {
   const out = reviewResult(ns as Record<string, unknown>, home as string);
   if (out.kind === "result")
-    return ["result", out.result, out.counts, out.unexecuted, out.items, out.advisories];
-  return ["invalid", out.example !== undefined, out.message, out.example ?? [], out.advisories];
+    return ["result", out.result, out.counts, out.unexecuted, out.items, printed(out.advisories)];
+  const example = out.example ?? [];
+  return ["invalid", out.example !== undefined, out.message, example, printed(out.advisories)];
 }
 
 const LOCAL: Record<string, (...args: unknown[]) => unknown> = {
@@ -343,6 +347,23 @@ const EDGES = {
     [["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-name", " a.b\t"], DEFAULTS, temp],
     [["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-dir", "~root"], DEFAULTS, temp],
     [["review-round", "--ref", "PR-1", "--run-id", "r1", "--repo-name", "\u0151"], DEFAULTS, temp],
+    // #1625 r1 F1: Python reaches the text review before the self-review rules.
+    [
+      ["review-round", "--ref", "PR-12", "--text-only", "--self", "--resolves", "r"],
+      DEFAULTS,
+      temp,
+    ],
+    // #1625 r1 F3: a printed value with a line break is one write in both, not two lines.
+    [
+      ["review-round", "--ref", "PR\n1", "--self", "--resolves", "r0", "--repo-dir", "/x\ny"],
+      DEFAULTS,
+      temp,
+    ],
+    [
+      ["review-round", "--ref", "PR-1", "--run-id", "r1"],
+      { ...DEFAULTS, admission: "held: identity\nsecond line" },
+      temp,
+    ],
   ],
 } as const;
 
@@ -374,7 +395,7 @@ void test("the review-round checks before the ledger match the Python oracle", (
     "--land requires an independent review round",
     "held:adapter-required",
     "implementer pass r1 cannot record --resolves",
-    '["round",[],[["readAssets"],["defaultRepoDir"],["skillHold","/default"],["logRepo","/default"],["admission","o-r","review-round"]]]',
+    '["round","",[["readAssets"],["defaultRepoDir"],["skillHold","/default"],["logRepo","/default"],["admission","o-r","review-round"]]]',
     `implementer pass (missing ID) cannot record --resolves; record the pass with orch.py review-round --ref ${URL} --self --assets a.yaml --run-id \\"$SELF_RUN_ID\\"`, // JSON-escaped
     "use --from-report for an independent review round",
     "record --self with a pass ID or record the independent review",
@@ -387,7 +408,7 @@ void test("the review-round checks before the ledger match the Python oracle", (
     "action: held: identity",
     '"text-review"',
     '["crash","OSError"]',
-    '"round",[],[["readAssets"],["defaultRepoDir"],["skillHold","/default"]',
+    '"round","",[["readAssets"],["defaultRepoDir"],["skillHold","/default"]',
     `["skillHold","${temp}/w"]`,
     '["skillHold","/"]',
     "omit --resolves while blocking findings remain; then run orch.py review-round --ref " + URL,

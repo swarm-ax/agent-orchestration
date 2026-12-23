@@ -194,6 +194,9 @@ void test("--land needs an independent round and an adapter (validate_land_args)
 void test("the PR text review defers; a committed delta goes on", () => {
   const { hooks } = seen();
   assert.throws(() => preLedger(args({ text_only: true }), hooks), Defer);
+  // Python enters `_pr_text_review` before the self-review rules (#1625 r1 F1).
+  const self = { self_review: true, resolves: ["r"], ref: "PR-12" };
+  assert.throws(() => preLedger(args({ text_only: true, ...self }), hooks), Defer);
   assert.equal(
     preLedger(args({ text_only: true, delta_from: "c".repeat(40) }), hooks).kind,
     "round",
