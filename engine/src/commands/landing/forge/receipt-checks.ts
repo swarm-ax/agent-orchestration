@@ -14,7 +14,7 @@ import { at, dictGet, pyEq, pyTruthy } from "./py-value.ts";
 /** What both receipt checks read. */
 export interface SavedReceipt {
   readonly repoDir: string;
-  readonly item: ForgeItem;
+  readonly item: ForgeItem | undefined;
   /** The live range. */
   readonly current: PyObject;
   /** The receipt `--receipt` named. */
