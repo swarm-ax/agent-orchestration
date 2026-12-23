@@ -71,8 +71,8 @@ function refusal(parsed: Parsed, ask: Request): SelectionResult | undefined {
 
 /**
  * `orch.py tick` on a host with no assets or ledger: the argument refusals, the unreadable-input
- * errors, and the batch tick of an existing plans folder (`claim`). Anything the evaluator marks
- * as needing recovery steps, or that reads children's health, defers.
+ * errors, and the batch tick of an existing plans folder with its recovery blocks (`claim`).
+ * `--mine`, `--full` and anything that reads children's health still defer.
  */
 export function runTickCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const parsed = parseArgs(argv, VALUED, SWITCHES, PATHS);

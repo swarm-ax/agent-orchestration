@@ -1,8 +1,9 @@
 import { pythonRegex } from "../../parity/regex.ts";
+import type { Observation } from "../../supervision/entry.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, pathFlag, type Parsed } from "./args.ts";
-import { isMap, own } from "./listing.ts";
+import { dump, isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
 
 export const STATE = ".conversations.tick.json";
@@ -15,7 +16,10 @@ export const RESTORE = "restore access to valid plan and conversation tick state
 export const failed = (decision: string): SelectionResult =>
   handled(1, ["error: 1 problem(s); action: " + decision]);
 
-export type Time = { stamp: string; day: string };
+type Days = Record<string, string>;
+/** The tick's evaluation against the already claimed days: the next days and every alert. */
+type Claim = (claimed: Days) => { days: Days; alerts: readonly Observation[] };
+export type Time = { stamp: string; day: string; claim?: Claim };
 
 /** What a caller's environment and path forms may carry for the oracle's own reading to match. */
 export function checkCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
@@ -41,7 +45,7 @@ export function clock(parsed: Parsed, vars: NodeJS.ProcessEnv): Time {
   };
 }
 
-/** `_read_nudge_days` and the rewrite of `_claim_conversations` with no alert: the days not before `day`. */
+/** `_read_nudge_days` and the rewrite of `_claim_conversations`: today's claims and the alerts. */
 export function nextState(path: string, when: Time): string {
   const state = readJson(path, '{"days": {}}');
   const days = isMap(state) ? own(state, "days") : undefined;
@@ -51,10 +55,9 @@ export function nextState(path: string, when: Time): string {
     entries.some(([key, day]) => INDEX_KEY.test(key) || typeof day !== "string" || !DAY.test(day))
   )
     throw new Error("invalid or reordered days");
-  const body = entries
-    .filter(([, day]) => String(day) >= when.day)
-    .map(([key, day]) => `${JSON.stringify(key)}: ${JSON.stringify(day)}`);
-  const text = `{"days": {${body.join(", ")}}, "observed_at": ${JSON.stringify(when.stamp)}, "alerts": []}\n`;
+  if (when.claim === undefined) throw new Error("no evaluation");
+  const next = when.claim(days as Days);
+  const text = `{"days": ${dump(next.days)}, "observed_at": ${JSON.stringify(when.stamp)}, "alerts": ${dump(next.alerts)}}\n`;
   if (NON_ASCII.test(text)) throw new Error("non-ASCII state");
   return text;
 }

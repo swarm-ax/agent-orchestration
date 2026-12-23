@@ -2,7 +2,7 @@ import { emptyThreads, runCases, tick, type Case } from "./harness.process.test.
 
 // A batch tick over a plans folder that holds plans: the conversations in progress are counted,
 // the holds and the listing decide the action, and the claim state is rewritten. Each case runs
-// the real orch.py on an identical sandbox; a conversation that needs recovery steps defers.
+// the real orch.py on an identical sandbox, including the recovery blocks of the alerts.
 const NOW = ["--now", "2026-03-04T05:06:07Z"];
 const header = "| ID | Item | State | Needs owner | Threads | Thread harnesses |";
 const rule = "| --- | --- | --- | --- | --- | --- |";
@@ -201,11 +201,10 @@ const cases: Case[] = [
   ),
   run(
     "a stalled thread with background work",
-    deferred(
-      ticked({ p: one([active]) }, [
-        { ...thread("t-1", "idle", "2026-03-04T01:00:00Z"), pending_background_work: true },
-      ]),
-    ),
+
+    ticked({ p: one([active]) }, [
+      { ...thread("t-1", "idle", "2026-03-04T01:00:00Z"), pending_background_work: true },
+    ]),
   ),
   run(
     "a wait kind",
@@ -306,42 +305,35 @@ const cases: Case[] = [
 
   run(
     "a stalled thread",
-    deferred(ticked({ p: one([active]) }, [thread("t-1", "idle", "2026-03-04T01:00:00Z")])),
+    ticked({ p: one([active]) }, [thread("t-1", "idle", "2026-03-04T01:00:00Z")]),
   ),
   run(
     "a failed thread",
-    deferred(
-      ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "failed" }]),
-    ),
+
+    ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "failed" }]),
   ),
   run(
     "a finished thread",
-    deferred(
-      ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "completed" }]),
-    ),
+
+    ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "completed" }]),
   ),
-  run(
-    "an item without a thread",
-    deferred(ticked({ p: one([row("a-1", "in progress", "no")]) }, [])),
-  ),
+  run("an item without a thread", ticked({ p: one([row("a-1", "in progress", "no")]) }, [])),
   run(
     "a thread that is not open",
-    deferred(
-      ticked(
-        { p: one([row("a-1", "in progress", "no", "t-1", '{"t-1": "t3"}')]) },
-        [],
-        {},
-        {
-          listing: { coverage: "open", harness: "t3" },
-        },
-      ),
+
+    ticked(
+      { p: one([row("a-1", "in progress", "no", "t-1", '{"t-1": "t3"}')]) },
+      [],
+      {},
+      {
+        listing: { coverage: "open", harness: "t3" },
+      },
     ),
   ),
   run(
     "a plan with an owner under another owner",
-    deferred(
-      ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "cancelled" }]),
-    ),
+
+    ticked({ p: one([active]) }, [{ ...thread("t-1", "idle"), last_run_outcome: "cancelled" }]),
   ),
   run("an owner", deferred(ticked({ p: one([active]) }, [thread("t-1")])), ["--mine", "owner-1"]),
   run(

@@ -247,7 +247,11 @@ function check(spec: Case): void {
     }
     assert.equal(actual.status, "handled", JSON.stringify(actual));
     const expected = oracleRun(spec, theirs);
-    assert.equal(actual.stdout, expected.stdout);
+    // Recovery commands name the plan by its absolute path, which differs by sandbox.
+    assert.equal(
+      actual.stdout.replaceAll(mine.root, "<root>"),
+      expected.stdout.replaceAll(theirs.root, "<root>"),
+    );
     assert.equal(actual.stderr, expected.stderr);
     assert.equal(actual.exitCode, expected.status);
     assert.deepEqual(
