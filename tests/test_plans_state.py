@@ -261,6 +261,19 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         self.assertEqual(empty.returncode, 0, empty.stdout + empty.stderr)
         self.assertIn("report", empty.stdout)
 
+    @staticmethod
+    def _scan_cpu(qmod, sample):
+        """CPU time of a scan of `sample` and the matched IDs; a slow scan is repeated twice and the best kept."""
+        best = None
+        for _ in range(3):
+            t0 = time.process_time()
+            got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
+            elapsed = time.process_time() - t0
+            best = elapsed if best is None else min(best, elapsed)
+            if best < 0.25:
+                break
+        return best, got
+
     def test_non_github_urls_ports_and_spoofed_hosts_never_coerce_or_fallback(self) -> None:
         spec = importlib.util.spec_from_file_location("orch_plan_queries_test", ROOT / "skills" / "agent-orchestration" / "scripts" / "orch_plan_queries.py")
         assert spec and spec.loader
@@ -384,41 +397,46 @@ class PlansByRefSlice1Tests(unittest.TestCase):
         ):
             self.assertEqual([r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": cell}], "other/beta#99", default_repo="other/beta")], ["a"], cell)
 
-        for sample, expected_ids in (
-            ('[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]),
-            ('[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]),
-            ("[issue](https://github.com/acme/alpha/issues/42", []),
-            ("[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []),
-            ("[" * 5000, []),
-            ("[" * 5000 + "]", []),
-            ("[a](x " * 1000, []),
-            ("[x](<" * 8000, []),
-            ("[x](<" * 8000 + ">", []),
-            ("[x](a" * 8000, []),
-            ("[x](a" * 8000 + ")", []),
-            ("[x](a()" * 8000, []),
-            ("[x](a (" * 4000 + ")", []),
-            ("[x](a" * 32000 + " " * 32000 + "z", []),
-            ("[x](a (" * 32000 + ")" + " " * 32000 + "z", []),
-            ("[x] " * 4000, []),
-            ("`" * 20000, []),
-            ("[`" * 8000 + "]", []),
-            ("[[" * 8000, []),
-            ("[a" * 8000 + "]", []),
-            ('[a](x "`") ' * 2000 + "[b `c`]", []),
-            ("[fix [a](https://x.com/ " * 4000 + "](https://gitlab/z)", []),
-            ("[fix [a](https://x.com/ b" * 4000 + "]", []),
-            ("[fix [a](https://x.com/ " * 4000 + ")" * 4000, []),
-            ("a/b#1 " * 64000, []),
-            ("https://example.com/" + ")" * 40000, []),
-            ("https://example.com/" + "]" * 40000, []),
-            ("https://example.com/" + "}" * 40000, []),
+        for make, expected_ids in (
+            (lambda size: '[issue](https://github.com/acme/alpha/issues/42 "Title")', ["a"]),
+            (lambda size: '[issue](https://github.com/acme/alpha/issues/42 "a)b")', ["a"]),
+            (lambda size: "[issue](https://github.com/acme/alpha/issues/42", []),
+            (lambda size: "[#42](https://gitlab.example/acme/alpha?project=acme/alpha #42)", []),
+            (lambda size: "[" * (5000 // size), []),
+            (lambda size: "[" * (5000 // size) + "]", []),
+            (lambda size: "[a](x " * (1000 // size), []),
+            (lambda size: "[x](<" * (8000 // size), []),
+            (lambda size: "[x](<" * (8000 // size) + ">", []),
+            (lambda size: "[x](a" * (8000 // size), []),
+            (lambda size: "[x](a" * (8000 // size) + ")", []),
+            (lambda size: "[x](a()" * (8000 // size), []),
+            (lambda size: "[x](a (" * (4000 // size) + ")", []),
+            (lambda size: "[x](a" * (32000 // size) + " " * (32000 // size) + "z", []),
+            (lambda size: "[x](a (" * (32000 // size) + ")" + " " * (32000 // size) + "z", []),
+            (lambda size: "[x] " * (4000 // size), []),
+            (lambda size: "`" * (20000 // size), []),
+            (lambda size: "[`" * (8000 // size) + "]", []),
+            (lambda size: "[[" * (8000 // size), []),
+            (lambda size: "[a" * (8000 // size) + "]", []),
+            (lambda size: '[a](x "`") ' * (2000 // size) + "[b `c`]", []),
+            (lambda size: "[fix [a](https://x.com/ " * (4000 // size) + "](https://gitlab/z)", []),
+            (lambda size: "[fix [a](https://x.com/ b" * (4000 // size) + "]", []),
+            (lambda size: "[fix [a](https://x.com/ " * (4000 // size) + ")" * (4000 // size), []),
+            (lambda size: "a/b#1 " * (64000 // size), []),
+            (lambda size: "https://example.com/" + ")" * (40000 // size), []),
+            (lambda size: "https://example.com/" + "]" * (40000 // size), []),
+            (lambda size: "https://example.com/" + "}" * (40000 // size), []),
         ):
-            t0 = time.process_time()
-            got = [r["id"] for r in qmod.lookup_items_by_ref([{"id": "a", "ref": sample}], "acme/alpha#42", default_repo="other/beta")]
-            elapsed = time.process_time() - t0
-            self.assertLess(elapsed, 0.5, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
+            sample = make(1)
+            elapsed, got = self._scan_cpu(qmod, sample)
+            self.assertLess(elapsed, 1.0, f"scan used {elapsed:.3f}s CPU on {sample[:40]!r}")
             self.assertEqual(got, expected_ids, sample[:40])
+            # A slow runner scales both sides of a ratio, so linear growth is checked as one:
+            # a quarter of the input must cost over an eighth of the full scan (linear is a quarter,
+            # quadratic a sixteenth). A scan too cheap to time is not checked.
+            if elapsed >= 0.05:
+                quarter, _ = self._scan_cpu(qmod, make(4))
+                self.assertLess(elapsed, 8 * max(quarter, 0.005), f"4x the input took {elapsed / max(quarter, 0.005):.1f}x the CPU on {sample[:40]!r}")
 
         for idx, (cell, extra_tail) in enumerate((
             ('[acme/alpha#42](https://gitlab/team/app "Bug")', ""),
