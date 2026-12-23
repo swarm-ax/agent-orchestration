@@ -1,25 +1,22 @@
 // A recorded turn on a real ledger: the lock order (the reviews lock first, the ledger's writers' lock
-// only around the write), the admission hold before the write, and the deferrals that leave the
-// ledger as it was.
+// only around the admission and the write), the admission hold, and the deferrals that leave the
+// ledger as it was. Another process probes the writers' lock at each step that must hold it.
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import {
-  closeSync,
-  constants,
+import { spawnSync } from "node:child_process";
+import fs, {
   mkdirSync,
   mkdtempSync,
-  openSync,
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
-import { tryLockDb } from "../shared/lock-db.ts";
 import { ledgerEntries, recordReview, reviewWriter } from "./entry.ts";
 import type { RecordInput, RecordPorts, Row } from "./entry.ts";
 import { A, B, capRecorder, recorder } from "./record-harness.process.test.ts";
@@ -120,14 +117,40 @@ function ports(path: string, seen: string[], overrides: Partial<RecordPorts> = {
     redesignRounds: () => [],
     decorate: (row) => (seen.push("decorate"), row),
     admit: () => (seen.push("admit"), undefined),
-    write: (row) => (seen.push("write"), writer(path)(row)),
+    write: (row, admit) => (seen.push("write"), writer(path)(row, admit)),
     ...overrides,
   };
 }
 
+// Another process's writer: it tries the ledger's writers' lock once. Busy, it exits 0. Free, it
+// appends its row (if any) under the lock, as an interleaved writer would, and exits 1.
+const PROBE = `import { appendFileSync } from "node:fs";
+import { tryLockDb } from ${JSON.stringify(new URL("../shared/lock-db.ts", import.meta.url).href)};
+const [lock, ledger, row] = process.argv.slice(1);
+const held = tryLockDb(lock);
+if (held === undefined) process.exit(0);
+if (row !== "") appendFileSync(ledger, row + "\\n");
+held.release();
+process.exit(1);`;
+
+/** Whether another process finds the writers' lock of `path` busy; the spawn timeout bounds it. */
+function busy(path: string, row = ""): boolean {
+  const lock = `${path}.write.lock.sqlite`;
+  const child = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", PROBE, "--", lock, path, row],
+    {
+      stdio: ["ignore", "ignore", "inherit"],
+      timeout: 10_000,
+    },
+  );
+  if (child.status !== 0 && child.status !== 1)
+    throw new Error(`the lock probe ended with ${String(child.error ?? child.signal)}`);
+  return child.status === 0;
+}
+
 void test("the reviews lock comes first and only the write takes the ledger's writers' lock", () => {
   const path = ledger();
-  const lockDb = `${path}.write.lock.sqlite`;
   const seen: string[] = [];
   const base = ports(path, seen);
   // The turn holds no writers' lock when it takes the reviews lock, so it never waits for the
@@ -136,106 +159,75 @@ void test("the reviews lock comes first and only the write takes the ledger's wr
     ...base,
     locks: {
       lock: (lock, work) => {
-        const probe = tryLockDb(lockDb);
-        assert.ok(probe, "the writers' lock is free when the reviews lock is taken");
-        probe.release();
+        assert.equal(busy(path), false, "the writers' lock is free when the reviews lock is taken");
         return base.locks.lock(lock, work);
       },
     },
   });
   assert.equal(free.kind, "recorded");
-  const steps = ["refresh", "read", "decorate", "admit", "write", "unlock"];
+  const steps = ["refresh", "read", "decorate", "write", "admit", "unlock"];
   assert.deepEqual(seen, [`lock ${path}.reviews.lock`, ...steps]);
   const [line] = readFileSync(path, "utf8").split("\n");
   assert.equal((JSON.parse(line ?? "") as Row).host_id, "host-1");
 });
 
-// Another process's writer: it opens the FIFO, takes the writers' lock, reports `held`, waits for the
-// byte the turn sends when its write starts, then watches the ledger's size for 400 ms and releases.
-const HOLDER = `import { openSync, readSync, statSync } from "node:fs";
-import { holdLockDb } from ${JSON.stringify(new URL("../shared/lock-db.ts", import.meta.url).href)};
-const [lock, ledger, fifo] = process.argv.slice(1);
-const signal = openSync(fifo, "r+");
-const held = holdLockDb(lock);
-process.stdout.write("held\\n");
-readSync(signal, Buffer.alloc(1));
-const sizes = [];
-const pause = new Int32Array(new SharedArrayBuffer(4));
-for (let step = 0; step < 40; step++) sizes.push(statSync(ledger).size), Atomics.wait(pause, 0, 0, 10);
-held.release();
-process.stdout.write(JSON.stringify(sizes) + "\\n");`;
-
-/** One byte to the holder; a holder that is gone fails the open (ENXIO) instead of blocking. */
-function signal(fifo: string): void {
-  const fd = openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
-  try {
-    writeSync(fd, "w");
-  } finally {
-    closeSync(fd);
-  }
-}
-
-void test("a writer in another process keeps the row off the ledger until it releases its lock", async () => {
-  const held = ledger();
-  const lock = `${held}.write.lock.sqlite`;
-  const fifo = join(dirname(held), "writing");
-  execFileSync("mkfifo", [fifo]);
-  const holder = spawn(
-    process.execPath,
-    ["--input-type=module", "-e", HOLDER, "--", lock, held, fifo],
-    {
-      stdio: ["ignore", "pipe", "inherit"],
-    },
-  );
-  const exited = new Promise((done, fail) => holder.once("error", fail).once("exit", done));
-  let out = "";
-  await new Promise<void>((ready, fail) => {
-    holder.stdout.on("data", (chunk: Buffer) => {
-      out += chunk.toString();
-      if (out.startsWith("held\n")) ready();
-    });
-    holder.once("exit", () => fail(new Error(`the holder exited before it held the lock: ${out}`)));
+void test("the admission runs inside the writers' lock, so no writer comes between it and the row", () => {
+  const path = ledger();
+  const seen: string[] = [];
+  const implementation = JSON.stringify({ event: "implementation", repo: "x", ref: "main" });
+  const verdicts: boolean[] = [];
+  // Python runs validate_effect inside commit's writers' lock (#1627 r1 F1): a writer that tries to
+  // append between the admission and the row finds the lock busy.
+  const answer = recordReview(input(path, self), {
+    ...ports(path, seen),
+    admit: () => (seen.push("admit"), verdicts.push(busy(path, implementation)), undefined),
   });
-  let inside = false;
-  const sent = { byte: false };
-  const order: string[] = [];
-  try {
-    const answer = recordReview(input(held, self), {
-      ...ports(held, order),
-      locks: {
-        lock: (_lock, work) => {
-          inside = true;
-          try {
-            return work();
-          } finally {
-            inside = false;
-          }
-        },
-      },
-      write: (row) => {
-        assert.ok(inside, "the write runs inside the reviews lock");
-        assert.equal(tryLockDb(lock), undefined, "the other process holds the writers' lock");
-        signal(fifo);
-        sent.byte = true;
-        // The real store's append: it waits for the writers' lock, so no byte lands before release.
-        writer(held)(row);
-        order.push("write");
-      },
-    });
-    assert.equal(answer.kind, "recorded");
-  } finally {
-    // Let a holder still waiting for the write go.
-    if (!sent.byte && holder.exitCode === null) signal(fifo);
-  }
-  assert.equal(await exited, 0);
-  const sizes = JSON.parse(out.split("\n")[1] ?? "") as number[];
+  assert.equal(answer.kind, "recorded");
+  assert.deepEqual(verdicts, [true], "no other writer can take the lock after the admission");
+  const rows = readFileSync(path, "utf8").trimEnd().split("\n");
   assert.deepEqual(
-    [...new Set(sizes)],
-    [0],
-    "no byte lands while the other process holds the lock",
+    rows.map((line) => (JSON.parse(line) as Row).event),
+    ["self-review"],
   );
-  assert.deepEqual(order, ["refresh", "read", "decorate", "admit", "write"]);
-  assert.equal(readFileSync(held, "utf8").split("\n").length, 2);
+});
+
+void test("the row's bytes land while the writers' lock is held", () => {
+  const path = ledger();
+  const inode = statSync(path).ino;
+  const verdicts: boolean[] = [];
+  const original = fs.writeSync;
+  // The store's write point (#1627 r2 F4-F6): every write to the ledger probes the lock first.
+  fs.writeSync = (fd: number, ...rest: unknown[]) => {
+    if (fs.fstatSync(fd).ino === inode) verdicts.push(busy(path));
+    return (original as (...args: unknown[]) => number)(fd, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(recordReview(input(path, self), ports(path, [])).kind, "recorded");
+  } finally {
+    fs.writeSync = original;
+    syncBuiltinESMExports();
+  }
+  assert.ok(verdicts.length > 0, "the row goes through the store's write point");
+  assert.deepEqual(
+    [...new Set(verdicts)],
+    [true],
+    "no other writer can take the lock while it writes",
+  );
+  assert.equal(readFileSync(path, "utf8").split("\n").length, 2);
+});
+
+void test("an admission that throws writes nothing and frees the writers' lock", () => {
+  const path = ledger();
+  const failing = () => {
+    throw new Error("the router failed");
+  };
+  assert.throws(
+    () => recordReview(input(path, self), { ...ports(path, []), admit: failing }),
+    Defer,
+  );
+  assert.equal(readFileSync(path, "latin1"), "");
+  assert.equal(busy(path), false);
 });
 
 void test("an admission hold returns before the write and leaves the ledger as it was", () => {
@@ -250,7 +242,7 @@ void test("an admission hold returns before the write and leaves the ledger as i
     kind: "invalid",
     message: "hold: the identity snapshot changed; rerun review-round",
   });
-  assert.deepEqual(seen.slice(-3), ["decorate", "admit", "unlock"]);
+  assert.deepEqual(seen.slice(-4), ["decorate", "write", "admit", "unlock"]);
   assert.equal(readFileSync(path, "latin1"), before);
 });
 
@@ -286,8 +278,10 @@ void test("the store's writer defers on storage options, split or ordered ledger
   ]);
   assert.throws(() => reviewWriter(path, assets, { env: {}, skillVersion: "1.2.3" }), Defer);
   writeFileSync(`${path}.order`, "");
-  assert.throws(() => writer(path)({ event: "review-round" }), Defer);
+  const pass = () => undefined;
+  assert.throws(() => writer(path)({ event: "review-round" }, pass), Defer);
   assert.equal(readFileSync(path, "latin1"), "");
   const host = ledger();
-  assert.throws(() => reviewWriter(host, new Map(), { env: {}, skillVersion: "1.2.3" })({}), Defer);
+  const unknown = reviewWriter(host, new Map(), { env: {}, skillVersion: "1.2.3" });
+  assert.throws(() => unknown({}, pass), Defer);
 });
