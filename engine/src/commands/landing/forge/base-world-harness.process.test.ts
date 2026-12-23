@@ -184,7 +184,9 @@ def call(op):
         return sorted(base.ensure_commits_local(
             core, "repo", item, op["shas"], pr_head=op["prHead"], adapter=op["adapter"],
             timeout=op["timeout"], deadline=at(op["deadline"])))
-    return base.policy_blob_oid_local(core, "repo", op["commit"], deadline=at(op["deadline"]))
+    if op["kind"] == "blob":
+        return base.policy_blob_oid_local(core, "repo", op["commit"], deadline=at(op["deadline"]))
+    return EXTRA[op["kind"]](op, item)
 
 def one(op):
     WORLD.load(op["world"])
@@ -198,12 +200,14 @@ def one(op):
         core._git_cache.reset(tokens[0])
     return [result, WORLD.calls, sorted(WORLD.local)]
 
-print(json.dumps([one(op) for op in json.load(sys.stdin)]))
+EXTRA = {}
 `;
 
-/** Python's `[outcome, calls, local commits]` per op. */
-export function python(ops: readonly unknown[]): [unknown[], Call[], string[]][] {
-  const run = spawnSync("python3", ["-I", "-c", oracle], {
+/** Python's `[outcome, calls, local commits]` per op; `extra` adds Python that fills `EXTRA`, the
+ * calls of other op kinds by kind. */
+export function python(ops: readonly unknown[], extra = ""): [unknown[], Call[], string[]][] {
+  const script = `${oracle}${extra}\nprint(json.dumps([one(op) for op in json.load(sys.stdin)]))\n`;
+  const run = spawnSync("python3", ["-I", "-c", script], {
     cwd: root,
     encoding: "utf8",
     env: { PATH: process.env.PATH ?? "", AO_NO_DAEMON: "1", PYTHONIOENCODING: "utf-8" },
