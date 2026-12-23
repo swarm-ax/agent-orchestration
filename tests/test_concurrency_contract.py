@@ -146,7 +146,7 @@ class TestConcurrencyContract(unittest.TestCase):
                 self.assert_writes(fixture, writers, scale, results)
                 samples = defaultdict(list)
                 for locks, scans, syncs in results[:writers]:
-                    self.assertEqual(syncs, 0)
+                    self.assertEqual(syncs, [], "unexpected fsync under the ledger writer lock")
                     self.assertEqual(scans, {})
                     for lock, wait, hold in locks:
                         samples[lock].append((wait, hold))
