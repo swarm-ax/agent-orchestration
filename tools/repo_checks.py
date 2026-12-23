@@ -32,6 +32,7 @@ from .repo_identity_boundary import check_identity_boundary
 from .repo_hot_path import check_hot_path
 from .repo_lint import LIMITS, limits_for, line_count, load_config
 from .repo_suite_cpu import check_suite_cpu
+from .repo_terms import installed_version, minimum_version
 from .repo_versions import check_base, check_versions
 
 
@@ -225,13 +226,12 @@ def check_skill_version_policy(root, report):
     options = policy["parsed"].get("Review-options", {})
     if not options or "Skill-version" in policy["invalid_fields"]:
         return
-    version = orch._sibling_module("orch_policy_version")
-    minimum = version.minimum_version(policy["parsed"].get("Skill-version"))
+    minimum = minimum_version(policy["parsed"].get("Skill-version"))
     candidates = [("post_cap_fix_review", "0.124.0")]
     if minimum is not None:
         candidates.append(("followup_target", "0.94.0"))
     for key, introduced in candidates:
-        if key in options and (minimum is None or minimum < version.installed_version(introduced)):
+        if key in options and (minimum is None or minimum < installed_version(introduced)):
             report.note(f"skill-version: Review-options.{key} requires {introduced}; action: set "
                         f"- Skill-version: >={introduced} in {policy['source_rel']}", compact=True)
             break
