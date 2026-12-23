@@ -132,7 +132,7 @@ def record_op(path, record, rebase, merge, options, adjudicate, self_limit, st):
         return ["invalid", str(exc), list(calls), text(path)]
     snapshot, total, rung = report
     return ["recorded", n, effective, list(ci), [snapshot and list(snapshot), total, rung], written, fix_round,
-            list(calls), text(path)]
+            list(calls), text(path), record]
 
 OPS = {"record": record_op}
 `;
@@ -263,6 +263,7 @@ export function localRecord(...args: unknown[]): unknown {
     fixRound,
     calls,
     text,
+    answer.record,
   ];
 }
 

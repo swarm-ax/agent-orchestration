@@ -148,6 +148,16 @@ void test("finding total: an unkeyed pending row takes the position after the la
   assert.equal(findingTotal(SCOPE, pending, hooks([round("bad id", { security: 2 })])), 3);
 });
 
+void test("finding total: a sum past 2**53 defers, since Python adds its ints exactly", () => {
+  const half = 2 ** 52;
+  const exact = [round("r1", { security: half }), round("r2", { security: half - 1 })];
+  assert.equal(findingTotal(SCOPE, undefined, hooks(exact)), 2 ** 53 - 1);
+  const past = [round("r1", { security: half }), round("r2", { security: half })];
+  assert.throws(() => findingTotal(SCOPE, undefined, hooks(past)), Defer);
+  const pending = round("r3", { "data-loss": 1 });
+  assert.throws(() => findingTotal(SCOPE, pending, hooks(exact)), Defer);
+});
+
 void test("selected rung: a slash rung names its model, and the router's answer decides", () => {
   const select = { event: "select", repo: "x", ref: "main", effective: "p/m1 @ low" };
   assert.equal(selectedRung(SCOPE, hooks([select])), "p/m1 @ low");
