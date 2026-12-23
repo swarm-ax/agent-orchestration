@@ -161,6 +161,14 @@ export const CASES: readonly FindingsCase[] = [
     options: followups,
   },
   {
+    name: "a finding without a range is no landing evidence",
+    rows: [
+      round("r1", "findings", [BASE, H1], { ...classes({ security: 1 }), base: null, head: null }),
+      round("r2", "clean", [BASE, H1]),
+    ],
+    open: [],
+  },
+  {
     name: "a review of the round's range that resolves a finding there closes it",
     rows: [
       round("r1", "findings", [BASE, H1], classes({ security: 1 })),

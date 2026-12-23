@@ -297,14 +297,18 @@ function pending(
 
 /**
  * The reviews among `rows` (the ref's reviews in ledger order, the recorded round last) that hold
- * landing: `_review_resolution_rows`, then the `_resolution_target` rows whose blocking findings no
- * independent review resolves (`_unresolved_reviews`), every review of the last round's exact range
- * that `_review_decisions` blocks once no review of that range resolves it, and the rounds whose
- * unexecuted items stay pending. Without `independence` no run resolves anything. A delta keeps only
- * its resolutions of non-blocking targets (`_filter_delta_resolutions` checks the others in git), and
- * neither a full review of a later range nor a final cap decision (`_after_final_review`) clears a
- * review. Python's matching reviews also take the ranges git shows equivalent (`matches_range`),
- * which the port judges as targets. A round whose shape the strict ledger read refuses throws.
+ * landing, after `_review_resolution_rows`: every review of a committed clean-tree range that
+ * `blocks_landing` and no --resolves clears (`_unresolved_reviews`), and the rounds whose unexecuted
+ * items stay pending. On the last round's exact range only a review of that range clears one
+ * (`_review_decisions` over the matching reviews). Python holds a review of another range only when
+ * it is a `_resolution_target` or git matches its range to the round's (`matches_range`: text-only,
+ * preserved, automatic merge, carried); the port has no git there, so it holds every one until a
+ * --resolves clears it. Python takes that --resolves only from a review git matches as well, so an
+ * `independence` reader must bring that check before resolutions count. Without `independence` no
+ * run resolves anything. A delta keeps only its resolutions of non-blocking targets
+ * (`_filter_delta_resolutions` checks the others in git), and neither a full review of a later range
+ * nor a final cap decision (`_after_final_review`) clears a review. A round whose shape the strict
+ * ledger read refuses throws.
  */
 export function openFindings(
   rows: readonly Row[],
@@ -338,17 +342,17 @@ export function openFindings(
     return [row, n];
   });
   const last = rows.at(-1);
-  const onRange = ([row]: Numbered) =>
-    truthy(row.base) && row.dirty === false && row.base === last?.base && row.head === last?.head;
+  const bound = ([row]: Numbered) => truthy(row.base) && row.dirty === false;
+  const onRange = (numbered: Numbered) =>
+    bound(numbered) && numbered[0].base === last?.base && numbered[0].head === last?.head;
   const [resolved, resolvedOnRange] = [resolvedBy(checked), resolvedBy(checked.filter(onRange))];
   const held = pending(checked, options, independence);
   return checked
     .filter((numbered) => {
       const run = runKey(numbered[0].run_id);
       if (held.has(run)) return true;
-      if (!blocks(numbered, options)) return false;
-      if (onRange(numbered)) return !resolvedOnRange.has(run);
-      return resolutionTarget(numbered[0]) && !resolved.has(run);
+      if (!bound(numbered) || !blocks(numbered, options)) return false;
+      return !(onRange(numbered) ? resolvedOnRange : resolved).has(run);
     })
     .map(([row]) => row);
 }
