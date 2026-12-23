@@ -251,6 +251,7 @@ const stateArb: fc.Arbitrary<CapState> = fc.record({
         { ...cap("final-review"), ref: undefined },
         cap("close-and-redesign"),
         cap("ask"),
+        cap("ask", { cap_v1: true }),
       ),
     },
     {
@@ -283,6 +284,7 @@ const stateArb: fc.Arbitrary<CapState> = fc.record({
   pin: mostly<readonly [string, string] | string>(
     [A, B],
     [C, B],
+    [A, C],
     "run the cap with the current PR range",
   ),
   redesign: mostly<readonly Row[] | string>(

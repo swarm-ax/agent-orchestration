@@ -147,6 +147,10 @@ void test("C2a defers, C2b prints the disabled correction, C3 holds the updated 
   );
   assert.equal(v1.go(), 3);
   assert.deepEqual(v1.log.printed, [`action: ${CORRECTION_DISABLED}`]);
+  // Only a final review, or no decision, is v1's correction: a v1 ask reports.
+  const ask = run({ cap: true }, { decision: { decision: "ask", cap_v1: true } });
+  assert.equal(ask.go(), 0);
+  assert.equal(ask.log.printed[0], "review cap: v1: ask");
   const final = { cap_decision: "land", base: A, head: B, run_id: "f1" };
   const decision = { decision: "final-review", worker_run: "f1", base: A, head: B };
   const held = run({ cap: true, head: C }, { decision, final, hold: "hold the patch" });
@@ -226,6 +230,10 @@ void test("C5: pin_range's action holds; a corrected range records the moved dec
   assert.equal(moved.go(), 0);
   const identity = { version: 1, kind: "local", namespace: "o/r", local_id: "v1" };
   assert.deepEqual(moved.log.appended, [{ ...decision, base: C, ref_identity: identity }]);
+  // A new head on the same base moves the decision too.
+  const pushed = run({ cap: true, head: C }, { decision, pin: [A, C] });
+  assert.equal(pushed.go(), 0);
+  assert.deepEqual(pushed.log.appended, [{ ...decision, head: C, ref_identity: identity }]);
   // The same range records nothing.
   const same = run({ cap: true, base: A }, { decision, pin: [A, B] });
   assert.equal(same.go(), 0);
