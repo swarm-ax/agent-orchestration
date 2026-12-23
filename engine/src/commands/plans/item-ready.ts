@@ -1,23 +1,17 @@
-import { pythonRegex } from "../../parity/regex.ts";
-import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
+import { handoffText } from "./handoff-text.ts";
 import { RULES } from "./hold.ts";
-import { graphRows, heights, project } from "./item-graph.ts";
+import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
 import { shown } from "./item-meta.ts";
-import { locate, readPlan, requireSandbox, type PlansEnv } from "./plan-file.ts";
+import { locate, readPlan, requireSandbox, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readRecords } from "./records.ts";
 import { isClosed, itemsLayout, STATES } from "./table.ts";
 
-const SPEC: Spec = { command: "item", valued: {}, switches: ["--json"], required: [] };
+const SPEC: Spec = { command: "item", valued: {}, switches: [], required: [] };
 const CAP = 10;
 const JSON_LIMIT = 16_384;
-// A title `_handoff_text` leaves as it is: plain words and none of the shapes it redacts.
-const PLAIN = pythonRegex(String.raw`^[A-Za-z0-9 .,/()#+_-]*\Z`);
-const REDACTED = pythonRegex(
-  String.raw`pass|pwd|secret|token|key|credential|cookie|session|auth|bearer|gh[pousr]_|github_pat_|sk-|xox|akia|aiza|glpat|xapp|hooks\.slack|begin|[A-Za-z0-9+/_=-]{20}`,
-  "i",
-);
 const compact = (value: unknown): string => JSON.stringify(value);
 const prefixes = compact(Object.fromEntries(STATES));
 
@@ -30,14 +24,14 @@ function refuse(advice: string, json: boolean): CommandResult {
   ]);
 }
 
-function handoffText(title: string): string {
-  if (!PLAIN.test(title) || REDACTED.test(title)) deferNow("title needs the redaction rules");
-  return shown(title, 155);
-}
-
-/** `orch.py item ready <plan> [--json]`: the ready queue of a plain plan in a sandbox without receipts or pauses. */
-export function runReady(plan: string, rest: readonly string[], env: PlansEnv): CommandResult {
-  const flags = parseFlagsWith(RULES, SPEC, rest);
+/** The Items rows of the open plan an `item` mode reads, or the refusal the oracle prints. */
+export function readQueue(
+  plan: string,
+  rest: readonly string[],
+  env: PlansEnv,
+  switches: readonly string[],
+): { path: string; file: Plan; rows: GraphRow[]; flags: Flags } | CommandResult {
+  const flags = parseFlagsWith(RULES, { ...SPEC, switches }, rest);
   requireSandbox(env, true);
   const path = locate(env, plan) ?? deferNow("item mode");
   if (!isAbsent(`${path}.dispatch.json`)) deferNow("dispatch receipts present");
@@ -50,6 +44,14 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
     deferNow("unsupported Items table");
   const rows = layout === undefined ? [] : graphRows(layout);
   project(rows);
+  return { path, file, rows, flags };
+}
+
+/** `orch.py item ready <plan> [--json]`: the ready queue of a plain plan in a sandbox without receipts or pauses. */
+export function runReady(plan: string, rest: readonly string[], env: PlansEnv): CommandResult {
+  const queue = readQueue(plan, rest, env, ["--json"]);
+  if ("status" in queue) return queue;
+  const { path, rows, flags } = queue;
   const height = heights(rows);
   const ready = rows
     .filter((row) => row.readiness === "ready")

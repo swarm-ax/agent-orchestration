@@ -127,10 +127,20 @@ export const fresh = (
 /** An Items row as the dependency checks see it. */
 export type Edge = { id: string; after: string[] };
 
-/** `_depends_on_self`: whether a walk over single-row prerequisites comes back to `row`. */
-export function dependsOnSelf(row: Edge, rows: readonly Edge[]): boolean {
-  const ids = new Map<string, Edge[]>();
+function byId<E extends Edge>(rows: readonly E[]): Map<string, E[]> {
+  const ids = new Map<string, E[]>();
   for (const r of rows) ids.set(r.id, [...(ids.get(r.id) ?? []), r]);
+  return ids;
+}
+
+/** `_depends_on_self`: whether a walk over single-row prerequisites comes back to `row`. */
+export function dependsOnSelf<E extends Edge>(
+  row: E,
+  rows: readonly E[],
+  known?: ReadonlyMap<string, readonly E[]>,
+): boolean {
+  if (row.after.length === 0) return false;
+  const ids = known ?? byId(rows);
   const [pending, seen] = [[...row.after], new Set<string>()];
   for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
     if (ref === row.id) return true;

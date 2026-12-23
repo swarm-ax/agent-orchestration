@@ -1,6 +1,7 @@
 import type { CommandResult } from "../shared/result.ts";
 import { guarded } from "../shared/result.ts";
 import { runPlansHold } from "./hold.ts";
+import { runHandoff } from "./item-handoff.ts";
 import { runReady } from "./item-ready.ts";
 import { runPlansItem as edit } from "./item.ts";
 import type { PlansEnv } from "./plan-file.ts";
@@ -14,10 +15,11 @@ export const runPlansPause = (argv: readonly string[], env: PlansEnv): CommandRe
 export const runPlansResume = (argv: readonly string[], env: PlansEnv): CommandResult =>
   runPlansHold("resume", argv, env);
 
-/** `item ready <plan>` reads the queue (`item-ready.ts`); every other `item` form edits a plan row (`item.ts`). */
+/** `item ready|handoff <plan>` read a plan's queue (`item-ready.ts`, `item-handoff.ts`); every other `item` form edits a row (`item.ts`). */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
   const [name, plan, ...rest] = argv;
-  if (name !== "ready" || plan === undefined || plan === "" || plan.startsWith("-"))
+  const read = name === "ready" ? runReady : name === "handoff" ? runHandoff : undefined;
+  if (read === undefined || plan === undefined || plan === "" || plan.startsWith("-"))
     return edit(argv, env);
-  return guarded(() => runReady(plan, rest, env));
+  return guarded(() => read(plan, rest, env));
 }
