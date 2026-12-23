@@ -12,6 +12,7 @@ import { readIfPresent } from "../commands/ops/files.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { repoName } from "./checkout.ts";
+import { climbs } from "./sandbox.ts";
 import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const REPORT: Spec = {
@@ -60,7 +61,7 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
   return guarded(() => {
     const flags = parseFlags(REPORT, argv);
     const assets = resolve(env.cwd, env.assetsPath);
-    if (env.assetsPath.startsWith("~") || !isAbsent(assets))
+    if (env.assetsPath.startsWith("~") || climbs(env.assetsPath) || !isAbsent(assets))
       deferNow("assets present or unreadable");
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");

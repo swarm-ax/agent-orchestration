@@ -5,7 +5,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { handbackReport } from "./handback-report.ts";
 import { plainRef } from "./history.ts";
-import { isMissingPath, requireEmptySandbox } from "./sandbox.ts";
+import { climbs, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -70,6 +70,8 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
       requireEmptySandbox(env);
       refuse("submit a receipt with handback --ref ITEM --report FILE before querying it");
     }
+    if ([report, text(flags, "--receipt"), env.assetsPath].some(climbs))
+      deferNow("a path with .. needs Python");
     if (isMissingPath(env, report)) {
       requireEmptySandbox(env);
       return handled(1, [`action: make '${report}' a readable report and rerun ${rerun(flags)}`]);

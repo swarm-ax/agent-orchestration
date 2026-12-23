@@ -16,3 +16,6 @@ export function requireEmptySandbox(env: LedgerEnv): void {
 export function isMissingPath(env: LedgerEnv, path: string): boolean {
   return !path.startsWith("~") && isAbsent(resolve(env.cwd, path));
 }
+
+/** `resolve` drops `x/..` as text; the oracle opens the path, where `x` may be a link or absent. */
+export const climbs = (path: string): boolean => path.split("/").includes("..");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -160,6 +160,46 @@ await test("Git runs from the checkout root, relative Git selectors defer", () =
     const relative = run({ GIT_DIR: "../.git", GIT_WORK_TREE: ".." });
     assert.equal(relative.actual.status, "defer", JSON.stringify(relative.actual));
     assert.ok(relative.expected.stdout.includes("handback: incomplete |"));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("a path with .. is Python's to open", () => {
+  const box = sandbox("STATUS: DONE\n");
+  try {
+    mkdirSync(join(box.dir, "other", "child"), { recursive: true });
+    writeFileSync(join(box.dir, "other", "r.md"), "STATUS: ESCALATE\n");
+    writeFileSync(join(box.dir, "other", "only.md"), "STATUS: ESCALATE\n");
+    symlinkSync("../other/child", join(box.work, "linked"));
+    const run = (report: string, ...flags: string[]) => {
+      const args = ["--ref", "task-1", "--report", report, ...flags];
+      const options = { cwd: box.work, env: box.env, encoding: "utf8" } as const;
+      return {
+        actual: runLedgerCommand("handback", args, box.paths),
+        expected: spawnSync("python3", ["-I", orch, "handback", ...args], options),
+      };
+    };
+    for (const [report, code, output] of [
+      ["linked/../r.md", 0, "declared status: escalate"],
+      ["linked/../only.md", 0, "declared status: escalate"],
+      ["missing/../r.md", 1, "a readable report"],
+    ] as const) {
+      const { actual, expected } = run(report);
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.equal(expected.status, code);
+      assert.ok(expected.stdout.includes(output), expected.stdout);
+    }
+    // Lexically absent, but Python finds this sidecar through the link.
+    const sidecar = run("r.md", "--receipt", "linked/../only.md");
+    assert.equal(sidecar.actual.status, "defer", JSON.stringify(sidecar.actual));
+    assert.ok(!sidecar.expected.stdout.includes("supply a readable JSON file"));
+    // Python drops a trailing slash and `.`, as the port does.
+    for (const report of ["r.md/", "./r.md"]) {
+      const { actual, expected } = run(report);
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      assert.equal(actual.stdout, expected.stdout);
+    }
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
