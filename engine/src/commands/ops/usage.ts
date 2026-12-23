@@ -11,17 +11,19 @@ import {
   type YamlMap,
 } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, type Parsed, type Spec } from "./argv.ts";
 import { assetsFile, fromCwd, readIfPresent } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
+import { sessionRows, sessionsRoot } from "./usage-sessions.ts";
 import {
+  appendBulk,
   appendUsage,
   physical,
   readPlain,
   requireQuietPlans,
   skillVersion,
+  stampOf,
   UsageWriteFailed,
 } from "./usage-store.ts";
 
@@ -39,6 +41,10 @@ const SPEC: Spec = {
   },
 };
 const HARNESS_ENV = ["AGENT_ORCHESTRATION_HARNESS", "T3CODE_THREAD_ID", "CODEX_THREAD_ID"];
+/** The only flags a bulk session capture takes here. */
+const BULK = words("--from --sessions --ledger --assets --now --plans-dir --full");
+const SOURCE_BYTES = 64 * 1024 * 1024;
+const MAX_ROWS = 10_000;
 /** Flags that read a source, a catalog or a plan, or that add refresh and quality fields. */
 const UNSUPPORTED = words(
   "--input --sessions --since --model --quality --refresh-from --catalog --refresh --skip-incomplete",
@@ -101,14 +107,6 @@ function usageFields(estimate: readonly [string, number] | undefined): Record<st
   );
 }
 
-/** `get_now(--now).isoformat(timespec="seconds")`; the wall clock needs the zone Python would use. */
-function stampOf(flags: ReadonlyMap<string, string>, ctx: OpsContext): string {
-  const given = flags.get("--now");
-  if (given !== undefined) return flagStamp(given);
-  if (ctx.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
-  return localStamp(new Date(ctx.now?.() ?? Date.now()));
-}
-
 /** `_usage_project_policy`: a checkout that declares a policy may switch usage off or cap rows. */
 function requireNoPolicy(ctx: OpsContext): void {
   if (Object.keys(ctx.env).some((name) => name.startsWith("GIT_")))
@@ -127,24 +125,93 @@ function requireNoPolicy(ctx: OpsContext): void {
   if (loadPolicy(root, read).found) deferNow("the checkout declares an orchestration policy");
 }
 
-type Capture = { key: string; role: string; ref: string | undefined; ts: string; version: string };
+type Stamped = { ts: string; version: string };
 
-function lineOf(capture: Capture, usage: Record<string, unknown>, host: string): string {
-  const { key, role, ref, ts, version } = capture;
+/** One ledger line: the entry, then what Python's store adds on write. */
+function lineOf(entry: object, stamped: Stamped, host: string): string {
+  const { ts, version } = stamped;
   return (
     JSON.stringify({
-      event: "usage",
-      run_key: key,
-      source: "manual",
-      role,
-      usage,
-      ...(ref === undefined ? {} : { ref }),
+      ...entry,
       ts,
       host_id: host,
       idempotency_key: randomUUID().replaceAll("-", ""),
       skill_version: version,
     }) + "\n"
   );
+}
+
+type Ledger = Stamped & { beside: string; cwd: string; ledger: string };
+
+/** What every capture needs first: quiet plans, no repo policy, the stamp and the ledger path. */
+function workspace(flags: ReadonlyMap<string, string>, ctx: OpsContext, assetsArg: string): Ledger {
+  if (assetsArg.startsWith("//")) deferNow("the assets path form needs Python");
+  const cwd = physical(ctx.cwd);
+  const beside = dirname(resolve(cwd, assetsArg));
+  const plans = flags.get("--plans-dir");
+  if (plans?.startsWith("~") === true) deferNow("the plans path form needs Python");
+  requireQuietPlans(plans === undefined ? join(beside, "plans") : fromCwd(cwd, plans));
+  requireNoPolicy(ctx);
+  const ts = stampOf(flags, ctx);
+  const own = flags.get("--ledger");
+  const ledger = own === undefined ? join(beside, "ledger.jsonl") : fromCwd(cwd, own);
+  return { beside, cwd, ledger, ts, version: skillVersion() };
+}
+
+/** A failed write is final: the row may exist, so it is reported rather than handed to Python. */
+function written(run: () => SelectionResult): SelectionResult {
+  try {
+    return run();
+  } catch (error) {
+    if (!(error instanceof UsageWriteFailed)) throw error;
+    const why = `error: writing the ledger failed (${error.message}); rerun usage to see whether the row exists\n`;
+    return handled(1, [RETRY], why);
+  }
+}
+
+/** A positive integer preference, capped at the default: a YAML float reads here as an integer. */
+function boundOf(assets: YamlMap, key: string, fallback: number): number {
+  const value = preference(assets, `ledger.${key}`);
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? Math.min(value, fallback)
+    : fallback;
+}
+
+/** `usage --from claude` in bulk: every complete session, unattributed; the rest defers. */
+function recordSessions(
+  parsed: Parsed,
+  ctx: OpsContext,
+  assetsArg: string,
+  assets: YamlMap,
+): SelectionResult {
+  const { flags, on } = parsed;
+  if ([...flags.keys(), ...on].some((name) => !BULK.includes(name)))
+    deferNow("only a plain bulk session capture is decided here");
+  const allowed = words("usage_enabled usage_max_rows usage_source_bytes");
+  const layout = preference(assets, "ledger");
+  if (!(layout instanceof Map) || [...layout.keys()].some((key) => !allowed.includes(String(key))))
+    deferNow("other ledger preferences change what is written");
+  const space = workspace(flags, ctx, assetsArg);
+  const { rows, invalid } = sessionRows({
+    root: sessionsRoot(flags.get("--sessions"), ctx),
+    limit: boundOf(assets, "usage_source_bytes", SOURCE_BYTES),
+    assets: resolve(space.cwd, assetsArg),
+  });
+  const bulk = rows.map(({ key, body }) => ({
+    key,
+    line: (host: string): string => lineOf(body, space, host),
+  }));
+  return written(() => {
+    const added = appendBulk(
+      space.ledger,
+      ctx.env,
+      bulk,
+      boundOf(assets, "usage_max_rows", MAX_ROWS),
+    );
+    const skipped = invalid === 0 ? "" : `, ${invalid} invalid ID(s)`;
+    const summary = `usage: ${added} recorded, ${rows.length - added} already recorded`;
+    return handled(0, [summary + skipped, "action: none"]);
+  });
 }
 
 /** `usage --from manual --run-id ID --role R` against a single-layout ledger; the rest defers. */
@@ -166,35 +233,24 @@ function recordManual(
   const layout = preference(assets, "ledger");
   if (!(layout instanceof Map) || layout.size !== 1)
     deferNow("other ledger preferences change what is written");
-  if (assetsArg.startsWith("//")) deferNow("the assets path form needs Python");
   const estimate = estimateOf(flags.get("--estimate"));
-  const cwd = physical(ctx.cwd);
-  const beside = dirname(resolve(cwd, assetsArg));
-  const plans = flags.get("--plans-dir");
-  if (plans?.startsWith("~") === true) deferNow("the plans path form needs Python");
-  requireQuietPlans(plans === undefined ? join(beside, "plans") : fromCwd(cwd, plans));
-  requireNoPolicy(ctx);
+  const space = workspace(flags, ctx, assetsArg);
   const key = createHash("sha256")
     .update(`["manual", ${JSON.stringify(runId)}]`)
     .digest("hex");
-  const capture = {
-    key,
-    role,
-    ref: ref === "" ? undefined : cleanRef(ref),
-    ts: stampOf(flags, ctx),
-    version: skillVersion(),
-  };
-  const own = flags.get("--ledger");
-  const ledger = own === undefined ? join(beside, "ledger.jsonl") : fromCwd(cwd, own);
-  try {
-    const usage = usageFields(estimate);
-    const added = appendUsage(ledger, ctx.env, key, (host) => lineOf(capture, usage, host));
+  const label = ref === "" ? undefined : cleanRef(ref);
+  return written(() => {
+    const entry = {
+      event: "usage",
+      run_key: key,
+      source: "manual",
+      role,
+      usage: usageFields(estimate),
+      ...(label === undefined ? {} : { ref: label }),
+    };
+    const added = appendUsage(space.ledger, ctx.env, key, (host) => lineOf(entry, space, host));
     return handled(0, [added ? "ok: usage recorded" : "ok: usage already recorded"]);
-  } catch (error) {
-    if (!(error instanceof UsageWriteFailed)) throw error;
-    const why = `error: writing the ledger failed (${error.message}); rerun usage to see whether the row exists\n`;
-    return handled(1, [RETRY], why);
-  }
+  });
 }
 
 export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
@@ -214,6 +270,8 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       return deferNow("provider layout overlays the preferences");
     if (preference(load.assets, "ledger.usage_enabled") !== true)
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
-    return recordManual(parsed, ctx, assetsArg, load.assets);
+    return flags.get("--from") === "claude"
+      ? recordSessions(parsed, ctx, assetsArg, load.assets)
+      : recordManual(parsed, ctx, assetsArg, load.assets);
   });
 }

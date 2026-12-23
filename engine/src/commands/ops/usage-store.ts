@@ -2,8 +2,12 @@ import * as fs from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { hostId, LEDGER_LOCK, withLedgerLock } from "../ledger/store.ts";
+import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
+import { textOf } from "./files.ts";
+import type { OpsContext } from "./result.ts";
 import type { Env } from "./turn-files.ts";
 
 const { O_APPEND, O_CREAT, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
@@ -47,17 +51,15 @@ function openPlain(path: string, flags: number, mode = 0): number | undefined {
 }
 
 /** The bytes of a plain file, `undefined` when it is absent; anything else defers. */
-export function readPlain(path: string): Buffer | undefined {
+export function readPlain(path: string, max = MAX_BYTES): Buffer | undefined {
   const fd = openPlain(path, O_RDONLY);
   if (fd === undefined) return undefined;
   try {
-    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    const buffer = Buffer.alloc(max + 1);
     let size = 0;
-    for (let count = 1; count > 0 && size <= MAX_BYTES; size += count)
-      count = fs.readSync(fd, buffer, size, MAX_BYTES + 1 - size, null);
-    return size > MAX_BYTES
-      ? deferNow("a file is too large to read here")
-      : buffer.subarray(0, size);
+    for (let count = 1; count > 0 && size <= max; size += count)
+      count = fs.readSync(fd, buffer, size, max + 1 - size, null);
+    return size > max ? deferNow("a file is too large to read here") : buffer.subarray(0, size);
   } finally {
     closeQuietly(fd);
   }
@@ -70,6 +72,14 @@ export function physical(path: string): string {
   } catch {
     return deferNow("the working directory is unreadable");
   }
+}
+
+/** `get_now(--now).isoformat(timespec="seconds")`; the wall clock needs the zone Python would use. */
+export function stampOf(flags: ReadonlyMap<string, string>, ctx: OpsContext): string {
+  const given = flags.get("--now");
+  if (given !== undefined) return flagStamp(given);
+  if (ctx.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
+  return localStamp(new Date(ctx.now?.() ?? Date.now()));
 }
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter next to this checkout. */
@@ -213,5 +223,60 @@ export function appendUsage(
     if (seen.found) return false;
     appendRow(real, line, seen.fresh);
     return true;
+  });
+}
+
+/** Python rotates a single ledger past this size; a capture that would reach it stays in Python. */
+const ROTATE_BYTES = 2 * 1024 * 1024;
+export type BulkRow = { key: string; line: (host: string) => string };
+type Batch = { added: string[]; fresh: boolean };
+
+/** `_usage_batch` over a strict read of the whole ledger: which rows are new, and do they fit. */
+function batch(path: string, rows: readonly BulkRow[], host: string, limit: number): Batch {
+  const bytes = readPlain(path, ROTATE_BYTES) ?? Buffer.alloc(0);
+  if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
+  // `textOf` keeps a leading BOM: Python skips such a row as invalid JSON.
+  const text = textOf(bytes, bytes.length) ?? deferNow("the ledger is not UTF-8");
+  if (text.includes("\r")) return deferNow("the ledger needs Python");
+  const recorded = new Set<unknown>();
+  let count = 0;
+  for (const line of text.split("\n").filter((each) => each !== "")) {
+    const row = parseJson(line);
+    if (typeof row !== "object" || row === null || Array.isArray(row))
+      return deferNow("a ledger row needs Python");
+    const { event, run_key: runKey } = row as Record<string, unknown>;
+    if (event !== "usage") continue;
+    count++;
+    recorded.add(runKey);
+  }
+  const added: string[] = [];
+  for (const row of rows) {
+    if (recorded.has(row.key)) continue;
+    recorded.add(row.key);
+    added.push(row.line(host));
+  }
+  if (added.length > 0 && added.length > limit - count) return deferNow("the usage row limit");
+  const size = added.reduce((sum, line) => sum + Buffer.byteLength(line), bytes.length);
+  if (size >= ROTATE_BYTES) return deferNow("the capture would rotate the ledger");
+  return { added, fresh: bytes.length === 0 };
+}
+
+/** Appends every row whose `run_key` is new, all or none; returns how many were written. */
+export function appendBulk(
+  ledger: string,
+  env: Env,
+  rows: readonly BulkRow[],
+  limit: number,
+): number {
+  const { real } = resolveLedger(ledger);
+  const host = hostId(env);
+  batch(real, rows, host, limit); // everything that defers does so before the lock exists
+  const writable = openPlain(real, O_WRONLY | O_APPEND);
+  if (writable !== undefined) closeQuietly(writable);
+  return withLedgerLock(real, () => {
+    resolveLedger(real);
+    const { added, fresh } = batch(real, rows, host, limit);
+    if (added.length > 0) appendRow(real, added.join(""), fresh);
+    return added.length;
   });
 }
