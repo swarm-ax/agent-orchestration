@@ -17,6 +17,8 @@ from .repo_common import (
     load_json,
     read_text,
 )
+from .repo_terms import contains_term, load_terms
+from .repo_yaml import parse_assets_yaml
 
 
 SKILL_WORD_BUDGET = 1500  # SKILL.md body words
@@ -104,10 +106,6 @@ def load_orch():
     return load_skill_script("orch")
 
 
-def read_yaml(text):
-    return load_skill_script("orch_assets_yaml").parse_assets_yaml(text)
-
-
 def catalog_ids(root, report):
     """Known model ids and aliases (lowercase) from every skills/*/catalog.yaml."""
     ids = set()
@@ -118,7 +116,7 @@ def catalog_ids(root, report):
     try:
         for p in paths:
             with open(p, encoding="utf-8") as stream:
-                catalog = read_yaml(stream.read()) or {}
+                catalog = parse_assets_yaml(stream.read()) or {}
             for m in catalog.get("models") or []:
                 for key in ("id", "aliases"):
                     val = m.get(key)
@@ -286,9 +284,8 @@ def check_leaks(report, md_files, texts):
 
 
 def check_private_terms(root, report, run, terms_file=None):
-    matcher = load_skill_script("orch_private_terms")
     try:
-        terms = matcher.load_terms(terms_file)
+        terms = load_terms(terms_file)
     except FileNotFoundError:
         report.note("private-terms: scan skipped; configure AO_PRIVATE_TERMS or "
                     "~/.config/agent-orchestration/private-terms.txt (file missing)", compact=True)
@@ -315,7 +312,7 @@ def check_private_terms(root, report, run, terms_file=None):
                 with open(path, encoding="utf-8", errors="replace") as fh:
                     lines = fh.readlines()
             for number, line in enumerate(lines, 1):
-                if matcher.contains_term(line, terms):
+                if contains_term(line, terms):
                     report.error("private-terms", "%s:%d: private term" % (rel, number))
         except FileNotFoundError:
             continue
@@ -377,7 +374,7 @@ def check_pinned(root, report):
 def preference_examples(text, namespaces):
     """Count opt-in examples of the form '# key: value  # help' alongside active fields."""
     text = re.sub(r"^( +)# (?=[a-z_]+: [^\s#]+  # )", r"\1", text, flags=re.MULTILINE)
-    config = read_yaml(text)["preferences"]
+    config = parse_assets_yaml(text)["preferences"]
 
     def visit(group, prefix=""):
         for key, val in group.items():
