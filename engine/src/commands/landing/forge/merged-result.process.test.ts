@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -304,6 +305,58 @@ void test("node's check runner keeps the output's tail, kills at the timeout and
       [{ kind: "error" }, 0, []],
     );
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("node's pump bounds a writer that outlives the check, as `_pump_check` does, and leaves no descriptor", () => {
+  const dir = mkdtempSync(join(tmpdir(), "b6k-pump-"));
+  // This process's descriptors on files in `dir` (Linux names each one in /proc/self/fd).
+  const open = () =>
+    process.platform !== "linux"
+      ? []
+      : readdirSync("/proc/self/fd").flatMap((fd) => {
+          try {
+            const link = readlinkSync(`/proc/self/fd/${fd}`);
+            return link.startsWith(dir) ? [link] : [];
+          } catch {
+            return [];
+          }
+        });
+  const request = (script: string, output: string) => ({
+    file: "sh",
+    args: ["-c", script, "sh", join(dir, "other")],
+    cwd: dir,
+    env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+    timeoutMs: 30_000,
+    output: join(dir, output),
+  });
+  const pids: number[] = [];
+  try {
+    const started = performance.now();
+    const flood = nodeRunCheck(request("yes & exit 0", "flood"));
+    pids.push(...flood.holders().map((holder) => holder.pid));
+    assert.deepEqual(flood.outcome, { kind: "exit", status: 0 });
+    assert.equal(flood.output.length, 8192);
+    assert.equal(Buffer.from(flood.output).toString().replaceAll("y\n", "").length < 2, true);
+    assert.ok(performance.now() - started < 5000);
+    assert.deepEqual(open(), []);
+    // Another file on the pipe's device is not the pipe.
+    const near = nodeRunCheck(request('sleep 5 > "$1" 2>&1 & echo $!', "near"));
+    pids.push(Number(Buffer.from(near.output).toString()));
+    assert.deepEqual([near.outcome, near.holders()], [{ kind: "exit", status: 0 }, []]);
+    assert.deepEqual(open(), []);
+    // spawnSync throws on an empty file name: both ends still close.
+    assert.equal(nodeRunCheck({ ...request("", "empty"), file: "" }).outcome.kind, "error");
+    assert.deepEqual(open(), []);
+  } finally {
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It is gone.
+      }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });
