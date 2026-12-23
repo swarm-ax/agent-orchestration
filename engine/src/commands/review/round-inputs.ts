@@ -1,10 +1,9 @@
 // What _review_round (orch_review_rounds.py) decides between its ledger snapshot and the recorded
-// turn: _round_policy, the row it hands to _record_review (review_result, the empty
-// _review_identity, _review_range), the escalation threshold _finish_recording reads, and which
+// turn: _round_policy, the row it hands to _record_review (review_result, _review_identity in
+// review-identity.ts, _review_range), the escalation threshold _finish_recording reads, and which
 // raised errors the command reports as ledger access or as the action. The checkout's repository
-// name, the policy and options readers and the reviewed range are ports.
+// name, the policy and options readers, the reviewed range and what the identity reads are ports.
 import { preference } from "../../core/assets.ts";
-import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { PyOSError, PyUnicodeError, PyValueError } from "../landing/forge/errors.ts";
 import { AppendFailed } from "../ledger/store.ts";
@@ -14,10 +13,13 @@ import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer, isAscii } from "./report-text.ts";
 import { reviewResult } from "./review-cli.ts";
+import { reviewIdentity } from "./review-identity.ts";
+import type { IdentityPorts } from "./review-identity.ts";
 
 /** `_assets_at(ap)`: the view the command reads, and the file text it was parsed from. */
 export interface RoundAssets {
-  readonly map: YamlMap;
+  /** The assets mapping, as `preference` reads it. */
+  readonly map: Parameters<typeof preference>[0];
   readonly text: string;
 }
 
@@ -87,7 +89,7 @@ export type RoundRow =
 
 /**
  * The row `_review_round` builds; it prints the report's advisories as Python's parser does. `range`
- * is `reviewed_range` for `--base`.
+ * is `reviewed_range` for `--base`; `identity` is what the reviewer identity reads.
  */
 export function roundRow(
   a: Row,
@@ -96,6 +98,7 @@ export function roundRow(
   home: string | undefined,
   print: (line: string) => void,
   range: () => Row,
+  identity: IdentityPorts,
 ): RoundRow {
   const row: Record<string, unknown> = { repo, ref, run_id: a.run_id };
   if (truthy(a.self_review))
@@ -105,9 +108,8 @@ export function roundRow(
   if (outcome.kind === "invalid") return outcome;
   const { result, counts, unexecuted, items } = outcome;
   if (items.length > 0) row.items = items;
-  const identity = [a.reviewer, a.implementer, a.report, given(a.base) ? null : a.head];
-  if (identity.some(given)) throw new Defer("the reviewer identity is the ReviewerSelection lane");
-  Object.assign(row, { event: "review-round", role: "reviewer" }, reviewRange(a, range));
+  const reviewer = reviewIdentity(a, repo, ref, identity);
+  Object.assign(row, { event: "review-round", role: "reviewer" }, reviewer, reviewRange(a, range));
   if (given(result)) row.result = result;
   // Python adds the counts exactly when it reports them; their JS sum rounds past 2**53.
   const sum = Object.values(counts).reduce((total, count) => total + count, 0);
