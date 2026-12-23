@@ -219,15 +219,38 @@ export type GitOp = {
   readonly env?: Readonly<Record<string, string>>;
 };
 
-/** The environments an operation adds: an alternate object store that holds every commit of the
- * remote, which Python's git reads because it inherits `os.environ`, or a GIT_* variable these
- * commands ignore. */
+/** An object directory of the operation's own ("@/" is its checkout), with the checkout's objects
+ * as an alternate: Python's fetch writes what it brings there, not into `.git/objects`. */
+export const OWN_OBJECTS = {
+  GIT_OBJECT_DIRECTORY: "@/objects-x",
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: "@/.git/objects",
+};
+
+/** The environments an operation adds, as Python's git inherits `os.environ`: an alternate object
+ * store that holds every commit of the remote, an object directory of its own, or a GIT_* variable
+ * these commands ignore. */
 function extraEnv(gen: Gen, fix: Fixture): Record<string, string> | undefined {
   return odds<Record<string, string> | undefined>(gen, [
-    [0.7, undefined],
-    [0.15, { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(fix.root, "origin.git", "objects") }],
-    [0.15, { GIT_MERGE_VERBOSITY: "5" }],
+    [0.65, undefined],
+    [0.12, { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(fix.root, "origin.git", "objects") }],
+    [0.1, OWN_OBJECTS],
+    [0.13, { GIT_MERGE_VERBOSITY: "5" }],
   ]);
+}
+
+/** `op.env` for the checkout at `repo`: "@/" names it, and the own object directory exists. */
+export function placedEnv(op: GitOp, repo: string): Record<string, string> | undefined {
+  if (op.env === undefined) return undefined;
+  const env = Object.fromEntries(
+    Object.entries(op.env).map(([name, value]) => [
+      name,
+      value.startsWith("@/") ? join(repo, value.slice(2)) : value,
+    ]),
+  );
+  const own = env["GIT_OBJECT_DIRECTORY"];
+  if (own !== undefined)
+    for (const sub of ["pack", "info"]) mkdirSync(join(own, sub), { recursive: true });
+  return env;
 }
 
 /** [old tip, new tip, head, reviewed base] for each F10 outcome a real repository reaches. */

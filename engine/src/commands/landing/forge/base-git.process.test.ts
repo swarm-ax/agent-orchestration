@@ -11,7 +11,14 @@ import { test } from "node:test";
 import { spawnExec } from "../../../core/git-node.ts";
 import { Defer } from "../../review/report-text.ts";
 import { parseForgeItem } from "../forge-item.ts";
-import { fixture, gitOperations, oracle, present } from "./base-git-harness.process.test.ts";
+import {
+  fixture,
+  gitOperations,
+  oracle,
+  OWN_OBJECTS,
+  placedEnv,
+  present,
+} from "./base-git-harness.process.test.ts";
 import type { Fixture, GitOp } from "./base-git-harness.process.test.ts";
 import { ensureCommitsLocal, isBaseInvariant, policyBlobOidLocal } from "./entry.ts";
 import type { LocalGitPorts, PyJson } from "./entry.ts";
@@ -108,7 +115,8 @@ async function compare(fix: Fixture, ops: readonly GitOp[]): Promise<Compared[]>
     ops.map((op, index): Placed => {
       const repo = join(fix.root, side, String(index));
       cpSync(fix.templates[op.template] ?? "", repo, { recursive: true });
-      return { ...op, repo };
+      const env = placedEnv(op, repo);
+      return { ...op, repo, ...(env === undefined ? {} : { env }) };
     });
   const sides = { py: place("py"), ts: place("ts") };
   const python = oracle(fix, sides.py);
@@ -148,12 +156,15 @@ void test("the base checks decide, call git and fetch as Python's on real reposi
     const fix = fixture(root);
     const rows = await compare(fix, gitOperations(fix, 617_67, 300));
     const reached = new Map<unknown, number>();
-    let [deferred, pulled, fetched, alternate] = [0, 0, 0, 0];
+    let [deferred, pulled, fetched, alternate, own] = [0, 0, 0, 0, 0];
     for (const [index, row] of rows.entries()) {
       const { op, got, local } = row;
       agree(row, `op ${index}: ${JSON.stringify(op)}`);
       if (got.result === "defer") deferred++;
-      if (op.env?.["GIT_ALTERNATE_OBJECT_DIRECTORIES"] !== undefined) alternate++;
+      if (op.env?.["GIT_OBJECT_DIRECTORY"] !== undefined) {
+        // Fetches into the operation's own object directory leave the checkout's objects as they were.
+        if (got.calls.some((entry) => entry.includes("fetch"))) own++;
+      } else if (op.env?.["GIT_ALTERNATE_OBJECT_DIRECTORIES"] !== undefined) alternate++;
       if (op.kind === "invariant") {
         const reason = ((got.result as unknown[])[1] as unknown[])[1];
         reached.set(reason, (reached.get(reason) ?? 0) + 1);
@@ -168,21 +179,23 @@ void test("the base checks decide, call git and fetch as Python's on real reposi
     assert.ok(pulled > 0, "no PR head came through refs/pull/12/head");
     assert.ok(fetched > 0, "no missing commit came by its SHA");
     assert.ok(alternate >= 30, `alternate ${alternate}`);
+    assert.ok(own >= 5, `own ${own}`);
     assert.equal(deferred, 0);
     console.log(
-      `# ${rows.length} ops, ${deferred} deferred, ${fetched} fetched, ${pulled} pulled, ${alternate} with an alternate store, reasons ${JSON.stringify([...reached])}`,
+      `# ${rows.length} ops, ${deferred} deferred, ${fetched} fetched, ${pulled} pulled, ${alternate} with an alternate store, ${own} fetched into their own object directory, reasons ${JSON.stringify([...reached])}`,
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-void test("a commit in an alternate object store is local, as git sees it from Python's environment", async () => {
+void test("git finds and fetches objects where Python's environment points it", async () => {
   const root = mkdtempSync(join(tmpdir(), "b6f2a-"));
   try {
     const fix = fixture(root);
     const stores = {
       alternate: { GIT_ALTERNATE_OBJECT_DIRECTORIES: join(fix.root, "origin.git", "objects") },
+      own: OWN_OBJECTS,
       inert: { GIT_MERGE_VERBOSITY: "5" },
       none: {},
     };
@@ -197,7 +210,7 @@ void test("a commit in an alternate object store is local, as git sees it from P
     const results = rows.map((row) => row.got.result);
     const fetched = ["ok", [fix.shas.N2, fix.shas.B2].sort()];
     // Each operation has its own copy of a checkout with B0 alone, so only the alternate store
-    // lets the policy read see B2.
+    // lets the policy read see B2; with an object directory of its own, the fetch writes there.
     assert.deepEqual(results, [
       ["ok", []],
       ["ok", fix.digests.changed],
@@ -205,10 +218,12 @@ void test("a commit in an alternate object store is local, as git sees it from P
       ["ok", null],
       fetched,
       ["ok", null],
+      fetched,
+      ["ok", null],
     ]);
     assert.deepEqual(
       rows.map((row) => row.local.includes("N2")),
-      [false, false, true, false, true, false],
+      [false, false, false, false, true, false, true, false],
     );
   } finally {
     rmSync(root, { recursive: true, force: true });
