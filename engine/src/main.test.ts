@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -167,4 +169,66 @@ else:
   );
   assert.equal(result.status, 0, result.stderr);
   assert.ok(result.stdout.includes("checkout"), result.stdout);
+});
+
+await test("native RPC identifies the launcher checkout to the daemon", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-id-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const engine = join(dir, "engine");
+  const skills = join(dir, "skills", "agent-orchestration");
+  const runtime = join(dir, "run");
+  mkdirSync(engine);
+  mkdirSync(join(skills, "scripts"), { recursive: true });
+  mkdirSync(join(runtime, "ao"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(skills, "SKILL.md"), 'version: "1.2.3"\n');
+  const assets = join(dir, "assets.yaml");
+  writeFileSync(assets, "daemon:\n  mode: on\n");
+  writeFileSync(
+    join(engine, "bridge.py"),
+    `import sys
+if "--settings" in sys.argv:
+ print('["on", 1800, null, 4096, 2, "off"]')
+else:
+ print('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"fallback"}}')
+`,
+  );
+  let root = "";
+  const server = createServer((socket) => {
+    let buffer = "";
+    socket.on("data", (chunk: Buffer) => {
+      buffer += chunk.toString();
+      const newline = buffer.indexOf("\n");
+      if (newline < 0 || root !== "") return;
+      const hello = JSON.parse(buffer.slice(0, newline)) as Record<string, unknown>;
+      root = String(hello.engine_root);
+      socket.write(JSON.stringify({ jsonrpc: "2.0", id: 0, result: hello }) + "\n");
+      socket.write('{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"daemon"}}\n');
+    });
+  });
+  server.listen(join(runtime, "ao", "d.sock"));
+  await once(server, "listening");
+  t.after(() => server.close());
+  const source = `process.argv = [process.argv[0], "main.ts", "--rpc"]; const { main } = await import(${JSON.stringify(mainUrl)}); process.exitCode = await main(undefined, true);`;
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", source], {
+    env: {
+      PATH: process.env.PATH ?? "",
+      AO_ENGINE_DIR: engine,
+      AGENT_ORCHESTRATION_ASSETS: assets,
+      XDG_RUNTIME_DIR: runtime,
+    },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+  child.stdin.end('{"jsonrpc":"2.0","id":1,"method":"query"}');
+  const code: unknown = (await once(child, "close", { signal: AbortSignal.timeout(10000) }))[0];
+  assert.equal(code, 0, stderr);
+  assert.equal(root, engine);
+  assert.ok(stdout.includes("daemon"), stdout);
 });
