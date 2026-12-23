@@ -23,7 +23,7 @@ const numeric = pythonRegex(String.raw`(-?\.?[0-9][0-9_.]*(?:[eE][+-]?[0-9]+)?)`
 const inexact = (token: string, at: number): boolean =>
   at % 2 === 1 &&
   (token.length >= 15 || (pythonRegex("[.eE]").test(token) && Number.isInteger(Number(token))));
-const foreign = pythonRegex(String.raw`[^\x00-\x7F]`);
+const foreign = pythonRegex(String.raw`[^\x00-\x7F]|\?`); // "?" marks an explicit key
 const SPACES = ["\t", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
 
 function balanced(value: string): boolean {

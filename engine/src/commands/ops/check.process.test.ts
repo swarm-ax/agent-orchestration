@@ -139,6 +139,11 @@ const cases: Case[] = [
     "F12 block field after a scalar item",
     providers("id: a\n    efforts:\n      - low\n        policy: avoid"),
   ),
+  deferred("F13 explicit key in a flow map", providers("{id: a, ? id: b}")),
+  deferred(
+    "F13 explicit preference key in a flow map",
+    prefs("review: {warn_red_ci_on_clean: true, ? warn_red_ci_on_clean: false}"),
+  ),
   deferred("F1 overflowing budget", providers(`{id: a, budget_usd: ${"9".repeat(320)}.0}`)),
   deferred("F1 float preference", prefs("escalation: {max: 2.0}")),
   deferred("F2 quoted flow key", providers("{id: a, 'id': b}")),
