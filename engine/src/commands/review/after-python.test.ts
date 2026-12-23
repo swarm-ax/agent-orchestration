@@ -25,6 +25,8 @@ const FILES = ["lib/b.ts", "src/a.ts"];
 const OPTIONS = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: [] };
 const NOTE = (cause: string) =>
   `lineage: rounds not bridged (${cause}); Python's round stands without cross-PR lineage`;
+const UNJUDGED = (cause: string) =>
+  `lineage: round not certified (${cause}); Python's round stands without its certified blobs`;
 
 const round = (run: string, head: string, extra: Row = {}): Row => ({
   repo: REPO,
@@ -209,7 +211,7 @@ void test("lineage off reads nothing; each failure prints one fixed note and wri
   afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, ports);
   assert.deepEqual(warned, [
     NOTE("the ledger could not be read before Python"),
-    NOTE("the review options cannot be read"),
+    UNJUDGED("the review options cannot be read"),
     NOTE("the ledger cannot be read"),
   ]);
   assert.deepEqual(odd.warned, [NOTE("the ledger cannot be read")]);
@@ -439,4 +441,63 @@ void test("a divergence close with a torn line after it neither closes nor seals
   writeFileSync(ledger, TORN, { flag: "a" });
   afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r2" }, ports);
   assert.deepEqual([warned, store(stateDb)], [[MALFORMED], { certs: pending(H1), closed: [] }]);
+});
+
+void test("the review options are read once, only when a round could certify, and never for a close (L3)", (t) => {
+  const { ledger, stateDb, warned, ports, write } = setup(t);
+  let reads = 0;
+  const options = () => (reads++, OPTIONS);
+  const counted = { ...ports, options };
+  // An author's run and a round with an identity never certify, so they read no options.
+  write({ event: "complete", role: "implementer", run_id: "a1" });
+  let mark = beforePython(ledger);
+  write(round("a1", H1, { ref: "v8" }));
+  afterPython(ledger, mark, { repo: REPO, ref: "v8", runId: "a1" }, counted);
+  mark = beforePython(ledger);
+  write(round("i1", H1, { ref: "v7", implementer: "family-a:model", model: "family-b:model" }));
+  afterPython(ledger, mark, { repo: REPO, ref: "v7", runId: "i1" }, counted);
+  assert.equal(reads, 0);
+  // The run's round and Python's amend of it read them once.
+  mark = beforePython(ledger);
+  write(round("r1", H1), round("r1", H1, { resolves_added: ["older"] }));
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, counted);
+  assert.equal(reads, 1);
+  mark = beforePython(ledger);
+  write(capClose);
+  afterPython(ledger, mark, { repo: REPO, ref: REF }, counted);
+  const { certs, closed } = store(stateDb);
+  assert.deepEqual([reads, warned, closed], [1, [], [[REF, H1, 0]]]);
+  assert.ok(
+    certs.length === FILES.length && certs.every(([, , v]) => String(v).startsWith(`${H1}~`)),
+    JSON.stringify(certs),
+  );
+});
+
+void test("without the options port, a round that could certify says so once and Python's close still closes (L3)", (t) => {
+  const { ledger, stateDb, warned, ports, write } = setup(t);
+  const production: BridgePorts = { lineage: ports.lineage };
+  const mark = beforePython(ledger);
+  write(round("r1", H1), round("r1", H1, { resolves_added: ["older"] }), capClose);
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, production);
+  assert.deepEqual(
+    [warned, store(stateDb)],
+    [[UNJUDGED("the review options are not ported")], { certs: [], closed: [[REF, H1, 0]] }],
+  );
+});
+
+void test("options that cannot be read say so once without their text, and the close still closes (L3)", (t) => {
+  const { ledger, stateDb, warned, ports, write } = setup(t);
+  const options = () => {
+    throw new Error("/abs/path\n");
+  };
+  const other = (row: Row): Row => ({ ...row, repo: "other" });
+  const mark = beforePython(ledger);
+  // Another repository's round of the ref would hold it, but without options nothing is judged.
+  write(other(round("o1", H2)), round("r1", H1), round("r1", H1, { resolves_added: ["x"] }));
+  write(capClose);
+  afterPython(ledger, mark, { repo: REPO, ref: REF, runId: "r1" }, { ...ports, options });
+  assert.deepEqual(
+    [warned, store(stateDb)],
+    [[UNJUDGED("the review options cannot be read")], { certs: [], closed: [[REF, H1, 0]] }],
+  );
 });
