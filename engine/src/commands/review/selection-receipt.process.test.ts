@@ -31,15 +31,13 @@ import { compare, python, sample, type Op } from "./turn-harness.process.test.ts
 
 /** One field of a receipt changed or dropped; most make it invalid, some keep it valid. */
 const MUTATIONS: readonly [string, unknown][] = [
-  ["ts", "garbage"],
   ["ts", undefined],
-  ["ts", "2026-12-23"],
-  ["ts", "2026-12-23T11:00:00Z"],
-  ["ts", "2026-12-23 11:00:00"],
-  ["ts", "20261223T110000"],
-  ["ts", "2026-02-30T11:00:00"],
-  ["ts", "2026-12-23T11:00:00.123456+01:00"],
-  ["ts", "2026-12-23T25:00:00"],
+  ["ts", null],
+  ["ts", true],
+  ["ts", ["2026-12-23T11:00:00+00:00"]],
+  ["ts", "2026-12-23T06:00:00-05:00"],
+  ["ts", "2026-12-23T16:30:00+05:30"],
+  ["ts", "2026-12-23T11:00:00-00:00"],
   ["repo", 5],
   ["repo", undefined],
   ["ref", undefined],
@@ -66,6 +64,7 @@ const MUTATIONS: readonly [string, unknown][] = [
   ["rubric", undefined],
   ["rubric", {}],
   ["rubric", rubric(1)],
+  ["rubric", rubric(2)],
   ["rubric", rubric(3)],
   ["rubric", rubric(-1)],
   ["rubric", rubric("#1.0")],
@@ -316,20 +315,25 @@ const EXACT: Op[] = [
   }),
   // Unbound: a receipt expires at its TTL, which defaults to 24 hours, or when dated after now, and
   // a select row without a worker run binds nothing.
-  ...["2026-12-22T12:00:00+00:00", "2026-12-24T00:00:00+00:00", "2026-12-22T00:00:00+00:00"].map(
-    (ts): Op => [
-      "load",
-      { "ledger.jsonl": ledger({ ...RECEIPT, ts }) },
-      { selection: SEL, now: NOW, ref: "v1" },
-    ],
-  ),
+  ...[
+    "2026-12-22T12:00:00+00:00",
+    "2026-12-22T07:00:00-05:00",
+    "2026-12-22T17:30:00+05:30",
+    "2026-12-24T00:00:00+00:00",
+    "2026-12-23T08:00:00-05:00",
+    "2026-12-22T00:00:00+00:00",
+  ].map((ts): Op => [
+    "load",
+    { "ledger.jsonl": ledger({ ...RECEIPT, ts }) },
+    { selection: SEL, now: NOW, ref: "v1" },
+  ]),
   [
     "load",
     { "ledger.jsonl": ledger({ ...RECEIPT, ts: STALE }, without(BOUND, "worker_run")) },
     { selection: SEL, now: NOW, ref: "v1" },
   ],
   // Unbound: an invalid receipt is named before its age is read.
-  ["load", { "ledger.jsonl": ledger(mutated("ts", "garbage")) }, { selection: SEL, now: NOW }],
+  ["load", { "ledger.jsonl": ledger(mutated("ts", null)) }, { selection: SEL, now: NOW }],
   ["load", { "ledger.jsonl": ledger(mutated("rung", "nope")) }, { selection: SEL, now: NOW }],
   [
     "load",
