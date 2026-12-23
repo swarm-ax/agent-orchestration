@@ -1,0 +1,116 @@
+// Only YAML shapes on which Python records no diagnostic; everything else defers.
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { parseYaml, type YamlMap } from "../../core/entry.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { deferNow } from "../selection/types.ts";
+import { readIfPresent } from "./files.ts";
+
+const quoted = pythonRegex(String.raw`(?<![^\s[{,:])("(?:\\.|[^"\\])*"|'(?:''|[^'])*')`);
+const line = pythonRegex(
+  String.raw`^( *)(- )?(?:(?P<key>[A-Za-z0-9_.-]+):(?P<value>| .*)|(?P<item>[^\s:&!*>|%@?].*))\Z`,
+);
+const innermost = pythonRegex(String.raw`\{[^{}]*\}`);
+const comment = pythonRegex(String.raw`(^|\s)#.*$`);
+const marker = pythonRegex(String.raw`^[&!*>|%@?"']`);
+const opener = pythonRegex(String.raw`^[\[{]`);
+const flow = pythonRegex(String.raw`^(?:\[.*\]|\{.*\})$`);
+const anchor = pythonRegex(String.raw`[&!*]`);
+const SPACES = ["\t", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"];
+
+function balanced(value: string): boolean {
+  const open: string[] = [];
+  for (const char of value) {
+    if (char === "[") open.push("]");
+    else if (char === "{") open.push("}");
+    else if ((char === "]" || char === "}") && open.pop() !== char) return false;
+  }
+  return open.length === 0;
+}
+
+function uniqueFlowKeys(value: string): boolean {
+  let rest = value;
+  for (let inner = innermost.exec(rest); inner; inner = innermost.exec(rest)) {
+    const parts = inner[0].slice(1, -1).split(",");
+    const keys = parts
+      .filter((part) => part.includes(":"))
+      .map((part) => part.slice(0, part.indexOf(":")).trim());
+    if (new Set(keys).size !== keys.length) return false;
+    rest = rest.slice(0, inner.index) + "0" + rest.slice(inner.index + inner[0].length);
+  }
+  return true;
+}
+
+function plainValue(value: string): boolean {
+  if (value === "") return true;
+  if (marker.test(value)) return false;
+  if (!opener.test(value)) return true;
+  return flow.test(value) && balanced(value) && !anchor.test(value) && uniqueFlowKeys(value);
+}
+
+type Level = { indent: number; keys: Set<string> };
+type Entry = { indent: number; dash: boolean; key: string | undefined; value: string };
+
+function entryOf(text: string): Entry | undefined {
+  const match = line.exec(text);
+  if (match === null) return undefined;
+  const [, spaces = "", dash, key, value, item] = match;
+  return {
+    indent: spaces.length + (dash === undefined ? 0 : 2),
+    dash: dash !== undefined,
+    key,
+    value: (value ?? item ?? "").trim(),
+  };
+}
+
+function place(levels: Level[], entry: Entry, opened: boolean): boolean {
+  const top = levels.at(-1)?.indent ?? -1;
+  if (entry.indent > top) {
+    if (levels.length > 0 && !opened) return false;
+    levels.push({ indent: entry.indent, keys: new Set() });
+  } else {
+    while ((levels.at(-1)?.indent ?? -1) > entry.indent) levels.pop();
+    if (levels.at(-1)?.indent !== entry.indent) return false;
+    if (entry.dash) levels.at(-1)?.keys.clear();
+  }
+  const keys = levels.at(-1)?.keys;
+  if (entry.key === undefined) return entry.dash;
+  if (keys === undefined || keys.has(entry.key)) return false;
+  keys.add(entry.key);
+  return true;
+}
+
+function plainYaml(text: string): boolean {
+  if (SPACES.some((char) => text.includes(char))) return false;
+  const names: string[] = [];
+  const levels: Level[] = [];
+  let opened = false;
+  for (const source of text.split("\n")) {
+    const parts = source.split(quoted).map((part, at) => {
+      if (at % 2 === 0) return part;
+      if (!names.includes(part)) names.push(part);
+      return `q${names.indexOf(part)}`;
+    });
+    const bare = parts.join("").replace(comment, "").trimEnd();
+    if (bare === "") continue;
+    const entry = entryOf(bare);
+    if (entry === undefined || !plainValue(entry.value) || !place(levels, entry, opened))
+      return false;
+    opened = entry.key !== undefined && entry.value === "";
+  }
+  return true;
+}
+
+export const shipped = (name: string): string =>
+  fileURLToPath(new URL(`../../../../skills/agent-orchestration/${name}`, import.meta.url));
+
+export function mapping(path: string, absent: string, max: number): YamlMap {
+  const text = readIfPresent(path, max) ?? deferNow(absent);
+  const parsed = plainYaml(text) ? parseYaml(text) : undefined;
+  return parsed instanceof Map ? parsed : deferNow("YAML needs Python");
+}
+
+export const hasLocalCatalog = (assets: string): boolean =>
+  existsSync(`${dirname(assets)}/catalog.local.yaml`);
