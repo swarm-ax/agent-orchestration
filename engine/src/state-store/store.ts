@@ -9,7 +9,7 @@ import {
 } from "./schema.ts";
 
 const MIN_SQLITE_VERSION = 3051003;
-const DEFAULT_BUSY_TIMEOUT_MS = 5000;
+export const DEFAULT_BUSY_TIMEOUT_MS = 5000;
 const MAX_BUSY_TIMEOUT_MS = 0x7fffffff;
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
@@ -99,7 +99,7 @@ export function readText(value: unknown, name: string): string {
   return value;
 }
 
-function assertSqliteVersion(db: DatabaseSync): void {
+export function assertSqliteVersion(db: DatabaseSync): void {
   const raw = String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? "");
   const parts = raw.split(".").map(Number);
   const major = parts[0] ?? Number.NaN;
@@ -114,7 +114,7 @@ function assertSqliteVersion(db: DatabaseSync): void {
     throw new Error(`SQLite 3.51.3 or newer required (found ${raw || "unknown"})`);
 }
 
-function readSchemaVersion(db: DatabaseSync): number {
+export function readSchemaVersion(db: DatabaseSync): number {
   const meta = db
     .prepare("SELECT type FROM sqlite_master WHERE name = 'meta' COLLATE NOCASE")
     .get();
@@ -215,7 +215,7 @@ function initializeSchema(db: DatabaseSync, nowMs: number): void {
   }
 }
 
-function runInTransaction<T>(
+export function runInTransaction<T>(
   db: DatabaseSync,
   active: { value: boolean },
   beginSql: "BEGIN" | "BEGIN IMMEDIATE",

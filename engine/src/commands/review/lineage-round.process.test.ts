@@ -17,6 +17,8 @@ import type { CapHooks, CertifyPorts, Row } from "./entry.ts";
 import { compare, json, sample } from "./turn-harness.process.test.ts";
 import type { Op } from "./turn-harness.process.test.ts";
 
+const REPAIR =
+  "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
 const temp = mkdtempSync(join(resolve(tmpdir()), "ao-lineage-round-"));
 after(() => rmSync(temp, { recursive: true, force: true }));
 
@@ -131,7 +133,13 @@ void test("the first round is Python's row without lineage or at a root, and see
   assert.ok(asked > ops.length / 10, `the first-round port answered ${asked} of ${ops.length}`);
   // LW6b: the same broken store at a later clean round warns, and the file is left as it was.
   const before = readFileSync(path);
-  const row = { base: "a".repeat(40), head: "b".repeat(40), dirty: false, result: "clean" };
+  const row = {
+    event: "review-round",
+    base: "a".repeat(40),
+    head: "b".repeat(40),
+    dirty: false,
+    result: "clean",
+  };
   const ports: CertifyPorts = {
     writer: () => ({ ok: true, store: openStateStore(path) }),
     observe: () => [],
@@ -141,6 +149,9 @@ void test("the first round is Python's row without lineage or at a root, and see
     { repo: "owner/repo", prRef: "7", row, outcome: "clean", replayed: false, rows: [[0, row]] },
     ports,
   );
-  assert.equal(outcome.kind, "warning");
+  assert.deepEqual(outcome, {
+    kind: "warning",
+    message: `certified blobs not recorded (the state store cannot be opened); ${REPAIR}`,
+  });
   assert.deepEqual(readFileSync(path), before);
 });

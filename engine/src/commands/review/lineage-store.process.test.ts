@@ -247,7 +247,11 @@ void test("a store write that fails certifies nothing and leaves the round to st
     },
     certifyPorts(stateDb, cwd),
   );
+  // The fixed cause of the write stage, never SQLite's text.
   assert.equal(outcome.kind, "warning");
-  assert.ok(outcome.message.includes("disk full"), outcome.message);
+  assert.ok(
+    outcome.message.startsWith("certified blobs not recorded (the state store write failed); "),
+  );
+  assert.ok(!outcome.message.includes("disk full"), outcome.message);
   assert.deepEqual(stored(stateDb), []);
 });

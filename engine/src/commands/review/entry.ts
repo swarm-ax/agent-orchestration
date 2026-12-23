@@ -34,6 +34,7 @@ export * from "./review-rows.ts";
 export * from "./reviewed-range.ts";
 export * from "./risk-paths.ts";
 export * from "./round-inputs.ts";
+export * from "./round-lineage.ts";
 export * from "./row-types.ts";
 export * from "./scope.ts";
 export * from "./turn.ts";
