@@ -1,6 +1,7 @@
 // F15.1 and F15.6-F15.10, `orch_landing_once._github_landing_state` and `_adapter_admission`: what
 // the forge says of a one-call landing before and after its review. They are range-read's
-// `oneCallState` and `adapterAdmission`; the identity router's calls are no-ops until B7.
+// `oneCallState` and `adapterAdmission`; the identity router's calls are no-ops: Python retires
+// that layer.
 import { isCommitSha } from "../../review/refs.ts";
 import { Defer } from "../../review/report-text.ts";
 import { receiptPreflight } from "../args.ts";

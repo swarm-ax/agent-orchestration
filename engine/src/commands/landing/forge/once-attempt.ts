@@ -56,8 +56,10 @@ export function attemptOnce(run: OneCallRun, regime: string): PyObject | Landing
   if (stop !== null) return stop;
   ports.validateEffect(live);
   const retryRemoved = (a["retry_removed"] ?? null) as PyJson;
-  earlierAttempt(run, retryRemoved, () => run.useQueue && adapterRequiredChecks(live));
-  const pending = run.useQueue ? checkAdapterPending(live, regime) : [];
+  // Past an effect the checks below decide either way after the clear, as Python clears first.
+  const beforeClear = () => run.useQueue && !run.stage.effected && adapterRequiredChecks(live);
+  earlierAttempt(run, retryRemoved, beforeClear);
+  const pending = run.useQueue ? checkAdapterPending(live, regime, run.stage.effected) : [];
   if (pending.length > 0) run.lastPending.splice(0, run.lastPending.length, ...pending);
   checkDeadline(run);
   return mutate(run, live, { pending, regime, retryRemoved });

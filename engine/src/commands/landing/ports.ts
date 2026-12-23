@@ -71,7 +71,8 @@ export interface LandingAdapter {
   queueRecovery(item: ForgeItem, branch: string): string;
 }
 
-/** `orch_identity_shadow_router` as land-check consults it; its observers are no-ops until B7. */
+/** `orch_identity_shadow_router` as land-check consults it; its observers are no-ops: Python
+ * retires that layer. */
 export interface IdentityRouter {
   /** `admission_hold(repo=...)`: the hold text; null or empty admits. */
   admissionHold(repo: string | null): string | null;

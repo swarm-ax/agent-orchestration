@@ -110,6 +110,7 @@ type Answer = {
   readonly saved: PyObject;
   readonly state: PyObject;
   readonly root: string;
+  readonly advice: ReturnType<StatusPorts["advicePlan"]>;
 };
 
 /** F12.3-F12.9: the action for the forge's `result`, or the `ValueError` it is. */
@@ -124,7 +125,7 @@ function answer(ports: StatusPorts, seen: Seen, found: Answer, result: PyJson): 
   if (pyTruthy(checksError)) ports.out(`note: GitHub checks unreadable: ${pyStr(checksError)}`);
   const [status, sha, reason] = [result.get("status"), result.get("sha"), result.get("reason")];
   if (status === "merged" && typeof sha === "string" && markers.COMMIT_SHA.test(sha)) {
-    const advice = ports.landingAdvice(a, field(state, "head"));
+    const advice = ports.landingAdvice(a, field(state, "head"), found.advice);
     closeLineage(ports.closing, item, saved, ports.out);
     return `merged at ${sha}; ${text.fetchAll(root)}${advice}`;
   }
@@ -174,7 +175,9 @@ function read(ports: StatusPorts, seen: Seen, item: ForgeItem): string {
     const path = markers.githubMarkerPath(files, a, state, context);
     seen.marker = markers.readAttemptMarker(files, path)?.get("state");
   }
-  return answer(ports, seen, { item, saved, state, root }, ports.forge(a, state));
+  // A merged status prints the worktree advice, whose settings are read before the forge's status.
+  const advice = ports.advicePlan(a);
+  return answer(ports, seen, { item, saved, state, root, advice }, ports.forge(a, state));
 }
 
 /** `queue_status(core, a)` (`land-check --status`): prints the `action:` line and returns the rc. */

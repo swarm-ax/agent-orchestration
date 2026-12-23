@@ -173,10 +173,12 @@ function fakes(here: string, script: Script, calls: unknown[][], out: (line: str
   return { ports, before };
 }
 
-/** A Defer's operation: whether its directory stayed as the port found it, and that directory. */
+/** A Defer's operation: whether its directory stayed as the port found it, that directory, and the
+ * calls the port made before it. */
 interface Deferred {
   readonly intact: boolean;
   readonly prepared: Record<string, string>;
+  readonly calls: unknown[][];
 }
 
 /** One operation on the port: `[outcome, stdout, calls]`, or its Defer. */
@@ -225,7 +227,8 @@ function typescript(
   } catch (error) {
     if (error instanceof Defer) {
       const ledger = () => dirname(githubMarkerPath(ports.files, a, current, ports.context));
-      return { intact: untouched(here, prepared, op.kind === "github" ? ledger : null), prepared };
+      const intact = untouched(here, prepared, op.kind === "github" ? ledger : null);
+      return { intact, prepared, calls };
     }
     outcome = raised(error);
   }
@@ -322,10 +325,18 @@ void test("4,000 seeded queue receipt operations match Python's outcomes, output
         // A Defer leaves its directory as it found it; Python's goes in its own way, so neither
         // side's copy of it is compared.
         assert.ok(got.intact, `op ${index} deferred and changed its directory`);
-        // Python raises a known error first only at the unlink of a removed attempt, before the
-        // live read the port defers in; Python's rerun raises it again.
+        // Python raises a known error past the calls the port made before its Defer, or at the
+        // unlink of a removed attempt, before the live read the port defers in; Python's rerun
+        // raises it again.
         const known = KNOWN.some((text) => JSON.stringify(theirs[0]).includes(text));
-        assert.ok(!known || unremovable(theirs), `op ${index} deferred: ${JSON.stringify(op)}`);
+        const pythonCalls = theirs[2] as unknown[];
+        const past =
+          got.calls.length < pythonCalls.length &&
+          got.calls.every((call, at) => kindOf(call) === kindOf(pythonCalls[at]));
+        assert.ok(
+          !known || past || unremovable(theirs),
+          `op ${index} deferred: ${JSON.stringify(op)}`,
+        );
         // Python went on to change what the port's Defer kept, such as a removed attempt.
         const moved = Object.entries(got.prepared).some(
           ([path, entry]) => pythonTree[`./op${index}${path.slice(1)}`] !== entry,

@@ -390,8 +390,9 @@ function statusOp(gen: Gen): StatusOp {
             }
           : gen.pick(STATUS),
       ],
+      // The advice plan is read before every status call (B5f), so its Defer is rarer.
       advice: [
-        gen.next() < 0.04
+        gen.next() < 0.02
           ? { return: "", defer: true }
           : { return: gen.pick(["", "", "; then retire the worktree"]) },
       ],

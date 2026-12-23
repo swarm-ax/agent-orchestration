@@ -54,7 +54,7 @@ void test("adapter_required_checks keeps required, named, printable checks by st
     assert.deepEqual(adapterRequiredChecks(range({ head: "abc", checks })), [[], []]);
 });
 
-void test("a non-ASCII status is no status, a Latin name is printable, others defer (B6l)", () => {
+void test("a non-ASCII status is no status; names read the engine's tables but unstable code points (B6l, #1737 R1)", () => {
   // Only ß ſ ẞ K ﬀ-ﬆ casefold into ASCII, and no status holds what they give.
   const statuses = [
     "pend\u0130ng",
@@ -76,8 +76,14 @@ void test("a non-ASCII status is no status, a Latin name is printable, others de
     ],
   });
   assert.deepEqual(adapterRequiredChecks(latin), [["Compilación"], ["e\u0301", "\u00a1\u036f"]]);
-  // Past U+036F, Python's tables decide.
-  for (const name of ["\u0370", "\u03a9", "Сборка", "构建", "\u{1F680}"])
+  // Past U+036F the engine's tables decide too, but for code points Python's version decides.
+  const scripts = ["\u0370", "\u03a9", "Сборка", "构建", "\u{1F680}"];
+  const unprintable = ["\u200b", "lint\u3000", "\u{1F469}\u200d\u{1F4BB}"];
+  const other = range({
+    checks: [...scripts, ...unprintable].map((name) => check(name, "pending")),
+  });
+  assert.deepEqual(adapterRequiredChecks(other), [scripts, []]);
+  for (const name of ["\u0558", "\u{1fae8} flaky e2e"])
     assert.throws(() => adapterRequiredChecks(range({ checks: [check(name, "pending")] })), Defer);
 });
 

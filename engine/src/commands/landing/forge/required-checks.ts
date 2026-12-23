@@ -3,8 +3,13 @@
 import { isAscii, shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { strip } from "../../../core/yaml.ts";
 import { Defer } from "../../review/report-text.ts";
-import { FailedRequiredChecks, PendingRequiredChecks, PyKeyError } from "./errors.ts";
-import { isPrintableName } from "./forge-text.ts";
+import {
+  FailedRequiredChecks,
+  PendingRequiredChecks,
+  PyKeyError,
+  UndecidedRequiredChecks,
+} from "./errors.ts";
+import { isPrintableName, printableAnswer, UNICODE_VERSION } from "./forge-text.ts";
 import { get, isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { byCodePoint } from "./py-value.ts";
@@ -19,15 +24,23 @@ function casefold(status: PyJson | undefined): string | null {
   return status.toLowerCase();
 }
 
-/** `adapter_required_checks`: the sorted required check names that are pending and failed. */
-export function adapterRequiredChecks(current: PyObject): [string[], string[]] {
+/** `name.isprintable()`, or where Python's Unicode version decides, a Defer or `undecided`. */
+const printableName = (name: string, undecided?: boolean): boolean =>
+  undecided === undefined ? isPrintableName(name) : (printableAnswer(name, true) ?? undecided);
+
+/** `adapter_required_checks`: the sorted required check names that are pending and failed; a name
+ * Python's Unicode version decides defers, or reads as `undecided`. */
+export function adapterRequiredChecks(
+  current: PyObject,
+  undecided?: boolean,
+): [string[], string[]] {
   const checks = get(current, "checks");
   const pending = new Set<string>();
   const failed = new Set<string>();
   for (const check of isList(checks) ? checks : []) {
     if (!isDict(check) || get(check, "required") !== true) continue;
     const name = get(check, "name");
-    if (typeof name !== "string" || strip(name) === "" || !isPrintableName(name)) continue;
+    if (typeof name !== "string" || strip(name) === "" || !printableName(name, undecided)) continue;
     const status = casefold(get(check, "status"));
     if (status === "pending") pending.add(name);
     else if (status !== null && FAILED.includes(status)) failed.add(name);
@@ -42,17 +55,61 @@ function headOf(current: PyObject): string {
   return head;
 }
 
-/**
- * `check_adapter_pending`: in the queue the pending names, else a hold for pending (or, before
- * enqueue, failed) checks. `regime` is `merge_queue_checks`; any other value acts as `auto`.
- */
-export function checkAdapterPending(current: PyObject, regime = "auto"): string[] {
-  const [pending, failed] = adapterRequiredChecks(current);
+function pendingOf(current: PyObject, regime: string, undecided?: boolean): string[] {
+  const [pending, failed] = adapterRequiredChecks(current, undecided);
   if (regime === "in-queue") return pending;
   if (regime === "before-enqueue" && failed.length > 0)
     throw new FailedRequiredChecks(headOf(current), failed);
   if (pending.length > 0) throw new PendingRequiredChecks(headOf(current), pending);
   return [];
+}
+
+/** What a read of the checks leads Python to: the names it returns, or its hold. */
+type Outcome = { readonly names: readonly string[]; readonly hold?: Error };
+
+function outcome(read: () => string[]): Outcome {
+  try {
+    return { names: read() };
+  } catch (error) {
+    if (error instanceof PendingRequiredChecks || error instanceof FailedRequiredChecks)
+      return { names: error.names, hold: error };
+    throw error;
+  }
+}
+
+/** Whether both reads lead Python the same way: the same names returned, the same failed checks,
+ * or a pending hold either way, which only names its checks once the deadline passes. */
+function same(x: Outcome, y: Outcome): boolean {
+  if (x.hold instanceof PendingRequiredChecks && y.hold instanceof PendingRequiredChecks)
+    return true;
+  return (
+    x.hold?.constructor === y.hold?.constructor &&
+    JSON.stringify(x.names) === JSON.stringify(y.names)
+  );
+}
+
+/**
+ * `check_adapter_pending`: in the queue the pending names, else a hold for pending (or, before
+ * enqueue, failed) checks. `regime` is `merge_queue_checks`; any other value acts as `auto`. Past
+ * the call's first effect (`effected`) a name Python's Unicode version decides is read as
+ * printable and as not: where both lead Python the same way it goes on as the first does, and
+ * where they part it holds on the names they count.
+ */
+export function checkAdapterPending(
+  current: PyObject,
+  regime = "auto",
+  effected = false,
+): string[] {
+  if (!effected) return pendingOf(current, regime);
+  const [counted, skipped] = [true, false].map((read) =>
+    outcome(() => pendingOf(current, regime, read)),
+  ) as [Outcome, Outcome];
+  if (same(counted, skipped)) {
+    if (counted.hold !== undefined) throw counted.hold;
+    return [...counted.names];
+  }
+  const names = [...new Set(adapterRequiredChecks(current, true).flat())].sort(byCodePoint);
+  throw new UndecidedRequiredChecks(headOf(current), names, UNICODE_VERSION);
 }
 
 /** `_manual_check_route`: the `gh pr checks` command and the guidance that names it. */

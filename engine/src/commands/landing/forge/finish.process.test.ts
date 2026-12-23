@@ -24,7 +24,14 @@ import {
   PyValueError,
   sortedDumps,
 } from "./entry.ts";
-import type { FinishPorts, PyJson, PyObject, QueueOptions, QueuePorts } from "./entry.ts";
+import type {
+  FinishPorts,
+  OneCallPorts,
+  PyJson,
+  PyObject,
+  QueueOptions,
+  QueuePorts,
+} from "./entry.ts";
 import { FINISH_CALLS, finishOperations } from "./finish-harness.process.test.ts";
 import type { FinishOp, Step } from "./finish-harness.process.test.ts";
 import { pyKind } from "./range-read-harness.process.test.ts";
@@ -54,6 +61,13 @@ const ERRORS: Readonly<Record<string, (message: unknown) => Error>> = {
   TypeError: (message) => new PyTypeError(String(message)),
 };
 const EFFECTS = new Set(["write", "github", "executable", "advice"]);
+/** The oracle stubs `_execute_one_call` with `"one-call"`; the port's first use stops it here. */
+class OneCall extends Error {}
+const ONE_CALL = new Proxy({} as OneCallPorts, {
+  get: () => {
+    throw new OneCall();
+  },
+});
 const effect = (call: readonly unknown[]): boolean =>
   EFFECTS.has(String(call[0])) || (call[0] === "forge" && call[1] !== "read");
 
@@ -142,10 +156,12 @@ function fakes(op: FinishOp, model: ReturnType<typeof world>) {
       const got = answer("closing");
       return got === undefined ? [] : (py(got) as PyJson[]);
     },
+    oneCall: ONE_CALL,
     recheck: (_a, ledger) => {
       record("recheck", ledger);
       return answer("recheck") === true ? STOP : null;
     },
+    advicePlan: () => ({ repoDir: "repo" }),
     landingAdvice: (_a, head) => {
       record("advice", head);
       return `; advice for ${head}`;
@@ -193,6 +209,7 @@ function typescript(op: FinishOp, entry: Record<string, unknown>): Row {
     evidence: op.evidence,
     action: op.action,
     attestation: op.attestation,
+    admission: { ledgerRealpath: "/real/ledger.jsonl", raw: entry },
   };
   let row: unknown[];
   try {
@@ -202,7 +219,8 @@ function typescript(op: FinishOp, entry: Record<string, unknown>): Row {
     if (error instanceof Defer)
       return { deferred: error.message, fakes: calls, lines, calls: json(model.calls) as Call[] };
     const text = error instanceof Error ? error.message : String(error);
-    row = [["raise", pyKind(error), text], [], false, calls, lines];
+    const outcome = error instanceof OneCall ? ["rc", "one-call"] : ["raise", pyKind(error), text];
+    row = [outcome, [], false, calls, lines];
   }
   return { got: json(row), calls: json(model.calls) as Call[], local: [...model.local].sort() };
 }

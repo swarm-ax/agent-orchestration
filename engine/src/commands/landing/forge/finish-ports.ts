@@ -1,13 +1,16 @@
 // What `_finish_landing` (F14) takes: the preflight `_prepare_landing` returns, the inputs the
 // landing decision fingerprints, and the collaborators other #617 slices port. The identity
-// observers are no-ops until B7.
+// observers are no-ops: Python retires that layer.
 import type { LandArgs } from "../command.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import type { Json, JsonObject } from "../ports.ts";
 import type { LandingStop } from "../stop.ts";
+import type { Admission } from "./admission-ports.ts";
 import type { LocalGitPorts } from "./local-git.ts";
+import type { OneCallPorts } from "./once-ports.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import type { QueueOptions, QueuePorts } from "./queue-ports.ts";
+import type { AdvicePlan } from "./worktree-advice.ts";
 
 /** `LandingPreflight(item, current, coordinates, saved)`. */
 export interface LandingPreflight {
@@ -30,18 +33,25 @@ export interface FinishInput {
   /** The action that passed, `land now...`. */
   readonly action: string;
   readonly attestation: JsonObject | null;
+  /** Where `a._admission_path` keeps a one-call landing's admitted range. */
+  readonly admission: Admission;
 }
 
 /** The finish's collaborators. */
 export interface FinishPorts {
   readonly queue: QueuePorts;
   readonly git: LocalGitPorts;
+  /** One-call landing's execution (`executeOneCall`). */
+  readonly oneCall: OneCallPorts;
   /** `orch_landing.github_closing_issues(target, expected_head=..., expected_base_ref=...)`. */
   closingIssues(target: string, head: PyJson, baseRef: PyJson): readonly PyJson[];
   /** `recheck_ledger_before_execution(core, a, ledger)`: the hold it ends with, or null. */
   recheck(a: LandArgs, ledger: string): LandingStop | null;
-  /** `orch_worktrees.landing_advice(a, head)`. It runs after the merge, so it must never defer. */
-  landingAdvice(a: LandArgs, head: string): string;
+  /** `advicePlan`: what `orch_worktrees.landing_advice` reads, before any effect. */
+  advicePlan(a: LandArgs): AdvicePlan;
+  /** `orch_worktrees.landing_advice(a, head)` from its plan. It runs after the merge, so it must
+   * never defer. */
+  landingAdvice(a: LandArgs, head: string, plan: AdvicePlan): string;
   /** `queue_receipt.queue_with_github(core, a, current, live, decision, attestation, land, ...)`. */
   queueGithub(
     ports: QueuePorts,
@@ -82,6 +92,8 @@ export interface FinishPlan {
   /** `inputs["land"]`, undefined when the policy has none. */
   readonly land: Json | undefined;
   readonly attestation: PyJson;
+  /** What a `--receipt` merge's worktree advice reads; null off the merge. */
+  readonly advice: AdvicePlan | null;
 }
 
 /** `_fresh_receipt(core, a)` and `_status_command(core, a)`. */

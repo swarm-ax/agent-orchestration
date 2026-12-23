@@ -55,6 +55,17 @@ export class PendingRequiredChecks extends LandingRetry {
   }
 }
 
+/** A pending hold the --wait-checks loop does not retry: what an attempt past the call's first
+ * effect cannot decide as Python would, held instead of deferring (#1737 R2). */
+export class UndecidedRequiredChecks extends PendingRequiredChecks {
+  /** Why the port cannot decide it. */
+  readonly reason: string;
+  constructor(head: string, names: readonly string[], reason: string) {
+    super(head, names);
+    this.reason = reason;
+  }
+}
+
 /** `FailedRequiredChecks`. */
 export class FailedRequiredChecks extends LandingRetry {
   readonly head: string;

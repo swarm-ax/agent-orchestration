@@ -12,6 +12,7 @@ import type { BaseOp } from "./base-ops-harness.process.test.ts";
 import { T0 } from "./base-world-harness.process.test.ts";
 import { generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
+import { FRESH_CHECKS, UNICODE_CHECKS } from "./unicode-checks-harness.process.test.ts";
 
 /** A fake's answer: a value or an error by its Python class and message. `confirm` lists the removal
  * ids GitHub's state hands to `on_retry_removed`; a mutation may first check `verify` as the live
@@ -74,15 +75,6 @@ const CHECKS: readonly unknown[] = [
     { name: "lint", status: "error", required: true },
   ],
   "nope",
-];
-// Checks that are not ASCII: a Latin name and a status the port reads as Python does, names past
-// U+036F that Python's Unicode tables decide, and a skipped check that needs neither.
-const UNICODE_CHECKS: readonly unknown[] = [
-  [{ name: "Compilación", status: "pending", required: true }],
-  [{ name: "ci", status: "PÉNDING", required: true }],
-  [{ name: "Сборка", status: "pending", required: true }],
-  [{ name: "构建", status: "success", required: true }],
-  [{ name: "Compilación", status: "pending", required: false }],
 ];
 const sha = (value: unknown, fallback: string): string =>
   typeof value === "string" && value.length === 40 && isCommitSha(value) ? value : fallback;
@@ -343,12 +335,12 @@ function onceOp(gen: Gen): OnceOp {
 }
 
 /** A confirmed retry that clears an older attempt's marker just before the queue's required
- * checks, which are not ASCII. */
+ * checks, which are not ASCII; half of them defer after the reads. */
 function freshRetry(gen: Gen, op: OnceOp): OnceOp {
   const read = (op.script.read ?? []).map((entry): Step => {
     const value = entry.return;
     if (typeof value !== "object" || value === null) return entry;
-    return { return: { ...value, checks: gen.pick(UNICODE_CHECKS) } };
+    return { return: { ...value, checks: gen.pick(FRESH_CHECKS) } };
   });
   const state = [op.current["head"], "main", "open", op.set["_linked_issues"]];
   return {

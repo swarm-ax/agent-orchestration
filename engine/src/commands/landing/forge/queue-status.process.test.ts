@@ -136,11 +136,14 @@ function world(here: string, op: StatusOp, a: Args, saved: () => PyObject | null
         record("has", checkout, repo);
         return (step("has").return ?? true) as boolean;
       },
+      // The advice's settings are read before the status call, so its Defer comes first.
+      advicePlan: () => {
+        if (steps.get("advice")?.[0]?.defer === true) throw new Defer("the advice plan defers");
+        return { repoDir: here };
+      },
       landingAdvice: (_args, head) => {
         record("advice", head);
-        const entry = step("advice");
-        if (entry.defer === true) throw new Defer("orch_worktrees.landing_advice is not ported");
-        return (entry.return ?? "") as string;
+        return (step("advice").return ?? "") as string;
       },
       closing: {
         reviewRows: () => {

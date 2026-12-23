@@ -11,7 +11,7 @@ import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedClosing } from "../ports.ts";
 import { nodeStateFiles, pyJsonLoads, receiptQueueStatus, statusCommand } from "./entry.ts";
-import type { PyJson, PyObject, StatusPorts } from "./entry.ts";
+import type { AdvicePlan, PyJson, PyObject, StatusPorts } from "./entry.ts";
 import { attemptPath } from "./markers.ts";
 
 const [A, B, C, D] = ["a", "b", "c", "d"].map((char) => char.repeat(40)) as [
@@ -51,7 +51,8 @@ type Options = {
   readonly answer?: unknown;
   readonly rows?: readonly Readonly<Record<string, unknown>>[] | (() => never);
   readonly has?: boolean;
-  readonly advice?: () => string;
+  readonly plan?: () => AdvicePlan;
+  readonly advice?: StatusPorts["landingAdvice"];
   readonly note?: string;
 };
 
@@ -79,6 +80,7 @@ function world(t: TestContext, options: Options = {}) {
     },
     repoDir: () => join(dir, "co"),
     hasForgeRepo: () => options.has ?? true,
+    advicePlan: options.plan ?? (() => ({ repoDir: "repo" })),
     landingAdvice: options.advice ?? (() => ""),
     closing: {
       reviewRows: typeof rows === "function" ? rows : () => rows,
@@ -161,15 +163,24 @@ void test("D5: every way the closing is not recorded is a fixed note before the 
   }
 });
 
-void test("D5 and #1646 F1: the worktree advice defers before the closing or any line", (t) => {
+void test("D5, #1646 F1 and B5f: the worktree advice defers before the status call", (t) => {
   const run = world(t, {
     answer: { status: "merged", sha: D, checks_error: "oops" },
-    advice: () => {
-      throw new Defer("orch_worktrees is not ported");
+    plan: () => {
+      throw new Defer("retire: auto removes worktrees after the merge");
     },
   });
   assert.throws(() => receiptQueueStatus(run.ports, ARGS), Defer);
-  assert.deepEqual([run.closings, run.lines], [[], []]);
+  assert.deepEqual([run.forged, run.closings, run.lines], [[], [], []]);
+  // A merged status gives the advice the plan read before the call.
+  const plan = { text: "; advice" };
+  const merged = world(t, {
+    answer: { status: "merged", sha: D },
+    plan: () => plan,
+    advice: (_a, _head, read) => (read === plan ? "; advice" : "; another plan"),
+  });
+  assert.equal(receiptQueueStatus(merged.ports, ARGS), 0);
+  assert.equal(merged.lines.at(-1)?.endsWith("fetch --all; advice"), true, merged.lines.join("\n"));
 });
 
 void test("F12.5: a merge without a full object name is no merge, and nothing is closed", (t) => {

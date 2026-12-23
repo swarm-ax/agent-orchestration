@@ -12,6 +12,7 @@ import { defaultLedger } from "./markers.ts";
 import type { OneCallInput, OneCallPorts } from "./once-ports.ts";
 import type { PyJson } from "./py-json.ts";
 import { pyTruthy } from "./py-value.ts";
+import { deferRevalidation } from "./recheck.ts";
 
 export interface OneCallPlan {
   readonly target: string;
@@ -29,6 +30,8 @@ export interface OneCallPlan {
   readonly givenDeadline: number | undefined;
   readonly repoDir: string;
   readonly ledger: string;
+  /** What the merge's worktree advice reads; null under the queue. */
+  readonly advice: ReturnType<OneCallPorts["advicePlan"]> | null;
 }
 
 /** `dict.get(key)` of a policy value, as Python holds it. */
@@ -45,6 +48,7 @@ function rangeText(input: OneCallInput): [string, string, string, string] {
 
 /** The values the call reads, or the Defer for one it cannot read as Python does. */
 export function oneCallPlan(ports: OneCallPorts, a: LandArgs, input: OneCallInput): OneCallPlan {
+  deferRevalidation(a);
   const [target, head, baseRef, base] = rangeText(input);
   // GitHub compares and copies `a._linked_issues` as a list.
   if (a["adapter"] === "github" && !Array.isArray(a["_linked_issues"]))
@@ -73,5 +77,6 @@ export function oneCallPlan(ports: OneCallPorts, a: LandArgs, input: OneCallInpu
     givenDeadline: raw ?? undefined,
     repoDir: ports.repoDir(repo === "" ? "." : repo),
     ledger: defaultLedger(ports.files, a, ports.context),
+    advice: input.useQueue ? null : ports.advicePlan(a),
   };
 }
