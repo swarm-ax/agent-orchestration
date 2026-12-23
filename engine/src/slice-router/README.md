@@ -233,9 +233,9 @@ through `dispatchSliceC` next to the real `orch.py` (`ORCH_BIN`, else the checko
 
 #### Worktrees
 
-| Command and form | Class                                   | Conditions, and what defers                                                                                                                                                                                                     |
-| ---------------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `worktrees`      | full parity (writes the advisory cache) | default `preferences.worktrees` and no `Worktrees` policy. Defers: any argument, assets the host layer refuses, a git failure, a non-UTF-8 name, a tree walk over 500 ms. Cases: `commands/worktrees/worktrees.process.test.ts` |
+| Command and form | Class                                   | Conditions, and what defers                                                                                                                                                                                                                                                                                                              |
+| ---------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worktrees`      | full parity (writes the advisory cache) | default `preferences.worktrees` and no `Worktrees` policy. Defers: any argument, assets the host layer refuses, a steering `GIT_*` variable, `core.fsmonitor` or a clean or process filter in git config, a failed stat, a git failure, a non-UTF-8 name, a tree walk over 500 ms. Cases: `commands/worktrees/worktrees.process.test.ts` |
 
 ## Host layer
 

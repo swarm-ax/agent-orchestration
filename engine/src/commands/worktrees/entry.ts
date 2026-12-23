@@ -1,7 +1,8 @@
 /**
  * `orch.py worktrees` (the plain read form): a port of `orch_worktrees.worktrees_cmd` on the
  * defaults. It defers on any argument (`--retire` changes git state), on `preferences.worktrees` or
- * a `Worktrees` policy, and on any git failure; `orch.py` answers those.
+ * a `Worktrees` policy, on `GIT_*` or git config that could run a program, on a stat it cannot
+ * match and on any git failure; `orch.py` answers those.
  */
 import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -15,6 +16,7 @@ import {
   loosely,
   MIN_IDLE_HOURS,
   requireDefaults,
+  requireNoPrograms,
   saveSummary,
   type Context,
 } from "./host.ts";
@@ -55,6 +57,24 @@ function checkouts(ctx: Context): Checkout[] {
   return found;
 }
 
+/** Node reports a link loop or an unreadable target differently from Python: those defer. */
+function linksDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return deferNow("the stat of a link failed");
+  }
+}
+
+/** The newest of the git files; one that cannot be statted (no index) defers. */
+function touched(files: readonly string[]): number {
+  try {
+    return Math.max(...files.map((file) => statSync(file).mtimeMs));
+  } catch {
+    return deferNow("the stat of a git file failed");
+  }
+}
+
 /** A directory's entries as `os.walk` splits them: a link to a directory counts as one. */
 function split(dir: string): { dirs: string[]; files: string[]; real: string[] } {
   const dirs: string[] = [];
@@ -63,9 +83,7 @@ function split(dir: string): { dirs: string[]; files: string[]; real: string[] }
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const name = exact(entry.name);
     if (entry.isDirectory()) real.push(name);
-    const linked =
-      entry.isSymbolicLink() &&
-      statSync(join(dir, name), { throwIfNoEntry: false })?.isDirectory() === true;
+    const linked = entry.isSymbolicLink() && linksDirectory(join(dir, name));
     (entry.isDirectory() || linked ? dirs : files).push(name);
   }
   return { dirs, files, real };
@@ -74,7 +92,7 @@ function split(dir: string): { dirs: string[]; files: string[]; real: string[] }
 function treeReason(path: string, gitdir: string): string | undefined {
   const cutoff = Date.now() - MIN_IDLE_HOURS * 3_600_000;
   const stamps = [join(path, ".git"), join(gitdir, "HEAD"), join(gitdir, "index")];
-  if (stamps.some((file) => statSync(file).mtimeMs > cutoff)) return "recent";
+  if (touched(stamps) > cutoff) return "recent";
   const deadline = performance.now() + WALK_LIMIT_MS;
   const pending = [path];
   let recent = false;
@@ -116,6 +134,7 @@ function inspect(ctx: Context, checkout: Checkout, cwd: string, parents: Set<str
     if ((mode & 0o170000) !== 0o100000 || (mode & 0o444) === 0) return "unreadable";
     const gitdir = git(ctx, path, "rev-parse", "--absolute-git-dir");
     if (readdirSync(gitdir).some((name) => MARKERS.includes(name))) return "in-progress";
+    requireNoPrograms(ctx, path);
     const entries = git(ctx, path, "ls-files", "-v", "--stage", "-z").split("\0");
     if (entries.some((entry) => entry.slice(2, 9) === "160000 ")) return "submodule";
     // `-v` marks assume-unchanged entries in lower case and skip-worktree ones with `S`.

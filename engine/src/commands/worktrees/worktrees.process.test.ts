@@ -2,12 +2,15 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  existsSync,
   lutimesSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,12 +35,7 @@ const env: Record<string, string> = {
   PATH: process.env.PATH ?? "",
   HOME: home,
   LANG: "C.UTF-8",
-  GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
-  GIT_AUTHOR_NAME: "fixture",
-  GIT_AUTHOR_EMAIL: "fixture@example.invalid",
-  GIT_COMMITTER_NAME: "fixture",
-  GIT_COMMITTER_EMAIL: "fixture@example.invalid",
 };
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
@@ -53,6 +51,10 @@ function age(dir: string): void {
 }
 
 mkdirSync(state, { recursive: true });
+writeFileSync(
+  join(home, ".gitconfig"),
+  "[user]\nname = fixture\nemail = fixture@example.invalid\n",
+);
 mkdirSync(repo);
 git(repo, "init", "-q", "-b", "main", "--template=");
 writeFileSync(join(repo, "a.txt"), "a\n");
@@ -110,10 +112,10 @@ const forget = (): void => {
   for (const [name] of summaries()) rmSync(join(state, name));
 };
 
-function engine(argv: string[], cwd: string) {
+function engine(argv: string[], cwd: string, extra: Record<string, string> = {}) {
   const route = {
     assets: { preferences: { runtime: { engine: "ts" } } },
-    env,
+    env: { ...env, ...extra },
     nativeAvailable: true,
     nodeAvailable: true,
   };
@@ -167,4 +169,89 @@ void test("worktrees defers what it does not model, and writes nothing", () => {
   writeFileSync(join(repo, ".agents/orchestration.md"), "- Worktrees: {retire: off}\n");
   deferred([], "Worktrees");
   rmSync(join(repo, ".agents"), { recursive: true });
+});
+
+/** A fresh repository with one commit (also `origin/main`) and, unless bare, one aged worktree. */
+function small(name: string, ...add: string[]): { main: string; dir: string } {
+  const main = join(base, name, "main");
+  const dir = join(base, name, "linked");
+  mkdirSync(main, { recursive: true });
+  git(main, "init", "-q", "-b", "main", "--template=");
+  if (name !== "no-index") writeFileSync(join(main, ".gitignore"), "loop\n");
+  git(main, "add", "-A");
+  git(main, "commit", "--allow-empty", "-qm", "base");
+  git(main, "update-ref", "refs/remotes/origin/main", "HEAD");
+  git(main, "worktree", "add", "-q", "--detach", ...add, dir);
+  age(join(base, name));
+  return { main, dir };
+}
+
+/** The engine defers, having run nothing that shows and written nothing. */
+function quiet(main: string, reason: string, extra: Record<string, string> = {}): void {
+  assets("version: 1\n");
+  forget();
+  const result = engine([], main, extra);
+  assert.ok(result.status === "defer" && result.reason.includes(reason), JSON.stringify(result));
+  assert.deepEqual(summaries(), []);
+}
+
+/** An fsmonitor hook or clean filter that records that it ran. */
+function spy(name: string): { script: string; log: string } {
+  const [script, log] = [join(base, `${name}.sh`), join(base, `${name}.log`)];
+  writeFileSync(script, `#!/bin/sh\necho ran >>'${log}'\ncat\n`, { mode: 0o755 });
+  return { script, log };
+}
+
+for (const key of ["core.fsmonitor", "filter.spy.clean"])
+  void test(`worktrees defers before git can run ${key}`, () => {
+    const { main } = small(key);
+    const { script, log } = spy(key);
+    writeFileSync(join(main, ".git/info-attributes"), "");
+    git(main, "config", "core.attributesFile", join(main, ".git/info-attributes"));
+    writeFileSync(join(main, ".git/info-attributes"), "* filter=spy\n");
+    git(main, "config", key, script);
+    quiet(main, "can run");
+    assert.equal(existsSync(log), false, "a deferred call ran the hook");
+  });
+
+void test("worktrees defers under a GIT_* variable before any git call", () => {
+  const { main } = small("trace");
+  const log = join(base, "trace.log");
+  quiet(main, "GIT_TRACE", { GIT_TRACE: log });
+  assert.equal(existsSync(log), false, "a deferred call ran git");
+});
+
+void test("worktrees defers on a symlink loop, which os.walk reads as a file", () => {
+  const { main, dir } = small("loop");
+  symlinkSync("loop", join(dir, "loop"));
+  age(dir);
+  assets("version: 1\n");
+  assert.match(python([], main).stdout, pythonRegex("retire linked\n"));
+  quiet(main, "stat");
+});
+
+void test("worktrees defers on a checkout with no index", () => {
+  const { main, dir } = small("no-index", "--no-checkout");
+  assert.equal(existsSync(join(git(dir, "rev-parse", "--absolute-git-dir"), "index")), false);
+  assets("version: 1\n");
+  assert.match(python([], main).stdout, pythonRegex("keep linked unreadable\n"));
+  quiet(main, "stat");
+});
+
+void test("the summary is mode 0600 under any umask, as Python writes it", () => {
+  const { main } = small("umask");
+  assets("version: 1\n");
+  const modes = (): number[] =>
+    summaries().map(([name]) => statSync(join(state, name)).mode & 0o777);
+  const before = process.umask(0o277);
+  try {
+    forget();
+    python([], main);
+    assert.deepEqual(modes(), [0o600]);
+    forget();
+    assert.equal(engine([], main).status, "handled");
+    assert.deepEqual(modes(), [0o600]);
+  } finally {
+    process.umask(before);
+  }
 });
