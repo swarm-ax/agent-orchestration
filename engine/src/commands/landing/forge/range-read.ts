@@ -1,7 +1,8 @@
 // F9.1-F9.10, `orch_landing_preflight._read_landing_range`: the live range the landing reads from
 // the forge, checked against the checkout, the one-call GitHub state or adapter admission, and
 // `--ref`. The forge read, the checkout remotes, the one-call flow and the GitHub closing issues are
-// ports; `a` is the namespace record the landing copies, which the read updates as Python's does.
+// ports; `a` is the namespace record the landing copies, which the read updates as Python's does,
+// unless it defers: Python then runs the same command on the `a` it was given.
 import { Defer } from "../../review/report-text.ts";
 import { forgeRef, parseForgeItem } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
@@ -17,7 +18,8 @@ import { landingRefKey } from "./ref-key.ts";
 const CHECKOUT =
   "choose a checkout remote whose effective fetch URL matches the canonical forge repository";
 
-/** What the range read asks of the rest of the landing. */
+/** What the range read asks of the rest of the landing. A port writes only to the record it is
+ * handed, which is the read's working copy of `a`. */
 export interface RangeReadPorts {
   /** `_landing_forge_call(core, a, "read", deadline=a._wait_checks_deadline)`: the checked range. */
   read(a: Readonly<Record<string, unknown>>): PyObject;
@@ -75,8 +77,28 @@ function namesItem(a: Readonly<Record<string, unknown>>, ref: string): boolean {
   return refNamesTarget(ref, a["ref"]);
 }
 
-/** `_read_landing_range(core, a, repo_dir, one_call)`. */
+/** `_read_landing_range(core, a, repo_dir, one_call)`: the read runs on a copy of `a`, whose writes,
+ * the ports' included, reach `a` when it returns or raises Python's error, and are dropped when it
+ * defers. */
 export function readLandingRange(
+  ports: RangeReadPorts,
+  a: Record<string, unknown>,
+  repoDir: string,
+  oneCall: boolean,
+): LandingRange {
+  const draft = { ...a };
+  let keep = true;
+  try {
+    return readRange(ports, draft, repoDir, oneCall);
+  } catch (error) {
+    if (error instanceof Defer) keep = false;
+    throw error;
+  } finally {
+    if (keep) Object.assign(a, draft);
+  }
+}
+
+function readRange(
   ports: RangeReadPorts,
   a: Record<string, unknown>,
   repoDir: string,
