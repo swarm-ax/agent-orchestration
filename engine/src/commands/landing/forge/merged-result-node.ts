@@ -18,12 +18,14 @@ const PUMP_WAIT_MS = 10_000;
 /** `_run_check` in a node child, so the pump has an event loop of its own: it starts the request
  * on stdin with stdout and stderr on fd 4, kills it at the timeout, keeps the last `CHECK_TAIL`
  * bytes of fd 3 and, once the check exits, reads at most 16 more times. It prints the outcome and
- * the tail as JSON. Should its parent die, it exits within 100 ms and leaves the check, as
- * Python's dying operator does. */
+ * the tail as JSON. Its parent's PID comes as its argument: should that parent be gone before the
+ * check starts, it never starts it; should it die later, the pump exits within 100 ms and leaves
+ * the check, as Python's dying operator does. */
 export const PUMP = `
-const parent = process.ppid;
+const parent = Number(process.argv[1]);
+const orphaned = () => process.ppid !== parent;
 setInterval(() => {
-  if (process.ppid !== parent) process.exit(1);
+  if (orphaned()) process.exit(1);
 }, 100);
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -55,6 +57,7 @@ const done = (outcome) => {
   fs.writeSync(1, JSON.stringify({ outcome, tail: tail.toString("base64") }));
   process.exit(0);
 };
+if (orphaned()) process.exit(1);
 let child;
 try {
   child = spawn(file, args, { cwd, env, stdio: ["ignore", 4, 4] });
@@ -114,13 +117,13 @@ function pumpOutcome(outcome: object): CheckOutcome | null {
   if (outcome.kind !== "exit" || keys(outcome) !== "kind status" || !("status" in outcome))
     return null;
   const { status } = outcome;
-  if (status !== null && typeof status !== "number") return null;
+  if (status !== null && (typeof status !== "number" || !Number.isInteger(status))) return null;
   return { kind: "exit", status: status ?? NaN };
 }
 
-/** The pump's JSON in a closed world (exactly its keys, canonical base64, at most `CHECK_TAIL`
- * bytes), or null for anything else. An unknown signal's status is null, read as NaN, which the
- * caller defers. */
+/** The pump's JSON in a closed world (its own text, exactly its keys, canonical base64, at most
+ * `CHECK_TAIL` bytes), or null for anything else. An unknown signal's status is null, read as NaN,
+ * which the caller defers. */
 export function pumped(stdout: string): CheckRun | null {
   let parsed: unknown;
   try {
@@ -128,6 +131,8 @@ export function pumped(stdout: string): CheckRun | null {
   } catch {
     return null;
   }
+  // Exactly the pump's text: no duplicate keys, spaces or numbers JSON rounds.
+  if (JSON.stringify(parsed) !== stdout) return null;
   if (typeof parsed !== "object" || parsed === null || keys(parsed) !== "outcome tail") return null;
   if (!("outcome" in parsed) || !("tail" in parsed)) return null;
   const { outcome, tail } = parsed;
@@ -193,10 +198,11 @@ export function nodeRunCheck(request: CheckRequest, platform: string = process.p
     if (spawnSync("mkfifo", ["-m", "600", "--", request.output], { env: TOOLS }).status !== 0)
       throw new Error("no pipe");
     const read = fs.openSync(request.output, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    fds.push(read, fs.openSync(request.output, fs.constants.O_WRONLY));
+    fds.push(read);
+    fds.push(fs.openSync(request.output, fs.constants.O_WRONLY));
     const pipe = fs.fstatSync(read);
     const { file, args, cwd, env, timeoutMs } = request;
-    const result = spawnSync(process.execPath, ["-e", PUMP], {
+    const result = spawnSync(process.execPath, ["-e", PUMP, String(process.pid)], {
       input: JSON.stringify({ file, args, cwd, env, timeoutMs }),
       stdio: ["pipe", "pipe", "ignore", ...fds],
       env: TOOLS,
@@ -205,6 +211,8 @@ export function nodeRunCheck(request: CheckRequest, platform: string = process.p
     });
     const run = result.status === 0 ? pumped(result.stdout.toString("utf8")) : null;
     if (run === null) throw new Error("no tail");
+    // A close that fails is an error outcome; close(2) frees the descriptor all the same.
+    for (let fd = fds.pop(); fd !== undefined; fd = fds.pop()) fs.closeSync(fd);
     const holders = () => (platform === "linux" ? procHolders(pipe) : lsofHolders(request.output));
     return { ...run, holders };
   } catch {
