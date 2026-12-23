@@ -126,7 +126,7 @@ def _scope_author(core, a, root, base, head):
            "role": a.author_role, "provider": effective[0], "model": model["id"],
            "effort": effective[2], "family": core.review_family(model)}
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    with core._file_lock(os.path.realpath(path) + ".reviews.lock"):
+    with core._reviews_lock(path):
         router = core._sibling_module("orch_identity_shadow_router")
         router.configure_context(core, base=base, head=head, repo_dir=root, assets_path=ap)
         if hold := router.admission_hold(core, repo=repo, path=path, reader="scope"):

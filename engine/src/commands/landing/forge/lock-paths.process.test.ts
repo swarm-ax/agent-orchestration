@@ -1,4 +1,4 @@
-// Q21 against Python: where the landing locks live. SQLite opens at most 504 bytes of a lock's real
+// Q21 against Python: where the landing and reviews locks live. SQLite opens at most 504 bytes of a lock's real
 // path (512 less `-journal`), so a longer one moves to the nearest ancestor where it fits; Python
 // and the port pick the same file, whichever way a symlink on the path shortens or lengthens it.
 import assert from "node:assert/strict";
@@ -7,9 +7,17 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 
 import { holdLockDb } from "../../shared/lock-db.ts";
-import { attemptPath, nodeStateFiles, pySplit, queueLockPath, targetLockPath } from "./entry.ts";
+import {
+  attemptPath,
+  nodeStateFiles,
+  pySplit,
+  queueLockPath,
+  reviewsLockPath,
+  targetLockPath,
+} from "./entry.ts";
 
 const scripts = new URL("../../../../../skills/agent-orchestration/scripts/", import.meta.url)
   .pathname;
@@ -25,7 +33,8 @@ for ledger, receipt in zip(sys.argv[2::2], sys.argv[3::2]):
         with orch_ledger._sqlite_lock(path):
             print(path)`;
 
-void test("Python and the port put each landing lock in the same place, over long paths and symlinks", (t) => {
+/** A real temporary root and a directory over 520 bytes, with `root/short` and `long/up` linking each to the other. */
+function tree(t: TestContext): { root: string; long: string } {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "lock-paths-")));
   t.after(() => {
     rmSync(root, { recursive: true, force: true });
@@ -35,6 +44,11 @@ void test("Python and the port put each landing lock in the same place, over lon
   mkdirSync(long, { recursive: true });
   symlinkSync(long, join(root, "short")); // a short path to a long real one
   symlinkSync(root, join(long, "up")); // a long path to a short real one
+  return { root, long };
+}
+
+void test("Python and the port put each landing lock in the same place, over long paths and symlinks", (t) => {
+  const { root, long } = tree(t);
   let edge = root; // 417 bytes: its target lock (an 81-byte name) fits, its queue lock (87) does not
   while (417 - Buffer.byteLength(edge) > 62) edge = join(edge, "e".repeat(60));
   edge = join(edge, "e".repeat(417 - Buffer.byteLength(edge) - 1));
@@ -75,4 +89,39 @@ void test("Python and the port put each landing lock in the same place, over lon
     [upTarget, upQueue].map((lock) => pySplit(lock ?? "")[0]),
     [root, root],
   );
+});
+
+const REVIEWS = `import sys
+sys.path.insert(0, sys.argv[1])
+import orch_ledger, orch_landing_base as base
+for ledger in sys.argv[2:]:
+    path = base.reviews_lock_path(ledger)
+    with orch_ledger._sqlite_lock(path):
+        print(path)`;
+
+void test("Python and the port name the same reviews lock, over long names, long paths and symlinks", (t) => {
+  const { root, long } = tree(t);
+  const ledgers = [
+    join(root, "ledger.jsonl"),
+    join(root, "l".repeat(228)), // its lock's `-journal` would pass 255 bytes
+    join(long, "ledger.jsonl"),
+    join(root, "short", "ledger.jsonl"),
+    join(long, "up", "ledger.jsonl"),
+  ];
+  const run = spawnSync("python3", ["-B", "-c", REVIEWS, scripts, ...ledgers], {
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const files = nodeStateFiles(root);
+  const port = ledgers.map((ledger) => reviewsLockPath(files.realpath(ledger)));
+  assert.deepEqual(port, run.stdout.trimEnd().split("\n"));
+  for (const lock of port) {
+    assert.ok(Buffer.byteLength(lock) <= 504, lock);
+    holdLockDb(lock).release();
+  }
+  const [plain, named, deep, short, up] = port;
+  assert.equal(plain, `${root}/ledger.jsonl.reviews.lock.sqlite`);
+  assert.equal(pySplit(named ?? "")[0], root);
+  assert.ok(long.startsWith(`${pySplit(deep ?? "")[0]}/`), deep);
+  assert.deepEqual([short, up], [deep, plain]);
 });

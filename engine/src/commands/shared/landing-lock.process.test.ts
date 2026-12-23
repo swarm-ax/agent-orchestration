@@ -8,9 +8,9 @@ import test, { type TestContext } from "node:test";
 
 import { holdLockDb, tryLockDb } from "./lock-db.ts";
 
-// The landing locks Python takes (`orch_landing_base.target_lock_path` and `queue_lock_path`) are the
-// SQLite lock files `holdLockDb` and `tryLockDb` take, so the engine's landing can share them once it
-// is wired (#617 B6).
+// The landing locks Python takes (`orch_landing_base.target_lock_path` and `queue_lock_path`) and the
+// ledger's reviews lock (`reviews_lock_path`) are the SQLite lock files `holdLockDb` and `tryLockDb`
+// take, so the engine's landing and review commands can share them once they are wired (#617 B6).
 const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
   .pathname;
 const module = new URL("./lock-db.ts", import.meta.url).href;
@@ -24,7 +24,8 @@ import orch_ledger, orch_landing_base as base, orch_landing_queue_receipt as que
 from types import SimpleNamespace
 ledger, receipt = sys.argv[1:3]
 paths = [base.target_lock_path(ledger, ${JSON.stringify(TARGET)}),
-         base.queue_lock_path(queue._attempt_path(SimpleNamespace(receipt=receipt), ${JSON.stringify(RANGE)}))]
+         base.queue_lock_path(queue._attempt_path(SimpleNamespace(receipt=receipt), ${JSON.stringify(RANGE)})),
+         base.reviews_lock_path(ledger)]
 `;
 
 function sandbox(t: TestContext): { dir: string; args: string[] } {
@@ -54,7 +55,7 @@ async function holder(command: string, args: string[]): Promise<ChildProcess> {
   return child;
 }
 
-await test("Python names both landing locks and creates them 0600 under umask 022; the engine takes them", (t) => {
+await test("Python names the landing and reviews locks and creates them 0600 under umask 022; the engine takes them", (t) => {
   const { dir, args } = sandbox(t);
   const created = python(
     `os.umask(0o022)
@@ -69,6 +70,7 @@ for path in paths:
   const names = [
     join(dir, `land.${sha(TARGET)}.lock.sqlite`),
     join(dir, `land-queue.${sha(attempt)}.lock.sqlite`),
+    join(dir, "ledger.jsonl.reviews.lock.sqlite"),
   ];
   assert.equal(created, names.join("\n") + "\n");
   for (const path of names) {
@@ -79,7 +81,7 @@ for path in paths:
   }
 });
 
-await test("while the engine holds a landing lock, Python's blocking, bounded and single attempts are busy", (t) => {
+await test("while the engine holds a landing or reviews lock, Python's blocking, bounded and single attempts are busy", (t) => {
   const { args } = sandbox(t);
   const attempts = `orch_ledger._LOCK_DB_TIMEOUT_SECONDS = 0.05
 path = paths[int(sys.argv[3])]
@@ -109,7 +111,7 @@ holdLockDb(process.argv[1]);
 console.log("held");
 process.stdin.resume();`;
 
-await test("while Python holds a landing lock the engine cannot take it, and either holder's death frees it", async (t) => {
+await test("while Python holds a landing or reviews lock the engine cannot take it, and either holder's death frees it", async (t) => {
   const { args } = sandbox(t);
   const paths = python("print(*paths, sep='\\n')", args).trimEnd().split("\n");
   const once = `with orch_ledger._sqlite_lock(paths[int(sys.argv[3])], blocking=False) as got:

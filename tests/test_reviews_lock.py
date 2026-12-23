@@ -1,0 +1,160 @@
+"""The reviews lock: one SQLite lock file per ledger, shared with the engine and waited for as `flock` was."""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+import unittest
+
+from tests._isolation import isolate_module
+from tests._landing_adapter_fixture import LandingAdapterFixture
+from tests._landing_lock_holder import run_while_held
+from tests._orch_test_support import orch, run_cli
+from tests.test_land_receipts import ReceiptFixture
+from tests.test_landing_lock_paths import LIMIT, deep, exact
+
+setUpModule = isolate_module
+SCRIPTS = Path(orch.__file__).parent
+SUFFIX = ".reviews.lock.sqlite"
+# The sites that took `<realpath(ledger)>.reviews.lock` with `flock` (#617 B5); each now waits through `reviews_lock`,
+# and `orch_landing_base` names the lock for its two `bounded_file_lock` sites and for `reviews_lock` itself.
+SITES = {"orch_dispatch_check.py": 1, "orch_dispatch_select.py": 1, "orch_landing_base.py": 3, "orch_landing_check.py": 1,
+         "orch_review_cap.py": 3, "orch_review_rounds.py": 1, "orch_scope.py": 1}
+
+
+class ReviewsLockPaths(unittest.TestCase):
+    def setUp(self):
+        self.base = orch._sibling_module("orch_landing_base")
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root)
+
+    def assert_lockable(self, lock):
+        self.assertLessEqual(len(os.fsencode(lock)), LIMIT)
+        with orch._sqlite_lock(lock):
+            self.assertEqual(os.stat(lock).st_mode & 0o777, 0o600)
+
+    def hashed(self, ledger):
+        return f"reviews.{sha256(os.fsencode(os.path.realpath(ledger))).hexdigest()}.lock.sqlite"
+
+    def test_the_lock_is_the_real_ledger_path_with_its_suffix(self):
+        ledger = os.path.join(self.root, "ledger.jsonl")
+        os.symlink(self.root, os.path.join(self.root, "link"))
+        for path in (ledger, os.path.join(self.root, "link", "ledger.jsonl"), os.path.join(self.root, ".", "ledger.jsonl")):
+            self.assertEqual(self.base.reviews_lock_path(path), ledger + SUFFIX)
+        self.assert_lockable(ledger + SUFFIX)
+
+    def test_a_name_whose_journal_passes_255_bytes_takes_a_hashed_name_beside_the_ledger(self):
+        for size, beside in ((227, True), (228, False)):  # flock's `.reviews.lock` fit up to 242
+            with self.subTest(name=size):
+                ledger = os.path.join(self.root, "l" * size)
+                lock = self.base.reviews_lock_path(ledger)
+                self.assertEqual(lock, ledger + SUFFIX if beside else os.path.join(self.root, self.hashed(ledger)))
+                self.assert_lockable(lock)
+
+    def test_a_lock_path_of_504_bytes_stays_and_one_of_505_moves_to_the_nearest_ancestor(self):
+        for size, beside in ((LIMIT, True), (LIMIT + 1, False)):
+            with self.subTest(bytes=size):
+                directory = exact(os.path.join(self.root, str(size)), size - len(SUFFIX) - len("/ledger.jsonl"))
+                ledger = os.path.join(directory, "ledger.jsonl")
+                lock = self.base.reviews_lock_path(ledger)
+                if beside:
+                    self.assertEqual(lock, ledger + SUFFIX)
+                else:
+                    self.assertEqual(os.path.basename(lock), self.hashed(ledger))
+                    self.assertTrue(ledger.startswith(os.path.dirname(lock) + os.sep), lock)
+                    child = ledger[: ledger.index(os.sep, len(os.path.dirname(lock)) + 1)]
+                    self.assertGreater(len(os.fsencode(os.path.join(child, os.path.basename(lock)))), LIMIT)
+                self.assert_lockable(lock)
+
+    def test_ledgers_that_share_the_ancestor_never_share_a_lock(self):
+        shared = deep(self.root, LIMIT - 61 - 85)  # a hashed lock fits here, not one level below
+        ledgers = []
+        for part in "ab":
+            directory = shared / (part * 60) / (part * 60)
+            directory.mkdir(parents=True)
+            ledgers.append(str(directory / "ledger.jsonl"))
+        locks = [self.base.reviews_lock_path(ledger) for ledger in ledgers]
+        self.assertEqual([os.path.dirname(lock) for lock in locks], [str(shared)] * 2)
+        target = self.base.target_lock_path(os.path.join(shared, "ledger.jsonl"), "forge.example/team/example#7")
+        self.assertEqual(len({*locks, target, os.path.join(shared, "ledger.jsonl") + SUFFIX}), 4)
+        for lock in locks:
+            self.assert_lockable(lock)
+
+
+class ReviewsLockSites(unittest.TestCase):
+    def test_every_site_waits_for_the_named_sqlite_lock_and_none_names_the_flock_file(self):
+        named, waiting = {}, {}
+        for path in sorted(SCRIPTS.glob("*.py")):
+            text = path.read_text(encoding="utf-8")
+            if count := len(re.findall(r"""["']\.reviews\.lock""", text)):
+                named[path.name] = count
+            if count := len(re.findall(r"(?<!def )\b_?reviews_lock(?:_path)?\(", text)):
+                waiting[path.name] = count
+        self.assertEqual(named, {"orch_landing_base.py": 1}, "only reviews_lock_path spells the lock name")
+        self.assertEqual(waiting, SITES)
+
+
+class ReviewsLockWaits(ReceiptFixture):
+    def commands(self):
+        """`scope`, `review-round` and `land-check` on this fixture, with the exit and action each has without the lock."""
+        return (("scope", 1, "restore access to the implementation ledger",
+                 ("--repo", str(self.checkout), "--base", self.base, "--ref", self.ref,
+                  "--author", "pool-a:engine-a@high", "--author-role", "orchestrator")),
+                ("review-round", 1, "restore ledger access before recording the review round",
+                 ("--repo-dir", str(self.checkout), "--ref", self.ref, "--run-id", "r1", "--result", "clean",
+                  "--evidence", "checks:green", "--implementer", "engine-a", "--reviewer", "pool-b:engine-b@high", *self.range)),
+                ("land-check", 3, "hold landing; restore access to the review ledger",
+                 ("--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", *self.range)))
+
+    def rows(self, event):
+        lines = self.ledger.read_text().splitlines() if self.ledger.exists() else []
+        return [row for row in map(json.loads, lines) if row.get("event") == event]
+
+    def test_scope_review_round_and_land_check_wait_past_the_lock_timeout_as_flock_did(self):
+        lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
+        for (command, _, _, args), event in zip(self.commands(), ("implementation", "review-round", None)):
+            with self.subTest(command=command):
+                unwritten = (lambda event=event: self.assertEqual(self.rows(event), [])) if event else (lambda: None)
+                rc, out = run_while_held(self, lock, *args, command=command, held=unwritten)
+                self.assertEqual(rc, 0, out)
+                if event:
+                    self.assertEqual(len(self.rows(event)), 1)
+        self.assertEqual(os.stat(lock).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(os.path.realpath(self.ledger) + ".reviews.lock"))
+
+    def test_an_unusable_lock_file_keeps_each_command_s_action_without_a_traceback(self):
+        os.makedirs(orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger)))
+        for command, rc, action, args in self.commands():
+            with self.subTest(command=command):
+                result = self.cli_runner(SCRIPTS / "orch.py", command, *args, "--catalog", str(self.catalog),
+                                         cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+                self.assertIn(f"action: {action}", result.stdout)
+                self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+
+class ReviewsLockWaitChecks(LandingAdapterFixture, unittest.TestCase):
+    def test_one_call_wait_checks_holds_when_its_budget_ends_while_the_reviews_lock_is_held(self):
+        (self.root / "status-enabled").write_text("1\n")
+        self.set_forge(merge_queue=True)
+        lock = orch._sibling_module("orch_landing_base").reviews_lock_path(str(self.ledger))
+        env = {**self.env, "AO_WAIT_CHECKS_BASE_SECONDS": "0.05", "AO_WAIT_CHECKS_MAX_SECONDS": "0.05",
+               "AO_WAIT_CHECKS_BUDGET_SECONDS": "0.3"}
+        args = ("--repo", str(self.checkout), "--ref", self.ref, "--risk", "high", "--adapter", str(self.adapter),
+                "--target", self.ref, "--operation", "merge", "--wait-checks", "--catalog", str(self.catalog))
+        with orch._sqlite_lock(lock):
+            start = time.monotonic()
+            result = run_cli(SCRIPTS / "orch.py", "land-check", *args, cwd=self.root, env=env, capture_output=True,
+                             text=True, timeout=60)
+            elapsed = time.monotonic() - start
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertIn("held: wait-checks budget expired", result.stdout)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertLess(elapsed, 5, f"the reviews lock outlived the --wait-checks budget: {elapsed:.2f}s")
+        self.assertNotIn("merge", self.operations() if self.calls.exists() else [])
+
+if __name__ == "__main__":
+    unittest.main()

@@ -111,14 +111,14 @@ class CorrectionTransactions(ReceiptFixture, unittest.TestCase):
         self.bind("first", "winner")
         after = self.ledger.read_bytes()
         self.ledger.write_bytes(before)
-        lock = orch._file_lock
+        lock = orch._sqlite_lock
 
         def acquire(path, *args, **kwargs):
-            if str(path).endswith(".reviews.lock"):
+            if str(path).endswith(".reviews.lock.sqlite"):
                 self.ledger.write_bytes(after)
             return lock(path, *args, **kwargs)
 
-        with mock.patch.object(orch, "_file_lock", acquire):
+        with mock.patch.object(orch, "_sqlite_lock", acquire):
             out = self.bind("second", "loser", rc=3)
         self.assertIn("worker winner", out)
         self.assertIn("--selection first", out)

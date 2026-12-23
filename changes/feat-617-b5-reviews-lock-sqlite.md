@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- Move the ledger's reviews lock from `flock` on `<realpath(ledger)>.reviews.lock` to the permanent SQLite lock file `<realpath(ledger)>.reviews.lock.sqlite` that Python and the TypeScript engine share (`Part of #617`, under the `#618` lock exception): mode `0600`, `journal_mode=DELETE`, `BEGIN IMMEDIATE`. When that path passes SQLite's 504 bytes, or its name with `-journal` passes 255 bytes, the lock is `reviews.<sha256(realpath)>.lock.sqlite` in the nearest ancestor directory where it fits. All ten callers switch together, in `scope`, `review-round`, `select`, `dispatch-check` and `land-check`. A held reviews lock is still waited for without limit, as with `flock`, polling every 50 ms; a one-call `land-check --wait-checks` (with `--adapter`, `--target` and `--operation`) still holds when its budget ends. A reviews lock file that cannot be opened or locked fails each command as an unreachable ledger did. Stop the executors of earlier releases before updating: they still lock the old `.reviews.lock` file, so they do not exclude new ones.

@@ -2,6 +2,7 @@
 // TypeScript port share one set of receipts, attempt markers and attempts. Literal names and bytes
 // below come from Python (`sha256(json.dumps([...]).encode())`, `json.dumps(..., sort_keys=True)`).
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
@@ -36,6 +37,7 @@ import {
   queueLockPath,
   readAttemptMarker,
   reportedQueueStatus,
+  reviewsLockPath,
   saveQueuedReceipt,
   sortedDumps,
   targetLockPath,
@@ -109,6 +111,33 @@ void test("a lock path of 504 bytes stays beside the receipt and one of 505 move
     directory += `/${"e".repeat(size - 88 - directory.length - 1)}`;
     const lock = queueLockPath(`${directory}/r.json.queue-0000`);
     assert.equal(pySplit(lock)[0] === directory, beside, lock);
+  }
+});
+
+void test("the reviews lock is the real ledger path and its suffix, or a hashed name where that cannot open", () => {
+  const sha = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+  assert.equal(reviewsLockPath("/x/ledger.jsonl"), "/x/ledger.jsonl.reviews.lock.sqlite");
+  // A lock name whose `-journal` passes 255 bytes; `flock`'s `.reviews.lock` fit up to 242.
+  assert.equal(
+    reviewsLockPath(`/x/${"l".repeat(227)}`),
+    `/x/${"l".repeat(227)}.reviews.lock.sqlite`,
+  );
+  assert.equal(
+    reviewsLockPath(`/x/${"l".repeat(228)}`),
+    `/x/reviews.${sha(`/x/${"l".repeat(228)}`)}.lock.sqlite`,
+  );
+  for (const [size, beside] of [
+    [504, true],
+    [505, false],
+  ] as const) {
+    let directory = ""; // `/ledger.jsonl` and `.reviews.lock.sqlite` (33 bytes) make the lock `size` bytes
+    while (size - 33 - directory.length > 62) directory += `/${"d".repeat(60)}`;
+    directory += `/${"e".repeat(size - 33 - directory.length - 1)}`;
+    const ledger = `${directory}/ledger.jsonl`;
+    const lock = reviewsLockPath(ledger);
+    assert.equal(lock === `${ledger}.reviews.lock.sqlite`, beside, lock);
+    if (!beside) assert.equal(pySplit(lock)[1], `reviews.${sha(ledger)}.lock.sqlite`);
+    assert.ok(Buffer.byteLength(lock) <= 504, lock);
   }
 });
 

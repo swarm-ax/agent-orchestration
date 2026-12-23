@@ -244,7 +244,7 @@ def _record_review(core, path, record, now, self_limit, aliases, repo_dir, *, re
                    command_args, retry):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     snap_mod = core._sibling_module("orch_ledger_snapshot")
-    with core._file_lock(os.path.realpath(path) + ".reviews.lock"), snap_mod.ledger_snapshot(path) as snap:
+    with core._reviews_lock(path), snap_mod.ledger_snapshot(path) as snap:
         if core._sibling_module("orch_review_cap").refresh_locked_scope(core) or snap.refresh_if_changed(core._ledger.backend(path)):
             snap.invalidate()
         event, run_id = record["event"], record["run_id"]

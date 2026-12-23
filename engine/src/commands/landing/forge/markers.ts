@@ -11,7 +11,7 @@ import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import type { Out } from "./queue-text.ts";
-import { PyFileNotFoundError, pyJoin, pySplit } from "./state-files.ts";
+import { lockFilePath, PyFileNotFoundError, pyJoin, pySplit } from "./state-files.ts";
 import type { StateFiles } from "./state-files.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -64,14 +64,6 @@ function ledgerDirectory(files: StateFiles, ledger: string): string {
   const directory = pySplit(files.realpath(ledger))[0];
   files.makedirs(directory);
   return directory;
-}
-
-/** `lock_file_path`: `name` in the real `directory`, or in its nearest ancestor where SQLite can
- * open it (504 bytes: 512 less `-journal`). */
-export function lockFilePath(directory: string, name: string): string {
-  let parent = directory;
-  while (Buffer.byteLength(pyJoin(parent, name)) > 504) parent = pySplit(parent)[0];
-  return pyJoin(parent, name);
 }
 
 /** `target_lock_path`: `land.<sha256(target)>.lock.sqlite` beside the ledger. */
