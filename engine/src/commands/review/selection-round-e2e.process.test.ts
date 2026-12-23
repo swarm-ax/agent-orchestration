@@ -8,7 +8,7 @@
 // unless the local catalog beside --assets drops the alias.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -74,6 +74,15 @@ function identity(path: string): unknown[] {
   return [...IDENTITY, "result", "base", "head"].map((key) => row[key]);
 }
 
+/** The selection reads over the round's ledger, at the harness's clock. */
+const selection = (a: Row): SelectionPorts => ({
+  ap: "/assets.yaml",
+  ledger: String(a.ledger),
+  assets: () => new Map(),
+  now: () => Date.parse(NOW) * 1000,
+  identity: () => false,
+});
+
 /** The same receipt read by a TypeScript round and by Python's CLI with the bridge: what each
  *  certified as [path, verified head], and each row's identity. */
 function bothSides(
@@ -89,13 +98,6 @@ function bothSides(
   const [ns] = namespaces(cwd, [flags]) as [Row];
   writeFileSync(String(ns.ledger), ledger(...rows));
   const ts = v4(`${name}-ts.sqlite`);
-  const selection = (a: Row): SelectionPorts => ({
-    ap: "/assets.yaml",
-    ledger: String(a.ledger),
-    assets: () => new Map(),
-    now: () => Date.parse(NOW) * 1000,
-    identity: () => false,
-  });
   const env = { AO_DAEMON_STATE_STORE: ts };
   const got = run(
     ns,
@@ -199,4 +201,50 @@ void test("a --selection round certifies only when land-check would count its bo
   assert.deepEqual(local.rows[0], local.rows[1]);
   assert.equal(local.rows[0]?.[6], "cross-family");
   assert.deepEqual(local.certified, [blobs(local.head), blobs(local.head)]);
+});
+
+void test("a --selection round over adjudicated rounds or a ledger the read defers on defers before the reviews lock exists (a2b-r1 F1)", () => {
+  const { cwd, base, head } = pr("a2b-adjudicated");
+  const argv = ["--ref", "v1", "--selection", SEL, "--implementer", "impl-x", "--result", "clean"];
+  const flags = [...argv, ...ranged(base, head), "--catalog", CROSS];
+  const [adjudicatedRound, repeatedKey] = namespaces(cwd, [flags, flags]) as [Row, Row];
+  const adjudicated = {
+    event: "review-round",
+    ts: "2026-12-22T08:00:00+00:00",
+    repo: "r",
+    ref: "v1",
+    run_id: "r0",
+    result: "findings",
+    base,
+    head,
+    dirty: false,
+    adjudication_ids: ["adj-1"],
+  };
+  const range = { cwd, base, head };
+  // A review row that repeats a key: the round's read defers on it, the receipt's skips it.
+  const repeated = JSON.stringify({ ...adjudicated, adjudication_ids: [] }).replace(
+    '"result":"findings"',
+    '"result":"findings","result":"findings"',
+  );
+  for (const [ns, rows, message] of [
+    [
+      adjudicatedRound,
+      [adjudicated, ...SELECTED],
+      "adjudicated rounds need the adjudication history",
+    ],
+    [repeatedKey, [repeated, ...SELECTED], "a review row repeats a key"],
+  ] as const) {
+    const path = String(ns.ledger);
+    writeFileSync(path, ledger(...rows));
+    const before = readFileSync(path);
+    const deferred = () =>
+      run(ns, stateOf("r", "v1"), range, undefined, null, undefined, [], undefined, [], {
+        selection,
+      });
+    // The defer's own reason, so no other error passes.
+    assert.throws(deferred, { message }, path);
+    // Python reruns the whole command: nothing of the round's may exist before it does.
+    assert.equal(existsSync(`${path}.reviews.lock.sqlite`), false, path);
+    assert.deepEqual(readFileSync(path), before);
+  }
 });
