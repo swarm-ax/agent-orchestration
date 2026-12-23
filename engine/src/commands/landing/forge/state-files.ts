@@ -118,6 +118,15 @@ export function reviewsLockPath(real: string): string {
   return lockFilePath(pySplit(real)[0], name);
 }
 
+/** `_gate_lock_path` of a gate index at `index`: `<index>.lock.sqlite`, or `gates.<sha256(index)>.lock.sqlite`
+ * by `lockFilePath` when the path passes 504 bytes or the name with `-journal` passes 255. */
+export function gatesLockPath(index: string): string {
+  const lock = `${index}.lock.sqlite`;
+  if (Buffer.byteLength(lock) <= 504 && Buffer.byteLength(pySplit(lock)[1]) <= 255 - 8) return lock;
+  const name = `gates.${createHash("sha256").update(index, "utf8").digest("hex")}.lock.sqlite`;
+  return lockFilePath(pySplit(index)[0], name);
+}
+
 /** `posixpath.normpath`: two leading slashes stay, `..` is lexical. */
 export function pyNormpath(path: string): string {
   const lead =
