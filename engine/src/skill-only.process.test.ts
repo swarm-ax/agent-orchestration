@@ -6,7 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
-test("a deferred CLI command uses the installed skill without a checkout", (t) => {
+void test("a deferred CLI command uses the installed skill without a checkout", (t) => {
   const cwd = mkdtempSync(join(tmpdir(), "skill only "));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const skill = join(cwd, "skills/agent-orchestration");
@@ -22,14 +22,15 @@ test("a deferred CLI command uses the installed skill without a checkout", (t) =
   const args = ["classify", "--help"];
   const expected = spawnSync("python3", [cli, ...args], options);
   assert.equal(expected.status, 0, expected.stderr);
-  const binary = process.env.AO_TEST_RELEASE;
-  const actual = binary
-    ? spawnSync(binary, args, options)
-    : spawnSync(
-        process.execPath,
-        [new URL("./native.ts", import.meta.url).pathname, ...args],
-        options,
-      );
+  const binary = process.env.AO_TEST_RELEASE ?? "";
+  const actual =
+    binary !== ""
+      ? spawnSync(binary, args, options)
+      : spawnSync(
+          process.execPath,
+          [new URL("./native.ts", import.meta.url).pathname, ...args],
+          options,
+        );
   assert.equal(actual.status, 0, actual.stderr);
   assert.equal(actual.stdout, expected.stdout);
   assert.equal(actual.stderr, expected.stderr);

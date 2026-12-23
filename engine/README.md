@@ -363,3 +363,11 @@ scanners on the same two-million-row fixtures and fails on silent fallback.
 Each pair of timings gives the median and nearest-rank p95 in milliseconds.
 The calibration factor is 5.11 ms divided by the median of 31 Python startup
 samples. The cold build uses a separate 300-second admission allowance.
+
+### Python fallback in skill-only installations
+
+Set `AO_PYTHON_CLI` to the absolute path of the installed skill's
+`scripts/orch.py` when launching the native binary. Deferred CLI commands
+run that script with the original arguments in Python isolated mode.
+Relative or empty values retain the checkout bridge. RPC still requires
+the checkout bridge.

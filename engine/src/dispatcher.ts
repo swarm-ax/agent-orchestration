@@ -97,7 +97,12 @@ function launch(
   }
   const rpc = argv.length === 1 && argv[0] === "--rpc";
   const path = bridgePath(native);
-  const args = rpc ? ["-I", path] : ["-I", path, "--cli", ...argv];
+  const cli = process.env.AO_PYTHON_CLI ?? "";
+  const args = rpc
+    ? ["-I", path]
+    : native === true && isAbsolute(cli)
+      ? ["-I", cli, ...argv]
+      : ["-I", path, "--cli", ...argv];
   const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
   let child: ChildProcess | undefined;
   let cancelled: number | undefined;
