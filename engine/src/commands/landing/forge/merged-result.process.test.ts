@@ -439,75 +439,75 @@ nodeRunCheck({ file: "sh", args: ["-c", 'echo $PPID $$ > "$1.new"; mv "$1.new" "
   }
 });
 
-void test(
-  "an open or close of node's own that fails is an error outcome that keeps no descriptor (F2)",
-  {
-    skip: process.platform !== "linux" && "counts /proc/self/fd",
-  },
-  () => {
-    const dir = mkdtempSync(join(tmpdir(), "b6k-inject-"));
-    // node's own fs, whose functions the port's module sees once synced.
-    type Fs = {
-      openSync: (path: string, flags: number, mode?: number) => number;
-      closeSync: (fd: number) => void;
-      constants: { O_WRONLY: number };
-    };
-    const fs = createRequire(import.meta.url)("node:fs") as Fs;
-    const real = { open: fs.openSync, close: fs.closeSync };
-    const swap = (open: Fs["openSync"], close: Fs["closeSync"]) => {
-      fs.openSync = open;
-      fs.closeSync = close;
-      syncBuiltinESMExports();
-    };
-    const failure = (code: string) => Object.assign(new Error(code), { code });
-    const count = () => readdirSync("/proc/self/fd").length;
-    const request = (output: string) => ({
-      file: "true",
-      args: [],
-      cwd: dir,
-      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
-      timeoutMs: 5000,
-      output: join(dir, output),
-    });
-    try {
-      const before = count();
-      for (const [index, code] of [
-        "EMFILE",
-        "ENOSPC",
-        "EIO",
-        "EMFILE",
-        "ENOSPC",
-        "EIO",
-      ].entries()) {
-        // The FIFO's write end, the second open, fails.
-        swap((path, flags, mode) => {
-          if (flags === fs.constants.O_WRONLY) throw failure(code);
-          return real.open(path, flags, mode);
-        }, real.close);
-        const run = nodeRunCheck(request(`open-${index}`));
-        swap(real.open, real.close);
-        assert.deepEqual([run.outcome, run.output.length], [{ kind: "error" }, 0], code);
-      }
-      assert.equal(count(), before);
-      // A close that fails still frees its descriptor, as close(2) does (F5).
-      swap(real.open, (fd) => {
-        real.close(fd);
-        throw failure("EIO");
-      });
-      const closed = nodeRunCheck(request("close"));
+void test("an open or close of node's own that fails is an error outcome that keeps no descriptor (F2)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "b6k-inject-"));
+  // node's own fs, whose functions the port's module sees once synced.
+  type Fs = {
+    openSync: (path: string, flags: number, mode?: number) => number;
+    closeSync: (fd: number) => void;
+    constants: { O_WRONLY: number };
+  };
+  const fs = createRequire(import.meta.url)("node:fs") as Fs;
+  const real = { open: fs.openSync, close: fs.closeSync };
+  const swap = (open: Fs["openSync"], close: Fs["closeSync"]) => {
+    fs.openSync = open;
+    fs.closeSync = close;
+    syncBuiltinESMExports();
+  };
+  const failure = (code: string) => Object.assign(new Error(code), { code });
+  // Linux and macOS both list this process's descriptors in /dev/fd.
+  const count = () => readdirSync("/dev/fd").length;
+  const request = (output: string) => ({
+    file: "true",
+    args: [],
+    cwd: dir,
+    env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
+    timeoutMs: 5000,
+    output: join(dir, output),
+  });
+  try {
+    const before = count();
+    for (const [index, code] of ["EMFILE", "ENOSPC", "EIO", "EMFILE", "ENOSPC", "EIO"].entries()) {
+      // The FIFO's write end, the second open, fails.
+      swap((path, flags, mode) => {
+        if (flags === fs.constants.O_WRONLY) throw failure(code);
+        return real.open(path, flags, mode);
+      }, real.close);
+      const run = nodeRunCheck(request(`open-${index}`));
       swap(real.open, real.close);
-      assert.deepEqual(closed.outcome, { kind: "error" });
-      assert.equal(count(), before);
-    } finally {
-      swap(real.open, real.close);
-      rmSync(dir, { recursive: true, force: true });
+      assert.deepEqual([run.outcome, run.output.length], [{ kind: "error" }, 0], code);
     }
-  },
-);
+    assert.equal(count(), before);
+    // A close that fails still frees its descriptor, as close(2) does (F5).
+    swap(real.open, (fd) => {
+      real.close(fd);
+      throw failure("EIO");
+    });
+    const closed = nodeRunCheck(request("close"));
+    swap(real.open, real.close);
+    assert.deepEqual(closed.outcome, { kind: "error" });
+    assert.equal(count(), before);
+  } finally {
+    swap(real.open, real.close);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Whether `pid` took the signal (a process that is gone does not). Never 0, this process group.
+function signalled(pid: number, name: NodeJS.Signals | 0): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, name);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 void test("a pump whose node dies while it starts never starts the check (F3)", async () => {
   const root = resolve(mkdtempSync(join(tmpdir(), "b6k-race-")));
   const started = () => readdirSync(root).filter((name) => name.startsWith("started-"));
+  const pumps: number[] = [];
   try {
     for (let run = 0; run < 50; run++) {
       const fifo = join(root, `fifo-${run}`);
@@ -518,21 +518,21 @@ void test("a pump whose node dies while it starts never starts the check (F3)", 
       const env = { PATH: process.env["PATH"] ?? "/usr/bin:/bin" };
       writeFileSync(request, JSON.stringify({ ...check, cwd: root, env, timeoutMs: 30_000 }));
       // The parent starts the pump with its own PID, as nodeRunCheck does, and dies at once.
-      const parent = '"$1" -e "$2" "$$" < "$3" 3<>"$4" 4>"$4" & kill -9 $$';
-      const args = ["-c", parent, "sh", process.execPath, PUMP, request, fifo];
+      const parent = '"$1" -e "$2" "$$" < "$3" 3<>"$4" 4>"$4" & echo $! > "$5"; kill -9 $$';
+      const pid = join(root, `pump-${run}`);
+      const args = ["-c", parent, "sh", process.execPath, PUMP, request, fifo, pid];
       spawnSync("sh", args, { stdio: "ignore" });
+      pumps.push(Number(readFileSync(pid, "utf8")));
     }
-    // A pump that missed its parent's death starts the check within milliseconds.
-    await new Promise((wake) => setTimeout(wake, 1500));
-    assert.deepEqual(started(), []);
+    // Every pump exits on its own; one that missed its parent's death waits on its check.
+    const alive = () => pumps.filter((pid) => signalled(pid, 0));
+    for (let wait = 10; alive().length > 0 && wait < 5000; wait *= 2)
+      await new Promise((wake) => setTimeout(wake, wait));
+    assert.deepEqual([alive(), started()], [[], []]);
   } finally {
-    for (const name of started()) {
-      try {
-        process.kill(Number(readFileSync(join(root, name), "utf8")), "SIGKILL");
-      } catch {
-        // It is gone.
-      }
-    }
+    for (const name of started())
+      signalled(Number(readFileSync(join(root, name), "utf8")), "SIGKILL");
+    for (const pid of pumps) signalled(pid, "SIGKILL");
     rmSync(root, { recursive: true, force: true });
   }
 });
