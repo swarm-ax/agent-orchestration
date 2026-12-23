@@ -208,6 +208,12 @@ void test("F9.9 and F9.10: a GitHub receipt read takes the closing issues, and -
   const canonical = { ...RECEIPT, ref: "github.com/O/R#12", adapter: null, forge_state: "s.json" };
   readLandingRange(state.ports, canonical, "co", false);
   assert.ok(!state.calls.some((call) => call[0] === "closing"));
+  // A GitHub adapter with --forge-state reads the file's issues, not the closing references.
+  const file = world();
+  const written = { ...ONCE, write_receipt: "w.json", forge_state: "s.json" };
+  const read = readLandingRange(file.ports, written, "co", false);
+  assert.ok(!file.calls.some((call) => call[0] === "closing"));
+  assert.equal(issuesOf(read.current), undefined);
   const unicode = world();
   assert.throws(
     () => readLandingRange(unicode.ports, { ...RECEIPT, ref: "caf\u00e9" }, "co", false),
