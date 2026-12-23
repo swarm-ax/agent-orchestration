@@ -2,8 +2,10 @@
 // invariance (F10.1-F10.3): a timeout from the call, else what is left of land-check's git deadline
 // (`core._git_deadline`), and `ensure_commits_local`, the read-only fetch of missing commits.
 // Python's per-invocation `_git_cache` is not kept: every read runs live, which answers the same
-// unless the checkout changes outside a fetch. Git runs through `runGit`, so its environment is
-// scrubbed and a read without a deadline stops after 60 s, as everywhere in the engine.
+// unless the checkout changes outside a fetch. Git runs through `runGit` with every GIT_* variable
+// of the environment kept, as Python's git inherits `os.environ`: an alternate object store, a
+// GIT_DIR or a config variable decides what both find. `runGit` still turns prompts, askpass
+// helpers, editors and pagers off, and a read without a deadline stops after 60 s.
 import { runGit } from "../../../core/entry.ts";
 import type { Exec, GitOptions, GitResult } from "../../../core/entry.ts";
 import { splitLines } from "../../../core/yaml.ts";
@@ -28,6 +30,8 @@ const FETCH = [
   "--no-prune-tags",
   "--",
 ];
+/** `runGit`'s `keepEnv` for Python's inherited environment. */
+export const INHERITED = ["GIT_*"];
 // `str.isdecimal()` on an item id, which `ForgeItem.parse` keeps ASCII.
 const DECIMAL = pythonRegex(String.raw`^[0-9]+\Z`);
 
@@ -74,7 +78,8 @@ export function runLocalGit(
 ): GitResult {
   const left = timeout ?? (ports.gitDeadline === null ? null : ports.gitDeadline - ports.clock());
   const limit = left === null ? {} : { timeoutMs: left * 1000 };
-  return decoded(runGit(ports.exec, args, { cwd: root, env: ports.env, ...limit }));
+  const options = { cwd: root, env: ports.env, keepEnv: INHERITED, ...limit };
+  return decoded(runGit(ports.exec, args, options));
 }
 
 /** `_git(root, "--no-replace-objects", ...)` as the review helpers' `Git`. */
@@ -159,6 +164,7 @@ export function ensureCommitsLocal(
     const run = runGit(ports.exec, [...FETCH, remote, what], {
       cwd: repoDir,
       env,
+      keepEnv: INHERITED,
       timeoutMs: left * 1000,
     });
     decoded(run);

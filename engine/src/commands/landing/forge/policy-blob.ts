@@ -4,7 +4,7 @@
 import { runGit } from "../../../core/entry.ts";
 import { isCommitSha } from "../../review/refs.ts";
 import { HEX_OID, policyBlobDigest } from "./blobs.ts";
-import { DeadlineExpired, remainingDeadline } from "./local-git.ts";
+import { DeadlineExpired, INHERITED, remainingDeadline } from "./local-git.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 import type { PyJson } from "./py-json.ts";
 
@@ -75,6 +75,7 @@ export function policyBlobOidLocal(
     const run = runGit(ports.exec, ["--no-replace-objects", ...args], {
       cwd: repoDir,
       env: { ...ports.env, GIT_NO_LAZY_FETCH: "1" },
+      keepEnv: INHERITED,
       ...(left === null ? {} : { timeoutMs: left * 1000 }),
     });
     if (run.code !== 0) throw new Malformed();
