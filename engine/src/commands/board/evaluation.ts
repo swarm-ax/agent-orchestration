@@ -24,6 +24,9 @@ export function report(
   when: Time,
 ): string[] {
   const { threads, notes } = conversation(input.rows());
+  // Python treats a falsy non-string harness as none; the evaluator would compare and store it.
+  if (threads.some(({ harness }) => typeof (harness ?? "") !== "string"))
+    deferNow("thread harness needs Python");
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names.some(planFile);
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))

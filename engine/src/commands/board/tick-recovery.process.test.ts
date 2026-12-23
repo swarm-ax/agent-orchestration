@@ -1,3 +1,11 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { runTick } from "./entry.ts";
 import { runCases, tick, type Case } from "./harness.process.test.ts";
 
 // The recovery blocks of a batch tick: one block per claim, at most ten owners and blocks, and the
@@ -140,6 +148,16 @@ const cases: Case[] = [
     [thread("owner-1", "completed")],
     { defers: true },
   ),
+  run("a null harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: null })]),
+  run("a false harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: false })], {
+    defers: true,
+  }),
+  run(
+    "a zero harness under an assigned one",
+    one([row("a-1", "t-1", '{"t-1": "t3"}')]),
+    [thread("t-1", "failed", { harness: 0 })],
+    { defers: true },
+  ),
   run(
     "a non-ASCII plan slug with an alert",
     { ["caf\u00e9"]: plan("owner-1", [row("a-1", "t-1")]) },
@@ -149,3 +167,48 @@ const cases: Case[] = [
 ];
 
 await runCases(cases);
+
+const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
+  .pathname;
+/** Python takes the claim lock (argv[1]), claims (argv[3] into argv[2]) while the tick waits. */
+const CLAIMER = [
+  "import sys,time",
+  `sys.path.insert(0, ${JSON.stringify(scripts)})`,
+  "import orch_ledger",
+  "with orch_ledger._sqlite_lock(sys.argv[1]):",
+  "    print('held', flush=True)",
+  "    time.sleep(0.7)",
+  "    open(sys.argv[2], 'w').write(sys.argv[3])",
+  "    time.sleep(0.5)",
+].join("\n");
+
+await test("a claim another tick makes while this one waits for the lock is not repeated", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-race-"));
+  const plans = join(dir, "home/plans");
+  const state = join(plans, ".conversations.tick.json");
+  mkdirSync(plans, { recursive: true });
+  mkdirSync(join(dir, "work"));
+  writeFileSync(join(plans, "p.md"), plan("owner-1", [row("a-1")]));
+  writeFileSync(join(dir, "work/s.json"), JSON.stringify({ threads: [] }));
+  const env = {
+    cwd: join(dir, "work"),
+    assetsPath: join(dir, "home/assets.yaml"),
+    home: join(dir, "home"),
+    env: { PATH: process.env.PATH, TZ: process.env.TZ },
+  };
+  const key = '["owner-1", "p", "a-1"]';
+  const args = [state + ".lock.sqlite", state, claimed(key, "2026-03-04")];
+  const holder = spawn("python3", ["-B", "-c", CLAIMER, ...args], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  try {
+    await new Promise((done) => holder.stdout.once("data", done));
+    const result = runTick(["--snapshot", "s.json", ...NOW], env);
+    if (result.status !== "handled") return assert.fail(`deferred: ${result.reason}`);
+    assert.equal(result.stdout, "conversations: 1 no-thread\naction: none\n");
+    assert.ok(readFileSync(state, "utf8").startsWith(`{"days": {${JSON.stringify(key)}: `));
+  } finally {
+    holder.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
