@@ -61,6 +61,14 @@ const scalars = [
   "5 # comment",
   "5# not-a-comment",
 ];
+// One input per script. Python lists them: Node's newer Unicode tables can add scripts that the
+// reference does not read yet.
+const listZeros =
+  "import unicodedata as u; print(*(i for i in range(0x110000) if u.decimal(chr(i), None) == 0))";
+const zeros = spawnSync("python3", ["-I", "-c", listZeros], { encoding: "utf8" })
+  .stdout.trim()
+  .split(" ")
+  .map(Number);
 const corpus = [
   "",
   "\n\n",
@@ -118,6 +126,33 @@ const corpus = [
   daemon("group_commit_ms: 26\n    durability: maybe"),
   daemon("mode: on\n    http_port: 1") + "other:\n" + "  - item\n".repeat(20_000),
   `${"# daemon\n".repeat(20_000)}${daemon("mode: auto")}`,
+  daemon("mode: on\n    group_commit_ms: ٥"),
+  "preferences: {daemon: {group_commit_ms: -0, idle_exit_seconds: ١٢}}\n",
+  ...zeros.flatMap((zero) => {
+    const [nought, five] = [String.fromCodePoint(zero), String.fromCodePoint(zero + 5)];
+    return [
+      daemon(`group_commit_ms: ${five}`),
+      daemon(`idle_exit_seconds: -${five}${nought}.${five}\n    event_capacity: 1${five}`),
+    ];
+  }),
+  ...[
+    "-0",
+    "-00",
+    "-05",
+    "-0.0",
+    "-0x",
+    '"-0"',
+    '"٥"',
+    "[-0]",
+    "٥.٠",
+    "٠",
+    "-٠",
+    "-٠.٠",
+    "１２",
+    "²",
+    "Ⅴ",
+    "५0",
+  ].flatMap((value) => fields.map((field) => daemon(`${field}: ${value}`))),
   ...fields.flatMap((field) => scalars.map((value) => daemon(`${field}: ${value}`))),
 ];
 

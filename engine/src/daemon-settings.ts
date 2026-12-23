@@ -7,6 +7,7 @@ import { preference } from "./core/assets.ts";
 import { parseYaml } from "./core/yaml.ts";
 import type { YamlValue } from "./core/yaml.ts";
 import { socketPath } from "./daemon-path.ts";
+import { pythonRegex } from "./parity/regex.ts";
 
 export type Settings = {
   enabled: boolean;
@@ -94,10 +95,30 @@ function remember(key: string, value: Settings) {
   }
 }
 
+const digit = pythonRegex(String.raw`\d`);
+const negativeZeroSign = pythonRegex(String.raw`-(?=0+(?![0-9.]))`);
+
+// Each script encodes 0 to 9 contiguously from its zero, so a decimal digit's value is its
+// offset in the run of digit code points, modulo 10.
+function asciiDigit(char: string): string {
+  const code = char.codePointAt(0) ?? 0;
+  let start = code;
+  while (digit.test(String.fromCodePoint(start - 1))) start--;
+  return String((code - start) % 10);
+}
+
+// Python reads every Unicode decimal digit and has no negative integer zero; the assets parser
+// reads ASCII digits and keeps the sign. Rewriting the text is safe for these settings: none of
+// them compares a string that holds digits, and a quoted numeral stays a string.
+function pythonNumerals(input: string): string {
+  const ascii = Array.from(input, (char) => (digit.test(char) ? asciiDigit(char) : char)).join("");
+  return ascii.split(negativeZeroSign).join("");
+}
+
 // Matches daemon_settings in orch_assets.py: a default applies only when a key is absent,
 // so an explicit empty value stays null.
 function daemonPreferences(input: string): (name: string, fallback?: YamlValue) => YamlValue {
-  const root = parseYaml(input);
+  const root = parseYaml(pythonNumerals(input));
   return (name, fallback = null) => {
     const found = root instanceof Map ? preference(root, "daemon." + name) : undefined;
     return found === undefined ? fallback : found;
