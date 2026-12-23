@@ -96,6 +96,23 @@ export function findPlanOwner(plan: Plan): string | undefined {
   return cleaned !== "<owning-thread-id>" && isThreadId(cleaned) ? cleaned : undefined;
 }
 
+/** An Items row as the dependency checks see it. */
+export type Edge = { id: string; after: string[] };
+
+/** `_depends_on_self`: whether a walk over single-row prerequisites comes back to `row`. */
+export function dependsOnSelf(row: Edge, rows: readonly Edge[]): boolean {
+  const ids = new Map<string, Edge[]>();
+  for (const r of rows) ids.set(r.id, [...(ids.get(r.id) ?? []), r]);
+  const [pending, seen] = [[...row.after], new Set<string>()];
+  for (let ref = pending.pop(); ref !== undefined; ref = pending.pop()) {
+    if (ref === row.id) return true;
+    const only = ids.get(ref);
+    if (!seen.has(ref) && only?.length === 1) pending.push(...(only[0]?.after ?? []));
+    seen.add(ref);
+  }
+  return false;
+}
+
 export function extraColumns(layout: Layout): Map<string, number> {
   const [used, extra] = [new Set(layout.columns.values()), new Map<string, number>()];
   for (const [key, re] of EXTRA_COLS) {

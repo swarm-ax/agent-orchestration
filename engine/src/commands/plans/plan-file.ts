@@ -95,6 +95,21 @@ export function locate(env: PlansEnv, name: string): string | undefined {
   return path;
 }
 
+/**
+ * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file (links
+ * followed), any other name is `<assets dir>/plans/<name>.md`.
+ */
+export function namesPlan(env: PlansEnv, assets: string, slug: string, plan: string): boolean {
+  const here = resolve(env.cwd, slug);
+  if (isAbsent(here))
+    return resolve(dirname(resolve(env.cwd, assets)), "plans", `${slug}.md`) === plan;
+  try {
+    return realpathSync(here) === plan;
+  } catch {
+    return deferNow("plan name is a dangling link or unreadable");
+  }
+}
+
 /** Bounded, non-blocking read of a plain file: a FIFO, `/dev/zero` or a huge file defers at once. */
 function readBounded(path: string): Buffer {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
@@ -110,7 +125,7 @@ function readBounded(path: string): Buffer {
   }
 }
 
-function readPlan(path: string): Plan {
+export function readPlan(path: string): Plan {
   const base = readStable(path, readBounded);
   if (base.bytes.some((byte) => byte > 0x7f)) deferNow("non-ASCII plan");
   const lines = splitLines(base.bytes.toString("latin1"));
