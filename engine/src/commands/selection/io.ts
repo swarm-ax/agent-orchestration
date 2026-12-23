@@ -16,9 +16,12 @@ import { deferNow } from "./types.ts";
 
 const absent = new Set(["ENOENT", "ENOTDIR"]);
 // The shared YAML reader folds `2.0` into the integer 2; Python keeps it a float (invalid), so
-// such a threshold is quoted before parsing.
+// such a threshold is quoted before parsing. Forms this cannot recognize defer.
 const floatCount = pythonRegex(
-  String.raw`(orchestrator_min_(?:phases|children|hours)[ \t]*:[ \t]*)(-?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)(?=[ \t\r]*(?:[#,}\n]|$))`,
+  String.raw`(orchestrator_min_(?:phases|children|hours)["']?[ \t]*:[ \t]*)([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)(?=[ \t\r]*(?:[#,}\n]|$))`,
+);
+const oddThreshold = pythonRegex(
+  String.raw`orchestrator_min_(?:phases|children|hours)(?!["']?[ \t]*:[ \t]*[^ \t&*!|>#\r\n])`,
 );
 const isFloat = (number: string): boolean =>
   number.includes(".") || number.toLowerCase().includes("e");
@@ -35,6 +38,7 @@ export function readAssets(path: string): YamlMap {
     try {
       const bytes = readFileSync(file);
       const text = bytes.toString("utf8");
+      if (oddThreshold.test(text)) deferNow("surface threshold form");
       const quoted = quoteFloats(text);
       return quoted === text ? bytes : Buffer.from(quoted);
     } catch (error) {
@@ -55,20 +59,23 @@ export function checkoutRoot(cwd: string, env: NodeJS.ProcessEnv = process.env):
   return statSync(root, { throwIfNoEntry: false })?.isDirectory() === true ? root : resolve(cwd);
 }
 
-// Strings are kept; a float or a non-finite literal becomes an object no integer option accepts.
+// Strings are kept and a float becomes an object no integer option accepts.
 const jsonToken = pythonRegex(
   String.raw`("(?:[^"\\]|\\.)*"|-?(?:Infinity|NaN)|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?)`,
 );
 const markFloat = (token: string): string => {
   if (token.startsWith('"')) return token;
-  if (token.endsWith("y") || token.endsWith("N")) return "{}";
+  // NaN, Infinity and overflowing numbers have no JSON spelling to keep their Python type.
+  if (!Number.isFinite(Number(token))) deferNow("non-finite JSON number");
   return isFloat(token) ? `{"\\u0000float":${token}}` : token;
 };
 
 /** Python `json.loads` with floats told apart from integers; `undefined` when invalid. */
 export function parseJson(raw: string): unknown {
+  // An escaped NUL could spell the float wrapper's key.
+  if (raw.includes("\\u0000")) deferNow("escaped NUL in JSON");
+  const marked = raw.split(jsonToken).map((part, at) => (at % 2 === 1 ? markFloat(part) : part));
   try {
-    const marked = raw.split(jsonToken).map((part, at) => (at % 2 === 1 ? markFloat(part) : part));
     return JSON.parse(marked.join("")) as unknown;
   } catch {
     return undefined;

@@ -1,7 +1,7 @@
 // Typed policy field grammars of orch_policy_parser.py and orch_policy_schema.py. A value is
 // handled only when it is certain to match Python; its diagnostics mostly stay Python's.
 import { realpathSync, statSync } from "node:fs";
-import { join, sep } from "node:path";
+import { join, relative } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -54,8 +54,7 @@ const cleanGlob = (glob: string): boolean => !unsafeGlob.test(glob) && !link.tes
 const prefixed = pythonRegex(String.raw`^(source|class):(.*)$`, "s");
 const outsidePath = re(String.raw`[\\*?]|^[/~]|(^|/)\.\.(/|$)`);
 const autoActivating = pythonRegex(String.raw`auto[-_ ]*activat`, "i");
-const trailingSlashes = re(String.raw`/+$`);
-const splitChars = re(String.raw`[;\\\[\]]`);
+const trailingSlashes = re(String.raw`/+\Z`);
 const safeCommand = re(String.raw`^${"`"}?[\w ./=:{}-]+${"`"}?$`);
 
 function sourceFile(path: string, dir: string): boolean {
@@ -64,7 +63,7 @@ function sourceFile(path: string, dir: string): boolean {
   if (space.test(path) || link.test(path)) return false;
   return (
     statSync(target, { throwIfNoEntry: false })?.isFile() === true &&
-    realpathSync(target).startsWith(realpathSync(dir) + sep)
+    !relative(realpathSync(dir), realpathSync(target)).startsWith("..")
   );
 }
 
@@ -112,8 +111,8 @@ function knownFailures(value: string): Field {
 type Check = (value: unknown) => boolean;
 const flag: Check = (value) => typeof value === "boolean";
 const whole: Check = (value) => Number.isInteger(value) && Number(value) >= 0;
-const count: Check = (value) => Number.isInteger(value) && Number(value) > 0;
-const bounded: Check = (value) => count(value) && Number(value) <= 2 ** 31 - 1;
+const count: Check = (value) =>
+  Number.isInteger(value) && Number(value) > 0 && Number(value) <= 2 ** 31 - 1;
 const percent: Check = (value) => value === null || (count(value) && Number(value) <= 100);
 const oneOf =
   (...choices: string[]): Check =>
@@ -123,17 +122,28 @@ const ratio: Check = (value) => {
   const number = value instanceof Object && "\0float" in value ? value["\0float"] : value;
   return typeof number === "number" && number >= 0 && number <= 1;
 };
-const word = re(String.raw`^[\w.-]+$`);
+const word = re(String.raw`^[\w.-]+\Z`);
 const matches =
   (pattern: RegExp): Check =>
   (value) =>
     typeof value === "string" && pattern.test(value);
+const target = re(String.raw`^[^\x00-\x1f]+\Z`);
 const textPath: Check = (value) =>
   typeof value === "string" &&
   value
     .replace(trailingSlashes, "")
     .split("/")
     .every((part) => word.test(part) && part !== "." && part !== "..");
+
+export const SURFACE: Record<string, Check> = {
+  delegate_high_risk: flag,
+  orchestrator_min_phases: count,
+  orchestrator_min_children: count,
+  orchestrator_min_hours: count,
+  orchestrator_on_stacked: flag,
+  orchestrator_on_other_repo: flag,
+  orchestrator_on_owner_steers: flag,
+};
 
 /** `_PROCESS_MAPS`, without the nested options; an option missing here defers. */
 const MAPS = new Map<string, Record<string, Check>>([
@@ -144,24 +154,13 @@ const MAPS = new Map<string, Record<string, Check>>([
       refresh_percent: percent,
     },
   ],
-  [
-    "Surface",
-    {
-      delegate_high_risk: flag,
-      orchestrator_min_phases: bounded,
-      orchestrator_min_children: bounded,
-      orchestrator_min_hours: bounded,
-      orchestrator_on_stacked: flag,
-      orchestrator_on_other_repo: flag,
-      orchestrator_on_owner_steers: flag,
-    },
-  ],
+  ["Surface", SURFACE],
   [
     "Review-options",
     {
       max_rounds: count,
       post_cap_fix_review: oneOf("never", "once"),
-      followup_target: matches(re(String.raw`^[^\x00-\x1f]*[^\x00-\x20][^\x00-\x1f]*$`)),
+      followup_target: (value) => matches(target)(value) && strip(String(value)) !== "",
       changelog_fragment_dir: textPath,
       stop_on_regression: flag,
       reviewer_runs_ci_suites: flag,
@@ -205,7 +204,10 @@ function lanes(raw: string, dir: string): Field {
   for (const glob of Object.keys(record)) {
     const lane = record[glob];
     if (!oneOf("direct", "reviewed-pr", "owner-decision")(lane)) deferNow("retro lane");
-    if (glob !== "default" && (splitChars.test(glob) || riskItem(glob, dir)[0] !== "glob"))
+    // Python checks the key as written: `pyRepr` changes a backslash or unprintable character.
+    const rewritten =
+      glob === "" || space.test(glob) || glob.includes(";") || pyRepr(glob) !== `'${glob}'`;
+    if (glob !== "default" && (rewritten || riskItem(glob, dir)[0] !== "glob"))
       deferNow("retro lane glob");
   }
   return { errors: [] };

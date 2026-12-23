@@ -371,8 +371,83 @@ const cases: Case[] = [
   surface("float Surface count", [], {
     files: policy('- Surface: {"orchestrator_min_phases": 3.0}'),
   }),
-  surface("non-finite Surface count", [], {
-    files: policy('- Surface: {"orchestrator_min_phases": Infinity}'),
+  // F1-F8 of the #1648 review; a `defers` case must never be answered by the port.
+  ...["NaN", "-Infinity", "-NaN", "Infinity", '{"orchestrator_min_phases": Infinity}'].map((raw) =>
+    surface("F3 non-finite " + raw, ["--stacked", "--approved"], {
+      files: policy("- Surface: " + raw),
+      defers: true,
+    }),
+  ),
+  ...["-inf", "invalid"].map((bad) =>
+    surface(
+      "F2 repeated hours " + bad,
+      ["--expected-hours", bad, "--expected-hours", "4", "--approved"],
+      {
+        defers: true,
+      },
+    ),
+  ),
+  surface("F2 repeated hours after", ["--expected-hours", "1", "--expected-hours", "-inf"], {
+    defers: true,
+  }),
+  policyCase(
+    "F3 float wrapper key",
+    policy('- Retro: {"gate_manual_clear_ratio": {"\\u0000float": 1}}'),
+    {
+      defers: true,
+    },
+  ),
+  ...[
+    '- Context: {"refresh_tokens": N}',
+    '- Refusal: {"max_families": N}',
+    '- Review-options: {"max_rounds": N}',
+    '- Retro: {"gate_min_resolved": N}',
+    '- Retro: {"max_groups_per_day": N}',
+    '- Refusal: {"retries": N}',
+  ].flatMap((line) =>
+    ["2147483647", "2147483648"].map((n) =>
+      policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)), {
+        // These two fields' diagnostics stay Python's.
+        defers: n === "2147483648" && ["Review-options", "Retro"].some((key) => line.includes(key)),
+      }),
+    ),
+  ),
+  ...['"\u00a0"', '" "', '"a\\n"'].map((raw) =>
+    policyCase("F5 followup " + raw, policy(`- Review-options: {"followup_target": ${raw}}`), {
+      defers: true,
+    }),
+  ),
+  ...['"one\\n/two"', '"one\\n"', '"one\\n/"'].map((raw) =>
+    policyCase(
+      "F5 directory " + raw,
+      policy(`- Review-options: {"changelog_fragment_dir": ${raw}}`),
+      {
+        defers: true,
+      },
+    ),
+  ),
+  ...['" default"', '""', '"a "', '"a\\u0001b"', '"a;b"'].map((key) =>
+    policyCase("F6 lane key " + key, policy(`- Retro lanes: {${key}: "direct"}`), { defers: true }),
+  ),
+  policyCase(
+    "F7 source starting with dots",
+    { ...policy("- High risk: source:..example"), "..example": "x\n" },
+    { defers: true },
+  ),
+  ...[
+    ["double", 'surface:\n    "orchestrator_min_phases": 2.0'],
+    ["single", "surface:\n    'orchestrator_min_phases': 2.0"],
+    ["flow double", 'surface: {"orchestrator_min_phases": 2.0}'],
+    ["flow single", "surface: {'orchestrator_min_phases' : 2.0}"],
+    ["signed", "surface:\n    orchestrator_min_phases: +2.0"],
+  ].map(([name, yaml]) =>
+    surface("F8 " + name + " quoted float", ["--phases", "2", "--approved"], {
+      assets: `preferences:\n  ${yaml}\n`,
+    }),
+  ),
+  surface("F8 anchored threshold defers", ["--phases", "2", "--approved"], {
+    assets: prefs("x: &two 2.0", "surface:", "  orchestrator_min_phases: *two"),
+    defers: true,
   }),
   surface("unknown Surface option is ignored", ["--phases", "3", "--approved"], {
     files: policy('- Surface: {"nope": 1.5, "orchestrator_min_phases": 3}'),

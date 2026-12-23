@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { preference, type Policy, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
+import { SURFACE } from "./policy-fields.ts";
 import {
   action,
   deferNow,
@@ -31,24 +32,14 @@ const float = pythonRegex(
 );
 // Tokens argparse still reads as a value although they start with `-`.
 const negative = pythonRegex(String.raw`^-(?:\d+|\d*\.\d+)$`);
-const COUNTS = ["orchestrator_min_phases", "orchestrator_min_children", "orchestrator_min_hours"];
-const FLAGS = [
-  "delegate_high_risk",
-  "orchestrator_on_stacked",
-  "orchestrator_on_other_repo",
-  "orchestrator_on_owner_steers",
-];
-
 /** The known `Surface` options, or `null` when Python calls the field invalid. */
 function surfacePolicy(raw: string): Map<string, number | boolean> | null {
   const value = parseJson(raw);
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const options = new Map<string, number | boolean>();
   for (const [key, item] of Object.entries(value)) {
-    const counted = COUNTS.includes(key);
-    if (!counted && !FLAGS.includes(key)) continue;
-    const count = Number.isInteger(item) && Number(item) > 0 && Number(item) <= 2 ** 31 - 1;
-    if (counted ? !count : typeof item !== "boolean") return null;
+    if (!Object.hasOwn(SURFACE, key)) continue;
+    if (SURFACE[key]?.(item) !== true) return null;
     options.set(key, item as number | boolean);
   }
   return options;
@@ -77,7 +68,6 @@ function hoursFrom(argv: readonly string[], expected: string): number {
   const next = argv[argv.indexOf("--expected-hours") + 1] ?? "";
   const flagLike =
     argv.includes("--expected-hours") && next.startsWith("-") && !negative.test(next);
-  // argparse converts while it parses, so a bad value wins over every later check.
   if (flagLike || !float.test(expected)) deferNow("expected hours need argparse");
   return Number(expected.trim().replaceAll("_", ""));
 }
@@ -98,6 +88,11 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       ["--phases", "--children", "--expected-hours", "--assets"],
       ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
     );
+    // argparse converts every occurrence, so an earlier bad value still fails there.
+    const names = argv
+      .filter((token) => token.startsWith("--"))
+      .map((token) => token.split("=")[0]);
+    if (new Set(names).size !== names.length) deferNow("repeated flag");
     // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
     const given = (name: string) => String(flags.get(name) ?? "0");
     const phases = wholeNumber(given("--phases"));
