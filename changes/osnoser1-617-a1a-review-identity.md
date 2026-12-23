@@ -1,0 +1,5 @@
+---
+bump: patch
+---
+
+- The TypeScript `review-round` now records the reviewer identity of a round itself instead of handing the command back to Python whenever `--reviewer`, `--implementer`, `--report` or `--head` without `--base` is given (part of `#617`). It is not yet wired into `cli.ts`. `reviewIdentity` (`engine/src/commands/review/review-identity.ts`) ports `_review_identity`: the reviewed head, the `provider:model@effort` selection, the implementer's catalog model with the assets' provider pools, the alias and fresh-context rules, the report link and the row fields. It reads the bundled or given catalog under its local overlay, also for `--rebase-from`. `review-models.ts` ports the catalog model rules it reads: `resolve_review_model`, both `same_model` rules, `fresh_context_eligible` and `suggest_review_model`. A rule Python raises on prints the same action with exit code 1 before anything is written. A same-model review still hands the command back to Python, which refuses it from the harness's own thread, and so does text outside ASCII.
