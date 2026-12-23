@@ -1,8 +1,10 @@
-// The review cap reports: report_cap_decision, _land and _redesign in orch_review_cap_report.py,
-// and report_recorded_cap and cap_rebase_receipt in orch_review_cap.py. The identity router's count
-// bundle is a hook.
-import { orchCommand } from "../landing/command.ts";
+// The review cap reports: report_cap_decision, _land, _redesign and pending_correction in
+// orch_review_cap_report.py, and report_recorded_cap and cap_rebase_receipt in orch_review_cap.py. The
+// identity router's count bundle and the correction cycle's reads are hooks.
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { optStr, orchCommand } from "../landing/command.ts";
 import type { LandArgs } from "../landing/command.ts";
+import { PyValueError } from "../landing/forge/errors.ts";
 import { numberedRounds } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
@@ -192,4 +194,98 @@ export function reportRecordedCap(
   const decision = input.snapshot.decision;
   reportCapDecision({ a, root, repo, ref, decision, final: recorded, options, rounds }, print);
   return { number, handled: true };
+}
+
+/** What `pending_correction(core, a, root, repo, ref, cycle)` reads; its hooks answer for the cycle. */
+export interface PendingCorrection {
+  readonly a: LandArgs;
+  readonly root: string;
+  readonly repo: string;
+  readonly ref: string;
+  /** The cycle's reserved slot. */
+  readonly slot: Row;
+  /** `project_cap(cycle.facts, selection)`: the action's value. */
+  readonly action: (selection: unknown) => string;
+  /** `updated_range_action(..., cycle.spend, base, head, selection_only=True)`. */
+  readonly select: (base: string, head: string) => string;
+  /** `_range_implementer(..., cycle.spend, base, head)`'s implementer; it throws `PyValueError`. */
+  readonly implementer: (base: string, head: string) => unknown;
+}
+
+/** A value Python formats into the step: the port takes only a string. */
+function word(value: unknown, name: string): string {
+  if (typeof value !== "string") throw new Defer(`the correction step's ${name} is not a string`);
+  return value;
+}
+
+/** The record and land-check commands for the bound worker, or why its implementer is unknown. */
+function recordStep(input: PendingCorrection, base: string, head: string): string {
+  const { a, root, repo, ref, slot } = input;
+  let implementer: unknown;
+  try {
+    implementer = input.implementer(base, head);
+  } catch (error) {
+    if (error instanceof PyValueError) return error.message;
+    throw error;
+  }
+  const common = ["--ref", ref, "--repo-dir", root, "--base", base, "--head", head];
+  const worker = slot.worker_run;
+  const identity = truthy(slot.selection)
+    ? ["--selection", word(slot.selection, "selection")]
+    : ["--run-id", word(worker, "worker"), "--reviewer", "$REVIEWER"];
+  const reads = ["--from-report", "$REVIEW_REPORT", "--evidence", "$REVIEW_EVIDENCE"];
+  const args = ["--repo-name", repo, ...common, ...identity];
+  let record = orchCommand(
+    a,
+    "review-round",
+    [...args, "--implementer", word(implementer, "implementer"), ...reads],
+    FILES,
+  );
+  for (const name of ["REVIEWER", "REVIEW_REPORT", "REVIEW_EVIDENCE"])
+    record = record.replaceAll(`'$${name}'`, `"$${name}"`);
+  const risk = optStr(a, "risk");
+  const range = [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--risk",
+    risk === undefined || risk === "" ? "high" : risk,
+  ];
+  const check = orchCommand(
+    a,
+    "land-check",
+    ["--repo", root, "--repo-name", repo, "--ref", ref, ...range],
+    FILES,
+  );
+  return `worker ${shellQuote(word(worker, "worker"))}; run ${record}; run ${check}`;
+}
+
+/**
+ * `pending_correction(...)` as `decide` calls it, with the cycle unchanged (`decide` replaces its
+ * `changed` with False): the step the active slot needs next.
+ */
+export function pendingCorrection(input: PendingCorrection): string {
+  const { a, root, ref, slot } = input;
+  const base = word(need(slot, "base"), "base");
+  const head = word(need(slot, "head"), "head");
+  const selection = slot.selection;
+  const action = input.action(selection);
+  if (action === "recover") return input.select(base, head);
+  if (action === "dispatch") {
+    const chosen = word(selection, "selection");
+    const common = ["--ref", ref, "--repo-dir", root, "--base", base, "--head", head];
+    const args = [
+      "--final-review",
+      ...common,
+      "--selection",
+      chosen,
+      "--observed",
+      chosen + ".json",
+    ];
+    return "run " + orchCommand(a, "dispatch-check", args, FILES);
+  }
+  if (action === "continue" || action === "redesign")
+    return "rerun land-check for the recorded final verdict";
+  return recordStep(input, base, head);
 }

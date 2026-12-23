@@ -303,13 +303,18 @@ function decideOp(ns: Row, state: CapState): Row {
 }
 
 /**
- * The calls without the redesign reads, then those reads: Python's report reads the rounds after its
- * row, the port before it, so the read moves and nothing else does.
+ * The calls without the redesign reads and the append, then those reads, then the append. Python
+ * writes its row before its report and pending step, which may read more; the port writes it last.
  */
 const ordered = (calls: unknown) => {
   const list = calls as readonly (readonly unknown[])[];
-  const read = ([name]: readonly unknown[]) => name === "redesignRounds";
-  return [list.filter((call) => !read(call)), list.filter(read)];
+  const moved = (name: string) => (call: readonly unknown[]) => call[0] === name;
+  const [read, append] = [moved("redesignRounds"), moved("append")];
+  return [
+    list.filter((call) => !read(call) && !append(call)),
+    list.filter(read),
+    list.filter(append),
+  ];
 };
 
 const FAMILY: Readonly<Record<string, string>> = { UnicodeDecodeError: "ValueError" };
@@ -339,6 +344,10 @@ function compared(argv: readonly string[], want: Row, got: Row, defers: Map<stri
   } else assert.equal(got.rc, want.rc, label);
   assert.equal(got.out, want.out, label);
   assert.deepEqual(ordered(got.calls), ordered(want.calls), label);
+  // The port's row is its last hook call.
+  const calls = got.calls as readonly (readonly unknown[])[];
+  const at = calls.findIndex(([name]) => name === "append");
+  assert.ok(at === -1 || at === calls.length - 1, label);
 }
 
 /** Each case's answer from both sides, compared: the deferred reasons and the oracle's line starts. */

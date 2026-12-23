@@ -34,7 +34,12 @@ const round = (id: string, extra: Row = {}): Row => ({
   ...extra,
 });
 const CAPPED = [round("r1"), round("r2"), round("r3")];
-const ONCE = { ...OPTIONS, post_cap_fix_review: "once" };
+const ONCE = {
+  ...OPTIONS,
+  post_cap_fix_review: "once",
+  after_cap_blocking: ["regression-vs-base", "security", "data-loss"],
+  after_cap_nonblocking: ["follow-up", "accepted-risk"],
+};
 /** A correction cycle's reserved slot for A..B. */
 const SLOT: Row = {
   event: "review-cap",
@@ -353,7 +358,11 @@ void test("a hook that defers leaves nothing written and nothing printed", () =>
     ["replayCycle", ranged, { policy: ONCE }],
     ["projectCap", ranged, { policy: ONCE }],
     ["rangeImplementer", ranged, { policy: ONCE, cycle: cycle({ ...SLOT, worker_run: "w1" }) }],
-    ["append", ranged, { policy: ONCE, cycle: cycle(SLOT, { changed: true }) }],
+    [
+      "append",
+      ranged,
+      { policy: ONCE, cycle: cycle(SLOT, { changed: true }), project: "continue" },
+    ],
   ];
   for (const [hook, a, state] of scenarios) {
     const { log, go } = run(a, state, hook);
