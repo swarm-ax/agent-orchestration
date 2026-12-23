@@ -8,7 +8,6 @@
 // Python's `core._git` does and pins only what could fetch, lock, run a program or swap objects.
 import { Buffer } from "node:buffer";
 import { isAbsolute, resolve } from "node:path";
-import process from "node:process";
 
 import { runGit, spawnExec, type GitResult } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";

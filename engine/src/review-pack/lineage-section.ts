@@ -2,7 +2,6 @@
 // and the certified blobs the PR carries.
 import { Buffer } from "node:buffer";
 import { realpathSync, statSync } from "node:fs";
-import process from "node:process";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
