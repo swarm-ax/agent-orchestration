@@ -31,7 +31,7 @@ const MODES = new Set(["sync", "handoff", "ready", "lifecycle"]);
 const SPEC: Spec = {
   command: "item",
   valued: { "--state": null, "--note": null, "--ref": null, "--after": null, "--now": null },
-  switches: ["--no-needs-owner"],
+  switches: ["--no-needs-owner", "--new"],
   required: [],
 };
 
@@ -62,13 +62,14 @@ function inProgressAction(plan: Plan, env: PlansEnv, id: string): string {
   return `fill <id> and <harness> from the dispatch and run orch.py item ${quoted(target)} ${quoted(id)} '--thread=<id>' '--thread-harness=<harness>'`;
 }
 
-function findMatch(layout: Layout, sel: string) {
+function findMatch(layout: Layout, sel: string, creates: boolean) {
   const counts = new Map<string, number>();
   for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
   const infos = layout.rows.map((row) => {
     const [l, w] = [m.cellOf(row, layout.columns, "item"), m.cellOf(row, layout.columns, "what")];
     return {
       row,
+      created: false,
       title: w || l || row.id,
       item: [l || row.id, w].filter(Boolean).join(" "),
       legacy: w ? l : "",
@@ -80,31 +81,40 @@ function findMatch(layout: Layout, sel: string) {
   const found = hit[0];
   if (hit.length > 1 || (found !== undefined && (counts.get(found.row.id) ?? 0) !== 1))
     return "ambiguous" as const;
-  return found ?? deferNow("missing item needs Python");
+  if (found !== undefined) return found;
+  if (creates && !m.GENERATED_ID.test(sel)) return m.fresh(layout, sel);
+  return deferNow("missing item needs Python");
 }
 
-/** `_apply_item`'s `--after` checks: distinct IDs of existing rows that keep the graph acyclic. */
+/** `_apply_item`'s `--after` checks: distinct IDs of existing rows (a row `--new` adds counts) that keep the graph acyclic. */
 function checkAfter(layout: Layout, target: Row, changes: Map<string, string>): string | undefined {
   const value = changes.get("after");
   if (value === undefined) return undefined;
   const deps = m.afterIds(value);
   const unique = new Set(deps).size === deps.length;
-  const counts = layout.rows.filter((r) => deps.includes(r.id)).map((r) => r.id);
+  const rows = layout.rows.includes(target) ? layout.rows : [...layout.rows, target];
+  const counts = rows.filter((r) => deps.includes(r.id)).map((r) => r.id);
   if (!unique || deps.some((d) => !m.ITEM_ID.test(d) || counts.filter((c) => c === d).length !== 1))
     return "give --after a comma-separated list of distinct existing IDs";
-  const edges = layout.rows.map((r) => ({
+  const edges = rows.map((r) => ({
     id: r.id,
     after: r === target ? deps : m.afterIds(m.cellOf(r, layout.columns, "after")),
   }));
-  const own = edges[layout.rows.indexOf(target)];
+  const own = edges[rows.indexOf(target)];
   if (own !== undefined && m.dependsOnSelf(own, edges))
     return "choose --after IDs that keep the dependency graph acyclic";
   changes.set("after", deps.join(", "));
   return undefined;
 }
 
-function validateItem(plan: Plan, layout: Layout, sel: string, changes: Map<string, string>) {
-  const found = findMatch(layout, sel);
+function validateItem(
+  plan: Plan,
+  layout: Layout,
+  sel: string,
+  changes: Map<string, string>,
+  creates: boolean,
+) {
+  const found = findMatch(layout, sel, creates);
   if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
   const state = changes.get("state");
   if (state !== undefined && stateKind(state) === undefined)
@@ -127,21 +137,29 @@ function validateItem(plan: Plan, layout: Layout, sel: string, changes: Map<stri
   return { found, nextState: state ?? found.row.state, nextKind };
 }
 
-function applyItem(env: PlansEnv, sel: string, changes: Map<string, string>, stamp: string) {
+function applyItem(
+  env: PlansEnv,
+  sel: string,
+  changes: Map<string, string>,
+  stamp: string,
+  creates: boolean,
+) {
   return (plan: Plan): Edit => {
     if (plan.span === undefined || isClosed(plan))
       return { result: handled(1, ["action: use an open plan with a Current state section"]) };
     const layout = itemsLayout(plan);
     if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
       deferNow("unsupported Items table");
-    const c = validateItem(plan, layout, sel, changes);
+    const c = validateItem(plan, layout, sel, changes, creates);
     if (c.result !== undefined) return { result: c.result };
     const extra = m.extraColumns(layout);
     const decisions =
       changes.size === 0 ? m.parseDecisions(m.cellOf(c.found.row, extra, "decisions")) : [];
     const threads = m.afterIds(m.cellOf(c.found.row, extra, "threads"));
+    const created = c.found.created ? { row: c.found.row, title: c.found.title } : undefined;
     const lines = render(plan, layout, new Map([[c.found.row, changes]]), stamp, undefined, {
       extra,
+      created,
     });
     const act =
       c.nextKind === "in-progress" && threads.length === 0
@@ -159,7 +177,7 @@ function applyItem(env: PlansEnv, sel: string, changes: Map<string, string>, sta
 
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a plain ASCII plan file.
- * The modes (`ready` is `item-ready.ts`), `--new`, URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
+ * The modes (`ready` is `item-ready.ts`), URL `--ref` (`://`), `--needs-owner`, `--thread*`, `--dispatch`,
  * `--complete-event`, `--from`, `--by-ref`, `--json`, and blocked/needs-owner advisories defer.
  */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
@@ -193,7 +211,7 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     if (item === "" || !isPrintable(sel))
       return handled(1, ["action: give the item a single-line title or ID"]);
     try {
-      return editPlan(env, path, applyItem(env, item, changes, stamp));
+      return editPlan(env, path, applyItem(env, item, changes, stamp, flags.has("--new")));
     } catch (error) {
       if (error instanceof Unsupported) return runItem(argv, env);
       throw error;

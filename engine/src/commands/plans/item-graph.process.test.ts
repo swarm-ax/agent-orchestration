@@ -18,7 +18,7 @@ import test from "node:test";
 import { comparable } from "../shared/lock-files.process.test.ts";
 import { runPlansItem, type PlansEnv } from "./entry.ts";
 
-// Differential parity for `item ready [--json]` and `item --after`: identical sandboxes run the
+// Differential parity for `item ready [--json]`, `item --after` and `item --new`: identical sandboxes run the
 // real orch.py and the TypeScript handler, comparing exit code, stdout, stderr and the file tree.
 // A `defers` case asserts status "defer" and no writes without calling orch.py.
 const root = new URL("../../../../", import.meta.url).pathname;
@@ -86,6 +86,14 @@ const after = (name: string, args: string[], extra: Partial<Case> = {}): Case =>
   files: { "p.md": chain },
   ...extra,
 });
+const added = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
+  name: `new ${name}`,
+  args: ["p.md", ...args],
+  files: { "p.md": chain },
+  ...extra,
+});
+const row3 = (id: string, title: string, what: string): string =>
+  `| ${id} | ${title} | ${what} | pending | #1 | no |  |  |  |  |`;
 const many = plan(Array.from({ length: 13 }, (_, i) => row(`x${i}`, `Task ${i}`)));
 const dups = plan([row("a", "One"), row("a", "Two"), row("b", "Three", "pending", "no", "a")]);
 
@@ -236,7 +244,54 @@ const cases: Case[] = [
     },
   ),
   after("control character", ["a", "--after", "d\u0001", ...NOW]),
-  after("--new still defers", ["Brand new thing", "--new", ...NOW], { defers: true }),
+  added("multi-word title", ["Brand new thing", "--new", ...NOW]),
+  added("single-token title", ["Solo", "--new", ...NOW]),
+  added("ID-shaped title", ["zzz", "--new", ...NOW]),
+  added("with state, note and after", [
+    "Fresh work",
+    "--new",
+    "--state",
+    "running",
+    "--note",
+    "n",
+    "--after",
+    "a",
+    ...NOW,
+  ]),
+  added("in progress state", ["Fresh work", "--new", "--state", "in progress", ...NOW]),
+  added("existing ID is only updated", ["a", "--new", "--note", "kept", ...NOW]),
+  added("existing title is only updated", ["First", "--new", "--note", "kept", ...NOW]),
+  added("title already taken as an ID gets a suffix", ["Taken", "--new", ...NOW], {
+    files: { "p.md": plan([row("i-c76e6790", "Other")]) },
+  }),
+  added("with a What column", ["Wide one", "--new", ...NOW], {
+    files: {
+      "p.md": plan(
+        [row3("a", "First", "Does a thing")],
+        ["Owner thread: t-1"],
+        HEAD.replace("Item |", "Item | What |"),
+        SEP.replace("--- |", "--- | --- |"),
+      ),
+    },
+  }),
+  added("--after the ID the new row will get", ["Title", "--new", "--after", "i-7e8cd205", ...NOW]),
+  added(
+    "--after a row that already waits for the new ID",
+    ["Title", "--new", "--after", "a", ...NOW],
+    {
+      files: { "p.md": plan([row("a", "A", "pending", "no", "i-7e8cd205")]) },
+    },
+  ),
+  added("--after an unrelated row", ["Title", "--new", "--after", "a", ...NOW], {
+    files: { "p.md": plan([row("a", "A", "pending", "no", "")]) },
+  }),
+  added("bad state is refused", ["Fresh work", "--new", "--state", "nonsense", ...NOW]),
+  added("bad after is refused", ["Fresh work", "--new", "--after", "nope", ...NOW]),
+  added("blocked state defers", ["Fresh work", "--new", "--state", "blocked", ...NOW], {
+    defers: true,
+  }),
+  added("generated-looking title defers", ["i-0123abcd", "--new", ...NOW], { defers: true }),
+  added("missing --new defers", ["Brand new thing", ...NOW], { defers: true }),
 ];
 
 type Box = { dir: string; home: string; work: string };

@@ -300,7 +300,6 @@ const cases: Case[] = [
     files: { "p.md": plan([openRow], { extra: [] }) },
     env: { PATH, T3CODE_THREAD_ID: "t-9" },
   }),
-  item("--new flag defers", ["p.md", "New item", "--new", ...NOW], { defers: true }),
   item("--needs-owner flag defers", ["p.md", "a", "--needs-owner", "pick", ...NOW], {
     defers: true,
   }),

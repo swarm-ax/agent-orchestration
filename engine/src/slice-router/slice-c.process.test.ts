@@ -233,9 +233,16 @@ const specs: Spec[] = [
     [["decide", "p.md", "a", "proceed", "--source", "t-1", ...ITEM_NOW]],
     { work: { "p.md": wide(OPEN) }, wrote: "proceed" },
   ),
-  dfr("item --new on a plan", "flag needs argparse", [["item", "p.md", "b", "--new"]], {
+  mut("item --new adds a plan row", [["item", "p.md", "Brand new thing", "--new", ...ITEM_NOW]], {
     work: { "p.md": wide(OPEN) },
+    wrote: "Brand new thing",
   }),
+  dfr(
+    "item --new with a generated-looking ID",
+    "missing item needs Python",
+    [["item", "p.md", "i-0123abcd", "--new", ...ITEM_NOW]],
+    { work: { "p.md": wide(OPEN) } },
+  ),
   dfr(
     "item --ref with a URL",
     "--ref URL needs Python credential sanitizer",

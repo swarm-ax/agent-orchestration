@@ -91,7 +91,12 @@ export type Layout = {
 };
 /** The cells a row changes, by column key (`updated` is added by `render`). */
 export type Changes = ReadonlyMap<string, string>;
-export type RenderOpts = { extra?: ReadonlyMap<string, number>; addColumns?: readonly string[] };
+export type RenderOpts = {
+  extra?: ReadonlyMap<string, number>;
+  addColumns?: readonly string[];
+  /** A row `item --new` appends: its cells start empty and take the title, ID, state and owner "no". */
+  created?: { row: Row; title: string } | undefined;
+};
 
 const squash = (text: string): string => text.split(WORDS).filter(Boolean).join(" ");
 const starts = (line: string | undefined): boolean => pyStrip(line ?? "", false).startsWith("|");
@@ -216,10 +221,19 @@ export function render(
   const eol = plan.lines.map((line) => TERMINATOR.exec(line)?.[0] ?? "").find(Boolean) ?? "\n";
   const table = (parts: readonly string[]): string => `| ${parts.join(" | ")} |${eol}`;
   const valid = layout.separator?.length === layout.head.length;
-  const body = rows.map((row) => {
+  const made = opts?.created;
+  const body = [...rows, ...(made === undefined ? [] : [made.row])].map((row) => {
     const changes = changed.get(row);
     if (changes === undefined && same) return plan.lines[row.line] ?? "";
     const parts = [...row.cells, ...Array<string>(head.length - row.cells.length).fill("")];
+    if (made?.row === row)
+      for (const [key, value] of [
+        [columns.has("what") ? "what" : "item", made.title],
+        ["id", row.id],
+        ["state", row.state],
+        ["owner", "no"],
+      ] as const)
+        parts[columns.get(key) ?? -1] = escape(value);
     if (changes !== undefined)
       for (const [key, value] of [...changes, ["updated", stamp] as const])
         parts[columns.get(key) ?? -1] = escape(value);

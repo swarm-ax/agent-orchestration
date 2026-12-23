@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
@@ -95,6 +97,32 @@ export function findPlanOwner(plan: Plan): string | undefined {
   while (cleaned.endsWith("`")) cleaned = cleaned.slice(0, -1);
   return cleaned !== "<owning-thread-id>" && isThreadId(cleaned) ? cleaned : undefined;
 }
+
+/** `_item_id`: `i-` and eight hex digits of the title's SHA-256, with `-2`, `-3` ... when taken. */
+function newId(layout: Layout, title: string): string {
+  const base = `i-${createHash("sha256").update(title).digest("hex").slice(0, 8)}`;
+  const used = new Set(layout.rows.map((r) => r.id));
+  let id = base;
+  for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+/** The row `--new` adds: `_apply_item`'s default state and owner, cells filled in by `render`. */
+export const fresh = (
+  layout: Layout,
+  title: string,
+): { row: Row; title: string; created: true } => {
+  const row: Row = {
+    id: newId(layout, title),
+    state: "pending",
+    owner: "no",
+    note: "",
+    cells: [],
+    line: -1,
+    wide: true,
+  };
+  return { row, title, created: true };
+};
 
 /** An Items row as the dependency checks see it. */
 export type Edge = { id: string; after: string[] };
