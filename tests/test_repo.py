@@ -532,12 +532,12 @@ class TestRelease(unittest.TestCase):
                     rc = repo.cmd_release(root, publish=True, out=lines.append)
                 self.assertEqual(rc, 0)
                 self.assertEqual([call.args[2] for call in release_step.call_args_list], publish_steps)
-                self.assertEqual(lines[-2], "note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn")
+                self.assertEqual(lines[-2], "note: pull-on-turn active; 0 push notices emitted for breaking release; owners pick it up with `orch.py board --mine` after updating the skill")
                 self.assertTrue(lines[-1].startswith("ok: released v1.0.1; action:"), lines)
 
     def test_release_notice_is_pull_on_turn_only(self):
         self.assertEqual(repo.repo_release.release_notice_lines(breaking=True), [
-            "note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn"
+            "note: pull-on-turn active; 0 push notices emitted for breaking release; owners pick it up with `orch.py board --mine` after updating the skill"
         ])
         self.assertEqual(repo.repo_release.release_notice_lines(), [
             "note: pull-on-turn active; 0 push notices emitted for non-breaking release"

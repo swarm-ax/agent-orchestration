@@ -95,7 +95,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 patch("tools.repo_release_notices.release_version_at", return_value="1.9.0"):
             rc = repo_release.cmd_release(self.tmp, publish=True, run=lambda *a, **k: (0, ""), out=lines.append)
         self.assertEqual(rc, 0)
-        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners pick it up with `orch.py board --mine` after updating the skill", lines)
 
         competing_state = {"branch": "main", "resume": "python3 tools/repo.py release --publish", "previous_release": ("v2.0.0", "othercut")}
         competing_lines = []
@@ -112,7 +112,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 obsolete_pr={"mergeQueueEntry": None},
             )
         self.assertEqual(rc, 0)
-        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", competing_lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners pick it up with `orch.py board --mine` after updating the skill", competing_lines)
 
     def test_no_tags_clone_detects_major_jump_on_resume_and_competing_release(self):
         origin = self.tmp / "origin"
@@ -150,7 +150,7 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 patch.object(repo_release, "release_state", return_value=resume_state):
             rc = repo_release.cmd_release(clone, publish=True, run=run, out=resume_lines.append)
         self.assertEqual(rc, 0)
-        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", resume_lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners pick it up with `orch.py board --mine` after updating the skill", resume_lines)
 
         competing_state = {"branch": "main", "resume": "python3 tools/repo.py release --publish", "previous_release": ("v2.0.0", "othercut")}
         competing_lines = []
@@ -166,7 +166,18 @@ class ReleasePullNoticesTests(unittest.TestCase):
                 obsolete_pr={"mergeQueueEntry": None},
             )
         self.assertEqual(rc, 0)
-        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners read it as a skill update on their next board turn", competing_lines)
+        self.assertIn("note: pull-on-turn active; 0 push notices emitted for breaking release; owners pick it up with `orch.py board --mine` after updating the skill", competing_lines)
+
+    def test_breaking_release_recipients_stay_strictly_active_plans(self):
+        self._write_plan("active", "owner-active", "in progress")
+        self._write_plan("idle", "owner-idle", "pending")
+        self._write_plan("done", "owner-done", "done")
+        self._write_plan("closed", "owner-closed", "in progress", extra="<!-- orch:closed 2026-12-01 -->\n")
+        for mode, expected in (("active-only", {"owner-active"}), ("all", {"owner-active"}), ("none", set())):
+            with self.subTest(mode=mode):
+                self._write_assets(mode)
+                with patch.dict(os.environ, {"AGENT_ORCHESTRATION_ASSETS": str(self.assets)}):
+                    self.assertEqual(set(orch.release_notification_threads(self.tmp)), expected)
 
     def test_skill_version_pull_path_intact_and_skips_quiet_notes(self):
         skill_root = self.tmp / "skill"
