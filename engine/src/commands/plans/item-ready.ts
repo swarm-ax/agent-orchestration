@@ -21,6 +21,15 @@ const REDACTED = pythonRegex(
 const compact = (value: unknown): string => JSON.stringify(value);
 const prefixes = compact(Object.fromEntries(STATES));
 
+/** The refusal as the oracle prints it: a line, or under `--json` an `ok: false` schema-1 page. */
+function refuse(advice: string, json: boolean): CommandResult {
+  if (!json) return handled(1, [`action: ${advice}`]);
+  const decision = compact({ kind: "action", code: 1, summary: advice, next: advice });
+  return handled(1, [
+    `{"schema":1,"ok":false,"decision":${decision},"warnings":[],"data":{},"truncated":false,"next_cursor":null}`,
+  ]);
+}
+
 function handoffText(title: string): string {
   if (!PLAIN.test(title) || REDACTED.test(title)) deferNow("title needs the redaction rules");
   return shown(title, 155);
@@ -34,7 +43,7 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
   if (!isAbsent(`${path}.dispatch.json`)) deferNow("dispatch receipts present");
   const file = readPlan(path);
   if (file.span === undefined || isClosed(file))
-    return handled(1, ["action: use an open plan with a Current state section"]);
+    return refuse("use an open plan with a Current state section", flags.has("--json"));
   if (readRecords(file).records.size > 0) deferNow("pause records present");
   const layout = itemsLayout(file);
   if (layout !== undefined && (!layout.columns.has("id") || layout.rows.some((r) => !r.wide)))

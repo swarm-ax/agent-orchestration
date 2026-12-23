@@ -101,6 +101,15 @@ const cases: Case[] = [
       ),
     },
   }),
+  ready("closed plan json", ["--json"], {
+    files: {
+      "p.md": plan(
+        [row("a", "A")],
+        ["Owner thread: t-1", "<!-- orch:closed 2026-01-01T00:00:00+00:00 -->"],
+      ),
+    },
+  }),
+  ready("no Current state json", ["--json"], { files: { "p.md": "# Plan\n" } }),
   ready("more than ten", [], { files: { "p.md": many } }),
   ready("more than ten json", ["--json"], { files: { "p.md": many } }),
   ready("duplicate IDs", [], { files: { "p.md": dups } }),
