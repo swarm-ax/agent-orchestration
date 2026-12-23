@@ -13,6 +13,9 @@ import type { AdvicePlan } from "./worktree-advice.ts";
 export interface OneCallPorts extends AdmissionPorts {
   /** The target's landing lock. */
   readonly locks: Locks;
+  /** Told why the call held where it could not decide past its first effect, as Python would
+   * have; nothing in production. */
+  readonly declared?: (reason: string) => void;
   /** `time.monotonic()` and `time.sleep()`, the clock of the --wait-checks deadline. */
   readonly clock: SleepClock;
   readonly git: LocalGitPorts;

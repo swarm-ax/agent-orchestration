@@ -77,10 +77,14 @@ export const readsUnicode17 = (unassigned: (char: string) => boolean): boolean =
 const SEVENTEEN = readsUnicode17((char) => UNASSIGNED.test(char));
 
 /** `text.isprintable()`, from the engine's tables when they are Unicode 17's (`tables`) and the
- * text has no UNSTABLE code point. With other tables it answers ASCII, the punctuation forge
- * messages use and, with `latin`, U+00A1-U+036F, which every Python from 3.10 on has assigned
- * (since Unicode 5.0) and printable but the soft hyphen. */
-export function printableText(text: string, latin: boolean, tables = SEVENTEEN): boolean {
+ * text has no UNSTABLE code point, else undefined. With other tables it answers ASCII, the
+ * punctuation forge messages use and, with `latin`, U+00A1-U+036F, which every Python from 3.10 on
+ * has assigned (since Unicode 5.0) and printable but the soft hyphen. */
+export function printableAnswer(
+  text: string,
+  latin: boolean,
+  tables = SEVENTEEN,
+): boolean | undefined {
   let known = true;
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;
@@ -90,8 +94,17 @@ export function printableText(text: string, latin: boolean, tables = SEVENTEEN):
     else if (isUnstablePoint(code)) known = false;
     else if (UNPRINTABLE.test(char)) return false;
   }
-  if (known) return true;
-  if (tables) throw new Defer("Python's Unicode version decides whether this text is printable");
+  return known ? true : undefined;
+}
+
+/** Why `printableText` defers with the engine's Unicode 17 tables. */
+export const UNICODE_VERSION = "Python's Unicode version decides whether this text is printable";
+
+/** `printableAnswer`, deferring where Python's Unicode decides. */
+export function printableText(text: string, latin: boolean, tables = SEVENTEEN): boolean {
+  const answer = printableAnswer(text, latin, tables);
+  if (answer !== undefined) return answer;
+  if (tables) throw new Defer(UNICODE_VERSION);
   throw new Defer("Python's Unicode tables decide whether this text is printable");
 }
 

@@ -25,6 +25,9 @@ export interface OneCallRun extends OneCallPlan {
   readonly deadline: number | undefined;
   /** `last_pending`: the pending check names the last hold saw. */
   readonly lastPending: string[];
+  /** Whether the call has slept, cleared or written a marker, past which nothing defers, and
+   * whether this attempt wrote its marker for the queue or merge. */
+  readonly stage: { effected: boolean; mutating: boolean };
 }
 
 /** `ledger recheck hold`: the recheck held just before GitHub's mutation. */
@@ -53,6 +56,7 @@ export const pendingNames = (run: OneCallRun): string[] =>
 
 /** The attempt marker `mark_admitted` and `write_pending` write. */
 export function writeMarker(run: OneCallRun, state: string, retryRemoved: PyJson): void {
+  run.stage.effected = run.stage.mutating = true;
   const record = new Map<string, PyJson>([
     ["state", state],
     ["target", run.target],
@@ -96,6 +100,7 @@ export function earlierAttempt(
   const state = marker.get("state") ?? null;
   if (fresh) {
     beforeClear();
+    run.stage.effected = true;
     clearAttemptMarker(ports.files, run.markerPath);
   } else if (pyEq(state, "admitted")) {
     saveAdmission(ports, run.admission, run.current);
