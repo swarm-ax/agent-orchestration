@@ -52,9 +52,9 @@ function isRunId(value: string): boolean {
   return PLAIN_RUN.test(decoded);
 }
 
-function stampTime(value: unknown): number {
+function stampTime(value: unknown, needsZone: boolean): number {
   const match = typeof value === "string" ? STAMP.exec(value) : null;
-  if (match === null) return deferNow("timestamp form");
+  if (match === null || (needsZone && match[7] === undefined)) return deferNow("timestamp form");
   const part = (at: number): number => Number(match[at] ?? "0");
   const zone = match[7] ?? "Z";
   const offset = zone === "Z" ? 0 : (part(8) * 60 + part(9)) * (zone.startsWith("-") ? -1 : 1);
@@ -173,40 +173,37 @@ function ttlHours(assets: YamlMap, path: string): number {
   return hours;
 }
 
-function requireSingleFile(ledger: string): void {
-  const folder = dirname(ledger);
-  if (isAbsent(folder)) return;
-  const base = basename(ledger);
-  const split = [".order", ".usage.jsonl", ".archive-", ".rollup"].map((suffix) => base + suffix);
-  if (readdirSync(folder).some((name) => split.some((prefix) => name.startsWith(prefix))))
-    deferNow("split or rotated ledger");
-}
-
 type Entry = { row: Fields; line: string };
 
-function entriesOf(ledger: string, selection: string): Entry[] {
-  const lines = (readLedger(ledger) ?? "").split("\n");
-  return lines.flatMap((line) =>
-    parseRows(line)
-      .filter((row) => get(row, "run_id") === selection)
-      .map((row) => ({ row, line })),
-  );
+function ledgerEntries(ledger: string): Entry[] {
+  const folder = dirname(ledger);
+  const base = basename(ledger);
+  const split = [".order", ".usage.jsonl", ".archive-", ".rollup"].map((suffix) => base + suffix);
+  const names = isAbsent(folder) ? [] : readdirSync(folder);
+  if (names.some((name) => split.some((prefix) => name.startsWith(prefix))))
+    deferNow("split or rotated ledger");
+  return (readLedger(ledger) ?? "")
+    .split("\n")
+    .flatMap((line) => parseRows(line).map((row) => ({ row, line })));
 }
 
-function lookup(ledger: string, selection: string, ttl: () => number, now: number): string {
+function lookup(ledger: Entry[], selection: string, ttl: () => number, now: number): string {
   if (!isRunId(selection)) return badSelection;
-  const entries = entriesOf(ledger, selection);
+  const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
   const receipts = entries.filter((entry) => get(entry.row, "event") === "select-receipt");
   const [only] = receipts;
   if (receipts.length !== 1 || only === undefined) return notUnique;
   const receipt = parseJson(only.line);
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
-  const stamp = stampTime(get(receipt, "ts"));
+  const stamp = stampTime(get(receipt, "ts"), false);
   if (!validReceipt(receipt)) return badReceipt;
   const bound = entries.some(
     (entry) => get(entry.row, "event") === "select" && Object.hasOwn(entry.row, "worker_run"),
   );
-  if (!bound && (now < stamp || now - stamp >= ttl() * 3_600_000)) return staleReceipt;
+  if (!bound) {
+    const hours = ttl();
+    if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
+  }
   return deferNow("an accepted receipt records state");
 }
 
@@ -224,10 +221,9 @@ export function receiptRefusal(input: Selection, env: DispatchEnv): string {
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
   if (!isAbsent(`${home}/plans`)) deferNow("plans may hold paused work");
-  const now = input.now === undefined ? Date.now() : stampTime(input.now);
+  const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
+  const entries = ledgerEntries(literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`));
   if (!isAscii(input.ref)) deferNow("non-ASCII ref");
   if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
-  const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
-  requireSingleFile(ledger);
-  return lookup(ledger, input.selection, () => ttlHours(assets, assetsPath), now);
+  return lookup(entries, input.selection, () => ttlHours(assets, assetsPath), now);
 }

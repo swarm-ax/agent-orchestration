@@ -55,6 +55,8 @@ type Case = {
   work?: Record<string, string>;
   git?: boolean;
   defers?: boolean;
+  tz?: string;
+  oracleSays?: string;
 };
 
 const assets = `version: 1
@@ -246,6 +248,35 @@ const cases: Case[] = [
   { name: "trailing slash", extra: ["--ledger", "l.jsonl/"], defers: true },
   { name: "home path", extra: ["--ledger", "~/l.jsonl"], defers: true },
   { name: "ledger is a directory", defers: true, home: { "ledger.jsonl/x": "" } },
+  {
+    name: "--now without an offset is local time",
+    args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02T08:00:00"],
+    tz: "ABC3:30",
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+    ...only({ ts: "2026-03-02T11:00:00Z" }),
+  },
+  {
+    name: "zero TTL with a future receipt",
+    defers: true,
+    oracleSays: "set preferences.selection.receipt_ttl_hours to a positive integer",
+    home: {
+      "assets.yaml": ttl("0"),
+      "ledger.jsonl": lines(receipt({ ts: "2026-03-02T13:00:00+00:00" })),
+    },
+  },
+  {
+    name: "rotated ledger with a blank ref",
+    args: ["--ref", " ", "--selection", "sel-1"],
+    defers: true,
+    home: { "ledger.jsonl.archive-0000000000000001": "" },
+  },
+  {
+    name: "oversized ledger with an unusable run ID",
+    args: ["--ref", "x", "--selection", "bad id"],
+    defers: true,
+    home: { "ledger.jsonl": " ".repeat(1024 * 1024 + 1) },
+  },
 ];
 
 function tree(dir: string): [string, string][] {
@@ -300,18 +331,22 @@ for (const spec of cases) {
         repoRoot: work,
       });
       assert.deepEqual([tree(home), tree(work)], before, "the port must not write");
+      const python = () =>
+        spawnSync(orch.file, [...orch.lead, "dispatch-check", ...args], {
+          cwd: work,
+          encoding: "utf8",
+          input: "",
+          timeout: 60_000,
+          env: { ...env, TZ: spec.tz },
+        });
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
+        if (spec.oracleSays !== undefined)
+          assert.equal(python().stdout, `action: ${spec.oracleSays}\n`);
         return;
       }
       assert.equal(actual.status, "handled", JSON.stringify(actual));
-      const expected = spawnSync(orch.file, [...orch.lead, "dispatch-check", ...args], {
-        cwd: work,
-        encoding: "utf8",
-        input: "",
-        timeout: 60_000,
-        env,
-      });
+      const expected = python();
       assert.deepEqual([tree(home), tree(work)], before, "the oracle must not write");
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
