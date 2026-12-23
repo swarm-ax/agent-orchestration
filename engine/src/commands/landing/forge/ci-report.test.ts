@@ -124,7 +124,7 @@ void test("the advisory cache is read and written inside its lock, a failed writ
     const [events, out]: [string[], string[]] = [[], []];
     reportRangeCi(cachePorts(events, fail, out), "/l/ledger.jsonl", range);
     assert.deepEqual(events, [
-      "lock /l/ledger.jsonl.ci-advisories.json.lock",
+      "lock /l/ledger.jsonl.ci-advisories.json.lock.sqlite",
       "read",
       "write",
       "unlock",
