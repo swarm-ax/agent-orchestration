@@ -113,7 +113,6 @@ function canonical(pools: readonly Pool[], input: HostInput, provider: string): 
   return [...found][0] ?? own ?? provider;
 }
 
-/** The assets file as the read-only forms use it, checked whole before a caller answers anything. */
 export function openAssets(input: HostInput): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);

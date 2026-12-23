@@ -2,18 +2,20 @@ import { deferNow } from "../commands/shared/result.ts";
 import type { YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
-// The non-ASCII rule (#1708): inside these sets `casefold`, `\w` and code point counts agree with Python.
-
-// Opaque text (plan prose, notes, titles, comments): ASCII plus BMP letters, punctuation and symbols.
-const UNREAD = pythonRegex(String.raw`[^\x00-\x7f\p{L}\p{P}\p{S}]`);
-// Astral, and the letters Python's and JavaScript's ignore-case matching pair differently.
-const UNPAIRED = pythonRegex(String.raw`[\u0130\u0131\u017f\u212a\u{10000}-\u{10ffff}]`);
+// Opaque text (plan prose, notes, titles, comments): ASCII plus BMP letters, punctuation and symbols
+// inside ranges no Unicode version after 13 (Python 3.10) added to, so Node and Python agree on them.
+// The gaps are the letters their ignore-case matching pairs differently (İ, ı, ſ, Kelvin).
+const UNREAD = pythonRegex(
+  String.raw`[^\x00-\x7f\p{L}\p{P}\p{S}]|[^\x00-\x7f\xa1-\u012f\u0132-\u017e\u0180-\u024f\u0370-\u052f\u2010-\u2027\u2030-\u205e\u20a0-\u20bf\u2100-\u2129\u212b-\u2426\u2500-\u2b95\u3001-\u30ff\u4e00-\u9ffc\uac00-\ud7a3\uff01-\uffee]`,
+);
 // Interpreted text (keys, ids, names, prefixes): Latin-1 letters only, without `×`, `÷` and `ß`.
 const INTERPRETED = pythonRegex(String.raw`^[\t\x20-\x7e\xc0-\xd6\xd8-\xde\xe0-\xf6\xf8-\xff]*\Z`);
 // Assets take no control characters: both YAML readers must see the same lines and spaces.
 const CONTROL = pythonRegex(String.raw`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]`);
 const ASCII = pythonRegex(String.raw`^[\x00-\x7f]*\Z`);
 const UTF8_LOCALE = pythonRegex(String.raw`^(?:C|POSIX|.*\.utf-?8)\Z`, "i");
+// `PYTHONIOENCODING` is `encoding[:errors]`; an empty encoding keeps the default.
+const UTF8_IO = pythonRegex(String.raw`^(?:utf-?8)?(?::.*)?\Z`, "i");
 // Keys whose string value is only shown, never matched.
 const SHOWN = new Set(["plan", "note", "notes", "name"]);
 
@@ -22,7 +24,7 @@ export const SEPARATORS = pythonRegex(String.raw`[\\/]`);
 export const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 export const HARNESS_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+export const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The file's text when it is UTF-8 inside the opaque set (a BOM is outside it). */
 export function opaqueText(bytes: Uint8Array, what: string): string {
@@ -32,8 +34,7 @@ export function opaqueText(bytes: Uint8Array, what: string): string {
   } catch {
     return deferNow(`${what} not UTF-8`);
   }
-  if (UNREAD.test(text) || UNPAIRED.test(text))
-    deferNow(`${what} holds text Python may read differently`);
+  if (UNREAD.test(text)) deferNow(`${what} holds text Python may read differently`);
   return text;
 }
 
@@ -42,7 +43,6 @@ export function interpreted(text: string): string {
   return text;
 }
 
-/** Anchors, aliases, tags and block scalars, which the YAML subset keeps as text. */
 function plainNode(text: string): string {
   if (text !== "" && "&*!|>".includes(text.charAt(0))) deferNow("assets use YAML node syntax");
   return text;
@@ -62,22 +62,24 @@ export function admit(value: YamlValue, shown = false): void {
   }
 }
 
-/** The assets file's text, before it is parsed. */
 export function assetsText(bytes: Uint8Array): string {
   const text = opaqueText(bytes, "assets");
   if (CONTROL.test(text)) deferNow("assets hold control characters");
   return text;
 }
 
+type Env = Readonly<Record<string, string | undefined>>;
+
+/** Defers when the environment asks Python for another output encoding, which ASCII output shows too. */
+export function utf8Io({ PYTHONIOENCODING: io = "", PYTHONUTF8: mode = "" }: Env): void {
+  if (!UTF8_IO.test(io) || !["", "0", "1"].includes(mode)) deferNow("Python output is not UTF-8");
+}
+
 /** Non-ASCII output is the oracle's bytes only where Python also writes UTF-8. */
-export function printable(
-  stdout: string,
-  env: Readonly<Record<string, string | undefined>>,
-): string {
+export function printable(stdout: string, env: Env): string {
   if (ASCII.test(stdout)) return stdout;
   const locale = [env.LC_ALL, env.LC_CTYPE, env.LANG].find((v) => v !== undefined && v !== "");
-  const forced = env.PYTHONIOENCODING !== undefined || env.PYTHONUTF8 === "0";
-  if (forced || !UTF8_LOCALE.test(locale ?? "C"))
+  if (env.PYTHONUTF8 === "0" || !UTF8_LOCALE.test(locale ?? "C"))
     deferNow("non-ASCII output outside a UTF-8 locale");
   return stdout;
 }

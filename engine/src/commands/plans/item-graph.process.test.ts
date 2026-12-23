@@ -174,6 +174,28 @@ const cases: Case[] = [
     files: { "p.md": chain, "p.md.dispatch.json": receipts({}) },
     defers: true,
   }),
+  ready("a retired list in a receipt defers", [], {
+    files: { "p.md": chain, "p.md.dispatch.json": receipts({ retired: ["item closed"] }) },
+    defers: true,
+  }),
+  ready("invalid UTF-8 in a receipt defers", [], {
+    files: {
+      "p.md": chain,
+      "p.md.dispatch.json": Buffer.from(receipts({ extra: "\u00ff" }), "latin1"),
+    },
+    defers: true,
+  }),
+  ready("a state Python's Unicode table lacks defers", [], {
+    files: { "p.md": plan([row("a", "A", "pending\ua7ce")]) },
+    defers: true,
+  }),
+  ready("another Python output encoding defers", [], {
+    home: { "assets.yaml": "providers: []\n" },
+    env: { PYTHONIOENCODING: "utf-16" },
+    defers: true,
+  }),
+  ready("an unknown PYTHONUTF8 defers", [], { env: { PYTHONUTF8: "2" }, defers: true }),
+  ready("a UTF-8 PYTHONIOENCODING", [], { env: { PYTHONIOENCODING: "UTF-8:replace" } }),
   ready("a milestone receipt defers", [], {
     files: { "p.md": chain, "p.md.dispatch.json": `{"milestone-${"0".repeat(32)}": {}}` },
     defers: true,

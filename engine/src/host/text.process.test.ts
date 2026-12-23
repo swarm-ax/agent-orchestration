@@ -6,7 +6,7 @@ import test from "node:test";
 import { handoffText } from "../commands/plans/handoff-text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { casefold } from "../plan-catalog/states.ts";
-import { interpreted, opaqueText, printable } from "./text.ts";
+import { interpreted, opaqueText, printable, utf8Io } from "./text.ts";
 
 const scripts = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts");
 function oracle(source: string, input: unknown): unknown {
@@ -35,12 +35,12 @@ const beyondAscii = Array.from({ length: 0x10000 - 0x80 }, (_, at) => at + 0x80)
 void test("every admitted code point reads the same in Python", () => {
   const opaque = beyondAscii.filter((c) => accepts(() => opaqueText(Buffer.from(c), "x")));
   const names = beyondAscii.filter((c) => accepts(() => interpreted(c)));
-  // A code point the host's Python does not know yet is left out: it cannot be compared.
+  // A code point the host's Python does not know fails too: it would not print it.
   const python = oracle(
     `import json,re,sys,unicodedata as u
 chars=json.load(sys.stdin)
 print(json.dumps({c:[c.isprintable(),c.isspace(),c.isdigit(),bool(re.match(r"\\w",c)),c.casefold()]
- for c in chars if u.category(c)!="Cn"}))`,
+ for c in chars}))`,
     opaque,
   ) as Record<string, [boolean, boolean, boolean, boolean, string]>;
   const word = pythonRegex(String.raw`[\p{L}\p{N}_]`);
@@ -50,7 +50,7 @@ print(json.dumps({c:[c.isprintable(),c.isspace(),c.isdigit(),bool(re.match(r"\\w
       [true, false, false, word.test(char)],
       `U+${char.charCodeAt(0).toString(16)}`,
     );
-  assert.ok(Object.keys(python).length > 40_000);
+  assert.ok(Object.keys(python).length > 30_000);
   for (const char of names) assert.equal(casefold(char), python[char]?.[4]);
   for (const char of names) assert.equal(char.toLowerCase(), python[char]?.[4]);
 });
@@ -65,6 +65,8 @@ void test("text outside the admitted sets defers", () => {
     "\u2028",
     "\u212a",
     "\u0085",
+    "\ua7ce",
+    "\u20c1",
   ])
     assert.equal(
       accepts(() => opaqueText(Buffer.from(text), "x")),
@@ -82,9 +84,23 @@ void test("text outside the admitted sets defers", () => {
       text,
     );
   assert.equal(printable("año\n", { LANG: "es_CO.UTF-8" }), "año\n");
-  for (const env of [{ LANG: "es_CO.ISO-8859-1" }, { PYTHONIOENCODING: "latin-1" }])
+  for (const env of [{ LANG: "es_CO.ISO-8859-1" }, { PYTHONUTF8: "0" }])
     assert.equal(
       accepts(() => printable("año\n", env)),
+      false,
+    );
+});
+
+void test("only UTF-8 output encodings are answered", () => {
+  for (const PYTHONIOENCODING of ["", "utf-8", "UTF8", ":replace", "utf-8:strict"])
+    assert.ok(accepts(() => utf8Io({ PYTHONIOENCODING })));
+  for (const env of [
+    { PYTHONIOENCODING: "utf-16" },
+    { PYTHONIOENCODING: "latin-1" },
+    { PYTHONUTF8: "2" },
+  ])
+    assert.equal(
+      accepts(() => utf8Io(env)),
       false,
     );
 });

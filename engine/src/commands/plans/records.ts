@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
 
+import { utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -125,7 +126,7 @@ function request(key: string, record: unknown): Request | undefined {
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string" && PRINTED.test(value)) ||
     (fields.has("applied") && typeof applied !== "boolean") ||
-    (fields.has("retired") && !RETIRED.includes(String(retired)))
+    (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
     return deferNow("dispatch receipt needs Python");
   return fields.has("thread") || fields.has("retired")
@@ -141,7 +142,7 @@ export function openRequests(plan: string): Request[] {
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
+    parsed = JSON.parse(utf8.decode(readFileSync(path)));
   } catch {
     return deferNow("dispatch receipts need Python");
   }
