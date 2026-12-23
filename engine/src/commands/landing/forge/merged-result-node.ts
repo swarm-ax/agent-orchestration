@@ -131,8 +131,9 @@ export function pumped(stdout: string): CheckRun | null {
 const processes = (): Set<number> =>
   new Set(fs.readdirSync("/proc").flatMap((entry) => (PID.test(entry) ? [Number(entry)] : [])));
 
-/** The processes absent `before` (which holds this one) that hold `pipe`, with their `comm`. */
-function procHolders(before: ReadonlySet<number>, pipe: fs.Stats): Holder[] {
+/** The processes that hold `pipe`, with their `comm`: asked once this one closed it, and the pipe
+ * is new, so only the check's leftovers can. */
+function procHolders(pipe: fs.Stats): Holder[] {
   const same = (path: string) => {
     try {
       const file = fs.statSync(path);
@@ -143,7 +144,6 @@ function procHolders(before: ReadonlySet<number>, pipe: fs.Stats): Holder[] {
   };
   const holders: Holder[] = [];
   for (const pid of processes()) {
-    if (before.has(pid)) continue;
     try {
       if (!fs.readdirSync(`/proc/${pid}/fd`).some((entry) => same(`/proc/${pid}/fd/${entry}`)))
         continue;
@@ -185,7 +185,6 @@ export function nodeRunCheck(request: CheckRequest, platform: string = process.p
     const read = fs.openSync(request.output, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     fds.push(read, fs.openSync(request.output, fs.constants.O_WRONLY));
     const pipe = fs.fstatSync(read);
-    const before = platform === "linux" ? processes() : new Set<number>();
     const { file, args, cwd, env, timeoutMs } = request;
     const result = spawnSync(process.execPath, ["-e", PUMP], {
       input: JSON.stringify({ file, args, cwd, env, timeoutMs }),
@@ -196,8 +195,7 @@ export function nodeRunCheck(request: CheckRequest, platform: string = process.p
     });
     const run = result.status === 0 ? pumped(result.stdout.toString("utf8")) : null;
     if (run === null) throw new Error("no tail");
-    const holders = () =>
-      platform === "linux" ? procHolders(before, pipe) : lsofHolders(request.output);
+    const holders = () => (platform === "linux" ? procHolders(pipe) : lsofHolders(request.output));
     return { ...run, holders };
   } catch {
     return { outcome: { kind: "error" }, output: new Uint8Array(), holders: () => [] };
