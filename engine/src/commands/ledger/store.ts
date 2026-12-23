@@ -9,6 +9,7 @@ import {
   readdirSync,
   readSync,
   realpathSync,
+  renameSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -20,8 +21,12 @@ import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
-/** `DECISION_BYTES` in orch_ledger.py: a larger active ledger rotates, which only Python does. */
+/** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
+/** The most bytes of archives and active ledger one command reads; Python reads a larger ledger. */
+const READ_BYTES = 32 * 1024 * 1024;
+const CHUNK = 1024 * 1024;
+const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
 const WRITABLE = constants.R_OK | constants.W_OK;
 
@@ -57,34 +62,61 @@ export function hostId(env: Env): string {
 
 function exists(path: string): boolean {
   if (isAbsent(path)) return false;
-  if (!lstatSync(path).isFile()) deferNow("ledger path is not a regular file");
-  return true;
+  const found = lstatSync(path, { throwIfNoEntry: false });
+  if (found?.isFile() === false) deferNow("ledger path is not a regular file");
+  return found !== undefined;
 }
 
+/** A ledger that is gone since it was found is being rotated by another writer, which is no surprise. */
 function allow(path: string, mode: number): void {
   try {
     accessSync(path, mode);
-  } catch {
-    deferNow("ledger path is not writable");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") deferNow("ledger path is not writable");
   }
 }
 
-/** Archive or rollup segments beside `real`: the ledger has rotated, which only Python handles. */
-export function rotated(real: string): boolean {
-  const name = basename(real);
-  return readdirSync(dirname(real)).some(
-    (entry) => entry.startsWith(`${name}.archive-`) || entry.startsWith(`${name}.rollup`),
-  );
+/** What follows the ledger's own name in every file beside it, such as `.order`. */
+const suffixesOf = (real: string): string[] =>
+  readdirSync(dirname(real))
+    .filter((entry) => entry.startsWith(`${basename(real)}.`))
+    .map((entry) => entry.slice(basename(real).length));
+
+/** Rollup files beside `real`: only Python reads or extends a ledger that retention has compacted. */
+export const rolledUp = (real: string): boolean =>
+  suffixesOf(real).some((suffix) => suffix.startsWith(".rollup"));
+
+function requireSingle(real: string): void {
+  if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))
+    deferNow("split or ordered ledger");
 }
 
-/** Everything Python reads before its first write; any surprise defers while nothing is written. */
-export function ledgerPath(ledger: string): string {
+/**
+ * `_ledger_archives` without a rollup: the numbered archives, oldest first; other names are not
+ * segments. One listing decides the layout and the archives: retention may replace archives with a
+ * rollup between two.
+ */
+function archivesOf(real: string): string[] {
+  const suffixes = suffixesOf(real);
+  if (suffixes.some((suffix) => suffix.startsWith(".rollup"))) deferNow("rotated ledger segments");
+  if (suffixes.includes(".order") || suffixes.includes(".usage.jsonl"))
+    deferNow("split or ordered ledger");
+  return suffixes
+    .filter((suffix) => ARCHIVE.test(suffix))
+    .sort()
+    .map((suffix) => real + suffix);
+}
+
+/**
+ * Everything Python reads before its first write; any surprise defers while nothing is written. A
+ * ledger due to rotate is a surprise unless the caller `rotates`.
+ */
+export function ledgerPath(ledger: string, rotates = false): string {
   const folder = realpathSync(dirname(ledger));
   const real = join(folder, basename(ledger));
   const found = exists(real);
-  if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))
-    deferNow("split or ordered ledger");
-  if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
+  requireSingle(real);
+  if (!rotates && (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= ROTATE_BYTES)
     deferNow("ledger needs rotation");
   if (found) allow(real, WRITABLE);
   const locked = exists(real + LEDGER_LOCK);
@@ -104,6 +136,74 @@ function openPlain(path: string): number {
   }
   if (fd >= 0) closeSync(fd);
   return deferNow("ledger path is not a plain file");
+}
+
+/** A segment opened without following a link or blocking; `undefined` when it does not exist. */
+function openSegment(path: string): number | undefined {
+  try {
+    return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT"
+      ? undefined
+      : deferNow("ledger unreadable");
+  }
+}
+
+function readSegment(fd: number, budget: number): { text: string; size: number } {
+  if (!fstatSync(fd).isFile()) deferNow("ledger segment is not a plain file");
+  const chunks: Buffer[] = [];
+  let size = 0;
+  // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
+  for (;;) {
+    const chunk = Buffer.alloc(Math.min(CHUNK, budget + 1 - size));
+    const read = readSync(fd, chunk, 0, chunk.length, null);
+    if (read === 0) break;
+    size += read;
+    if (size > budget) deferNow("ledger is too large to read");
+    chunks.push(chunk.subarray(0, read));
+  }
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+    Buffer.concat(chunks),
+  );
+  if (text.includes("\r")) deferNow("ledger has carriage returns");
+  return { text, size };
+}
+
+/**
+ * `_ledger_snapshot` and `_ledger_lines`: the text of each archive, oldest first, then of the active
+ * file. The active file is opened before the archives are listed and must still have its name after
+ * that, so a rotation in between can neither hide a segment nor repeat one: it defers. The layout is
+ * checked again after the read, because a listing is not atomic and can miss both an archive and the
+ * rollup that replaced it. Takes no lock and writes nothing.
+ */
+export function ledgerSegments(real: string): string[] {
+  const active = openSegment(real);
+  try {
+    const archives = archivesOf(real);
+    const named = lstatSync(real, { throwIfNoEntry: false });
+    const opened = active === undefined ? undefined : fstatSync(active);
+    if (named?.ino !== opened?.ino || named?.dev !== opened?.dev)
+      deferNow("ledger rotated while reading");
+    let budget = READ_BYTES;
+    const take = (fd: number): string => {
+      const { text, size } = readSegment(fd, budget);
+      budget -= size;
+      return text;
+    };
+    const texts = archives.map((archive) => {
+      const fd = openSegment(archive) ?? deferNow("ledger archive is gone");
+      try {
+        return take(fd);
+      } finally {
+        closeSync(fd);
+      }
+    });
+    if (active !== undefined) texts.push(take(active));
+    archivesOf(real);
+    return texts;
+  } finally {
+    if (active !== undefined) closeSync(active);
+  }
 }
 
 /**
@@ -137,16 +237,32 @@ function syncDirectory(folder: string): void {
   }
 }
 
+/**
+ * `_rotate_locked`: the full ledger `fd` becomes the next numbered archive and an empty one takes its
+ * name. The caller holds the writers' lock. A failure defers: no row is written yet, and Python goes
+ * on from either side of the rename.
+ */
+function rotate(real: string, fd: number): number {
+  const last = Number(archivesOf(real).at(-1)?.slice(-16) ?? 0);
+  if (last >= Number.MAX_SAFE_INTEGER) deferNow("archive number needs Python");
+  fsyncSync(fd);
+  renameSync(real, `${real}.archive-${String(last + 1).padStart(16, "0")}`);
+  syncDirectory(dirname(real));
+  const next = openPlain(real);
+  release(fd);
+  return next;
+}
+
 /** The ledger, opened under the lock. While it holds no row its directory entry may not be durable
  *  (just created, or left empty by a writer that never synced): sync it before the lock is released. */
-function openLedger(real: string, durable: boolean): number {
-  if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))
-    deferNow("split or ordered ledger");
-  const fd = openPlain(real);
+function openLedger(real: string, durable: boolean, rotateAt: number | undefined): number {
+  requireSingle(real);
+  let fd = openPlain(real);
   try {
-    const size = fstatSync(fd).size;
-    if (size >= ROTATE_BYTES) deferNow("ledger needs rotation");
-    if (size === 0 && durable) syncDirectory(dirname(real));
+    const limit = rotateAt ?? ROTATE_BYTES;
+    if (limit > 0 && fstatSync(fd).size >= limit)
+      fd = rotateAt === undefined ? deferNow("ledger needs rotation") : rotate(real, fd);
+    if (fstatSync(fd).size === 0 && durable) syncDirectory(dirname(real));
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -186,7 +302,8 @@ const release = (fd: number): void => {
  * the first byte every failure defers; after it, `AppendFailed` is thrown instead. `guard` runs
  * under the lock before the ledger is opened (Python's `validate_effect` in `commit`); what it
  * throws leaves the ledger untouched. `ready` runs once the ledger is open, after every check that
- * defers and right before the first byte.
+ * defers and right before the first byte. A ledger of `rotateAt` bytes or more is archived first (0
+ * never rotates); without `rotateAt`, one due to rotate at the default size defers.
  */
 export function appendLine(
   real: string,
@@ -194,10 +311,11 @@ export function appendLine(
   durable: boolean,
   guard?: () => void,
   ready?: () => void,
+  rotateAt?: number,
 ): void {
   const fd = withLedgerLock(real, () => {
     guard?.();
-    const opened = openLedger(real, durable);
+    const opened = openLedger(real, durable, rotateAt);
     try {
       ready?.();
       writeRow(opened, line);
