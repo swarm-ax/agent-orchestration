@@ -1,5 +1,6 @@
 import { action, deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { isThreadId, lexical, parseArgs, pathFlag } from "./args.ts";
+import { planBoard } from "./board-view.ts";
 import { healthNote } from "./health.ts";
 import {
   legacySnapshot,
@@ -11,17 +12,17 @@ import {
   type BoardEnv,
 } from "./sandbox.ts";
 
-const VALUED = ["--mine", "--plans-dir", "--publish"];
-const SWITCHES = ["--nudge", "--all"];
+const VALUED = ["--mine", "--plans-dir", "--publish", "--now"];
+const SWITCHES = ["--nudge", "--all", "--full"];
 const PATHS = ["--plans-dir", "--publish"];
 const CONVERSATIONS = ".conversations.tick.json";
 
 /**
  * `orch.py board` on a host with no assets or ledger: the argument refusals, the fixed "no plans
- * folder" report and the fixed report of a plans folder that holds no plan, snapshot or
- * conversation state. Everything that reads or writes state (plans, JSON, publish, models, the
- * owner's locks and version acknowledgement, forge or ledger reconciliation) defers. A successful
- * report adds one stderr note on the native engine install when a health record exists.
+ * folder" report, and a plans folder's default or `--full` text report (`planBoard`). JSON,
+ * `--mine`, publishing, models, reconciliation and anything that needs the ledger or the forge
+ * defer. A successful report adds one stderr note on the native engine install when a health
+ * record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
   const result = decide(argv, env);
@@ -56,6 +57,6 @@ function decide(argv: readonly string[], env: BoardEnv): SelectionResult {
   if (parsed.flags.has("--mine")) return deferNow("owner locks and version file need Python");
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   if (names.some((name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS))
-    return deferNow("plans folder holds plans, snapshots or conversation state");
+    return planBoard(env, parsed, pdir, names);
   return handled(0, [summary, "ok: 0 item(s) across 0 plan(s); none needs the owner"]);
 }
