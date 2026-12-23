@@ -40,6 +40,11 @@ const security = { finding_classes: { security: 1 } };
 const recorded = (...rows: Row[]): Recorded[] =>
   rows.map((row, at) => ({ at, ref: String(row.ref), row }));
 const onIssue = (row: Row): Row => ({ ...row, ref: ISSUE });
+/** The PR's and the issues' rounds. */
+const split = (all: readonly Recorded[]) => ({
+  pr: all.filter(({ ref }) => ref === PR),
+  issues: all.filter(({ ref }) => ref !== PR),
+});
 /** The verdict over `rows`, split into the PR's and the issues' reviews, landing on BASE..`head`. */
 function judge(
   rows: Row[],
@@ -48,10 +53,8 @@ function judge(
   foreign?: (f: Recorded) => boolean,
   verifier: Independence = independence(authors),
 ) {
-  const all = recorded(...rows);
   const input = {
-    pr: all.filter(({ ref }) => ref === PR),
-    issues: all.filter(({ ref }) => ref !== PR),
+    ...split(recorded(...rows)),
     landing: { base: BASE, head },
     options: OPTIONS,
     independence: verifier,
@@ -195,7 +198,7 @@ void test("a run recorded under both the issue and the PR defers: a --resolves o
   const same = round("r1", "findings", [BASE, H1], security);
   assert.throws(() => judge([finding, same, round("r2", "clean", [BASE, H2])]), Defer);
   const turn = { ref: PR, row: round("r3", "clean", [BASE, H1]) };
-  const rows = recorded(finding, same);
+  const rows = split(recorded(finding, same));
   const check = () =>
     linkedResolutions(
       turn,
@@ -219,7 +222,7 @@ void test("a run recorded twice under one ref holds on each row and is resolved 
   );
   const turn = { ref: PR, row: round("r3", "clean", [BASE, H1]) };
   const ranges = () => "checked";
-  const rows = recorded(finding, again);
+  const rows = split(recorded(finding, again));
   assert.equal(
     linkedResolutions(turn, ["r1"], rows, OPTIONS, () => "retry", ranges),
     "checked",
@@ -245,7 +248,7 @@ void test("a PR finding's round counts only the PR's rounds: two clean issue rou
   );
 });
 
-void test("a verifier reads only its own ref's reviews, and only an explicit --resolves verifies another ref's items (r1 F1)", () => {
+void test("a verifier reads only its own ref's reviews (r1 F1)", () => {
   const items = { unexecuted: ["tests"] };
   const gap = round("u1", "clean", [BASE, H1], items);
   const ownOnly: Independence = {
@@ -254,11 +257,53 @@ void test("a verifier reads only its own ref's reviews, and only an explicit --r
   };
   const verified = [gap, issueClean("i1", [BASE, H2]), round("p2", "clean", [BASE, H1])];
   assert.deepEqual(held(judge(verified, [], H2, undefined, ownOnly)), []);
-  // A full clean issue review of the PR's range verifies nothing without --resolves; with it, it does.
-  const full = [gap, issueClean("i2", [BASE, H1])];
-  assert.deepEqual(held(judge(full)), ["u1"]);
-  const explicit = [gap, onIssue(round("i2", "clean", [BASE, H1], { resolves: ["u1"] }))];
-  assert.deepEqual(held(judge(explicit)), []);
+});
+
+void test("a PR's finding or unexecuted items clear only through the PR's rounds: an issue round's --resolves of them holds, and records nothing (#1729 r2 F1)", () => {
+  const own = round("r1", "findings", [BASE, H1], security);
+  const gap = round("u1", "clean", [BASE, H1], { unexecuted: ["tests"] });
+  const chain = (target: Row) => [
+    target,
+    issueClean("r2", [BASE, H2]),
+    onIssue(round("r3", "clean", [BASE, H1], { resolves: [target.run_id] })),
+  ];
+  assert.deepEqual(held(judge(chain(own))), ["r1"]);
+  assert.deepEqual(held(judge(chain(gap))), ["u1"]);
+  // A full clean issue review of the PR's range verifies nothing either. On the PR, a review that is
+  // not full verifies them only through an explicit --resolves.
+  assert.deepEqual(held(judge([gap, issueClean("i2", [BASE, H1])])), ["u1"]);
+  const partial = (extra: Row = {}) =>
+    round("p5", "findings", [BASE, H1], { finding_classes: { "follow-up": 1 }, ...extra });
+  assert.deepEqual(held(judge([gap, partial()])), ["u1"]);
+  assert.deepEqual(held(judge([gap, partial({ resolves: ["u1"] })])), []);
+  // A PR round's --resolves clears each; an issue round's still clears an issue's finding (case 2).
+  for (const target of [own, gap]) {
+    const resolving = round("r4", "clean", [BASE, H1], { resolves: [target.run_id] });
+    assert.deepEqual(held(judge([...chain(target), resolving])), [], String(target.run_id));
+  }
+  const seen: unknown[] = [];
+  const ranges = (pairs: readonly (readonly [number, Row])[]) => {
+    seen.push(pairs.map(([n, row]) => [n, row.run_id]));
+    return undefined;
+  };
+  const theirs = onIssue(round("f1", "findings", [BASE, H1], security));
+  const rows = split(recorded(own, issueClean("r2", [BASE, H2]), theirs));
+  const turn = (ref: string) => ({ ref, row: round("r3", "clean", [BASE, H1]) });
+  const check = (ref: string, runs: readonly string[]) =>
+    linkedResolutions(turn(ref), runs, rows, OPTIONS, () => "<retry>", ranges);
+  const refused = check(ISSUE, ["r1"]);
+  assert.ok(refused !== undefined);
+  assert.ok(refused.startsWith("--resolves r1 requires an earlier findings run"), refused);
+  assert.deepEqual(seen, []);
+  assert.equal(check(ISSUE, ["f1"]), undefined);
+  assert.equal(check(PR, ["r1", "f1"]), undefined);
+  assert.deepEqual(seen, [
+    [[2, "f1"]],
+    [
+      [1, "r1"],
+      [2, "f1"],
+    ],
+  ]);
 });
 
 void test("an issue holds each row Python's linked-issue check calls blocking, whatever its tree, range or outcome (r1 F2)", () => {
@@ -303,21 +348,35 @@ void test("an issue holds each row Python's linked-issue check calls blocking, w
   assert.deepEqual(held(judge(own)), []);
 });
 
-void test("a hold whose base is no commit defers even when its head is one (r1 F5)", () => {
-  const fix = () => "orch.py review-round";
+void test("a hold whose base or head is no commit defers before it builds the command (r1 F5, r2 F3)", () => {
+  const built: unknown[] = [];
+  const fix = (runs: readonly string[]) => {
+    built.push(runs);
+    return "orch.py review-round";
+  };
   const half = { unexecuted: ["tests"], base: null };
   const verdict = judge([round("u2", "clean", [BASE, H1], half), round("r2", "clean", [BASE, H2])]);
   assert.deepEqual(verdict.holds, [{ ref: PR, run: "u2", base: null, head: H1 }]);
   assert.throws(() => holdAction(verdict, fix), Defer);
+  const whole = { ref: PR, run: "r1", base: BASE, head: H1 };
+  for (const head of [null, undefined, "HEAD", `${H1}0`]) {
+    const holds = [whole, { ...whole, head }];
+    assert.throws(() => holdAction({ holds, ignored: [] }, fix), Defer, String(head));
+  }
+  assert.deepEqual(built, []);
+  assert.ok(holdAction({ holds: [whole], ignored: [] }, fix) !== undefined);
+  assert.deepEqual(built, [["r1"]]);
 });
 
 void test("a PR round's --resolves over the linked rounds counts each round in its own ref, then runs the range check on the pairs (r1 F1, F3)", () => {
   const followups = { ...OPTIONS, block_followups_before_cap: true };
-  const rows = recorded(
-    issueClean("i1", [BASE, H1]),
-    issueClean("i2", [BASE, H2]),
-    finding,
-    round("p1", "findings", [BASE, H1], other),
+  const rows = split(
+    recorded(
+      issueClean("i1", [BASE, H1]),
+      issueClean("i2", [BASE, H2]),
+      finding,
+      round("p1", "findings", [BASE, H1], other),
+    ),
   );
   const seen: unknown[] = [];
   const ranges = (pairs: readonly (readonly [number, Row])[]) => {
@@ -348,7 +407,11 @@ void test("a PR round's --resolves over the linked rounds counts each round in i
       [1, "p1"],
     ],
   ]);
+  // Each ref's rounds count in ledger order, however the caller passes them.
+  const shuffled = { pr: rows.pr.toReversed(), issues: rows.issues.toReversed() };
+  linkedResolutions(clean, ["r1", "p1"], shuffled, OPTIONS, () => "<retry>", ranges);
+  assert.deepEqual(seen[1], seen[0]);
   const none = linkedResolutions(clean, [], rows, OPTIONS, () => "<retry>", ranges);
   assert.equal(none, undefined);
-  assert.equal(seen.length, 1);
+  assert.equal(seen.length, 2);
 });

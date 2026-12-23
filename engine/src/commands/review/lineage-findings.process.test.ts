@@ -324,7 +324,7 @@ const named = (rows: readonly Recorded[]) =>
     rows.flatMap(({ row }): unknown[] => (Array.isArray(row.resolves) ? row.resolves : [])),
   );
 
-void test("over a PR's and its issue's rounds the verdict holds Python's land-check holds: the PR's findings over its own rounds and the issue's blocking rows, but those an eligible --resolves clears (#1729 r1)", () => {
+void test("over a PR's and its issue's rounds the verdict holds Python's land-check holds: the PR's findings over its own rounds and the issue's blocking rows, but those of the issue's an eligible --resolves clears (#1729 r1, r2 F1)", () => {
   const { cwd, real } = checkout("linked-verdict");
   const reviewer = counted(200);
   const ledgers: Landing[] = [...generated(100), ...reviewer];
@@ -355,10 +355,10 @@ void test("over a PR's and its issue's rounds the verdict holds Python's land-ch
       independence: independence(authors),
     });
     const ported = { pr: runsOn(verdict.holds, PR), issue: runsOn(verdict.holds, ISSUE) };
-    // Python's runs the port lets land: each one a --resolves names, from the issue for the PR's.
-    const [byIssue, byAny] = [named(issues), named([...pr, ...issues])];
+    // Python's runs the port lets land: only an issue's that a --resolves names, the PR's never.
+    const byAny = named([...pr, ...issues]);
     const laxer = [
-      ...py.pr.filter((run) => !ported.pr.includes(run) && !byIssue.has(run)),
+      ...py.pr.filter((run) => !ported.pr.includes(run)),
       ...py.issue.filter((run) => !ported.issue.includes(run) && !byAny.has(run)),
     ];
     // And nothing Python lets land: neither a PR round's nor an issue round's.
