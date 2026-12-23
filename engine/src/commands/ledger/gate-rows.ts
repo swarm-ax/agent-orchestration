@@ -44,7 +44,9 @@ function plain(value: PyJson, numbers = true): unknown {
     return deferNow("gate digest of a number");
   if (isList(value)) return value.map((item) => plain(item, numbers));
   if (!isDict(value)) return value;
-  return Object.fromEntries([...value].map(([key, item]) => [key, plain(item, numbers)]));
+  return Object.fromEntries(
+    Array.from(value.entries()).map(([key, item]) => [key, plain(item, numbers)]),
+  );
 }
 
 export const gateDigest = (value: PyJson): string =>
@@ -132,6 +134,11 @@ export function instant(value: unknown): { micros: number; offset: boolean } | u
   if (typeof value !== "string") return undefined;
   if (value.includes("W")) return deferNow("ISO week date");
   if (value.startsWith("0000")) return undefined;
-  if (FRACTIONAL_OFFSET.test(value)) return deferNow("fractional offset");
-  return parseInstant(value.replaceAll("Z", "+00:00"));
+  // Only the time holds an offset: the separator after the date may be a sign.
+  const time = value.slice(value[4] === "-" ? 11 : 9);
+  if (FRACTIONAL_OFFSET.test(time)) return deferNow("fractional offset");
+  const parsed = parseInstant(value.replaceAll("Z", "+00:00"));
+  // Past 2**53 microseconds (the year 2255) a wait would differ from Python's.
+  if (parsed && !Number.isSafeInteger(parsed.micros)) return deferNow("instant past 2**53");
+  return parsed;
 }

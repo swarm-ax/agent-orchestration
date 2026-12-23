@@ -113,7 +113,100 @@ const pool = (body: string): Setup => ({
   home: { "assets.yaml": `providers:\n  - id: demo\n    ${body}\n`, "ledger.jsonl": RICH },
 });
 
+const gate = (
+  ts: unknown,
+  name: unknown,
+  ref: unknown,
+  reason: unknown,
+  extra: Record<string, unknown> = {},
+): string => line({ ts, event: "gate", gate: name, ref, reason, ...extra });
+const hour = (at: number, rest = ":00:00+00:00"): string =>
+  `2026-03-01T${String(at).padStart(2, "0")}${rest}`;
+
+const GATES = [
+  gate(hour(1), "review-round", "demo/PR-1", "redesign"),
+  gate(hour(2), "review-round", "demo/PR-1", "redesign"),
+  gate(hour(3, ":00:00.25+00:00"), "review-round", "demo/PR-1", "resolved-changed"),
+  gate(hour(3), "review-round", "demo/#5", "dirty-range"),
+  gate(hour(9), "review-round", "demo/#5", "resolved-unchanged"),
+  gate(hour(4), "land-check", "other/#5", "checks-pending"),
+  gate(hour(4, ":30:00+05:30"), "land-check", "demo/#5", "preflight"),
+  gate(hour(5), "land-check", "demo/#5", "resolved-override"),
+  gate(hour(6), "land-check", "other/#5", "resolved-unclassified"),
+  gate(hour(7), "land-check", "demo/item-0123456789abcdef01234567", "held"),
+  gate(hour(8), "land-check", "demo/item-0123456789abcdef01234567", "resolved-exception"),
+  gate(hour(8), "land-check", "demo/#6", "held"),
+  gate(hour(2), "land-check", "demo/#6", "resolved-association"),
+  gate(hour(1), "puerta-ñ", "demo/#7", "held"),
+  gate(hour(1), "a\nb", "démo/#7", "held"),
+  gate(hour(2), "orphan", "demo/#8", "resolved-changed"),
+  gate("2026-03-01+10:00:00.5Z", "separator", "demo/#9", "held"),
+  gate("2026-03-01-10:00:00.5", "separator", "demo/#10", "held"),
+  gate("2026-03-01+10:00:00.5", "separator", "demo/#11", "held"),
+  gate("20260301-100000.5Z", "separator", "demo/#12", "held"),
+  // Malformed gate rows count for nothing.
+  gate(hour(1, ":00:00"), "malformed", "demo/#1", "held"),
+  gate("yesterday", "malformed", "demo/#1", "held"),
+  gate(20_260_301, "malformed", "demo/#1", "held"),
+  gate({ at: 1 }, "malformed", "demo/#1", "held"),
+  gate(hour(1), 5, "demo/#1", "held"),
+  gate(hour(1), "malformed", null, "held"),
+  gate(hour(1), "malformed", "demo/#1", ["held"]),
+  line({ event: "gate" }),
+  line({ event: "friction", gate: "malformed", ref: "demo/#1", reason: "held" }),
+  "[1]\n",
+].join("");
+
+const gates: Setup = { home: { "ledger.jsonl": GATES, "assets.yaml": FOLLOWUPS } };
+const GATES_ARCHIVED: Setup = {
+  home: {
+    [`${ARCHIVE}1`]: gate(hour(1), "g", "demo/#1", "held") + gate(hour(2), "g", "demo/#2", "held"),
+    [`${ARCHIVE}2`]: gate(hour(3), "g", "demo/#1", "resolved-changed"),
+    "ledger.jsonl": gate(hour(9), "g", "demo/#2", "resolved-followups-done"),
+  },
+};
+const GATE_VIEWS: [string, string[]][] = [
+  ["all", []],
+  ["full and now", ["--full", "--now", "2026-04-01T00:00:00+00:00"]],
+  ["since", ["--since", hour(4)]],
+  ["since zulu", ["--since=2026-03-01T03:30:00Z"]],
+  ["since after everything", ["--since", "2027-01-01T00:00:00+00:00"]],
+  ["since with a sign as separator", ["--since", "2026-03-01+03:00:00.5Z"]],
+  ["since naive", ["--since", "2026-03-01-10:00:00.5"]],
+  ["since naive with a plus", ["--since", "2026-03-01+10:00:00.5"]],
+  ["since a date", ["--since", "2026-03-01"]],
+  ["since garbage", ["--since", "yesterday"]],
+  ["repo", ["--repo", "demo"]],
+  ["repo and since", ["--repo", "demo", "--since", hour(4)]],
+  ["repo with a secretish name", ["--repo", `sk-${"a".repeat(12)}`]],
+  ["unknown repo", ["--repo", "none"]],
+  ["repo with a path", ["--repo", "owner/name"]],
+  ["repo dots", ["--repo", ".."]],
+  ["invalid since before repo", ["--since", "no", "--repo", "a/b"]],
+  ["ref", ["--ref", "#5"]],
+  ["ref and repo", ["--ref", "PR-1", "--repo", "demo"]],
+  ["ref that is hashed", ["--ref", "item"]],
+  ["last refusal", ["--last", "1", "--since", "no"]],
+  ["role refusal", ["--role", "reviewer"]],
+  ["hide amounts refusal", ["--hide-amounts"]],
+  ["risk refusal first", ["--risk", "low", "--last", "1"]],
+  ["quality events refusal first", ["--quality-events"]],
+  ["check refusal first", ["--check"]],
+  ["all refusal first", ["--all"]],
+];
+
 const handled: [string, string[], Setup][] = [
+  ...GATE_VIEWS.map(([name, args]): [string, string[], Setup] => [
+    `gates ${name}`,
+    ["--gates", ...args],
+    gates,
+  ]),
+  ["gates empty ledger", ["--gates"], ledger("")],
+  ["gates absent ledger", ["--gates"], { home: { "assets.yaml": FOLLOWUPS } }],
+  ["gates absent everything", ["--gates"], {}],
+  ["gates without gate rows", ["--gates"], rich],
+  ["gates across archives", ["--gates"], GATES_ARCHIVED],
+  ["gates across archives since", ["--gates", "--since", hour(2)], GATES_ARCHIVED],
   ["rich", [], rich],
   ["last", ["--last", "2"], rich],
   ["last zero", ["--last", "0"], rich],
@@ -179,7 +272,29 @@ const handled: [string, string[], Setup][] = [
 ];
 
 const deferred: [string, string[], Setup][] = [
-  ["gates", ["--gates"], rich],
+  ["gates json", ["--gates", "--json"], gates],
+  ["gates with models", ["--gates", "--models"], {}],
+  ["gates with usage", ["--gates", "--usage"], gates],
+  ["gates non-ASCII repo", ["--gates", "--repo", "démo"], gates],
+  ["gates non-ASCII ref", ["--gates", "--ref", "ñ"], gates],
+  ["gates week date since", ["--gates", "--since", "2026-W10-1T00:00:00+00:00"], gates],
+  ["gates fractional offset since", ["--gates", "--since", `${hour(1)}:00.5`], gates],
+  ["gates far since", ["--gates", "--since", "9999-01-01T00:00:00+00:00"], gates],
+  ["gates fractional offset row", ["--gates"], ledger(gate(`${hour(1)}:00.5`, "g", "d/#1", "h"))],
+  ["gates far row", ["--gates"], ledger(gate("9999-01-01T00:00:00Z", "g", "d/#1", "h"))],
+  ["gates astral gate name", ["--gates"], ledger(gate(hour(1), "🚪", "d/#1", "held"))],
+  ["gates lone surrogate", ["--gates"], ledger(gate(hour(1), "\ud800", "d/#1", "held"))],
+  ["gates torn line", ["--gates"], ledger(GATES + '{"event":')],
+  [
+    "gates linked ledger",
+    ["--gates"],
+    { home: { real: GATES }, links: { "ledger.jsonl": "real" } },
+  ],
+  [
+    "gates repo aliases",
+    ["--gates", "--repo", "demo"],
+    { home: { "assets.yaml": "preferences:\n  ledger:\n    repo_aliases:\n      demo: other\n" } },
+  ],
   ["context", ["--context", "--role", "orchestrator"], rich],
   ["context quality events", ["--context", "--quality-events"], rich],
   ["usage", ["--usage"], rich],
@@ -332,6 +447,29 @@ await test("history defers: unreadable repository policy", () => {
     assert.equal(python.status, 1);
     const actual = runLedgerCommand("history", [], { cwd: work, assetsPath, env });
     assert.equal(actual.status, "defer", JSON.stringify(actual));
+  });
+});
+
+await test("history defers: a ledger that is a FIFO", () => {
+  inBox({}, (home, work, assetsPath) => {
+    execFileSync("mkfifo", [join(home, "ledger.jsonl")]);
+    const env = environment(home, assetsPath);
+    for (const args of [[], ["--gates"]]) {
+      const actual = runLedgerCommand("history", args, { cwd: work, assetsPath, env });
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+    }
+  });
+});
+
+await test("history defers: gates under a moved Git directory or an unreadable policy", () => {
+  inBox(gates, (home, work, assetsPath) => {
+    const env = environment(home, assetsPath);
+    const moved = { ...env, GIT_COMMON_DIR: join(home, "moved") };
+    const gitEnv = runLedgerCommand("history", ["--gates"], { cwd: work, assetsPath, env: moved });
+    assert.equal(gitEnv.status, "defer", JSON.stringify(gitEnv));
+    mkdirSync(join(work, "AGENTS.md"));
+    const policy = runLedgerCommand("history", ["--gates"], { cwd: work, assetsPath, env });
+    assert.equal(policy.status, "defer", JSON.stringify(policy));
   });
 });
 

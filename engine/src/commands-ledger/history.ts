@@ -6,6 +6,7 @@ import { listHistory } from "../commands/ledger/history-views.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { gateView } from "./history-gates.ts";
 import { climbs, requireEmptySandbox } from "./sandbox.ts";
 import {
   deferNow,
@@ -29,7 +30,8 @@ const HISTORY: Spec = {
     "--now": null,
   },
   switches: (
-    "--all --check --full --hide-amounts --json --models " + "--quality-events --no-quality-events"
+    "--all --check --full --gates --hide-amounts --json --models " +
+    "--quality-events --no-quality-events"
   ).split(" "),
   required: [],
 };
@@ -39,7 +41,10 @@ export const plainRef = pythonRegex(
   String.raw`^[A-Za-z0-9._#:](?:[A-Za-z0-9._#:-]{0,62}[A-Za-z0-9._#:])?\Z`,
 );
 const digits = pythonRegex(String.raw`^[0-9]+\Z`);
-const BESIDE_MODELS = ["--all", "--check", "--since", "--quality-events", "--no-quality-events"];
+/** Flags that change the models view or, like `--gates`, are an argparse error beside it. */
+const BESIDE_MODELS = "--all --check --gates --since --quality-events --no-quality-events".split(
+  " ",
+);
 
 /**
  * `history --models` only where there is no evidence at all: with a ledger Python fits the models
@@ -76,9 +81,9 @@ function sourceOf(env: LedgerEnv): HistoryAssets {
 }
 
 /**
- * `orch.py history`: the default listing over one plain ledger file, the flag-combination refusals
- * and `--models` without evidence. Views that need more (usage, context, gates, compare, ...)
- * defer. It never writes.
+ * `orch.py history`: the default listing and `--gates` over a single-file ledger, the
+ * flag-combination refusals and `--models` without evidence. Views that need more (usage, context,
+ * compare, ...) defer. It never writes.
  */
 export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
@@ -99,6 +104,7 @@ export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerComma
       refuse("use --quality-events or --no-quality-events with history --context");
     if (flags.has("--complexity") || flags.has("--risk"))
       refuse("use --complexity and --risk with history --compare");
+    if (flags.has("--gates")) return gateView(flags, source);
     if (flags.has("--since") || flags.has("--repo"))
       refuse("use --since with history --gates or --compare, and --repo with --gates");
     if (flags.has("--hide-amounts")) refuse("use --hide-amounts with history --usage or --context");

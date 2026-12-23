@@ -77,10 +77,10 @@ export function gateStats(rows: Iterable<Row>, filter: GateFilter): Map<string, 
   return stats;
 }
 
-/** `format(value, "g")` for a percentage; an exact tie rounds differently here, so it defers. */
+/** `format(value, "g")` for a percentage or a wait; an exact tie rounds differently here, so it defers. */
 function general(value: number): string {
   if (value === 0) return "0";
-  if (TIE.test(value.toExponential(20))) deferNow("tie in a percentage");
+  if (TIE.test(value.toExponential(20))) deferNow("tie in a rounded number");
   const [mantissa = "", power = "0"] = value.toExponential(5).split("e");
   const exponent = Number(power);
   const trim = (text: string) => (text.includes(".") ? text.replace(TRAILING, "") : text);
@@ -106,4 +106,27 @@ export function reportGateFriction(
     }
   }
   return flagged;
+}
+
+function median(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const half = Math.floor(sorted.length / 2);
+  const upper = sorted[half] as number;
+  return sorted.length % 2 === 1 ? upper : ((sorted[half - 1] as number) + upper) / 2;
+}
+
+/** What `history --gates` prints for `stats` (`_gate_history`). */
+export function gateLines(stats: ReadonlyMap<string, GateMetrics>): string[] {
+  const lines = sortedText(stats.keys()).map((gate) => {
+    const { holds, auto, manual, unchanged, unclassified, waits } = stats.get(gate) as GateMetrics;
+    const wait = waits.length > 0 ? `${general(median(waits))}s` : "n/a";
+    const same = unchanged > 0 ? ` (${unchanged} unchanged-input)` : "";
+    const unknown = unclassified > 0 ? `, unclassified ${unclassified}` : "";
+    const open = holds - auto - manual - unclassified;
+    return `${gate}: holds ${holds}, auto-resolved ${auto}, manually cleared ${manual}${same}${unknown}, open ${open}, median wait ${wait}`;
+  });
+  // Python cannot print a lone surrogate.
+  if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
+  lines.push(stats.size > 0 ? "ok: gate history" : "ok: no gate holds in this window");
+  return lines;
 }
