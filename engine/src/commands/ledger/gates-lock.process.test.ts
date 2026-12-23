@@ -60,14 +60,10 @@ void test("the engine and Python name the gate index lock alike, over long names
   );
   mkdirSync(long, { recursive: true });
   symlinkSync(long, join(root, "short"));
-  const upper = join(root, `${"L".repeat(100)}${"e".repeat(130)}.gates.json`);
-  const lower = join(root, `${"l".repeat(100)}${"E".repeat(130)}.gates.json`);
   const indexes = [
     join(root, "ledger.jsonl.gates.json"),
     join(root, "l".repeat(224), ".gates.json").replace("/.gates", ".gates"),
     join(root, "l".repeat(225), ".gates.json").replace("/.gates", ".gates"),
-    upper,
-    lower,
     `${join(long, "ledger.jsonl")}.gates.json`,
     `${join(long, "x".repeat(60), "ledger.jsonl")}.gates.json`,
     join(realpathSync(join(root, "short")), "ledger.jsonl.gates.json"),
@@ -76,8 +72,6 @@ void test("the engine and Python name the gate index lock alike, over long names
   assert.equal(run.status, 0, run.stderr);
   const port = indexes.map(gatesLockPath);
   assert.deepEqual(port, run.stdout.trimEnd().split("\n"));
-  // Two spellings of one long ledger name one lock where the filesystem ignores case.
-  assert.equal(gatesLockPath(upper), gatesLockPath(lower));
   for (const lock of port) {
     assert.ok(Buffer.byteLength(lock) <= 504, lock);
     mkdirSync(join(lock, ".."), { recursive: true });

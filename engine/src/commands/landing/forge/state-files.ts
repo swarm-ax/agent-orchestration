@@ -118,22 +118,12 @@ export function reviewsLockPath(real: string): string {
   return lockFilePath(pySplit(real)[0], name);
 }
 
-/** `bytes.lower()`: ASCII letters only. */
-function lowerAscii(text: string): Buffer {
-  const bytes = Buffer.from(text, "utf8");
-  for (let at = 0; at < bytes.length; at += 1) {
-    const byte = bytes[at] as number;
-    if (byte >= 0x41 && byte <= 0x5a) bytes[at] = byte + 0x20;
-  }
-  return bytes;
-}
-
-/** `_gate_lock_path` of a gate index at `index`: `<index>.lock.sqlite`, or `gates.<sha256(index, ASCII case folded)>.lock.sqlite`
+/** `_gate_lock_path` of a gate index at `index`: `<index>.lock.sqlite`, or `gates.<sha256(index)>.lock.sqlite`
  * by `lockFilePath` when the path passes 504 bytes or the name with `-journal` passes 255. */
 export function gatesLockPath(index: string): string {
   const lock = `${index}.lock.sqlite`;
   if (Buffer.byteLength(lock) <= 504 && Buffer.byteLength(pySplit(lock)[1]) <= 255 - 8) return lock;
-  const name = `gates.${createHash("sha256").update(lowerAscii(index)).digest("hex")}.lock.sqlite`;
+  const name = `gates.${createHash("sha256").update(index, "utf8").digest("hex")}.lock.sqlite`;
   return lockFilePath(pySplit(index)[0], name);
 }
 
