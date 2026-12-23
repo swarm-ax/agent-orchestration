@@ -8,7 +8,7 @@ import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
-export type LogAssets = { path: string; present: boolean; assets: YamlMap };
+export type LogAssets = { path: string; present: boolean; assets: YamlMap; text: string };
 
 const MAX_BYTES = 1024 * 1024;
 /** `_positive_int`: Python ignores a cap above this. */
@@ -86,7 +86,7 @@ export function logAssets(
   if (given.startsWith("~") || given.startsWith("//")) deferNow("assets path needs Python");
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
   const opened = fromCwd(cwd, given);
-  if (isAbsent(opened)) return { path, present: false, assets: new Map() };
+  if (isAbsent(opened)) return { path, present: false, assets: new Map(), text: "" };
   const content = textOf(readBounded(opened, MAX_BYTES), MAX_BYTES);
   if (content === undefined || FLOAT.test(content)) deferNow("assets need Python to read");
   const assets = parseYaml(content, { pythonNumerals: true });
@@ -94,7 +94,7 @@ export function logAssets(
   checkLedger(assets);
   checkOverlays(assets);
   checkProviders(assets);
-  return { path, present: true, assets };
+  return { path, present: true, assets, text: content };
 }
 
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */

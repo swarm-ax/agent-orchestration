@@ -67,6 +67,9 @@ function shaped(value: YamlValue, rules: Record<string, Rule>): boolean {
   return true;
 }
 
+/** A provider Python has no diagnostic for; a key outside the list is not proven silent. */
+export const plainPool = (value: YamlValue): boolean => shaped(value, PROVIDER);
+
 function within(value: YamlValue, example: YamlValue | undefined): boolean {
   if (typeof value === "boolean") return typeof example === "boolean";
   if (value instanceof Map && example instanceof Map)
