@@ -35,8 +35,19 @@ const local = (id: string, scores: string, cost = "cheap"): string =>
 const catalogLocal = (...rows: string[]): Record<string, string> => ({
   "catalog.local.yaml": ["models:", ...rows, ""].join("\n"),
 });
+/** A ladder of two local offers whose switch does not escalate, so both scores are printed. */
+const tinyScores = (top: string, other: string) => ({
+  args: ladder("1", "a:local-top,b:local-low"),
+  assets: plain + "preferences:\n  tier_floors: {T2: 0}\n",
+  home: catalogLocal(
+    local("local-top", `low: ${top}`),
+    local("local-low", `low: ${other}`, "normal"),
+  ),
+});
 
 const ranked: Case[] = [
+  { name: "coordination of 4300 digits", args: ladder("0".repeat(4300)), assets: plain },
+  { name: "smallest decimal score in the note", ...tinyScores("60.5", "0.0001") },
   ...["0", "1", "2"].map((coordination) => ({
     name: `coordination ${coordination}`,
     args: ladder(coordination),
@@ -152,6 +163,22 @@ const ranked: Case[] = [
 ];
 
 const deferred: Case[] = [
+  {
+    name: "coordination past the integer digit limit",
+    args: ladder("0".repeat(4301)),
+    assets: plain,
+    python: "invalid int value",
+  },
+  ...["0.000099", "0.00005"].map((score) => ({
+    name: `scientific score ${score} in the note`,
+    ...tinyScores("60.5", score),
+    python: `score ${Number(score).toExponential().replace("e-5", "e-05")} <= ladder top 60.5`,
+  })),
+  {
+    name: "scientific score on both sides of the note",
+    ...tinyScores("0.00006", "0.00005"),
+    python: "score 5e-05 <= ladder top 6e-05",
+  },
   {
     name: "plans may name the coordinator",
     args: ladder("1"),

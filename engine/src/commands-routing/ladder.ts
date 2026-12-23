@@ -34,9 +34,12 @@ function sameProvider(cands: readonly Row[], start: Row): Rung[] {
   return ladder.slice(0, MAX_ESCALATIONS + 1);
 }
 
-/** Python prints an integer-valued float score as `52.0`, which the parsed number cannot tell. */
+/**
+ * Python prints an integer-valued float as `52.0`, which the parsed number cannot tell, and a
+ * magnitude under 1e-4 as `5e-05`. From 1e16, where it also turns scientific, `decimalText` fails.
+ */
 const shown = (score: number): string =>
-  decimalText.test(String(score)) ? String(score) : deferNow("score text");
+  decimalText.test(String(score)) && score >= 1e-4 ? String(score) : deferNow("score text");
 
 /** The other provider's rung: the first that escalates, else the best one with a note. */
 function providerSwitch(others: readonly Row[], top: number): { rung?: Rung; note?: string } {

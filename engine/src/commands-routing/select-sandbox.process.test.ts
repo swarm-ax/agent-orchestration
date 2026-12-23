@@ -121,8 +121,10 @@ export async function compare(ranked: readonly Case[], deferred: readonly Case[]
         const actual = port(spec, cwd, env);
         assert.equal(actual.status, "defer", JSON.stringify(actual));
         assert.equal(listing(sandbox), before);
-        if (spec.python !== undefined)
-          assert.ok(oracle(spec, cwd, env).stdout.includes(spec.python), spec.python);
+        if (spec.python !== undefined) {
+          const said = oracle(spec, cwd, env);
+          assert.ok((said.stdout + said.stderr).includes(spec.python), spec.python);
+        }
       });
     });
 }
