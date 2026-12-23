@@ -111,7 +111,7 @@ exit "${{FAIL:-0}}"
         self.final.write_text("#!/bin/sh\necho corrupt\n")
         self.final.chmod(0o755)
         self.assertIn(b"usage:", self.call("--help").stdout)
-        self.assertEqual((self.root / "log").read_text().count("fetch"), 2)
+        self.assertEqual((self.root / "log").read_text().count("fetch"), 1)
 
     def test_bad_download_and_retry(self):
         data = self.payload.read_bytes()
@@ -122,7 +122,7 @@ exit "${{FAIL:-0}}"
         self.refused(FAIL="18")
         self.assertEqual(self.call("install").returncode, 0)
         self.payload.write_bytes(b"bad")
-        self.assertNotEqual(self.call("install").returncode, 0)
+        self.assertEqual(self.call("install").returncode, 0)
         self.assertEqual(self.final.read_bytes(), data)
 
     def test_hostile(self):
@@ -197,9 +197,7 @@ exit "${{FAIL:-0}}"
             ("Linux", "riscv64"),
             ("FreeBSD", "amd64"),
         ):
-            uname.write_text(
-                f"#!/bin/sh\ncase $1 in -s) echo {system};; *) echo {arch};; esac\n"
-            )
+            uname.write_text(f"#!/bin/sh\necho {system} {arch}\n")
             uname.chmod(0o755)
             for engine in ("", "ts"):
                 result = self.call("--help", AO_ENGINE=engine)
@@ -225,3 +223,52 @@ exit "${{FAIL:-0}}"
             self.call("--help", AO_ENGINE="python", AO_NATIVE="require").stdout,
         )
         self.assertIn(b"orch.py|", self.call("--help", AO_NATIVE="require").stdout)
+
+    def test_verified_identity_and_record(self):
+        self.assertEqual(self.call("install").returncode, 0)
+        marker = self.final.with_name("orch.verified")
+        self.assertTrue(marker.is_file())
+        records = list(self.final.parent.glob("skill.*"))
+        self.assertEqual(
+            [item.read_text().strip() for item in records], [str(self.root)]
+        )
+
+        def fallback():
+            result = self.call("--help")
+            self.assertIn(b"usage:", result.stdout)
+            self.assertEqual(result.stderr.count(b"action:"), 1)
+
+        saved = marker.read_bytes()
+        marker.unlink()
+        fallback()
+        marker.write_bytes(saved)
+        marker.chmod(0o666)
+        fallback()
+        marker.chmod(0o600)
+        stat = self.bin / "stat"
+        stat.write_text('#!/bin/sh\n/usr/bin/stat "$@" | sed "1s/^[0-9]*/999999/"\n')
+        stat.chmod(0o755)
+        fallback()
+        stat.unlink()
+        self.final.write_bytes(self.payload.read_bytes().replace(b"echo", b"exit"))
+        fallback()
+        self.final.unlink()
+        self.final.symlink_to(self.payload)
+        fallback()
+
+    def test_perf_launcher(self):
+        result = subprocess.run(
+            [
+                sys.executable,
+                ROOT / "tools/repo.py",
+                "perf",
+                "--launcher",
+                "--runs",
+                "3",
+                "--launcher-ms",
+                "1000",
+            ],
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b"launcher", result.stdout)
