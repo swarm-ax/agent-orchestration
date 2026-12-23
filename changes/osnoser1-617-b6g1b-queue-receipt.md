@@ -1,5 +1,0 @@
----
-bump: patch
----
-
-- Continue the TypeScript port of `land-check` under `engine/src/commands/landing/forge/` (not yet wired into `cli.ts`; the Python command stays authoritative). It adds the queue receipts: queueing through GitHub with an attempt marker beside the ledger that spans the enqueue mutation (`queue_with_github`), queueing through an executable adapter with an attempt file beside the receipt under the attempt lock (`queue_with_executable`), and recovering an attempt whose outcome was lost from the adapter's status or the operator's `--queue-confirmation` (`_recover_queue_status`). The forge call, the live range checks, the effect guard and the checkout lookup are ports that other slices fill. The state files now also resolve the current directory as the kernel does when it was reached through a link and `..`, name both paths when the atomic replace fails, and defer a link whose target is not UTF-8. A differential process test checks 4,000 seeded operations against Python's functions with the same scripted collaborators, comparing outcomes, printed lines, every collaborator call and the final tree (part of `#617`).

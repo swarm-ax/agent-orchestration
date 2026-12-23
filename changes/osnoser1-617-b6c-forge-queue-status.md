@@ -1,5 +1,0 @@
----
-bump: patch
----
-
-- Continue the TypeScript port of the `land-check` forge adapter under `engine/src/commands/landing/forge/` (not yet wired into `cli.ts`; the Python command stays authoritative). It adds the queue status read from the status snapshots (`_status_blob_meta`, `_queue_status`, `_github_status` with its fallback without checks), the landing state with its forge-confirmed closing references (`github_landing_state`), the merge queue detection (`github_queue`) and the `gh api graphql` command that retries it by hand. Every page of required checks or closing references must show the first page's range and policy facts, as in Python. The closing reference reads now reject a repeated NaN cursor as Python does, read a page of any size, and defer a policy blob id that Python's ASCII encoding rejects. A differential process test checks about 3,900 calls against Python. They include every snapshot, landing state and merge queue call that `orch_landing`'s tests send to their gh doubles (part of `#617`).
