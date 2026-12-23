@@ -1,7 +1,6 @@
 // The production landing locks (#617 B6g2b): the `.lock.sqlite` files Python's `_sqlite_lock` takes,
 // through the engine's lock database, with Python's creation checks and its unusable-lock text.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import {
   chmodSync,
   linkSync,
@@ -149,10 +148,6 @@ void test("the checks are Python's: a 0700 file passes, the SHM file counts, and
   const shm = join(root, "shm.lock.sqlite");
   locks.tryLock(shm, () => undefined);
   mkdirSync(shm + "-shm");
-  // A 0600 FIFO of ours is still not a regular file (`stat.S_ISREG`).
-  const fifo = join(root, "fifo.lock.sqlite");
-  locks.tryLock(fifo, () => undefined);
-  execFileSync("mkfifo", ["-m", "600", fifo + "-shm"]);
   // SQLite cannot open a regular 0600 file that is not a database.
   const junk = join(root, "junk.lock.sqlite");
   writeFileSync(junk, "not a database, but long enough to have a header".repeat(4), {
@@ -161,7 +156,6 @@ void test("the checks are Python's: a 0700 file passes, the SHM file counts, and
   writeFileSync(join(root, "file"), "");
   const rows: [string, string][] = [
     [shm, "unsafe lock database"],
-    [fifo, "unsafe lock database"],
     [junk, "lock database is unusable or busy"],
     [join(root, "file", "x.lock.sqlite"), "Not a directory"],
   ];

@@ -43,6 +43,10 @@ const python = (op: string, path: string): string => {
   return JSON.parse(run.stdout) as string;
 };
 const clock = { monotonic: () => 0, sleep: () => assert.fail("no wait expected") };
+const mkfifo = (path: string): void => {
+  const run = spawnSync("mkfifo", ["-m", "600", path], { env, encoding: "utf8" });
+  assert.equal(run.status, 0, String(run.error ?? run.stderr));
+};
 
 function scratch(t: TestContext): string {
   const root = mkdtempSync(join(resolve(tmpdir()), "node-locks-process-"));
@@ -87,8 +91,15 @@ void test("an unusable lock file reads as Python reads it", (t) => {
     ["link.lock.sqlite", () => symlinkSync("elsewhere", join(root, "link.lock.sqlite"))],
     ["hard.lock.sqlite", () => linkSync(join(root, "hard.lock.sqlite"), join(root, "hard-2"))],
     ["wal.lock.sqlite", () => mkdirSync(join(root, "wal.lock.sqlite-wal"))],
+    // A 0600 FIFO of ours is still not a regular file (`stat.S_ISREG`).
+    ["fifo.lock.sqlite", () => mkfifo(join(root, "fifo.lock.sqlite-shm"))],
   ];
-  for (const name of ["mode.lock.sqlite", "hard.lock.sqlite", "wal.lock.sqlite"])
+  for (const name of [
+    "mode.lock.sqlite",
+    "hard.lock.sqlite",
+    "wal.lock.sqlite",
+    "fifo.lock.sqlite",
+  ])
     locks.tryLock(join(root, name), () => undefined);
   for (const [name, setup] of setups) {
     setup();
