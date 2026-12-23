@@ -1,15 +1,16 @@
 // #1716 for B7: a finding belongs to the code, not to the ref it was recorded under. The PR's and its
 // linked issues' reviews are judged together in ledger order under the PR's rule (`openFindings`)
-// on the landing range: a blocking finding clears only through an eligible --resolves of its run,
-// recorded under the PR or the issue, and a later clean round alone clears nothing. Each round counts
-// only its own ref's rounds, so an issue's rounds never move a PR finding to the cap. An issue holds
-// exactly the rows Python's linked-issue check calls blocking (`_is_blocking_row`, which
-// `_issue_collect_blockers` keeps across ranges), the PR rule judging only the PR's rows, until a
-// --resolves clears one or the caller proves it is another PR's: the one difference from Python is
-// the eligible resolution. A head missing from the branch is no proof, as a rebase drops heads too. A
-// recorded --resolves counts as it stands: a round records one over linked rounds only through
-// `linkedResolutions`, whose range check is a required port. This replaces the retired identity
-// layer's collection and is not wired yet.
+// on the landing range: a blocking finding clears only through an eligible --resolves of its run, an
+// issue's recorded under the PR or the issue, the PR's under the PR alone as Python's PR check rules
+// (#1729 r2), and a later clean round alone clears nothing. Each round counts only its own ref's
+// rounds, so an issue's rounds never move a PR finding to the cap. An issue holds exactly the rows
+// Python's linked-issue check calls blocking (`_is_blocking_row`, which `_issue_collect_blockers`
+// keeps across ranges), the PR rule judging only the PR's rows, until a --resolves clears one or the
+// caller proves it is another PR's: the one difference from Python is that eligible resolution. A
+// head missing from the branch is no proof, as a rebase drops heads too. A recorded --resolves
+// counts as it stands: a round records one over linked rounds only through `linkedResolutions`,
+// whose range check is a required port. This replaces the retired identity layer's collection and
+// is not wired yet.
 import { refRounds } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import type { Row } from "./projection.ts";
@@ -107,22 +108,24 @@ export function linkedFindings(
 }
 
 /**
- * `_validate_resolutions` for the PR round `turn`'s --resolves over the PR's and its linked issues'
- * rounds before it, in ledger order: each round counts only its own ref's rounds, and a run recorded
- * under two refs defers. `ranges` takes the accepted (round, target) pairs and must run Python's
- * empty-delta and range checks (`empty_delta_resolution_action`, `_validate_resolution_ranges`);
- * without them a review of another range would clear a finding. Its refusal, else undefined.
+ * `_validate_resolutions` for the round `turn`'s --resolves over the PR's and its linked issues'
+ * rounds before it, in ledger order: a PR's finding takes one only from a PR round, each round
+ * counts only its own ref's rounds, and a run recorded under two refs defers. `ranges` takes the
+ * accepted (round, target) pairs and must run Python's empty-delta and range checks
+ * (`empty_delta_resolution_action`, `_validate_resolution_ranges`); without them a review of another
+ * range would clear a finding. Its refusal, else undefined.
  */
 export function linkedResolutions(
   turn: Pick<Recorded, "ref" | "row">,
   runs: readonly string[],
-  linked: readonly Recorded[],
+  linked: Pick<LinkedInput, "pr" | "issues">,
   options: ReviewOptions,
   retry: Retry,
   ranges: (pairs: readonly (readonly [number, Row])[]) => string | undefined,
 ): string | undefined {
   if (runs.length === 0) return undefined;
-  const rounds = [...linked, turn];
+  const [own, earlier] = [new Set(linked.pr), linkedRows(linked.pr, linked.issues)];
+  const rounds = [...earlier, turn];
   distinctRuns(rounds);
   const rows = rounds.map(({ row }) => row);
   const counts = refRounds(
@@ -135,7 +138,7 @@ export function linkedResolutions(
     rows.length,
     options,
     runs,
-    rows.slice(0, -1),
+    earlier.map((round) => (own.has(round) && round.ref !== turn.ref ? {} : round.row)),
     retry,
     counts,
   );

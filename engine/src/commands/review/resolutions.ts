@@ -268,11 +268,11 @@ export interface Independence {
 export interface LinkedRounds {
   /** The range the PR lands, which stands for the last round's. */
   readonly landing?: { readonly base?: unknown; readonly head?: unknown };
-  /** Each row's ref: a round counts, and a verifier reads, only its own ref's rows, and only an
-   *  explicit --resolves verifies another ref's unexecuted items. */
+  /** Each row's ref: a round counts, a verifier reads, and a row under the PR's rule clears and
+   *  verifies, only through its own ref's rows. */
   readonly refs?: readonly unknown[];
   /** A row's own rule in place of the PR's: whether it holds, whatever its range, outcome or items,
-   *  until a --resolves of its run clears it; undefined keeps the PR's rule. */
+   *  until a --resolves of its run under any ref clears it; undefined keeps the PR's rule. */
   readonly blocking?: (index: number) => boolean | undefined;
 }
 
@@ -299,8 +299,8 @@ function pending(
     const full = row.result === "clean" && !truthy(row.delta_from) && !ranged(row);
     const explicit = new Set(listed(row).map(runKey));
     const verified = [...gaps].filter(([run, [gap, ref]]) => {
-      const own = full && ref === refs[index];
-      return row.base === gap.base && row.head === gap.head && (own || explicit.has(run));
+      const same = ref === refs[index] && row.base === gap.base && row.head === gap.head;
+      return same && (full || explicit.has(run));
     });
     const reviewed = checked
       .slice(0, n)
@@ -364,7 +364,12 @@ export function openFindings(
   const bound = ([row]: Numbered) => truthy(row.base) && row.dirty === false;
   const onRange = (numbered: Numbered) =>
     bound(numbered) && numbered[0].base === last?.base && numbered[0].head === last?.head;
-  const [resolved, resolvedOnRange] = [resolvedBy(checked), resolvedBy(checked.filter(onRange))];
+  const cleared = (reviews: readonly Numbered[]) =>
+    [resolvedBy(reviews), resolvedBy(reviews.filter(onRange))] as const;
+  const across = cleared(checked);
+  const within = new Map(
+    [...new Set(refs)].map((ref) => [ref, cleared(checked.filter((_, at) => refs[at] === ref))]),
+  );
   const held = pending(checked, options, refs, independence);
   return checked
     .filter((numbered, index) => {
@@ -372,7 +377,9 @@ export function openFindings(
       const rule = linked.blocking?.(index) ?? (held.has(run) ? "held" : undefined);
       if (rule === "held") return true;
       if (!(rule ?? (bound(numbered) && blocks(numbered, options)))) return false;
-      return !(onRange(numbered) ? resolvedOnRange : resolved).has(run);
+      const [resolved, onLanding] =
+        (rule === undefined ? within.get(refs[index]) : across) ?? across;
+      return !(onRange(numbered) ? onLanding : resolved).has(run);
     })
     .map(([row]) => row);
 }
