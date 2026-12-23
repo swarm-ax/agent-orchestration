@@ -1,0 +1,196 @@
+manual() {
+  printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
+  exit 1
+}
+
+python_cli() {
+  if command -v python3 >/dev/null && [ -f "$scripts/orch.py" ]; then
+    exec python3 "$scripts/orch.py" "$@"
+  fi
+  manual 'Python or the engine is unavailable'
+}
+
+# Walk from a trusted parent. A sticky shared ancestor (e.g. /tmp) protects
+# existing entries. The cache itself and everything below must be ours.
+trusted() {
+  [ ! -h "$1" ] || return 1
+  case $os in
+    Darwin) info=$(stat -f '%u %Lp' "$1") || return 1 ;;
+    *) info=$(stat -c '%u %a' "$1") || return 1 ;;
+  esac
+  permissions "$1" "$2" "${info% *}" "${info#* }"
+}
+
+permissions() {
+  owner=$3
+  perm=$4
+  if [ "$2" = parent ]; then
+    [ "$owner" = 0 ] || [ "$owner" = "$uid" ] || return 1
+    [ $((0$perm & 01000)) -eq 0 ] || return 0
+  else
+    [ "$owner" = "$uid" ] || return 1
+  fi
+  [ $((0$perm & 022)) -eq 0 ] && return 0
+  if [ "$owner" = "$uid" ]; then problem="remove shared write access with chmod go-w \"$1\""; fi
+  return 1
+}
+
+directory() {
+  [ -d "$1" ] || {
+    [ "$install" = true ] && ! [ -h "$1" ] || return 1
+    mkdir "$1" 2>/dev/null || [ -d "$1" ] || return 1
+  }
+  trusted "$1" "$2"
+}
+
+safe_cache() {
+  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /*) ;; *) return 1 ;; esac
+  uid=$(id -u) || return 1
+  rest=${cache#/}
+  parent=
+  while [ "${rest#*/}" != "$rest" ]; do
+    parent=$parent/${rest%%/*}
+    rest=${rest#*/}
+    directory "$parent" parent || return 1
+  done
+  directory "$cache" private && directory "$cache/$version" private && directory "$entry" private
+}
+
+metadata() {
+  case $os in
+    Darwin) stat -f '%u %Lp %d %i %z %Fm %Fc' "$@" ;;
+    *) TZ=UTC0 stat -c '%u %a %d %i %s %y %z' "$@" ;;
+  esac
+}
+
+# One stat call covers both files and every ancestor. Read the marker only
+# after checking the entire path. No timestamps from directories enter it.
+verified() {
+  usable "$native" && [ -f "$marker" ] || return 1
+  case $cache/ in *//*|*/../*|*/./*) return 1 ;; /*) ;; *) return 1 ;; esac
+  set -- "$marker" "$native"
+  dir=$entry
+  while [ -n "$dir" ]; do
+    [ ! -h "$dir" ] || return 1
+    set -- "$@" "$dir"
+    dir=${dir%/*}
+  done
+  [ -O "$marker" ] || return 1
+  rows=$(metadata "$@") || return 1
+  uid=${rows%% *}
+  newline='
+'
+  kind=private
+  for file do
+    [ ! -h "$file" ] || return 1
+    row=${rows%%"$newline"*}
+    rows=${rows#*"$newline"}
+    user=${row%% *}
+    row=${row#* }
+    mode=${row%% *}
+    identity=${row#* }
+    permissions "$file" "$kind" "$user" "$mode" || return 1
+    if [ "$file" = "$native" ]; then expected="$sha $user $mode $identity"; fi
+    if [ "$file" = "$cache" ]; then kind=parent; fi
+  done
+  IFS= read -r actual <"$marker" && [ "$actual" = "$expected" ]
+}
+
+digest_ok() {
+  if command -v sha256sum >/dev/null; then
+    sum=$(sha256sum <"$1") || return 1
+  else
+    sum=$(shasum -a 256 <"$1") || return 1
+  fi
+  [ "${sum%% *}" = "$sha" ]
+}
+
+fetch_pin() {
+  base=${AO_RELEASE_BASE_URL:-https://github.com/swarm-ax/agent-orchestration/releases/download}
+  case $base in https://*|http://127.0.0.1:*|http://localhost:*) ;; *) manual 'set AO_RELEASE_BASE_URL to an HTTPS mirror' ;; esac
+  url=${base%/}/engine-v$version/agent-orchestration-$target
+  tmp=$(mktemp "$entry/.orch.XXXXXXXX") || manual 'choose a writable AO_BIN_CACHE_DIR'
+  if command -v curl >/dev/null; then
+    curl -q -fsSL "$url" >"$tmp" || manual 'download failed'
+  else
+    wget -qO- "$url" >"$tmp" || manual 'download failed'
+  fi
+  digest_ok "$tmp" || manual 'SHA-256 mismatch, check the release mirror'
+  chmod 700 "$tmp" && "$tmp" --self-check >/dev/null || manual 'engine self-check failed'
+  digest_ok "$tmp" && [ ! -h "$native" ] && [ ! -d "$native" ] &&
+    mv -f "$tmp" "$native" || manual 'cannot publish the verified engine'
+  identity=$(metadata "$native") || manual 'cannot identify the installed engine'
+  tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker'
+  printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
+    mv -f "$tmp" "$marker" || manual 'cannot publish marker'
+}
+
+install_pin() {
+  lock=$entry/.install
+  held=false
+  tmp=
+  trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi; if "$held"; then rmdir "$lock"; fi' EXIT
+  trap 'exit 1' HUP INT TERM
+  for attempt in 1 2 3 4; do
+    if mkdir "$lock" 2>/dev/null; then held=true; break; fi
+    sleep 1
+  done
+  if ! verified || ! digest_ok "$native"; then fetch_pin; fi
+  record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
+    manual 'cannot record the requesting skill folder'
+  printf 'ok: installed %s\n' "$native"
+  exit 0
+}
+
+skill_main() {
+  export AO_PYTHON_CLI="$scripts/orch.py"
+  arch=${platform#* }
+  case "$os-$arch" in
+    Linux-x86_64) host=linux-x64-musl ;;
+    Linux-aarch64|Linux-arm64) host=linux-arm64-musl ;;
+    Darwin-arm64) host=darwin-arm64 ;;
+    *)
+      printf 'orch: no engine build for %s %s. Using Python.\n' "$os" "$arch" >&2
+      [ "${1:-}" != install ] || exit 0
+      python_cli "$@" ;;
+  esac
+  required=false
+  install=false
+  if [ "${1:-}" = install ]; then
+    install=true
+    umask 077
+    [ -z "${AO_OFFLINE:-}" ] || manual 'unset AO_OFFLINE to download'
+    command -v curl >/dev/null || command -v wget >/dev/null || manual 'install curl or wget'
+  else
+    case ${AO_ENGINE:-python}:${AO_NATIVE:-} in python:*|*:0) python_cli "$@" ;; esac
+    if [ "${AO_NATIVE:-}" = require ]; then unset AO_NATIVE; required=true; fi
+    if [ -n "${AO_BIN_PATH:-}" ]; then
+      case $AO_BIN_PATH in -*) ;; */*) usable "$AO_BIN_PATH" && run_native "$AO_BIN_PATH" "$@" ;; esac
+    fi
+  fi
+  problem=
+  if [ -r "$scripts/engine.txt" ]; then
+    while read -r version target sha <&3; do
+      [ "$target" = "$host" ] || continue
+      case $version in ''|.|..|*[!0-9.]*) break ;; esac
+      case $sha in *[!a-f0-9]*) break ;; esac
+      [ "${#sha}" = 64 ] || break
+      entry=$cache/$version/$target-${sha%"${sha#????????????}"}
+      native=$entry/orch
+      marker=$native.verified
+      if [ "$install" = true ]; then
+        safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
+        install_pin
+      fi
+      verified 2>/dev/null && run_native "$native" "$@" 3<&-
+      if [ -e "$native" ] || [ -h "$native" ]; then
+        if [ "$required" = true ] || ! command -v python3 >/dev/null; then manual 'invalid engine marker'; fi
+        printf 'action: run sh "%s/orch" install to repair the engine cache\n' "$scripts" >&2
+      fi
+      break
+    done 3<"$scripts/engine.txt"
+  fi
+  [ "$install" = false ] || manual 'no engine pin for this host'
+  [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
+  python_cli "$@"
+}
