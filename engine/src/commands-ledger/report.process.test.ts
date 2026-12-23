@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -142,6 +150,47 @@ await test("no row is stamped with a host or clock of the engine's", () => {
     answers(box, "e1", "ack", { TZ: "XST5:30" });
     defers(box, "e2", "ack", { TZ: "XST5:30" });
   });
+});
+
+await test("a subdirectory answers for its checkout, relative Git selectors defer", () => {
+  inSandbox((box) => {
+    python(box, "e1", "update");
+    const sub = { ...box, work: join(box.work, "sub") };
+    mkdirSync(sub.work);
+    answers(sub, "e1", "update");
+    const selectors = { GIT_DIR: "../.git", GIT_WORK_TREE: ".." };
+    defers(sub, "e1", "update", selectors);
+    // Python resolves another repository from the root: the event is new there.
+    assert.ok(python(sub, "e1", "update", selectors).stdout.includes("report once"));
+  });
+});
+
+await test("a report lock Python cannot open, or must create, defers", () => {
+  const replace: Array<(lock: string) => void> = [
+    (lock) => mkdirSync(lock),
+    (lock) => symlinkSync("missing/target", lock),
+    () => {},
+  ];
+  for (const [at, put] of replace.entries())
+    inSandbox((box) => {
+      python(box, "e1", "update");
+      const lock = `${box.ledger}.reports.lock`;
+      rmSync(lock);
+      put(lock);
+      defers(box, "e1", "update");
+      if (at > 0) return;
+      const refused = spawnSync(
+        "python3",
+        ["-I", orch, "report", "--event", "e1", "--kind", "ack"],
+        {
+          cwd: box.work,
+          env: box.env,
+          encoding: "utf8",
+        },
+      );
+      assert.equal(refused.status, 1);
+      assert.ok(refused.stdout.includes("restore ledger access"), refused.stdout);
+    });
 });
 
 const RECORDED = '{"event":"report","repo":"proj","ref":"e1"}\n';

@@ -126,6 +126,45 @@ for (const [name, caller, outer, status] of [
   });
 }
 
+await test("Git runs from the checkout root, relative Git selectors defer", () => {
+  const box = sandbox("");
+  try {
+    const sub = join(box.work, "sub");
+    mkdirSync(sub);
+    writeFileSync(join(sub, "r.md"), `STATUS: DONE\nPR ${URL_A}, head 0123abc\n`);
+    spawnSync("git", ["remote", "set-url", "origin", "alias:proj"], {
+      cwd: box.work,
+      env: box.env,
+    });
+    writeFileSync(
+      join(box.work, "global"),
+      '[url "git@github.com:o/proj"]\n\tinsteadOf = alias:proj\n',
+    );
+    const args = ["--ref", "task-1", "--report", "r.md", "--expect-pr"];
+    const run = (extra: Record<string, string>) => {
+      const env = { ...box.env, ...extra };
+      const inputs = { ...box.paths, cwd: sub, env, skillVersion: "0.0.0" };
+      const actual = runLedgerMutation("handback", args, inputs);
+      const options = { cwd: sub, env, encoding: "utf8" } as const;
+      return { actual, expected: spawnSync("python3", ["-I", orch, "handback", ...args], options) };
+    };
+    // Relative to the root this file exists; relative to `sub` it does not.
+    const { actual, expected } = run({ GIT_CONFIG_GLOBAL: "global" });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.stdout, expected.stdout);
+    assert.ok(actual.stdout.includes("handback: done |"), actual.stdout);
+    spawnSync("git", ["remote", "set-url", "origin", "git@github.com:o/proj.git"], {
+      cwd: box.work,
+      env: box.env,
+    });
+    const relative = run({ GIT_DIR: "../.git", GIT_WORK_TREE: ".." });
+    assert.equal(relative.actual.status, "defer", JSON.stringify(relative.actual));
+    assert.ok(relative.expected.stdout.includes("handback: incomplete |"));
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
 await test("a missing receipt sidecar is refused like Python", () => {
   compare("STATUS: DONE\n", ["--receipt", "none.json"]);
 });

@@ -3,7 +3,7 @@
  * `action: none` and appends nothing. A new event defers: Python holds `<ledger>.reports.lock` (a
  * `flock` the engine cannot take) around its duplicate check, so only Python may append the row.
  */
-import { readdirSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
@@ -38,6 +38,24 @@ function recorded(ledger: string, repo: string, event: string): boolean {
   return found.includes(true);
 }
 
+/**
+ * Python opens `<ledger>.reports.lock` before it reads a row and refuses when it cannot. A lock that
+ * is absent (Python creates it), not a plain file or not openable for writing is Python's to answer.
+ */
+function requireReportsLock(ledger: string): void {
+  const { O_RDWR, O_APPEND, O_NOFOLLOW, O_NONBLOCK } = constants;
+  let fd = -1;
+  let plain = false;
+  try {
+    fd = openSync(`${ledger}.reports.lock`, O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
+    plain = fstatSync(fd).isFile();
+  } catch {
+    // ENOENT, EISDIR, ELOOP, EACCES, ...: all end in the deferral below
+  }
+  if (fd >= 0) closeSync(fd);
+  if (!plain) deferNow("the report lock needs Python");
+}
+
 export function runReport(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const flags = parseFlags(REPORT, argv);
@@ -53,6 +71,7 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
       deferNow("rotated ledger");
     if (!recorded(real, repo, event))
       deferNow("a report appends to the ledger and only Python holds its report lock");
+    requireReportsLock(real);
     return handled(0, ["action: none"]);
   });
 }

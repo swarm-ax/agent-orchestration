@@ -9,7 +9,7 @@ import { readBounded, textOf } from "../commands/ops/files.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { gitAnswer } from "./checkout.ts";
+import { checkoutRoot, gitAnswer } from "./checkout.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 /** Python accepts 16 MiB; a longer report is its to read. */
@@ -66,8 +66,9 @@ function scan(text: string): Delivery {
 /** `_expected_repo` for a report that names pull requests: the checkout's own remote, else none. */
 function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   if (request.ref.includes("#") || request.ref.includes(":")) deferNow("ref may name a forge item");
+  const root = checkoutRoot(env) ?? env.cwd;
   for (const remote of ["upstream", "origin"]) {
-    const url = gitAnswer(env, ["remote", "get-url", "--", remote]);
+    const url = gitAnswer(env, root, ["remote", "get-url", "--", remote]);
     const identity = url === undefined ? null : landingRemoteRepo(url);
     if (identity !== null) return identity.toLowerCase();
   }
