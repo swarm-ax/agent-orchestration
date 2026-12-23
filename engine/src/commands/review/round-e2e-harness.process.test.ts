@@ -239,32 +239,61 @@ export function namespaces(cwd: string, rounds: readonly (readonly string[])[]):
 }
 const scripts = new URL("../../../../skills/agent-orchestration/scripts/", import.meta.url)
   .pathname;
-// Python's reviewed_range for a parsed namespace; its git inherits this process's environment.
-const PYTHON_RANGE = `import json, sys, types
+// Python's reviewed_range for a parsed namespace, with the target tip when one is given; its git
+// inherits this process's environment. The answer ends with what it printed.
+const PYTHON_RANGE = `import contextlib, io, json, sys, types
 sys.path.insert(0, ${JSON.stringify(scripts)})
 import orch
 core = orch._review_outcome.args[0]
 a = types.SimpleNamespace(**json.loads(sys.argv[2]))
+if len(sys.argv) > 3:
+    a._review_target = types.SimpleNamespace(tip=sys.argv[3])
+out = io.StringIO()
 try:
-    got = core._sibling_module("orch_review_inputs").reviewed_range(core, a, sys.argv[1], "clean", {})
-    print(json.dumps(["ok", got]))
+    with contextlib.redirect_stdout(out):
+        got = core._sibling_module("orch_review_inputs").reviewed_range(core, a, sys.argv[1], "clean", {})
+    print(json.dumps(["ok", got, out.getvalue()]))
 except ValueError as exc:
-    print(json.dumps(["raises", str(exc)]))`;
+    print(json.dumps(["raises", str(exc), out.getvalue()]))`;
+
+/** The tests' git environment with `extra` over it. */
+export const rangeEnv = (extra: Readonly<Record<string, string>> = {}): Record<string, string> => ({
+  ...gitEnv,
+  ...extra,
+});
+
+/** git in `cwd` with the tests' environment and identity; its trimmed stdout. */
+export function gitIn(cwd: string, ...args: string[]): string {
+  const config = ["user.name=T", "user.email=t@example.invalid", "commit.gpgSign=false"];
+  const result = spawnSync("git", [...config.flatMap((pair) => ["-c", pair]), ...args], {
+    cwd,
+    env: gitEnv,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
 
 /**
- * Python's reviewed range of `a` in `cwd`, with `extra` over the tests' git environment, and that
- * environment for TypeScript's `checkoutRange`.
+ * Python's reviewed range of `a` in `cwd`, with `extra` over the tests' git environment and the
+ * target `tip` when given, and that environment for TypeScript's `checkoutRange`.
  */
 export function pythonRange(
   cwd: string,
   a: Row,
   extra: Readonly<Record<string, string>>,
+  tip?: string,
 ): { readonly env: Record<string, string>; readonly answer: unknown } {
-  const env = { ...gitEnv, ...extra };
-  const py = spawnSync("python3", ["-B", "-c", PYTHON_RANGE, cwd, JSON.stringify(a)], {
-    encoding: "utf8",
-    env: { ...env, AO_NO_DAEMON: "1" },
-  });
+  const env = rangeEnv(extra);
+  const args = [
+    "-B",
+    "-c",
+    PYTHON_RANGE,
+    cwd,
+    JSON.stringify(a),
+    ...(tip === undefined ? [] : [tip]),
+  ];
+  const py = spawnSync("python3", args, { encoding: "utf8", env: { ...env, AO_NO_DAEMON: "1" } });
   assert.equal(py.status, 0, py.stderr);
   return { env, answer: JSON.parse(py.stdout.trim().split("\n").at(-1) ?? "null") as unknown };
 }

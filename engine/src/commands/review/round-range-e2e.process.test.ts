@@ -2,7 +2,9 @@
 // range of a temp checkout against --base as reviewed_range does, with git in the caller's
 // environment, waits for the ledger's SQLite reviews lock while Python holds it, refuses an unusable
 // lock with Python's action, and, after the range, defers where a known target tip's High risk rules
-// (`promote`) could raise the row's risk.
+// (`promote`) could raise the row's risk. It also defers where Python's git would read the checkout
+// differently: replace refs, an fsmonitor or a submodule in its plain `git status`, and an object
+// only a promisor remote holds, which Python's git fetches (b4g-r1 F1).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
@@ -17,9 +19,11 @@ import { Defer } from "./report-text.ts";
 import {
   certified,
   clean,
+  gitIn,
   namespaces,
   pr,
   pythonRange,
+  rangeEnv,
   ranged,
   run,
   stateOf,
@@ -59,6 +63,43 @@ async function holding(ledger: string, ...seconds: string[]): Promise<ChildProce
   );
   assert.equal(line, "held\n");
   return child;
+}
+
+/** `checkoutRange(env)`'s answer in the shape of Python's (see `pythonRange`), or `["defer"]`. */
+function tsRange(env: Record<string, string>, cwd: string, a: Row, tip?: string): unknown {
+  const printed: string[] = [];
+  const print = (line: string) => void printed.push(`${line}\n`);
+  try {
+    return ["ok", checkoutRange(env)(cwd, a, tip, print), printed.join("")];
+  } catch (error) {
+    if (error instanceof PyValueError) return ["raises", error.message, printed.join("")];
+    if (error instanceof Defer) return ["defer"];
+    throw error;
+  }
+}
+
+/** A round that defers wrote nothing: no ledger row, no reviews lock file, no certification. */
+function untouched(ledger: string, stateDb?: string): void {
+  assert.equal(readFileSync(ledger, "utf8"), "");
+  assert.equal(lstatSync(`${ledger}.reviews.lock.sqlite`, { throwIfNoEntry: false }), undefined);
+  if (stateDb !== undefined) assert.deepEqual(certified(stateDb), []);
+}
+
+/** A checkout whose fetches go through a promisor remote: a blob-less clone of `source`. */
+function promisorClone(source: { readonly cwd: string }): string {
+  gitIn(source.cwd, "config", "uploadpack.allowFilter", "true");
+  gitIn(source.cwd, "config", "uploadpack.allowAnySHA1InWant", "true");
+  const clone = `${source.cwd}-clone`;
+  gitIn(
+    source.cwd,
+    "clone",
+    "-q",
+    "--filter=blob:none",
+    "--single-branch",
+    `file://${source.cwd}`,
+    clone,
+  );
+  return clone;
 }
 
 /** One clean round of PR 12 reviewed over `base..head` in a new checkout, and its parsed argv. */
@@ -151,18 +192,13 @@ void test("a known target tip still lets the range refuse a missing base first, 
 
 void test("the range runs git in the caller's environment, as Python's git inherits it", () => {
   const { ns, range } = round("e2e-env");
-  const answer = (env: Record<string, string>): unknown => {
-    try {
-      return ["ok", checkoutRange(env)(range.cwd, ns, undefined, () => {})];
-    } catch (error) {
-      if (error instanceof PyValueError) return ["raises", error.message];
-      throw error;
-    }
-  };
   // GIT_DIR points git away from the checkout, so neither end of the range is found.
   const elsewhere = pythonRange(range.cwd, ns, { GIT_DIR: `${range.cwd}/no-such-git-dir` });
   const here = pythonRange(range.cwd, ns, {});
-  assert.deepEqual([answer(elsewhere.env), answer(here.env)], [elsewhere.answer, here.answer]);
+  assert.deepEqual(
+    [tsRange(elsewhere.env, range.cwd, ns), tsRange(here.env, range.cwd, ns)],
+    [elsewhere.answer, here.answer],
+  );
   assert.deepEqual(
     [(elsewhere.answer as unknown[])[0], (here.answer as unknown[])[0]],
     ["raises", "ok"],
@@ -178,4 +214,110 @@ void test("a dirty checkout at the reviewed head records the round as dirty and 
     [got.rc, got.ledger.map((row) => row.dirty), certified(stateDb)],
     [0, [true], []],
   );
+});
+
+void test("replace refs defer before the reviews lock: Python's plain git status reads them (b4g-r1 F1)", () => {
+  const { ns, ledger, state, range, base, head } = round("e2e-replace");
+  gitIn(range.cwd, "replace", head, base);
+  // Python's status reads the head through its replacement, so the round is dirty and certifies
+  // nothing; the checkout's git reads no replace refs.
+  const python = pythonRange(range.cwd, ns, {});
+  const fields = { base, head, dirty: true, evidence: ["e2e-report"] };
+  assert.deepEqual(python.answer, ["ok", fields, ""]);
+  const stateDb = v4("e2e-replace.sqlite");
+  assert.throws(() => run(ns, state, range, { AO_DAEMON_STATE_STORE: stateDb }), Defer);
+  untouched(ledger, stateDb);
+});
+
+void test("a configured fsmonitor defers before the status: Python's status asks it, the checkout's git never runs it", () => {
+  for (const monitor of ["true", "/no/such/fsmonitor-hook"]) {
+    const { ns, ledger, state, range } = round(`e2e-fsmonitor-${monitor.length}`);
+    gitIn(range.cwd, "config", "core.fsmonitor", monitor);
+    assert.throws(() => run(ns, state, range), Defer, monitor);
+    untouched(ledger);
+  }
+});
+
+void test("a submodule defers before the status: Python's status runs the submodule's own git", () => {
+  for (const mapped of [false, true]) {
+    const checkout = pr(`e2e-submodule-${String(mapped)}`);
+    const { cwd, base, keys } = checkout;
+    mkdirSync(`${cwd}/vendor`);
+    gitIn(cwd, "update-index", "--add", "--cacheinfo", `160000,${base},vendor`);
+    if (mapped) {
+      checkout.write(".gitmodules", '[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n');
+      gitIn(cwd, "add", ".gitmodules");
+    }
+    gitIn(cwd, "commit", "-q", "-m", "vendor");
+    const head = gitIn(cwd, "rev-parse", "HEAD");
+    const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
+    const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+    assert.throws(() => run(ns, state, { cwd, base, head }), Defer, String(mapped));
+    untouched(String(ns.ledger));
+  }
+});
+
+void test("a commit only the promisor remote holds defers: Python's git fetches it, the checkout's never does", () => {
+  const source = pr("e2e-promisor-commit");
+  const branch = gitIn(source.cwd, "symbolic-ref", "--short", "HEAD");
+  gitIn(source.cwd, "checkout", "-q", "-b", "side");
+  source.write("side.ts", "export const s = 1;\n");
+  const side = source.commit("side");
+  gitIn(source.cwd, "checkout", "-q", branch);
+  const clone = promisorClone(source);
+  const [byHead, byDelta] = namespaces(clone, [
+    clean("12", ...ranged(source.base, side)),
+    clean("12", ...ranged(source.base, source.head), "--delta-from", side),
+  ]) as [Row, Row];
+  // The checkout's git first: it never fetches. Python's then fetches the side commit.
+  assert.deepEqual(
+    [tsRange(rangeEnv(), clone, byHead), tsRange(rangeEnv(), clone, byDelta)],
+    [["defer"], ["defer"]],
+  );
+  const python = [pythonRange(clone, byHead, {}), pythonRange(clone, byDelta, {})];
+  assert.deepEqual(
+    python.map(({ answer }) => (answer as unknown[])[0]),
+    ["ok", "ok"],
+  );
+  // Once fetched, the commit is local and both read the same range.
+  assert.deepEqual(
+    [tsRange(rangeEnv(), clone, byHead), tsRange(rangeEnv(), clone, byDelta)],
+    python.map(({ answer }) => answer),
+  );
+});
+
+void test("a status that needs an object only the promisor remote holds defers: Python's git fetches it", () => {
+  const source = pr("e2e-promisor-status");
+  source.write("loose.md", Array.from({ length: 200 }, (_, line) => `${line}\n`).join(""));
+  const blob = gitIn(source.cwd, "hash-object", "-w", "loose.md");
+  const clone = promisorClone(source);
+  // A staged rename candidate whose added side is a blob the clone does not have.
+  gitIn(clone, "rm", "-q", "--cached", "README.md");
+  gitIn(clone, "update-index", "--add", "--cacheinfo", `100644,${blob},moved.md`);
+  const [ns] = namespaces(clone, [clean("12", ...ranged(source.base, source.head))]) as [Row];
+  assert.deepEqual(tsRange(rangeEnv(), clone, ns), ["defer"]);
+  const python = pythonRange(clone, ns, {});
+  const fields = { base: source.base, head: source.head, dirty: true, evidence: ["e2e-report"] };
+  assert.deepEqual(python.answer, ["ok", fields, ""]);
+});
+
+void test("a base at a known tip off the head's line prints Python's merge-base move, then asks for the evidence (b4g-r1 F2)", () => {
+  const checkout = pr("e2e-tip-merge-base");
+  const { cwd, base, head, keys } = checkout;
+  // The target moved on from the PR's base: its tip is a commit the head does not contain.
+  const branch = gitIn(cwd, "symbolic-ref", "--short", "HEAD");
+  gitIn(cwd, "checkout", "-q", "-b", "target", base);
+  checkout.write("target.md", "target\n");
+  const tip = checkout.commit("target");
+  gitIn(cwd, "checkout", "-q", branch);
+  const [ns] = namespaces(cwd, [clean("12", "--base", tip, "--head", head)]) as [Row];
+  const python = pythonRange(cwd, ns, {}, tip);
+  const moved = `review base: ${tip} -> ${base} (merge-base)\n`;
+  const [kind, message, printed] = python.answer as [string, string, string];
+  assert.deepEqual([kind, printed], ["raises", moved]);
+  assert.deepEqual(tsRange(python.env, cwd, ns, tip), python.answer);
+  const target = { skill: null, reviewable: true, policy: { name: "target" }, tip };
+  const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+  const got = run(ns, { ...state, target }, { cwd, base, head });
+  assert.deepEqual([got.rc, got.out, got.ledger], [1, [moved.trimEnd(), `action: ${message}`], []]);
 });
