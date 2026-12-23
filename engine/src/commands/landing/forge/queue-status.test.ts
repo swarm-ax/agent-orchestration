@@ -158,9 +158,9 @@ void test("D5: every way the closing is not recorded is a fixed note before the 
   }
 });
 
-void test("D5: the worktree advice defers before the closing is recorded", (t) => {
+void test("D5 and #1646 F1: the worktree advice defers before the closing or any line", (t) => {
   const run = world(t, {
-    answer: { status: "merged", sha: D },
+    answer: { status: "merged", sha: D, checks_error: "oops" },
     advice: () => {
       throw new Defer("orch_worktrees is not ported");
     },
@@ -208,6 +208,8 @@ void test("F12.6: GitHub's pending checks join a list's items, a str's character
     const reason = `action: not admitted; required checks pending on ${A} (${shown}); run `;
     assert.ok(run.lines[0]?.startsWith(reason) === true, run.lines[0]);
   }
-  const run = world(t, { answer: pending([1]) });
+  // #1646 F1: the checks note waits too, so a defer prints nothing.
+  const run = world(t, { answer: { ...pending([1]), checks_error: "HTTP 403" } });
   assert.throws(() => receiptQueueStatus(run.ports, ARGS), Defer);
+  assert.deepEqual(run.lines, []);
 });

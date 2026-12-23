@@ -124,6 +124,7 @@ function world(here: string, op: StatusOp, a: Args, saved: () => PyObject | null
       forge: (args, current) => {
         const entry = step("forge");
         record("forge", "status", args["adapter"], args["target"], current);
+        if (entry.defer === true) throw new Defer("the forge port defers");
         if (entry.raise !== undefined) throw thrown(entry.raise);
         return py(entry.return);
       },
@@ -137,7 +138,9 @@ function world(here: string, op: StatusOp, a: Args, saved: () => PyObject | null
       },
       landingAdvice: (_args, head) => {
         record("advice", head);
-        return (step("advice").return ?? "") as string;
+        const entry = step("advice");
+        if (entry.defer === true) throw new Defer("orch_worktrees.landing_advice is not ported");
+        return (entry.return ?? "") as string;
       },
       closing: {
         reviewRows: () => {
@@ -191,11 +194,13 @@ function prepare(here: string, op: StatusOp, a: Args, ports: StatusPorts): PyObj
   return saved;
 }
 
-/** One operation on the port: `[outcome, stdout, calls, gate]` and its closings, or "deferred". */
+/** One operation on the port: `[outcome, stdout, calls, gate]` and its closings, or what a defer
+ * left behind: its printed text, its closings and whether the files are as prepared. */
 function typescript(here: string, op: StatusOp, a: Args) {
   let saved: PyObject | null = null;
   const run = world(here, op, a, () => saved);
   saved = prepare(here, op, a, run.ports);
+  const before = JSON.stringify(tree(here));
   let outcome: unknown[];
   let gate: unknown[] | null = null;
   try {
@@ -211,7 +216,10 @@ function typescript(here: string, op: StatusOp, a: Args) {
       }
     }
   } catch (error) {
-    if (error instanceof Defer) return "deferred";
+    if (error instanceof Defer)
+      return {
+        deferred: [run.printed, run.closings.length, JSON.stringify(tree(here)) === before],
+      };
     outcome = raised(error);
   }
   const lines = run.printed.split("\n");
@@ -236,6 +244,7 @@ void test("4,000 seeded --status reads and merged receipt reconciles match Pytho
     fresh();
     const seen = new Map<string, number>();
     let [deferred, parsed, closed, noted] = [0, 0, 0, 0];
+    const skipped = new Set<string>();
     for (const [index, op] of ops.entries()) {
       const here = join(root, `op${index}`);
       mkdirSync(here);
@@ -243,8 +252,12 @@ void test("4,000 seeded --status reads and merged receipt reconciles match Pytho
       if (want.length === 1) continue;
       parsed += 1;
       const result = typescript(here, op, want[0] as Args);
-      if (result === "deferred") {
+      if ("deferred" in result) {
+        // #1646 F1: a defer leaves no line, no closing and no file change, whatever Python did.
+        const left = `op ${index} deferred after output or writes: ${JSON.stringify(op)}`;
+        assert.deepEqual(result.deferred, ["", 0, true], left);
         deferred += 1;
+        skipped.add(`./op${index}`);
         continue;
       }
       const [outcome, stdout, calls, gate] = want.slice(1) as [unknown[], string, unknown, unknown];
@@ -267,7 +280,12 @@ void test("4,000 seeded --status reads and merged receipt reconciles match Pytho
       const key = `${op.kind}:${JSON.stringify(outcome.slice(0, 2))}:${step}`;
       seen.set(key, (seen.get(key) ?? 0) + 1);
     }
-    assert.deepEqual(tree(root), pythonTree);
+    // A deferred op's files stay as prepared (checked above); Python's went on.
+    const ran = (entries: Record<string, string>) =>
+      Object.entries(entries).filter(
+        ([path]) => !skipped.has(path.split("/").slice(0, 2).join("/")),
+      );
+    assert.deepEqual(ran(tree(root)), ran(pythonTree));
     assert.ok(parsed >= 3000, `parsed ${parsed}`);
     assert.ok(deferred < parsed * 0.05, `deferred ${deferred}`);
     assert.ok(closed > 250 && noted > 500, `closed ${closed}, noted ${noted}`);

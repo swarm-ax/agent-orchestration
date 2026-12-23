@@ -19,6 +19,8 @@ export type Step = {
   readonly return?: unknown;
   readonly raise?: readonly [string, string];
   readonly change?: "receipt" | "marker";
+  /** The TypeScript port defers where Python's own function answers: a port production defers. */
+  readonly defer?: true;
 };
 export type Fake = "forge" | "has" | "advice" | "lock";
 export type Script = Readonly<Partial<Record<Fake, readonly Step[]>>>;
@@ -276,6 +278,8 @@ const STATUS: readonly Step[] = [
   { return: { status: "pending", head: SHA.b } },
   { return: { status: "pending", base_ref: "other" } },
   { return: { status: "pending", checks_error: "HTTP 403" } },
+  { return: { status: "merged", sha: SHA.d, checks_error: "oops" } },
+  { return: { status: "not admitted", checks_error: "HTTP 403", pending_checks: [1] } },
   { return: { status: "merged", sha: SHA.d } },
   { return: { status: "merged", sha: SHA.d } },
   { return: { status: "merged", sha: "short" } },
@@ -374,8 +378,23 @@ function statusOp(gen: Gen): StatusOp {
     ],
     script: {
       has: [{ return: !odds(0.06) }],
-      forge: [happy ? { return: { status: "merged", sha: SHA.d } } : gen.pick(STATUS)],
-      advice: [{ return: gen.pick(["", "", "; then retire the worktree"]) }],
+      // A merged answer with unreadable checks prints a note before the advice (#1646 F1).
+      forge: [
+        happy
+          ? {
+              return: {
+                status: "merged",
+                sha: SHA.d,
+                ...(gen.next() < 0.3 ? { checks_error: "oops" } : {}),
+              },
+            }
+          : gen.pick(STATUS),
+      ],
+      advice: [
+        gen.next() < 0.12
+          ? { return: "", defer: true }
+          : { return: gen.pick(["", "", "; then retire the worktree"]) },
+      ],
     },
     rows: rows(gen, ref, happy ? 1 : 0),
     ...setup(
@@ -438,7 +457,14 @@ function reconcileOp(gen: Gen): StatusOp {
     script: {
       has: [{ return: !odds(0.05) }],
       lock: [happy ? {} : lock],
-      forge: [happy ? { return: { status: "merged", sha: SHA.d } } : gen.pick(MERGED)],
+      forge: [
+        happy
+          ? {
+              return: { status: "merged", sha: SHA.d },
+              ...(gen.next() < 0.1 ? { defer: true } : {}),
+            }
+          : gen.pick(MERGED),
+      ],
     },
     rows: rows(gen, ref, happy ? 1 : 0),
     ...setup(
