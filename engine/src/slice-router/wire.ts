@@ -2,7 +2,9 @@
  * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
  * settings opt in, and returns `undefined` (run the Python bridge) in every other case. The default
  * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
- * nothing past the assets file is read, no handler module is loaded and nothing is written.
+ * nothing past the assets file is read, no handler module is loaded and nothing is written. A
+ * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
+ * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
  */
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 import process from "node:process";
@@ -32,10 +34,17 @@ export type Dispatch = (
   argv: readonly string[],
   ctx: { route: RouteContext; cwd: string },
 ) => Dispatched;
+/** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
+export type Follow = (
+  argv: readonly string[],
+  ctx: { env: Env; cwd: string; read: ReadBytes; stderr: (text: string) => void },
+) => Promise<number | undefined>;
 
 export interface WireOptions extends Hosting {
   /** Loads the handlers once the settings opt in; the default engine never calls it. */
   load: () => Promise<Dispatch>;
+  /** Commands Python runs and a hook follows, once the settings opt in. */
+  follow?: ReadonlyMap<string, Follow>;
   env?: Env;
   cwd?: string;
   /** Reads the assets file: bytes, `undefined` when it does not exist, a throw when unreadable. */
@@ -109,15 +118,21 @@ export async function runPorted(
 ): Promise<number | undefined> {
   const command = argv[0];
   const env = options.env ?? process.env;
-  if (command === undefined || !ported.has(command) || argv.some(lossy)) return undefined;
-  if (lossyEnvironment()) return undefined; // the bridge refuses this environment with its own message
+  const follow = command === undefined ? undefined : options.follow?.get(command);
+  if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
+  if (argv.some(lossy) || lossyEnvironment()) return undefined; // the bridge refuses with its message
   const home = env.HOME ?? "";
   if (home === "" && (env[ASSETS_ENV] ?? "") === "") return undefined;
-  const loaded = tryLoad(assetsPath(env, home), options.read ?? readFile);
+  const read = options.read ?? readFile;
+  const loaded = tryLoad(assetsPath(env, home), read);
   if (loaded === undefined) return undefined;
   const assets = loaded.assets;
   const settings = runtimeSettings(assets, env);
   if (settings.error !== null || settings.engine === "python") return undefined;
+  if (follow !== undefined) {
+    const stderr = (text: string) => write(options.stderr, process.stderr, text);
+    return follow(argv.slice(1), { env, cwd: options.cwd ?? process.cwd(), read, stderr });
+  }
   const route: RouteContext = {
     assets,
     env,

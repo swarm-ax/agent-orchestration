@@ -1,4 +1,5 @@
-import { runPorted, type Dispatch } from "./wire.ts";
+import { dispatchAndWait } from "../dispatcher.ts";
+import { runPorted, type Dispatch, type Follow } from "./wire.ts";
 
 /** Node source: Slice A and Slice C. The handlers load only after the settings opt in. */
 async function load(): Promise<Dispatch> {
@@ -11,5 +12,12 @@ async function load(): Promise<Dispatch> {
       : c.dispatchSliceC(command, argv, ctx);
 }
 
+/** `review-round` stays Python's; the lineage bridge follows it (#617). Node only: it needs SQLite. */
+const round: Follow = async (argv, ctx) => {
+  const { followRound } = await import("../commands/review/follow-round.ts");
+  return followRound(argv, ctx, (all) => dispatchAndWait([...all]));
+};
+const follow = new Map([["review-round", round]]);
+
 export const runNodePorted = (argv: readonly string[]): Promise<number | undefined> =>
-  runPorted(argv, { native: false, node: true, load });
+  runPorted(argv, { native: false, node: true, load, follow });

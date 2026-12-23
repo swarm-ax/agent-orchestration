@@ -66,6 +66,29 @@ export function lossyEnvironment(): boolean {
 }
 
 export function dispatch(argv: string[], input?: Buffer, native?: boolean): number | undefined {
+  return launch(argv, input, native, () => undefined);
+}
+
+/**
+ * `dispatch` for a caller that runs after Python (the review-round lineage bridge, #617): the same
+ * spawn and signal forwarding, and a promise of the exit status `dispatch` leaves in
+ * `process.exitCode`, settled once the child closes.
+ */
+export function dispatchAndWait(argv: string[], native?: boolean): Promise<number> {
+  return new Promise((resolve) => {
+    const refused = launch(argv, undefined, native, resolve);
+    if (refused !== undefined) resolve(refused);
+  });
+}
+
+type Settled = (status: number) => void;
+
+function launch(
+  argv: string[],
+  input: Buffer | undefined,
+  native: boolean | undefined,
+  settled: Settled,
+): number | undefined {
   if (argv.some(lossy) || lossyEnvironment()) {
     console.error(
       "action: use UTF-8 arguments and environment without U+FFFD or run python3 skills/agent-orchestration/scripts/orch.py directly",
@@ -90,6 +113,7 @@ export function dispatch(argv: string[], input?: Buffer, native?: boolean): numb
     if (cancelled !== undefined) {
       cleanup();
       process.exitCode = cancelled;
+      settled(cancelled);
       return;
     }
     try {
@@ -100,6 +124,7 @@ export function dispatch(argv: string[], input?: Buffer, native?: boolean): numb
     } catch (error) {
       cleanup();
       spawnFailure(rpc, error);
+      settled(1);
       return;
     }
     if (input) {
@@ -108,7 +133,7 @@ export function dispatch(argv: string[], input?: Buffer, native?: boolean): numb
       });
       child.stdin?.end(input);
     }
-    readChild(child, rpc, cleanup);
+    readChild(child, rpc, cleanup, settled);
   };
   setImmediate(() => setImmediate(start));
   return undefined;
@@ -123,7 +148,7 @@ function spawnFailure(rpc: boolean, cause: unknown): void {
   process.exitCode = 1;
 }
 
-function readChild(child: ChildProcess, rpc: boolean, cleanup: () => void): void {
+function readChild(child: ChildProcess, rpc: boolean, cleanup: () => void, settled: Settled): void {
   let output = "";
   child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
     output += chunk;
@@ -135,5 +160,7 @@ function readChild(child: ChildProcess, rpc: boolean, cleanup: () => void): void
     cleanup();
     if (process.exitCode === undefined) process.exitCode = exitStatus(code, signal);
     if (rpc && process.exitCode === 0) emitReply(output);
+    const status = process.exitCode;
+    settled(typeof status === "number" ? status : exitStatus(code, signal));
   });
 }
