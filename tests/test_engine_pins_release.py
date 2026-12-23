@@ -194,6 +194,7 @@ class EnginePins(unittest.TestCase):
         self.assertEqual(sum(c[:3] == ["gh", "pr", "create"] for c in self.calls), 1)
 
     def test_older_pins_landing_during_build_become_parent(self):
+        git(self.root, "push", "origin", "HEAD:refs/tags/engine-v0.9.0")
         self.commit(PIN, pins("0.9.0"))
         self.sha = self.commit("engine/a", "third")
         parent = self.commit(PIN, pins("1.0.0"))

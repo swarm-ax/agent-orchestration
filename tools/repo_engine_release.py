@@ -14,6 +14,10 @@ WORKFLOW = ".github/workflows/engine-release.yml"
 TARGETS = ("linux-x64-gnu", "linux-x64-musl", "linux-arm64-gnu", "linux-arm64-musl", "darwin-arm64")
 
 
+class EnginePending(Exception):
+    """A normal wait ended before the engine release was complete."""
+
+
 def engine_step(root, run, *argv):
     rc, output = run(list(argv), root)
     if rc:
@@ -60,13 +64,16 @@ def engine_plan(root, run, sha):
 
 
 def assets_for(root, run, repo, tag):
-    rc, raw = run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets"], root)
+    rc, raw = run(["gh", "release", "view", tag, "--repo", repo, "--json", "assets,isDraft"], root)
     if rc and raw.strip().lower() == "release not found":
         return None
     if rc:
         raise ValueError(f"cannot query {tag}: {raw.strip()}")
     try:
-        assets = json.loads(raw)["assets"]
+        release = json.loads(raw)
+        if release["isDraft"]:
+            return None
+        assets = release["assets"]
         digests = {asset["name"]: asset.get("digest") for asset in assets}
     except (TypeError, KeyError, AttributeError) as exc:
         raise ValueError(f"invalid release metadata for {tag}") from exc
@@ -161,10 +168,15 @@ def queue_pins(root, run, state, version, sha, text):
         return
     if base != sha and release_version_at(root, run, base) != version:
         raise ValueError("release version changed before pin admission")
+    parent = sha
     if current != git_output(root, run, "show", f"{sha}:{PIN}"):
-        raise ValueError(f"{PIN} changed since the release, reconcile pins before retrying")
+        previous, _ = parse_pins(current)
+        if tuple(map(int, previous.split("."))) >= tuple(map(int, version.split("."))):
+            raise ValueError(f"{PIN} already names {previous}, reconcile pins before retrying")
+        # Use the same parent on retries even if unrelated changes landed later.
+        parent = git_output(root, run, "log", "-1", "--first-parent", "--format=%H", base, "--", PIN).strip()
     target = "pin/engine-v" + version
-    head = pin_branch(root, run, target, sha, version, text)
+    head = pin_branch(root, run, target, parent, version, text)
     body = f"""## Summary
 Pin the binaries published for engine-v{version} from {sha}.
 
@@ -198,6 +210,7 @@ def admit_pins(root, run, state, active):
     url, head = active["url"], active["sha"]
     queued = state.get("queue") or release_has_queue(root, run, state)
     deadline = time.monotonic() + state["wait_seconds"]
+    requested = False
     while True:
         try:
             pr = release_pr_status(root, run, state, active)
@@ -207,16 +220,18 @@ def admit_pins(root, run, state, active):
             return
         if pr["state"] != "OPEN":
             raise ValueError(f"pin PR {url} closed without merging")
-        if not queued:
+        if not requested and not queued:
             engine_step(root, run, "gh", "pr", "merge", url, "--auto", "--squash", "--match-head-commit", head)
             state["out"](f"  auto-merge requested for {url} at {head}")
-            return
-        if pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url):
+            requested = True
+            continue
+        if not requested and (pr["mergeQueueEntry"] or enqueue_ready_release(root, run, pr, url)):
             state["out"](f"  queued engine pins {url} at {head}")
-            return
+            requested = True
+            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise ValueError(f"check required jobs on {url} and resume release for pin admission")
+            raise EnginePending(f"waiting for engine pins {url} to merge")
         time.sleep(min(10, remaining))
 
 
@@ -233,7 +248,7 @@ def publish_engine(root, run, state, version, sha):
     deadline = time.monotonic() + state["wait_seconds"]
     while (assets := assets_for(root, run, state["repo"], tag)) is None:
         if time.monotonic() >= deadline:
-            raise ValueError(f"waiting for {tag}: check {WORKFLOW} and resume release after publication")
+            raise EnginePending(f"waiting for {WORKFLOW} to publish {tag}")
         time.sleep(min(10, max(0, deadline - time.monotonic())))
     text = verified_pins(root, run, state["repo"], version, sha, assets)
     queue_pins(root, run, state, version, sha, text)

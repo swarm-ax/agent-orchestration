@@ -16,7 +16,7 @@ from .repo_release_recovery import (
 )
 from .repo_release_weights import WEIGHTS_RUN_TRAILER, refresh_release_weights, release_weights_body
 from .repo_checks import run_checks
-from .repo_engine_release import preview_engine, publish_engine
+from .repo_engine_release import EnginePending, preview_engine, publish_engine
 from .repo_common import CHANGELOG_PATH, Report, VERSIONS_PATH, capped, load_repo_tool, sh
 from .repo_golden import GOLDEN_DIR
 from .repo_lock import file_lock
@@ -680,6 +680,9 @@ def publish_queued_release(root, run, state, wait_seconds, out, full):
                     raise
         out(f"ok: release publication already running in this clone; action: rerun {resume} to resume after it exits")
         return 0
+    except EnginePending as exc:
+        out(f"ok: {exc}; action: rerun {resume} to resume")
+        return 0
     except (OSError, ValueError, TypeError, KeyError) as exc:
         out(f"error: release: {exc}")
         action = state.get("action", "fix the cause above")
@@ -716,10 +719,7 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
                 perf_runs=DEFAULT_RELEASE_PERF_RUNS, wait_seconds=DEFAULT_RELEASE_WAIT, replay_summary_path=None):
     state = release_state(root, run, check_fn, publish=publish)
     resume = queue_resume_command(root, wait_seconds, replay_summary_path)
-    state["wait_seconds"] = wait_seconds
-    state["resume"] = resume
-    state["replay_summary_path"] = replay_summary_path
-    state["out"] = out
+    state.update(wait_seconds=wait_seconds, resume=resume, replay_summary_path=replay_summary_path, out=out)
     for line in capped(["error: release: " + p for p in state["problems"]], full):
         out(line)
     if state["problems"]:
@@ -779,6 +779,9 @@ def cmd_release(root, publish, run=run_release_command, check_fn=run_checks, out
         publish_engine(root, run, state, version, published_sha or state.get("candidate_commit") or state.get("head"))
         for argv in steps:
             release_step(root, run, argv)
+    except EnginePending as exc:
+        out(f"ok: {exc}; action: rerun {resume} to resume")
+        return 0
     except (OSError, ValueError) as exc:
         out(f"error: release: {exc}")
         out("error: 1 problem(s); action: fix the cause above, sync with the remote default branch and rerun release --publish")
