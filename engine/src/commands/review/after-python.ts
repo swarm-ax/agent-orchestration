@@ -8,9 +8,10 @@
 // It fails closed (l2-r1): an author's run never certifies, nor does a round that records an
 // identity until A1 ports `disqualified_runs` (so the blob carry of identity rounds waits for A1,
 // while their closes still record the PR's lineage for P1-2), nor a ref another repository records.
+// A torn or malformed ledger line stops it, as it stops Python's validated reader (l2-r2 F7).
 import { realpathSync } from "node:fs";
 
-import { ledgerEntries } from "./ledger-read.ts";
+import { ledgerEntries, MalformedRowError } from "./ledger-read.ts";
 import { certifyRound, uncertified } from "./lineage-round.ts";
 import { reviewOutcome } from "./outcome.ts";
 import type { ReviewOptions } from "./outcome.ts";
@@ -96,7 +97,10 @@ function bridgeRows(
   return underReviewsLock(real, locks ?? boundedLock(LOCK_SECONDS), (): Read => {
     const [rows, authors] = [[] as Ranked[], new Set<string>()];
     let elsewhere = false;
-    for (const [pos, raw] of ledgerEntries(ledger, { events: EVENTS, strict: false })) {
+    // l2-r2 F7: `validate` rejects a line that is neither blank nor a JSON object, as
+    // `_review_rows(..., strict=True, validate=True)` does; the lax read would skip it.
+    const read = { events: EVENTS, strict: false, validate: true };
+    for (const [pos, raw] of ledgerEntries(ledger, read)) {
       const event = raw.get("event");
       if (event !== "review-cap" && event !== "review-round")
         for (const key of authorKeys(raw)) authors.add(key);
@@ -165,8 +169,13 @@ export function afterPython(
     if (mark === undefined) return lineage.warn(note("the ledger could not be read before Python"));
     found = bridgeRows(ledger, mark, invocation, ports.locks);
   } catch (error) {
-    const busy = error instanceof ReviewsLockBusy;
-    return lineage.warn(note(busy ? "the reviews lock stayed busy" : "the ledger cannot be read"));
+    const cause =
+      error instanceof ReviewsLockBusy
+        ? "the reviews lock stayed busy"
+        : error instanceof MalformedRowError
+          ? "a ledger line is malformed"
+          : "the ledger cannot be read";
+    return lineage.warn(note(cause));
   }
   try {
     options = ports.options();
