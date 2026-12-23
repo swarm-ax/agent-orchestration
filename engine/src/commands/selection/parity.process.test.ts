@@ -461,6 +461,19 @@ const cases: Case[] = [
       defers: true,
     }),
   ),
+  ...[
+    ["between entries", "\n    orchestrator_min_phases: 2.0\r    orchestrator_min_hours: 4\n"],
+    ["as every line end", "\r    orchestrator_min_phases: 2.0\r    orchestrator_min_hours: 4\r"],
+  ].map(([name, rest]) =>
+    surface("F8 bare CR " + name, ["--phases", "2", "--approved"], {
+      assets: "preferences:\n  surface:" + rest,
+      defers: true,
+    }),
+  ),
+  policyCase("F11 repeated review-required", policy("- Publish-mode: queue-on-publish"), {
+    args: ["--repo", ".", "--review-required", "bogus", "--review-required=yes"],
+    defers: true,
+  }),
   surface("F8 anchored threshold defers", ["--phases", "2", "--approved"], {
     assets: prefs("x: &two 2.0", "surface:", "  orchestrator_min_phases: *two"),
     defers: true,

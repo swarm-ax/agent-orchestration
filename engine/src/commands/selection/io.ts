@@ -22,7 +22,7 @@ const floatCount = pythonRegex(
   String.raw`(orchestrator_min_(?:phases|children|hours)["']?[ \t]*:[ \t]*)([-+]?[0-9]+(?:\.[0-9]*)?(?:[eE][-+]?[0-9]+)?)(?=[ \t\r]*(?:[#,}\n]|$))`,
 );
 const oddThreshold = pythonRegex(
-  String.raw`orchestrator_min_(?:phases|children|hours)(?!["']?[ \t]*:[ \t]*[^ \t&*!|>#\r\n])|orchestrator_min_[^\n]*[^\t\r\n -~]|[^\t\r\n -~][^\n]*orchestrator_min_`,
+  String.raw`orchestrator_min_(?:phases|children|hours)(?!["']?[ \t]*:[ \t]*[^ \t&*!|>#\r\n])|orchestrator_min_[^\n]*[^\t\r\n -~]|[^\t\r\n -~][^\n]*orchestrator_min_|\r(?!\n)`,
 );
 const isFloat = (number: string): boolean =>
   number.includes(".") || number.toLowerCase().includes("e");

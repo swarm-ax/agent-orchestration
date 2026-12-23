@@ -99,13 +99,14 @@ export function runPolicy(argv: readonly string[], env: SelectionEnv): Selection
       ["--repo", "--assets", "--review-required"],
       ["--full", "--check"],
     );
+    const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
+    if (new Set(names).size !== names.length) deferNow("repeated flag");
     const requirement = flags.get("--review-required");
     if (requirement !== undefined && requirement !== "yes" && requirement !== "no")
       deferNow("argparse choice");
     if (requirement !== undefined && flags.has("--check")) deferNow("exclusive modes");
     const given = flagText(flags, "--repo", "");
     let dir = given === "" ? checkoutRoot(env.cwd) : resolve(env.cwd, given);
-    // argparse refuses this with a message naming the installed orch.py, so Python answers.
     if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true)
       deferNow("--repo is not a directory");
     const full = flags.has("--full");

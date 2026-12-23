@@ -89,7 +89,6 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
       ["--phases", "--children", "--expected-hours", "--assets"],
       ["--stacked", "--owner-steers", "--no-conversations", "--approved", "--full"],
     );
-    // argparse converts every occurrence, so an earlier bad value still fails there.
     const names = argv.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
     if (new Set(names).size !== names.length) deferNow("repeated flag");
     // An empty `--flag=` value is an argparse error, so only an omitted flag takes the default.
