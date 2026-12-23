@@ -5,7 +5,7 @@
 // is recorded, later work starts from the merged incarnation: a v3 that matches it as well as v2
 // starts at depth 1 under the merged key, one level below v2's chain, so the v3 monolith guard
 // (depth 2) does not see it. The coordinator accepted that limit (#861); revisit it only if it
-// shows up in real data.
+// shows up in real data. `certifiedHeads` names the heads a redesign close may seal (L1, Q2 b).
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import {
+  certifiedHeads,
   collapseCertifiedBlobs,
   lineageAccess,
   openStateStore,
@@ -112,4 +113,23 @@ void test("Q1: a redesign closed before the merge keeps its key and depth; after
   assert.deepEqual(rows(store, V1), [[merged.lineageId, 0, head(2)]]);
   // The re-closed row is the newest best match: v3 starts under the merged key, at depth 1.
   assert.deepEqual(shape(begin(access, V3)), [merged.lineageId, V1, 1]);
+});
+
+void test("certifiedHeads: the PR's pending and sealed heads, never a void, legacy or other PR's one (L1)", (t) => {
+  const store = openTemp(t);
+  certify(store, V1, "a/1.ts", head(1));
+  certify(store, V1, "a/2.ts", head(2));
+  certify(store, V2, "a/3.ts", head(9));
+  assert.deepEqual([...certifiedHeads(store, REPO, V1)].sort(), [head(1), head(2)]);
+  // The close seals head(2) under its key and voids head(1).
+  close(store, V1, head(2), 200);
+  assert.deepEqual([...certifiedHeads(store, REPO, V1)], [head(2)]);
+  certify(store, V1, "a/3.ts", head(3));
+  assert.deepEqual([...certifiedHeads(store, REPO, V1)].sort(), [head(2), head(3)]);
+  // A legacy value (no mark) and another repo are not this PR's certifications.
+  store.db
+    .prepare("UPDATE certified_blobs SET verified_head_sha = ? WHERE pr_ref = ?")
+    .run(head(9), V2);
+  assert.deepEqual([...certifiedHeads(store, REPO, V2)], []);
+  assert.deepEqual([...certifiedHeads(store, "other/repo", V1)], []);
 });

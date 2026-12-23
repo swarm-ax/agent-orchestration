@@ -2,7 +2,8 @@
 // its row, and hands back the start; after the append the notice and a certification warning print
 // once each; a repeated run ID (an amend that writes a row too), a row without string keys and an
 // outcome the report raises certify nothing; and the round's coverage reads the rounds before it, and
-// its open findings too, under the turn's review options.
+// its open findings too, under the turn's review options. A closing row closes its PR after the
+// certification, a replayed one too, and its note prints once (L1).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
@@ -15,6 +16,8 @@ const OPTIONS = { max_rounds: 3, stop_on_regression: false, after_cap_blocking: 
 const REPAIR =
   "the round stands and its blobs stay uncertified; check or rebuild the state store, and a later clean round certifies them";
 const FAILED = `certified blobs not recorded (the state store failed); ${REPAIR}`;
+const NOT_CLOSED =
+  "lineage: redesign close not recorded (the state store failed); the round stands, and the redesign starts without this PR's lineage";
 const row: Row = {
   event: "review-round",
   repo: "o/r",
@@ -51,17 +54,15 @@ const root: LineageStart = {
 
 /** Ports whose writer refuses with a broken store's reason, so each certification is visible. */
 function fake(started: Started = {}) {
-  const [warned, asked, opened]: [string[], Row[], number[]] = [[], [], []];
+  const [warned, asked, opened, closed]: [string[], Row[], number[], number[]] = [[], [], [], []];
+  const refused = { ok: false, reason: "state-store-error", detail: "/abs\n" } as const;
   const lineage: RoundLineage = {
     start: (given) => (asked.push(given), started),
-    certify: {
-      writer: () => (opened.push(1), { ok: false, reason: "state-store-error", detail: "/abs\n" }),
-      observe: () => [],
-      nowMs: () => 1,
-    },
+    certify: { writer: () => (opened.push(1), refused), observe: () => [], nowMs: () => 1 },
+    close: { writer: () => (closed.push(1), refused), metrics: () => undefined, nowMs: () => 1 },
     warn: (line) => warned.push(line),
   };
-  return { lineage, warned, asked, opened };
+  return { lineage, warned, asked, opened, closed };
 }
 
 void test("without lineage there is no hook and nothing runs after the append", () => {
@@ -125,4 +126,28 @@ void test("the turn's review options judge an earlier round's findings (CRA P1-1
   const strict = fake();
   lineageRun(strict.lineage).after(recorded, { ...OPTIONS, block_followups_before_cap: true });
   assert.deepEqual([strict.opened, strict.warned], [[], []]);
+});
+
+void test("a closing row closes its PR after the certification, a replayed one too; its note prints once (L1)", () => {
+  const redesign = {
+    ...row,
+    run_id: "r2",
+    result: "design-gap",
+    finding_classes: { security: 1 },
+    carb_decision: "redesign-required",
+  };
+  for (const repeated of [false, true]) {
+    const { lineage, warned, opened, closed } = fake({ notice: "N" });
+    const run = lineageRun(lineage);
+    run.start?.(row);
+    run.after(turn({ n: 2, row: redesign, earlier: [row], repeated }), OPTIONS);
+    assert.deepEqual([opened, closed, warned], [[], [1], ["N", NOT_CLOSED]], String(repeated));
+  }
+  // A clean round certifies and never closes; a row without string keys does neither.
+  const plain = fake();
+  lineageRun(plain.lineage).after(turn(), OPTIONS);
+  assert.deepEqual([plain.opened, plain.closed, plain.warned], [[1], [], [FAILED]]);
+  const keyless = fake();
+  lineageRun(keyless.lineage).after(turn({ row: { ...redesign, ref: null } }), OPTIONS);
+  assert.deepEqual([keyless.closed, keyless.warned], [[], []]);
 });
