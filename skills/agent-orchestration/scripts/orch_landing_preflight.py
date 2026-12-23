@@ -102,7 +102,7 @@ def _new_forge_ci_advisories(core, ledger_path, state, advisories):
         for message in advisories
     }
     try:
-        with core._file_lock(path + ".lock"):
+        with core._sqlite_lock(path + ".lock.sqlite"):
             try:
                 cached = core._read_json(path)
             except (OSError, ValueError, RecursionError):

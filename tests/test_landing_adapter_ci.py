@@ -228,11 +228,12 @@ class LandingAdapterCI(LandingAdapterFixture, unittest.TestCase):
 
     def test_unwritable_advisory_cache_preserves_landing_decision(self):
         decision = self.final_action(self.prepare())
-        self.ledger.with_suffix(".jsonl.ci-advisories.json.lock").mkdir()
+        self.ledger.with_suffix(".jsonl.ci-advisories.json.lock.sqlite").mkdir()
         self.set_forge(draft=True, checks=[{"name": "Build", "status": "new"}])
         out = self.prepare()
         self.assertIn("map CI check 'Build' to passed, failed, skipped, or pending", out)
         self.assertEqual(self.final_action(out), decision)
+        self.assertFalse(self.ledger.with_suffix(".jsonl.ci-advisories.json").exists(), "an unusable lock leaves the cache unwritten")
 
     def test_advisory_cache_keeps_only_the_newest_fingerprints(self):
         limit = 500

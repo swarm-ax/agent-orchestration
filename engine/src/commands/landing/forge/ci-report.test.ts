@@ -78,8 +78,9 @@ void test("a name or status Python's Unicode tables decide defers; known punctua
 });
 
 /** Cache ports on `files`, with each lock edge and file call in `events`. */
-function cachePorts(events: string[], fail: boolean, out: string[]): CiPorts {
+function cachePorts(events: string[], fail: boolean, out: string[], busy = false): CiPorts {
   const files = nodeStateFiles("/");
+  let now = 0;
   return {
     files: {
       ...files,
@@ -94,16 +95,18 @@ function cachePorts(events: string[], fail: boolean, out: string[]): CiPorts {
       },
     },
     locks: {
-      lock: (path, work) => {
+      lock: () => assert.fail("the cache waits at most 30 s: tryLock"),
+      tryLock: (path, work) => {
         events.push(`lock ${path}`);
+        if (busy) return undefined;
         try {
-          return work();
+          return { value: work() };
         } finally {
           events.push("unlock");
         }
       },
-      tryLock: () => assert.fail("blocking lock only"),
     },
+    clock: { monotonic: () => now, sleep: (seconds) => (now += seconds) },
     env: {},
     full: false,
     out: (line) => out.push(line),
@@ -124,7 +127,7 @@ void test("the advisory cache is read and written inside its lock, a failed writ
     const [events, out]: [string[], string[]] = [[], []];
     reportRangeCi(cachePorts(events, fail, out), "/l/ledger.jsonl", range);
     assert.deepEqual(events, [
-      "lock /l/ledger.jsonl.ci-advisories.json.lock",
+      "lock /l/ledger.jsonl.ci-advisories.json.lock.sqlite",
       "read",
       "write",
       "unlock",
@@ -191,6 +194,18 @@ void test("a forge state under another user's home defers", () => {
   assert.throws(
     () => reviewForgeCi(files, { HOME: "/h" }, "~nobody/state.json", "o/r#1", SHA, () => undefined),
     Defer,
+  );
+});
+
+void test("an advisory cache lock held past 30 s gives up with every message and no cache access", () => {
+  const events: string[] = [];
+  const ports = cachePorts(events, false, [], true);
+  const seen = newCiAdvisories(ports, "/l/ledger.jsonl", state([]), new Map([["m", "fix"]]));
+  assert.deepEqual(seen, ["m"]);
+  assert.ok(Math.abs(ports.clock.monotonic() - 30) < 0.1, "the wait ended at the 30 s bound");
+  assert.ok(
+    events.every((event) => event.startsWith("lock ")),
+    String(events),
   );
 });
 

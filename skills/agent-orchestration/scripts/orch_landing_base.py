@@ -484,7 +484,7 @@ def append_merge_chain_checked(core, a, policy, gate, decision, evidence):
 
     try:
         if vars(a).get("_landing_evidence_revision") is None:
-            with core._file_lock(lock_path):
+            with bounded_file_lock(core, lock_path):
                 do_append()
         elif hold_rc := recheck_ledger_before_execution(
             core, a, policy.ledger_path, deadline=vars(a).get("_wait_checks_deadline"), on_stable=do_append,
