@@ -206,7 +206,15 @@ function recordTurn<G>(
   if (truthy(a.cap)) throw new Defer("--cap decides in orch_review_cap");
   if (["text_only", "brief", "close_and_redesign"].some((name) => truthy(a[name])))
     throw new Defer("the review inspection is not ported");
-  const built = roundRow(a, repo, ref, ports.home, ports.print, rowRange(a, round, ports));
+  const identity = {
+    repoDir,
+    ap: round.ap,
+    assets: () => ports.assets(round.ap).map,
+    fixCommand: (base: unknown, head: unknown) =>
+      ports.fixCommand({ repoDir, repo, ref, base, head, delta: null, rebase: null, resolves: [] }),
+  };
+  const range = rowRange(a, round, ports);
+  const built = roundRow(a, repo, ref, ports.home, ports.print, range, identity);
   if (built.kind === "invalid") {
     if (built.example !== undefined)
       ports.print(
