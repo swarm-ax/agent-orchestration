@@ -6,7 +6,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
 import type { HistoryAssets } from "./history-assets.ts";
-import { rowsOf, type Row } from "./history-rows.ts";
+import { entriesOf, retention, type Row } from "./history-rows.ts";
 
 const EFFORTS = "none low medium high xhigh max ultra unknown".split(" ");
 /** `NON_ATTEMPT_EVENTS`: rows that are not attempts. */
@@ -26,6 +26,8 @@ type Run = {
   select?: Row | undefined;
   complete?: Row | undefined;
   reviewer?: string | undefined;
+  /** The characters `select` and `complete` keep, for the retention bound. */
+  held: [select: number, complete: number];
 };
 export type HistoryQuery = { want: string; last: number | null; role: string; full: boolean };
 
@@ -112,17 +114,45 @@ function historyLine(
   return `${ref}: ${parts.join("; ")}`;
 }
 
-type Runs = { runs: Map<string, [string, string, Run]>; unreferenced: number; usage: Row[] };
+type Runs = { runs: Map<string, [string, string, Run]>; unreferenced: number; used: boolean };
 
-/** `read_ledger_refs` plus the usage rows of the same read. */
-function readRefs(rows: readonly Row[], want: string): Runs {
-  const found: Runs = { runs: new Map(), unreferenced: 0, usage: [] };
-  for (const [pos, row] of rows.entries()) {
+/** Whether a usage row by `only` (any role when "") names `want`. */
+const names = (row: Row, want: string, only: string): boolean =>
+  (only === "" || row.role === only) && typeof row.ref === "string" && cleanRef(row.ref) === want;
+
+/** Keeps what one attempt row says about its run. */
+function applyRow(run: Run, row: Row, chars: number, keep: (chars: number) => void): void {
+  const { event } = row;
+  const [select, complete] = run.held;
+  if (event === "select") {
+    keep(chars - select - complete - (run.reviewer?.length ?? 0));
+    run.held = [chars, 0];
+    run.complete = undefined;
+    run.reviewer = undefined;
+    run.select = row;
+  }
+  if (event === "complete") {
+    keep(chars - run.held[1]);
+    run.held[1] = chars;
+    run.complete = row;
+  }
+  if (truthy(row.reviewer)) {
+    const reviewer = str(row.reviewer, "");
+    keep(reviewer.length - (run.reviewer?.length ?? 0));
+    run.reviewer = reviewer;
+  }
+}
+
+/** `read_ledger_refs`, and whether a usage row of the same read by `only` names `want`. */
+function readRefs(folder: string, want: string, only: string): Runs {
+  const found: Runs = { runs: new Map(), unreferenced: 0, used: false };
+  const keep = retention();
+  for (const [pos, row, chars] of entriesOf(folder)) {
     const { event } = row;
     if (event === "usage") {
       // Python then weighs unapproved fast tiers against the catalog and repository policy.
       if (row.service_tier !== undefined) deferNow("tiered usage rows need Python");
-      found.usage.push(row);
+      found.used ||= names(row, want, only);
     }
     // `log` never writes a select without its model, so such a ledger stays Python's.
     if (event === "select" && !truthy(row.model)) deferNow("select row without a model");
@@ -136,16 +166,14 @@ function readRefs(rows: readonly Row[], want: string): Runs {
     const role =
       typeof row.role === "string" && ROLES.includes(row.role) ? row.role : "implementer";
     const key = `${ref}\n${role}`;
-    const run = found.runs.get(key)?.[2] ?? { pos };
-    found.runs.set(key, [ref, role, run]);
-    run.pos = pos;
-    if (event === "select") {
-      run.complete = undefined;
-      run.reviewer = undefined;
-      run.select = row;
+    let run = found.runs.get(key)?.[2];
+    if (run === undefined) {
+      keep(key.length);
+      run = { pos, held: [0, 0] };
+      found.runs.set(key, [ref, role, run]);
     }
-    if (event === "complete") run.complete = row;
-    if (truthy(row.reviewer)) run.reviewer = str(row.reviewer, "");
+    run.pos = pos;
+    applyRow(run, row, chars, keep);
   }
   return found;
 }
@@ -163,7 +191,7 @@ export function listHistory(
   query: HistoryQuery,
 ): { code: number; lines: string[] } {
   const { want, last, role, full } = query;
-  const { runs, unreferenced, usage } = readRefs(rowsOf(assets.folder), want);
+  const { runs, unreferenced, used } = readRefs(assets.folder, want, role);
   const pending = new Map<string, string[]>();
   for (const { ref, kind } of assets.followups)
     pending.set(ref, [...(pending.get(ref) ?? []), kind]);
@@ -186,12 +214,6 @@ export function listHistory(
       shown.add(ref);
       lines.push(`${ref}: no ledger entry; pending ${(pending.get(ref) ?? []).join(", ")}`);
     }
-  const used = usage.some(
-    (row) =>
-      (role === "" || row.role === role) &&
-      typeof row.ref === "string" &&
-      cleanRef(row.ref) === want,
-  );
   if (want !== "" && lines.length === 0 && (!used || last === 0))
     return {
       code: 1,

@@ -311,7 +311,7 @@ const deferred: [string, string[], Setup][] = [
   ["split usage", [], { home: { "ledger.jsonl": many, "ledger.jsonl.usage.jsonl": "" } }],
   ["ordered", [], { home: { "ledger.jsonl": many, "ledger.jsonl.order": "" } }],
   ["rollup", [], { home: { "ledger.jsonl.rollup.json": "{}" } }],
-  ["oversized", [], ledger(Buffer.alloc(2 ** 25 + 1, "\n"))],
+  ["a row over the limit", [], ledger(`{"note":"${"x".repeat(2 ** 20)}"}\n`)],
   ["archive with a torn line", [], { home: { [`${ARCHIVE}1`]: '{"event":' } }],
   ["archive that is a link", [], { home: { real: many }, links: { [`${ARCHIVE}1`]: "real" } }],
   ["linked ledger", [], { home: { real: many }, links: { "ledger.jsonl": "real" } }],

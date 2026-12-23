@@ -23,8 +23,8 @@ import { isAbsent } from "../shared/sandbox.ts";
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
-/** The most bytes of archives and active ledger one command reads; Python reads a larger ledger. */
-const READ_BYTES = 32 * 1024 * 1024;
+/** The longest ledger row read. No limit applies to the ledger itself, which is read as a stream. */
+const ROW_BYTES = 1024 * 1024;
 const CHUNK = 1024 * 1024;
 const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
@@ -153,34 +153,41 @@ function openSegment(path: string): number | undefined {
   }
 }
 
-function readSegment(fd: number, budget: number): { text: string; size: number } {
+/** The rows of one open segment as Python's text mode splits them, without their newlines. */
+function* linesOf(fd: number): Generator<string> {
   if (!fstatSync(fd).isFile()) deferNow("ledger segment is not a plain file");
-  const chunks: Buffer[] = [];
-  let size = 0;
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  const buffer = Buffer.alloc(ROW_BYTES + CHUNK);
+  let held = 0;
   // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
-  for (;;) {
-    const chunk = Buffer.alloc(Math.min(CHUNK, budget + 1 - size));
-    const read = readSync(fd, chunk, 0, chunk.length, null);
-    if (read === 0) break;
-    size += read;
-    if (size > budget) deferNow("ledger is too large to read");
-    chunks.push(chunk.subarray(0, read));
+  for (let read = 1; read > 0;) {
+    read = readSync(fd, buffer, held, CHUNK, null);
+    const end = held + read;
+    // Whole rows are decoded together: no byte of a multi-byte UTF-8 sequence is a newline.
+    const cut = read === 0 ? end : buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
+    if (cut > 0) {
+      const text = utf8.decode(buffer.subarray(0, cut));
+      if (text.includes("\r")) deferNow("ledger has carriage returns");
+      const lines = text.split("\n");
+      if (lines.at(-1) === "") lines.pop();
+      for (const line of lines)
+        yield line.length > ROW_BYTES ? deferNow("ledger row is too large") : line;
+      buffer.copyWithin(0, cut, end);
+    }
+    held = end - cut;
+    if (held >= ROW_BYTES) deferNow("ledger row is too large");
   }
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-    Buffer.concat(chunks),
-  );
-  if (text.includes("\r")) deferNow("ledger has carriage returns");
-  return { text, size };
 }
 
 /**
- * `_ledger_snapshot` and `_ledger_lines`: the text of each archive, oldest first, then of the active
- * file. The active file is opened before the archives are listed and must still have its name after
- * that, so a rotation in between can neither hide a segment nor repeat one: it defers. The layout is
- * checked again after the read, because a listing is not atomic and can miss both an archive and the
- * rollup that replaced it. Takes no lock and writes nothing.
+ * `_ledger_snapshot` and `_ledger_lines`: every line of each archive, oldest first, then of the
+ * active file. The active file is opened before the archives are listed and must still have its name
+ * after that, so a rotation in between can neither hide a segment nor repeat one: it defers. The
+ * layout is checked again after the last line, because a listing is not atomic and can miss both an
+ * archive and the rollup that replaced it. A caller answers only after it has taken every line.
+ * Takes no lock and writes nothing.
  */
-export function ledgerSegments(real: string): string[] {
+export function* ledgerLines(real: string): Generator<string> {
   const active = openSegment(real);
   try {
     const archives = archivesOf(real);
@@ -188,23 +195,16 @@ export function ledgerSegments(real: string): string[] {
     const opened = active === undefined ? undefined : fstatSync(active);
     if (named?.ino !== opened?.ino || named?.dev !== opened?.dev)
       deferNow("ledger rotated while reading");
-    let budget = READ_BYTES;
-    const take = (fd: number): string => {
-      const { text, size } = readSegment(fd, budget);
-      budget -= size;
-      return text;
-    };
-    const texts = archives.map((archive) => {
+    for (const archive of archives) {
       const fd = openSegment(archive) ?? deferNow("ledger archive is gone");
       try {
-        return take(fd);
+        yield* linesOf(fd);
       } finally {
         closeSync(fd);
       }
-    });
-    if (active !== undefined) texts.push(take(active));
+    }
+    if (active !== undefined) yield* linesOf(active);
     archivesOf(real);
-    return texts;
   } finally {
     if (active !== undefined) closeSync(active);
   }
