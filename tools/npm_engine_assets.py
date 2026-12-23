@@ -25,16 +25,33 @@ def engine_tag(root, run, version):
                      "tag the engine for this release first")
 
 
+def retry_until(deadline, step):
+    """Run `step`; a ValueError (a query or download that failed or is not complete yet) is retried until the deadline."""
+    while True:
+        try:
+            return step()
+        except ValueError as error:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ValueError(f"gave up at the deadline: {error}") from error
+            time.sleep(min(30, remaining))
+
+
+def complete(root, run, repo, tag):
+    digests = assets_for(root, run, repo, tag)
+    if digests is None or not {*ASSETS, "engine.txt"} <= set(digests):
+        raise ValueError(f"release {tag} has no complete asset set; publish it with engine-release.yml, then rerun")
+    return digests
+
+
 def fetch(root, run, repo, tag, commit, out, wait_seconds=0):
     deadline = time.monotonic() + wait_seconds
-    while (digests := assets_for(root, run, repo, tag)) is None or not {*ASSETS, "engine.txt"} <= set(digests):
-        if time.monotonic() >= deadline:
-            raise ValueError(f"release {tag} has no complete asset set; publish it with engine-release.yml, then rerun")
-        time.sleep(30)
+    digests = retry_until(deadline, lambda: complete(root, run, repo, tag))
     with tempfile.TemporaryDirectory() as directory:
         names = (*ASSETS, "engine.txt")
         patterns = [arg for name in names for arg in ("--pattern", name)]
-        engine_step(root, run, "gh", "release", "download", tag, "--repo", repo, "--dir", directory, *patterns)
+        retry_until(deadline, lambda: engine_step(root, run, "gh", "release", "download", tag, "--repo", repo,
+                                            "--dir", directory, *patterns))
         for name in names:
             engine_step(root, run, "gh", "attestation", "verify", str(Path(directory, name)), "--repo", repo,
                         "--signer-workflow", f"{repo}/{WORKFLOW}", "--source-ref", "refs/tags/" + tag,
@@ -59,12 +76,16 @@ def main(argv=None, root=Path(".")):
     parser.add_argument("--wait-seconds", type=int, default=0)
     args = parser.parse_args(argv)
     try:
-        tag, commit = engine_tag(root, sh, args.release_tag.removeprefix("v"))
-        fetch(root, lambda argv, cwd: sh(argv, cwd, timeout=300), args.repo, tag, commit, args.out, args.wait_seconds)
+        def run(argv, cwd):
+            return sh(argv, cwd, timeout=300)
+
+        tag, commit = engine_tag(root, run, args.release_tag.removeprefix("v"))
+        fetch(root, run, args.repo, tag, commit, args.out, args.wait_seconds)
     except (OSError, ValueError) as error:
         print(f"action: fix the engine release or tag, then rerun this job | {error}", file=sys.stderr)
         return 1
-    print(f"verified {tag} at {commit}")
+    print(tag)
+    print(f"verified {tag} at {commit}", file=sys.stderr)
     return 0
 
 

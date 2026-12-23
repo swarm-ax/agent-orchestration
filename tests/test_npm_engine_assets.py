@@ -6,7 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import io
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from tests._isolation import isolate_module
 from tools import npm_engine_assets as assets
@@ -103,6 +106,45 @@ class EngineAssets(unittest.TestCase):
         self.published = False
         with self.assertRaisesRegex(ValueError, "no complete asset set"):
             self.fetch()
+
+    def test_a_transient_query_or_download_failure_is_retried_within_the_deadline(self):
+        real, failures = self.command, {"release view": 1, "release download": 1}
+
+        def flaky(argv, cwd):
+            key = " ".join(argv[1:3])
+            if failures.get(key):
+                failures[key] -= 1
+                return 1, "HTTP 502"
+            return real(argv, cwd)
+
+        self.command = flaky
+        sleeps = []
+        with mock.patch.object(assets.time, "sleep", sleeps.append):
+            self.assertEqual({path.name for path in self.fetch(wait_seconds=600).iterdir()}, set(BINARIES))
+        self.assertEqual(failures, {"release view": 0, "release download": 0})
+        self.assertEqual(len(sleeps), 2)
+
+    def test_every_wait_is_cut_to_the_time_left_and_the_deadline_is_final(self):
+        self.published = False
+        now, sleeps = [100.0], []
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            now[0] += seconds
+
+        with mock.patch.object(assets.time, "monotonic", lambda: now[0]), mock.patch.object(assets.time, "sleep", sleep):
+            with self.assertRaisesRegex(ValueError, "gave up at the deadline"):
+                self.fetch(wait_seconds=65)
+        self.assertEqual(sleeps, [30, 30, 5])
+        self.assertEqual([call[1:3] for call in self.calls].count(["release", "view"]), 4)
+
+    def test_the_command_prints_only_the_engine_tag_on_stdout(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), mock.patch.object(assets, "sh", lambda argv, cwd, timeout=None: self.command(argv, cwd)):
+            self.assertEqual(assets.main(["--repo", "acme/widgets", "--release-tag", "v1.0.0",
+                                          "--out", str(self.root / "out")], self.repo), 0)
+        self.assertEqual(out.getvalue(), "engine-v1.0.0\n")
+        self.assertIn("verified engine-v1.0.0", err.getvalue())
 
     def test_the_tag_must_have_been_built_from_the_engine_tree_of_this_release(self):
         self.assertEqual(assets.engine_tag(self.repo, self.command, "1.0.0"), ("engine-v1.0.0", self.commit_sha))

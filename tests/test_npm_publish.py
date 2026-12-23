@@ -508,6 +508,7 @@ class PublishTests(PackCases, unittest.TestCase):
         self.assertLess(assets.index("python3 -m tools.npm_engine_assets"), assets.index("python3 -m tools.npm_stage"))
         self.assertIn('--release-tag "$RELEASE_TAG"', assets)
         self.assertIn("--wait-seconds 1800", assets)
+        self.assertIn('echo "NPM_ENGINE_TAG=$engine_tag" >> "$GITHUB_ENV"', assets)
         for gone in ("SHA256SUMS", "native-release", "gh release"):
             self.assertNotIn(gone, assets)
         self.assertEqual(job["timeout-minutes"], 60)

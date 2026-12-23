@@ -143,6 +143,7 @@ class EngineUnitInputs(unittest.TestCase):
             (str(SCRIPTS / "orch_check.py"), "src"),
             ("tests/test_engine_settings.py", "src"),
             ("tests/test_engine_pins_release.py", "a"),
+            ("tests/test_npm_engine_assets.py", "a"),
             ("tests/test_daemon_durability.py", "src"),
             ("tests/test_gate_diff.py", "../unknown"),
             ("tests/test_gate_diff.py", "/unknown"),
