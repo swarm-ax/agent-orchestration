@@ -332,6 +332,109 @@ void test("the store's writer runs `ready` under its writers' lock with the ledg
   );
 });
 
+/** A ledger at ROTATE_BYTES, where Python rotates. */
+function fullLedger(): string {
+  const path = ledger();
+  writeFileSync(path, Buffer.alloc(2 * 1024 * 1024, 0x0a));
+  return path;
+}
+
+/** Runs `work` while `fs.fsyncSync` fails on the descriptors `failing` picks. */
+function failingSync<T>(failing: (fd: number) => boolean, work: () => T): T {
+  const original = fs.fsyncSync;
+  fs.fsyncSync = (fd: number) => {
+    if (failing(fd)) throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+    original(fd);
+  };
+  syncBuiltinESMExports();
+  try {
+    return work();
+  } finally {
+    fs.fsyncSync = original;
+    syncBuiltinESMExports();
+  }
+}
+
+void test("a rotation that fails after its rename is an AppendFailed, never a deferral; before the rename it defers (rw-r1 F1)", () => {
+  const admit = () => undefined;
+  // The folder's sync fails once the full ledger is the first archive: Python's _rotate_locked
+  // raises the OSError there, and the round reports the ledger's access.
+  const renamed = fullLedger();
+  const appendFailed = (error: unknown) =>
+    error instanceof Error &&
+    !(error instanceof Defer) &&
+    error.constructor.name === "AppendFailed" &&
+    error.message.includes("EIO");
+  const folder = (fd: number) => fs.fstatSync(fd).isDirectory();
+  assert.throws(() => failingSync(folder, () => writer(renamed)(self, admit)), appendFailed);
+  assert.equal(statSync(`${renamed}.archive-0000000000000001`).size, 2 * 1024 * 1024);
+  assert.equal(existsSync(renamed), false);
+  // The rotation made the new active file, and the folder's sync for it fails: still AppendFailed.
+  const remade = fullLedger();
+  const archived = `${remade}.archive-0000000000000001`;
+  const durable = reviewWriter(remade, NO_ASSETS, {
+    env: { AO_HOST_ID: "host-1" },
+    skillVersion: "1.2.3",
+  });
+  const remadeFolder = (fd: number) => folder(fd) && existsSync(archived) && existsSync(remade);
+  assert.throws(() => failingSync(remadeFolder, () => durable(self, admit)), appendFailed);
+  assert.equal(statSync(archived).size, 2 * 1024 * 1024);
+  assert.equal(readFileSync(remade).length, 0);
+  // The full ledger's own sync fails before the rename: nothing changed, so the write defers.
+  const kept = fullLedger();
+  const file = (fd: number) => fs.fstatSync(fd).isFile();
+  assert.throws(() => failingSync(file, () => writer(kept)(self, admit)), Defer);
+  assert.equal(readFileSync(kept).length, 2 * 1024 * 1024);
+  assert.deepEqual(
+    readdirSync(dirname(kept)).filter((name) => name.includes(".archive-")),
+    [],
+  );
+});
+
+void test("what the store defers on under its writers' lock defers before that lock's file exists: a ledger due to rotate beside a rollup, a ledger that is not a plain file (rw-r1 F2)", () => {
+  const rolled = fullLedger();
+  writeFileSync(`${rolled}.rollup`, "");
+  const target = ledger();
+  const linked = join(dirname(target), "linked.jsonl");
+  symlinkSync(target, linked);
+  for (const path of [rolled, linked]) {
+    const listed = readdirSync(dirname(path)).sort();
+    assert.throws(() => writer(path).check(), Defer, path);
+    assert.throws(() => writer(path)(self, () => assert.fail("admitted")), Defer, path);
+    assert.throws(() => recordReview(input(path, self), ports(path, [])), Defer, path);
+    assert.deepEqual(readdirSync(dirname(path)).sort(), listed, path);
+  }
+  // A ledger below the rotation size, or under `rotate_bytes: 0`, does not rotate, so a rollup
+  // beside it defers nothing.
+  const never = fullLedger();
+  writeFileSync(`${never}.rollup`, "");
+  const zero = new Map([["ledger", new Map([["rotate_bytes", 0]])]]);
+  const unrotated = reviewWriter(
+    never,
+    { map: new Map([["preferences", zero]]), text: "" },
+    {
+      env: { AO_HOST_ID: "host-1" },
+      skillVersion: "1.2.3",
+      durable: false,
+    },
+  );
+  assert.equal(unrotated.check(), undefined);
+  assert.equal(
+    unrotated(self, () => undefined),
+    undefined,
+  );
+  assert.equal(readFileSync(never).length > 2 * 1024 * 1024, true);
+  assert.equal(existsSync(`${never}.archive-0000000000000001`), false);
+  const small = ledger();
+  writeFileSync(`${small}.rollup`, "");
+  assert.equal(writer(small).check(), undefined);
+  assert.equal(
+    writer(small)(self, () => undefined),
+    undefined,
+  );
+  assert.equal(readFileSync(small, "utf8").split("\n").length, 2);
+});
+
 void test("the store's writer defers on storage it does not mirror, split or ordered ledgers", () => {
   const path = ledger();
   const split = new Map([["preferences", new Map([["ledger", new Map([["layout", "split"]])]])]]);

@@ -89,3 +89,21 @@ void test("a harness overlay of the ledger preferences and an invalid AO_LEDGER_
   for (const value of ["", "0", "1"])
     assert.equal(rotation(assets(HOST_ASSETS), { AO_LEDGER_INDEX: value }), 25_000_000);
 });
+
+void test("a `#` in a quoted value on the rotation's line is not a comment: the line defers (rw-r1 F3)", () => {
+  // Python reads 0.0 and 2.0 as floats and keeps 2 MiB; the plain-digits check must not stop at `#`.
+  for (const value of ["0.0", "2.0", "9"]) {
+    const line = `preferences:\n  ledger: {repo_aliases: {a: 'org#x'}, rotate_bytes: ${value}}\n`;
+    assert.throws(() => rotation(assets(line)), Defer, value);
+    const quoted = `preferences:\n  ledger: {repo_aliases: {a: "org#x"}, rotate_bytes: ${value}}\n`;
+    assert.throws(() => rotation(assets(quoted)), Defer, value);
+  }
+  // A comment after a plain size, and a quoted `#` on another line, still read as Python reads them.
+  assert.equal(rotation(ledger("    rotate_bytes: 9 # small\n")), 9);
+  assert.equal(rotation(ledger("    repo_aliases: {a: 'org#x'}\n    rotate_bytes: 9\n")), 9);
+  // A quote on the rotation's line without a `#` reads as it did.
+  assert.equal(
+    rotation(assets("preferences:\n  ledger: {repo_aliases: {a: 'org'}, rotate_bytes: 9}\n")),
+    9,
+  );
+});

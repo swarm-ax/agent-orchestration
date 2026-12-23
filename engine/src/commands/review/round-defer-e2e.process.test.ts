@@ -67,6 +67,24 @@ void test("an ordered ledger and ledger preferences the append does not mirror d
   assert.deepEqual(deferred(ns, state, range), [[], "", false]);
 });
 
+void test("a ledger due to rotate beside a rollup defers before the reviews lock and the writers' lock (rw-r1 F2)", () => {
+  const { cwd, base, head, keys } = pr("e2e-rollup");
+  const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
+  const ledger = String(ns.ledger);
+  const gate = {
+    event: "gate",
+    gate: "review-round",
+    ref: "other",
+    reason: "a".repeat(ROTATE_BYTES),
+  };
+  writeFileSync(ledger, `${JSON.stringify(gate)}\n`);
+  writeFileSync(`${ledger}.rollup`, "");
+  const before = readFileSync(ledger, "utf8");
+  const state = { ...stateOf(keys.repo, keys.rows[3]?.[0] ?? ""), warning: "drift" };
+  assert.deepEqual(deferred(ns, state, { cwd, base, head }), [[], before, false]);
+  assert.equal(existsSync(`${ledger}.write.lock.sqlite`), false);
+});
+
 void test("a ledger due to rotate is rotated as Python's append rotates it, then the round records", () => {
   const { cwd, base, head, keys } = pr("e2e-rotate");
   const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
