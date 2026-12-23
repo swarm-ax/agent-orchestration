@@ -119,7 +119,9 @@ publish_pin() {
       fi
     done
   else
-    "$held" && [ -f "$native" ] && [ ! -h "$native" ] && mv -f "$tmp" "$native" || return 1
+    [ -f "$native" ] && [ ! -h "$native" ] || return 1
+    "$held" || manual "cannot repair while locked. Only if no other installer is running, run rmdir \"$lock\""
+    mv -f "$tmp" "$native" || return 1
   fi
 }
 
