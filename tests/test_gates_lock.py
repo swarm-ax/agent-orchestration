@@ -40,7 +40,7 @@ class GatesLockPaths(unittest.TestCase):
         return MODULE._gate_lock_path(orch, os.path.realpath(ledger) + ".gates.json")
 
     def hashed(self, ledger):
-        return f"gates.{sha256(os.fsencode(os.path.realpath(ledger) + '.gates.json')).hexdigest()}.lock.sqlite"
+        return f"gates.{sha256(os.fsencode(os.path.realpath(ledger) + '.gates.json').lower()).hexdigest()}.lock.sqlite"
 
     def test_the_lock_is_the_index_path_with_its_suffix(self):
         ledger = os.path.join(self.root, "ledger.jsonl")
@@ -56,6 +56,11 @@ class GatesLockPaths(unittest.TestCase):
                 self.assertEqual(lock, ledger + SUFFIX if beside else os.path.join(self.root, self.hashed(ledger)))
                 with orch._sqlite_lock(lock):
                     pass
+
+    def test_two_spellings_of_one_long_ledger_take_one_lock_where_the_filesystem_ignores_case(self):
+        for first, second in (("l" * 100 + "e" * 130, "L" * 100 + "E" * 130), ("d" * 100 + "E" * 130, "D" * 100 + "e" * 130)):
+            with self.subTest(name=first):
+                self.assertEqual(self.lock(os.path.join(self.root, first)), self.lock(os.path.join(self.root, second)))
 
     def test_a_lock_path_of_504_bytes_stays_and_one_of_505_moves_to_the_nearest_ancestor(self):
         for size, beside in ((LIMIT, True), (LIMIT + 1, False)):

@@ -66,12 +66,12 @@ def _valid_gate_entry(core, key, entry):
 
 
 def _gate_lock_path(core, index):
-    """`<index>.lock.sqlite`, or `gates.<sha256(index)>.lock.sqlite` by `lock_file_path` where SQLite cannot open that."""
+    """`<index>.lock.sqlite`, or `gates.<sha256(index, ASCII case folded)>.lock.sqlite` by `lock_file_path` where SQLite cannot open that."""
     lock = index + ".lock.sqlite"
     if len(os.fsencode(lock)) <= 504 and len(os.fsencode(os.path.basename(lock))) <= 255 - len("-journal"):
         return lock
     return core._sibling_module("orch_landing_base").lock_file_path(
-        os.path.dirname(index), f"gates.{hashlib.sha256(os.fsencode(index)).hexdigest()}.lock.sqlite")
+        os.path.dirname(index), f"gates.{hashlib.sha256(os.fsencode(index).lower()).hexdigest()}.lock.sqlite")
 
 
 @contextmanager
