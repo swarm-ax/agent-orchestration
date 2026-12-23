@@ -14,9 +14,25 @@ import {
   width,
 } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
+import type { Json } from "./listing.ts";
 
 const unprintable = pythonRegex(String.raw`[^\x20-\x7e]`);
 const CONTINUE = '"Continue the assigned work and report the outcome."';
+
+/** Date, time with seconds and a zone in whole minutes, year 1 on: what both languages read alike. */
+const plainStamp = pythonRegex(
+  String.raw`^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}[T ](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
+);
+
+/** Snapshot rows whose harness or timestamps Python may read differently defer, before the lock. */
+export function requirePlainRows(rows: readonly Json[]): void {
+  for (const { harness, last_activity_at, reset_at } of rows) {
+    if (typeof (harness ?? "") !== "string") deferNow("thread harness needs Python");
+    for (const stamp of [last_activity_at, reset_at])
+      if (typeof stamp === "string" && !plainStamp.test(stamp))
+        deferNow("timestamp form needs Python");
+  }
+}
 
 /** What the blocks do not port: Codex resumes, the owner's own thread and text beyond ASCII. */
 export function requireRecoverable(alerts: readonly Observation[], pdir: string): void {

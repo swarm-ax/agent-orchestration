@@ -5,7 +5,7 @@ import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { Time } from "./state.ts";
-import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
+import { recoveryLines, requirePlainRows, requireRecoverable } from "./tick-recovery.ts";
 
 const STALL_MINUTES = 60;
 
@@ -24,9 +24,7 @@ export function report(
   when: Time,
 ): string[] {
   const { threads, notes } = conversation(input.rows());
-  // Python treats a falsy non-string harness as none; the evaluator would compare and store it.
-  if (threads.some(({ harness }) => typeof (harness ?? "") !== "string"))
-    deferNow("thread harness needs Python");
+  requirePlainRows(threads);
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names.some(planFile);
   if (planned && (parsed.flags.has("--mine") || names.some(legacySnapshot)))

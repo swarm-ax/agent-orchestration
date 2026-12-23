@@ -149,6 +149,20 @@ const cases: Case[] = [
     { defers: true },
   ),
   run("a text harness", one([row("a-1", "t-1")]), [thread("t-1", "failed", { harness: "t3" })]),
+  ...["2026-03-05T01:02:03Z", "2026-03-05 01:02:03.25-03:30", "0001-01-01T00:00:00+23:59"].map(
+    (reset_at) =>
+      run(`a reset at ${reset_at}`, one([row("a-1", "t-1")]), [
+        thread("t-1", "quota", { reset_at }),
+      ]),
+  ),
+  ...["0000-03-05T01:02:03Z", "2026-03-05T01:02:03+00:00:00.5", "2026-03-05T24:00:00Z"].flatMap(
+    (at) =>
+      ["reset_at", "last_activity_at"].map((field) =>
+        run(`${field} ${at}`, one([row("a-1", "t-1")]), [thread("t-1", "quota", { [field]: at })], {
+          defers: true,
+        }),
+      ),
+  ),
   run(
     "a harness with a lone surrogate",
     one([row("a-1", "t-1")]),
